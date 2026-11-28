@@ -138,6 +138,7 @@ pub(super) fn plan_publications(team: &Team) -> Result<Vec<Publication>, PlanErr
                     }
                     (Some(integration), round) => match round.and_then(agent_core::state::Round::part) {
                         Some(key) => format!("{integration}-{}{key}", progress.id()).parse()?,
+                        None if assignee.as_str() == lead.agent().name() => branch.clone(),
                         None => integration.clone(),
                     },
                     (None, Some(_) | None) => branch.clone(),

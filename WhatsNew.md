@@ -13,6 +13,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Bug fixes
 - [agent] [agent-core] A pull request that is merged on GitHub while in review or during a fix pass completes its items, closes their rounds as merged, and announces the merge.
+- [agent] A coordinator assigned its own item publishes the branch where it committed the work, including after an earlier item merged, instead of being sent back for having no work on the task branch.
 
 ## agent 0.159.0 · agent-core 0.159.0 — 28.11.2026 — PR #392
 
