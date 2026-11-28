@@ -51,6 +51,8 @@
 #   late:TEXT       waits until the other reviewer of the pass has its verdict in `state.json`, then ends with TEXT and STATUS: DONE
 #   inv-add:QUESTION  adds the investigation of QUESTION to the bus and ends with STATUS: SLEEPING
 #   inv-add-mod:QUESTION  modifies src/lib.rs in the worktree, adds the investigation of QUESTION, and ends with STATUS: SLEEPING
+#   hold-done:TEXT  waits until the file `fake-continue` exists in the home the configuration names, then ends with TEXT,
+#                   a line break and STATUS: DONE: an investigator that is still at work while the test looks at the team
 #   worker-investigation-integrate:NAME:QUESTION  integrates like `integrate`, asks for the workers of `ask-worker:NAME`, adds the
 #                   investigation of QUESTION as `inv-add:QUESTION` does, and ends with STATUS: DONE: both are going when the round goes to review
 #   work            commits a file in the worktree, records that the repository's gate passed at the new head (the file
@@ -386,6 +388,13 @@ case $action in
     ;;
   inv-fail) result 'Private résumé\nSTATUS: FAILED' ;;
   inv-done:*) result "${action#inv-done:}"'\nSTATUS: DONE' ;;
+  hold-done:*)
+    # Answers like `inv-done:TEXT`, once the test created `fake-continue` in the home.
+    while [[ ! -f "$home/fake-continue" ]]; do
+      sleep 0.05
+    done
+    result "${action#hold-done:}"'\nSTATUS: DONE'
+    ;;
   opencode-startup)
     # OpenCode's first launch after the configuration switch fails without tools; the next session works.
     if [[ $n == 2 ]]; then status=FAILED; else status=SLEEPING; fi

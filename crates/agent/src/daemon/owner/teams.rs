@@ -694,7 +694,7 @@ impl Owner {
             return Ok(());
         };
         if team.crew().coordinator().is_none() {
-            return Ok(());
+            return self.wake_solo_for_messages(team_id, look).await;
         }
         let on_bus = match self.parts.bus.team_get(team_id).await {
             Ok(on_bus) => on_bus,
