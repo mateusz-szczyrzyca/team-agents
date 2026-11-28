@@ -684,3 +684,42 @@ async fn split_description_records_authority_tier_executor_and_sibling_pull_requ
     let section = body.split_once("## Split").map(|(_, tail)| format!("## Split{tail}\n"));
     assert_eq!(section.as_deref(), Some(include_str!("description/split.md")));
 }
+
+/// A team whose coordinator holds the investigator item after a member's item.
+fn coordinator_item() -> Team {
+    let mut team = led("Build the things.\n\n3. Third\n[ ] 3.1 Investigator work\nTier: investigator\n");
+    start(
+        &mut team,
+        "3.1",
+        "inv-opus",
+        &format!("agents/inv-opus/{}-3.1", task(1)),
+    );
+    waits(&mut team, 1);
+    team
+}
+
+#[test]
+fn the_coordinators_own_item_publishes_the_branch_of_the_item() {
+    let team = coordinator_item();
+    let own = format!("agents/inv-opus/{}-3.1", task(1));
+
+    assert_eq!(
+        plan_publications(&team).unwrap(),
+        [Publication {
+            head_branch: branch(&own),
+            publish: Publish::Open {
+                items: vec![joining("3.1", &own)]
+            },
+        }]
+    );
+}
+
+#[test]
+fn a_members_item_still_publishes_the_integration_branch() {
+    let mut team = led(LIST);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    waits(&mut team, 2);
+    waits(&mut team, 1);
+
+    assert_eq!(plan_publications(&team).unwrap(), first_item_of_the_coordinator());
+}

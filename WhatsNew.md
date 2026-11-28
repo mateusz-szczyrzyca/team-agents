@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.162.0 — 28.11.2026 — PR #395
+
+### Bug fixes
+- [agent] A coordinator assigned its own item publishes the branch where it committed the work, including after an earlier item merged, instead of being sent back for having no work on the task branch.
+
 ## agent 0.161.0 — 28.11.2026 — PR #384
 
 ### Bug fixes
