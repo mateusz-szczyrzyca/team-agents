@@ -17,7 +17,7 @@ use agent_core::state::{CommitId, Completion, GateRecord, ItemPhase, PullRequest
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{DelegationStatus, TaskRequest};
 use agent_runtime::git::{Git, Revision};
-use agent_runtime::github::{NewPullRequest, PullRequestUpdate, Readiness, RemotePullRequest, RepoSlug};
+use agent_runtime::github::{NewPullRequest, PullRequestUpdate, PullState, Readiness, RemotePullRequest, RepoSlug};
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
 use tokio::sync::oneshot;
@@ -963,6 +963,19 @@ impl Owner {
         let joined = contained(&ready.git, joining, &ready.tip).await?;
         let github = self.github_for(pulls, &lead.repo, &ready.git).await?;
         let before = github.get_pull_request(pr.number).await?;
+        if before.state != PullState::Open {
+            if before.state == PullState::Merged {
+                self.watch.merged_polled.remove(&(team.clone(), pr.number));
+            }
+            tracing::info!(
+                event = LogEvent::PublishSkipped.as_str(),
+                %team,
+                pr = %pr.number,
+                reason = "pull_request_not_open",
+                "publication skipped because the pull request is not open"
+            );
+            return Ok(Attempt::Nothing);
+        }
         // What the reviewers saw is what the harness put in review, not what GitHub carries: a fix may be on `origin`
         // before the harness looks (the agent pushed it, or GitHub showed the harness's own push late). A branch that
         // went in review before the harness kept this is judged by what GitHub carries.
