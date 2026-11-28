@@ -60,7 +60,11 @@ const SOLO_INVESTIGATOR_FIRST: [&str; 3] = [
 
 #[test]
 fn the_solo_role_text_asks_an_investigator_before_the_human() {
-    let text = ROLE_TEXTS.iter().find(|(n, _)| *n == "role-solo.md").map(|(_, t)| *t).unwrap();
+    let text = ROLE_TEXTS
+        .iter()
+        .find(|(n, _)| *n == "role-solo.md")
+        .map(|(_, t)| *t)
+        .unwrap();
     for phrase in SOLO_INVESTIGATOR_FIRST {
         assert!(text.contains(phrase), "role-solo.md does not say: {phrase}");
     }
