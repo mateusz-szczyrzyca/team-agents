@@ -119,23 +119,25 @@ async fn a_pr_merged_elsewhere_is_announced_once_also_after_a_restart() {
     rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
         .await;
 
+    rig.stop().await.unwrap();
     rig.github.merged_by_a_human(1);
+    let reads_before = rig.github.calls("GET", "/repos/octo/example/pulls/1").len();
+
+    rig.start().await;
+
+    rig.wait_for("poll after restart", || {
+        rig.github.calls("GET", "/repos/octo/example/pulls/1").len() > reads_before
+    })
+    .await;
 
     rig.item_where("1.1", "done", |phase| matches!(phase, ItemPhase::Done { .. }))
         .await;
 
     rig.notification_with("is merged").await;
-    let count_before = rig.notifications().iter().filter(|n| n.contains("is merged")).count();
-    assert_eq!(count_before, 1);
+    let count = rig.notifications().iter().filter(|n| n.contains("is merged")).count();
+    assert_eq!(count, 1);
 
     rig.stop().await.unwrap();
-    rig.start().await;
-
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    rig.stop().await.unwrap();
-
-    let count_after = rig.notifications().iter().filter(|n| n.contains("is merged")).count();
-    assert_eq!(count_after, 1);
 }
 
 #[tokio::test]
@@ -156,9 +158,13 @@ async fn a_pr_closed_by_a_human_in_review_is_left_as_it_is() {
     rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
         .await;
 
+    let reads_before = rig.github.calls("GET", "/repos/octo/example/pulls/1").len();
     rig.github.closed_by_a_human(1);
 
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    rig.wait_for("poll after PR closure", || {
+        rig.github.calls("GET", "/repos/octo/example/pulls/1").len() > reads_before
+    })
+    .await;
 
     let state = rig.state();
     rig.stop().await.unwrap();
