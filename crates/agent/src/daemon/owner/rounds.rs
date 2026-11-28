@@ -148,6 +148,12 @@ pub(super) struct PullWatch {
     delivery_polled: HashMap<agent_core::ids::RoundId, Timestamp>,
     /// When each approved pull request was last looked at, so that one that waits is not asked about at every look.
     polled: HashMap<(TeamId, PrNumber), Timestamp>,
+    /// When each PR of an in-review or fixing item was last checked on GitHub for merges elsewhere.
+    #[expect(
+        clippy::box_collection,
+        reason = "avoid large_futures on stack-allocated Owner in tests"
+    )]
+    merged_polled: Box<HashMap<(TeamId, PrNumber), Timestamp>>,
     /// The gates the harness runs or ran by itself for the leads that were done without one.
     own_gates: HashMap<TaskId, publish::OwnGate>,
     /// How many times in a row the lead of each team was woken because the whole team slept.
@@ -554,6 +560,7 @@ impl Owner {
         self.take_held_verdicts(team).await?;
         self.advance_merge_conflicts(&pulls, team, look, now).await?;
         self.merge_approved(&pulls, team, look).await?;
+        Box::pin(self.complete_merged_elsewhere(&pulls, team, look)).await?;
         self.poll_deliveries(&pulls, team, look).await?;
         self.read_fix_responses(&pulls, team, look).await?;
         self.replace_silent_opinions(&pulls, team, Timestamp::now(&self.parts.clock)?)
@@ -850,6 +857,9 @@ mod merge_conflict_tests;
 #[cfg(test)]
 #[path = "rounds/tests/patience.rs"]
 mod patience;
+#[cfg(test)]
+#[path = "rounds/tests/merged_on_github.rs"]
+mod merged_on_github_tests;
 #[cfg(test)]
 #[path = "rounds/tests/provider_wait.rs"]
 mod provider_wait_tests;

@@ -15,7 +15,7 @@ use agent_core::ids::{AgentName, RoundId, RunId, TeamId};
 use agent_core::local_time::Zone;
 use agent_core::log::render::{record_line_in, steps::step_line_in};
 use agent_core::log::{LogEntry, LogEvent};
-use agent_core::story::usage_line;
+use agent_core::story::{PromptView, usage_line};
 
 use super::steps::TimedStep;
 
@@ -66,6 +66,8 @@ pub(crate) struct Timeline<'a> {
     pub(crate) usage: BTreeMap<RunId, RunUsage>,
     /// The zone the times of the text are written in.
     zone: Zone,
+    /// Whether the prompt of a run is printed whole after the line of its start.
+    pub(crate) prompts: PromptView,
 }
 
 impl<'a> Timeline<'a> {
@@ -85,6 +87,7 @@ impl<'a> Timeline<'a> {
             waits: BTreeMap::new(),
             usage: BTreeMap::new(),
             zone,
+            prompts: PromptView::Preview,
         }
     }
 
@@ -140,6 +143,9 @@ impl<'a> Timeline<'a> {
             {
                 text.push_str(&run_start_line(&timed.run, self.zone));
                 text.push('\n');
+                if self.prompts == PromptView::Whole {
+                    text.push_str(&indented_prompt(&timed.run.prompt));
+                }
             }
             text.push_str(&self.line(*kind));
         }
@@ -231,4 +237,15 @@ pub(crate) fn run_start_line(run: &RunStart, zone: Zone) -> String {
         line.push_str(&rounds.join(","));
     }
     line
+}
+
+/// The prompt of a run, every line indented by four spaces so that it reads as part of the line of the run's start.
+fn indented_prompt(prompt: &str) -> String {
+    let mut text = String::new();
+    for line in prompt.lines() {
+        text.push_str("    ");
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
 }
