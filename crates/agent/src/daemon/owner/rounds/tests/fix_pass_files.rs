@@ -231,12 +231,27 @@ async fn the_second_fix_pass_starts_after_the_first_pr_is_back_in_review() {
     let worktree = rig.worktree(&task);
     rig.wait_for("the next independent fix", || worktree.join(".fake-started-4").exists())
         .await;
+    let state = rig
+        .state_where("the selected PR's next review to finish", |state| {
+            state
+                .team(&team)
+                .unwrap()
+                .item("2.1".parse().unwrap())
+                .unwrap()
+                .completed_review_passes()
+                == 2
+        })
+        .await;
     rig.stop().await.unwrap();
-    let state = rig.state();
-    assert!(!matches!(
-        state.team(&team).unwrap().item("2.1".parse().unwrap()).unwrap().phase(),
-        agent_core::state::ItemPhase::Fixing { .. }
-    ));
+    assert_eq!(
+        state
+            .team(&team)
+            .unwrap()
+            .item("2.1".parse().unwrap())
+            .unwrap()
+            .completed_review_passes(),
+        2
+    );
     let prompt = rig.kept_prompt(&task, 4);
     assert!(prompt.contains("café regression missing"));
     assert!(!prompt.contains("second PR only → repair it"));
