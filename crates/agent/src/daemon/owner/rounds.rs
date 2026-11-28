@@ -974,6 +974,10 @@ mod history_events_redaction_tests;
 mod history_controls_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/solo_wake.rs"]
+mod solo_wake_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/history_acceptance.rs"]
 mod history_acceptance_tests;
 
