@@ -17,7 +17,7 @@ use std::path::Path;
 
 use agent_core::cli::RunUsage;
 use agent_core::history::{Record, SequencedRecord};
-use agent_core::ids::{RoundId, RunId, TeamId};
+use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::local_time::{TypedTimeError, Zone};
 use agent_core::state::InvalidTimestamp;
 use agent_core::story::{Selection, StoryOptions, json_lines, render_with_usage};
@@ -72,6 +72,12 @@ pub(crate) enum LogError {
         /// The team.
         team: TeamId,
     },
+    /// The history has no run of this task, so the team a `--show` view is about cannot be found.
+    #[error("no run of task {task} in the history")]
+    UnknownTask {
+        /// The task.
+        task: TaskId,
+    },
     /// A time given for `flag` cannot be read: it is RFC 3339 with its zone, or a date and a time of the zone printed.
     #[error("{flag} needs a time: RFC 3339 with its zone, or a date and a time such as 2026-11-21 17:29")]
     Time {
@@ -96,7 +102,7 @@ impl LogError {
     /// The exit status of the command for this failure: its own for an ID the history does not know.
     pub(crate) const fn exit_code(&self) -> u8 {
         match self {
-            Self::UnknownRound { .. } | Self::UnknownTeam { .. } => UNKNOWN_ID_EXIT,
+            Self::UnknownRound { .. } | Self::UnknownTeam { .. } | Self::UnknownTask { .. } => UNKNOWN_ID_EXIT,
             Self::NoSubject
             | Self::TwoSubjects
             | Self::Read(_)

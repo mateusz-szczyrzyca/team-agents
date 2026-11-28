@@ -1,26 +1,68 @@
 //! Single-subject projections of validated history records.
 use super::{Format, LogError};
-use agent_core::history::{EndKind, HistoryEvent, HowKind, Record, SequencedRecord};
-use agent_core::ids::{RoundId, TeamId};
+use agent_core::history::{EndKind, HistoryEvent, HowKind, Record, RunStart, SequencedRecord};
+use agent_core::ids::{AgentName, RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogView;
 use agent_core::state::RunEnd;
 use agent_core::status::TaskStatus;
 use agent_core::story::{Selection, json_lines};
 use agent_runtime::history::Reader;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
+/// The runs a view keeps: the runs of a task, a run or an agent; with none given, every run of the scope.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RunSelection<'a> {
+    /// Keep the runs of this task.
+    pub(crate) task: Option<&'a TaskId>,
+    /// Keep this run.
+    pub(crate) run: Option<&'a RunId>,
+    /// Keep the runs of this agent.
+    pub(crate) agent: Option<&'a AgentName>,
+}
+
+impl RunSelection<'_> {
+    /// Whether no predicate is given, so that the view prints what it prints for its scope.
+    fn keeps_all(&self) -> bool {
+        self.task.is_none() && self.run.is_none() && self.agent.is_none()
+    }
+
+    /// Whether the run that started as `start` is one the predicates select.
+    fn keeps(&self, start: &RunStart) -> bool {
+        self.task.is_none_or(|task| *task == start.task)
+            && self.run.is_none_or(|run| *run == start.run)
+            && self.agent.is_none_or(|agent| agent.as_str() == start.agent.name)
+    }
+}
+
+/// The team of the runs of `task`, the scope of a view that names a task and no round or team.
+fn team_of_task(reader: &Reader, task: &TaskId) -> Result<TeamId, LogError> {
+    let runs = reader.runs_of_task(task)?;
+    runs.first()
+        .map(|row| row.start.value.team.clone())
+        .ok_or_else(|| LogError::UnknownTask { task: task.clone() })
+}
+
 /// Prints one projection. All source records are validated by the history reader.
+///
+/// With neither `round` nor `team`, the scope is the team of the runs of `selection.task`; `selection` keeps the
+/// records of the runs it selects.
 pub(super) fn print(
     reader: &Reader,
     round: Option<RoundId>,
     team: Option<&TeamId>,
+    selection: RunSelection<'_>,
     view: LogView,
     format: Format,
     out: &mut impl Write,
 ) -> Result<(), LogError> {
-    let (selection, records, runs) = if let Some(id) = round {
+    let of_task = match (&round, team, selection.task) {
+        (None, None, Some(task)) => Some(team_of_task(reader, task)?),
+        _ => None,
+    };
+    let team = team.or(of_task.as_ref());
+    let (scope, records, runs) = if let Some(id) = round {
         let records = reader.round_records(&id)?;
         if records.is_empty() {
             return Err(LogError::UnknownRound { round: id });
@@ -35,16 +77,19 @@ pub(super) fn print(
     } else {
         return Err(LogError::NoSubject);
     };
-    let records: Vec<_> = records
-        .into_iter()
-        .filter(|r| team.is_none_or(|team| *team == r.team))
-        .collect();
     let runs: Vec<_> = runs
         .into_iter()
         .filter(|r| team.is_none_or(|team| *team == r.start.value.team))
         .collect();
+    // The runs the selection keeps; only the views of records and of usage use them, the others see every run of the scope.
+    let chosen: Vec<_> = runs.iter().filter(|r| selection.keeps(&r.start.value)).collect();
+    let kept: BTreeSet<&RunId> = chosen.iter().map(|r| &r.start.value.run).collect();
+    let records: Vec<_> = records
+        .into_iter()
+        .filter(|r| team.is_none_or(|team| *team == r.team))
+        .collect();
     if view == LogView::Usage {
-        return print_usage(reader, &runs, format, out);
+        return print_usage(reader, &chosen, format, out);
     }
     if matches!(
         view,
@@ -53,8 +98,10 @@ pub(super) fn print(
         let selected: Vec<_> = records
             .into_iter()
             .filter(|r| match (&r.record, view) {
-                (Record::Run(_), LogView::Runs | LogView::Prompts) | (Record::Changes(_), LogView::Changes) => true,
-                (Record::Event(e), LogView::Reviews) => is_review_event(&e.event),
+                (Record::Run(run), LogView::Runs | LogView::Prompts) => kept.contains(&run.run),
+                (Record::Changes(changes), LogView::Changes) => kept.contains(&changes.run),
+                // A review event belongs to no run: a view of chosen runs does not print it.
+                (Record::Event(e), LogView::Reviews) => selection.keeps_all() && is_review_event(&e.event),
                 _ => false,
             })
             .collect();
@@ -69,7 +116,7 @@ pub(super) fn print(
                 }
             }
         } else {
-            for line in json_lines(&selected, &selection) {
+            for line in json_lines(&selected, &scope) {
                 writeln!(out, "{line}").map_err(LogError::Output)?;
             }
         }
@@ -78,7 +125,7 @@ pub(super) fn print(
         for record in &records {
             if let Record::Team(start) = &record.record {
                 for entry in &start.plan {
-                    if matches!(selection, Selection::Team(_))
+                    if matches!(scope, Selection::Team(_))
                         || runs
                             .iter()
                             .any(|run| run.start.value.agent.name == entry.agent.as_str())
@@ -111,7 +158,7 @@ pub(super) fn print(
 /// the notice that nothing was recorded when none of them has any.
 fn print_usage(
     reader: &Reader,
-    runs: &[agent_runtime::history::RunRow],
+    runs: &[&agent_runtime::history::RunRow],
     format: Format,
     out: &mut impl Write,
 ) -> Result<(), LogError> {
@@ -125,7 +172,7 @@ fn print_usage(
             format,
         )?;
     }
-    for row in runs {
+    for row in runs.iter().copied() {
         let Some(told) = usage.get(&row.start.value.run) else {
             continue;
         };
