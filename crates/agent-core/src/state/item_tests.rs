@@ -270,3 +270,76 @@ fn complete_merged_by_human_refuses_pending_in_progress_approved_done() {
         );
     }
 }
+
+#[test]
+fn complete_merged_by_human_keeps_the_recorded_pr_in_review_and_fixing() {
+    let pr = PullRequest {
+        number: PrNumber::new(NonZeroU32::new(7).unwrap()),
+        branch: "agents/codex-1/item-1-1".parse().unwrap(),
+        opened_at: when(1),
+    };
+    let mut in_review = working();
+    in_review
+        .advance(ItemPhase::InReview {
+            pr: pr.clone(),
+            reviews: vec![Review {
+                reviewer: "inv-1".parse().unwrap(),
+                task: "task-20261120-144102-r7q2".parse().unwrap(),
+                requested_at: when(1),
+                outcome: ReviewOutcome::Submitted {
+                    verdict: ReviewVerdict::RequestChanges,
+                    at: when(2),
+                },
+            }],
+        })
+        .unwrap();
+    let mut fixing = in_review.clone();
+    fixing
+        .advance(ItemPhase::Fixing {
+            assignee: "codex-1".parse().unwrap(),
+            branch: pr.branch.clone(),
+            pr: pr.clone(),
+        })
+        .unwrap();
+    let mismatches = [
+        PullRequest {
+            number: PrNumber::new(NonZeroU32::new(8).unwrap()),
+            ..pr.clone()
+        },
+        PullRequest {
+            branch: "agents/codex-1/another-item".parse().unwrap(),
+            ..pr.clone()
+        },
+        PullRequest {
+            opened_at: when(3),
+            ..pr.clone()
+        },
+    ];
+
+    for original in [in_review, fixing] {
+        for other in &mismatches {
+            let mut progress = original.clone();
+            let before = progress.clone();
+            assert_eq!(
+                CheckedMut::new(&mut progress).complete_merged_by_human(other, when(10)),
+                Err(AdvanceError::ReviewPassNotKept { item: item() }),
+                "phase {:?}, supplied PR {other:?}",
+                original.phase()
+            );
+            assert_eq!(progress, before, "a refused PR must leave the item unchanged");
+        }
+        let mut progress = original;
+        CheckedMut::new(&mut progress)
+            .complete_merged_by_human(&pr, when(10))
+            .unwrap();
+        assert_eq!(
+            progress.phase(),
+            &ItemPhase::Done {
+                completion: Completion::Merged {
+                    pr: pr.clone(),
+                    at: when(10)
+                }
+            }
+        );
+    }
+}
