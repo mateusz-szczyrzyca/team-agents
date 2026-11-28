@@ -22,7 +22,9 @@ while (($#)); do
   shift
 done
 
-printf '%s\n' "${args[${#args[@]}-1]}" > "$prompt_file"
+# The prompt appears in one step: a redirection to the file itself would show it empty, or cut, to a reader that polls.
+printf '%s\n' "${args[${#args[@]}-1]}" > "$prompt_file.tmp"
+mv -f "$prompt_file.tmp" "$prompt_file"
 mkdir -p .agent
 printf 'The thing.\n\n1. Do\n[x] 1.1 The work\n    Check: exists README.md\n' > .agent/plan.md
 
