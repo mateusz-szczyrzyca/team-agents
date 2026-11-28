@@ -107,6 +107,38 @@ impl Watch {
     }
 }
 
+/// One wait in progress: its patience, its start and the files it watches.
+#[derive(Debug)]
+pub(super) struct Wait {
+    /// When the wait gives up.
+    patience: Patience,
+    /// When the wait began.
+    started: Instant,
+    /// The files of the daemon whose change renews the idle time.
+    watch: Watch,
+}
+
+impl Wait {
+    /// Begins a wait now that watches `files`.
+    pub(super) fn begin(patience: Patience, files: Vec<PathBuf>) -> Self {
+        let started = Instant::now();
+        Self {
+            patience,
+            started,
+            watch: Watch::new(files, started),
+        }
+    }
+
+    /// Looks at the files and, when the wait has to give up, says why in the words a timeout message adds.
+    pub(super) fn expired(&mut self) -> Option<String> {
+        let now = Instant::now();
+        let last_progress = self.watch.poll(now);
+        self.patience
+            .expired(self.started, last_progress, now)
+            .map(|expiry| expiry.describe(&self.patience))
+    }
+}
+
 /// The look of the file at `path`; a missing file is empty, any other failure is a broken test.
 fn look_at(path: &std::path::Path) -> Look {
     match std::fs::metadata(path) {
