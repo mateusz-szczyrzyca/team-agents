@@ -3,6 +3,7 @@
 
 use super::waiting::WaitingStep;
 use agent_core::decide::merge_refusal::{AfterRefusal, ConflictBudget, Refusal, after_refusal};
+use agent_core::decide::merged_pull::{MergedStep, PullSeen, merged_step};
 use agent_core::history::HistoryEvent;
 use agent_core::ids::{ItemId, TeamId};
 use agent_core::log::LogEvent;
@@ -33,6 +34,15 @@ enum Telling<'a> {
     Approved,
     /// GitHub refused to merge it, for this reason.
     MergeFailed(&'a str),
+}
+
+/// How an item's pull request was merged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompleteMethod {
+    /// Merged through regular approval.
+    Approved,
+    /// Merged on GitHub outside regular flow.
+    MergedByHuman,
 }
 
 /// The pull request the human is told about, where it is, and when.
@@ -159,6 +169,147 @@ impl Owner {
             }
         }
         Ok(())
+    }
+
+    /// Completes items whose pull request was merged on GitHub while in review or fixing.
+    pub(super) async fn complete_merged_elsewhere(
+        &mut self,
+        pulls: &Pulls,
+        team_id: &TeamId,
+        look: &mut Look,
+    ) -> Result<(), OwnerError> {
+        let pending = self.review_or_fixing_pull_requests(team_id);
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let lead = self.lead_of(team_id)?;
+        for (pr, items) in pending {
+            let now = Timestamp::now(&self.parts.clock)?;
+            if !self.merged_due(team_id, &pr, now) {
+                continue;
+            }
+            let git = match self.worktree_git(&lead.repo, &lead.task, &lead.agent) {
+                Ok(git) => git,
+                Err(error) => {
+                    tracing::warn!(
+                        event = LogEvent::GitCallFailed.as_str(),
+                        team = %team_id,
+                        error = %error_chain(&error),
+                        "the base branch cannot be read for pull request check: it is looked at again in a while"
+                    );
+                    continue;
+                }
+            };
+            let github = match self.github_for(pulls, &lead.repo, &git).await {
+                Ok(github) => github,
+                Err(error) => {
+                    tracing::warn!(
+                        event = LogEvent::GithubCallFailed.as_str(),
+                        team = %team_id,
+                        pr = %pr.number,
+                        error = %error_chain(&error),
+                        "github client cannot be built to check pull request: it is looked at again in a while"
+                    );
+                    continue;
+                }
+            };
+            let remote = match github.get_pull_request(pr.number).await {
+                Ok(remote) => remote,
+                Err(error) => {
+                    tracing::warn!(
+                        event = LogEvent::GithubCallFailed.as_str(),
+                        team = %team_id,
+                        pr = %pr.number,
+                        error = %error_chain(&error),
+                        "a pull request cannot be read: it is looked at again in a while"
+                    );
+                    continue;
+                }
+            };
+            let seen = match remote.state {
+                PullState::Open => PullSeen::Open,
+                PullState::Merged => PullSeen::Merged,
+                PullState::Closed => PullSeen::Closed,
+            };
+            let to_complete: Vec<ItemId> = items
+                .iter()
+                .copied()
+                .filter(|id| {
+                    self.parts
+                        .state
+                        .team(team_id)
+                        .and_then(|team| team.item(*id))
+                        .is_some_and(|item| merged_step(item.phase(), seen) == MergedStep::Complete)
+                })
+                .collect();
+            if to_complete.is_empty() {
+                continue;
+            }
+            self.watch.merged_polled.remove(&(team_id.clone(), pr.number));
+            self.record_event_at(
+                now,
+                team_id,
+                self.rounds_of_items(team_id, &to_complete),
+                HistoryEvent::PullMerged {
+                    pr: pr.number,
+                    commit: remote.merge_commit_sha,
+                },
+            );
+            let site = Site {
+                pulls,
+                team: team_id,
+                lead: &lead,
+            };
+            self.complete_with(
+                &About {
+                    site,
+                    pr: &pr,
+                    url: &remote.url,
+                    now,
+                },
+                &to_complete,
+                look,
+                CompleteMethod::MergedByHuman,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Pull requests of `team` whose items are in review or fixing, with their items.
+    pub(super) fn review_or_fixing_pull_requests(&self, team: &TeamId) -> Vec<(PullRequest, Vec<ItemId>)> {
+        let mut found: Vec<(PullRequest, Vec<ItemId>)> = Vec::new();
+        let Some(team) = self.parts.state.team(team) else {
+            return found;
+        };
+        for progress in team.items() {
+            let pr = match progress.phase() {
+                ItemPhase::InReview { pr, .. } | ItemPhase::Fixing { pr, .. } => pr,
+                ItemPhase::Pending
+                | ItemPhase::InProgress { .. }
+                | ItemPhase::Approved { .. }
+                | ItemPhase::Done { .. } => continue,
+            };
+            if found.iter().all(|(known, _)| known.number != pr.number) {
+                found.push((pr.clone(), items_of(team, pr.number)));
+            }
+        }
+        found
+    }
+
+    /// Whether pull request `pr` is checked on GitHub for merges elsewhere now: once in [`POLL_EVERY`].
+    pub(super) fn merged_due(&mut self, team: &TeamId, pr: &PullRequest, now: Timestamp) -> bool {
+        let key = (team.clone(), pr.number);
+        let waiting = self
+            .watch
+            .merged_polled
+            .get(&key)
+            .is_some_and(|last| last.as_utc().saturating_add(POLL_EVERY) > now.as_utc());
+        if waiting {
+            return false;
+        }
+        self.watch.merged_polled.insert(key, now);
+        true
     }
 
     /// The approved pull requests of `team`, with their items.
@@ -414,6 +565,17 @@ impl Owner {
     /// Completes the items of the merged pull request `pr`; the checkout learns what the merge made of the base branch, so
     /// that the next item builds on it.
     async fn complete(&mut self, about: &About<'_>, items: &[ItemId], look: &mut Look) -> Result<(), OwnerError> {
+        self.complete_with(about, items, look, CompleteMethod::Approved).await
+    }
+
+    /// Completes the items of `pr` using the specified method (approved or merged elsewhere).
+    async fn complete_with(
+        &mut self,
+        about: &About<'_>,
+        items: &[ItemId],
+        look: &mut Look,
+        method: CompleteMethod,
+    ) -> Result<(), OwnerError> {
         let About { site, pr, url, now } = *about;
         for id in items {
             let mut team_mut = self
@@ -428,24 +590,29 @@ impl Owner {
                 item: *id,
             })?;
             item.end_merge_conflict();
-            let completion = if matches!(item.phase(), ItemPhase::Fixing { .. }) {
-                let head = item
-                    .findings()
-                    .and_then(|ledger| ledger.verification())
-                    .and_then(|context| context.reviewed_head.as_ref())
-                    .cloned()
-                    .ok_or_else(|| OwnerError::LostItem {
-                        team: site.team.clone(),
-                        item: *id,
-                    })?;
-                item.complete_unconfirmed(&head, now)
-            } else {
-                item.advance(ItemPhase::Done {
-                    completion: Completion::Merged {
-                        pr: pr.clone(),
-                        at: now,
-                    },
-                })
+            let completion = match method {
+                CompleteMethod::MergedByHuman => item.complete_merged_by_human(pr, now),
+                CompleteMethod::Approved => {
+                    if matches!(item.phase(), ItemPhase::Fixing { .. }) {
+                        let head = item
+                            .findings()
+                            .and_then(|ledger| ledger.verification())
+                            .and_then(|context| context.reviewed_head.as_ref())
+                            .cloned()
+                            .ok_or_else(|| OwnerError::LostItem {
+                                team: site.team.clone(),
+                                item: *id,
+                            })?;
+                        item.complete_unconfirmed(&head, now)
+                    } else {
+                        item.advance(ItemPhase::Done {
+                            completion: Completion::Merged {
+                                pr: pr.clone(),
+                                at: now,
+                            },
+                        })
+                    }
+                }
             };
             completion.map_err(|source| OwnerError::Item {
                 team: site.team.clone(),
