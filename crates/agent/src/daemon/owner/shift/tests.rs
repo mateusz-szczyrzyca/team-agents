@@ -53,7 +53,6 @@ fn due(mut state: State) -> State {
         .1
         .transition(TaskStatus::Running)
         .unwrap();
-    drop(team);
     state
 }
 
@@ -63,7 +62,6 @@ async fn shift_cancels_the_gate_at_fifteen_minutes_but_not_before() {
     let mut lead = state.find_task_mut(&task(1)).unwrap().1;
     lead.end_run(at(7200), agent_core::state::RunEnd::Stopped).unwrap();
     lead.transition(TaskStatus::Queued).unwrap();
-    drop(lead);
     let daemon = Daemon::new(&state, None);
     daemon.configure("[limits]\nlead_shift_minutes = 120\n[replacement]\nagents = [\"claude-1\", \"claude-2\"]");
     let (owner, _sinks) = daemon.bare_owner().await;
