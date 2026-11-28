@@ -339,22 +339,22 @@ pub(super) fn fix_delivery(team: &Team) -> Option<TaskId> {
         if member.status() != TaskStatus::Waiting {
             return None;
         }
-        let requested = team
-            .items()
+        let item = team.item(agent_core::decide::fix::current_fix(team, member.agent().name())?)?;
+        let requested = item
+            .fix_passes()
+            .last()?
+            .requested_by
             .iter()
-            .filter_map(|progress| match progress.phase() {
-                ItemPhase::Fixing { assignee, .. } if assignee.as_str() == member.agent().name() => progress
-                    .fix_passes()
-                    .last()
-                    .and_then(|pass| pass.requested_by.iter().filter_map(changes_requested_at).max()),
-                ItemPhase::Fixing { .. }
-                | ItemPhase::Pending
-                | ItemPhase::InProgress { .. }
-                | ItemPhase::InReview { .. }
-                | ItemPhase::Approved { .. }
-                | ItemPhase::Done { .. } => None,
-            })
+            .filter_map(changes_requested_at)
             .max()?;
+        // Another PR's run cannot deliver this pass, even when both requests predate it.
+        if item
+            .findings()
+            .and_then(|ledger| ledger.verification())
+            .is_some_and(|context| context.lead_message.is_none())
+        {
+            return Some(member.task().clone());
+        }
         (!ran_since(member, requested)).then(|| member.task().clone())
     })
 }

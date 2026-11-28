@@ -77,10 +77,14 @@ impl Owner {
         for lead in self.response_holders(team)? {
             let rotating = self.parts.state.team(team).and_then(|team| {
                 let run = response_run(team, &lead.task)?;
+                let current = agent_core::decide::fix::current_fix(team, lead.agent.as_str())
+                    .and_then(|id| team.item(id))
+                    .and_then(crate::daemon::merge::pull_of);
                 team.items()
                     .iter()
                     .find(|item| {
-                        matches!(item.phase(), ItemPhase::Fixing { assignee, .. } if assignee == &lead.agent)
+                        matches!(item.phase(), ItemPhase::Fixing { assignee, pr, .. }
+                            if assignee == &lead.agent && Some(pr.number) == current)
                             && needs_response(item, run, crate::daemon::merge::pull_passes(team, item))
                             && item.findings().is_some_and(|ledger| ledger.verification().is_some())
                     })
@@ -136,6 +140,9 @@ impl Owner {
         let Some(run) = response_run(team, &lead.task).cloned() else {
             return Ok(());
         };
+        let current = agent_core::decide::fix::current_fix(team, lead.agent.as_str())
+            .and_then(|id| team.item(id))
+            .and_then(crate::daemon::merge::pull_of);
         // The items of one pull request share its ledger, which counts the pull request's passes: each is answered with
         // that pass, also one that joined a fix pass and has fewer of its own.
         let fixing: Vec<_> = team
@@ -143,7 +150,8 @@ impl Owner {
             .iter()
             .map(|item| (item.clone(), crate::daemon::merge::pull_passes(team, item)))
             .filter(|(item, pass)| {
-                matches!(item.phase(), ItemPhase::Fixing { assignee, .. } if assignee == &lead.agent)
+                matches!(item.phase(), ItemPhase::Fixing { assignee, pr, .. }
+                    if assignee == &lead.agent && Some(pr.number) == current)
                     && needs_response(item, &run, *pass)
             })
             .collect();
@@ -220,18 +228,16 @@ impl Owner {
         bounces: u32,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
-        let holder = self
-            .parts
-            .state
-            .team(team_id)
-            .and_then(|team| team.item(id))
-            .and_then(|item| {
-                if let ItemPhase::Fixing { assignee, .. } = item.phase() {
-                    Some(assignee.clone())
-                } else {
-                    None
-                }
-            });
+        let holder = self.parts.state.team(team_id).and_then(|team| {
+            let item = team.item(id)?;
+            let ItemPhase::Fixing { assignee, pr, .. } = item.phase() else {
+                return None;
+            };
+            let current = agent_core::decide::fix::current_fix(team, assignee.as_str())
+                .and_then(|id| team.item(id))
+                .and_then(crate::daemon::merge::pull_of);
+            (current == Some(pr.number)).then(|| assignee.clone())
+        });
         let Some(lead) = self
             .response_holders(team_id)?
             .into_iter()
@@ -353,6 +359,13 @@ fn response_run<'a>(
 /// Whether this item still needs that run's response to the fix pass `pass` of its pull request.
 fn needs_response(item: &agent_core::state::ItemProgress, run: &agent_core::state::Run, pass: u32) -> bool {
     if !matches!(item.phase(), ItemPhase::Fixing { .. }) {
+        return false;
+    }
+    if item
+        .findings()
+        .and_then(|ledger| ledger.verification())
+        .is_some_and(|context| context.lead_message.is_none())
+    {
         return false;
     }
     let Some(disputes) = item.findings().and_then(agent_core::state::Findings::disputes) else {

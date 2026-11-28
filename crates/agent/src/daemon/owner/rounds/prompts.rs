@@ -520,16 +520,16 @@ async fn checks_notice(ctx: &Context<'_>, found: &TaskRef<'_>) -> Result<Option<
 
 /// The item that the lead `found` is fixing, with the branch and the pull request of the pass.
 fn fixing_item<'a>(found: &TaskRef<'a>) -> Option<(&'a ItemProgress, &'a BranchName, &'a PullRequest)> {
-    let name = found.member.agent().name();
-    found.team.items().iter().find_map(|progress| match progress.phase() {
-        ItemPhase::Fixing { assignee, branch, pr } if assignee.as_str() == name => Some((progress, branch, pr)),
-        ItemPhase::Fixing { .. }
-        | ItemPhase::Pending
+    let id = agent_core::decide::fix::current_fix(found.team, found.member.agent().name())?;
+    let progress = found.team.item(id)?;
+    match progress.phase() {
+        ItemPhase::Fixing { branch, pr, .. } => Some((progress, branch, pr)),
+        ItemPhase::Pending
         | ItemPhase::InProgress { .. }
         | ItemPhase::InReview { .. }
         | ItemPhase::Approved { .. }
         | ItemPhase::Done { .. } => None,
-    })
+    }
 }
 
 /// The fix pass of the lead `found`, if an item is being fixed by it: the reports of the reviewers of the pass, or, for a

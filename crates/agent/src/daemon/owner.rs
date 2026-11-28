@@ -1836,7 +1836,15 @@ impl Owner {
         if let Some(message) = message
             && let Some(mut team) = self.parts.state.team_mut(&located.team)
         {
-            let ids: Vec<_> = team.items().iter().map(agent_core::state::ItemProgress::id).collect();
+            let current = agent_core::decide::fix::current_fix(&team, &located.agent)
+                .and_then(|id| team.item(id))
+                .and_then(super::merge::pull_of);
+            let ids: Vec<_> = team
+                .items()
+                .iter()
+                .filter(|item| super::merge::pull_of(item).is_some_and(|pr| Some(pr) == current))
+                .map(agent_core::state::ItemProgress::id)
+                .collect();
             for id in ids {
                 let mut item = team.item_mut(id).ok_or_else(|| OwnerError::LostItem {
                     team: located.team.clone(),

@@ -249,12 +249,11 @@ impl Home {
         limit: usize,
     ) -> Result<Option<crate::text_file::TextFile>, crate::text_file::TextFileError> {
         let path = self.fix_pass_findings_file_of(task, pr, pass);
-        match crate::text_file::read_text_file(&path, limit).await? {
-            Some(file) => Ok(Some(file)),
-            None => {
-                let legacy = self.task_dir(task).join(format!("fix-pass-{pass}-findings.md"));
-                crate::text_file::read_text_file(&legacy, limit).await
-            }
+        if let Some(file) = crate::text_file::read_text_file(&path, limit).await? {
+            Ok(Some(file))
+        } else {
+            let legacy = self.task_dir(task).join(format!("fix-pass-{pass}-findings.md"));
+            crate::text_file::read_text_file(&legacy, limit).await
         }
     }
 
