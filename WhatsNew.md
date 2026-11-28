@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.164.0 · agent-core 0.162.0 · agent-runtime 0.141.0 — 29.11.2026 — PR pending
+
+### Bug fixes
+- [agent] [agent-runtime] Fix runs receive their findings in a file specific to the pull request and review pass before starting, with the complete findings also in the prompt. Older findings files remain readable.
+- [agent] [agent-core] A lead fixes one pull request at a time, starting with the oldest request. Its prompt, branch, response and publication stay with that pull request; other fixes wait until it returns to review or ends.
+
 ## agent 0.163.0 · agent-core 0.161.0 · agent-runtime 0.140.0 — 28.11.2026 — PR #397
 
 ### Bug fixes
