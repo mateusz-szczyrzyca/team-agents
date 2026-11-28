@@ -80,15 +80,16 @@ pub(super) fn print(
     let runs: Vec<_> = runs
         .into_iter()
         .filter(|r| team.is_none_or(|team| *team == r.start.value.team))
-        .filter(|r| selection.keeps(&r.start.value))
         .collect();
-    let kept: BTreeSet<&RunId> = runs.iter().map(|r| &r.start.value.run).collect();
+    // The runs the selection keeps; only the views of records and of usage use them, the others see every run of the scope.
+    let chosen: Vec<_> = runs.iter().filter(|r| selection.keeps(&r.start.value)).collect();
+    let kept: BTreeSet<&RunId> = chosen.iter().map(|r| &r.start.value.run).collect();
     let records: Vec<_> = records
         .into_iter()
         .filter(|r| team.is_none_or(|team| *team == r.team))
         .collect();
     if view == LogView::Usage {
-        return print_usage(reader, &runs, format, out);
+        return print_usage(reader, &chosen, format, out);
     }
     if matches!(
         view,
@@ -157,7 +158,7 @@ pub(super) fn print(
 /// the notice that nothing was recorded when none of them has any.
 fn print_usage(
     reader: &Reader,
-    runs: &[agent_runtime::history::RunRow],
+    runs: &[&agent_runtime::history::RunRow],
     format: Format,
     out: &mut impl Write,
 ) -> Result<(), LogError> {
@@ -171,7 +172,7 @@ fn print_usage(
             format,
         )?;
     }
-    for row in runs {
+    for row in runs.iter().copied() {
         let Some(told) = usage.get(&row.start.value.run) else {
             continue;
         };
