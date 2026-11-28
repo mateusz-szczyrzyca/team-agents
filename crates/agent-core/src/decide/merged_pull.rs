@@ -28,8 +28,10 @@ pub enum MergedStep {
 /// are completed; approved items are left to the daemon's normal merge handling.
 #[must_use]
 pub fn merged_step(phase: &ItemPhase, seen: PullSeen) -> MergedStep {
-    let _ = (phase, seen);
-    MergedStep::Leave
+    match (phase, seen) {
+        (ItemPhase::InReview { .. } | ItemPhase::Fixing { .. }, PullSeen::Merged) => MergedStep::Complete,
+        _ => MergedStep::Leave,
+    }
 }
 
 #[cfg(test)]
