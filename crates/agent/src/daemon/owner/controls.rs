@@ -517,6 +517,9 @@ impl Owner {
         }
         self.record_control(client, ControlAction::Say, &target, &aimed, &hearing)
             .await?;
+        for task in &hearing {
+            self.note_message_to(task);
+        }
         for Aimed { team, .. } in &aimed {
             // A member asleep is woken by the message, which the look at its team finds.
             self.look_at(team);

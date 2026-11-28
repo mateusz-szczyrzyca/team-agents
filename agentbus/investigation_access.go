@@ -32,4 +32,4 @@ func (v *investigationTools) Set(raw string) error {
 }
 
 // investigationNotAllowedMessage explains which task roles the daemon permits to investigate.
-const investigationNotAllowedMessage = "only the coordinator and the members of a team may request an investigation"
+const investigationNotAllowedMessage = "only a solo task, the coordinator and the members of a team may request an investigation"
