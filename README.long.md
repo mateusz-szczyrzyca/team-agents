@@ -821,6 +821,13 @@ rows, as one text of the newest `-n` lines (default `100`); `-f` goes on with th
 across runs and daemon restarts, and says what the round waits for when a run ends. `--no-steps` leaves the steps out;
 `--json` is unchanged. See [`docs/log.md`](docs/log.md).
 
+To read the prompt one task was given, use `agent log --task <task> --prompts`: in the rows, `--prompts` prints the
+whole prompt of each run, every line indented by four spaces, after the line `run … started`. The same prompt as a
+record is `agent log --task <task> --show prompts`. With `--task` and neither `--round` nor `--team`, a `--show` view
+(`runs`, `prompts`, `changes`, `reviews`, `usage`) is about the team of the task's runs, and `--task`, `--run` and
+`--agent` keep only the records of the matching runs (a review belongs to no run, so `reviews` prints none then); a
+task with no run in the history exits `3` with `no run of task <task> in the history`.
+
 `agent log --reminders [--days N]` tells, agent by agent, whether the reminders of the harness work: from the rows
 of `commit_reminded`, `context_reminded`, `commit_followed` and `commit_cut` of the last `N` days (`7` by default) it
 prints one line for each agent and model — how many times a run was reminded to commit (`commit`), how many times a
