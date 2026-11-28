@@ -234,9 +234,14 @@ async fn round_sections_for(
             Ok(Some(Addition::Append(text.clone())))
         }
         (Role::Solo | Role::Coordinator, _) => {
+            // A solo task is in no team on the bus, so only the daemon wakes it, for a message: it reads it first.
+            let woken = match (found.role, why) {
+                (Role::Solo, Some(Why::Woken)) => Some(texts.render(AutopilotPrompt::SoloWake, &Variables::new())?),
+                _ => None,
+            };
             // A merge refused for a conflict comes first: the lead merges the base, or is asked to put the question.
             if let Some(text) = merge_conflict_text(ctx, texts, found).await? {
-                return Ok(Some(Addition::Append(text)));
+                return Ok(Some(Addition::Append(after_wake(woken, text))));
             }
             // What the checks before a review tell the lead comes first: it is the last thing that happened to its round.
             let text = match checks_notice(ctx, found).await? {
@@ -246,13 +251,25 @@ async fn round_sections_for(
                     None => ask_human(ctx, texts, found).await?,
                 },
             };
-            Ok(text.map(Addition::Append))
+            Ok(match (woken, text) {
+                (woken, Some(text)) => Some(Addition::Append(after_wake(woken, text))),
+                (Some(woken), None) => Some(Addition::Append(woken)),
+                (None, None) => None,
+            })
         }
         (Role::Member | Role::Worker, Some(Why::Gate(text))) => Ok(Some(Addition::Append(text.clone()))),
         (Role::Member | Role::Worker, _) => Ok(fix_pass(ctx, texts, found, working, matches!(why, Some(Why::Woken)))
             .await?
             .map(Addition::Append)),
         (Role::Investigator, _) => investigator_section(ctx, found).await,
+    }
+}
+
+/// `text` after what a woken solo task is told first, `woken`, when there is that.
+fn after_wake(woken: Option<String>, text: String) -> String {
+    match woken {
+        Some(woken) => format!("{}\n\n{text}", woken.trim_end()),
+        None => text,
     }
 }
 

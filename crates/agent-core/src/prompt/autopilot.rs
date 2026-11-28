@@ -230,6 +230,8 @@ pub enum AutopilotPrompt {
     ReviewAskHuman,
     /// What a reviewer is told when its report has no verdict.
     ReviewVerdictMissing,
+    /// What a solo task that a message woke is told first: to read its messages.
+    SoloWake,
     /// Structured findings protocol and presentation.
     ReviewSeverityMinor,
     /// Structured findings protocol and presentation.
@@ -385,6 +387,7 @@ impl AutopilotPrompt {
         Self::ReviewFinding,
         Self::ReviewAskHuman,
         Self::ReviewVerdictMissing,
+        Self::SoloWake,
         Self::ReviewSeverityMinor,
         Self::ReviewSeverityMajor,
         Self::ReviewSeverityBlocker,
@@ -571,6 +574,7 @@ impl AutopilotPrompt {
             Self::ReviewSeverityMajor => "harness/review/severity-major.md",
             Self::ReviewSeverityMinor => "harness/review/severity-minor.md",
             Self::ReviewVerdictMissing => "harness/review/verdict-missing.md",
+            Self::SoloWake => "harness/pr/solo-wake.md",
             Self::OpinionAttemptFailed => "harness/review/opinion-attempt-failed.md",
             Self::OpinionAttemptNoStatus => "harness/review/opinion-attempt-nostatus.md",
             Self::OpinionAttemptMissingReport => "harness/review/opinion-attempt-missingreport.md",
@@ -631,7 +635,8 @@ impl AutopilotPrompt {
             | Self::ReviewRaiseBlocker
             | Self::ReviewVerifierPending
             | Self::ReviewVerifierResolved
-            | Self::ReviewVerdictMissing => &[],
+            | Self::ReviewVerdictMissing
+            | Self::SoloWake => &[],
             Self::ReviewFixNoCommit => &["branch", "tip", "sent", "limit"],
             Self::ReviewFixNoCommitReason => &["tip"],
             Self::NoticeHandoverHeld => &["team", "items", "reason", "rounds", "task"],

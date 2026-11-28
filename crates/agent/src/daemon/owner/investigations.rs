@@ -481,7 +481,7 @@ impl Owner {
                 .render(agent_core::prompt::TeamPrompt::InvestigationFailed, &values)?;
             let from = located.agent.parse()?;
             let to = super::Recipient::Task {
-                agent: req.from_agent.clone(),
+                agent: self.holder_or(&req.from_task, &req.from_agent)?,
                 task: req.from_task.clone(),
             };
             self.parts
@@ -489,6 +489,7 @@ impl Owner {
                 .send(&from, &to, &super::Outgoing::Chat { text })
                 .await
                 .map_err(|source| OwnerError::Bus { source })?;
+            self.note_message_to(&req.from_task);
         }
         self.parts
             .bus

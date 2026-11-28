@@ -36,8 +36,8 @@ pub(super) fn bus_words(role: Role, roles: &[Role], tier: Tier, worktree: &Path)
         Tier::Investigator => (Tier::Normal, BUS_ROLE_INVESTIGATOR),
     };
     let investigations = match role {
-        Role::Coordinator | Role::Member => "on",
-        Role::Solo | Role::Worker | Role::Reviewer | Role::Investigator => "off",
+        Role::Solo | Role::Coordinator | Role::Member => "on",
+        Role::Worker | Role::Reviewer | Role::Investigator => "off",
     };
     let mut words: Vec<String> = [
         "--tier",

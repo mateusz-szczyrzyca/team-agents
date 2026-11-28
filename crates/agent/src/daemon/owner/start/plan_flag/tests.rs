@@ -123,16 +123,16 @@ fn a_member_run_gets_investigations_on() {
 }
 
 #[test]
-fn a_solo_run_gets_investigations_off() {
+fn a_solo_run_gets_investigations_on() {
     let words = bus_words(Role::Solo, &ROLES, Tier::Normal, Path::new("/w"));
-    assert_eq!(value_of(&words, "--investigations"), Some("off"));
+    assert_eq!(value_of(&words, "--investigations"), Some("on"));
 }
 
 #[test]
 fn investigation_access_follows_the_task_role_for_every_agent_tier() {
     for tier in [Tier::Normal, Tier::Worker, Tier::Investigator] {
         for (role, expected) in [
-            (Role::Solo, "off"),
+            (Role::Solo, "on"),
             (Role::Worker, "off"),
             (Role::Reviewer, "off"),
             (Role::Investigator, "off"),
