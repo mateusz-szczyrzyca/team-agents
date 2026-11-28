@@ -113,3 +113,131 @@ async fn the_correction_carries_the_text_of_every_finding_it_names() {
     );
     assert_eq!(correction.matches("CHECK: read src/lib.rs:7").count(), 2);
 }
+
+/// A stopped daemon with two independent PRs waiting for its solo lead; PR 2 was requested first.
+async fn two_pending_fixes() -> (Rig, agent_core::ids::TeamId, agent_core::ids::TaskId) {
+    use super::rig::{PARALLEL, git, open_store};
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,fix-held:1,fix-held:1,fix-held:1"),
+            investigator("inv-r1", CHANGES_AGAIN),
+            investigator("inv-r2", "verify:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        3,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks[0].clone();
+    let worktree = rig.worktree(&task);
+    rig.wait_for("the first held fix", || worktree.join(".fake-started-2").exists())
+        .await;
+    rig.stop().await.unwrap();
+    git(&worktree, &["branch", "second-fix"]);
+    git(&worktree, &["push", "origin", "second-fix"]);
+    assert_eq!(rig.github.foreign_pull("second-fix"), 2);
+    let mut saved: serde_json::Value = serde_json::from_str(&rig.state().to_json().unwrap()).unwrap();
+    let found = &mut saved["teams"][0];
+    found["task_list"] = PARALLEL.into();
+    let mut second = found["items"][0].clone();
+    second["id"] = "2.1".into();
+    second["phase"]["pr"]["number"] = 2.into();
+    second["phase"]["pr"]["branch"] = "second-fix".into();
+    second["phase"]["branch"] = "second-fix".into();
+    for review in second["fix_passes"][0]["requested_by"].as_array_mut().unwrap() {
+        review["requested_at"] = "2020-11-28T01:00:00Z".into();
+    }
+    for entry in second["findings"]["entries"].as_array_mut().unwrap() {
+        entry["finding"]["text"] = "second PR only → repair it".into();
+    }
+    found["items"].as_array_mut().unwrap().push(second);
+    let mut round = found["rounds"][0].clone();
+    round["id"] = "round-20261128-000000-xy12".into();
+    round["item"] = "2.1".into();
+    found["rounds"].as_array_mut().unwrap().push(round);
+    let state = agent_core::state::State::from_json(&saved.to_string()).unwrap();
+    let store = open_store(&rig).await;
+    store.save(&state).await.unwrap();
+    drop(store);
+    rig.start().await;
+    rig.wait_for("the selected held fix", || worktree.join(".fake-started-3").exists())
+        .await;
+    (rig, team, task)
+}
+
+#[tokio::test]
+async fn a_solo_lead_with_two_prs_in_fix_passes_gets_one_prompt_with_one_pr() {
+    let (mut rig, _, task) = two_pending_fixes().await;
+    rig.stop().await.unwrap();
+    let prompt = rig.kept_prompt(&task, 3);
+    let fix = prompt
+        .get(
+            prompt
+                .find("The fix pass")
+                .or_else(|| prompt.find("# THE REVIEWERS"))
+                .unwrap()..,
+        )
+        .unwrap();
+    assert!(fix.contains("second PR only → repair it"), "{fix}");
+    assert!(!fix.contains("café regression missing"), "{fix}");
+    assert_eq!(
+        super::rig::git(&rig.worktree(&task), &["branch", "--show-current"]),
+        "second-fix"
+    );
+}
+
+#[tokio::test]
+async fn the_response_is_booked_for_the_pr_the_prompt_named_only() {
+    let (mut rig, team, task) = two_pending_fixes().await;
+    std::fs::write(rig.worktree(&task).join(".fake-release-3"), "go").unwrap();
+    let state = rig
+        .state_where("the selected PR response", |state| {
+            state
+                .team(&team)
+                .unwrap()
+                .item("2.1".parse().unwrap())
+                .unwrap()
+                .findings()
+                .and_then(|ledger| ledger.disputes())
+                .is_some_and(|disputes| disputes.checked_run.is_some())
+        })
+        .await;
+    rig.stop().await.unwrap();
+    let first = state.team(&team).unwrap().item("1.1".parse().unwrap()).unwrap();
+    assert_eq!(first.findings().unwrap().disputes().unwrap().checked_run, None);
+    assert_eq!(first.findings().unwrap().verification().unwrap().lead_message, None);
+}
+
+#[tokio::test]
+async fn the_second_pr_is_not_sent_back_while_the_first_is_fixed() {
+    let (mut rig, team, task) = two_pending_fixes().await;
+    std::fs::write(rig.worktree(&task).join(".fake-release-3"), "go").unwrap();
+    let worktree = rig.worktree(&task);
+    rig.wait_for("the next independent fix", || worktree.join(".fake-started-4").exists())
+        .await;
+    rig.stop().await.unwrap();
+    let state = rig.state();
+    let first = state.team(&team).unwrap().item("1.1".parse().unwrap()).unwrap();
+    assert!(matches!(first.phase(), agent_core::state::ItemPhase::Fixing { .. }));
+    assert_eq!(first.findings().unwrap().disputes().unwrap().checked_run, None);
+    assert!(!rig.kept_prompt(&task, 4).contains("no commit of its own"));
+}
+
+#[tokio::test]
+async fn the_second_fix_pass_starts_after_the_first_pr_is_back_in_review() {
+    let (mut rig, team, task) = two_pending_fixes().await;
+    std::fs::write(rig.worktree(&task).join(".fake-release-3"), "go").unwrap();
+    let worktree = rig.worktree(&task);
+    rig.wait_for("the next independent fix", || worktree.join(".fake-started-4").exists())
+        .await;
+    rig.stop().await.unwrap();
+    let state = rig.state();
+    assert!(!matches!(
+        state.team(&team).unwrap().item("2.1".parse().unwrap()).unwrap().phase(),
+        agent_core::state::ItemPhase::Fixing { .. }
+    ));
+    let prompt = rig.kept_prompt(&task, 4);
+    assert!(prompt.contains("café regression missing"));
+    assert!(!prompt.contains("second PR only → repair it"));
+}

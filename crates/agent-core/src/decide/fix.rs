@@ -109,5 +109,11 @@ pub fn response_of(run: Option<LeadRun>, verdict_at: Option<Timestamp>) -> Respo
     }
 }
 
+/// The item whose latest fix request is oldest for `agent`, breaking ties by pull-request number.
+#[must_use]
+pub fn current_fix(_team: &crate::state::Team, _agent: &str) -> Option<crate::ids::ItemId> {
+    None
+}
+
 #[cfg(test)]
 mod tests;
