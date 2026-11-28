@@ -100,7 +100,8 @@ pub(super) async fn saved_notice_where(
 struct Found {
     /// The numbers of the items that are in progress or being fixed.
     unfinished: Vec<String>,
-    /// The status of every task of the crew, the lead first.
+    /// The status of every task of the crew, the lead first, then that of every investigator task of the team: an
+    /// investigator at work answers what a task of the crew asked, so the team is not asleep while it works.
     statuses: Vec<TaskStatus>,
     /// How every task of the crew ended, a line each.
     tasks: Vec<String>,
@@ -211,7 +212,16 @@ impl Owner {
             .collect();
         Some(Found {
             unfinished,
-            statuses: roster.iter().map(|(_, member)| member.status()).collect(),
+            statuses: roster
+                .iter()
+                .map(|(_, member)| member.status())
+                .chain(
+                    team.reviewers()
+                        .iter()
+                        .filter(|member| member.role() == Some(Role::Investigator))
+                        .map(Member::status),
+                )
+                .collect(),
             tasks: roster
                 .iter()
                 .map(|(role, member)| line_in(*role, member, self.parts.zone))

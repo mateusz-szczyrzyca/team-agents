@@ -9,10 +9,20 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.159.0 — 28.11.2026 — PR #384
+## agent 0.160.0 — 28.11.2026 — PR #384
 
 ### Bug fixes
 - [agent] `agent log --task T --show prompts` and `agent log --task T --prompts` show the prompts of that task only; before, the first was refused and the second printed none.
+
+## agent 0.159.0 · agent-core 0.159.0 — 28.11.2026 — PR #392
+
+### Bug fixes
+- [agent] [agent-core] A solo agent that ended its turn asleep (`STATUS: SLEEPING`) was never woken again: neither `agent say` nor the answer of its investigation reached it. Now such a message wakes it, also when it arrives while the agent is still at work, and the agent is told to read its messages first.
+- [agent] A solo task that waits for the answer of an investigation is no longer told that nobody in its team works while the investigator is still at work.
+- [agent] The answer of an investigation, or its failure, goes to the agent that holds the task when it arrives, also after a shift or a swap gave the task to another agent.
+
+### Enhancements
+- [agent] [agentbus] A solo agent can ask an investigator (`request_investigation`) and is told to do so before it writes a technical question to the human, as the coordinator and the members already are; it asks the human directly only for scope, leave to change a test or a protected file, a dependency, or a decision the task leaves to the human.
 
 ## agent 0.158.0 · agent-core 0.158.0 · agent-runtime 0.139.0 — 28.11.2026 — PR #380
 

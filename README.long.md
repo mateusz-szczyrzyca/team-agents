@@ -874,7 +874,7 @@ How the human answers the agents and steers a task or a team, through the daemon
 | `agent renew <task>` | starts the next run of a task as a new session, briefed from its checkpoint, its commits and its unread messages; not counted against `[replacement] new_sessions`; see [When a run goes wrong](#when-a-run-goes-wrong) |
 | `agent checkpoints <round\|task>` | lists the checkpoints of a round or a task, oldest first; `--show [N]` prints one, `--json` prints JSON lines; see [Checkpoints](#snapshots-restarts-and-disk) |
 | `agent remove <team> [--force]` | removes a team after bundling its unmerged work; `--force` first ends its active runs and checks. See the removal details below. |
-| `agent say <task\|team> words…` | a message to the agent or the team, which reads it at its next look at the bus; a word to a task reaches the agent's session in that task's team only |
+| `agent say <task\|team> words…` | a message to the agent or the team, which reads it at its next look at the bus; a word to a task reaches the agent's session in that task's team only. A waiting task is woken for it, a solo task too |
 | `agent status` | the short view: every team with its rounds, a line for each of its tasks with what it does, and a count of all its tasks, by what they do (`tasks: 1 running, 1 waiting, 1 with questions; questions number 1 wait for answers (claude-1, task-…)`). The tasks listed are the team's coordinator, members, workers and reviewers (a solo task too), whatever their status; a reviewer whose review is over is listed with when it finished. The plans of the tasks and the parts of a split are not listed; a question that waits for the human is named with its number. When workers are configured, a `pool:` section shows each worker, whom it serves (team or task, step) or that it is free |
 | `agent status --task` | as `agent status`, with the lines of all the tasks, their plans and the parts of a split, as `agent status` printed them before 0.58.0. Refused with a team, a task or a round, which already show their tasks, and with `--investigators` |
 | `agent status --running` | only the teams that have a round that goes on, with those rounds: what is being worked on now and who works on it. The short view as `agent status`; the parts of an item whose every part merged are left out, its work being over. Under each team, before its count of tasks, a line for every request of its tasks that a worker took, in the columns of the tasks' lines: `  task-20261125-075745-w8vj  worker       glm-1  step 6.1  accepted, 2026-11-25 08:57–08:59` — the worker's task (`agent log --task` takes it; its runs are in `tasks/<task>/runs/`; `no task yet` before the request was given one), the role `worker`, the worker and the step in the column of the agents (a worker with its step wider than every agent widens that column for the whole list), what became of the result (`accepted`, `accepted after correction`, `rejected`, `not rated yet`, `working`, `queued`, `failed`, `unclear, asked back`), then when the worker's runs started and ended (`since …` while it works, `not started` before). Its `pool:` section names only the busy workers of teams not listed; a free worker is not shown |
@@ -1495,17 +1495,24 @@ an empty task set retains the unfiltered behavior of `inv_next`.
 | `board_add`, `board_list`, `board_claim`, `board_progress`, `board_done`, `board_release` | the team board (`board_add` with `for=<member>`: only that member may claim the item; `board_progress` records how far the claimed item got) |
 | `consult_start`, `consult_reply`, `consult_results` | ask the other normal members with a time limit (e.g. for recommendations); silence is shown as NO ANSWER |
 
-The daemon gives investigation tools only to coordinator and member tasks, including those run by an
-investigator-tier agent. Solo tasks, workers, reviewers, investigator tasks and pool worker runs do not see these
-three tools; calls to them are refused. `agentbus serve --investigations=off|on` controls this access. Omitting the
-option defaults to `on` with the legacy role checks, so an older daemon with a newer bus keeps its previous behavior.
+The daemon gives investigation tools only to solo, coordinator and member tasks, including those run by an
+investigator-tier agent. Workers, reviewers, investigator tasks and pool worker runs do not see these three tools;
+calls to them are refused. A solo task has nobody else to ask: its role text, like the coordinator's and the
+member's, tells it to ask an investigator before it writes a technical question to the human.
+`agentbus serve --investigations=off|on` controls this access. Omitting the option defaults to `on` with the legacy
+role checks, so an older daemon with a newer bus keeps its previous behavior.
 Explicit `on` grants the tools to a team task regardless of its agent tier.
 
 Use `request_investigation` only when an investigator would help. Commit first: question and split investigators
 start from your branch tip. Accepted, waiting-room and already-pending replies ask you to end your turn with
 `STATUS: SLEEPING`;
-the answer arrives as a message, which wakes the requester.
-Coordinators and members ask an investigator before writing a technical question for the human, following the
+the answer arrives as a message, which wakes the requester; a failed investigation is told the same way. The message
+goes to the agent that holds the requesting task when it arrives, also after a shift or a swap. A solo task is in no
+team on the bus, so the daemon wakes it itself: when the task waits and the bus still has unread messages for it, it is
+woken within `[limits] wake_ups_per_message` and told to read them first (a message the daemon sent before its restart
+does not wake it after one: the task reads it in its next run). While an investigator of its team works, the
+team does not count as asleep.
+Coordinators, members and solo tasks ask an investigator before writing a technical question for the human, following the
 exceptions in their role prompts.
 Split and conflict items use `FEATURE.ITEM`: each number is 1–65535, without leading zeros. Invalid items are
 refused before queueing; optional item metadata on other kinds does not constrain their decoding.
