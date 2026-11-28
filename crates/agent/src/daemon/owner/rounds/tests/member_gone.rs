@@ -32,7 +32,7 @@ async fn the_item_of_a_member_the_human_stopped_is_published_when_its_lead_deliv
     let mut rig = Rig::new(
         &[
             investigator("inv-lead", "sleep,work"),
-            normal("claude-1", "hold"),
+            normal("claude-1", "hold-hidden"),
             investigator("inv-r1", APPROVE),
             investigator("inv-r2", APPROVE),
         ],
@@ -46,6 +46,13 @@ async fn the_item_of_a_member_the_human_stopped_is_published_when_its_lead_deliv
         .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
         .await;
     rig.status_is(&tasks[1], TaskStatus::Running).await;
+    // The member is stopped once its own files are out of git's sight: stopped earlier, its worktree may or may not
+    // hold them, and the lead is told about a stopped member's files with a third run.
+    let member_worktree = rig.worktree(&tasks[1]);
+    rig.wait_for("the member to hide its own files from git", || {
+        member_worktree.join(".fake-hidden").exists()
+    })
+    .await;
 
     stop_task(&rig, &tasks[1]).await;
     rig.status_is(&tasks[1], TaskStatus::Stopped).await;
