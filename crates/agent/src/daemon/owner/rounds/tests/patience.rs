@@ -1,0 +1,177 @@
+//! The bound of a wait of the rig: a wait fails when the daemon has shown no progress for its idle time, or when it
+//! has gone on past a ceiling — never because a fixed number of seconds passed while the daemon was still working,
+//! which is what happens to a slow machine under the load of two test teams.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
+
+/// The longest any wait of the rig goes on, however much progress the daemon makes: a daemon that writes forever
+/// without reaching the state is a bug, and the test must end.
+pub(super) const CEILING: Duration = Duration::from_secs(600);
+
+/// When a wait gives up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Patience {
+    /// How long the daemon may show no progress before the wait fails.
+    pub(super) idle: Duration,
+    /// How long the wait may last in all, progress or not.
+    pub(super) ceiling: Duration,
+}
+
+/// Why a wait gave up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Expiry {
+    /// The daemon showed no progress for `idle`.
+    NoProgress,
+    /// The wait went on for the whole `ceiling`.
+    Ceiling,
+}
+
+impl Patience {
+    /// The patience of a wait that tolerates `idle` without progress and gives up at the common [`CEILING`].
+    pub(super) const fn idle(idle: Duration) -> Self {
+        Self { idle, ceiling: CEILING }
+    }
+
+    /// Why a wait begun at `started`, whose daemon last showed progress at `last_progress`, has to give up at `now`;
+    /// `None` while it may go on. The ceiling is told first: it is the bound that no progress renews.
+    pub(super) fn expired(&self, started: Instant, last_progress: Instant, now: Instant) -> Option<Expiry> {
+        let _ = (started, last_progress, now);
+        None
+    }
+}
+
+impl Expiry {
+    /// The words a timeout message adds to say why the wait gave up.
+    pub(super) fn describe(self, patience: &Patience) -> String {
+        match self {
+            Self::NoProgress => format!("no progress for {} s", patience.idle.as_secs()),
+            Self::Ceiling => format!("past the ceiling of {} s", patience.ceiling.as_secs()),
+        }
+    }
+}
+
+/// What one watched file looked like at a poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Look {
+    /// The length in bytes; 0 for a file that does not exist.
+    length: u64,
+    /// The modification time; `None` for a file that does not exist.
+    modified: Option<SystemTime>,
+}
+
+/// The files whose change shows that the daemon is working, and the last time one of them changed.
+#[derive(Debug)]
+pub(super) struct Watch {
+    /// The files, with their look at the last poll.
+    files: Vec<(PathBuf, Look)>,
+    /// When a look last differed from the one before, or when the watch began.
+    last_progress: Instant,
+}
+
+impl Watch {
+    /// Begins watching `files` at `now`; their present look is the baseline, not progress.
+    pub(super) fn new(files: Vec<PathBuf>, now: Instant) -> Self {
+        let files = files
+            .into_iter()
+            .map(|path| {
+                let look = look_at(&path);
+                (path, look)
+            })
+            .collect();
+        Self {
+            files,
+            last_progress: now,
+        }
+    }
+
+    /// Looks at the files at `now` and returns when the daemon last showed progress.
+    pub(super) fn poll(&mut self, now: Instant) -> Instant {
+        let _ = now;
+        self.last_progress
+    }
+}
+
+/// The look of the file at `path`; a missing file is empty, any other failure is a broken test.
+fn look_at(path: &std::path::Path) -> Look {
+    match std::fs::metadata(path) {
+        Ok(metadata) => Look {
+            length: metadata.len(),
+            modified: Some(metadata.modified().unwrap()),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Look {
+            length: 0,
+            modified: None,
+        },
+        Err(error) => panic!("cannot look at {}: {error}", path.display()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The instant `seconds` after `origin`: the tests run on fake times and never sleep.
+    fn at(origin: Instant, seconds: u64) -> Instant {
+        origin + Duration::from_secs(seconds)
+    }
+
+    const PATIENCE: Patience = Patience::idle(Duration::from_secs(60));
+
+    // Rule: a wait whose daemon showed no progress for the idle time has expired, one second before it has not.
+    #[test]
+    fn patience_expires_after_idle_without_progress() {
+        let origin = Instant::now();
+
+        assert_eq!(PATIENCE.expired(origin, origin, at(origin, 59)), None);
+        assert_eq!(
+            PATIENCE.expired(origin, origin, at(origin, 60)),
+            Some(Expiry::NoProgress)
+        );
+    }
+
+    // Rule: progress renews the idle time: the bound counts from the last progress, not from the start.
+    #[test]
+    fn patience_is_renewed_by_progress() {
+        let origin = Instant::now();
+        let progress = at(origin, 100);
+
+        assert_eq!(PATIENCE.expired(origin, progress, at(origin, 159)), None);
+        assert_eq!(
+            PATIENCE.expired(origin, progress, at(origin, 160)),
+            Some(Expiry::NoProgress)
+        );
+    }
+
+    // Rule: progress does not renew the ceiling: a wait that has lasted 600 s expires with fresh progress.
+    #[test]
+    fn patience_expires_at_the_ceiling_despite_progress() {
+        let origin = Instant::now();
+
+        assert_eq!(PATIENCE.expired(origin, at(origin, 599), at(origin, 599)), None);
+        assert_eq!(
+            PATIENCE.expired(origin, at(origin, 599), at(origin, 600)),
+            Some(Expiry::Ceiling)
+        );
+    }
+
+    // Rule: a file that does not exist counts as empty, so its creation is progress, and a poll with no change is not.
+    #[test]
+    fn a_missing_file_then_created_is_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("history.db-wal");
+        let origin = Instant::now();
+        let mut watch = Watch::new(vec![file.clone()], origin);
+
+        assert_eq!(
+            watch.poll(at(origin, 5)),
+            origin,
+            "an unchanged missing file is no progress"
+        );
+
+        std::fs::write(&file, b"").unwrap();
+
+        assert_eq!(watch.poll(at(origin, 10)), at(origin, 10), "the file appeared");
+        assert_eq!(watch.poll(at(origin, 15)), at(origin, 10), "nothing changed since");
+    }
+}
