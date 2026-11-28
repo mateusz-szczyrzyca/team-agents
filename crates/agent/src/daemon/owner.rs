@@ -1085,6 +1085,11 @@ impl Owner {
             return Ok(());
         }
         self.try_pending_team_replaces().await?;
+        // A removal that has ended but is not reaped yet would hold its task back while the tasks queued after it start:
+        // the loop reaps in a random order against its other events. A removal still running stays in the way.
+        while let Some(joined) = self.disk_jobs.try_join_next_with_id() {
+            self.disk_job_done(joined).await;
+        }
         let waiting: Vec<Queued> = self
             .parts
             .state
