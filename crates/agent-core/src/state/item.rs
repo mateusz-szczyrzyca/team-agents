@@ -1009,9 +1009,13 @@ impl CheckedMut<'_, ItemProgress> {
     ///
     /// # Errors
     /// [`AdvanceError::Transition`] when the item is in any other phase than [`ItemPhase::InReview`] or [`ItemPhase::Fixing`].
+    /// [`AdvanceError::ReviewPassNotKept`] when the supplied pull request differs from the recorded one.
     pub fn complete_merged_by_human(&mut self, pr: &PullRequest, at: Timestamp) -> Result<(), AdvanceError> {
         let from = self.value.phase.kind();
-        if matches!(self.value.phase, ItemPhase::InReview { .. } | ItemPhase::Fixing { .. }) {
+        if let ItemPhase::InReview { pr: kept, .. } | ItemPhase::Fixing { pr: kept, .. } = &self.value.phase {
+            if kept != pr {
+                return Err(AdvanceError::ReviewPassNotKept { item: self.value.id });
+            }
             self.value.phase = ItemPhase::Done {
                 completion: Completion::Merged { pr: pr.clone(), at },
             };
