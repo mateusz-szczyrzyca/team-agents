@@ -65,6 +65,7 @@
 #                   is of an older commit
 #   ask-here        writes questions-1.md in this task's directory, including on a resumed assignment
 #   ask-or-hold     asks like `ask-here` when the prompt says `Asks the human.`, and holds like `hold` for every other run
+#   hold-hidden     like `hold`, after it hid its own `.fake-*` files from git and created `.fake-hidden`
 #   work-or-hold    holds when the prompt says `Holds the agent`, otherwise does `work`
 #   sleep-or-hold   holds when the prompt says `Holds the agent`, otherwise ends with STATUS: SLEEPING
 #   ask             writes a questions file to the path the prompt names (the first `.../questions-N.md` in it) and ends
@@ -757,6 +758,16 @@ case $action in
     ;;
   hold)
     # Works until the run is stopped, as a member that the human stops while it runs; `.fake-continue` ends it.
+    while [[ ! -f .fake-continue ]]; do
+      sleep 0.05
+    done
+    result 'Nothing to do now.\nSTATUS: SLEEPING'
+    ;;
+  hold-hidden)
+    # Like `hold`, but first keeps its own `.fake-*` files out of git's sight and then creates `.fake-hidden`: a test that
+    # stops the member once `.fake-hidden` exists finds a worktree that holds no work, whatever the load.
+    hide_own_files
+    : > .fake-hidden
     while [[ ! -f .fake-continue ]]; do
       sleep 0.05
     done
