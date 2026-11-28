@@ -1179,3 +1179,7 @@ mod findings_tests;
 #[cfg(test)]
 #[path = "rounds/tests/lead_item_branch.rs"]
 mod lead_item_branch_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/empty_branch.rs"]
+mod empty_branch_tests;
