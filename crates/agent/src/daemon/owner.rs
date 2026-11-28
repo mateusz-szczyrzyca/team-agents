@@ -649,8 +649,9 @@ pub(super) struct Owner {
     wake_notes: HashMap<TaskId, wakes::WakeNote>,
     /// The solo tasks the harness put a message on the bus for and has not woken for it yet. A solo team is not on the
     /// bus, so the bus cannot wake its task; the next look of the team wakes such a task when it waits. Kept in memory
-    /// only: a message sent before a restart of the daemon does not wake a solo task after it.
-    solo_messages: HashSet<TaskId>,
+    /// only: a message sent before a restart of the daemon does not wake a solo task after it. A `BTreeSet`, so that the
+    /// tasks are woken in the order of their ids.
+    solo_messages: BTreeSet<TaskId>,
     /// What is still to be done on the bus, oldest first: it is tried again at every look until it is done.
     outbox: VecDeque<Outbound>,
     /// The requests for workers that are being served, by the task of the worker.
@@ -820,7 +821,7 @@ impl Owner {
             lead_marks: HashMap::new(),
             wake_counts: HashMap::new(),
             wake_notes: HashMap::new(),
-            solo_messages: HashSet::new(),
+            solo_messages: BTreeSet::new(),
             outbox: VecDeque::new(),
             serving: HashMap::new(),
             request_recovery: owned_request::RequestRecovery::Ready,
@@ -2300,6 +2301,37 @@ impl Owner {
         self.after_run(task, located, end, message)
     }
 
+    /// Sends the answer of investigation `inv`, given by the investigator `located` runs, to the task that requested it,
+    /// and notes the message for that task when it is a solo task, which the bus cannot wake.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the text cannot be rendered or the bus refuses the message.
+    async fn send_investigation_answer(
+        &mut self,
+        inv: &agent_runtime::agentbus::Investigation,
+        located: &Located,
+        answer: &str,
+    ) -> Result<(), OwnerError> {
+        let from: AgentName = located.agent.parse()?;
+        let to = Recipient::Task {
+            agent: inv.from_agent.clone(),
+            task: inv.from_task.clone(),
+        };
+        let values = Variables::new()
+            .with("investigation_id", inv.id.to_string())?
+            .with("investigator", located.agent.as_str())?
+            .with("file", inv.file.display().to_string())?
+            .with("answer", answer)?;
+        let text = self.parts.team_texts.render(TeamPrompt::InvestigationAnswer, &values)?;
+        self.parts
+            .bus
+            .send(&from, &to, &Outgoing::Chat { text })
+            .await
+            .map_err(|source| OwnerError::Bus { source })?;
+        self.note_message_to(&inv.from_task);
+        Ok(())
+    }
+
     /// Handles the end of an investigator run: records the answer, updates bus status, sends message to requester.
     async fn investigation_ended(
         &mut self,
@@ -2371,23 +2403,7 @@ impl Owner {
                 self.look_at(&team);
                 return Ok(());
             }
-            let from: AgentName = located.agent.parse()?;
-            let to = Recipient::Task {
-                agent: inv.from_agent.clone(),
-                task: inv.from_task.clone(),
-            };
-            let values = Variables::new()
-                .with("investigation_id", inv.id.to_string())?
-                .with("investigator", located.agent.as_str())?
-                .with("file", inv.file.display().to_string())?
-                .with("answer", answer)?;
-            let text = self.parts.team_texts.render(TeamPrompt::InvestigationAnswer, &values)?;
-            self.parts
-                .bus
-                .send(&from, &to, &Outgoing::Chat { text })
-                .await
-                .map_err(|source| OwnerError::Bus { source })?;
-            self.note_message_to(&inv.from_task);
+            self.send_investigation_answer(&inv, located, answer).await?;
             self.job_ended(task, CheckpointCause::InvestigationAnswered).await;
             tracing::info!(
                 event = LogEvent::InvestigationAnswered.as_str(),
