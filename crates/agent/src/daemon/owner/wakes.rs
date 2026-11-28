@@ -172,15 +172,17 @@ impl Owner {
         Ok(Wake::Queued)
     }
 
-    /// Notes that the harness put a message on the bus for `task`, when it is a solo task: its team is not on the bus,
-    /// so the next look of the team wakes it ([`Owner::wake_solo_for_messages`]). A task of a team on the bus is woken
-    /// by the bus and is not noted.
+    /// Notes that the harness put a message on the bus for `task`, when it is a solo task that waits or is at work: its
+    /// team is not on the bus, so the next look of the team wakes it ([`Owner::wake_solo_for_messages`]). A task of a
+    /// team on the bus is woken by the bus, and a solo task in any other status reads the message in its next run, which
+    /// starts after it; neither is noted.
     pub(super) fn note_message_to(&mut self, task: &TaskId) {
         let Some(team) = self
             .parts
             .state
             .find_task(task)
             .filter(|found| found.team.crew().coordinator().is_none())
+            .filter(|found| matches!(found.member.status(), TaskStatus::Waiting | TaskStatus::Running))
             .map(|found| found.team.id().clone())
         else {
             return;
@@ -191,7 +193,8 @@ impl Owner {
 
     /// Wakes each noted solo task of `team_id` that waits, as the bus wakes a member: within
     /// `limits.wake_ups_per_message` for the newest message. A noted task that is still at work stays noted, so that it is
-    /// woken when it goes to sleep before it read the message; one that ended or left the state is forgotten.
+    /// woken when it goes to sleep before it read the message; one in any other status is forgotten: it left the state,
+    /// ended, or its next run starts after the message and reads it.
     ///
     /// # Errors
     /// [`OwnerError`] when the state is inconsistent.
@@ -214,10 +217,10 @@ impl Owner {
                     self.solo_messages.remove(&task);
                     self.wake_member(team_id, &task, look).await?;
                 }
-                Some(TaskStatus::Done) | None => {
+                Some(TaskStatus::Running) => {}
+                Some(_) | None => {
                     self.solo_messages.remove(&task);
                 }
-                Some(_) => {}
             }
         }
         Ok(())
