@@ -648,9 +648,9 @@ pub(super) struct Owner {
     /// What the log line of the run of a task that was woken says of the wake-up; read when the run starts.
     wake_notes: HashMap<TaskId, wakes::WakeNote>,
     /// The solo tasks the harness put a message on the bus for and has not woken for it yet. A solo team is not on the
-    /// bus, so the bus cannot wake its task; the next look of the team wakes such a task when it waits. Kept in memory
-    /// only: a message sent before a restart of the daemon does not wake a solo task after it. A `BTreeSet`, so that the
-    /// tasks are woken in the order of their ids.
+    /// bus, so the bus cannot wake its task; the next look of the team wakes such a task when it waits and the bus still
+    /// has unread messages for it. Kept in memory only: a message sent before a restart of the daemon does not wake a
+    /// solo task after it. A `BTreeSet`, so that the tasks are woken in the order of their ids.
     solo_messages: BTreeSet<TaskId>,
     /// What is still to be done on the bus, oldest first: it is tried again at every look until it is done.
     outbox: VecDeque<Outbound>,
@@ -2301,8 +2301,8 @@ impl Owner {
         self.after_run(task, located, end, message)
     }
 
-    /// Sends the answer of investigation `inv`, given by the investigator `located` runs, to the task that requested it,
-    /// and notes the message for that task when it is a solo task, which the bus cannot wake.
+    /// Sends the answer of investigation `inv`, given by the investigator `located` runs, to the agent that holds the task
+    /// that requested it now, and notes the message for that task when it is a solo task, which the bus cannot wake.
     ///
     /// # Errors
     /// [`OwnerError`] when the text cannot be rendered or the bus refuses the message.
@@ -2314,7 +2314,7 @@ impl Owner {
     ) -> Result<(), OwnerError> {
         let from: AgentName = located.agent.parse()?;
         let to = Recipient::Task {
-            agent: inv.from_agent.clone(),
+            agent: self.holder_or(&inv.from_task, &inv.from_agent)?,
             task: inv.from_task.clone(),
         };
         let values = Variables::new()

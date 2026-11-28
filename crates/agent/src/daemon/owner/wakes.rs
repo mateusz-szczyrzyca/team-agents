@@ -15,7 +15,7 @@ use agent_core::ids::{AgentName, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::state::{Findings, ItemPhase, Team, WakeDelivery};
 use agent_core::status::TaskStatus;
-use agent_runtime::agentbus::MessageNote;
+use agent_runtime::agentbus::{MessageNote, Reader};
 use agent_runtime::process::error_chain;
 
 use super::teams::Look;
@@ -191,39 +191,69 @@ impl Owner {
         self.look_at(&team);
     }
 
-    /// Wakes each noted solo task of `team_id` that waits, as the bus wakes a member: within
-    /// `limits.wake_ups_per_message` for the newest message. A noted task that is still at work stays noted, so that it is
-    /// woken when it goes to sleep before it read the message; one in any other status is forgotten: it left the state,
-    /// ended, or its next run starts after the message and reads it.
+    /// Wakes each noted solo task of `team_id` that waits while the bus still has unread messages for its session, as the
+    /// bus wakes a member: within `limits.wake_ups_per_message` for the newest message. A note stays while its task is at
+    /// work, so that the task is woken when it goes to sleep before it read the message, and while a wake-up is held or
+    /// the bus cannot be read, so that the next look tries again. A note is forgotten when its task read its messages,
+    /// left the state, joined a team with a coordinator, or is in any other status: its next run reads the message.
     ///
     /// # Errors
     /// [`OwnerError`] when the state is inconsistent.
     pub(super) async fn wake_solo_for_messages(&mut self, team_id: &TeamId, look: &mut Look) -> Result<(), OwnerError> {
-        let noted: Vec<(TaskId, Option<TaskStatus>)> = self
+        let state = &self.parts.state;
+        self.solo_messages.retain(|task| {
+            state.find_task(task).is_some_and(|found| {
+                found.team.crew().coordinator().is_none()
+                    && matches!(found.member.status(), TaskStatus::Waiting | TaskStatus::Running)
+            })
+        });
+        let waiting: Vec<(TaskId, AgentName)> = self
             .solo_messages
             .iter()
             .filter_map(|task| {
-                let found = self.parts.state.find_task(task);
-                match found {
-                    Some(found) if found.team.id() == team_id => Some((task.clone(), Some(found.member.status()))),
-                    Some(_) => None,
-                    None => Some((task.clone(), None)),
-                }
+                let found = self.parts.state.find_task(task)?;
+                (found.team.id() == team_id && found.member.status() == TaskStatus::Waiting)
+                    .then(|| (task.clone(), found.member.agent().name().to_owned()))
             })
-            .collect();
-        for (task, status) in noted {
-            match status {
-                Some(TaskStatus::Waiting) => {
+            .map(|(task, name)| name.parse().map(|agent| (task, agent)))
+            .collect::<Result<_, _>>()?;
+        for (task, agent) in waiting {
+            let reader = Reader {
+                agent: &agent,
+                team: team_id,
+                task: &task,
+            };
+            match self.parts.bus.unread_messages(reader).await {
+                Ok(unread) if unread.shown.is_empty() => {
                     self.solo_messages.remove(&task);
-                    self.wake_member(team_id, &task, look).await?;
                 }
-                Some(TaskStatus::Running) => {}
-                Some(_) | None => {
-                    self.solo_messages.remove(&task);
+                Ok(_) => {
+                    if self.wake_member(team_id, &task, look).await? == Wake::Queued {
+                        self.solo_messages.remove(&task);
+                    }
                 }
+                Err(error) => tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    team = %team_id,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "the unread messages of the solo task cannot be read from the bus: it is tried again at the next look"
+                ),
             }
         }
         Ok(())
+    }
+
+    /// The agent that holds `task` now, or `asked` when the task is gone. A shift or a swap hands a task, and the messages
+    /// to it, to another agent, so a message for the task goes to its holder, not to the agent that held it when it asked.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the holder's name in the state is not an agent's name.
+    pub(super) fn holder_or(&self, task: &TaskId, asked: &AgentName) -> Result<AgentName, OwnerError> {
+        match self.parts.state.find_task(task) {
+            Some(found) => Ok(found.member.agent().name().parse()?),
+            None => Ok(asked.clone()),
+        }
     }
 
     /// Reads the wake-up message, retaining its budget and reporting a bus failure once when lookup fails.
