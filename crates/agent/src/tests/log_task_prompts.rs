@@ -1,0 +1,216 @@
+//! `agent log --task`: the runs of one task in the `--show` views, and the prompts in the rows of a task.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use agent_core::cli::ActivityEvent;
+use agent_core::history::{
+    AgentIdentity, HowChosen, ItemText, MaxTextBytes, PlanEntry, Record, RoundOpening, RoundSubject, RunStart, RunWhy,
+    Step, TeamStart,
+};
+use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
+use agent_core::kinds::{CliKind, Role, Tier};
+use agent_core::state::{MergeMode, Timestamp};
+use agent_runtime::history::{HistoryDb, Store};
+
+use super::*;
+
+/// The task of the first run, and its prompt.
+const TASK_A: &str = "task-20261111-193001-k3x9";
+/// The task of the second run, and its prompt.
+const TASK_B: &str = "task-20261111-193002-k3x9";
+/// The team of both tasks.
+const TEAM: &str = "team-20261111-193001-t5m8";
+
+/// `seconds` after 19:30:00 UTC on 2026-11-11.
+fn at(seconds: i64) -> Timestamp {
+    let start: Timestamp = "2026-11-11T19:30:00Z".parse().unwrap();
+    Timestamp::from_utc(start.as_utc() + time::Duration::seconds(seconds)).unwrap()
+}
+
+/// The run `n` of `task` by `agent`, with `prompt` and one step.
+fn run_of(team: &TeamId, round: &RoundId, n: u32, task: &str, agent: &str, prompt: &str) -> Vec<Record> {
+    let run: RunId = format!("run-20261111-1930{n:02}-r7q2").parse().unwrap();
+    let task: TaskId = task.parse().unwrap();
+    vec![
+        Record::Run(Box::new(RunStart {
+            run: run.clone(),
+            team: team.clone(),
+            task,
+            at: at(i64::from(n) * 10),
+            agent: AgentIdentity {
+                name: agent.to_owned(),
+                tier: Tier::Normal,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: Role::Member,
+            rounds: vec![round.clone()],
+            why: RunWhy::Item {
+                item: "1.1".parse().unwrap(),
+            },
+            prompt: prompt.to_owned(),
+            worktree: "/work/tree".parse().unwrap(),
+            branch: "agents/dev-1/1".parse().unwrap(),
+            session: None,
+        })),
+        Record::Step(Box::new(Step {
+            run,
+            number: std::num::NonZeroU32::new(1).unwrap(),
+            at: at(i64::from(n) * 10 + 1),
+            event: ActivityEvent::Text(format!("step of run {n}")),
+        })),
+    ]
+}
+
+/// A home with a history of one team and two tasks, one run each: `PROMPT-A` by `dev-1`, `PROMPT-B` by `dev-2`.
+fn home_with_two_tasks() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let team: TeamId = TEAM.parse().unwrap();
+    let round: RoundId = "round-20261111-193001-q1w2".parse().unwrap();
+    let mut records = vec![
+        Record::Team(Box::new(TeamStart {
+            team: team.clone(),
+            at: at(0),
+            repo: "demo".to_owned(),
+            base_branch: "main".parse().unwrap(),
+            merge: MergeMode::Autopilot,
+            task_list: "Build.\n".to_owned(),
+            plan: vec![PlanEntry {
+                agent: "dev-1".parse().unwrap(),
+                position: std::num::NonZeroU32::new(1).unwrap(),
+                role: Role::Solo,
+                how: HowChosen::Named,
+            }],
+        })),
+        Record::Round(Box::new(RoundOpening {
+            round: round.clone(),
+            team: team.clone(),
+            at: at(1),
+            subject: RoundSubject::Item(ItemText {
+                item: "1.1".parse().unwrap(),
+                title: "Item 1".to_owned(),
+                description: "Do the thing.".to_owned(),
+                expected_result: None,
+                checks: None,
+            }),
+        })),
+    ];
+    records.extend(run_of(&team, &round, 1, TASK_A, "dev-1", "PROMPT-A\nsecond line of A"));
+    records.extend(run_of(&team, &round, 2, TASK_B, "dev-2", "PROMPT-B"));
+    let mut db = HistoryDb::open(&home.join("history.db"), MaxTextBytes::default()).unwrap();
+    db.write(&records).unwrap();
+    (dir, home)
+}
+
+/// Runs `agent` with `args` in the home and returns its status, standard output and standard error.
+fn agent(home: &Path, args: &[&str]) -> (ExitCode, String, String) {
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = run_in(
+        &Environment::new(Some(OsString::from(home))),
+        std::iter::once("agent").chain(args.iter().copied()),
+        &mut out,
+        &mut err,
+    )
+    .unwrap();
+    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+}
+
+#[test]
+fn show_prompts_with_task_alone_prints_only_that_task() {
+    let (_dir, home) = home_with_two_tasks();
+
+    let (code, out, err) = agent(&home, &["log", "--task", TASK_A, "--show", "prompts", "--json"]);
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.contains("PROMPT-A"), "{out}");
+    assert!(!out.contains("PROMPT-B"), "{out}");
+}
+
+#[test]
+fn show_prompts_with_team_and_task_prints_only_that_task() {
+    let (_dir, home) = home_with_two_tasks();
+
+    let (code, out, err) = agent(
+        &home,
+        &["log", "--team", TEAM, "--task", TASK_B, "--show", "prompts", "--json"],
+    );
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.contains("PROMPT-B"), "{out}");
+    assert!(!out.contains("PROMPT-A"), "{out}");
+}
+
+#[test]
+fn show_runs_with_agent_keeps_that_agents_runs() {
+    let (_dir, home) = home_with_two_tasks();
+
+    let (code, out, err) = agent(
+        &home,
+        &["log", "--team", TEAM, "--agent", "dev-2", "--show", "runs", "--json"],
+    );
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.contains(TASK_B), "{out}");
+    assert!(!out.contains(TASK_A), "{out}");
+}
+
+#[test]
+fn show_with_an_unknown_task_exits_3() {
+    let (_dir, home) = home_with_two_tasks();
+    let unknown = "task-20990101-000000-zzzz";
+
+    let (code, out, err) = agent(&home, &["log", "--task", unknown, "--show", "prompts"]);
+
+    assert_eq!((code, out.as_str()), (ExitCode::from(3), ""));
+    assert!(
+        err.contains(&format!("no run of task {unknown} in the history")),
+        "{err}"
+    );
+}
+
+#[test]
+fn rows_with_prompts_print_the_prompt_after_the_run_start() {
+    let (_dir, home) = home_with_two_tasks();
+
+    let (code, out, err) = agent(&home, &["log", "--task", TASK_A, "--prompts", "--utc"]);
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    let lines: Vec<&str> = out.lines().collect();
+    let started = lines
+        .iter()
+        .position(|line| line.contains("started by") && line.contains(TASK_A))
+        .unwrap_or_else(|| panic!("no start line: {out}"));
+    assert_eq!(lines.get(started + 1), Some(&"    PROMPT-A"), "{out}");
+    assert_eq!(lines.get(started + 2), Some(&"    second line of A"), "{out}");
+    assert_eq!(out.matches("PROMPT-A").count(), 1, "{out}");
+    assert!(!out.contains("PROMPT-B"), "{out}");
+}
+
+#[test]
+fn rows_without_prompts_are_unchanged() {
+    let (_dir, home) = home_with_two_tasks();
+
+    let (code, out, err) = agent(&home, &["log", "--task", TASK_A, "--utc"]);
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    assert!(out.contains("started by"), "{out}");
+    assert!(!out.contains("PROMPT-A"), "{out}");
+}
+
+#[test]
+fn show_prompts_of_team_without_task_is_unchanged() {
+    let (_dir, home) = home_with_two_tasks();
+
+    let (code, out, err) = agent(&home, &["log", "--team", TEAM, "--show", "prompts", "--json"]);
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    assert_eq!(out.lines().count(), 2, "{out}");
+    assert!(out.contains("PROMPT-A") && out.contains("PROMPT-B"), "{out}");
+}
