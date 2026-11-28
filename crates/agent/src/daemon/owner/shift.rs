@@ -199,7 +199,7 @@ impl Owner {
         }
 
         if let Err(error) = self.hand_task_over(task, candidate, &held, Choice::Human, Trouble::Shift, now) {
-            if matches!(error, OwnerError::HandOver { .. }) {
+            if !matches!(error, OwnerError::HandOver { .. }) {
                 return Err(error);
             }
             tracing::warn!(task = %task, agent = %candidate, error = %error_chain(&error), "lead shift refused; retaining the current holder");
