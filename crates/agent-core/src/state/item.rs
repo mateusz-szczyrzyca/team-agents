@@ -1005,6 +1005,27 @@ impl CheckedMut<'_, ItemProgress> {
         .into())
     }
 
+    /// Completes an item whose pull request was merged on GitHub while in review or fixing.
+    ///
+    /// # Errors
+    /// [`AdvanceError::Transition`] when the item is in any other phase than [`ItemPhase::InReview`] or [`ItemPhase::Fixing`].
+    pub fn complete_merged_by_human(&mut self, pr: &PullRequest, at: Timestamp) -> Result<(), AdvanceError> {
+        let from = self.value.phase.kind();
+        if matches!(self.value.phase, ItemPhase::InReview { .. } | ItemPhase::Fixing { .. }) {
+            self.value.phase = ItemPhase::Done {
+                completion: Completion::Merged { pr: pr.clone(), at },
+            };
+            Ok(())
+        } else {
+            Err(InvalidAdvance {
+                item: self.value.id,
+                from,
+                to: PhaseKind::Done,
+            }
+            .into())
+        }
+    }
+
     /// Enables numbered findings for a newly opened pull request.
     pub fn start_findings(&mut self) {
         self.value.findings = Some(Findings::default());

@@ -5,9 +5,14 @@ use std::num::NonZeroU32;
 
 use crate::decide::rejection::Rejections;
 use crate::ids::AgentName;
-use crate::ids::{BranchName, ItemId, TaskId};
+use crate::ids::{BranchName, InvestigatorName, ItemId, TaskId};
+use crate::state::checked::CheckedMut;
 use crate::state::fixtures::{assert_refused, at};
-use crate::state::{ItemPhase, ItemProgress, Rejection, RejectionError, State, Timestamp};
+use crate::state::{
+    AdvanceError, Completion, InvalidAdvance, ItemPhase, ItemProgress, PhaseKind, PrNumber, PullRequest, Rejection,
+    RejectionError, Review, ReviewOutcome, State, Timestamp,
+};
+use crate::status::ReviewVerdict;
 use crate::task_list::ItemMark;
 
 /// The item these tests count the rejections of.
@@ -179,5 +184,89 @@ fn a_state_written_before_the_count_loads_and_counts_from_zero() {
     for progress in team.items() {
         assert_eq!(progress.counted_rejections(5), Rejections::none(5));
         assert_eq!(progress.rejections(), None);
+    }
+}
+
+#[test]
+fn complete_merged_by_human_refuses_pending_in_progress_approved_done() {
+    let pr = PullRequest {
+        number: PrNumber::new(NonZeroU32::new(7).unwrap()),
+        branch: "agents/codex-1/item-1-1".parse().unwrap(),
+        opened_at: when(1),
+    };
+    let approved_reviews = vec![
+        Review {
+            reviewer: "inv-1".parse::<InvestigatorName>().unwrap(),
+            task: "task-20261120-144102-r7q2".parse().unwrap(),
+            requested_at: when(1),
+            outcome: ReviewOutcome::Submitted {
+                verdict: ReviewVerdict::Approve,
+                at: when(2),
+            },
+        },
+        Review {
+            reviewer: "inv-2".parse::<InvestigatorName>().unwrap(),
+            task: "task-20261120-144103-r7q2".parse().unwrap(),
+            requested_at: when(1),
+            outcome: ReviewOutcome::Submitted {
+                verdict: ReviewVerdict::Approve,
+                at: when(2),
+            },
+        },
+    ];
+
+    let mut approved = working();
+    approved
+        .advance(ItemPhase::InReview {
+            pr: pr.clone(),
+            reviews: approved_reviews.clone(),
+        })
+        .unwrap();
+    approved
+        .advance(ItemPhase::Approved {
+            pr: pr.clone(),
+            reviews: approved_reviews.clone(),
+        })
+        .unwrap();
+
+    let mut done = working();
+    done.advance(ItemPhase::InReview {
+        pr: pr.clone(),
+        reviews: approved_reviews.clone(),
+    })
+    .unwrap();
+    done.advance(ItemPhase::Approved {
+        pr: pr.clone(),
+        reviews: approved_reviews,
+    })
+    .unwrap();
+    done.advance(ItemPhase::Done {
+        completion: Completion::Merged {
+            pr: pr.clone(),
+            at: when(5),
+        },
+    })
+    .unwrap();
+
+    let cases = [
+        (ItemProgress::new(item(), ItemMark::Open), PhaseKind::Pending),
+        (working(), PhaseKind::InProgress),
+        (approved, PhaseKind::Approved),
+        (done, PhaseKind::Done),
+    ];
+
+    for (mut progress, kind) in cases {
+        let mut handle = CheckedMut::new(&mut progress);
+        let err = handle
+            .complete_merged_by_human(&pr, when(10))
+            .expect_err("non-review/fixing phase must be refused");
+        assert_eq!(
+            err,
+            AdvanceError::Transition(InvalidAdvance {
+                item: item(),
+                from: kind,
+                to: PhaseKind::Done,
+            })
+        );
     }
 }

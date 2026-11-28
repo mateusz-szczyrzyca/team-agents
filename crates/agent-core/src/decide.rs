@@ -29,6 +29,7 @@ pub mod ladder;
 pub mod last_step;
 pub mod limit;
 pub mod merge_refusal;
+pub mod merged_pull;
 pub mod no_tool_call;
 pub mod opinion;
 pub mod outcome;
