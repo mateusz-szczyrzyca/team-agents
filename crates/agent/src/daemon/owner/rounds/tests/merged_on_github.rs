@@ -250,6 +250,10 @@ async fn a_pr_read_failure_leaves_the_item_in_review_and_retries() {
 }
 
 /// Exercises publication after GitHub ends a PR, with the scheduler held between looks.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the end-to-end publication fixture keeps scheduler control and side-effect assertions together"
+)]
 async fn ended_fix_publication(merged: bool) -> Vec<agent_core::log::LogEntry> {
     use super::publish::{Attempt, Site};
     use super::rig::git;
