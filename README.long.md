@@ -1058,7 +1058,9 @@ VS Code server discovery skips plain files beside builds (such as `cli/servers/l
 With a `github_token` in `secrets.toml` the daemon runs the autopilot: when an item's branch has a green gate it opens the pull
 request, `[review] min_first_full_reviews` investigators from outside the team review it (default `2`). The harness publishes
 the passing gated commit directly to the pull request branch without switching worktree branches; agents do not switch
-branches in their worktree. All their approvals merge it and start the next item. Set the key in `agents.toml`, for example:
+branches in their worktree. All their approvals merge it and start the next item. A pull request merged on GitHub by
+a human while in review or during a fix pass also completes its items, closes their rounds as merged, and announces
+the merge. A pull request closed on GitHub without being merged is left in its phase. Set the key in `agents.toml`, for example:
 
 ```toml
 [review]

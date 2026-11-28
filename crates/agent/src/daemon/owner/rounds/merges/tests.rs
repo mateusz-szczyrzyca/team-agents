@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use agent_core::state::{ItemPhase, MergeMode};
+use agent_core::state::{ItemPhase, MergeMode, State};
 use agent_runtime::autopilot_prompts::AutopilotPrompts;
 use agent_runtime::checks_prompts::ChecksPrompts;
 use agent_runtime::settings::Settings;
@@ -99,4 +99,22 @@ async fn merge_delivery_waits_for_durable_completion_and_restart_does_not_repeat
         .await
         .unwrap();
     assert!(matches!(deliveries.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+}
+
+#[tokio::test]
+async fn poll_throttling_delays_subsequent_checks_until_poll_interval_passes() {
+    let state = State::default();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let team = crate::fixtures::team_id(1);
+    let pr = PullRequest {
+        number: agent_core::state::PrNumber::new(std::num::NonZeroU32::new(1).unwrap()),
+        branch: "agents/claude-1/task-1".parse().unwrap(),
+        opened_at: at(0),
+    };
+    let t0 = at(100);
+    assert!(owner.merged_due(&team, &pr, t0));
+    assert!(!owner.merged_due(&team, &pr, at(110)));
+    assert!(!owner.merged_due(&team, &pr, at(129)));
+    assert!(owner.merged_due(&team, &pr, at(131)));
 }
