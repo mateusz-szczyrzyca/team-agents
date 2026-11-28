@@ -316,3 +316,42 @@ fn format_span_formats_hours_and_minutes_correctly() {
     assert_eq!(format_span(120), "2h");
     assert_eq!(format_span(150), "2h30m");
 }
+
+#[test]
+fn solo_shift_skips_its_own_idle_reviewer() {
+    let mut state = setup(true, true);
+    state.add_reviewer(&team_id(1), member(5, inv("inv-codex"))).unwrap();
+    let replacements = [agent("codex-1"), agent("inv-codex"), agent("gemini-1")];
+    assert_eq!(
+        shift_target(
+            &task(1),
+            state.team(&team_id(1)).unwrap(),
+            &state,
+            &ShiftLimits {
+                lead_shift_minutes: 120,
+                now: at(7200),
+                replacement_agents: &replacements
+            }
+        ),
+        ShiftCheck::To(agent("gemini-1"))
+    );
+}
+
+#[test]
+fn paused_member_is_skipped_for_the_next_free_member() {
+    let mut state = setup(false, true);
+    busy(&mut state, 2);
+    let mut member = state.find_task_mut(&task(2)).unwrap().1;
+    member.end_run(at(1), RunEnd::Stopped).unwrap();
+    member.transition(TaskStatus::Paused).unwrap();
+    assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::To(agent("gemini-1")));
+    assert_eq!(state.find_task(&task(1)).unwrap().member.status(), TaskStatus::Running);
+}
+
+#[test]
+fn stopped_and_failed_leads_are_not_shifted() {
+    for status in [TaskStatus::Stopped, TaskStatus::Failed] {
+        let state = inactive(status);
+        assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::NotDue);
+    }
+}

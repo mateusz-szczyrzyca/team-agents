@@ -507,3 +507,64 @@ async fn shift_keeps_idle_members_waiting_and_moves_bus_lead() {
     assert_eq!(bus["teams"][team.as_str()]["lead"], "claude-2");
     rig.stop().await.unwrap();
 }
+
+/// A paused member is not a rotation target; the running lead trades with C instead.
+#[tokio::test]
+async fn paused_b_is_skipped_and_c_takes_the_running_lead() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "sleep,integrate,hold"),
+            normal("claude-2", "commit-clean,hold"),
+            normal("claude-3", "sleep,hold"),
+            investigator("inv-r1", CHANGES_ONCE),
+            investigator("inv-r2", APPROVE),
+        ],
+        5,
+        true,
+    )
+    .await;
+    configure(&rig, "[limits]\nidle_team_minutes = 0\nlead_shift_minutes = 120\n");
+    rig.wake_sleeping_teams();
+    rig.start().await;
+    let (_, tasks) = rig
+        .run(
+            &["claude-1", "claude-2", "claude-3"],
+            ONE,
+            MergeMode::NoMerge,
+            Some("claude-1"),
+        )
+        .await;
+    rig.item_where("1.1", "pull request in fix pass", |phase| {
+        matches!(phase, ItemPhase::Fixing { .. })
+    })
+    .await;
+    rig.prompt(&tasks[0], 3).await;
+    let mut connection = Connection::connect(&rig.home.socket_file()).await.unwrap();
+    let reply = connection
+        .request(
+            Client::Cli,
+            Command::Pause(agent_core::protocol::ControlRequest {
+                target: agent_core::protocol::Target::Task(tasks[1].clone()),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![tasks[1].clone()]
+        }
+    );
+    rig.status_is(&tasks[1], TaskStatus::Paused).await;
+    rig.advance_history_days(1);
+    let state = rig
+        .state_where("C holds the coordinator task", |state| {
+            holder(state, &tasks[0]) == "claude-3"
+        })
+        .await;
+    assert_eq!(holder(&state, &tasks[1]), "claude-2");
+    assert_eq!(holder(&state, &tasks[2]), "claude-1");
+    assert_ne!(state.find_task(&tasks[0]).unwrap().member.status(), TaskStatus::Stopped);
+    assert!(rig.prompt(&tasks[0], 4).await.contains("`shift`:"));
+    rig.stop().await.unwrap();
+}

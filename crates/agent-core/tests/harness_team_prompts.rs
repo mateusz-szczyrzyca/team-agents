@@ -138,3 +138,12 @@ mod harness_team_prompts {
         }
     }
 }
+
+#[test]
+fn coordination_shift_announcement_is_in_the_catalog() {
+    assert!(
+        agent_core::prompt::TeamPrompt::ALL
+            .iter()
+            .any(|id| id.spec().path() == "harness/team/coordination-shift.md")
+    );
+}
