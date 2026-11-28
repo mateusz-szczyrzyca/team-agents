@@ -11,6 +11,8 @@ use super::{Audience, PromptSpec};
 /// Every text of a team's life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TeamPrompt {
+    /// Announces the new holders after a coordinator and member trade tasks.
+    CoordinationShift,
     /// What the first run of a team's member is told about the team: who is in it, its branch, how it talks to the others.
     Context,
     /// A member asks its coordinator to submit a split proposal.
@@ -146,6 +148,7 @@ pub enum TeamPrompt {
 impl TeamPrompt {
     /// Every text of the catalog.
     pub const ALL: &'static [Self] = &[
+        Self::CoordinationShift,
         Self::DeliveryClosed,
         Self::ItemHandedOver,
         Self::Context,
@@ -262,6 +265,11 @@ impl TeamPrompt {
 
             Self::SplitUnreadable => PromptSpec::new("harness/team/split-unreadable.md", Audience::Model, &["part"]),
 
+            Self::CoordinationShift => PromptSpec::new(
+                "harness/team/coordination-shift.md",
+                Audience::Model,
+                &["new_holder", "coordinator_task", "old_holder", "member_task"],
+            ),
             Self::DeliveryClosed => {
                 PromptSpec::new("harness/team/bus-delivery-closed.md", Audience::Model, &["item", "pr"])
             }

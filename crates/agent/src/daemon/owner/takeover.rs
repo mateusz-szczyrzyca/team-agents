@@ -6,7 +6,7 @@ use agent_core::decide::busy::{self, Availability, Decision, Offer, TaskWait, Wa
 use agent_core::decide::ladder::Trouble;
 use agent_core::decide::replacement::{Activity, Candidate, Handover, ReplacementMode, choose};
 use agent_core::history::CheckpointCause;
-use agent_core::ids::{AgentName, ItemId, TaskId};
+use agent_core::ids::{AgentName, ItemId, TaskId, TeamId};
 use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::state::{Choice, ItemPhase, Participant, Team, Timestamp};
 use agent_core::status::TaskStatus;
@@ -239,26 +239,7 @@ impl Owner {
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
         let team_id = found.team.id().clone();
         let role = found.role;
-        let items: Vec<(ItemId, agent_core::ids::BranchName)> = self
-            .parts
-            .state
-            .team(&team_id)
-            .map(|team| {
-                team.items()
-                    .iter()
-                    .filter_map(|progress| match progress.phase() {
-                        ItemPhase::InProgress { assignee, branch } | ItemPhase::Fixing { assignee, branch, .. } => {
-                            (assignee.as_str() == held.name()).then(|| (progress.id(), branch.clone()))
-                        }
-                        // An item nobody works on, or one under review or finished, is not the task's to carry.
-                        ItemPhase::Pending
-                        | ItemPhase::InReview { .. }
-                        | ItemPhase::Approved { .. }
-                        | ItemPhase::Done { .. } => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let items = self.handover_items(&team_id, held);
         self.parts
             .state
             .hand_over_task_as(task, holder, choice, at)
@@ -271,11 +252,31 @@ impl Owner {
                 .state
                 .record_pending_team_replace(team_id.clone(), held.agent_name(), name.clone());
         }
+        self.reassign_handover_items(&team_id, task, name, items)?;
+        // The new agent's own session: no session of the agent before it is resumed, the next run is briefed, and the bad
+        // runs before the hand-over are not counted against it; no new session of the task's agent is counted. A task
+        // without a run has no session to resume either, so its next run is a first one all the same.
+        let begun = self.parts.state.begin_holder_session(task, trouble, at)?;
+        if !begun {
+            tracing::debug!(task = %task, "a task handed over before any run of it begins no session");
+        }
+        self.queue_for_task(task, CheckpointCause::HolderChanged);
+        Ok(())
+    }
+
+    /// Moves captured items to the new holder after either a hand-over or a task trade.
+    pub(super) fn reassign_handover_items(
+        &mut self,
+        team_id: &TeamId,
+        task: &TaskId,
+        name: &AgentName,
+        items: Vec<(ItemId, agent_core::ids::BranchName)>,
+    ) -> Result<(), OwnerError> {
         // The items follow the task: the agent that took it over holds them, on the branches they were on.
         let mut team = self
             .parts
             .state
-            .team_mut(&team_id)
+            .team_mut(team_id)
             .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
         for (id, branch) in items {
             team.item_mut(id)
@@ -290,14 +291,6 @@ impl Owner {
                     source,
                 })?;
         }
-        // The new agent's own session: no session of the agent before it is resumed, the next run is briefed, and the bad
-        // runs before the hand-over are not counted against it; no new session of the task's agent is counted. A task
-        // without a run has no session to resume either, so its next run is a first one all the same.
-        let begun = self.parts.state.begin_holder_session(task, trouble, at)?;
-        if !begun {
-            tracing::debug!(task = %task, "a task handed over before any run of it begins no session");
-        }
-        self.queue_for_task(task, CheckpointCause::HolderChanged);
         Ok(())
     }
 
