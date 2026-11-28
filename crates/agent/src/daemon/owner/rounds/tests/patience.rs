@@ -36,8 +36,13 @@ impl Patience {
     /// Why a wait begun at `started`, whose daemon last showed progress at `last_progress`, has to give up at `now`;
     /// `None` while it may go on. The ceiling is told first: it is the bound that no progress renews.
     pub(super) fn expired(&self, started: Instant, last_progress: Instant, now: Instant) -> Option<Expiry> {
-        let _ = (started, last_progress, now);
-        None
+        if now.saturating_duration_since(started) >= self.ceiling {
+            Some(Expiry::Ceiling)
+        } else if now.saturating_duration_since(last_progress) >= self.idle {
+            Some(Expiry::NoProgress)
+        } else {
+            None
+        }
     }
 }
 
@@ -87,7 +92,17 @@ impl Watch {
 
     /// Looks at the files at `now` and returns when the daemon last showed progress.
     pub(super) fn poll(&mut self, now: Instant) -> Instant {
-        let _ = now;
+        let mut changed = false;
+        for (path, before) in &mut self.files {
+            let now_look = look_at(path);
+            if now_look != *before {
+                *before = now_look;
+                changed = true;
+            }
+        }
+        if changed {
+            self.last_progress = now;
+        }
         self.last_progress
     }
 }
