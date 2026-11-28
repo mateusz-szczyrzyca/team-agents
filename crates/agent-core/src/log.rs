@@ -254,6 +254,8 @@ pub enum LogEvent {
     /// The harness was to publish an item's branch while the lead's worktree had another branch out and no gate had passed at
     /// the tip of the item's branch: nothing was pushed, and the lead was sent back to switch and run the gate.
     PublishOffBranch,
+    /// Publication stopped because GitHub reports that the pull request is merged or closed.
+    PublishSkipped,
     /// An investigator starts a new task for a queued request.
     InvestigationStarted,
     /// The investigator's complete answer is delivered to the requester.
@@ -326,7 +328,8 @@ impl LogEvent {
             | Self::CheckpointFailed
             | Self::FindingsUnavailable
             | Self::HistoryRecordIncomplete => LogLevel::Warn,
-            Self::TeamChanged
+            Self::PublishSkipped
+            | Self::TeamChanged
             | Self::FindingsShown
             | Self::RunNoToolRetry
             | Self::TeamRemoved
