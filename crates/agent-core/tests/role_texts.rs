@@ -49,3 +49,19 @@ fn solo_worker_and_reviewer_role_texts_contain_the_findings_paragraph() {
         );
     }
 }
+
+/// What the solo role text says about investigators: a solo task has nobody else to ask, so a technical question goes
+/// to an investigator before it goes to the human.
+const SOLO_INVESTIGATOR_FIRST: [&str; 3] = [
+    "`request_investigation`",
+    "Before you write a questions file for the human about a technical matter",
+    "say in the question what the investigator answered",
+];
+
+#[test]
+fn the_solo_role_text_asks_an_investigator_before_the_human() {
+    let text = ROLE_TEXTS.iter().find(|(n, _)| *n == "role-solo.md").map(|(_, t)| *t).unwrap();
+    for phrase in SOLO_INVESTIGATOR_FIRST {
+        assert!(text.contains(phrase), "role-solo.md does not say: {phrase}");
+    }
+}

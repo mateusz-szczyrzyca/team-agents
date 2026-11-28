@@ -75,6 +75,43 @@ async fn a_members_request_is_answered_by_the_free_investigator_and_the_member_i
 }
 
 #[tokio::test]
+async fn a_solo_request_is_answered_by_the_free_investigator_and_the_solo_is_woken() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-solo", "inv-add:How to solve this problem?,done"),
+            investigator("inv-r1", "inv-done:Here is the answer for the solo task"),
+            investigator("inv-r2", "inv-done:Here is the answer for the solo task"),
+        ],
+        1,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-solo"], ONE, MergeMode::Autopilot, None).await;
+
+    rig.state_where("investigator task is Done", |state| {
+        let Some(team_st) = state.team(&team) else {
+            return false;
+        };
+        team_st
+            .reviewers()
+            .iter()
+            .any(|m| m.role() == Some(Role::Investigator) && m.status() == TaskStatus::Done)
+    })
+    .await;
+    rig.wait_for("solo ran again after being woken", || rig.runs(&tasks[0]) >= 2)
+        .await;
+
+    rig.stop().await.unwrap();
+
+    let bus_state_text = std::fs::read_to_string(rig.home.root().join("bus/state.json")).unwrap();
+    let bus_state: serde_json::Value = serde_json::from_str(&bus_state_text).unwrap();
+    assert_eq!(bus_state["investigations"]["1"]["status"], "done");
+    let messages = std::fs::read_to_string(rig.home.root().join("bus/messages.jsonl")).unwrap();
+    assert!(messages.contains("Here is the answer for the solo task"), "{messages}");
+}
+
+#[tokio::test]
 async fn the_investigators_worktree_is_detached_at_the_requesters_tip() {
     let mut rig = Rig::new(
         &[
