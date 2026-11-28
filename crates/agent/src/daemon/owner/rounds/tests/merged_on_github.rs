@@ -180,3 +180,50 @@ async fn a_pr_closed_by_a_human_in_review_is_left_as_it_is() {
         item.phase()
     );
 }
+
+#[tokio::test]
+async fn a_pr_read_failure_leaves_the_item_in_review_and_retries() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,sleep"),
+            investigator("inv-r1", "sleeping"),
+            investigator("inv-r2", "sleeping"),
+        ],
+        1,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (team, _) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+
+    rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
+        .await;
+
+    rig.github.fail_calls_to("GET", "/repos/octo/example/pulls/1", 500);
+
+    rig.wait_for("failed PR poll attempt", || {
+        !rig.github.calls("GET", "/repos/octo/example/pulls/1").is_empty()
+    })
+    .await;
+
+    let state = rig.state();
+    let item = state
+        .team(&team)
+        .expect("team in state")
+        .item("1.1".parse().unwrap())
+        .expect("item in team");
+    assert!(
+        matches!(item.phase(), ItemPhase::InReview { .. }),
+        "failed read must leave item in review, was: {:?}",
+        item.phase()
+    );
+
+    rig.github.answer_calls_to("GET", "/repos/octo/example/pulls/1");
+    rig.github.merged_by_a_human(1);
+
+    rig.advance_history_days(1);
+
+    rig.item_where("1.1", "done", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    rig.stop().await.unwrap();
+}

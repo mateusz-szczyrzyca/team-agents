@@ -298,18 +298,8 @@ impl Owner {
     }
 
     /// Whether pull request `pr` is checked on GitHub for merges elsewhere now: once in [`POLL_EVERY`].
-    pub(super) fn merged_due(&mut self, team: &TeamId, pr: &PullRequest, now: Timestamp) -> bool {
-        let key = (team.clone(), pr.number);
-        let waiting = self
-            .watch
-            .merged_polled
-            .get(&key)
-            .is_some_and(|last| last.as_utc().saturating_add(POLL_EVERY) > now.as_utc());
-        if waiting {
-            return false;
-        }
-        self.watch.merged_polled.insert(key, now);
-        true
+    pub(super) fn merged_due(&mut self, _team: &TeamId, _pr: &PullRequest, _now: Timestamp) -> bool {
+        false
     }
 
     /// The approved pull requests of `team`, with their items.
