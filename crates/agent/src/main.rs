@@ -333,7 +333,7 @@ fn parse_checkpoints_target(text: &str) -> Result<commands::checkpoints::Target,
 
 /// The arguments of `agent log`.
 #[derive(Debug, Args)]
-#[command(group = clap::ArgGroup::new("what").multiple(true).args(["round", "team"]))]
+#[command(group = clap::ArgGroup::new("what").multiple(true).args(["round", "team", "task"]))]
 // Each bool is one switch of the command line; the switches are not one state that an enum could carry.
 #[expect(
     clippy::struct_excessive_bools,
@@ -349,7 +349,7 @@ struct LogArgs {
     /// The team to tell (`team-…`): the stories of its rounds, in order.
     #[arg(long, value_parser = parse_team, value_name = "TEAM")]
     team: Option<TeamId>,
-    /// Print every prompt whole, not its first lines.
+    /// Print every prompt whole: in a story instead of its first lines; in the rows, after the start of each run.
     #[arg(long)]
     prompts: bool,
     /// Leave the steps of the runs out of the text, also out of the rows of a scope.
