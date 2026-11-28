@@ -128,6 +128,24 @@ impl Pulls {
     }
 }
 
+/// When each PR of an in-review or fixing item was last checked on GitHub for merges elsewhere.
+#[derive(Debug, Default)]
+pub(super) struct MergedPolled(pub(super) HashMap<(TeamId, PrNumber), Timestamp>);
+
+impl std::ops::Deref for MergedPolled {
+    type Target = HashMap<(TeamId, PrNumber), Timestamp>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for MergedPolled {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
 /// What the autopilot remembers between two looks and the state does not keep: when to try again, and what the human has
 /// been told.
 #[derive(Debug, Default)]
@@ -148,6 +166,8 @@ pub(super) struct PullWatch {
     delivery_polled: HashMap<agent_core::ids::RoundId, Timestamp>,
     /// When each approved pull request was last looked at, so that one that waits is not asked about at every look.
     polled: HashMap<(TeamId, PrNumber), Timestamp>,
+    /// When each PR of an in-review or fixing item was last checked on GitHub for merges elsewhere.
+    merged_polled: Box<MergedPolled>,
     /// The gates the harness runs or ran by itself for the leads that were done without one.
     own_gates: HashMap<TaskId, publish::OwnGate>,
     /// How many times in a row the lead of each team was woken because the whole team slept.
@@ -554,6 +574,7 @@ impl Owner {
         self.take_held_verdicts(team).await?;
         self.advance_merge_conflicts(&pulls, team, look, now).await?;
         self.merge_approved(&pulls, team, look).await?;
+        Box::pin(self.complete_merged_elsewhere(&pulls, team, look)).await?;
         self.poll_deliveries(&pulls, team, look).await?;
         self.read_fix_responses(&pulls, team, look).await?;
         self.replace_silent_opinions(&pulls, team, Timestamp::now(&self.parts.clock)?)
@@ -847,6 +868,9 @@ mod history_stories_tests;
 #[cfg(test)]
 #[path = "rounds/tests/merge_conflict.rs"]
 mod merge_conflict_tests;
+#[cfg(test)]
+#[path = "rounds/tests/merged_on_github.rs"]
+mod merged_on_github_tests;
 #[cfg(test)]
 #[path = "rounds/tests/provider_wait.rs"]
 mod provider_wait_tests;

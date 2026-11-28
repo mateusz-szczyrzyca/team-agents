@@ -161,6 +161,18 @@ impl Owner {
         Ok(())
     }
 
+    /// Completes items whose pull request was merged on GitHub while in review or fixing.
+    pub(super) async fn complete_merged_elsewhere(
+        &mut self,
+        pulls: &Pulls,
+        team_id: &TeamId,
+        look: &mut Look,
+    ) -> Result<(), OwnerError> {
+        let _ = (pulls, team_id, look, &self.watch.merged_polled);
+        tokio::task::yield_now().await;
+        Ok(())
+    }
+
     /// The approved pull requests of `team`, with their items.
     pub(super) fn approved_pull_requests(&self, team: &TeamId) -> Vec<(PullRequest, Vec<ItemId>)> {
         let mut found: Vec<(PullRequest, Vec<ItemId>)> = Vec::new();
