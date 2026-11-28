@@ -33,7 +33,7 @@ use crate::daemon::merge::count;
 
 /// Why what the autopilot adds to a prompt cannot be made.
 #[derive(Debug, thiserror::Error)]
-pub(in crate::daemon::owner) enum SectionError {
+pub(crate) enum SectionError {
     /// A refused answer cannot be described.
     #[error("cannot render refused answer diagnostics")]
     Response(#[from] super::responses::ResponseTextError),
@@ -599,38 +599,35 @@ async fn fix_pass_text(
     let Some((progress, branch, pr)) = fixing_item(found) else {
         return Ok(None);
     };
-    let passes = progress.fix_passes().len();
-    let findings_file = ctx.home.fix_pass_findings_file_of(found.member.task(), passes);
+    let passes = progress.completed_review_passes();
+    let findings_file = ctx
+        .home
+        .fix_pass_findings_file_of(found.member.task(), pr.number, passes);
+    let Some(asked) = progress.fix_passes().last() else {
+        return Ok(None);
+    };
+    let findings = findings_block(ctx, texts, progress, asked, pr.number).await?;
+    keep_findings_file(&findings_file, &findings).await;
     if let Some(correction) = progress
         .findings()
         .and_then(|l| l.disputes())
         .and_then(|d| d.correction.as_ref())
     {
-        // A pass begun by an older daemon has no file: it is written from what the state holds, and then named.
-        if let Some(asked) = progress.fix_passes().last() {
-            ensure_findings_file(ctx, texts, progress, asked, pr.number, &findings_file).await?;
-        }
         return Ok(Some(named_findings_file(texts, correction.clone(), &findings_file)?));
     }
-    let Some(asked) = progress.fix_passes().last() else {
-        return Ok(None);
-    };
     let asked_at = asked.requested_by.iter().map(|request| request.requested_at).max();
     if woken && asked_at.is_some_and(|at| found.member.runs().iter().any(|run| run.started_at() >= at)) {
         let values = Variables::new()
             .with("pr", pr.number.to_string())?
             .with("pass", passes.to_string())?;
         let open = texts.render(AutopilotPrompt::ReviewFixPassOpen, &values)?;
-        ensure_findings_file(ctx, texts, progress, asked, pr.number, &findings_file).await?;
+        let open = format!("{}\n\n{}", open.trim_end(), findings.trim_end());
         return Ok(Some(named_findings_file(
             texts,
             open.trim_end().to_owned(),
             &findings_file,
         )?));
     }
-    let findings = findings_block(ctx, texts, progress, asked, pr.number).await?;
-    // The same text goes to a file the prompts of the pass name: a lead that has lost it reads it again.
-    keep_findings_file(&findings_file, &findings).await;
     let values = Variables::new()
         .with("pr", pr.number.to_string())?
         .with("pass", passes.to_string())?
@@ -687,20 +684,21 @@ async fn keep_findings_file(file: &std::path::Path, findings: &str) {
     }
 }
 
-/// Writes the findings file of the pass when it is not there: a pass begun by a daemon that kept none.
-async fn ensure_findings_file(
+/// Refreshes the selected pass before response validation can release a correction run.
+pub(super) async fn keep_response_findings(
     ctx: &Context<'_>,
     texts: &AutopilotPrompts,
-    progress: &ItemProgress,
-    asked: &agent_core::state::FixPass,
-    pr: PrNumber,
-    file: &std::path::Path,
+    found: &TaskRef<'_>,
 ) -> Result<(), SectionError> {
-    if file.is_file() {
-        return Ok(());
+    if let Some((progress, _, pr)) = fixing_item(found)
+        && let Some(asked) = progress.fix_passes().last()
+    {
+        let findings = findings_block(ctx, texts, progress, asked, pr.number).await?;
+        let file =
+            ctx.home
+                .fix_pass_findings_file_of(found.member.task(), pr.number, progress.completed_review_passes());
+        keep_findings_file(&file, &findings).await;
     }
-    let findings = findings_block(ctx, texts, progress, asked, pr).await?;
-    keep_findings_file(file, &findings).await;
     Ok(())
 }
 

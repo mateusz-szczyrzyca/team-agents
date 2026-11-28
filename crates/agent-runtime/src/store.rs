@@ -233,8 +233,8 @@ impl Home {
     /// task's directory. Each pass has a file of its own, so that a pass whose file could not be written never points to the
     /// findings of the one before.
     #[must_use]
-    pub fn fix_pass_findings_file_of(&self, task: &TaskId, pass: usize) -> PathBuf {
-        self.task_dir(task).join(format!("fix-pass-{pass}-findings.md"))
+    pub fn fix_pass_findings_file_of(&self, task: &TaskId, pr: PrNumber, pass: usize) -> PathBuf {
+        self.task_dir(task).join(format!("fix-pass-{pass}-pr{pr}-findings.md"))
     }
 
     /// Reads findings of `pr` and its review `pass`, falling back to the older task-wide name.
@@ -243,12 +243,19 @@ impl Home {
     /// Returns [`crate::text_file::TextFileError`] if the file cannot be read within `limit` bytes.
     pub async fn read_fix_pass_findings(
         &self,
-        _task: &TaskId,
-        _pr: PrNumber,
-        _pass: usize,
-        _limit: usize,
+        task: &TaskId,
+        pr: PrNumber,
+        pass: usize,
+        limit: usize,
     ) -> Result<Option<crate::text_file::TextFile>, crate::text_file::TextFileError> {
-        Ok(None)
+        let path = self.fix_pass_findings_file_of(task, pr, pass);
+        match crate::text_file::read_text_file(&path, limit).await? {
+            Some(file) => Ok(Some(file)),
+            None => {
+                let legacy = self.task_dir(task).join(format!("fix-pass-{pass}-findings.md"));
+                crate::text_file::read_text_file(&legacy, limit).await
+            }
+        }
     }
 
     /// The report of the review of pull request `pr` that `task` gave after `pass` fix passes, in the task's directory.

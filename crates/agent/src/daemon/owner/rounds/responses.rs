@@ -47,6 +47,26 @@ impl Owner {
         team: &TeamId,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
+        for lead in self.response_holders(team)? {
+            if let Some(found) = self.parts.state.find_task(&lead.task) {
+                let ctx = super::super::start::Context {
+                    state: &self.parts.state,
+                    settings: &self.parts.settings,
+                    texts: &self.parts.texts,
+                    team_texts: &self.parts.team_texts,
+                    question_texts: &self.parts.question_texts,
+                    rules: &self.parts.rules,
+                    home: self.parts.store.home(),
+                    clock: &self.parts.clock,
+                    why: None,
+                    autopilot: Some(&pulls.texts),
+                    checks: Some(&pulls.checks),
+                };
+                super::prompts::keep_response_findings(&ctx, &pulls.texts, &found)
+                    .await
+                    .map_err(OwnerError::FixFindings)?;
+            }
+        }
         if self.parts.state.team(team).is_some_and(|team| {
             team.items()
                 .iter()
@@ -155,7 +175,12 @@ impl Owner {
                     }
                     None
                 }
-                FixAnswer::Correction(text) => Some(text),
+                FixAnswer::Correction(text) => {
+                    let findings = super::findings::blocking_text(&pulls.texts, Some(&ledger))
+                        .map_err(super::prompts::SectionError::from)
+                        .map_err(OwnerError::FixFindings)?;
+                    Some(format!("{}\n\n{}", text.trim_end(), findings.trim_end()))
+                }
             };
             let Some(disputes) = ledger.disputes_mut() else {
                 continue;
@@ -218,13 +243,17 @@ impl Owner {
         if bounces <= super::verdicts::MAX_VERDICT_BOUNCES {
             // The run that follows is given the correction and the file that holds the findings of the pass, when it is there;
             // the correction kept in the state has none, so a run that follows a restart is given it by the prompt builder.
-            let passes = self
-                .parts
-                .state
-                .team(team_id)
-                .and_then(|team| team.item(id))
-                .map_or(0, |item| item.fix_passes().len());
-            let file = self.parts.store.home().fix_pass_findings_file_of(&lead.task, passes);
+            let Some(item) = self.parts.state.team(team_id).and_then(|team| team.item(id)) else {
+                return Ok(());
+            };
+            let ItemPhase::Fixing { pr, .. } = item.phase() else {
+                return Ok(());
+            };
+            let file = self.parts.store.home().fix_pass_findings_file_of(
+                &lead.task,
+                pr.number,
+                item.completed_review_passes(),
+            );
             let text = match super::prompts::findings_file_line(&pulls.texts, &file)? {
                 Some(line) => format!("{}\n\n{line}", text.trim_end()),
                 None => text,

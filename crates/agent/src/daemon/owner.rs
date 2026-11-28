@@ -214,6 +214,9 @@ pub(crate) enum OwnerError {
     /// A delivery claim cannot be recorded or its refusal rendered.
     #[error(transparent)]
     Delivery(#[from] rounds::DeliveryDaemonError),
+    /// Findings could not be retained before a correction run.
+    #[error("cannot prepare fix response findings")]
+    FixFindings(#[source] rounds::SectionError),
     /// A fix response correction cannot be rendered.
     #[error("cannot render fix response correction")]
     FixResponse(#[from] rounds::ResponseTextError),
