@@ -35,7 +35,10 @@ pub fn shift_target(task: &TaskId, team: &Team, state: &State, limits: &ShiftLim
     };
     if limits.lead_shift_minutes == 0
         || !matches!(role, Role::Solo | Role::Coordinator)
-        || matches!(lead.status(), TaskStatus::Done | TaskStatus::Paused)
+        || matches!(
+            lead.status(),
+            TaskStatus::Done | TaskStatus::Paused | TaskStatus::Stopped | TaskStatus::Failed
+        )
         || worked_secs(lead, limits.now) < u64::from(limits.lead_shift_minutes) * 60
         || !has_pull_request(lead, team)
     {
@@ -50,7 +53,17 @@ pub fn shift_target(task: &TaskId, team: &Team, state: &State, limits: &ShiftLim
     let holder = lead.agent().agent_name();
     let start = order.iter().position(|name| *name == holder).map_or(0, |i| i + 1);
     for candidate in order.iter().cycle().skip(start).take(order.len()) {
-        if *candidate == holder || state.refused_at(candidate, limits.now) {
+        if *candidate == holder
+            || state.refused_at(candidate, limits.now)
+            || (solo
+                && team
+                    .crew()
+                    .roster()
+                    .into_iter()
+                    .map(|(_, member)| member)
+                    .chain(team.reviewers())
+                    .any(|member| member.agent().agent_name() == *candidate))
+        {
             continue;
         }
         let unavailable = std::iter::once(team)
@@ -63,15 +76,19 @@ pub fn shift_target(task: &TaskId, team: &Team, state: &State, limits: &ShiftLim
                     .map(|(_, member)| *member)
                     .chain(other.reviewers())
                     .any(|member| holds(&member) && member.current_run().is_some());
-                let questions = other.id() == team.id()
-                    && roster
-                        .iter()
-                        .any(|(_, member)| holds(member) && member.status() == TaskStatus::Questions);
+                let inactive = other.id() == team.id()
+                    && roster.iter().any(|(_, member)| {
+                        holds(member)
+                            && matches!(
+                                member.status(),
+                                TaskStatus::Questions | TaskStatus::Paused | TaskStatus::Stopped | TaskStatus::Failed
+                            )
+                    });
                 let open_team = solo
                     && other.id() != team.id()
                     && roster.iter().any(|(_, member)| member.status() != TaskStatus::Done)
                     && roster.iter().any(|(_, member)| holds(member));
-                busy || questions || open_team
+                busy || inactive || open_team
             });
         if !unavailable {
             return ShiftCheck::To(candidate.clone());

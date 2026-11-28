@@ -7,12 +7,12 @@ use super::values::Timestamp;
 use crate::ids::{AgentName, TaskId};
 use crate::kinds::{Role, Tier};
 
-/// How a new holder of a task was chosen: by the harness (which enforces tier progression) or by a human (who may choose any tier).
+/// How a new holder of a task was chosen: by the harness (which enforces tier progression) or without tier progression (a human choice or a lead rotation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     /// The harness chose the agent: a task is never given to a lower tier.
     Harness,
-    /// A human chose the agent (e.g. with `agent swap`): any tier is allowed.
+    /// A human chose the agent (`agent swap`), or a lead rotation selected it: any tier is allowed.
     Human,
 }
 

@@ -7,13 +7,16 @@ use agent_core::ids::{AgentName, ItemId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::EventKind;
-use agent_core::state::{Choice, ItemPhase, Timestamp};
+use agent_core::state::{Choice, ItemPhase, Participant, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{AgentBusError, MemberState, Outgoing, Recipient};
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
 
-use super::{Halt, Owner, OwnerError};
+use super::{Halt, Owner, OwnerError, TeamPrompt, Variables};
+
+/// Maximum time a due shift lets an accepted gate finish.
+const SHIFT_GATE_GRACE: time::Duration = time::Duration::minutes(15);
 
 /// Gate answers and shift waiting periods owned by the daemon.
 #[derive(Default)]
@@ -51,7 +54,10 @@ impl Owner {
                     .into_iter()
                     .filter(|(role, lead)| {
                         matches!(role, Role::Solo | Role::Coordinator)
-                            && !matches!(lead.status(), TaskStatus::Done | TaskStatus::Paused)
+                            && !matches!(
+                                lead.status(),
+                                TaskStatus::Done | TaskStatus::Paused | TaskStatus::Stopped | TaskStatus::Failed
+                            )
                     })
                     .map(|(role, lead)| (team.id().clone(), lead.task().clone(), role, lead.agent().agent_name()))
             })
@@ -93,7 +99,7 @@ impl Owner {
                     if is_gating {
                         let wait_start = *self.shift_tracking.gate_wait_since.entry(task.clone()).or_insert(now);
                         let waiting_duration = now.as_utc() - wait_start.as_utc();
-                        if waiting_duration < time::Duration::minutes(15) {
+                        if waiting_duration < SHIFT_GATE_GRACE {
                             continue;
                         }
                     }
@@ -119,6 +125,38 @@ impl Owner {
         candidate: &AgentName,
         now: Timestamp,
     ) -> Result<(), OwnerError> {
+        // Validate the target before interrupting a run. In particular, reviewers already
+        // occupy a place in a solo team even when they have no active review.
+        let Some(found) = self.parts.state.find_task(task) else {
+            return Ok(());
+        };
+        let target_in_team = found
+            .team
+            .crew()
+            .roster()
+            .into_iter()
+            .map(|(_, member)| member)
+            .chain(found.team.reviewers())
+            .any(|member| member.agent().agent_name() == *candidate);
+        if found.role != Role::Solo
+            || self.closed.contains(team_id)
+            || matches!(
+                found.member.status(),
+                TaskStatus::Done
+                    | TaskStatus::Paused
+                    | TaskStatus::Questions
+                    | TaskStatus::Stopped
+                    | TaskStatus::Failed
+            )
+            || target_in_team
+            || self
+                .participant_of(candidate)
+                .is_none_or(|agent| matches!(agent, agent_core::state::Participant::Worker(_)))
+        {
+            tracing::warn!(task = %task, agent = %candidate, "lead shift skipped: target or task is no longer eligible");
+            return Ok(());
+        }
+        self.stop_gates(task);
         let was_running = self.in_flight.contains(task)
             || self
                 .parts
@@ -142,10 +180,20 @@ impl Owner {
         if matches!(status, TaskStatus::Done | TaskStatus::Paused | TaskStatus::Questions)
             || self.closed.contains(team_id)
         {
-            return Ok(());
+            return self
+                .resume_aborted_shift(team_id, std::slice::from_ref(task), now)
+                .await;
         }
 
-        self.hand_task_over(task, candidate, &held, Choice::Human, Trouble::Shift, now)?;
+        if let Err(error) = self.hand_task_over(task, candidate, &held, Choice::Human, Trouble::Shift, now) {
+            if !matches!(error, OwnerError::HandOver { .. }) {
+                return Err(error);
+            }
+            tracing::warn!(task = %task, agent = %candidate, error = %error_chain(&error), "lead shift refused; retaining the current holder");
+            return self
+                .resume_aborted_shift(team_id, std::slice::from_ref(task), now)
+                .await;
+        }
 
         let mut events: Vec<EventKind> = Vec::new();
         if was_running && status == TaskStatus::Stopped {
@@ -168,7 +216,57 @@ impl Owner {
         Ok(())
     }
 
-    /// Trades the coordinator task and a member task in one change, notifying the team on the bus.
+    /// Checks the complete trade before either task can be interrupted.
+    fn team_shift_target(
+        &self,
+        team_id: &TeamId,
+        coord_task: &TaskId,
+        candidate: &AgentName,
+    ) -> Result<Option<(TaskId, Participant)>, OwnerError> {
+        if self.closed.contains(team_id) {
+            return Ok(None);
+        }
+        let target = {
+            let team = self
+                .parts
+                .state
+                .team(team_id)
+                .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
+            let Some(coord) = team.crew().coordinator() else {
+                return Ok(None);
+            };
+            let Some((_, member)) = team
+                .crew()
+                .roster()
+                .into_iter()
+                .find(|(role, m)| *role == Role::Member && m.agent().agent_name() == *candidate)
+            else {
+                return Ok(None);
+            };
+            if coord.task() != coord_task
+                || matches!(
+                    coord.status(),
+                    TaskStatus::Done
+                        | TaskStatus::Paused
+                        | TaskStatus::Questions
+                        | TaskStatus::Stopped
+                        | TaskStatus::Failed
+                )
+                || matches!(
+                    member.status(),
+                    TaskStatus::Paused | TaskStatus::Questions | TaskStatus::Stopped | TaskStatus::Failed
+                )
+                || member.current_run().is_some()
+            {
+                return Ok(None);
+            }
+            (member.task().clone(), member.agent().clone())
+        };
+
+        Ok(Some(target))
+    }
+
+    /// Trades the coordinator task and a member task, notifying the team on the bus.
     async fn execute_team_shift(
         &mut self,
         team_id: &TeamId,
@@ -176,21 +274,8 @@ impl Owner {
         candidate: &AgentName,
         now: Timestamp,
     ) -> Result<(), OwnerError> {
-        let (member_task, agent_b) = {
-            let team = self
-                .parts
-                .state
-                .team(team_id)
-                .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
-            let (_, member) = team
-                .crew()
-                .roster()
-                .into_iter()
-                .find(|(_, m)| m.agent().agent_name() == *candidate)
-                .ok_or_else(|| OwnerError::LostTask {
-                    task: coord_task.clone(),
-                })?;
-            (member.task().clone(), member.agent().clone())
+        let Some((member_task, agent_b)) = self.team_shift_target(team_id, coord_task, candidate)? else {
+            return Ok(());
         };
 
         let tasks_to_halt: Vec<TaskId> =
@@ -203,6 +288,8 @@ impl Owner {
                         })
                 })
                 .collect();
+        self.stop_gates(coord_task);
+        self.stop_gates(&member_task);
         for t in &tasks_to_halt {
             self.halt(t, Halt::Stop);
         }
@@ -240,10 +327,16 @@ impl Owner {
         ) || matches!(status_member, TaskStatus::Paused | TaskStatus::Questions)
             || self.closed.contains(team_id)
         {
-            return Ok(());
+            return self.resume_aborted_shift(team_id, &tasks_to_halt, now).await;
         }
 
-        self.trade_shift_tasks(team_id, coord_task, &member_task, &agent_a, &agent_b, now)?;
+        if let Err(error) = self.trade_shift_tasks(team_id, coord_task, &member_task, &agent_a, &agent_b, now) {
+            if !matches!(error, OwnerError::HandOver { .. }) {
+                return Err(error);
+            }
+            tracing::warn!(task = %coord_task, agent = %candidate, error = %error_chain(&error), "lead trade refused; retaining the current holders");
+            return self.resume_aborted_shift(team_id, &tasks_to_halt, now).await;
+        }
 
         self.parts.state.begin_holder_session(coord_task, Trouble::Shift, now)?;
         self.parts
@@ -285,6 +378,63 @@ impl Owner {
         Ok(())
     }
 
+    /// A refused shift must not strand a run it interrupted. Human pauses and closed teams stay inactive.
+    async fn resume_aborted_shift(
+        &mut self,
+        team_id: &TeamId,
+        halted: &[TaskId],
+        now: Timestamp,
+    ) -> Result<(), OwnerError> {
+        if self.closed.contains(team_id) {
+            return Ok(());
+        }
+        let mut events = Vec::new();
+        for task in halted {
+            if self
+                .parts
+                .state
+                .find_task(task)
+                .is_some_and(|found| found.member.status() == TaskStatus::Stopped)
+            {
+                self.move_to(task, team_id, TaskStatus::Queued, &mut events)?;
+            }
+        }
+        self.save().await?;
+        for event in events {
+            self.publish(now, event);
+        }
+        self.publish_summary(now, team_id);
+        self.look_at(team_id);
+        Ok(())
+    }
+
+    /// Captures active items before a holder changes, retaining each task's branch.
+    pub(super) fn handover_items(
+        &self,
+        team_id: &TeamId,
+        held: &Participant,
+    ) -> Vec<(ItemId, agent_core::ids::BranchName)> {
+        self.parts
+            .state
+            .team(team_id)
+            .map(|team| {
+                team.items()
+                    .iter()
+                    .filter_map(|progress| match progress.phase() {
+                        ItemPhase::InProgress { assignee, branch } | ItemPhase::Fixing { assignee, branch, .. } => {
+                            (assignee.as_str() == held.name()).then(|| (progress.id(), branch.clone()))
+                        }
+                        // An item nobody works on, or one under review or finished, is not the task's to carry.
+                        ItemPhase::Pending
+                        | ItemPhase::InReview { .. }
+                        | ItemPhase::Approved { .. }
+                        | ItemPhase::Done { .. } => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Trades holders and moves each active item to its task's new holder.
     fn trade_shift_tasks(
         &mut self,
@@ -295,42 +445,8 @@ impl Owner {
         agent_b: &agent_core::state::Participant,
         now: Timestamp,
     ) -> Result<(), OwnerError> {
-        let items_a: Vec<(ItemId, agent_core::ids::BranchName)> = self
-            .parts
-            .state
-            .team(team_id)
-            .map(|t| {
-                t.items()
-                    .iter()
-                    .filter_map(|p| match p.phase() {
-                        ItemPhase::InProgress { assignee, branch } | ItemPhase::Fixing { assignee, branch, .. }
-                            if assignee.as_str() == agent_a.name() =>
-                        {
-                            Some((p.id(), branch.clone()))
-                        }
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let items_b: Vec<(ItemId, agent_core::ids::BranchName)> = self
-            .parts
-            .state
-            .team(team_id)
-            .map(|t| {
-                t.items()
-                    .iter()
-                    .filter_map(|p| match p.phase() {
-                        ItemPhase::InProgress { assignee, branch } | ItemPhase::Fixing { assignee, branch, .. }
-                            if assignee.as_str() == agent_b.name() =>
-                        {
-                            Some((p.id(), branch.clone()))
-                        }
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let items_a = self.handover_items(team_id, agent_a);
+        let items_b = self.handover_items(team_id, agent_b);
 
         self.parts
             .state
@@ -340,31 +456,8 @@ impl Owner {
                 source,
             })?;
 
-        {
-            let mut team = self
-                .parts
-                .state
-                .team_mut(team_id)
-                .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
-            for (items, agent, task) in [
-                (items_a, agent_b.agent_name(), coord_task),
-                (items_b, agent_a.agent_name(), member_task),
-            ] {
-                for (id, branch) in items {
-                    team.item_mut(id)
-                        .ok_or_else(|| OwnerError::LostItem {
-                            team: team_id.clone(),
-                            item: id,
-                        })?
-                        .reassign(agent.clone(), branch)
-                        .map_err(|source| OwnerError::Reassign {
-                            task: task.clone(),
-                            item: id,
-                            source,
-                        })?;
-                }
-            }
-        }
+        self.reassign_handover_items(team_id, coord_task, &agent_b.agent_name(), items_a)?;
+        self.reassign_handover_items(team_id, member_task, &agent_a.agent_name(), items_b)?;
 
         Ok(())
     }
@@ -395,13 +488,12 @@ impl Owner {
         else {
             return Ok(());
         };
-        let announcement = format!(
-            "Coordination shifted: {} holds coordinator task {}, {} holds member task {}.",
-            candidate,
-            lead.task(),
-            previous,
-            member.task(),
-        );
+        let values = Variables::new()
+            .with("new_holder", candidate.to_string())?
+            .with("coordinator_task", lead.task().to_string())?
+            .with("old_holder", previous.to_string())?
+            .with("member_task", member.task().to_string())?;
+        let announcement = self.parts.team_texts.render(TeamPrompt::CoordinationShift, &values)?;
         let waiting: Vec<TaskId> = team
             .crew()
             .roster()
