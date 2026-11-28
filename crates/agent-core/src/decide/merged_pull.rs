@@ -30,7 +30,11 @@ pub enum MergedStep {
 pub fn merged_step(phase: &ItemPhase, seen: PullSeen) -> MergedStep {
     match (phase, seen) {
         (ItemPhase::InReview { .. } | ItemPhase::Fixing { .. }, PullSeen::Merged) => MergedStep::Complete,
-        _ => MergedStep::Leave,
+        (ItemPhase::InReview { .. } | ItemPhase::Fixing { .. }, PullSeen::Open | PullSeen::Closed)
+        | (
+            ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Approved { .. } | ItemPhase::Done { .. },
+            PullSeen::Open | PullSeen::Merged | PullSeen::Closed,
+        ) => MergedStep::Leave,
     }
 }
 

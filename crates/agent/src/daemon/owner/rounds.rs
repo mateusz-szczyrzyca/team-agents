@@ -128,24 +128,6 @@ impl Pulls {
     }
 }
 
-/// When each PR of an in-review or fixing item was last checked on GitHub for merges elsewhere.
-#[derive(Debug, Default)]
-pub(super) struct MergedPolled(pub(super) HashMap<(TeamId, PrNumber), Timestamp>);
-
-impl std::ops::Deref for MergedPolled {
-    type Target = HashMap<(TeamId, PrNumber), Timestamp>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for MergedPolled {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
 /// What the autopilot remembers between two looks and the state does not keep: when to try again, and what the human has
 /// been told.
 #[derive(Debug, Default)]
@@ -167,7 +149,11 @@ pub(super) struct PullWatch {
     /// When each approved pull request was last looked at, so that one that waits is not asked about at every look.
     polled: HashMap<(TeamId, PrNumber), Timestamp>,
     /// When each PR of an in-review or fixing item was last checked on GitHub for merges elsewhere.
-    merged_polled: Box<MergedPolled>,
+    #[expect(
+        clippy::box_collection,
+        reason = "avoid large_futures on stack-allocated Owner in tests"
+    )]
+    merged_polled: Box<HashMap<(TeamId, PrNumber), Timestamp>>,
     /// The gates the harness runs or ran by itself for the leads that were done without one.
     own_gates: HashMap<TaskId, publish::OwnGate>,
     /// How many times in a row the lead of each team was woken because the whole team slept.
