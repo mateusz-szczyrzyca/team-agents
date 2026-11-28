@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.159.0 — 28.11.2026 — PR #PRNUM
+
+### Enhancements
+- [agent] [agentbus] A solo agent can ask an investigator (`request_investigation`) and is told to do so before it writes a technical question to the human, as the coordinator and the members already are; it asks the human directly only for scope, leave to change a test or a protected file, a dependency, or a decision the task leaves to the human.
+
 ## agent 0.158.0 · agent-core 0.158.0 · agent-runtime 0.139.0 — 28.11.2026 — PR #380
 
 ### New features

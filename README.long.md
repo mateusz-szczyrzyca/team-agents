@@ -1488,9 +1488,10 @@ an empty task set retains the unfiltered behavior of `inv_next`.
 | `board_add`, `board_list`, `board_claim`, `board_progress`, `board_done`, `board_release` | the team board (`board_add` with `for=<member>`: only that member may claim the item; `board_progress` records how far the claimed item got) |
 | `consult_start`, `consult_reply`, `consult_results` | ask the other normal members with a time limit (e.g. for recommendations); silence is shown as NO ANSWER |
 
-The daemon gives investigation tools only to coordinator and member tasks, including those run by an
-investigator-tier agent. Solo tasks, workers, reviewers, investigator tasks and pool worker runs do not see these
-three tools; calls to them are refused. `agentbus serve --investigations=off|on` controls this access. Omitting the
+The daemon gives investigation tools only to solo, coordinator and member tasks, including those run by an
+investigator-tier agent. Workers, reviewers, investigator tasks and pool worker runs do not see these three tools;
+calls to them are refused. A solo task has nobody else to ask: its role text, like the coordinator's and the
+member's, tells it to ask an investigator before it writes a technical question to the human. `agentbus serve --investigations=off|on` controls this access. Omitting the
 option defaults to `on` with the legacy role checks, so an older daemon with a newer bus keeps its previous behavior.
 Explicit `on` grants the tools to a team task regardless of its agent tier.
 
