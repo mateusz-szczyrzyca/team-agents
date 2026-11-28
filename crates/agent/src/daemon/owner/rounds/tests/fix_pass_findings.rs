@@ -23,7 +23,11 @@ async fn the_findings_of_a_fix_pass_are_in_its_first_prompt_and_in_a_file_that_t
     rig.notification_with("The lead's fix response was refused").await;
     rig.stop().await.unwrap();
 
-    let file = rig.home.fix_pass_findings_file_of(&tasks[0], 1);
+    let file = rig.home.fix_pass_findings_file_of(
+        &tasks[0],
+        agent_core::state::PrNumber::new(std::num::NonZeroU32::new(1).unwrap()),
+        1,
+    );
     let kept = std::fs::read_to_string(&file).unwrap_or_default();
     let named = file.display().to_string();
     let first = rig.kept_prompt(&tasks[0], 2);
@@ -56,7 +60,12 @@ async fn a_findings_file_that_cannot_be_written_does_not_fail_the_fix_pass() {
     rig.start().await;
     let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     // A directory where the file is to be written: the atomic replacement cannot succeed.
-    std::fs::create_dir_all(rig.home.fix_pass_findings_file_of(&tasks[0], 1)).unwrap();
+    std::fs::create_dir_all(rig.home.fix_pass_findings_file_of(
+        &tasks[0],
+        agent_core::state::PrNumber::new(std::num::NonZeroU32::new(1).unwrap()),
+        1,
+    ))
+    .unwrap();
     rig.notification_with("The lead's fix response was refused").await;
     rig.stop().await.unwrap();
 
@@ -68,7 +77,7 @@ async fn a_findings_file_that_cannot_be_written_does_not_fail_the_fix_pass() {
         "the pass still carries its findings: {first}"
     );
     for prompt in [&first, &correction] {
-        assert!(!prompt.contains("fix-pass-1-findings.md"), "{prompt}");
+        assert!(!prompt.contains("fix-pass-1-pr1-findings.md"), "{prompt}");
     }
 }
 
@@ -160,7 +169,11 @@ async fn a_restart_between_the_verdict_and_the_lead_run_delivers_the_findings_on
     let lead = rig.worktree(&tasks[0]);
     rig.wait_for("the fix pass run to start", || lead.join(".fake-started-2").exists())
         .await;
-    let file = rig.home.fix_pass_findings_file_of(&tasks[0], 1);
+    let file = rig.home.fix_pass_findings_file_of(
+        &tasks[0],
+        agent_core::state::PrNumber::new(std::num::NonZeroU32::new(1).unwrap()),
+        1,
+    );
     let kept = std::fs::read_to_string(&file).unwrap_or_default();
     let before = rig.kept_prompt(&tasks[0], 2);
 
@@ -185,7 +198,11 @@ async fn a_correction_waiting_across_a_restart_gets_the_findings_file_written_ag
     let lead = rig.worktree(&tasks[0]);
     rig.wait_for("the corrected run to start", || lead.join(".fake-started-3").exists())
         .await;
-    let file = rig.home.fix_pass_findings_file_of(&tasks[0], 1);
+    let file = rig.home.fix_pass_findings_file_of(
+        &tasks[0],
+        agent_core::state::PrNumber::new(std::num::NonZeroU32::new(1).unwrap()),
+        1,
+    );
     let kept = std::fs::read_to_string(&file).unwrap_or_default();
     // What an older daemon left: a pass with no file.
     std::fs::remove_file(&file).unwrap();
@@ -207,8 +224,16 @@ async fn each_fix_pass_has_a_findings_file_of_its_own() {
     let rig = changes_requested("work").await;
     let task: agent_core::ids::TaskId = "task-20261122-000000-ab12".parse().unwrap();
 
-    let first = rig.home.fix_pass_findings_file_of(&task, 1);
-    let second = rig.home.fix_pass_findings_file_of(&task, 2);
+    let first = rig.home.fix_pass_findings_file_of(
+        &task,
+        agent_core::state::PrNumber::new(std::num::NonZeroU32::new(1).unwrap()),
+        1,
+    );
+    let second = rig.home.fix_pass_findings_file_of(
+        &task,
+        agent_core::state::PrNumber::new(std::num::NonZeroU32::new(1).unwrap()),
+        2,
+    );
 
     assert_ne!(first, second);
     assert_eq!(first.parent(), second.parent());
