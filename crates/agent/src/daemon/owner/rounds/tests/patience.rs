@@ -221,4 +221,50 @@ mod tests {
         assert_eq!(watch.poll(at(origin, 10)), at(origin, 10), "the file appeared");
         assert_eq!(watch.poll(at(origin, 15)), at(origin, 10), "nothing changed since");
     }
+
+    /// Writes `bytes` to `file` and sets its modification time to `modified`, so that a test decides what changes.
+    fn write_at(file: &std::path::Path, bytes: &[u8], modified: SystemTime) {
+        std::fs::write(file, bytes).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    }
+
+    // Rule: a file that grows or shrinks with its modification time unchanged is progress, and a poll after it is not.
+    #[test]
+    fn a_change_of_the_length_alone_is_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("state.json");
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        write_at(&file, b"ab", modified);
+        let origin = Instant::now();
+        let mut watch = Watch::new(vec![file.clone()], origin);
+
+        write_at(&file, b"abcd", modified);
+        assert_eq!(watch.poll(at(origin, 5)), at(origin, 5), "the file grew");
+        assert_eq!(watch.poll(at(origin, 10)), at(origin, 5), "nothing changed since");
+
+        write_at(&file, b"a", modified);
+        assert_eq!(watch.poll(at(origin, 15)), at(origin, 15), "the file shrank");
+    }
+
+    // Rule: a file whose modification time changes with its length unchanged is progress, and a poll after it is not.
+    #[test]
+    fn a_change_of_the_modification_time_alone_is_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("history.db");
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        write_at(&file, b"ab", modified);
+        let origin = Instant::now();
+        let mut watch = Watch::new(vec![file.clone()], origin);
+
+        assert_eq!(watch.poll(at(origin, 5)), origin, "an unchanged file is no progress");
+
+        write_at(&file, b"cd", modified + Duration::from_secs(1));
+        assert_eq!(watch.poll(at(origin, 10)), at(origin, 10), "the file was touched");
+        assert_eq!(watch.poll(at(origin, 15)), at(origin, 10), "nothing changed since");
+    }
 }
