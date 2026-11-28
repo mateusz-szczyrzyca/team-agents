@@ -1268,21 +1268,26 @@ async fn an_answer_after_a_swap_goes_to_the_new_holder() {
 
     std::fs::write(rig.home.root().join("fake-continue"), "").unwrap();
     let messages_file = rig.home.root().join("bus/messages.jsonl");
-    rig.wait_for("the answer is on the bus", || {
-        std::fs::read_to_string(&messages_file).is_ok_and(|text| text.contains("Here is the answer for the new holder"))
+    rig.wait_for("the answer to the task is on the bus", || {
+        std::fs::read_to_string(&messages_file).is_ok_and(|text| answer_to_the_task(&text).is_some())
     })
     .await;
     rig.stop().await.unwrap();
 
-    let messages = std::fs::read_to_string(&messages_file).unwrap();
-    let answer: serde_json::Value = messages
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .find(|message| {
-            message["text"]
-                .as_str()
-                .is_some_and(|text| text.contains("Here is the answer for the new holder"))
-        })
-        .unwrap();
+    let answer = answer_to_the_task(&std::fs::read_to_string(&messages_file).unwrap()).unwrap();
     assert_eq!(answer["to"], "glm-1", "{answer}");
+}
+
+/// The message of the harness that brings the answer of the investigation to the task that asked, not the bus's own
+/// announcement of its end to everybody.
+fn answer_to_the_task(messages: &str) -> Option<serde_json::Value> {
+    messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|message| {
+            message["to"] != "all"
+                && message["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Here is the answer for the new holder"))
+        })
 }
