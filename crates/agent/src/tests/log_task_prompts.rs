@@ -214,3 +214,203 @@ fn show_prompts_of_team_without_task_is_unchanged() {
     assert_eq!(out.lines().count(), 2, "{out}");
     assert!(out.contains("PROMPT-A") && out.contains("PROMPT-B"), "{out}");
 }
+
+/// The run `n` of the history of [`home_with_two_tasks`].
+fn run_id(n: u32) -> RunId {
+    format!("run-20261111-1930{n:02}-r7q2").parse().unwrap()
+}
+
+/// Adds to the history of `home` what the views of changes, reviews and usage print: the changes of both runs, one
+/// review event of the team, and the usage of both runs.
+fn add_changes_review_and_usage(home: &Path) {
+    let team: TeamId = TEAM.parse().unwrap();
+    let round: RoundId = "round-20261111-193001-q1w2".parse().unwrap();
+    let mut records = Vec::new();
+    for n in 1..=2 {
+        records.push(Record::Changes(Box::new(agent_core::history::RunChanges {
+            run: run_id(n),
+            head_before: None,
+            head_after: None,
+            commits: Vec::new(),
+            files: Vec::new(),
+            uncommitted: Vec::new(),
+        })));
+    }
+    records.push(Record::Event(Box::new(agent_core::history::EventRecord {
+        at: at(30),
+        team,
+        rounds: vec![round],
+        event: agent_core::history::HistoryEvent::ReviewAsked {
+            pr: agent_core::state::PrNumber::new(std::num::NonZeroU32::new(7).unwrap()),
+            pass: 0,
+            head: "1".repeat(40).parse().unwrap(),
+            reviewer: "inv-c".parse().unwrap(),
+            task: TASK_B.parse().unwrap(),
+            among: Vec::new(),
+        },
+    })));
+    let mut db = HistoryDb::open(&home.join("history.db"), MaxTextBytes::default()).unwrap();
+    db.write(&records).unwrap();
+    let usage = |context| agent_core::cli::RunUsage {
+        first_context: Some(context),
+        last_context: Some(context),
+        tokens_written: Some(1),
+        cost_usd: None,
+    };
+    agent_runtime::history::Store::write_usage(
+        &mut db,
+        &[
+            agent_runtime::history::RunUsageRecord {
+                run: run_id(1),
+                usage: usage(111),
+            },
+            agent_runtime::history::RunUsageRecord {
+                run: run_id(2),
+                usage: usage(222),
+            },
+        ],
+    )
+    .unwrap();
+}
+
+#[test]
+fn show_runs_with_run_keeps_that_run() {
+    let (_dir, home) = home_with_two_tasks();
+    let second = run_id(2).to_string();
+
+    let (code, out, err) = agent(
+        &home,
+        &["log", "--team", TEAM, "--run", &second, "--show", "runs", "--json"],
+    );
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.contains(TASK_B), "{out}");
+    assert!(!out.contains(TASK_A), "{out}");
+}
+
+#[test]
+fn show_changes_with_task_keeps_that_tasks_changes() {
+    let (_dir, home) = home_with_two_tasks();
+    add_changes_review_and_usage(&home);
+
+    let (code, out, err) = agent(&home, &["log", "--task", TASK_A, "--show", "changes", "--json"]);
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.contains(&run_id(1).to_string()), "{out}");
+    assert!(!out.contains(&run_id(2).to_string()), "{out}");
+}
+
+#[test]
+fn show_changes_with_team_alone_keeps_every_run() {
+    let (_dir, home) = home_with_two_tasks();
+    add_changes_review_and_usage(&home);
+
+    let (code, out, err) = agent(&home, &["log", "--team", TEAM, "--show", "changes", "--json"]);
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    assert_eq!(out.lines().count(), 2, "{out}");
+}
+
+#[test]
+fn show_reviews_with_team_alone_prints_the_review_events() {
+    let (_dir, home) = home_with_two_tasks();
+    add_changes_review_and_usage(&home);
+
+    let (code, out, err) = agent(&home, &["log", "--team", TEAM, "--show", "reviews", "--json"]);
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    assert_eq!(out.lines().count(), 1, "{out}");
+}
+
+#[test]
+fn show_reviews_with_a_task_prints_no_review_event_because_none_belongs_to_a_run() {
+    let (_dir, home) = home_with_two_tasks();
+    add_changes_review_and_usage(&home);
+
+    let (code, out, err) = agent(&home, &["log", "--task", TASK_B, "--show", "reviews", "--json"]);
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    assert_eq!(out, "");
+}
+
+#[test]
+fn show_usage_with_task_keeps_that_tasks_usage() {
+    let (_dir, home) = home_with_two_tasks();
+    add_changes_review_and_usage(&home);
+
+    let (code, out, err) = agent(&home, &["log", "--task", TASK_A, "--show", "usage", "--json"]);
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.contains(TASK_A) && out.contains("111"), "{out}");
+    assert!(!out.contains(TASK_B), "{out}");
+}
+
+#[test]
+fn show_usage_with_team_alone_keeps_every_run() {
+    let (_dir, home) = home_with_two_tasks();
+    add_changes_review_and_usage(&home);
+
+    let (code, out, err) = agent(&home, &["log", "--team", TEAM, "--show", "usage", "--json"]);
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    assert_eq!(out.lines().count(), 2, "{out}");
+}
+
+#[test]
+fn show_tasks_with_a_task_still_lists_every_task_of_the_team() {
+    let (_dir, home) = home_with_two_tasks();
+
+    let (code, out, err) = agent(&home, &["log", "--task", TASK_A, "--show", "tasks", "--json"]);
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    assert_eq!(out.lines().count(), 2, "{out}");
+    assert!(out.contains(TASK_A) && out.contains(TASK_B), "{out}");
+}
+
+#[test]
+fn show_worktrees_with_an_agent_still_lists_every_task_of_the_team() {
+    let (_dir, home) = home_with_two_tasks();
+
+    let (code, out, err) = agent(
+        &home,
+        &[
+            "log",
+            "--team",
+            TEAM,
+            "--agent",
+            "dev-2",
+            "--show",
+            "worktrees",
+            "--json",
+        ],
+    );
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    assert_eq!(out.lines().count(), 2, "{out}");
+}
+
+#[test]
+fn show_agents_of_a_round_with_an_agent_still_lists_the_participants_of_every_run() {
+    let (_dir, home) = home_with_two_tasks();
+
+    let (code, out, err) = agent(
+        &home,
+        &[
+            "log",
+            "--round",
+            "round-20261111-193001-q1w2",
+            "--agent",
+            "dev-2",
+            "--show",
+            "agents",
+            "--json",
+        ],
+    );
+
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.contains("dev-1"), "{out}");
+}
