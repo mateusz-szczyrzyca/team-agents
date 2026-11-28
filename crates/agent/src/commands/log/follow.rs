@@ -15,7 +15,7 @@ use agent_core::history::RunStart;
 use agent_core::ids::{AgentName, RoundId, RunId};
 use agent_core::local_time::Zone;
 use agent_core::log::{LogEntry, LogEvent};
-use agent_core::story::{StepView, usage_line};
+use agent_core::story::{PromptView, StepView, usage_line};
 use agent_runtime::history::{LogFilter, LogWindow, Reader, RunRow};
 
 use super::LogError;
@@ -46,6 +46,8 @@ pub(crate) struct Feed {
     agents: Vec<AgentName>,
     /// The zone the times of what is printed are written in.
     zone: Zone,
+    /// Whether the prompt of a run is printed whole after the line of its start.
+    prompts: PromptView,
 }
 
 impl Feed {
@@ -60,11 +62,12 @@ impl Feed {
         steps: StepView,
         limit: u32,
     ) -> Result<(Self, String), LogError> {
-        Self::open_in(reader, filter, steps, limit, Zone::Utc)
+        Self::open_in(reader, filter, steps, limit, Zone::Utc, PromptView::Preview)
     }
 
     /// Opens the feed of `filter`: the text of its newest `limit` lines, rows and steps together, with every time in
-    /// `zone`, and the feed that goes on after them.
+    /// `zone`, and the feed that goes on after them. With [`PromptView::Whole`] the prompt of a run follows the line of
+    /// its start.
     ///
     /// # Errors
     /// [`LogError::Read`] when the history cannot be read.
@@ -74,6 +77,7 @@ impl Feed {
         steps: StepView,
         limit: u32,
         zone: Zone,
+        prompts: PromptView,
     ) -> Result<(Self, String), LogError> {
         let row_cursor = reader.log_cursor()?;
         let rows = reader.log_rows(&filter, LogWindow::Newest(limit))?;
@@ -87,6 +91,7 @@ impl Feed {
             runs: BTreeMap::new(),
             agents: Vec::new(),
             zone,
+            prompts,
         };
         feed.row_cursor = rows.iter().map(LogEntry::id).fold(row_cursor, i64::max);
         let covered = feed.covered(reader)?;
@@ -232,6 +237,7 @@ impl Feed {
                 .or_default()
                 .insert(id.clone(), start.clone());
         }
+        timeline.prompts = self.prompts;
         timeline
             .teams
             .extend(teams.into_iter().map(|(team, runs)| Team::new(team, runs)));

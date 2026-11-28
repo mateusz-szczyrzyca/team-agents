@@ -119,7 +119,12 @@ impl RowArgs {
             return out.flush().map_err(LogError::Output);
         }
         if let Some(view) = self.show.filter(|view| *view != LogView::Log) {
-            return super::views::print(&reader, round, team.as_ref(), view, format, out);
+            let selection = super::views::RunSelection {
+                task: self.task.as_ref(),
+                run: self.run.as_ref(),
+                agent: self.agent.as_ref(),
+            };
+            return super::views::print(&reader, round, team.as_ref(), selection, view, format, out);
         }
         let since = typed_time(self.since.as_ref(), "--since", zones.input)?;
         let until = typed_time(self.until.as_ref(), "--until", zones.input)?;
@@ -156,7 +161,7 @@ impl RowArgs {
                 } else {
                     StepView::LeftOut
                 };
-                let (mut feed, text) = Feed::open_in(&reader, filter, steps, limit, zones.output)?;
+                let (mut feed, text) = Feed::open_in(&reader, filter, steps, limit, zones.output, options.prompts)?;
                 out.write_all(text.as_bytes()).map_err(LogError::Output)?;
                 out.flush().map_err(LogError::Output)?;
                 let Some(runtime) = &runtime else {
