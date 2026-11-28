@@ -647,6 +647,10 @@ pub(super) struct Owner {
     wake_counts: HashMap<TaskId, wakes::WakeCount>,
     /// What the log line of the run of a task that was woken says of the wake-up; read when the run starts.
     wake_notes: HashMap<TaskId, wakes::WakeNote>,
+    /// The solo tasks the harness put a message on the bus for and has not woken for it yet. A solo team is not on the
+    /// bus, so the bus cannot wake its task; the next look of the team wakes such a task when it waits. Kept in memory
+    /// only: a message sent before a restart of the daemon does not wake a solo task after it.
+    solo_messages: HashSet<TaskId>,
     /// What is still to be done on the bus, oldest first: it is tried again at every look until it is done.
     outbox: VecDeque<Outbound>,
     /// The requests for workers that are being served, by the task of the worker.
@@ -816,6 +820,7 @@ impl Owner {
             lead_marks: HashMap::new(),
             wake_counts: HashMap::new(),
             wake_notes: HashMap::new(),
+            solo_messages: HashSet::new(),
             outbox: VecDeque::new(),
             serving: HashMap::new(),
             request_recovery: owned_request::RequestRecovery::Ready,
@@ -2382,6 +2387,7 @@ impl Owner {
                 .send(&from, &to, &Outgoing::Chat { text })
                 .await
                 .map_err(|source| OwnerError::Bus { source })?;
+            self.note_message_to(&inv.from_task);
             self.job_ended(task, CheckpointCause::InvestigationAnswered).await;
             tracing::info!(
                 event = LogEvent::InvestigationAnswered.as_str(),

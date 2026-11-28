@@ -14,6 +14,7 @@ use std::num::NonZeroU64;
 use agent_core::ids::{AgentName, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::state::{Findings, ItemPhase, Team, WakeDelivery};
+use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::MessageNote;
 use agent_runtime::process::error_chain;
 
@@ -169,6 +170,57 @@ impl Owner {
         self.wake_counts.insert(task.clone(), woken);
         self.release(task, Why::Woken, look)?;
         Ok(Wake::Queued)
+    }
+
+    /// Notes that the harness put a message on the bus for `task`, when it is a solo task: its team is not on the bus,
+    /// so the next look of the team wakes it ([`Owner::wake_solo_for_messages`]). A task of a team on the bus is woken
+    /// by the bus and is not noted.
+    pub(super) fn note_message_to(&mut self, task: &TaskId) {
+        let Some(team) = self
+            .parts
+            .state
+            .find_task(task)
+            .filter(|found| found.team.crew().coordinator().is_none())
+            .map(|found| found.team.id().clone())
+        else {
+            return;
+        };
+        self.solo_messages.insert(task.clone());
+        self.look_at(&team);
+    }
+
+    /// Wakes each noted solo task of `team_id` that waits, as the bus wakes a member: within
+    /// `limits.wake_ups_per_message` for the newest message. A noted task that is still at work stays noted, so that it is
+    /// woken when it goes to sleep before it read the message; one that ended or left the state is forgotten.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state is inconsistent.
+    pub(super) async fn wake_solo_for_messages(&mut self, team_id: &TeamId, look: &mut Look) -> Result<(), OwnerError> {
+        let noted: Vec<(TaskId, Option<TaskStatus>)> = self
+            .solo_messages
+            .iter()
+            .filter_map(|task| {
+                let found = self.parts.state.find_task(task);
+                match found {
+                    Some(found) if found.team.id() == team_id => Some((task.clone(), Some(found.member.status()))),
+                    Some(_) => None,
+                    None => Some((task.clone(), None)),
+                }
+            })
+            .collect();
+        for (task, status) in noted {
+            match status {
+                Some(TaskStatus::Waiting) => {
+                    self.solo_messages.remove(&task);
+                    self.wake_member(team_id, &task, look).await?;
+                }
+                Some(TaskStatus::Done) | None => {
+                    self.solo_messages.remove(&task);
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
     }
 
     /// Reads the wake-up message, retaining its budget and reporting a bus failure once when lookup fails.
