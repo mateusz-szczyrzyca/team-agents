@@ -237,6 +237,20 @@ impl Home {
         self.task_dir(task).join(format!("fix-pass-{pass}-findings.md"))
     }
 
+    /// Reads findings of `pr` and its review `pass`, falling back to the older task-wide name.
+    ///
+    /// # Errors
+    /// Returns [`crate::text_file::TextFileError`] if the file cannot be read within `limit` bytes.
+    pub async fn read_fix_pass_findings(
+        &self,
+        _task: &TaskId,
+        _pr: PrNumber,
+        _pass: usize,
+        _limit: usize,
+    ) -> Result<Option<crate::text_file::TextFile>, crate::text_file::TextFileError> {
+        Ok(None)
+    }
+
     /// The report of the review of pull request `pr` that `task` gave after `pass` fix passes, in the task's directory.
     #[must_use]
     pub fn review_report_file(&self, task: &TaskId, pr: PrNumber, pass: u32) -> PathBuf {

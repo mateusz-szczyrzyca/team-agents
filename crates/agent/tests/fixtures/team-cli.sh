@@ -963,6 +963,17 @@ case $action in
     fi
     result "$message"'\n'"$answers"'STATUS: DONE'
     ;;
+  fix-list-held)
+    # Capture findings files before answering: the prompt must not race a later writer.
+    find "$home/tasks" -name '*findings.md' -type f -print > ".fake-findings-$n"
+    : > ".fake-started-$n"
+    for _ in $(seq 1 600); do
+      [[ -f ".fake-release-$n" ]] && break
+      sleep 0.05
+    done
+    [[ -f ".fake-release-$n" ]] || { echo "the test never released run $n" >&2; exit 65; }
+    result 'FINDING 1: FIXED\nSTATUS: DONE'
+    ;;
   fix-held:*)
     : > ".fake-started-$n"
     for _ in $(seq 1 600); do
