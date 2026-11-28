@@ -168,6 +168,19 @@ impl Owner {
             self.settle_halted(std::slice::from_ref(task)).await?;
         }
 
+        self.complete_solo_shift(team_id, task, candidate, now, was_running)
+            .await
+    }
+
+    /// Completes a solo shift after interruption, recovering if eligibility changed while settling.
+    async fn complete_solo_shift(
+        &mut self,
+        team_id: &TeamId,
+        task: &TaskId,
+        candidate: &AgentName,
+        now: Timestamp,
+        was_running: bool,
+    ) -> Result<(), OwnerError> {
         let (held, status) = {
             let found = self
                 .parts
@@ -186,7 +199,7 @@ impl Owner {
         }
 
         if let Err(error) = self.hand_task_over(task, candidate, &held, Choice::Human, Trouble::Shift, now) {
-            if !matches!(error, OwnerError::HandOver { .. }) {
+            if matches!(error, OwnerError::HandOver { .. }) {
                 return Err(error);
             }
             tracing::warn!(task = %task, agent = %candidate, error = %error_chain(&error), "lead shift refused; retaining the current holder");

@@ -142,3 +142,59 @@ async fn refused_solo_shift_keeps_the_owner_alive_and_the_lead_running() {
         TaskStatus::Running
     );
 }
+
+#[tokio::test]
+async fn post_halt_solo_refusal_keeps_the_owner_alive_and_requeues_the_lead() {
+    let state = due(solo_state());
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let interrupted = CancellationToken::new();
+    owner.cancels.insert(task(1), interrupted.clone());
+    owner.halt(&task(1), Halt::Stop);
+    // Settle the interrupted run before a replacement becomes a reviewer. This is
+    // the boundary after the initial preflight, which cannot cover this refusal.
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .end_run(at(7200), agent_core::state::RunEnd::Stopped)
+        .unwrap();
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Stopped)
+        .unwrap();
+    owner.settle_halted(&[task(1)]).await.unwrap();
+    assert!(interrupted.is_cancelled());
+    assert_eq!(
+        owner.parts.state.find_task(&task(1)).unwrap().member.status(),
+        TaskStatus::Stopped
+    );
+    owner
+        .parts
+        .state
+        .add_reviewer(
+            &team_id(0),
+            crate::fixtures::member(3, crate::fixtures::investigator("inv-1")),
+        )
+        .unwrap();
+
+    let completion = owner
+        .complete_solo_shift(&team_id(0), &task(1), &"inv-1".parse().unwrap(), at(7200), true)
+        .await;
+    assert!(
+        completion.is_ok(),
+        "a post-halt refusal must not end the owner loop: {completion:?}"
+    );
+    let lead = owner.parts.state.find_task(&task(1)).unwrap().member;
+    assert_eq!(lead.agent().name(), "claude-1");
+    assert_eq!(lead.status(), TaskStatus::Queued);
+    assert!(lead.current_run().is_none());
+    // The same owner can service its next tick after the refused handover.
+    owner.check_lead_shifts().await.unwrap();
+}
