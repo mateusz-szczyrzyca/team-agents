@@ -52,6 +52,8 @@ mod serena_cli_prompt_file {
                 }
                 std::thread::yield_now();
             }
+            let status = child.wait().expect("wait for the fake");
+            assert!(status.success(), "run {run}: the fake failed: {status}");
             assert!(reads > 0, "run {run}: the prompt file never appeared");
         }
     }
