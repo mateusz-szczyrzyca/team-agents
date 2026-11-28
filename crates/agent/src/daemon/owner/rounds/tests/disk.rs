@@ -621,3 +621,31 @@ async fn a_queued_task_is_not_started_while_its_build_directory_is_being_removed
     finish_disk_jobs(&mut owner).await;
     assert!(!owner.pending_removals.contains(&member));
 }
+
+#[tokio::test]
+async fn a_finished_build_directory_removal_does_not_hold_back_a_queued_task() {
+    let (_daemon, mut owner) = owner_reading(&[200]).await;
+    let member = owner.parts.state.teams()[0].crew().roster()[0].1.task().clone();
+    // A removal that has ended on the blocking pool but that the loop has not reaped yet.
+    let (ran, has_run) = std::sync::mpsc::channel::<()>();
+    let removed = member.clone();
+    let removal = owner.disk_jobs.spawn_blocking(move || {
+        ran.send(()).expect("the test waits for the removal");
+        crate::daemon::owner::disk::DiskJob::Target {
+            task: removed,
+            outcome: crate::daemon::owner::disk::BuildDirOutcome::Released { bytes: 0 },
+        }
+    });
+    owner.pending_removals.start(removal.id(), &member);
+    has_run.recv().expect("the removal ran");
+    while !removal.is_finished() {
+        tokio::task::yield_now().await;
+    }
+
+    owner.start_queued().await.unwrap();
+
+    assert!(
+        !owner.pending_removals.contains(&member),
+        "a removal that has ended no longer holds the task back"
+    );
+}
