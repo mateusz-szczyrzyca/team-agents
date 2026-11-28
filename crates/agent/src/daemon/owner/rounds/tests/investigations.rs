@@ -3,11 +3,15 @@
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
+use agent_core::ids::{Clock, TeamId};
 use agent_core::kinds::Role;
+use agent_core::protocol::{Client, Command as Request, Reply, SwapRequest};
 use agent_core::state::MergeMode;
+use agent_core::state::State;
 use agent_core::status::TaskStatus;
 
 use super::rig::{ONE, Rig, investigator, normal};
+use crate::client::Connection;
 
 #[tokio::test]
 async fn a_members_request_is_answered_by_the_free_investigator_and_the_member_is_woken() {
@@ -1121,4 +1125,164 @@ async fn a_conflict_request_without_a_pull_request_fails_and_tells_the_lead() {
         notice["text"],
         "Investigation #1 failed: the item has no open pull request.\n\nYou must decide yourself, or ask the human in your questions file."
     );
+}
+
+/// Lets a run of `rig` go without output for as long as a test takes: an investigator that waits is not taken for hung.
+fn patient(rig: &Rig) {
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    assert!(config.contains("hang_minutes = 1\n"), "{config}");
+    std::fs::write(
+        rig.home.config_file(),
+        config.replace("hang_minutes = 1\n", "hang_minutes = 100000\n"),
+    )
+    .unwrap();
+}
+
+/// Whether an investigator task of `team` is at work in `state`.
+fn investigator_works(state: &State, team: &TeamId) -> bool {
+    state.team(team).is_some_and(|team| {
+        team.reviewers()
+            .iter()
+            .any(|m| m.role() == Some(Role::Investigator) && m.status() == TaskStatus::Running)
+    })
+}
+
+// Rule: an investigation that fails is told to the solo task that asked for it, and that wakes it.
+#[tokio::test]
+async fn a_failed_investigation_wakes_the_solo_that_asked() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-solo", "inv-add:How to solve this problem?,done"),
+            investigator("inv-r1", "fail"),
+            investigator("inv-r2", "fail"),
+        ],
+        1,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-solo"], ONE, MergeMode::Autopilot, None).await;
+
+    rig.wait_for("solo ran again after its investigation failed", || {
+        rig.runs(&tasks[0]) >= 2
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    let bus_state_text = std::fs::read_to_string(rig.home.root().join("bus/state.json")).unwrap();
+    let bus_state: serde_json::Value = serde_json::from_str(&bus_state_text).unwrap();
+    assert_eq!(bus_state["investigations"]["1"]["status"], "failed");
+}
+
+// Rule: a solo task that sleeps while the investigation it asked for goes on is not woken as a team where nobody works;
+// the answer wakes it.
+#[tokio::test]
+async fn a_solo_waiting_for_its_investigation_is_not_woken_as_asleep() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-solo", "inv-add:How to solve this problem?,done"),
+            investigator("inv-r1", "hold-done:Here is the late answer"),
+            investigator("inv-r2", "hold-done:Here is the late answer"),
+        ],
+        1,
+        true,
+    )
+    .await;
+    patient(&rig);
+    rig.wake_sleeping_teams();
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-solo"], ONE, MergeMode::Autopilot, None).await;
+    rig.state_where("the solo sleeps while its investigator works", |state| {
+        investigator_works(state, &team)
+            && state
+                .find_task(&tasks[0])
+                .is_some_and(|f| f.member.status() == TaskStatus::Waiting)
+    })
+    .await;
+
+    let asked = rig.clock_of().now();
+    rig.wait_for("ten minutes of the clock passed", || {
+        rig.clock_of().now() > asked + time::Duration::minutes(10)
+    })
+    .await;
+    assert_eq!(rig.runs(&tasks[0]), 1, "woken while its investigation went on");
+
+    std::fs::write(rig.home.root().join("fake-continue"), "").unwrap();
+    let woken = rig.prompt(&tasks[0], 2).await;
+    rig.stop().await.unwrap();
+    assert!(!woken.contains("NOBODY IN YOUR TEAM IS WORKING"), "{woken}");
+    assert!(woken.contains("# A MESSAGE WOKE YOU UP"), "{woken}");
+}
+
+// Rule: the answer to an investigation of a solo task that was swapped to another agent while it waited goes to the agent
+// that holds the task now.
+#[tokio::test]
+async fn an_answer_after_a_swap_goes_to_the_new_holder() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-solo", "inv-add:How to solve this problem?,sleep"),
+            normal("glm-1", "sleep"),
+            investigator("inv-r1", "hold-done:Here is the answer for the new holder"),
+            investigator("inv-r2", "hold-done:Here is the answer for the new holder"),
+        ],
+        1,
+        true,
+    )
+    .await;
+    patient(&rig);
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-solo"], ONE, MergeMode::Autopilot, None).await;
+    let task = &tasks[0];
+    rig.state_where("the solo sleeps while its investigator works", |state| {
+        investigator_works(state, &team)
+            && state
+                .find_task(task)
+                .is_some_and(|f| f.member.status() == TaskStatus::Waiting)
+    })
+    .await;
+
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Request::Swap(SwapRequest {
+                task: task.clone(),
+                agent: "glm-1".parse().unwrap(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task.clone()]
+        }
+    );
+    rig.state_where("glm-1 holds the solo task", |state| {
+        state
+            .find_task(task)
+            .is_some_and(|f| f.member.agent().name() == "glm-1")
+    })
+    .await;
+
+    std::fs::write(rig.home.root().join("fake-continue"), "").unwrap();
+    let messages_file = rig.home.root().join("bus/messages.jsonl");
+    rig.wait_for("the answer is on the bus", || {
+        std::fs::read_to_string(&messages_file).is_ok_and(|text| text.contains("Here is the answer for the new holder"))
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    let messages = std::fs::read_to_string(&messages_file).unwrap();
+    let answer: serde_json::Value = messages
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|message| {
+            message["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("Here is the answer for the new holder"))
+        })
+        .unwrap();
+    assert_eq!(answer["to"], "glm-1", "{answer}");
 }
