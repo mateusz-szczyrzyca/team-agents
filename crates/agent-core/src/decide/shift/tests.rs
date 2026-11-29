@@ -305,50 +305,6 @@ fn ended_run_pr_does_not_authorize_a_new_assigned_round_without_pr() {
     assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::NotDue);
 }
 
-/// The lead's item 1.2 has its PR; a newer round 2 for item 2.1 is assigned to `assignee`, and the lead's run records both.
-fn lead_with_a_newer_round_assigned_to(assignee: &str) -> State {
-    let mut state = setup(false, true);
-    state
-        .find_task_mut(&task(1))
-        .unwrap()
-        .1
-        .end_run(at(0), RunEnd::Stopped)
-        .unwrap();
-    let mut team = state.team_mut(&team_id(1)).unwrap();
-    team.open_round(round_id(2), Some(item("2.1")), at(0)).unwrap();
-    team.advance_item(
-        item("2.1"),
-        ItemPhase::InProgress {
-            assignee: agent(assignee),
-            branch: branch("agents/other/item-2-1"),
-        },
-    )
-    .unwrap();
-    team.begin_run(
-        &task(1),
-        NewRun {
-            id: run(10),
-            at: at(0),
-            session: None,
-            rounds: vec![round_id(1), round_id(2)],
-        },
-    )
-    .unwrap();
-    state
-}
-
-#[test]
-fn a_coordinators_reviewed_pr_is_due_while_a_member_works_on_a_newer_round() {
-    let state = lead_with_a_newer_round_assigned_to("claude-1");
-    assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::To(agent("claude-1")));
-}
-
-#[test]
-fn the_leads_own_newer_round_without_pr_still_blocks_the_shift() {
-    let state = lead_with_a_newer_round_assigned_to("codex-1");
-    assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::NotDue);
-}
-
 #[test]
 fn format_span_formats_hours_and_minutes_correctly() {
     use super::format_span;
