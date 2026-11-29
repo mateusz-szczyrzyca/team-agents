@@ -6,7 +6,12 @@ change is in: `[agent]`, `[agent-core]`, `[agent-runtime]`, `[agent-web]`, `[age
 0.16.0; what came before is in the merged pull requests.
 
 From PR #271 every crate has a version of its own: a pull request raises by `0.1.0` the version of each crate whose
-code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
+code it changes, and only those, and the heading names them (`## agent 0.175.0 — 29.11.2026 — PR #426
+
+### Bug fixes
+- [agent] A soloist or a coordinator that reports `STATUS: FAILED` after a tool call is no longer failed at once: it gets a new session, then another agent of `[replacement] agents` in the same worktree, and you are asked only after that. A lead that fails in a merge conflict pass keeps the conflict escalation as before. `[replacement] mode = "off"` keeps the failure final.
+
+## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
 ## agent 0.174.0 · agent-core 0.168.0 — 29.11.2026 — PR #422

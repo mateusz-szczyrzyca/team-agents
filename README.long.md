@@ -554,8 +554,13 @@ A run of a team member that reports `STATUS: FAILED` after it called a bus tool 
 more in a new session, briefed with the reason `failed` and the words its agent last wrote, then goes to another agent of
 `[replacement] agents` or to the team's lead (who may use the member's worktree and branch), and the human is asked only when
 no rung is left. The defaults of a configuration with no `[replacement]` section are `mode = "auto"`, `new_sessions = 1`,
-`replacements = 1` and `agents = []`: one new session, then the team's lead. A solo task or a coordinator that reports `STATUS: FAILED` after a tool call still
-ends failed. `[replacement] mode = "off"` keeps a member's failure final.
+`replacements = 1` and `agents = []`: one new session, then the team's lead. A solo task or a coordinator that reports `STATUS: FAILED` after a tool call takes the same
+steps — a new session of the same agent, then another agent of `[replacement] agents` in the same worktree and branch (a
+coordinator keeps its team: the new agent takes the task's name on the bus, the members keep their items and branches) —
+and the human is asked last, with no lead to go to; the task of an investigator that no investigator of the list can take
+goes to the first free normal agent of the list. A lead that fails in a merge conflict pass keeps the escalation of that pass
+(the passes, the investigator, then the human) and is not started in a new session. `[replacement] mode = "off"` keeps a
+failure final, and `mode = "lead"` gives a soloist's or a coordinator's failure to the human.
 The named log events `run_no_tool_retry` (`info`) and `run_no_tool_failed` (`warn`) record both transitions with the
 task, agent, CLI and model, so they can be monitored independently.
 Every failed team member also wakes its coordinator with the member, item and last words, whether or not it used tools.
