@@ -312,6 +312,61 @@ fn item_pull_request(state: &State, team: &agent_core::ids::TeamId) -> Option<ag
     }
 }
 
+/// Asserts that the fix pass of item 1.1 of `team` is the same in `sent_back` (the reviews just sent the item back) and in
+/// `started` (the replacement's first run): its reviews, and its phase with branch and pull request.
+fn assert_fix_pass_kept(team: &agent_core::ids::TeamId, sent_back: &State, started: &State) {
+    let fix_passes = |state: &State| {
+        state
+            .team(team)
+            .unwrap()
+            .item("1.1".parse().unwrap())
+            .unwrap()
+            .fix_passes()
+            .to_vec()
+    };
+    let reviews_before = fix_passes(sent_back);
+    assert!(
+        !reviews_before.is_empty() && reviews_before.iter().all(|pass| !pass.requested_by.is_empty()),
+        "the fix pass keeps the reviews that asked for changes: {reviews_before:?}"
+    );
+    assert_eq!(
+        fix_passes(started),
+        reviews_before,
+        "the takeover leaves the reviews of the fix pass as they were"
+    );
+    let phase_of = |state: &State| {
+        state
+            .team(team)
+            .unwrap()
+            .item("1.1".parse().unwrap())
+            .unwrap()
+            .phase()
+            .clone()
+    };
+    // The fix is the coordinator's own: the item moves to its new holder, with its branch and its pull request.
+    let (
+        ItemPhase::Fixing {
+            assignee: old,
+            branch: old_branch,
+            pr: old_pr,
+        },
+        ItemPhase::Fixing {
+            assignee: new,
+            branch: new_branch,
+            pr: new_pr,
+        },
+    ) = (phase_of(sent_back), phase_of(started))
+    else {
+        panic!("the item is in its fix pass before and after the takeover");
+    };
+    assert_eq!((old.as_str(), new.as_str()), ("claude-lead", "claude-2"));
+    assert_eq!(
+        (new_branch, new_pr),
+        (old_branch, old_pr),
+        "the fix pass keeps its branch and its pull request"
+    );
+}
+
 // Rule: a coordinator that published the team's pull request and then fails in the fix pass is taken over with the pull
 // request intact: the item carries the same pull request and the rounds are as they were after the takeover, the pending rename on the
 // bus is done before the new coordinator's first run is seen, and the new coordinator has the task's name there.
@@ -346,6 +401,14 @@ async fn a_coordinator_takeover_keeps_the_published_pull_request_and_renames_the
             item_pull_request(state, &team).is_some()
         })
         .await;
+    let sent_back = rig
+        .state_where("the reviews sent the item back to its team", |state| {
+            state
+                .team(&team)
+                .and_then(|team| team.item("1.1".parse().unwrap()))
+                .is_some_and(|item| matches!(item.phase(), ItemPhase::Fixing { .. }) && !item.fix_passes().is_empty())
+        })
+        .await;
     let member_head_before = super::rig::git(&rig.worktree(&tasks[1]), &["rev-parse", "HEAD"]);
     let started = rig
         .state_where("the replacement started its first run", |state| {
@@ -368,6 +431,7 @@ async fn a_coordinator_takeover_keeps_the_published_pull_request_and_renames_the
         Some(pr.clone()),
         "the item keeps the pull request"
     );
+    assert_fix_pass_kept(&team, &sent_back, &started);
     let rounds = |state: &State| {
         state
             .team(&team)
