@@ -2865,7 +2865,8 @@ impl Owner {
         at: Timestamp,
         notice: Notice,
     ) -> Result<(TaskStatus, Option<Notice>), OwnerError> {
-        // A FAILED a member reports after it used a tool is its own verdict on the work: the ladder carries the task on.
+        // A FAILED a member, a soloist or a coordinator reports after it used a tool is its own verdict on the work: the
+        // ladder carries the task on.
         if matches!(
             end,
             RunEnd::Reported {
@@ -2874,9 +2875,16 @@ impl Owner {
         ) && used_tool
         {
             let role = self.locate(task)?.role;
-            // Only a member's work has a lead to take it over and a worktree the lead may use; a task of any other role
-            // that declares itself failed ends failed, as it did before.
-            if role == Role::Member {
+            // A member, a soloist and a coordinator take the same ladder: a new session, another agent, and the human
+            // last. A lead that fails in a merge conflict pass keeps the escalation of that pass (its passes, the
+            // investigator, then the human), so it falls through here as before; a worker, a reviewer and an
+            // investigator end failed.
+            let takes_the_ladder = match role {
+                Role::Member => true,
+                Role::Solo | Role::Coordinator => !self.merge_conflict_under_way(task)?,
+                Role::Worker | Role::Reviewer | Role::Investigator => false,
+            };
+            if takes_the_ladder {
                 return self.after_declared_failure(task, role, notice);
             }
         }
@@ -2938,8 +2946,23 @@ impl Owner {
         }
     }
 
+    /// Whether the team of the lead `task` has a merge conflict pass under way on one of its items: the lead's runs
+    /// belong to that pass then, and its failure is the conflict path's to settle.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTask`] when the task is not in the state.
+    fn merge_conflict_under_way(&self, task: &TaskId) -> Result<bool, OwnerError> {
+        let found = self
+            .parts
+            .state
+            .find_task(task)
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        Ok(found.team.items().iter().any(|item| item.merge_conflict().is_some()))
+    }
+
     /// What follows a run of `task` that reported `STATUS: FAILED` after it used a tool: a new session once, then another
-    /// agent or the lead, and the human, told with `notice`, only when the ladder has no rung left.
+    /// agent (a member's work may go to its lead), and the human, told with `notice`, only when the ladder has no rung
+    /// left. A member, a soloist and a coordinator take the same steps.
     ///
     /// # Errors
     /// [`OwnerError`] when the task is gone or the ladder cannot record its step.

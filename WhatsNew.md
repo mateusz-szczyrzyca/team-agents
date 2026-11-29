@@ -9,10 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.175.0 · agent-core 0.169.0 — 29.11.2026 — PR #427
+## agent 0.176.0 · agent-core 0.169.0 — 29.11.2026 — PR #427
 
 ### Enhancements
 - [agent] [agent-core] Groundwork for `agent add <round> <agent>`, which adds a free agent to the team of an open round. A team takes the new member at its end; a solo task becomes a team with its agent as coordinator, keeping its task, worktree, branch and runs. The daemon does not answer the command yet, so no change is visible in this version.
+
+## agent 0.175.0 — 29.11.2026 — PR #426
+
+### Bug fixes
+- [agent] A soloist or a coordinator that reports `STATUS: FAILED` after a tool call is no longer failed at once: it gets a new session, then another agent of `[replacement] agents` in the same worktree, and you are asked only after that. A lead that fails in a merge conflict pass keeps the conflict escalation as before. `[replacement] mode = "off"` keeps the failure final.
 
 ## agent-runtime 0.143.0 — 29.11.2026 — PR #425
 

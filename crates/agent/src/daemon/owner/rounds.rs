@@ -924,6 +924,10 @@ mod new_session_tests;
 mod declared_failure_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/declared_failure_lead.rs"]
+mod declared_failure_lead_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/restart_session.rs"]
 mod restart_session_tests;
 

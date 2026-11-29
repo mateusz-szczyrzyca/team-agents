@@ -2589,8 +2589,10 @@ async fn mismatch_across_roles_statuses_and_refused_gate_across_restart() {
         let settled_state = daemon.status_is(1, expected_status).await;
         daemon.stop().await.unwrap();
 
+        // A soloist that fails after a tool call is started once more in a new session before its task fails.
+        let runs = if scenario == "fail-tool" { 2 } else { 1 };
         let m = settled_state.find_task(&task(1)).unwrap().member;
-        assert_eq!((m.runs().len(), m.plan().unwrap().sent_back()), (1, 0), "{scenario}");
+        assert_eq!((m.runs().len(), m.plan().unwrap().sent_back()), (runs, 0), "{scenario}");
         assert_eq!(
             judgement_of(&daemon, "1.1").state,
             agent_core::plan::judge::JudgementState::Mismatch
