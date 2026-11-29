@@ -746,3 +746,41 @@ fn the_agent_chosen_by_the_replacement_rule_for_an_investigators_coordinator_is_
         Ok(())
     );
 }
+
+#[test]
+fn the_agent_chosen_by_the_replacement_rule_for_an_investigators_soloist_is_accepted_by_the_state() {
+    use crate::decide::replacement::{Activity, Candidate, Handover, ReplacementMode, choose};
+    use crate::state::{Crew, Member, MergeMode, TaskListText, Team};
+
+    let solo_task = "task-20261121-150000-s0l0".parse::<TaskId>().unwrap();
+    let crew = Crew::solo(Member::new(solo_task.clone(), investigator("inv-kimi"))).unwrap();
+    let team = Team::new(
+        "team-20261121-150000-s0l0".parse().unwrap(),
+        "team-agents".parse().unwrap(),
+        at(),
+        MergeMode::Autopilot,
+        TaskListText::new("Build the thing.\n".to_owned()).unwrap(),
+        crew,
+    );
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    let agent: AgentName = "claude-9".parse().unwrap();
+    let candidates = [Candidate {
+        agent: &agent,
+        tier: crate::kinds::Tier::Normal,
+        activity: Activity::Idle,
+    }];
+
+    let chosen = choose(
+        Role::Solo,
+        crate::kinds::Tier::Investigator,
+        &candidates,
+        ReplacementMode::Auto,
+    );
+    assert_eq!(chosen, Handover::Agent(&agent));
+
+    assert_eq!(
+        state.hand_over_task_as(&solo_task, Participant::Normal(agent), Choice::Replacement, at()),
+        Ok(())
+    );
+}
