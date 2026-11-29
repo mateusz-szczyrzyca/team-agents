@@ -1338,7 +1338,9 @@ fn a_task_another_agent_took_over_names_the_agent_it_replaced() {
     let text = render(&teams);
 
     assert!(
-        text.contains("  task-20261111-153002-k3x9  member       claude-1   queued, for deepinfra-deepseek\n"),
+        text.contains(
+            "  task-20261111-153002-k3x9  member       claude-1   queued, taken over from deepinfra-deepseek\n"
+        ),
         "{text}"
     );
 }
