@@ -25,12 +25,13 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use event::{ControlAction, Event, EventKind};
 pub use reply::{
-    Failure, FailureKind, ItemCounts, MemberSummary, Outcome, PlanStepSummary, Removal, Reply, Response, Returned,
+    AddRefusal, Failure, FailureKind, ItemCounts, MemberSummary, Outcome, PlanStepSummary, Removal, Reply, Response,
+    Returned,
     ReviewPass, RoundDetail, RoundItem, RoundTask, RunElsewhere, SharedAgent, SwapRefusal, TeamSummary, Versions,
     mark_runs_elsewhere,
 };
 pub use request::{
-    AgentList, AgentListError, AnswerInput, AnswerList, AnswerListError, AnswerRequest, Client, Command,
+    AddRequest, AgentList, AgentListError, AnswerInput, AnswerList, AnswerListError, AnswerRequest, Client, Command,
     ControlRequest, GateRequest, MAX_ANSWERS, MAX_RUN_AGENTS, MAX_SAY_BYTES, RemoveRequest, Request, RequestId,
     RunRequest, SayError, SayRequest, SayText, ShowRequest, StatusRequest, SubscribeRequest, SwapRequest, Target,
 };

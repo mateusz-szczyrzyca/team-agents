@@ -87,6 +87,19 @@ pub enum Reply {
         /// The removal, in full.
         removal: Box<Removal>,
     },
+    /// `add`: the agent that joined the team, the task it got and the coordinator it works under.
+    Added {
+        /// The team.
+        team: TeamId,
+        /// The task the agent got in the team.
+        task: TaskId,
+        /// The round the team works on.
+        round: RoundId,
+        /// Whether a solo agent became the coordinator of the team with this addition.
+        became_coordinator: bool,
+        /// The coordinator of the team.
+        lead: AgentName,
+    },
     /// `status`: the teams in short.
     Teams {
         /// One summary for each team asked for.
@@ -242,6 +255,91 @@ impl From<SwapRefusal> for Failure {
         };
         Self {
             kind,
+            message: refusal.to_string(),
+        }
+    }
+}
+
+/// Why an agent cannot be added to a round's team. Each line is the answer's text.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AddRefusal {
+    /// The round is not in the state.
+    #[error("unknown round {round}")]
+    UnknownRound {
+        /// The round asked for.
+        round: RoundId,
+    },
+    /// The round is closed: its team takes no member.
+    #[error("{round} is closed: add an agent to an open round")]
+    RoundClosed {
+        /// The round.
+        round: RoundId,
+    },
+    /// The team is stopped: every task of its crew is stopped, failed or done.
+    #[error("{team} is stopped: resume it first")]
+    TeamStopped {
+        /// The team.
+        team: TeamId,
+    },
+    /// The team is paused: no task of it runs until it is unpaused.
+    #[error("{team} is paused: unpause it first")]
+    TeamPaused {
+        /// The team.
+        team: TeamId,
+    },
+    /// The agent is not configured.
+    #[error("unknown agent {agent}: it is not in agents.toml")]
+    UnknownAgent {
+        /// The agent name.
+        agent: AgentName,
+    },
+    /// A worker serves every team through `delegate` and holds no task of a team.
+    #[error("{agent} is a worker of [tiers] workers: workers serve every team through delegate")]
+    Worker {
+        /// The agent name.
+        agent: AgentName,
+    },
+    /// The agent already has a task in the team.
+    #[error("{agent} is already in {team} as {task}")]
+    InTeam {
+        /// The agent name.
+        agent: AgentName,
+        /// The team.
+        team: TeamId,
+        /// The task the agent has in it.
+        task: TaskId,
+    },
+    /// The agent holds a task of another team that is not over: one agent, one place.
+    #[error("{agent} holds {task} in {team}: add it when that team ends")]
+    InOtherTeam {
+        /// The agent name.
+        agent: AgentName,
+        /// The task it holds.
+        task: TaskId,
+        /// The team that holds it.
+        team: TeamId,
+    },
+    /// The agent has a run going in a task.
+    #[error("{agent} runs {task} now: add it when it is free")]
+    InRun {
+        /// The agent name.
+        agent: AgentName,
+        /// The task with the run.
+        task: TaskId,
+    },
+    /// The agent's provider or account is paused, so it takes no new work.
+    #[error("{agent} takes no new work now: its provider or account is paused")]
+    Unavailable {
+        /// The agent name.
+        agent: AgentName,
+    },
+}
+
+/// The failure kinds of the refusals of `add`: a missing round or agent, a bad agent, and a state that does not allow it.
+impl From<AddRefusal> for Failure {
+    fn from(refusal: AddRefusal) -> Self {
+        Self {
+            kind: FailureKind::Internal,
             message: refusal.to_string(),
         }
     }
