@@ -180,7 +180,7 @@ impl Owner {
                 .state
                 .team(team)
                 .and_then(|found| found.round(&round))
-                .and_then(|round| round.item())
+                .and_then(agent_core::state::Round::item)
                 .ok_or_else(|| OwnerError::ReopenRounds {
                     team: team.clone(),
                     source: agent_core::state::ReopenRoundError::NotWorking { round: round.clone() },
