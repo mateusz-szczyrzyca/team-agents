@@ -2,7 +2,7 @@
 //! new session, another agent of `[replacement] agents`, then the human. A merge conflict pass keeps its own escalation.
 
 use agent_core::ids::TaskId;
-use agent_core::state::{MergeMode, State};
+use agent_core::state::{ItemPhase, MergeMode, State};
 use agent_core::status::TaskStatus;
 
 use super::rig::{ONE, Rig, investigator, normal};
@@ -181,6 +181,124 @@ async fn a_coordinator_declared_failure_that_fails_again_is_taken_over_and_the_m
     assert!(
         state.team(&team).unwrap().item("1.1".parse().unwrap()).is_some(),
         "the item stays"
+    );
+}
+
+/// Waits until `claude-2` holds `task` and its first run has started: the moment the takeover has been carried out.
+async fn replacement_started_a_run(rig: &Rig, task: &TaskId) -> State {
+    rig.state_where("the replacement started its first run", |state| {
+        state
+            .find_task(task)
+            .is_some_and(|found| found.member.agent().name() == "claude-2" && found.member.runs().len() >= 3)
+    })
+    .await
+}
+
+/// The members of the first team of the bus's state.
+fn bus_members(rig: &Rig) -> Vec<String> {
+    let bus = std::fs::read_to_string(rig.home.root().join("bus/state.json")).unwrap();
+    let bus: serde_json::Value = serde_json::from_str(&bus).unwrap();
+    bus["teams"].as_object().unwrap().values().next().unwrap()["members"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect()
+}
+
+// Rule: when a coordinator is taken over, the member that works keeps its item, as its assignee on its own branch, and the
+// new coordinator has the task's name on the bus by the time its first run is seen.
+#[tokio::test]
+async fn a_coordinator_takeover_leaves_the_item_in_progress_with_its_member_and_renames_the_bus_member() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-lead", "fail-tool"),
+            normal("claude-1", "sleep"),
+            normal("claude-2", "sleep"),
+            investigator("inv-r1", APPROVE),
+            investigator("inv-r2", APPROVE),
+        ],
+        5,
+        true,
+    )
+    .await;
+    configure(&rig, "[replacement]\nagents = [\"claude-2\"]\n");
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(
+            &["claude-lead", "claude-1"],
+            ONE,
+            MergeMode::Autopilot,
+            Some("claude-lead"),
+        )
+        .await;
+
+    let started = replacement_started_a_run(&rig, &tasks[0]).await;
+    let members_at_first_run = bus_members(&rig);
+    let branch = super::rig::git(&rig.worktree(&tasks[1]), &["rev-parse", "--abbrev-ref", "HEAD"]);
+    rig.stop().await.unwrap();
+
+    assert!(
+        members_at_first_run.contains(&"claude-2".to_owned())
+            && !members_at_first_run.contains(&"claude-lead".to_owned()),
+        "the new coordinator has the task's name on the bus at its first run: {members_at_first_run:?}"
+    );
+    let item = started.team(&team).unwrap().item("1.1".parse().unwrap()).unwrap();
+    let ItemPhase::InProgress {
+        assignee,
+        branch: item_branch,
+    } = item.phase()
+    else {
+        panic!("the member's item is still in progress: {:?}", item.phase());
+    };
+    assert_eq!(assignee.as_str(), "claude-1", "the member keeps its item");
+    assert_eq!(
+        item_branch.as_str(),
+        branch.trim(),
+        "the item stays on the branch the member works on"
+    );
+}
+
+// Rule: when a coordinator is taken over, the round that is open keeps its identity and the pull request that delivers it
+// (none yet: the coordinator failed before it published), as it was before the takeover.
+#[tokio::test]
+async fn a_coordinator_takeover_keeps_the_open_round_as_it_was() {
+    let mut rig = team_rig(normal("claude-lead", "fail-tool")).await;
+    configure(&rig, "[replacement]\nagents = [\"claude-2\"]\n");
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(
+            &["claude-lead", "claude-1"],
+            ONE,
+            MergeMode::Autopilot,
+            Some("claude-lead"),
+        )
+        .await;
+
+    let before = rig
+        .state_where("a round is open", |state| {
+            state
+                .team(&team)
+                .is_some_and(|team| team.open_rounds().next().is_some())
+        })
+        .await;
+    let after = replacement_ended_a_run(&rig, &tasks[0], "claude-2").await;
+    rig.stop().await.unwrap();
+
+    let rounds = |state: &State| {
+        state
+            .team(&team)
+            .unwrap()
+            .open_rounds()
+            .map(|round| (round.id().clone(), round.delivered_by().cloned()))
+            .collect::<Vec<_>>()
+    };
+    let first = rounds(&before);
+    assert!(!first.is_empty(), "a round was open");
+    assert!(
+        first.iter().all(|opened| rounds(&after).contains(opened)),
+        "every round that was open stays open, with its pull request: {first:?} then {:?}",
+        rounds(&after)
     );
 }
 
