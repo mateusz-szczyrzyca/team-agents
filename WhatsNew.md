@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.173.0 — 29.11.2026 — PR #420
+
+### Bug fixes
+- [agent] A run that follows up after your answers, a gate, a sleep or a restart no longer records a round that has already been merged: a coordinator's run records every round open then, a member's the round of its item (a coordinator kept recording a merged round for hours, so its shift never came).
+
 ## agent 0.172.0 · agent-runtime 0.142.0 — 29.11.2026 — PR #419
 
 ### Bug fixes

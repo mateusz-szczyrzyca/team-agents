@@ -22,6 +22,9 @@ use crate::daemon::team::Why;
 /// The rounds the run of `task` is to work for when it starts because of `why` (none: the plain continuation of the
 /// task), as the state says.
 ///
+/// A follow-up run records only open rounds: if previous rounds closed while waiting, a member takes its item's current
+/// round, and a coordinator always records every round open in the team.
+///
 /// # Errors
 /// [`OwnerError::LostTask`] when the task is not in the state.
 pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Result<Vec<RoundId>, OwnerError> {
@@ -34,11 +37,15 @@ pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Res
     {
         return Ok(vec![round.id().clone()]);
     }
+    let open: Vec<RoundId> = team.open_rounds().map(|round| round.id().clone()).collect();
     let previous: Vec<RoundId> = member
         .runs()
         .last()
         .map(|run| run.rounds().to_vec())
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|round| open.contains(round))
+        .collect();
     let asked_by: Vec<RoundId> = match why {
         Some(Why::Delegated(request)) => requester_rounds(team, &request.from_task),
         _ => Vec::new(),
@@ -75,7 +82,11 @@ pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Res
         | None
             if goes_on =>
         {
-            RunStart::Continuation { previous: &previous }
+            if role == Role::Coordinator || previous.is_empty() {
+                RunStart::Work
+            } else {
+                RunStart::Continuation { previous: &previous }
+            }
         }
         Some(
             Why::Woken
@@ -92,7 +103,6 @@ pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Res
         | None => RunStart::Work,
     };
     let item = member_item_round(team, role, member.agent());
-    let open: Vec<RoundId> = team.open_rounds().map(|round| round.id().clone()).collect();
     Ok(rounds_of_run(
         role,
         start,
