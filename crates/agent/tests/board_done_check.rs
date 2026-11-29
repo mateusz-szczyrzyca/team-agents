@@ -85,7 +85,7 @@ mod board_done_check {
     #[test]
     fn board_done_check_says_no_without_a_gate_and_yes_after_one() {
         let home = Home::new();
-        let short = &home.head[..7];
+        let short = git(&home.worktree, &["rev-parse", "--short=7", "HEAD"]);
 
         let before = home.check(TASK);
         assert_eq!(before.status.code(), Some(NO), "{before:?}");
