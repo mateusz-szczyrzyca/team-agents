@@ -1663,9 +1663,24 @@ fn a_failure_is_not_reused_after_an_answer() {
     let finished = crate::fixtures::at(100);
     let rows = [
         ("no answer: a failure is reused", failed, None, true),
-        ("an answer before the failure: reused", failed, Some(crate::fixtures::at(50)), true),
-        ("an answer at the moment the gate ended: run again", failed, Some(finished), false),
-        ("an answer after the failure: run again", failed, Some(crate::fixtures::at(150)), false),
+        (
+            "an answer before the failure: reused",
+            failed,
+            Some(crate::fixtures::at(50)),
+            true,
+        ),
+        (
+            "an answer at the moment the gate ended: run again",
+            failed,
+            Some(finished),
+            false,
+        ),
+        (
+            "an answer after the failure: run again",
+            failed,
+            Some(crate::fixtures::at(150)),
+            false,
+        ),
         (
             "a pass with an answer after it: reused",
             GateOutcome::Passed,
