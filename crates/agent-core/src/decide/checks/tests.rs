@@ -1401,3 +1401,69 @@ fn a_move_between_two_protected_places_is_an_issue_for_each_end() {
         }]
     );
 }
+
+// Rule: an allowance holds while the file only gains lines; any other change takes it back, and so does a weakened test.
+#[test]
+fn an_allowance_holds_only_while_the_file_gains_lines() {
+    let file = |change: Change, lines: Lines| FileChange {
+        path: path("tests/existing.txt"),
+        change,
+        lines,
+    };
+    let gained = Lines::Text { added: 2, removed: 0 };
+    let plain: &[&str] = &["fn a() {}", "    assert!(true);"];
+    let cases: Vec<(&str, FileChange, &[&str], bool)> = vec![
+        ("lines added only", file(Change::Modified, gained), plain, true),
+        (
+            "one line removed",
+            file(Change::Modified, Lines::Text { added: 2, removed: 1 }),
+            plain,
+            false,
+        ),
+        (
+            "one line replaced",
+            file(Change::Modified, Lines::Text { added: 1, removed: 1 }),
+            plain,
+            false,
+        ),
+        (
+            "deleted",
+            file(Change::Deleted, Lines::Text { added: 0, removed: 5 }),
+            &[],
+            false,
+        ),
+        (
+            "renamed",
+            FileChange {
+                path: path("tests/new.txt"),
+                change: Change::Renamed {
+                    from: path("tests/existing.txt"),
+                },
+                lines: Lines::Text { added: 1, removed: 0 },
+            },
+            plain,
+            false,
+        ),
+        ("binary", file(Change::Modified, Lines::Binary), &[], false),
+        (
+            "mode only",
+            file(Change::Modified, Lines::Text { added: 0, removed: 0 }),
+            &[],
+            false,
+        ),
+        ("added file", file(Change::Added, gained), plain, false),
+        ("added ignore", file(Change::Modified, gained), &["#[ignore]"], false),
+        ("added cfg", file(Change::Modified, gained), &["#[cfg(test)]"], false),
+        ("added return", file(Change::Modified, gained), &["    return;"], false),
+        ("added return ok", file(Change::Modified, gained), &["return Ok(());"], false),
+        (
+            "added should_panic",
+            file(Change::Modified, gained),
+            &["#[should_panic]"],
+            false,
+        ),
+    ];
+    for (case, change, added, holds) in cases {
+        assert_eq!(allowance_holds(&change, added), holds, "{case}");
+    }
+}

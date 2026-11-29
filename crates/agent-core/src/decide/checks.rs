@@ -94,6 +94,12 @@ pub struct FileChange {
     pub lines: Lines,
 }
 
+/// Whether an allowance the human gave for a file still holds after the change `change` made to it, given the text of the
+/// lines the change added (`added`). Such an allowance holds only while the file gains lines, and no added line weakens a test.
+pub fn allowance_holds(_change: &FileChange, _added: &[&str]) -> bool {
+    true
+}
+
 /// One commit of the round with the files it changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitFacts {
