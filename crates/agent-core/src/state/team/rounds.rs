@@ -5,7 +5,8 @@
 //!
 //! - an item has at most one round, and has one as soon as it leaves `pending` (an item the list marks `[x]` has none,
 //!   as it never starts);
-//! - a closed round is never opened again; one closed as `merged` belongs to an item done as merged, and one closed as
+//! - only the latest abandoned round of an unfinished item may reopen, unless its delivery ended; a round closed as
+//!   `merged` belongs to an item done as merged, and one closed as
 //!   `approved` to an item that is approved or done as merged;
 //! - a round without an item is the whole work of a team whose list has no items, and there is one at most;
 //! - a run names only rounds of its own team, none twice.
@@ -49,7 +50,7 @@ pub enum OpenRoundError {
         /// The item.
         item: ItemId,
     },
-    /// The item has a round already: an item has one round, which is never opened again.
+    /// The item has a round already; reopening an abandoned round uses its own checked operation.
     #[error("item {item} has the round {round} already")]
     ItemHasRound {
         /// The item.
@@ -429,7 +430,39 @@ impl Team {
     ///
     /// # Errors
     /// [`ReopenRoundError`] names an unknown, completed, superseded or inactive round, or an invalid time.
-    pub fn reopen_round(&mut self, _id: &RoundId, _at: Timestamp) -> Result<(), ReopenRoundError> {
+    pub fn reopen_round(&mut self, id: &RoundId, at: Timestamp) -> Result<(), ReopenRoundError> {
+        let round = self
+            .round(id)
+            .ok_or_else(|| ReopenRoundError::NoSuchRound { round: id.clone() })?;
+        if round.ended() != Some(RoundEnd::Abandoned) {
+            return Err(ReopenRoundError::NotAbandoned { round: id.clone() });
+        }
+        if round.delivery_closed_at().is_some() {
+            return Err(ReopenRoundError::DeliveryClosed { round: id.clone() });
+        }
+        let item = round
+            .item()
+            .ok_or_else(|| ReopenRoundError::NotWorking { round: id.clone() })?;
+        if self.round_of(item).is_some_and(|latest| latest.id() != id) {
+            return Err(ReopenRoundError::NotLatest { round: id.clone() });
+        }
+        let progress = self
+            .item(item)
+            .ok_or_else(|| ReopenRoundError::NotWorking { round: id.clone() })?;
+        match progress.phase() {
+            ItemPhase::Pending | ItemPhase::Done { .. } => {
+                return Err(ReopenRoundError::NotWorking { round: id.clone() });
+            }
+            ItemPhase::InProgress { .. }
+            | ItemPhase::InReview { .. }
+            | ItemPhase::Fixing { .. }
+            | ItemPhase::Approved { .. } => {}
+        }
+        self.rounds
+            .iter_mut()
+            .find(|round| round.id() == id)
+            .ok_or_else(|| ReopenRoundError::NoSuchRound { round: id.clone() })?
+            .reopen(at)?;
         Ok(())
     }
 

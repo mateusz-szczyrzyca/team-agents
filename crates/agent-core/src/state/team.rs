@@ -840,6 +840,14 @@ impl CheckedMut<'_, Team> {
         self.value.open_round(id, item, at)
     }
 
+    /// See [`Team::reopen_round`].
+    ///
+    /// # Errors
+    /// [`ReopenRoundError`] when this round cannot continue.
+    pub fn reopen_round(&mut self, id: &RoundId, at: Timestamp) -> Result<(), ReopenRoundError> {
+        self.value.reopen_round(id, at)
+    }
+
     /// See [`Team::close_round`].
     ///
     /// # Errors
