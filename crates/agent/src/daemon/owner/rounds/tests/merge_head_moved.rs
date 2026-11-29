@@ -44,10 +44,7 @@ async fn a_merge_refused_once_because_the_head_moved_is_merged_at_the_next_poll(
     let round = team_state.rounds().last().expect("last round");
     assert_eq!(round.ended(), Some(RoundEnd::Merged));
 
-    let merge_calls = rig
-        .github
-        .calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge"))
-        .len();
+    let merge_calls = rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len();
     assert_eq!(merge_calls, 2, "fake saw 2 merge calls");
 
     let told: Vec<_> = rig
@@ -152,9 +149,6 @@ async fn a_405_merge_refusal_is_told_at_once_as_before() {
         item.phase()
     );
 
-    let merge_calls = rig
-        .github
-        .calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge"))
-        .len();
+    let merge_calls = rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len();
     assert_eq!(merge_calls, 1, "one merge call, told at once, no retry");
 }
