@@ -2243,3 +2243,83 @@ async fn reported_checks_resume_without_repeating_the_developer_rules() {
     assert!(!prompt.contains("# Rust developer rules"), "{prompt}");
     assert!(!prompt.contains("## Your item"), "{prompt}");
 }
+
+// Rule: an allowed test file that a fix pass only adds lines to is not asked again: the allowance holds while it gains lines.
+#[tokio::test]
+async fn an_allowed_test_file_that_only_gains_lines_in_a_fix_pass_is_not_asked_again() {
+    let mut rig = checking_rig(
+        "script:mixed-first,questions,done,fix-script:add-case",
+        2,
+        CHANGES_ONCE,
+        APPROVE,
+    )
+    .await;
+    scripts(&rig);
+    script(
+        &rig,
+        "mixed-first",
+        "sed -i 2d tests/existing.txt\necho 'fn a() {}' > src/a.txt\ngit add tests/existing.txt src/a.txt\ncommit -m 'Change the existing test and add code'\n",
+    );
+    script(
+        &rig,
+        "add-case",
+        "echo 'case' >> tests/existing.txt\ngit add tests/existing.txt\ncommit -m 'Add a case to the existing test'\n",
+    );
+    rig.start().await;
+
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+    answer(&rig, &tasks[0], 1, "allow").await;
+    rig.wait_for("the item approved, or a second question of the checks", || {
+        second_question_recorded(&rig, &tasks[0])
+            || matches!(phase(&rig), ItemPhase::Approved { .. } | ItemPhase::Done { .. })
+    })
+    .await;
+    let kept = record(&rig, &tasks[0]).await;
+    let runs = rig.runs(&tasks[0]);
+    rig.stop().await.unwrap();
+
+    assert!(!rig.home.questions_file(&tasks[0], NonZeroU32::new(2).unwrap()).exists());
+    assert_eq!(kept.asked, None);
+    assert_eq!(runs, 4);
+}
+
+// Rule: an allowed test file that a fix pass takes another line out of is asked again, by name.
+#[tokio::test]
+async fn an_allowed_test_file_that_loses_another_line_is_asked_again() {
+    let mut rig = checking_rig(
+        "script:mixed-first,questions,done,fix-script:cut-line",
+        2,
+        CHANGES_ONCE,
+        APPROVE,
+    )
+    .await;
+    scripts(&rig);
+    script(
+        &rig,
+        "mixed-first",
+        "sed -i 2d tests/existing.txt\necho 'fn a() {}' > src/a.txt\ngit add tests/existing.txt src/a.txt\ncommit -m 'Change the existing test and add code'\n",
+    );
+    script(
+        &rig,
+        "cut-line",
+        "sed -i 1d tests/existing.txt\ngit add tests/existing.txt\ncommit -m 'Tidy the existing test again'\n",
+    );
+    rig.start().await;
+
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+    answer(&rig, &tasks[0], 1, "allow").await;
+    rig.wait_for("the second question of the checks", || {
+        second_question_recorded(&rig, &tasks[0])
+    })
+    .await;
+    let kept = record(&rig, &tasks[0]).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        kept.asked.as_ref().unwrap().subjects,
+        [Subject::Path("tests/existing.txt".parse().unwrap())],
+    );
+    assert_eq!(kept.allowed_of(&["1.1".parse().unwrap()]), []);
+}
