@@ -621,3 +621,74 @@ async fn a_queued_task_is_not_started_while_its_build_directory_is_being_removed
     finish_disk_jobs(&mut owner).await;
     assert!(!owner.pending_removals.contains(&member));
 }
+
+#[tokio::test]
+async fn a_finished_build_directory_removal_does_not_hold_back_a_queued_task() {
+    let (_daemon, mut owner) = owner_reading(&[200]).await;
+    let member = owner.parts.state.teams()[0].crew().roster()[0].1.task().clone();
+    // A removal that has ended on the blocking pool but that the loop has not reaped yet.
+    let (ran, has_run) = std::sync::mpsc::channel::<()>();
+    let removed = member.clone();
+    let removal = owner.disk_jobs.spawn_blocking(move || {
+        ran.send(()).expect("the test waits for the removal");
+        crate::daemon::owner::disk::DiskJob::Target {
+            task: removed,
+            outcome: crate::daemon::owner::disk::BuildDirOutcome::Released { bytes: 0 },
+        }
+    });
+    owner.pending_removals.start(removal.id(), &member);
+    has_run.recv().expect("the removal ran");
+    while !removal.is_finished() {
+        tokio::task::yield_now().await;
+    }
+
+    owner.start_queued().await.unwrap();
+
+    assert!(
+        !owner.pending_removals.contains(&member),
+        "a removal that has ended no longer holds the task back"
+    );
+}
+
+/// How many notifications of the disk wait notice the home holds.
+fn disk_wait_notices(daemon: &Daemon) -> usize {
+    let Ok(entries) = std::fs::read_dir(daemon.home.notifications_dir()) else {
+        return 0;
+    };
+    entries
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .filter(|text| text.contains("Rounds waiting for free disk space"))
+        .count()
+}
+
+// Rule: a task whose removal has ended is handed to the start of this very pass. The start asks for the free space
+// first, and below the minimum it notifies the human once; a task still held back by its removal never gets that far.
+#[tokio::test]
+async fn a_task_with_a_finished_removal_reaches_the_start_check_of_the_same_pass() {
+    // 10 GB is below the minimum of 20 GB: the start refuses, and says so.
+    let (daemon, mut owner) = owner_reading(&[10]).await;
+    let member = owner.parts.state.teams()[0].crew().roster()[0].1.task().clone();
+    let (ran, has_run) = std::sync::mpsc::channel::<()>();
+    let removed = member.clone();
+    let removal = owner.disk_jobs.spawn_blocking(move || {
+        ran.send(()).expect("the test waits for the removal");
+        crate::daemon::owner::disk::DiskJob::Target {
+            task: removed,
+            outcome: crate::daemon::owner::disk::BuildDirOutcome::Released { bytes: 0 },
+        }
+    });
+    owner.pending_removals.start(removal.id(), &member);
+    has_run.recv().expect("the removal ran");
+    while !removal.is_finished() {
+        tokio::task::yield_now().await;
+    }
+
+    owner.start_queued().await.unwrap();
+
+    assert_eq!(
+        disk_wait_notices(&daemon),
+        1,
+        "the task was handed to the start, which found the space below the minimum"
+    );
+    assert_eq!(owner.runs.len(), 0, "no run starts below the minimum");
+}
