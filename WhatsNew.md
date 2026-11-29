@@ -13,7 +13,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Bug fixes
 - [agent] [agent-runtime] Fix runs receive their findings in a file specific to the pull request and review pass before starting, with the complete findings also in the prompt. Older findings files remain readable.
-- [agent] [agent-core] A lead fixes one pull request at a time, starting with the oldest request. Its prompt, branch, response and publication stay with that pull request; other fixes wait until it returns to review or ends.
+- [agent] [agent-core] A lead fixes one pull request at a time, starting with the oldest request. Its prompt, branch, response and publication stay with that pull request; other fixes and its unrelated work in progress wait until it returns to review or ends.
 
 ## agent 0.163.0 · agent-core 0.161.0 · agent-runtime 0.140.0 — 28.11.2026 — PR #397
 

@@ -127,6 +127,12 @@ pub(super) fn plan_publications(team: &Team) -> Result<Vec<Publication>, PlanErr
     };
     let mut groups: Vec<Group> = Vec::new();
     for progress in team.items() {
+        // A fix handover does not finish the same assignee's unrelated work in progress.
+        if let ItemPhase::InProgress { assignee, .. } = progress.phase()
+            && current(assignee).is_some()
+        {
+            continue;
+        }
         if let ItemPhase::Fixing { assignee, pr, .. } = progress.phase()
             && current(assignee) != Some(pr.number)
         {

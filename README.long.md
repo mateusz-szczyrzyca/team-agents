@@ -1223,7 +1223,8 @@ separate publication branches.
 
 A lead with several pull requests needing fixes works on one at a time: the oldest request in the latest
 fix pass comes first, with the lower pull request number breaking a tie. Its prompt, worktree branch,
-response and publication all concern that pull request. The others remain in their fix passes without
+response and publication all concern that pull request. The lead's unrelated items in progress wait for
+that fix to return to review or end before publication. Other pull requests remain in their fix passes without
 being sent back for missing commits. When the current pull request returns to review or ends, the next
 fix pass is delivered, even if its request arrived before the lead's last run, including for older fix passes
 without a verification ledger. A run's response remains tied to the pull request named when it started;
