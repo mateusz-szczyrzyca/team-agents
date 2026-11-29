@@ -25,6 +25,9 @@ use super::{Announcement, AutopilotNotice, Lead, PublishError, Pulls};
 /// looks at it.
 pub(super) const POLL_EVERY: time::Duration = time::Duration::seconds(30);
 
+/// How many times in a row GitHub may refuse a merge with "Head branch was modified" before the human is told.
+const HEAD_MOVED_RETRIES: u32 = 3;
+
 /// What the human is told about a pull request.
 #[derive(Clone, Copy)]
 enum Telling<'a> {
@@ -445,14 +448,29 @@ impl Owner {
         // The checkpoint of the approval is in the history before the pull request is merged.
         self.flush_checkpoints().await;
         match github.merge_pull_request(pr.number, &request).await {
-            Ok(merged) => Ok(Merge::Merged {
-                commit: Some(merged.commit),
-                url: about.url.to_string(),
-            }),
+            Ok(merged) => {
+                self.watch.head_moved.remove(&key);
+                Ok(Merge::Merged {
+                    commit: Some(merged.commit),
+                    url: about.url.to_string(),
+                })
+            }
             Err(error) => match merge_refusal_kind(&error) {
                 // A busy or failing GitHub is tried again in a while; it refuses nothing.
                 None => Err(error.into()),
                 Some(kind) => {
+                    if kind == MergeRefusalKind::HeadMoved {
+                        let retries = self.watch.head_moved.entry(key.clone()).or_insert(0);
+                        *retries = retries.saturating_add(1);
+                        if *retries < HEAD_MOVED_RETRIES {
+                            agent_runtime::history::log_decision(
+                                "after_refusal",
+                                &format!("pr={}, refusal=HeadMoved, retry={retries}", pr.number),
+                                "Retry",
+                            );
+                            return Ok(Merge::Waits);
+                        }
+                    }
                     let budget = self.conflict_budget(team, pr.number);
                     let refusal = match kind {
                         MergeRefusalKind::Conflict => Refusal::Conflict,
