@@ -256,3 +256,26 @@ async fn the_second_fix_pass_starts_after_the_first_pr_is_back_in_review() {
     assert!(prompt.contains("café regression missing"));
     assert!(!prompt.contains("second PR only → repair it"));
 }
+
+#[tokio::test]
+async fn a_response_to_a_merged_pr_is_not_booked_for_the_waiting_pr() {
+    let (mut rig, team, task) = two_pending_fixes().await;
+    rig.github.merged_by_a_human(2);
+    rig.state_where("the selected PR to complete during its fix run", |state| {
+        matches!(
+            state.team(&team).unwrap().item("2.1".parse().unwrap()).unwrap().phase(),
+            agent_core::state::ItemPhase::Done { .. }
+        )
+    })
+    .await;
+    std::fs::write(rig.worktree(&task).join(".fake-release-3"), "go").unwrap();
+    rig.wait_for("the waiting PR's own fix run", || {
+        rig.worktree(&task).join(".fake-started-4").exists()
+    })
+    .await;
+    let state = rig.state();
+    rig.stop().await.unwrap();
+    let waiting = state.team(&team).unwrap().item("1.1".parse().unwrap()).unwrap();
+    assert_eq!(waiting.findings().unwrap().verification().unwrap().lead_message, None);
+    assert_eq!(waiting.findings().unwrap().disputes().unwrap().checked_run, None);
+}
