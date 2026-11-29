@@ -210,12 +210,12 @@ impl Owner {
             .parts
             .settings
             .config
-            .repo(&repo)
+            .repo(repo)
             .map(|config| config.base_branch.clone())
         else {
             return Ok(Err(failed(format!("the repository {repo} is not in agents.toml"))));
         };
-        let branch = match task_branch(&agent, &task) {
+        let branch = match task_branch(agent, &task) {
             Ok(branch) => branch,
             Err(error) => return Ok(Err(failed(format!("no branch for task {task}: {error}")))),
         };
@@ -224,17 +224,17 @@ impl Owner {
             Ok(provider) => provider,
             Err(error) => return Ok(Err(failed(format!("{agent} has no provider: {error}")))),
         };
-        let worktree = match absolute(&self.parts.store.home().worktree_dir(&repo, &task)) {
+        let worktree = match absolute(&self.parts.store.home().worktree_dir(repo, &task)) {
             Ok(path) => path,
             Err(failure) => return Ok(Err(failure)),
         };
-        let lead_checkout = match absolute(&self.parts.store.home().worktree_dir(&repo, &lead_task)) {
+        let lead_checkout = match absolute(&self.parts.store.home().worktree_dir(repo, lead_task)) {
             Ok(path) => path,
             Err(failure) => return Ok(Err(failure)),
         };
         let git = Git::new(
             lead_checkout,
-            CommitIdentity::for_agent(self.parts.settings.config.git(), &agent),
+            CommitIdentity::for_agent(self.parts.settings.config.git(), agent),
         );
         let new_branch = WorktreeBranch::New {
             branch: branch.clone(),
@@ -254,7 +254,7 @@ impl Owner {
             state: MemberState::Active,
             provider: Some(provider),
         };
-        if let Err(error) = self.parts.bus.team_add(&team_id, &agent, &bus_member).await {
+        if let Err(error) = self.parts.bus.team_add(team_id, agent, &bus_member).await {
             remove_workspace(&git, &worktree, &branch).await;
             return Ok(Err(failed(format!(
                 "the bus did not add {agent} to {team_id}: {}",
