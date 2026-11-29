@@ -1692,3 +1692,89 @@ fn a_failure_is_not_reused_after_an_answer() {
         assert_eq!(answer_allows_reuse(outcome, answered_at, finished), expected, "{what}");
     }
 }
+
+#[tokio::test]
+async fn a_state_that_cannot_be_read_fails_the_gate_with_an_internal_failure() {
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    std::fs::write(rig.home.state_file(), "not json").unwrap();
+    rig.start();
+
+    let failure = refused(rig.ask(1, "true", LONG)).await;
+
+    assert_eq!(failure.kind, FailureKind::Internal);
+    assert!(
+        failure
+            .message
+            .contains("cannot read the state to find the answers to the questions"),
+        "{}",
+        failure.message
+    );
+}
+
+#[tokio::test]
+async fn a_failure_after_an_answer_counts_from_one_again() {
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "echo tests failed; exit 3");
+
+    // Two failures in a row: the commit has reached the reuse threshold.
+    rig.clock.advance(time::Duration::seconds(1));
+    recorded(rig.ask(1, &script, LONG)).await;
+    rig.clock.advance(time::Duration::seconds(1));
+    let second = recorded(rig.ask(1, &script, LONG)).await;
+    assert_eq!(runs(&count), 2);
+    assert_eq!(
+        second.result.outcome,
+        GateOutcome::Failed {
+            exit_code: NonZeroI32::new(3).unwrap(),
+        }
+    );
+
+    // The human answers a question of task 1.
+    rig.clock.advance(time::Duration::seconds(1));
+    let answer_time = Timestamp::now(&rig.clock).unwrap();
+    let mut state = crate::fixtures::solo_state();
+    let (_, mut member) = state.find_task_mut(&task(1)).unwrap();
+    let questions_file = abs(&rig.home.tasks_dir().join(task(1).as_str()).join("questions-1.md"));
+    member
+        .ask_question(agent_core::state::Question::new(
+            std::num::NonZeroU32::new(1).unwrap(),
+            questions_file,
+            answer_time,
+        ))
+        .unwrap();
+    member
+        .answer_question(
+            std::num::NonZeroU32::new(1).unwrap(),
+            answer_time,
+            agent_core::state::AnsweredVia::Command,
+        )
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+
+    // The first gate after the answer runs because of the answer, and resets the failure streak to 1.
+    rig.clock.advance(time::Duration::seconds(1));
+    recorded(rig.ask(1, &script, LONG)).await;
+    assert_eq!(runs(&count), 3, "the gate after an answer must run again");
+
+    // The second gate after the answer also runs because failures counted from 1 again.
+    rig.clock.advance(time::Duration::seconds(1));
+    let fourth = recorded(rig.ask(1, &script, LONG)).await;
+    assert_eq!(
+        runs(&count),
+        4,
+        "the second failure after the answer must run because failure streak started at 1"
+    );
+
+    // The third gate after the answer is reused because it failed twice in a row after the answer.
+    rig.clock.advance(time::Duration::seconds(1));
+    let fifth = recorded(rig.ask(1, &script, LONG)).await;
+    assert_eq!(runs(&count), 4, "the fifth gate must not run");
+    assert_eq!(fifth.result.finished_at, fourth.result.finished_at);
+    let told = told(&fifth);
+    let note = told.lines().last().unwrap();
+    assert!(note.ends_with("once the human answers, the next gate runs."), "{told}");
+}
