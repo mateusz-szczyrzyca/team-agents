@@ -426,19 +426,13 @@ impl Team {
         Ok(())
     }
 
-    /// Abandoned rounds whose unfinished items can continue, in their original order.
-    pub fn reopenable_rounds(&self) -> impl Iterator<Item = &Round> {
-        self.rounds.iter().filter(|_| false)
-    }
-
-    /// Reopens the latest abandoned round of an item that still has work, preserving its identity and opening time.
+    /// The item of `round` when the round may reopen now: abandoned, not delivered, the item's newest round, and the
+    /// item still has work. [`Self::reopenable_rounds`] and [`Self::reopen_round`] both decide with this check.
     ///
     /// # Errors
-    /// [`ReopenRoundError`] names an unknown, completed, superseded or inactive round, or an invalid time.
-    pub fn reopen_round(&mut self, id: &RoundId, at: Timestamp) -> Result<(), ReopenRoundError> {
-        let round = self
-            .round(id)
-            .ok_or_else(|| ReopenRoundError::NoSuchRound { round: id.clone() })?;
+    /// [`ReopenRoundError`] names the rule that refuses the round.
+    fn reopenable_item(&self, round: &Round) -> Result<ItemId, ReopenRoundError> {
+        let id = round.id();
         if round.ended() != Some(RoundEnd::Abandoned) {
             return Err(ReopenRoundError::NotAbandoned { round: id.clone() });
         }
@@ -455,14 +449,28 @@ impl Team {
             .item(item)
             .ok_or_else(|| ReopenRoundError::NotWorking { round: id.clone() })?;
         match progress.phase() {
-            ItemPhase::Pending | ItemPhase::Done { .. } => {
-                return Err(ReopenRoundError::NotWorking { round: id.clone() });
-            }
+            ItemPhase::Pending | ItemPhase::Done { .. } => Err(ReopenRoundError::NotWorking { round: id.clone() }),
             ItemPhase::InProgress { .. }
             | ItemPhase::InReview { .. }
             | ItemPhase::Fixing { .. }
-            | ItemPhase::Approved { .. } => {}
+            | ItemPhase::Approved { .. } => Ok(item),
         }
+    }
+
+    /// Abandoned rounds that [`Self::reopen_round`] accepts now, in their original order.
+    pub fn reopenable_rounds(&self) -> impl Iterator<Item = &Round> {
+        self.rounds.iter().filter(|round| self.reopenable_item(round).is_ok())
+    }
+
+    /// Reopens the latest abandoned round of an item that still has work, preserving its identity and opening time.
+    ///
+    /// # Errors
+    /// [`ReopenRoundError`] names an unknown, completed, superseded or inactive round, or an invalid time.
+    pub fn reopen_round(&mut self, id: &RoundId, at: Timestamp) -> Result<(), ReopenRoundError> {
+        let round = self
+            .round(id)
+            .ok_or_else(|| ReopenRoundError::NoSuchRound { round: id.clone() })?;
+        self.reopenable_item(round)?;
         self.rounds
             .iter_mut()
             .find(|round| round.id() == id)

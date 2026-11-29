@@ -149,13 +149,15 @@ impl Owner {
         Err(OwnerError::NoFreeRoundId)
     }
 
-    /// Reopens eligible abandoned rounds of unfinished items, retaining their IDs and original opening times.
+    /// Reopens the abandoned rounds of `items` in `team` that the state accepts, keeping their IDs and opening times.
+    /// Rounds of other items stay abandoned: a resume or an assignment reopens only the rounds it serves.
     ///
     /// # Errors
-    /// [`OwnerError`] when the team is absent or the state refuses a reopening.
+    /// [`OwnerError`] when the team is absent or the state refuses a reopening it had selected.
     pub(super) fn reopen_abandoned_rounds(
         &mut self,
         team: &TeamId,
+        items: &[ItemId],
         now: Timestamp,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
@@ -164,30 +166,16 @@ impl Owner {
             .state
             .team(team)
             .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
-        let mut reopen = Vec::new();
-        for round in found.rounds() {
-            if round.ended() != Some(RoundEnd::Abandoned) || round.delivery_closed_at().is_some() {
-                continue;
-            }
-            // Whole-list rounds have no unfinished item to resume.
-            let Some(item) = round.item() else {
-                continue;
-            };
-            if found.round_of(item).is_none_or(|latest| latest.id() != round.id()) {
-                continue;
-            }
-            let working = found.item(item).is_some_and(|progress| match progress.phase() {
-                ItemPhase::Pending | ItemPhase::Done { .. } => false,
-                ItemPhase::InProgress { .. }
-                | ItemPhase::InReview { .. }
-                | ItemPhase::Fixing { .. }
-                | ItemPhase::Approved { .. } => true,
-            });
-            if working {
-                reopen.push((round.id().clone(), item));
-            }
-        }
-        for (round, item) in reopen {
+        let selected: Vec<(RoundId, ItemId)> = found
+            .reopenable_rounds()
+            .filter_map(|round| {
+                round
+                    .item()
+                    .filter(|item| items.contains(item))
+                    .map(|item| (round.id().clone(), item))
+            })
+            .collect();
+        for (round, item) in selected {
             self.parts
                 .state
                 .team_mut(team)
@@ -223,7 +211,7 @@ impl Owner {
         now: Timestamp,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
-        self.reopen_abandoned_rounds(team, now, look)?;
+        self.reopen_abandoned_rounds(team, &[item], now, look)?;
         let found = self
             .parts
             .state
