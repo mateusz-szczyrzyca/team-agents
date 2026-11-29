@@ -386,7 +386,7 @@ briefed from a snapshot it has none of. The restart is logged as `decision_taken
 
 ### `[replacement]`
 
-A run of a team member that reports `STATUS: FAILED` after it called a bus tool is started once more in a new session, then goes up the same rungs, and `mode = "off"` keeps it failed.
+A run of a team member, a soloist or a coordinator that reports `STATUS: FAILED` after it called a bus tool is started once more in a new session. Then a member goes to another agent of `agents` in the same worktree and branch, or to the team's lead, and a soloist or a coordinator goes to another agent of `agents` in the same worktree and branch (a coordinator's members keep their items); you are asked last. `mode = "off"` keeps the failure final. With `mode = "lead"` a soloist's or a coordinator's failure goes to you after its new session, with no other agent tried. A lead that fails in a merge conflict pass keeps the escalation of that pass and is not started in a new session.
 
 A run may end without a `STATUS:` line or hang. The task is asked again in the same session a few times — twice for a run
 without a status, `watchdog.hang_strikes` times for a hang, `limits.turn_limit_resumes` times for an
