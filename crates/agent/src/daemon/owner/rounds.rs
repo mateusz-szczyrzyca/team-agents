@@ -1187,3 +1187,7 @@ mod lead_item_branch_tests;
 #[cfg(test)]
 #[path = "rounds/tests/empty_branch.rs"]
 mod empty_branch_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/stop_resume.rs"]
+mod stop_resume_tests;
