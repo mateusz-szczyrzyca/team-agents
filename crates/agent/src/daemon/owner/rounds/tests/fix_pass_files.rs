@@ -279,3 +279,42 @@ async fn a_response_to_a_merged_pr_is_not_booked_for_the_waiting_pr() {
     assert_eq!(waiting.findings().unwrap().verification().unwrap().lead_message, None);
     assert_eq!(waiting.findings().unwrap().disputes().unwrap().checked_run, None);
 }
+
+#[tokio::test]
+async fn a_legacy_correction_restored_after_a_restart_includes_its_findings_text() {
+    use super::rig::open_store;
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,fix-work:99,fix-held:1,answer:1"),
+            investigator("inv-r1", "review-reasons"),
+            investigator("inv-r2", "review-reasons"),
+        ],
+        1,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let task = &tasks[0];
+    rig.wait_for("the held correction run", || {
+        rig.worktree(task).join(".fake-started-3").exists()
+    })
+    .await;
+    rig.stop().await.unwrap();
+    let mut saved: serde_json::Value = serde_json::from_str(&rig.state().to_json().unwrap()).unwrap();
+    saved["teams"][0]["items"][0]["findings"]["disputes"]["correction"] =
+        "# CORRECT YOUR FIX RESPONSE\nFINDING 1: FIXED or EXPLAINED\nRead fix-pass-1-findings.md".into();
+    let state = agent_core::state::State::from_json(&saved.to_string()).unwrap();
+    let store = open_store(&rig).await;
+    store.save(&state).await.unwrap();
+    drop(store);
+    rig.start().await;
+    let prompt = rig.prompt(task, 4).await;
+    rig.stop().await.unwrap();
+    let start = prompt.find("# CORRECT YOUR FIX RESPONSE").unwrap();
+    let end = prompt.find("# YOUR PART OF THE PULL REQUEST DESCRIPTION").unwrap();
+    let correction = prompt.get(start..end).unwrap();
+    assert!(correction.contains("FINDING 1: FIXED or EXPLAINED"));
+    assert!(correction.contains("café regression missing → add it"), "{correction}");
+    assert!(correction.contains("CHECK: read src/lib.rs:7"), "{correction}");
+}
