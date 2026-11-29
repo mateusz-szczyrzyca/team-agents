@@ -151,4 +151,20 @@ mod board_done_check {
             "the message names the task: {output:?}"
         );
     }
+
+    #[test]
+    fn board_done_check_says_no_when_the_worktree_is_not_a_repository() {
+        let home = Home::new();
+        home.record_gate(&home.head, "clean", "passed");
+        std::fs::remove_dir_all(home.worktree.join(".git")).unwrap();
+
+        let output = home.check(TASK);
+
+        assert_eq!(output.status.code(), Some(NO), "{output:?}");
+        let message = stdout(&output);
+        assert!(
+            message.starts_with(&format!("cannot read the worktree {}", home.worktree.display())),
+            "the message names the worktree: {message}"
+        );
+    }
 }
