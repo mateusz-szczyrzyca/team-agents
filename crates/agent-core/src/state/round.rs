@@ -274,6 +274,13 @@ impl Round {
         }
     }
 
+    /// Reopens a checked abandoned round without changing its original opening time.
+    pub(super) fn reopen(&mut self, at: Timestamp) -> Result<(), ClosedBeforeOpened> {
+        check_close(&self.id, self.opened_at, at)?;
+        self.state = RoundLife::Open;
+        Ok(())
+    }
+
     /// Closes the round. A round that is closed already stays as it is: whoever calls this checks that.
     pub(super) fn close(&mut self, at: Timestamp, how: RoundEnd) -> Result<(), ClosedBeforeOpened> {
         check_close(&self.id, self.opened_at, at)?;

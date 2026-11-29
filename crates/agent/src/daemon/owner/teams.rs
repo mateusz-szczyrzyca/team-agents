@@ -988,8 +988,8 @@ impl Owner {
         // restores the holder and queue along with the item and its round.
         let activated = (|| {
             let now = Timestamp::now(&self.parts.clock)?;
-            self.open_item_round(team_id, assigned.item, now, &mut pending)?;
             self.record_assignment(team_id, assigned)?;
+            self.open_item_round(team_id, assigned.item, now, &mut pending)?;
             self.hand_over_split_task(assigned, team_id, &mut pending)?;
             let round = self.round_of_item(team_id, assigned.item)?;
             self.release(&assigned.task, Why::Assigned(assigned.item), &mut pending)?;
@@ -2529,3 +2529,7 @@ pub(in crate::daemon::owner) mod tests;
 #[cfg(test)]
 #[path = "teams/tests/findings.rs"]
 mod findings_tests;
+
+#[cfg(test)]
+#[path = "teams/tests/assignment_reopen.rs"]
+mod assignment_reopen_tests;

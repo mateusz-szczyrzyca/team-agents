@@ -66,6 +66,7 @@ mod versions;
 
 use crate::client::{ClientError, Connection};
 use crate::commands::answer::{AnswerError, Source, answer};
+use crate::commands::board_done_check::{self, BoardDoneCheckArgs, BoardDoneCheckError};
 use crate::commands::control::ControlError;
 use crate::commands::daemon::{DaemonCommandError, daemon};
 use crate::commands::debug::{DebugCliArgs, DebugError, debug};
@@ -145,6 +146,13 @@ const DELEGATION_CHECK: &str = "_delegation-check";
 const DELEGATION_CHECK_ABOUT: &str =
     "Asked by agentbus delegate: judges a request to a worker against the requester's plan";
 
+/// The name of the hidden command the bus runs to ask whether a task's result may be submitted.
+const BOARD_DONE_CHECK: &str = "_board_done_check";
+
+/// What `agent _board_done_check` is for, as the help says; the command is hidden from the list of commands.
+const BOARD_DONE_CHECK_ABOUT: &str =
+    "Asked by agentbus board_done: says whether a gate passed at the last commit of the task's worktree";
+
 /// What `agent log` is for, as the help says.
 const LOG_ABOUT: &str = "Reads history directly, with no daemon needed. With --reminders [--days N]: a table of the reminders of the last N days (7 by default), agent by agent. With only --round or --team and optional --prompts, --no-steps, --json: tells the story. With no scope, both scopes, --show log, or any row filter: prints daemon log rows. Row filters are --task, --run, --agent, --level, --event, --since, --until, --grep, -n and -f.";
 
@@ -203,6 +211,11 @@ fn command() -> clap::Command {
                 .about(DELEGATION_CHECK_ABOUT)
                 .hide(true),
         )
+        .subcommand(
+            BoardDoneCheckArgs::augment_args(clap::Command::new(BOARD_DONE_CHECK))
+                .about(BOARD_DONE_CHECK_ABOUT)
+                .hide(true),
+        )
         .subcommand(LogArgs::augment_args(clap::Command::new(LOG)).about(LOG_ABOUT))
         .subcommand(CheckpointsArgs::augment_args(clap::Command::new(CHECKPOINTS)).about(CHECKPOINTS_ABOUT))
         .subcommand(DebugArgs::augment_args(clap::Command::new(DEBUG)).about(DEBUG_ABOUT));
@@ -237,6 +250,8 @@ enum Invocation {
     Debug(DebugArgs),
     /// `_delegation-check`.
     DelegationCheck(DelegationCheckArgs),
+    /// `_board_done_check`.
+    BoardDoneCheck(BoardDoneCheckArgs),
 }
 
 /// Parses `args` (the program name first) as `agent` takes them, the commands that steer included.
@@ -270,6 +285,9 @@ where
         return Ok(Invocation::DelegationCheck(DelegationCheckArgs::from_arg_matches(
             check,
         )?));
+    }
+    if let Some((BOARD_DONE_CHECK, check)) = matches.subcommand() {
+        return Ok(Invocation::BoardDoneCheck(BoardDoneCheckArgs::from_arg_matches(check)?));
     }
     if let Some((DEBUG, debug)) = matches.subcommand() {
         return Ok(Invocation::Debug(DebugArgs::from_arg_matches(debug)?));
@@ -712,6 +730,9 @@ enum CommandError {
     /// `agent _delegation-check` could not answer.
     #[error(transparent)]
     DelegationCheck(#[from] DelegationCheckError),
+    /// `agent _board_done_check` could not answer.
+    #[error(transparent)]
+    BoardDoneCheck(#[from] BoardDoneCheckError),
 }
 
 /// Why `agent _delegation-check` could not answer.
@@ -781,6 +802,10 @@ where
         },
         Ok(Invocation::Debug(args)) => finish(execute_blocking(environment, Work::Debug(args), out), err)?,
         Ok(Invocation::DelegationCheck(args)) => finish(execute_nonblocking(environment, &args, out), err)?,
+        Ok(Invocation::BoardDoneCheck(args)) => match execute_board_done_check(environment, &args, out) {
+            Ok(code) => code,
+            Err(error) => finish(Err(error), err)?,
+        },
         // `--version` and `--help` arrive here too, as "errors" meant for stdout.
         Err(answer) if !answer.use_stderr() => {
             write_text(out, &answer.render().to_string())?;
@@ -824,7 +849,8 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 | CommandError::Editor(_)
                 | CommandError::Runtime(_)
                 | CommandError::Output(_)
-                | CommandError::DelegationCheck(_) => ExitCode::FAILURE,
+                | CommandError::DelegationCheck(_)
+                | CommandError::BoardDoneCheck(_) => ExitCode::FAILURE,
             })
         }
     }
@@ -879,6 +905,26 @@ fn execute_nonblocking(
         .build()
         .map_err(CommandError::Runtime)?;
     runtime.block_on(execute_delegation_check(environment, args, out))
+}
+
+/// Carries out `agent _board_done_check` on a runtime of its own and gives the exit status of its answer: 0 for a yes,
+/// 3 for a no.
+///
+/// # Errors
+/// [`CommandError::Runtime`] when the runtime cannot be built, [`CommandError::Environment`] when there is no home and
+/// [`CommandError::BoardDoneCheck`] when the check cannot be answered.
+fn execute_board_done_check(
+    environment: &Environment,
+    args: &BoardDoneCheckArgs,
+    out: &mut impl Write,
+) -> Result<ExitCode, CommandError> {
+    let home = environment.home()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(CommandError::Runtime)?;
+    let code = runtime.block_on(board_done_check::run(&home, args, out))?;
+    Ok(code)
 }
 
 /// Carries out `agent _delegation-check`: it reads the home's `[plan] check_refuse` and asks the command for its verdict.

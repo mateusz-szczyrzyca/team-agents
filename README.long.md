@@ -587,6 +587,11 @@ new_sessions`, however often you use it. It works for a lead or a member, solo o
 does for the task afterwards. It is refused, with the reason, for a task that is running (stop it first with `agent stop`),
 done, never run, a worker or a reviewer. The notice of a round that waits for your instruction names the command.
 
+A stop that leaves nobody working on a team abandons its open rounds. When you resume a task, or its
+unfinished work is assigned again, the latest abandoned round of each active item opens again with the same ID
+and original opening time. A completed delivery, merged or approved round, older round, or pending or done item
+is not reopened. Reopening emits `round_opened` again and logs `round_changed` with `change = "reopened"`. A resume reopens only the rounds of the items its tasks work on and of the items in review or approved, which no task holds; a reopening it cannot apply is logged as `round_changed` with `change = "reopen_failed"` at `warn`, and the resume is still answered as applied.
+
 **A round that goes on too long.** A solo agent, a member or a coordinator that works on an item for more than
 `[limits] round_minutes` (off by default; the example configuration gives `120`) without its pull request in review is stopped by the daemon, and the task is
 handed over as above at once, without a new session of the same agent first: to the first fitting agent of `[replacement]
@@ -635,7 +640,7 @@ its own facts agree: the member's last run on the item ended `DONE` and the memb
 kept with the item, survives a restart, and `agent status` shows it on the member's line as `returned 3 of 5`
 (`[replacement] rejections = 5`; `0` has no limit) and on the round's line when one more return reaches the limit. A
 lead that writes no such line is never counted. The count is shown only; reaching the limit does not yet replace the agent.
-`agent status` shows such a task as `in a new session`, and as `, for AGENT` when another agent took it over from AGENT. Automatic retries apply only to resumable tasks with a session (solo tasks,
+`agent status` shows such a task as `in a new session`, and as `, taken over from AGENT` when another agent took it over from AGENT. Automatic retries apply only to resumable tasks with a session (solo tasks,
 coordinators, and team members), excluding workers serving requests, reviewers, tasks without a session, or failures
 during startup or execution. Runs ending without a status line upon daemon shutdown or interruption (exit code `None`)
 count toward the consecutive limit; an interruption that exhausts the budget fails the task before another run starts.
@@ -1377,7 +1382,9 @@ A round that changes code without adding tests, or adds a skipped test, a lint s
 runs under test goes back to the team with the reasons, `[review] check_passes` times (2), and then you are asked. If a check also finds changes that only you may allow, you are asked about those
 changes first, before the team starts its next pass. After your answer, the remaining findings go back to the team;
 the question itself uses no team pass, and what you allowed is asked again if the team changes that file
-afterwards. If the passes are already used up, you are asked about all remaining findings.
+afterwards, unless the change only adds lines to it and no added line skips, compiles out, returns early from or makes
+a test panic (`#[ignore`, `#[cfg(`, `return;`, `return Ok(())`, `should_panic`). A file that loses a line, is renamed,
+deleted or binary-changed is asked again. If the passes are already used up, you are asked about all remaining findings.
 A commit that takes lines out of a test its `RED:` commit froze, and is not a `TEST-FIX:` commit of test files only, is a
 finding the team cannot repair: the commit is in the branch for good and published history is never rewritten. Such a
 finding is never sent back to the team and spends none of its passes: you are asked about it at once, all the commits of
@@ -1658,6 +1665,16 @@ none and is served as before). An agent without a plan — a worker, a reviewer,
 investigation request, a run of a home that keeps no plan, or a run whose worktree has no `.agent/plan.md` yet — sends
 the old form, which is for look-ups only and waits
 in the queue as before.
+
+**A `board_done` needs a gate that passed at your last commit.** The bus asks the harness's hidden `agent
+_board_done_check <task>` when a member or a worker submits the result of a board item with `board_done`. The command
+reads the task's recorded gate (`tasks/<task>/gate.json`, written by `agent gate`) and what git says about the task's
+worktree. It says yes (exit 0) when a gate passed at the commit the worktree has out and the tree is clean; it says no
+(exit 3, one line on standard output: `no gate passed at <short-sha>: run agent gate in your worktree, then board_done
+again`) when there is no gate, the gate failed or timed out, it passed at another commit, or the tree has changes. An
+unknown task or an unreadable worktree is a no too, with what is missing. A task without a worktree of its own (a
+reviewer, an investigator) is a yes. When the command gives no answer at all (any other exit status), the result goes
+through and the bus logs it. An agent that has a reason outside its work passes `gate_exception` to `board_done` with the reason, as before.
 
 **A worker's result is checked before it reaches your branch.** The bus keeps, next to the step, the paths the request
 names (`files`), its check (`check`) and what to do (`doing`) — a request that names no path and no check is a look-up, in
