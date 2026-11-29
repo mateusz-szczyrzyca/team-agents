@@ -330,3 +330,24 @@ async fn resumed_round_logs_its_identity_and_reopened_change() {
     assert_eq!(reopened[0].team(), Some(&team));
     assert_eq!(reopened[0].rounds(), std::slice::from_ref(&id));
 }
+
+#[tokio::test]
+async fn a_resume_whose_round_cannot_reopen_is_still_applied_and_the_round_stays_abandoned() {
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{task, team_id};
+    // The clock starts before the opening of the abandoned rounds, so their reopening is refused.
+    let daemon = Daemon::new(&separately_stopped_items(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let reply = owner
+        .resume_request(&Client::Cli, &Target::Task(task(2)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { tasks } if tasks == vec![task(2)]));
+    let state = owner.parts.store.load().await.unwrap();
+    let team = state.team(&team_id(0)).unwrap();
+    assert_eq!(
+        team.round_of("1.2".parse().unwrap()).unwrap().ended(),
+        Some(RoundEnd::Abandoned)
+    );
+}
