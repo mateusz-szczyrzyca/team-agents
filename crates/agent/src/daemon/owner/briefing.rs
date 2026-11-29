@@ -519,6 +519,12 @@ impl Owner {
             .find_task(task)
             .ok_or_else(|| BriefingProblem::NoTask { task: task.clone() })?;
         let (team, member) = (found.team, found.member);
+        if let Some(round) = agent_core::decide::fix::current_fix(team, member.agent().name())
+            .and_then(|item| team.round_of(item))
+            .filter(|round| round.is_open())
+        {
+            return Ok(Some(round.id().clone()));
+        }
         let is_open = |round: &RoundId| team.round(round).is_some_and(agent_core::state::Round::is_open);
         let round = member
             .runs()

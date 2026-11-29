@@ -47,6 +47,26 @@ impl Owner {
         team: &TeamId,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
+        for lead in self.response_holders(team)? {
+            if let Some(found) = self.parts.state.find_task(&lead.task) {
+                let ctx = super::super::start::Context {
+                    state: &self.parts.state,
+                    settings: &self.parts.settings,
+                    texts: &self.parts.texts,
+                    team_texts: &self.parts.team_texts,
+                    question_texts: &self.parts.question_texts,
+                    rules: &self.parts.rules,
+                    home: self.parts.store.home(),
+                    clock: &self.parts.clock,
+                    why: None,
+                    autopilot: Some(&pulls.texts),
+                    checks: Some(&pulls.checks),
+                };
+                super::prompts::keep_response_findings(&ctx, &pulls.texts, &found)
+                    .await
+                    .map_err(OwnerError::FixFindings)?;
+            }
+        }
         if self.parts.state.team(team).is_some_and(|team| {
             team.items()
                 .iter()
@@ -57,10 +77,14 @@ impl Owner {
         for lead in self.response_holders(team)? {
             let rotating = self.parts.state.team(team).and_then(|team| {
                 let run = response_run(team, &lead.task)?;
+                let current = agent_core::decide::fix::current_fix(team, lead.agent.as_str())
+                    .and_then(|id| team.item(id))
+                    .and_then(crate::daemon::merge::pull_of);
                 team.items()
                     .iter()
                     .find(|item| {
-                        matches!(item.phase(), ItemPhase::Fixing { assignee, .. } if assignee == &lead.agent)
+                        matches!(item.phase(), ItemPhase::Fixing { assignee, pr, .. }
+                            if assignee == &lead.agent && Some(pr.number) == current)
                             && needs_response(item, run, crate::daemon::merge::pull_passes(team, item))
                             && item.findings().is_some_and(|ledger| ledger.verification().is_some())
                     })
@@ -116,6 +140,7 @@ impl Owner {
         let Some(run) = response_run(team, &lead.task).cloned() else {
             return Ok(());
         };
+        let current = crate::daemon::merge::fix_run_pull(team, &run);
         // The items of one pull request share its ledger, which counts the pull request's passes: each is answered with
         // that pass, also one that joined a fix pass and has fewer of its own.
         let fixing: Vec<_> = team
@@ -123,7 +148,8 @@ impl Owner {
             .iter()
             .map(|item| (item.clone(), crate::daemon::merge::pull_passes(team, item)))
             .filter(|(item, pass)| {
-                matches!(item.phase(), ItemPhase::Fixing { assignee, .. } if assignee == &lead.agent)
+                matches!(item.phase(), ItemPhase::Fixing { assignee, pr, .. }
+                    if assignee == &lead.agent && Some(pr.number) == current)
                     && needs_response(item, &run, *pass)
             })
             .collect();
@@ -155,7 +181,12 @@ impl Owner {
                     }
                     None
                 }
-                FixAnswer::Correction(text) => Some(text),
+                FixAnswer::Correction(text) => {
+                    let findings = super::findings::blocking_text(&pulls.texts, Some(&ledger))
+                        .map_err(super::prompts::SectionError::from)
+                        .map_err(OwnerError::FixFindings)?;
+                    Some(format!("{}\n\n{}", text.trim_end(), findings.trim_end()))
+                }
             };
             let Some(disputes) = ledger.disputes_mut() else {
                 continue;
@@ -195,18 +226,16 @@ impl Owner {
         bounces: u32,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
-        let holder = self
-            .parts
-            .state
-            .team(team_id)
-            .and_then(|team| team.item(id))
-            .and_then(|item| {
-                if let ItemPhase::Fixing { assignee, .. } = item.phase() {
-                    Some(assignee.clone())
-                } else {
-                    None
-                }
-            });
+        let holder = self.parts.state.team(team_id).and_then(|team| {
+            let item = team.item(id)?;
+            let ItemPhase::Fixing { assignee, pr, .. } = item.phase() else {
+                return None;
+            };
+            let current = agent_core::decide::fix::current_fix(team, assignee.as_str())
+                .and_then(|id| team.item(id))
+                .and_then(crate::daemon::merge::pull_of);
+            (current == Some(pr.number)).then(|| assignee.clone())
+        });
         let Some(lead) = self
             .response_holders(team_id)?
             .into_iter()
@@ -218,13 +247,17 @@ impl Owner {
         if bounces <= super::verdicts::MAX_VERDICT_BOUNCES {
             // The run that follows is given the correction and the file that holds the findings of the pass, when it is there;
             // the correction kept in the state has none, so a run that follows a restart is given it by the prompt builder.
-            let passes = self
-                .parts
-                .state
-                .team(team_id)
-                .and_then(|team| team.item(id))
-                .map_or(0, |item| item.fix_passes().len());
-            let file = self.parts.store.home().fix_pass_findings_file_of(&lead.task, passes);
+            let Some(item) = self.parts.state.team(team_id).and_then(|team| team.item(id)) else {
+                return Ok(());
+            };
+            let ItemPhase::Fixing { pr, .. } = item.phase() else {
+                return Ok(());
+            };
+            let file = self.parts.store.home().fix_pass_findings_file_of(
+                &lead.task,
+                pr.number,
+                item.completed_review_passes(),
+            );
             let text = match super::prompts::findings_file_line(&pulls.texts, &file)? {
                 Some(line) => format!("{}\n\n{line}", text.trim_end()),
                 None => text,
@@ -324,6 +357,13 @@ fn response_run<'a>(
 /// Whether this item still needs that run's response to the fix pass `pass` of its pull request.
 fn needs_response(item: &agent_core::state::ItemProgress, run: &agent_core::state::Run, pass: u32) -> bool {
     if !matches!(item.phase(), ItemPhase::Fixing { .. }) {
+        return false;
+    }
+    if item
+        .findings()
+        .and_then(|ledger| ledger.verification())
+        .is_some_and(|context| context.lead_message.is_none())
+    {
         return false;
     }
     let Some(disputes) = item.findings().and_then(agent_core::state::Findings::disputes) else {

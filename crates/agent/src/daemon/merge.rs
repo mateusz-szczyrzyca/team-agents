@@ -11,7 +11,7 @@ use std::num::NonZeroU32;
 use agent_core::decide::round::{RoundAction, RoundError, RoundEvent, RoundPolicy, RoundState, Stage, Step};
 use agent_core::ids::{InvestigatorName, ItemId, TaskId};
 use agent_core::state::{
-    ItemPhase, ItemProgress, Member, PhaseKind, PrNumber, PullRequest, Review, ReviewOutcome, Team, Timestamp,
+    ItemPhase, ItemProgress, Member, PhaseKind, PrNumber, PullRequest, Review, ReviewOutcome, Run, Team, Timestamp,
 };
 use agent_core::status::{ReviewVerdict, TaskStatus};
 
@@ -101,6 +101,17 @@ pub(super) fn pull_of(progress: &ItemProgress) -> Option<PrNumber> {
         }
         ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Done { .. } => None,
     }
+}
+
+/// The pull request named when this fix run started, even if another fix is current now.
+pub(super) fn fix_run_pull(team: &Team, run: &Run) -> Option<PrNumber> {
+    let [round] = run.rounds() else {
+        return None;
+    };
+    team.round(round)
+        .and_then(agent_core::state::Round::item)
+        .and_then(|item| team.item(item))
+        .and_then(pull_of)
 }
 
 /// Where the round of `progress` is, as the round machine knows it; `None` for an item that has no pull request or is
@@ -333,29 +344,48 @@ pub(super) fn ran_since(member: &Member, time: Timestamp) -> bool {
     member.runs().last().is_some_and(|run| run.started_at() >= time)
 }
 
-/// The task of an assigned fixer that waits and has not started a run since the request for changes.
+/// Whether a run delivered this item's fix request, retaining the single-PR inference for old runs.
+fn ran_for_fix(team: &Team, member: &Member, item: &ItemProgress, since: Timestamp) -> bool {
+    let Some(pr) = pull_of(item) else {
+        return false;
+    };
+    let ambiguous = team
+        .items()
+        .iter()
+        .any(|other| !other.fix_passes().is_empty() && pull_of(other) != Some(pr));
+    member.runs().iter().filter(|run| run.started_at() >= since).any(|run| {
+        if run.rounds().is_empty() {
+            // An older run without a round binding cannot identify its PR when fixes overlap.
+            !ambiguous
+        } else {
+            fix_run_pull(team, run) == Some(pr)
+        }
+    })
+}
+
+/// The task of an assigned fixer that waits and has not received its selected fix request in a run.
 pub(super) fn fix_delivery(team: &Team) -> Option<TaskId> {
     team.crew().roster().iter().find_map(|(_, member)| {
         if member.status() != TaskStatus::Waiting {
             return None;
         }
-        let requested = team
-            .items()
+        let item = team.item(agent_core::decide::fix::current_fix(team, member.agent().name())?)?;
+        let requested = item
+            .fix_passes()
+            .last()?
+            .requested_by
             .iter()
-            .filter_map(|progress| match progress.phase() {
-                ItemPhase::Fixing { assignee, .. } if assignee.as_str() == member.agent().name() => progress
-                    .fix_passes()
-                    .last()
-                    .and_then(|pass| pass.requested_by.iter().filter_map(changes_requested_at).max()),
-                ItemPhase::Fixing { .. }
-                | ItemPhase::Pending
-                | ItemPhase::InProgress { .. }
-                | ItemPhase::InReview { .. }
-                | ItemPhase::Approved { .. }
-                | ItemPhase::Done { .. } => None,
-            })
+            .filter_map(changes_requested_at)
             .max()?;
-        (!ran_since(member, requested)).then(|| member.task().clone())
+        // Another PR's run cannot deliver this pass, even when both requests predate it.
+        if item
+            .findings()
+            .and_then(|ledger| ledger.verification())
+            .is_some_and(|context| context.lead_message.is_none())
+        {
+            return Some(member.task().clone());
+        }
+        (!ran_for_fix(team, member, item, requested)).then(|| member.task().clone())
     })
 }
 

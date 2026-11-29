@@ -88,12 +88,17 @@ pub(super) fn plan_publications(team: &Team) -> Result<Vec<Publication>, PlanErr
     if lead.status() != TaskStatus::Waiting {
         return Ok(Vec::new());
     }
+    let current = |assignee: &agent_core::ids::AgentName| {
+        agent_core::decide::fix::current_fix(team, assignee.as_str())
+            .and_then(|id| team.item(id))
+            .and_then(super::merge::pull_of)
+    };
     // A member's earlier delivery cannot publish a new fix before that fix run finishes.
     if team.items().iter().any(|item| {
         let ItemPhase::Fixing { assignee, branch, pr } = item.phase() else {
             return false;
         };
-        if assignee.as_str() == lead.agent().name() || branch == &pr.branch {
+        if current(assignee) != Some(pr.number) || assignee.as_str() == lead.agent().name() || branch == &pr.branch {
             return false;
         }
         let holder = roster
@@ -122,6 +127,17 @@ pub(super) fn plan_publications(team: &Team) -> Result<Vec<Publication>, PlanErr
     };
     let mut groups: Vec<Group> = Vec::new();
     for progress in team.items() {
+        // A fix handover does not finish the same assignee's unrelated work in progress.
+        if let ItemPhase::InProgress { assignee, .. } = progress.phase()
+            && current(assignee).is_some()
+        {
+            continue;
+        }
+        if let ItemPhase::Fixing { assignee, pr, .. } = progress.phase()
+            && current(assignee) != Some(pr.number)
+        {
+            continue;
+        }
         // An accepted delivery waits for the merge of another PR, also when a stop of the team abandoned its round.
         if team.delivery_waits().any(|round| round.item() == Some(progress.id()))
             || team

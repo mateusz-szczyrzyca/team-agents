@@ -723,3 +723,42 @@ fn a_members_item_still_publishes_the_integration_branch() {
 
     assert_eq!(plan_publications(&team).unwrap(), first_item_of_the_coordinator());
 }
+
+#[test]
+fn a_selected_fix_defers_the_same_leads_unrelated_item_until_back_in_review() {
+    let mut team = solo(PARALLEL);
+    let fixed = "agents/claude-1/task-1-1.1";
+    let other = "agents/claude-1/task-1-2.1";
+    start(&mut team, "1.1", "claude-1", fixed);
+    review(&mut team, "1.1", 7, fixed);
+    fix(&mut team, "1.1", "claude-1", fixed, 7, fixed);
+    start(&mut team, "2.1", "claude-1", other);
+    waits(&mut team, 1);
+
+    assert_eq!(
+        agent_core::decide::fix::current_fix(&team, "claude-1"),
+        Some(item("1.1"))
+    );
+    assert_eq!(
+        plan_publications(&team).unwrap(),
+        [Publication {
+            head_branch: branch(fixed),
+            publish: Publish::Update {
+                pr: pr(7, fixed),
+                fixing: vec![item("1.1")],
+                joining: Vec::new(),
+            },
+        }]
+    );
+
+    review(&mut team, "1.1", 7, fixed);
+    assert_eq!(
+        plan_publications(&team).unwrap(),
+        [Publication {
+            head_branch: branch(other),
+            publish: Publish::Open {
+                items: vec![joining("2.1", other)],
+            },
+        }]
+    );
+}

@@ -31,7 +31,7 @@ pub(super) const MAX_RELAYS: u32 = 2;
 
 /// Why a text of the checks cannot be made.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum ChecksTextError {
+pub(crate) enum ChecksTextError {
     /// A text cannot be rendered.
     #[error("cannot render a text of the checks")]
     Render(#[from] RenderChecksTextError),
