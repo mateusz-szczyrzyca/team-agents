@@ -171,7 +171,11 @@ pub(super) struct PullWatch {
     pub(in crate::daemon::owner) split_refusals: HashMap<TaskId, u32>,
     /// How many times GitHub refused the merge of each pull request with "Head branch was modified":
     /// below 3 the merge is retried on the next look, at 3 the human is told and the PR is marked refused.
-    head_moved: HashMap<(TeamId, PrNumber), u32>,
+    #[expect(
+        clippy::box_collection,
+        reason = "avoid large_futures on stack-allocated Owner in tests"
+    )]
+    head_moved: Box<HashMap<(TeamId, PrNumber), u32>>,
     /// The pull requests whose merge GitHub refused: they are not merged again, only looked at for the human's merge.
     refused: HashSet<(TeamId, PrNumber)>,
     /// The steps that call GitHub or git and failed: what each waits for, and until when.
