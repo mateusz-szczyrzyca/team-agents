@@ -22,6 +22,11 @@ use crate::daemon::team::Why;
 /// The rounds the run of `task` is to work for when it starts because of `why` (none: the plain continuation of the
 /// task), as the state says.
 ///
+/// A fix pass stays in the round of the item it fixes. Any other follow-up run — started by the human's answers, a
+/// resume, the gate, a sleep or a restart — never records a round that has closed: a coordinator's works for every open
+/// round of its team, as its first run does, and a member's or solo agent's for the rounds of its previous run that are
+/// still open, or else for the round of its own item.
+///
 /// # Errors
 /// [`OwnerError::LostTask`] when the task is not in the state.
 pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Result<Vec<RoundId>, OwnerError> {
@@ -39,6 +44,8 @@ pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Res
         .last()
         .map(|run| run.rounds().to_vec())
         .unwrap_or_default();
+    let open: Vec<RoundId> = team.open_rounds().map(|round| round.id().clone()).collect();
+    let still_open: Vec<RoundId> = previous.iter().filter(|round| open.contains(round)).cloned().collect();
     let asked_by: Vec<RoundId> = match why {
         Some(Why::Delegated(request)) => requester_rounds(team, &request.from_task),
         _ => Vec::new(),
@@ -75,7 +82,13 @@ pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Res
         | None
             if goes_on =>
         {
-            RunStart::Continuation { previous: &previous }
+            // A follow-up run never records a round that has closed: a coordinator's works for every open round of
+            // its team, and a member's or solo agent's for the previous rounds still open, or else for its item's.
+            if role == Role::Coordinator || still_open.is_empty() {
+                RunStart::Work
+            } else {
+                RunStart::Continuation { previous: &still_open }
+            }
         }
         Some(
             Why::Woken
@@ -92,7 +105,6 @@ pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Res
         | None => RunStart::Work,
     };
     let item = member_item_round(team, role, member.agent());
-    let open: Vec<RoundId> = team.open_rounds().map(|round| round.id().clone()).collect();
     Ok(rounds_of_run(
         role,
         start,

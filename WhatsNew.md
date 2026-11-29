@@ -13,6 +13,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Bug fixes
 - [agent] [agent-runtime] An approved pull request whose merge GitHub refuses with 409 "Head branch was modified" is retried automatically at the next look after re-reading the fresh head, up to three times in a row before notifying the human.
+- [agent] A run that follows up after your answers, a gate, a sleep or a restart no longer records a round that has already been merged: a coordinator's run records every round open then, a member's the round of its item (a coordinator kept recording a merged round for hours, so its shift never came).
 - [agent-core] A coordinator whose own pull request is under review is shifted to the next agent when its shift is over, also while a member works on a newer round. Before, the member's round without a pull request kept the shift from ever being due (a coordinator worked 11h30m of a 2h shift).
 
 ## agent 0.171.0 — 29.11.2026 — PR #417
