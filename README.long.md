@@ -1430,7 +1430,7 @@ asked; the command waits for its turn and then for the gate (at most 16 wait; th
 with everything it started, after `gate_timeout_minutes` (default 30, counted from the start of the gate, not from the
 wait) and is recorded as failed. The daemon runs the command with `TEST_LOCK_WAIT=1`, so a gate that finds the machine's
 test lock held by another test run waits in line for it instead of being refused; that wait is part of the gate's time. Only `tools/test-lock.sh` itself holds the lock, not the
-commands it runs, so a process a test leaves behind does not keep it once the gate is over; stopping or pausing the task stops its gate too. The result is recorded with the commit
+commands it runs, so a process a test leaves behind does not keep it once the gate is over; stopping or pausing the task stops its gate too. A holder of the test lock is taken for hung — its test run stopped and the lock taken over by the next in line — only when it is alive past `TEST_LOCK_STALE_MIN` minutes (default 10) *and* its process group has used no CPU for `TEST_LOCK_IDLE_SEC` seconds (default 60), or when it is past `TEST_LOCK_MAX_MIN` minutes (default 30), whatever it does; a gate that is slow under the load of other teams but works is left alone. The CPU is sampled by whoever asks for the lock, into `<lock file>.progress`, and the stop message says why: `no CPU for <n> s` or `past <m> min`. The result is recorded with the commit
 (`HEAD`) and whether the tree was clean, in `tasks/<task>/gate.json` and the task's activity log, and the full output is
 in `tasks/<task>/gate-<n>.log`. The preceding record is kept in `tasks/<task>/gate-previous.json` to disclose a
 second-run pass; older task directories without that optional file remain readable. A tree is not clean when a file is changed or untracked, when a merge waits to be committed
@@ -1447,6 +1447,18 @@ wait for the answer). A gate that the busy test lock still refused (a gate comma
 answer as `checks_decided` with `outcome` `gate_reused`, the `head`, the `gate` it repeats (`passed`, `failed` or
 `timed_out`) and the `failures` in a row. The daemon remembers the last gates in memory only: after a restart of the
 daemon the first gate of each task runs again. Details: [`docs/architecture.md`](docs/architecture.md), "The gate".
+
+While other teams work, run single tests with `make test-one`, not with a plain `cargo test`: the plain command runs
+beside a gate without the machine's test lock and adds the load that fails it.
+
+```sh
+make test-one CRATE=agent-core TEST=prompt     # cargo test -p agent-core --all-features --locked prompt, under the lock
+GATE_WAIT=1 make test-one CRATE=agent          # waits in line for the lock instead of being refused
+```
+
+`CRATE` is required (without it the target prints `usage: make test-one CRATE=<crate> [TEST=<filter>]` and fails);
+`TEST` is a `cargo test` filter. A busy lock refuses with the message "another tests are running now": the lock script exits with 75, and `make` reports
+it as `Error 75` and exits with 2 itself.
 
 ### Compatibility and upgrades
 
