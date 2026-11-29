@@ -2,6 +2,7 @@
 
 Status: verified implementation plan, not implemented.
 Baseline: `main` at `7c3dbe47f23eba3ee808e751ff0b4d0d18dbedee`, 29.11.2026.
+Final branch alignment: `main` at `8cfca3bf549bc11202c175b74faa83c1d19a62f7`; its allowance-retention fix does not change this design.
 Start implementation after the fixes of #410 and #412; neither fix belongs to this plan.
 The research changes only this document; no simulator behaviour has been run.
 
@@ -399,7 +400,7 @@ Commands below are planned checks, not commands run in this research task; test 
 | 8 | Opencode emitter (`sim/cli/opencode/`; `cargo test -p agent-runtime sim::cli::opencode`); provider record fixtures (new simulator tests; `cargo test -p agent-runtime sim::cli`). |
 | 9 | Clock store/cache (`sim/clock/`; `cargo test -p agent-runtime sim::clock`); startup factoring (`commands/daemon.rs`; `cargo clippy -p agent --all-targets --all-features --locked -- -D warnings`); display clock selection (status/log new tests; `cargo test -p agent sim_clock`). |
 | 10 | Logical gate deadline (daemon gate additive module; `cargo test -p agent daemon::gate`); watchdog activity (runtime run additive module; `cargo test -p agent-runtime sim_watchdog`); commit dates (runtime git/sim git; `cargo test -p agent-runtime sim_commit_time`). |
-| 11 | Clock reader/start validation (`agentbus/clock.go`, errors.json; `make generate` and `make gate-full`); deadline/legacy cases (new Go tests; `make unit-go`). |
+| 11 | Clock reader/start validation (`agentbus/clock.go`, errors.json; `make generate` and `make unit-go`); deadline/legacy cases (new Go tests; `make unit-go`). |
 | 12 | Readiness/cleanup (`agent/src/sim/supervisor/`; `cargo test -p agent sim::supervisor`); hidden CLI/help (`main.rs`, new tests; `cargo test -p agent sim_help`); isolated command wrapper (`sim/command/`; `cargo test -p agent sim::command`). |
 | 13 | GitHub fault matching (`runtime sim/faults/github/`; `cargo test -p agent-runtime sim::faults::github`); Rust receive hook (`sim/faults/push/`; `cargo test -p agent-runtime sim::faults::push`). |
 | 14 | Ownership/restart cases (`agent sim/faults/daemon/`; `cargo test -p agent sim::faults::daemon`); gate/disk fault cases (`sim/faults/host/`; `cargo test -p agent sim::faults::host`). |
@@ -698,7 +699,9 @@ Verdict: corrected
 Strengthen S1–S6 and add S7–S10 with isolation proofs; disable journald, signing/editors and inherited execution paths.
 Evidence: `crates/agent/src/daemon/mod.rs:348` opens the home lock; socket absence alone does not prove the home is free.
 Evidence: `crates/agent-runtime/src/process.rs:310` inherits environment and `crates/agent-runtime/src/process.rs:321` creates separate process groups; daemon SIGKILL alone cannot reap them.
-Evidence: `Cargo.toml:31` already enables rustix process support; local source search found rustix 1.1.6 `src/process/prctl.rs:866`, `pub fn set_child_subreaper(pid: Option<Pid>) -> io::Result<()>`.
+Evidence: `Cargo.toml:31` already enables rustix process support; the dependency-source command
+`rg -n 'pub fn set_child_subreaper' ~/.cargo/registry/src/*/rustix-1.1.6/src/process/prctl.rs`
+returned `866:pub fn set_child_subreaper(pid: Option<Pid>) -> io::Result<()> {`; this is dependency evidence, not a path on main.
 Evidence: `crates/agent-runtime/src/git.rs:1566` constructs git settings without global-config isolation; `crates/agent-runtime/src/run/launch.rs:105` sets its own GIT_CONFIG_COUNT.
 Evidence: `crates/agent-runtime/src/notify.rs:214`, `crates/agent/src/daemon/mod.rs:568`, `crates/agent-core/src/config.rs:488` and `crates/agent-runtime/src/run/launch.rs:242` expose notification/editor/binary/PATH surfaces.
 Evidence: `agentbus/logging.go:102`, `agentbus/logging.go:120` and `agentbus/logging.go:209` connect to the host journal independently of AGENTS_HOME.
