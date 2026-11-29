@@ -91,7 +91,7 @@ pub(super) fn line(
     let taken_over = member
         .held_by
         .as_ref()
-        .map_or_else(String::new, |held| format!(", for {held}"));
+        .map_or_else(String::new, |held| format!(", taken over from {held}"));
     let shift = (notes.shifts)(&member.task).map_or_else(String::new, |said| format!(", {said}"));
     // Only a task that runs is active now: what a task that waits last did is in its log.
     let active = (member.status == TaskStatus::Running)
