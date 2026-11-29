@@ -2894,3 +2894,127 @@ async fn split_part_restart_after_push_preserves_fallback_approved_head() {
 
     rig.stop().await.unwrap();
 }
+
+/// A completed solo lead whose publication is ready to inspect the remote base.
+fn done_lead_state_for_fetch() -> agent_core::state::State {
+    let mut state = crate::fixtures::solo_state();
+    let team_id = crate::fixtures::team_id(0);
+    let task = crate::fixtures::task(1);
+    let item = "1.1".parse().unwrap();
+    let branch = "agents/claude-1/task-1-1.1".parse().unwrap();
+    {
+        let mut team = state.team_mut(&team_id).unwrap();
+        team.open_round(
+            "round-20261129-090000-ftch".parse().unwrap(),
+            Some(item),
+            crate::fixtures::at(10),
+        )
+        .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch,
+            },
+        )
+        .unwrap();
+        team.begin_run(
+            &task,
+            agent_core::state::NewRun {
+                id: crate::fixtures::run(1),
+                at: crate::fixtures::at(20),
+                session: None,
+                rounds: Vec::new(),
+            },
+        )
+        .unwrap();
+        let (_, mut lead) = team.find_mut(&task).unwrap();
+        lead.transition(TaskStatus::Running).unwrap();
+        lead.end_run(
+            crate::fixtures::at(30),
+            agent_core::state::RunEnd::Reported {
+                outcome: agent_core::status::RunOutcome::Done,
+            },
+        )
+        .unwrap();
+        lead.transition(TaskStatus::Waiting).unwrap();
+    }
+    state
+}
+
+#[tokio::test]
+async fn a_failed_base_fetch_is_typed_and_retried_before_publication_or_send_back() {
+    use agent_core::decide::publish::GateHold;
+    use agent_runtime::git::{GitError, GitOperation};
+
+    let state = done_lead_state_for_fetch();
+    let team_id = crate::fixtures::team_id(0);
+    let task = crate::fixtures::task(1);
+    let item = "1.1".parse().unwrap();
+    let (daemon, mut owner, _sinks, pulls) = owner_of(&state).await;
+    let worktree = daemon.home.worktree_dir(&crate::fixtures::repo(), &task);
+    let tip = initial_gate_commit(&worktree);
+    let origin = tempfile::tempdir().unwrap();
+    git(origin.path(), &["init", "-q", "--bare", "-b", "main"]);
+    git(&worktree, &["remote", "add", "origin", origin.path().to_str().unwrap()]);
+    git(&worktree, &["push", "-q", "origin", "main"]);
+    // The cached base contains the tip: swallowing fetch failure would incorrectly send NoCommit back.
+    assert_eq!(git(&worktree, &["rev-parse", "origin/main"]).trim(), tip.as_str());
+    let missing = origin.path().join("unavailable.git");
+    git(&worktree, &["remote", "set-url", "origin", missing.to_str().unwrap()]);
+    let lead = owner.lead_of(&team_id).unwrap();
+    assert!(lead.done);
+    let plan = plan_publications(owner.parts.state.team(&team_id).unwrap()).unwrap();
+    let publication = &plan[0];
+    let now = agent_core::state::Timestamp::now(&owner.parts.clock).unwrap();
+    for _ in 0..3 {
+        let attempt = owner
+            .try_publish(
+                Site {
+                    pulls: &pulls,
+                    team: &team_id,
+                    lead: &lead,
+                },
+                publication,
+                now,
+            )
+            .await;
+        assert!(
+            matches!(
+                attempt,
+                Err(super::PublishError::Git(GitError::Failed {
+                    operation: GitOperation::Fetch,
+                    ..
+                }))
+            ),
+            "a failed fetch must return its typed error, never a publication or NoCommit"
+        );
+        assert!(owner.watch.own_gates.is_empty(), "a failed fetch must not start a gate");
+        let team = owner.parts.state.team(&team_id).unwrap();
+        assert!(matches!(team.item(item).unwrap().phase(), ItemPhase::InProgress { .. }));
+        assert_eq!(team.find(&task).unwrap().1.status(), TaskStatus::Waiting);
+        assert_eq!(
+            git(origin.path(), &["for-each-ref", "--format=%(refname)", "refs/heads"]),
+            "refs/heads/main"
+        );
+    }
+    git(
+        &worktree,
+        &["remote", "set-url", "origin", origin.path().to_str().unwrap()],
+    );
+    let retried = owner
+        .try_publish(
+            Site {
+                pulls: &pulls,
+                team: &team_id,
+                lead: &lead,
+            },
+            publication,
+            now,
+        )
+        .await;
+    assert!(
+        matches!(retried, Ok(Attempt::SentBack { tip: actual, hold: GateHold::NoCommit }) if actual == tip),
+        "after the fetch recovers, the empty branch must reach the ordinary NoCommit decision"
+    );
+}
