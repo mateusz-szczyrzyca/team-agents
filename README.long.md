@@ -1440,8 +1440,8 @@ GATE_WAIT=1 make test-one CRATE=agent          # waits in line for the lock inst
 ```
 
 `CRATE` is required (without it the target prints `usage: make test-one CRATE=<crate> [TEST=<filter>]` and fails);
-`TEST` is a `cargo test` filter. A busy lock refuses with the message "another tests are running now" and exit status 75,
-as for the gate.
+`TEST` is a `cargo test` filter. A busy lock refuses with the message "another tests are running now": the lock script exits with 75, and `make` reports
+it as `Error 75` and exits with 2 itself.
 
 ### Compatibility and upgrades
 
