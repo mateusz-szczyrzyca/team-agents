@@ -786,3 +786,58 @@ fn a_zero_fix_allowance_grants_no_new_pass_but_preserves_legacy_answers() {
         assert_eq!(after_answer(team.item(item("1.1")).unwrap(), policy), Ok(expected));
     }
 }
+
+#[test]
+fn a_legacy_fix_is_delivered_after_another_prs_later_run() {
+    let mut team = in_review();
+    start(&mut team, "2.1", "claude-2", "agents/claude-2/work-2");
+    open(&mut team, "2.1", 8, "second-fix");
+    ask(&mut team, "2.1", vec![pending("inv-codex", 20, 100)]);
+    submit(&mut team, "2.1", 20, ReviewVerdict::RequestChanges, 120);
+    fix(&mut team, "2.1", "inv-opus", "second-fix", 8, "second-fix");
+    submit(&mut team, "1.1", 20, ReviewVerdict::RequestChanges, 150);
+    fix(&mut team, "1.1", "inv-opus", &lead_branch(), 7, &lead_branch());
+    assert_eq!(
+        agent_core::decide::fix::current_fix(&team, "inv-opus"),
+        Some(item("2.1"))
+    );
+    ran(&mut team, 1, 1, 160, 170);
+    open(&mut team, "2.1", 8, "second-fix");
+    assert_eq!(
+        team.item(item("1.1"))
+            .unwrap()
+            .findings()
+            .and_then(|ledger| ledger.verification()),
+        None
+    );
+    assert_eq!(
+        agent_core::decide::fix::current_fix(&team, "inv-opus"),
+        Some(item("1.1"))
+    );
+    assert_eq!(fix_delivery(&team), Some(task(1)));
+    let round = "round-20261128-000000-xy12".parse().unwrap();
+    team.open_round(round, Some(item("1.1")), at(180)).unwrap();
+    let round = team.round_of(item("1.1")).unwrap().id().clone();
+    team.begin_run(
+        &task(1),
+        agent_core::state::NewRun {
+            id: crate::fixtures::run(2),
+            at: at(180),
+            session: None,
+            rounds: vec![round],
+        },
+    )
+    .unwrap();
+    let (_, mut member) = team.find_mut(&task(1)).unwrap();
+    member.transition(TaskStatus::Running).unwrap();
+    member
+        .end_run(
+            at(190),
+            agent_core::state::RunEnd::Reported {
+                outcome: agent_core::status::RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    member.transition(TaskStatus::Waiting).unwrap();
+    assert_eq!(fix_delivery(&team), None);
+}
