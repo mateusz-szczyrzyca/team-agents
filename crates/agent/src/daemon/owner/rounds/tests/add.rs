@@ -1,13 +1,19 @@
 //! Tests for `agent add`: an agent joins the team of an open round, as a new member with its own task.
 
+use std::str::FromStr;
+
+use agent_core::config::{AbsolutePath, Program};
+use agent_core::ids::{AgentName, TaskId};
 use agent_core::log::{LogEvent, LogLevel};
 use agent_core::protocol::{AddRequest, Client, Command, FailureKind, Reply, SwapRequest};
 use agent_core::state::{MergeMode, State};
 use agent_core::status::TaskStatus;
+use agent_runtime::agentbus::{AgentBus, BusTier, MemberState, NewMember};
 use agent_runtime::history::Reader;
 
-use super::rig::{ONE, PARALLEL, Rig, investigator, normal};
+use super::rig::{ONE, PARALLEL, Rig, git, investigator, normal};
 use crate::client::{ClientError, Connection};
+use crate::daemon::team::task_branch;
 
 /// A reviewer that approves.
 const APPROVE_SCENARIO: &str = "verify:VERDICT: APPROVE\\nSUMMARY: fine";
@@ -302,6 +308,102 @@ async fn the_log_and_the_decision_name_the_added_member() {
     assert_eq!(decision.level(), LogLevel::Debug);
     assert!(decision.fields().get("input").is_some(), "{decision:?}");
     assert!(decision.fields()["result"].to_string().contains(task.as_str()));
+}
+
+// Rule: a member the bus refuses leaves the crew, the worktrees and the branches as they were. The bus already knows the
+// agent in the team (added to the bus only), so `team-add` answers that it is a member and the daemon reports it.
+#[tokio::test]
+async fn a_bus_refusal_leaves_the_crew_the_worktree_and_the_branch_as_before() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            normal("glm-1", "work"),
+            normal("claude-9", "work"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (team, _) = rig
+        .run(&["claude-1", "glm-1"], PARALLEL, MergeMode::Autopilot, Some("claude-1"))
+        .await;
+    let round = round_of(&rig.state());
+    let agent: AgentName = "claude-9".parse().unwrap();
+    let invented = TaskId::from_str("task-20261120-144101-w3xk").unwrap();
+    let bus = AgentBus::new(
+        Program::from_str(crate::daemon::owner::fixture::agentbus_binary().to_str().unwrap()).unwrap(),
+        AbsolutePath::from_str(rig.home.root().to_str().unwrap()).unwrap(),
+    );
+    bus.team_add(
+        &team,
+        &agent,
+        &NewMember {
+            task: invented.clone(),
+            branch: task_branch(&agent, &invented).unwrap(),
+            worktree: AbsolutePath::from_str(rig.home.root().join("bus-only").to_str().unwrap()).unwrap(),
+            tier: BusTier::Normal,
+            state: MemberState::Active,
+            provider: Some("claude".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    let crew_before = crew_of(&rig.state());
+    let worktrees_before = worktrees_of(&rig.repo);
+    let branches_before = git(&rig.repo, &["branch", "--list"]);
+
+    let (kind, message) = refusal(
+        ask(
+            &rig,
+            Command::Add(AddRequest {
+                round,
+                agent: agent.clone(),
+            }),
+        )
+        .await,
+    );
+    let crew_after = crew_of(&rig.state());
+    let worktrees_after = worktrees_of(&rig.repo);
+    let branches_after = git(&rig.repo, &["branch", "--list"]);
+    rig.stop().await.unwrap();
+
+    assert_eq!(kind, FailureKind::Internal);
+    assert!(
+        message.starts_with(&format!("the bus did not add claude-9 to {team}")),
+        "{message}"
+    );
+    assert_eq!(crew_after, crew_before, "the crew is as it was");
+    assert_eq!(worktrees_after, worktrees_before, "no worktree is left for the refused member");
+    assert_eq!(branches_after, branches_before, "no branch is left for the refused member");
+}
+
+/// The task and the agent of every member of every team of `state`, in state order: what the crew is, without the
+/// statuses that the running team changes.
+fn crew_of(state: &State) -> Vec<(String, String)> {
+    state
+        .teams()
+        .iter()
+        .flat_map(|team| {
+            team.crew()
+                .roster()
+                .into_iter()
+                .map(|(_, member)| (member.task().to_string(), member.agent().name().to_owned()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The paths and the branches of the worktrees of `repo`, from the porcelain listing: the commit of each worktree moves
+/// while its team works, so the commits are left out.
+fn worktrees_of(repo: &std::path::Path) -> Vec<String> {
+    git(repo, &["worktree", "list", "--porcelain"])
+        .lines()
+        .filter(|line| line.starts_with("worktree ") || line.starts_with("branch "))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Adds `table` to the configuration of `rig`, before the daemon starts.
