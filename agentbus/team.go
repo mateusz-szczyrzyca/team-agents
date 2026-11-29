@@ -1303,3 +1303,9 @@ func streamTeamMessages(input io.Reader, output io.Writer, st *State, team, from
 	st.OwnedReceiptOffset = offset
 	return nil
 }
+
+// teamAdd adds an agent with its own task to an open team. memberJSON is one member of team-create's members map.
+// RED stub: refuses every call so that the tests of team-add fail on their assertions.
+func teamAdd(b *Bus, team, agent, memberJSON string) (string, *CmdTeamAddError) {
+	return "", opErr(CmdTeamAddStorage, "team-add is not implemented yet")
+}

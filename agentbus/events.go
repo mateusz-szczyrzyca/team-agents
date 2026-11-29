@@ -47,6 +47,7 @@ const (
 	KindConsultReply           MessageKind = "consult_reply"           // an answer to a consultation (consult_reply)
 	KindExcludedNotice         MessageKind = "excluded_notice"         // tells the excluded member to stop
 	KindMemberReplaced         MessageKind = "member_replaced"         // a member task moved to a replacement agent
+	KindMemberAdded            MessageKind = "member_added"            // a new member joined the team with its own task
 	KindMemberExcluded         MessageKind = "member_excluded"         // tells the team that a member was excluded
 	KindBoardItemAdded         MessageKind = "board_item_added"        // a board item was added
 	KindBoardResult            MessageKind = "board_result"            // a board item was completed (sent to its creator)
@@ -65,7 +66,7 @@ func (k MessageKind) Valid() bool {
 		KindInvestigationWaiting, KindInvestigationRequeued, KindInvestigationFinished, KindDecisionRecorded,
 		KindReviewQueued, KindTeamCreated, KindTeamResumed, KindTeamFinished, KindCoordinatorClaimed,
 		KindCoordinatorTakeover, KindCoordinatorHandover, KindQuizQuestion, KindConsultRequest, KindConsultReply,
-		KindExcludedNotice, KindMemberExcluded, KindMemberReplaced,
+		KindExcludedNotice, KindMemberExcluded, KindMemberReplaced, KindMemberAdded,
 		KindBoardItemAdded, KindBoardResult, KindBoardReturned, KindWorkerRequest, KindCheckpoint, KindStopAll,
 		KindScript:
 		return true
