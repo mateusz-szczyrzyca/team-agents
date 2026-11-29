@@ -456,7 +456,7 @@ impl Owner {
                     let budget = self.conflict_budget(team, pr.number);
                     let refusal = match kind {
                         MergeRefusalKind::Conflict => Refusal::Conflict,
-                        MergeRefusalKind::Other => Refusal::Other,
+                        MergeRefusalKind::Other | MergeRefusalKind::HeadMoved => Refusal::Other,
                     };
                     let decided = after_refusal(
                         refusal,

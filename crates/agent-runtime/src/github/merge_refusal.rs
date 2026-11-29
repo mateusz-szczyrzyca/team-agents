@@ -8,7 +8,9 @@ use super::{GitHubError, Rejection};
 pub enum MergeRefusalKind {
     /// The pull request conflicts with its base, so it cannot be merged as it is.
     Conflict,
-    /// Any other refusal that waiting does not change: a required check failed, the head moved, the token may not merge.
+    /// GitHub's head is no longer the one the call named; a new read of the PR may merge.
+    HeadMoved,
+    /// Any other refusal that waiting does not change: a required check failed, the token may not merge.
     Other,
 }
 
