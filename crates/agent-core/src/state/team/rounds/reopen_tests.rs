@@ -201,3 +201,16 @@ fn reopen_eligible_reopens_only_the_rounds_of_the_listed_items() {
     assert!(team.round(&round_id(2)).unwrap().is_open());
     assert!(!team.round(&round_id(1)).unwrap().is_open());
 }
+
+#[test]
+fn reopen_eligible_refuses_all_rounds_when_one_cannot_reopen_in_time() {
+    let mut team = working();
+    team.close_round(&round_id(1), at(31), RoundEnd::Abandoned).unwrap();
+    team.close_round(&round_id(2), at(30), RoundEnd::Abandoned).unwrap();
+    let before = team.clone();
+    let err = team
+        .reopen_eligible(&[item("1.2"), item("2.1")], at(1))
+        .expect_err("round 2 opened at 2 cannot reopen at 1, though round 1 could");
+    assert!(matches!(err, ReopenRoundError::BeforeOpening(_)));
+    assert_eq!(team, before);
+}
