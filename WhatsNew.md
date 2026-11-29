@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.168.0 — 29.11.2026 — PR #TBD
+
+### Bug fixes
+- [agent] A gate that failed twice on a commit is run again once the human answered a question of the task: `agent gate` no longer answers with the old failure, and the next gate runs and is recorded.
+
 ## agent-core 0.163.0 — 29.11.2026 — PR #409
 
 ### Bug fixes
