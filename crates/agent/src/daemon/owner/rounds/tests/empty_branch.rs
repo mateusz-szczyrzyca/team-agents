@@ -44,7 +44,14 @@ async fn a_done_lead_whose_branch_is_the_moved_remote_base_is_sent_back_and_no_p
     let (mut rig, task, remote) = moved_base().await;
     std::fs::write(rig.worktree(&task).join(".fake-release-1"), "").unwrap();
     rig.wait_for("a send-back run or an incorrect publication", || {
-        rig.kept_runs(&task) >= 2 || !rig.github.pulls().is_empty()
+        (rig.kept_runs(&task) >= 2
+            && rig
+                .repo
+                .join(".git/fake-records")
+                .join(task.as_str())
+                .join(".fake-prompt-2")
+                .exists())
+            || !rig.github.pulls().is_empty()
     })
     .await;
     rig.stop().await.unwrap();
