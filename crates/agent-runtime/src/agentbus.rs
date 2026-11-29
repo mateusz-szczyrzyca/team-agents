@@ -163,6 +163,8 @@ pub enum BusCommand {
     InvGet,
     /// `inv-list`.
     InvList,
+    /// `team-add`.
+    TeamAdd,
     /// `team-replace`.
     TeamReplace,
     /// `claim-lead`.
@@ -1981,6 +1983,17 @@ fn parse_replaced(command: BusCommand, output: &str, from: &AgentName, to: &Agen
     }
 }
 
+/// The output of `team-add`: `ADDED <agent>`.
+///
+/// RED stub: accepts every output, so the parse tests fail on their assertions.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired by AgentBus::team_add in the next commit")
+)]
+fn parse_team_added(_command: BusCommand, _output: &str, _agent: &AgentName) -> Result<(), AgentBusError> {
+    Ok(())
+}
+
 /// The IDs `board-release-agent` prints, one a line.
 fn parse_released(output: &str) -> Result<Vec<BoardItemId>, AgentBusError> {
     output
@@ -2768,6 +2781,49 @@ mod tests {
             AgentBusError::Failed {
                 command: BusCommand::TeamReplace,
                 class: FailureClass::NotFound,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn team_add_parses_the_added_line() {
+        let agent: AgentName = "deepseek-1".parse().unwrap();
+        let captured = captured(exited(0), b"ADDED deepseek-1\n", b"");
+
+        let result = outcome(BusCommand::TeamAdd, captured).unwrap();
+
+        parse_team_added(BusCommand::TeamAdd, &result, &agent).unwrap();
+    }
+
+    #[test]
+    fn team_add_rejects_an_unexpected_output() {
+        let agent: AgentName = "deepseek-1".parse().unwrap();
+        let captured = captured(exited(0), b"REPLACED claude-1 deepseek-1\n", b"");
+
+        let result = outcome(BusCommand::TeamAdd, captured).unwrap();
+
+        let err = parse_team_added(BusCommand::TeamAdd, &result, &agent).unwrap_err();
+        assert!(matches!(
+            err,
+            AgentBusError::Unexpected {
+                command: BusCommand::TeamAdd,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn team_add_failure_conflict_is_classified() {
+        let captured = captured(exited(6), b"", b"agentbus: deepseek-1 is already a member of team t1\n");
+
+        let err = outcome(BusCommand::TeamAdd, captured).unwrap_err();
+
+        assert!(matches!(
+            &err,
+            AgentBusError::Failed {
+                command: BusCommand::TeamAdd,
+                class: FailureClass::Conflict,
                 ..
             }
         ));
