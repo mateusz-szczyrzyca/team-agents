@@ -1643,6 +1643,10 @@ async fn try_publish_while_own_gate_running_does_not_load_stale_or_invalid_gate_
     let task = crate::fixtures::task(1);
     let worktree = daemon.home.worktree_dir(&repo, &task);
     let tip = initial_gate_commit(&worktree);
+    let origin = tempfile::tempdir().unwrap();
+    git(origin.path(), &["init", "-q", "--bare", "-b", "main"]);
+    git(&worktree, &["remote", "add", "origin", origin.path().to_str().unwrap()]);
+    git(&worktree, &["push", "-q", "origin", "main"]);
 
     let lead = owner.lead_of(&team_id).unwrap();
     let site = Site {
