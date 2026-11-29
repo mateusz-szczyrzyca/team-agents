@@ -1211,7 +1211,8 @@ The first run of the lead after a verdict with findings gets the full text of ev
 reviewer and its level. Before each fix run the harness writes the findings to
 `fix-pass-<n>-pr<pr>-findings.md` in the lead's task directory, where `<n>` is the completed review pass
 whose findings it names. Open-pass prompts and response corrections name that file and include the full text
-of the findings they name. A reader falls back to the old `fix-pass-<n>-findings.md` name when the new file
+of the findings they name. Corrections saved by an older daemon also receive the current findings' full text
+when the task resumes. A reader falls back to the old `fix-pass-<n>-findings.md` name when the new file
 is absent. A lead's response is judged only when it was given in a run that started at or
 after the verdict, never a message from before the review. Before a fix pass the harness switches the task's worktree to the item's branch when the tree is clean (no change to a tracked file, nothing staged), and otherwise tells the lead to commit its changes and switch itself. An item's pull request is always pushed from the tip of the item's own branch, never from the branch of another item that the worktree has out (work the lead did on a detached `HEAD` or on a branch of its own, going on from the item, is still the item's work); when the worktree has another branch out and no gate has passed at that tip, nothing is pushed and the lead is sent back to switch to the branch and run `agent gate`.
 
@@ -1224,7 +1225,9 @@ A lead with several pull requests needing fixes works on one at a time: the olde
 fix pass comes first, with the lower pull request number breaking a tie. Its prompt, worktree branch,
 response and publication all concern that pull request. The others remain in their fix passes without
 being sent back for missing commits. When the current pull request returns to review or ends, the next
-fix pass is delivered, even if its request arrived before the lead's last run.
+fix pass is delivered, even if its request arrived before the lead's last run, including for older fix passes
+without a verification ledger. A run's response remains tied to the pull request named when it started;
+merging that pull request during the run never assigns its response to the next waiting pull request.
 
 An idle open round's line in `agent status` and `agent status <round>` names what it waits for: a harness gate,
 a review, a free independent investigator (for a review, a second opinion or the replacement of a reviewer that cannot
