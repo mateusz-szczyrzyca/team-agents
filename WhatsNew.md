@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.166.0 — 29.11.2026 — PR #403
+
+### Bug fixes
+- [agent] A completed lead whose branch contains only the latest remote base is sent back for having no commit of its own instead of repeatedly trying to open an empty pull request. Publication fetches the base first and retries if that fetch fails.
+
 ## agent 0.165.0 — 29.11.2026 — PR #398
 
 ### Bug fixes

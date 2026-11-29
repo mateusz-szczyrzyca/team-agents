@@ -1221,6 +1221,11 @@ An ordinary item assigned to the coordinator opens its pull request from its ite
 is published from the coordinator's integration branch. Split parts and returned deliveries keep their
 separate publication branches.
 
+Before publishing a lead's completed work, the harness fetches the configured base from `origin` and
+compares the item's tip with `origin/<base>`. A branch already contained in that remote base is sent back
+for having no commit of its own, even when the local base branch is stale. If the fetch fails, publication
+waits for a retry.
+
 A lead with several pull requests needing fixes works on one at a time: the oldest request in the latest
 fix pass comes first, with the lower pull request number breaking a tie. Its prompt, worktree branch,
 response and publication all concern that pull request. The lead's unrelated items in progress wait for
