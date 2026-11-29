@@ -227,4 +227,28 @@ mod test_lock_progress {
         );
         assert!(holder.alive(), "a young holder was stopped");
     }
+
+    #[test]
+    fn a_busy_message_with_someone_in_line_names_the_limits_too() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let lock = dir.path().join("test.lck");
+        let mut holder = Holder::start(&lock, &[], SLEEP);
+        // A place in line of a process that is alive: the holder's own script stands in for a waiting caller.
+        let queue = dir.path().join("test.lck.queue");
+        std::fs::create_dir(&queue).expect("create the line");
+        std::fs::write(queue.join(format!("1-{}", holder.script.id())), "").expect("take a place in line");
+
+        let refused = ask(&lock, &[]);
+
+        assert_eq!(refused.status, Some(BUSY), "{}", refused.stderr);
+        assert!(refused.stderr.contains("1 waiting in line"), "{}", refused.stderr);
+        assert!(
+            refused
+                .stderr
+                .contains("after 10 min without CPU for 60 s, or after 30 min"),
+            "{}",
+            refused.stderr
+        );
+        assert!(holder.alive(), "a young holder was stopped");
+    }
 }
