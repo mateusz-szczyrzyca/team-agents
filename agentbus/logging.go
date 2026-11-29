@@ -41,6 +41,7 @@ const (
 	LogFindingAdded        LogEvent = "finding_added"          // A repository finding was added.
 	LogFindingResolved     LogEvent = "finding_resolved"       // A repository finding was resolved.
 	LogMemberReplaced      LogEvent = "member_replaced"        // a team member was replaced by another agent
+	LogMemberAdded         LogEvent = "member_added"           // an agent joined a team with its own task
 	LogWorkerResultDropped LogEvent = "worker_result_dropped"  // a stale execution or replay could not publish a second result
 	LogServerStarted       LogEvent = "server_started"         // an MCP server started for an agent run
 	LogServerStopping      LogEvent = "server_stopping"        // an MCP server is exiting (signal or stdin closed)

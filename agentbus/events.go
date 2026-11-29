@@ -571,6 +571,21 @@ func (e memberReplacedEvent) Text() string {
 	return fmt.Sprintf("%s was replaced by %s; send to %s from now on.", e.From, e.To, e.To)
 }
 
+// memberAddedEvent tells a team that an agent joined it with its own task.
+type memberAddedEvent struct {
+	Agent string `json:"agent"` // the new member's agent name
+	Task  string `json:"task"`  // the new member's task
+	Tier  Tier   `json:"tier"`  // the new member's tier: normal or worker
+}
+
+// Kind implements busEvent.
+func (e memberAddedEvent) Kind() MessageKind { return KindMemberAdded }
+
+// Text implements busEvent.
+func (e memberAddedEvent) Text() string {
+	return fmt.Sprintf("%s joined the team as %s (%s): the harness gives it the next item that is ready.", e.Agent, e.Task, e.Tier)
+}
+
 // EventFindingAdded announces a finding to the adding task's team.
 type EventFindingAdded struct {
 	ID            string      `json:"id"`    // Stable finding ID.
