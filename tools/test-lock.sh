@@ -10,8 +10,11 @@
 #   GATE_WAIT=1) waits instead.
 # - A holder that died frees the lock at once: the kernel releases a flock with the last process holding it, and only
 #   this script holds it (the command does not inherit its descriptor).
-# - A holder alive past TEST_LOCK_STALE_MIN (10) minutes is taken for hung: its test run (process group) is stopped
-#   and the lock taken over. A test run takes some 5 minutes.
+# - A holder is taken for hung, its test run (process group) stopped and the lock taken over, when it is alive past
+#   TEST_LOCK_STALE_MIN (10) minutes and its process group has used no CPU for TEST_LOCK_IDLE_SEC (60) seconds — a test
+#   run takes some 5 minutes, but under the load of other runs a busy one takes longer and is left alone — or when it is
+#   past TEST_LOCK_MAX_MIN (30) minutes, whatever it does. The CPU is sampled by whoever asks for the lock, into
+#   TEST_LOCK_FILE.progress.
 # - A run inside a run (make gate's steps, the tests of the gate) does not lock again: TEST_LOCK_HELD is set.
 # - Waiters keep a line, so the lock goes in turn, not to whoever retries when it is let go: a waiter's place is a file
 #   in TEST_LOCK_FILE.queue (<start in ns>-<pid>), the lock goes only to the first in line, and a run that does not wait
@@ -22,10 +25,13 @@
 set -uo pipefail
 
 LOCK_FILE=${TEST_LOCK_FILE:-/tmp/.make.command.lck}   # the machine's test lock
-STALE_MIN=${TEST_LOCK_STALE_MIN:-10}                  # a holder older than this many minutes is taken for hung
+STALE_MIN=${TEST_LOCK_STALE_MIN:-10}                  # a holder older than this many minutes is taken for hung when idle
+IDLE_SEC=${TEST_LOCK_IDLE_SEC:-60}                    # a holder past STALE_MIN is idle after this many seconds without CPU
+MAX_MIN=${TEST_LOCK_MAX_MIN:-30}                      # a holder older than this many minutes is taken for hung, busy or not
 WAIT=${TEST_LOCK_WAIT:-${GATE_WAIT:-}}                # non-empty: wait for the lock instead of refusing
 EXIT_BUSY=75                                          # EX_TEMPFAIL: try again later
 QUEUE=$LOCK_FILE.queue                                # the waiters' line: a file each, <start in ns>-<pid>
+PROGRESS=$LOCK_FILE.progress                          # the last sample of the holder's CPU: pgid=, cpu=, at= (epoch seconds)
 MESSAGE="another tests are running now - please wait before you try again"
 
 if (($# < 2)); then
@@ -84,12 +90,60 @@ if ! exec 9>> "$LOCK_FILE"; then
   exit 1
 fi
 
-# take_over — stops a holder past TEST_LOCK_STALE_MIN and takes the lock (status 0); 1: the holder is not stale
+# group_cpu pgid — the CPU time (clock ticks: utime + stime + cutime + cstime) of every process of the process group
+group_cpu() {
+  local stat line rest total=0
+  local -a f
+  for stat in /proc/[0-9]*/stat; do
+    # a process that ends during the read has no stat file any more: it is skipped, its CPU is in its parent's cutime
+    read -r line 2> /dev/null < "$stat" || continue
+    rest=${line##*) }   # after "pid (comm) ": comm may hold spaces and parentheses, so cut at the last one
+    read -r -a f <<< "$rest"
+    [[ ${f[2]:-} == "$1" ]] || continue   # fields: state ppid pgrp ... utime(11) stime(12) cutime(13) cstime(14)
+    total=$((total + ${f[11]:-0} + ${f[12]:-0} + ${f[13]:-0} + ${f[14]:-0}))
+  done
+  printf '%s' "$total"
+}
+
+# idle_seconds pgid start — how long the group has used no CPU (stdout, status 0); status 1 and a new sample in
+# TEST_LOCK_FILE.progress when there is no sample of this holder or the CPU changed since it
+idle_seconds() {
+  local pg=$1 start=$2 cpu now s_pg="" s_cpu="" s_at="" tmp
+  cpu=$(group_cpu "$pg")
+  now=$(date +%s)
+  if [[ -r $PROGRESS ]]; then
+    s_pg=$(sed -n 's/^pgid=//p' "$PROGRESS" | head -n 1)
+    s_cpu=$(sed -n 's/^cpu=//p' "$PROGRESS" | head -n 1)
+    s_at=$(sed -n 's/^at=//p' "$PROGRESS" | head -n 1)
+  fi
+  # a sample older than the holder is a sample of an earlier one whose group number came round again
+  if [[ $s_pg == "$pg" && $s_cpu == "$cpu" && $s_at =~ ^[0-9]+$ ]] && ((s_at >= start)); then
+    printf '%s' "$((now - s_at))"
+    return 0
+  fi
+  tmp=$PROGRESS.$$   # written whole, then moved: a reader never sees half a sample
+  printf 'pgid=%s\ncpu=%s\nat=%s\n' "$pg" "$cpu" "$now" > "$tmp" || return 1
+  mv -f "$tmp" "$PROGRESS" || return 1
+  return 1
+}
+
+# take_over — stops a holder that is hung and takes the lock (status 0); 1: the holder is not taken for hung. Hung:
+# past TEST_LOCK_MAX_MIN, or past TEST_LOCK_STALE_MIN with no CPU for TEST_LOCK_IDLE_SEC seconds
 take_over() {
-  local pg
-  (($(date +%s) - $(holder_start) >= STALE_MIN * 60)) || return 1
-  echo "test-lock: $(holder) — past ${STALE_MIN} min, taken for hung: its test run is stopped" >&2
+  local pg start age why idle
+  start=$(holder_start)
+  age=$(($(date +%s) - start))
   pg=$(holder_field pgid)
+  if ((age >= MAX_MIN * 60)); then
+    why="past ${MAX_MIN} min"
+  else
+    ((age >= STALE_MIN * 60)) || return 1
+    [[ $pg =~ ^[0-9]+$ ]] || return 1
+    idle=$(idle_seconds "$pg" "$start") || return 1
+    ((idle >= IDLE_SEC)) || return 1
+    why="no CPU for ${idle} s"
+  fi
+  echo "test-lock: $(holder) — $why, taken for hung: its test run is stopped" >&2
   if [[ $pg =~ ^[0-9]+$ ]] && ((pg > 1)); then
     kill -TERM -- "-$pg" 2> /dev/null || echo "test-lock: its process group $pg is gone already" >&2
     flock -w 10 9 && return 0
@@ -120,12 +174,13 @@ acquire() {
       if ((n > 0)); then
         printf '%s\n  %s waiting in line for it\n' "$MESSAGE" "$n" >&2
       else
-        printf '%s\n  holder: %s; taken for hung after %s min\n' "$MESSAGE" "$(holder)" "$STALE_MIN" >&2
+        printf '%s\n  holder: %s; taken for hung after %s min without CPU for %s s, or after %s min\n' \
+          "$MESSAGE" "$(holder)" "$STALE_MIN" "$IDLE_SEC" "$MAX_MIN" >&2
       fi
       exit "$EXIT_BUSY"
     fi
     if [[ $first == "$mine" ]]; then
-      flock -w 15 9 && break
+      flock -w 5 9 && break   # a short wait: the holder's CPU is sampled again between two waits
     else
       sleep 1
     fi
