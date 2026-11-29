@@ -1357,6 +1357,5 @@ func teamAdd(b *Bus, team, agent, memberJSON string) (string, *CmdTeamAddError) 
 	if err != nil {
 		return "", err
 	}
-	logInfo(LogMemberAdded, "team", team, "agent", agent, "task", member.Task)
 	return "ADDED " + agent, nil
 }
