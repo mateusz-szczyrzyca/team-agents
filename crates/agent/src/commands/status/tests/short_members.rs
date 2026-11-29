@@ -155,7 +155,10 @@ fn a_task_taken_over_names_the_agent_it_was_taken_over_from() {
 
     let full = shown(&teams, View::Full, Detail::Tasks);
 
-    let line = full.lines().find(|line| line.starts_with("  task-20261111-153001-k3x9")).unwrap();
+    let line = full
+        .lines()
+        .find(|line| line.starts_with("  task-20261111-153001-k3x9"))
+        .unwrap();
     assert!(line.contains(", taken over from gemini-1,"), "{line}");
     assert!(!line.contains(", for gemini-1"), "{line}");
 }
