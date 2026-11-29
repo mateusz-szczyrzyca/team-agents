@@ -94,6 +94,24 @@ pub struct FileChange {
     pub lines: Lines,
 }
 
+/// Whether an allowance the human gave for a file still holds after the change `change` made to it, given the text of the
+/// lines the change added (`added`). Such an allowance holds only while the file gains lines, and no added line weakens a test.
+#[must_use]
+pub fn allowance_holds(change: &FileChange, added: &[&str]) -> bool {
+    let gains_lines_only = matches!(
+        (&change.change, change.lines),
+        (Change::Modified, Lines::Text { added: gained, removed: 0 }) if gained > 0
+    );
+    gains_lines_only
+        && !added
+            .iter()
+            .any(|line| WEAKENING_MARKERS.iter().any(|marker| line.contains(marker)))
+}
+
+/// Text that an added line may carry to weaken a test: the test is skipped, compiled out, returns early or is marked
+/// to panic. An allowance does not hold for a file whose added lines contain one of them.
+const WEAKENING_MARKERS: [&str; 5] = ["#[ignore", "#[cfg(", "return;", "return Ok(())", "should_panic"];
+
 /// One commit of the round with the files it changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitFacts {
