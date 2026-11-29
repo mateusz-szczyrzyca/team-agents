@@ -2529,3 +2529,7 @@ pub(in crate::daemon::owner) mod tests;
 #[cfg(test)]
 #[path = "teams/tests/findings.rs"]
 mod findings_tests;
+
+#[cfg(test)]
+#[path = "teams/tests/assignment_reopen.rs"]
+mod assignment_reopen_tests;
