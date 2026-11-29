@@ -137,13 +137,26 @@ pub fn worked_secs(lead: &Member, now: Timestamp) -> u64 {
 }
 
 /// A previous round's PR cannot authorize a shift during a newer round without one.
+///
+/// A run records every open round of its team, so the newest open round of the lead's run may be another
+/// member's work. A round whose item is in progress or being fixed by someone other than the lead is skipped:
+/// the shift is judged on the lead's own rounds.
 fn has_pull_request(lead: &Member, team: &Team) -> bool {
+    let is_another_members_work = |round: &crate::state::Round| {
+        round.item().and_then(|id| team.item(id)).is_some_and(|item| {
+            matches!(
+                item.phase(),
+                ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. }
+                    if *assignee != lead.agent().agent_name()
+            )
+        })
+    };
     let from_run = |run: &crate::state::Run| {
         run.rounds()
             .iter()
             .rev()
             .filter_map(|id| team.round(id))
-            .find(|round| round.is_open())
+            .find(|round| round.is_open() && !is_another_members_work(round))
     };
     let assigned = || {
         team.rounds()
