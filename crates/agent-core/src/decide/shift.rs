@@ -30,7 +30,7 @@ pub enum ShiftCheck {
 
 /// Chooses a lead's next holder without mutating state or consulting a clock.
 ///
-/// For a solo task, an agent is taken by another team only while it holds a live task there ([`holds_live_task`]).
+/// For a solo task, an agent is taken by another team only while it holds a live task there: queued, running, waiting, asking or paused.
 #[must_use]
 pub fn shift_target(task: &TaskId, team: &Team, state: &State, limits: &ShiftLimits<'_>) -> ShiftCheck {
     let Some((role, lead)) = team.find(task) else {
