@@ -612,6 +612,8 @@ Lead rotation has a separate worked-time limit, `[limits] lead_shift_minutes` (`
 `1`–`1440` minutes; the example gives `120`). On its minute tick, the daemon counts each holder's completed run
 seconds and the current run, resetting the total when the task changes hands. It applies to a
 coordinator or a solo task once its round has a pull request. A round without one stays under `round_minutes`.
+The round that counts is the lead's own: a newer round whose item another member is working on or fixing is
+skipped, so a member's round without a pull request does not hold back the shift of a coordinator whose own round has one.
 Team candidates follow the original `agent run` order in a circle, skipping workers, running agents and agents
 whose own team task waits for answers. Solo candidates follow `[replacement] agents`, skipping refused
 providers and agents holding a live task (queued, running, waiting, asking or paused) in another team;
