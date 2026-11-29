@@ -262,7 +262,8 @@ mod protocol_findings_maps {
                 | Reply::Gate { .. }
                 | Reply::GateRecorded { .. }
                 | Reply::Subscribed { .. }
-                | Reply::Removed { .. } => {}
+                | Reply::Removed { .. }
+                | Reply::Added { .. } => {}
             }
 
             let response = Response::ok(RequestId(u64::try_from(index).unwrap() + 1), reply);

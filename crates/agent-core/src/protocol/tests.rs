@@ -1,8 +1,8 @@
 //! Tests for the swap command and swap refusal protocol types.
 
-use crate::ids::{AgentName, TaskId, TeamId};
+use crate::ids::{AgentName, RoundId, TaskId, TeamId};
 use crate::kinds::Role;
-use crate::protocol::{Command, SwapRefusal, SwapRequest};
+use crate::protocol::{AddRequest, Command, Reply, SwapRefusal, SwapRequest};
 
 fn task() -> TaskId {
     "task-20261120-144101-r7q2".parse().unwrap()
@@ -142,4 +142,122 @@ fn swap_protocol_version_negotiation_and_round_trip() {
         Request::from_line(&request_wire),
         Err(ProtocolError::UnsupportedVersion(UnsupportedVersion { found })) if found == u64::from(SWAP_PROTOCOL_VERSION)
     ));
+}
+
+fn round() -> RoundId {
+    "round-20261120-144101-r7q2".parse().unwrap()
+}
+
+#[test]
+fn an_add_request_round_trips_with_its_field_names() {
+    let command = Command::Add(AddRequest {
+        round: round(),
+        agent: agent("claude-9"),
+    });
+
+    let json = serde_json::to_value(&command).expect("command serializes to json");
+    assert_eq!(
+        json,
+        serde_json::json!({"command": "add", "round": "round-20261120-144101-r7q2", "agent": "claude-9"})
+    );
+    let back: Command = serde_json::from_value(json).expect("command deserializes from json");
+    assert_eq!(command, back);
+
+    let extra = serde_json::json!({
+        "command": "add", "round": "round-20261120-144101-r7q2", "agent": "claude-9", "task": "task-20261120-144101-r7q2"
+    });
+    let err = serde_json::from_value::<Command>(extra).expect_err("an unknown field is refused");
+    assert_eq!(err.classify(), serde_json::error::Category::Data);
+}
+
+#[test]
+fn an_added_reply_round_trips() {
+    let reply = Reply::Added {
+        team: team(),
+        task: task(),
+        round: round(),
+        became_coordinator: true,
+        lead: agent("claude-1"),
+    };
+
+    let json = serde_json::to_string(&reply).expect("reply serializes to json");
+    let back: Reply = serde_json::from_str(&json).expect("reply deserializes from json");
+    assert_eq!(reply, back);
+}
+
+#[test]
+fn every_add_refusal_has_its_line_and_kind() {
+    use crate::protocol::{AddRefusal, Failure, FailureKind};
+
+    let cases = [
+        (
+            AddRefusal::UnknownRound { round: round() },
+            "unknown round round-20261120-144101-r7q2",
+            FailureKind::NotFound,
+        ),
+        (
+            AddRefusal::RoundClosed { round: round() },
+            "round-20261120-144101-r7q2 is closed: add an agent to an open round",
+            FailureKind::Conflict,
+        ),
+        (
+            AddRefusal::TeamStopped { team: team() },
+            "team-20261120-144101-r7q2 is stopped: resume it first",
+            FailureKind::Conflict,
+        ),
+        (
+            AddRefusal::TeamPaused { team: team() },
+            "team-20261120-144101-r7q2 is paused: unpause it first",
+            FailureKind::Conflict,
+        ),
+        (
+            AddRefusal::UnknownAgent { agent: agent("glm-9") },
+            "unknown agent glm-9: it is not in agents.toml",
+            FailureKind::Invalid,
+        ),
+        (
+            AddRefusal::Worker { agent: agent("glm-1") },
+            "glm-1 is a worker of [tiers] workers: workers serve every team through delegate",
+            FailureKind::Invalid,
+        ),
+        (
+            AddRefusal::InTeam {
+                agent: agent("claude-2"),
+                team: team(),
+                task: task(),
+            },
+            "claude-2 is already in team-20261120-144101-r7q2 as task-20261120-144101-r7q2",
+            FailureKind::Conflict,
+        ),
+        (
+            AddRefusal::InOtherTeam {
+                agent: agent("claude-2"),
+                task: task(),
+                team: team(),
+            },
+            "claude-2 holds task-20261120-144101-r7q2 in team-20261120-144101-r7q2: add it when that team ends",
+            FailureKind::Conflict,
+        ),
+        (
+            AddRefusal::InRun {
+                agent: agent("claude-2"),
+                task: task(),
+            },
+            "claude-2 runs task-20261120-144101-r7q2 now: add it when it is free",
+            FailureKind::Conflict,
+        ),
+        (
+            AddRefusal::Unavailable {
+                agent: agent("claude-2"),
+            },
+            "claude-2 takes no new work now: its provider or account is paused",
+            FailureKind::Conflict,
+        ),
+    ];
+    for (refusal, line, kind) in cases {
+        assert_eq!(refusal.to_string(), line);
+        let failure = Failure::from(refusal);
+        assert_eq!(failure.kind, kind, "{line}");
+        assert_eq!(failure.message, line);
+    }
 }
