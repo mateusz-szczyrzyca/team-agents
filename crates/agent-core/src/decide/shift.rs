@@ -21,13 +21,16 @@ pub struct ShiftLimits<'a> {
 pub enum ShiftCheck {
     /// The task has not reached a shift boundary or is not eligible.
     NotDue,
-    /// Work is due to rotate, but every other eligible agent is occupied.
+    /// Work is due to rotate, but every other eligible agent is occupied: it has a run going, or for a solo task it
+    /// holds a live task in another team (a stopped, failed or done task there does not occupy it).
     NoneFree,
     /// The next free agent in rotation order.
     To(AgentName),
 }
 
 /// Chooses a lead's next holder without mutating state or consulting a clock.
+///
+/// For a solo task, an agent is taken by another team only while it holds a live task there: queued, running, waiting, asking or paused.
 #[must_use]
 pub fn shift_target(task: &TaskId, team: &Team, state: &State, limits: &ShiftLimits<'_>) -> ShiftCheck {
     let Some((role, lead)) = team.find(task) else {
@@ -84,10 +87,7 @@ pub fn shift_target(task: &TaskId, team: &Team, state: &State, limits: &ShiftLim
                                 TaskStatus::Questions | TaskStatus::Paused | TaskStatus::Stopped | TaskStatus::Failed
                             )
                     });
-                let open_team = solo
-                    && other.id() != team.id()
-                    && roster.iter().any(|(_, member)| member.status() != TaskStatus::Done)
-                    && roster.iter().any(|(_, member)| holds(member));
+                let open_team = solo && other.id() != team.id() && holds_live_task(other, candidate);
                 busy || inactive || open_team
             });
         if !unavailable {
@@ -95,6 +95,23 @@ pub fn shift_target(task: &TaskId, team: &Team, state: &State, limits: &ShiftLim
         }
     }
     ShiftCheck::NoneFree
+}
+
+/// Whether `agent` holds a task of `team`'s roster that still claims it: queued, running, waiting, asking or paused.
+///
+/// A stopped, failed or done task does not use its agent, so it does not keep the agent from a shift elsewhere (#408).
+fn holds_live_task(team: &Team, agent: &AgentName) -> bool {
+    team.crew().roster().into_iter().any(|(_, member)| {
+        member.agent().agent_name() == *agent
+            && match member.status() {
+                TaskStatus::Queued
+                | TaskStatus::Running
+                | TaskStatus::Waiting
+                | TaskStatus::Questions
+                | TaskStatus::Paused => true,
+                TaskStatus::Stopped | TaskStatus::Failed | TaskStatus::Done => false,
+            }
+    })
 }
 
 /// Formats minutes into human-readable span text such as `1h40m`, `2h`, or `45m`.

@@ -614,7 +614,8 @@ seconds and the current run, resetting the total when the task changes hands. It
 coordinator or a solo task once its round has a pull request. A round without one stays under `round_minutes`.
 Team candidates follow the original `agent run` order in a circle, skipping workers, running agents and agents
 whose own team task waits for answers. Solo candidates follow `[replacement] agents`, skipping refused
-providers and agents holding tasks of another open team. If none is free, the holder keeps working; the daemon
+providers and agents holding a live task (queued, running, waiting, asking or paused) in another team;
+an agent whose tasks there are only stopped, failed or done is free. If none is free, the holder keeps working; the daemon
 logs `shift_no_free_agent` once for that shift and tries again on later ticks.
 
 A shift ends a running agent's run. An `agent gate` of that task may finish first, for at most 15 minutes.
