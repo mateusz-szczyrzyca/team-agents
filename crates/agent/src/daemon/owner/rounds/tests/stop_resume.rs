@@ -351,3 +351,65 @@ async fn a_resume_whose_round_cannot_reopen_is_still_applied_and_the_round_stays
         Some(RoundEnd::Abandoned)
     );
 }
+
+/// The `event` and `change` fields of a warning record, the two that identify a refused reopening.
+#[derive(Default)]
+struct WarningFields {
+    /// The `event` field of the record, empty when it has none.
+    event: String,
+    /// The `change` field of the record, empty when it has none.
+    change: String,
+}
+
+impl tracing::field::Visit for WarningFields {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        match field.name() {
+            "event" => self.event = value.to_owned(),
+            "change" => self.change = value.to_owned(),
+            _ => {}
+        }
+    }
+
+    fn record_debug(&mut self, _field: &tracing::field::Field, _value: &dyn std::fmt::Debug) {}
+}
+
+/// Collects the `change` of every `round_changed` warning, so a test can assert which refusals were logged.
+#[derive(Clone, Default)]
+struct RoundWarnings(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RoundWarnings {
+    fn on_event(&self, event: &tracing::Event<'_>, _context: tracing_subscriber::layer::Context<'_, S>) {
+        if *event.metadata().level() != tracing::Level::WARN {
+            return;
+        }
+        let mut fields = WarningFields::default();
+        event.record(&mut fields);
+        if fields.event == agent_core::log::LogEvent::RoundChanged.as_str() {
+            self.0.lock().unwrap().push(fields.change);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_resume_whose_round_cannot_reopen_logs_a_reopen_failed_warning_and_replies_applied() {
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::task;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+    // The clock starts before the opening of the abandoned rounds, so their reopening is refused after the resume.
+    let daemon = Daemon::new(&separately_stopped_items(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let warnings = RoundWarnings::default();
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(warnings.clone()));
+    let reply = owner
+        .resume_request(&Client::Cli, &Target::Task(task(2)))
+        .with_subscriber(dispatch)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(&reply, Reply::Applied { tasks } if *tasks == vec![task(2)]),
+        "{reply:?}"
+    );
+    assert_eq!(*warnings.0.lock().unwrap(), vec!["reopen_failed".to_owned()]);
+}
