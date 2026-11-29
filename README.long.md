@@ -1139,8 +1139,11 @@ requested" a question reaches you like any other. Answering grants another `[rev
 The notice names the allowance and open blocking findings. How it works, and its limits, are in
 [`docs/architecture.md`](docs/architecture.md) ("Pull requests, reviews and the merge").
 
-The lead writes its contribution to `tasks/<lead>/description.md` under `AGENTS_HOME`, outside the repository.
-Its prompt names the full path. Include what changed and why, tests and their results, deviations, out of scope,
+The lead writes one contribution per item to `tasks/<lead>/description-<item>.md` under `AGENTS_HOME`, outside
+the repository (for example, `description-2.1.md`). Its prompt names the file for its current item or selected fix.
+A publication uses the file for its first item, so separate PRs keep their own descriptions. For tasks started
+by an older daemon, a missing item file falls back to `description.md`; an empty item file does not.
+Include what changed and why, tests and their results, deviations, out of scope,
 skipped tests and lint suppressions with their paths and reasons. The harness builds the PR description from its
 header, this file, measured **Size** and recorded **Gate**, and the tests changed after RED. It rebuilds the body
 at publication, after a fix pass and while the PR is open, including when only this file changes. Edit the file
@@ -1220,6 +1223,11 @@ An ordinary item assigned to the coordinator opens its pull request from its ite
 (`agents/<lead>/<task>-<item>`), including after earlier items merged from the task branch. Member work
 is published from the coordinator's integration branch. Split parts and returned deliveries keep their
 separate publication branches.
+
+Before publishing a lead's completed work, the harness fetches the configured base from `origin` and
+compares the item's tip with `origin/<base>`. A branch already contained in that remote base is sent back
+for having no commit of its own, even when the local base branch is stale. If the fetch fails, publication
+waits for a retry.
 
 A lead with several pull requests needing fixes works on one at a time: the oldest request in the latest
 fix pass comes first, with the lower pull request number breaking a tie. Its prompt, worktree branch,
@@ -1425,7 +1433,7 @@ asked; the command waits for its turn and then for the gate (at most 16 wait; th
 with everything it started, after `gate_timeout_minutes` (default 30, counted from the start of the gate, not from the
 wait) and is recorded as failed. The daemon runs the command with `TEST_LOCK_WAIT=1`, so a gate that finds the machine's
 test lock held by another test run waits in line for it instead of being refused; that wait is part of the gate's time. Only `tools/test-lock.sh` itself holds the lock, not the
-commands it runs, so a process a test leaves behind does not keep it once the gate is over; stopping or pausing the task stops its gate too. The result is recorded with the commit
+commands it runs, so a process a test leaves behind does not keep it once the gate is over; stopping or pausing the task stops its gate too. A holder of the test lock is taken for hung — its test run stopped and the lock taken over by the next in line — only when it is alive past `TEST_LOCK_STALE_MIN` minutes (default 10) *and* its process group has used no CPU for `TEST_LOCK_IDLE_SEC` seconds (default 60), or when it is past `TEST_LOCK_MAX_MIN` minutes (default 30), whatever it does; a gate that is slow under the load of other teams but works is left alone. The CPU is sampled by whoever asks for the lock, into `<lock file>.progress`, and the stop message says why: `no CPU for <n> s` or `past <m> min`. The result is recorded with the commit
 (`HEAD`) and whether the tree was clean, in `tasks/<task>/gate.json` and the task's activity log, and the full output is
 in `tasks/<task>/gate-<n>.log`. The preceding record is kept in `tasks/<task>/gate-previous.json` to disclose a
 second-run pass; older task directories without that optional file remain readable. A tree is not clean when a file is changed or untracked, when a merge waits to be committed

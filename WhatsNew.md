@@ -9,10 +9,25 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.165.0 · agent-core 0.163.0 — 29.11.2026 — PR #404
+## agent 0.168.0 · agent-core 0.163.0 — 29.11.2026 — PR #404
 
 ### Bug fixes
 - [agent] [agent-core] A worker's or member's `board_done` is refused until a gate passed at its last commit; before, every result went through without a gate.
+
+## agent 0.167.0 — 29.11.2026 — PR #406
+
+### Bug fixes
+- [agent] A lead publishing several PRs keeps a separate description for each item, so one PR no longer receives another item's description. Tasks started with a shared description file still publish it when no item file exists.
+
+## agent 0.166.0 — 29.11.2026 — PR #403
+
+### Bug fixes
+- [agent] A completed lead whose branch contains only the latest remote base is sent back for having no commit of its own instead of repeatedly trying to open an empty pull request. Publication fetches the base first and retries if that fetch fails.
+
+## agent 0.165.0 — 29.11.2026 — PR #398
+
+### Bug fixes
+- [agent] A task queued first is no longer started after a task queued behind it when a finished removal of its build directory had not been collected yet.
 
 ## agent 0.164.0 · agent-core 0.162.0 · agent-runtime 0.141.0 — 29.11.2026 — PR #399
 

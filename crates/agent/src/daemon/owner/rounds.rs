@@ -1113,6 +1113,10 @@ mod fix_pass_findings_tests;
 mod fix_pass_files_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/item_descriptions.rs"]
+mod item_description_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/item_branch.rs"]
 mod item_branch_tests;
 
@@ -1183,3 +1187,7 @@ mod findings_tests;
 #[cfg(test)]
 #[path = "rounds/tests/lead_item_branch.rs"]
 mod lead_item_branch_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/empty_branch.rs"]
+mod empty_branch_tests;

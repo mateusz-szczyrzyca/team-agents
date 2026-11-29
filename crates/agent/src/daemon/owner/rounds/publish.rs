@@ -631,11 +631,15 @@ impl Owner {
             return Ok(Attempt::Nothing);
         }
         let record = self.parts.store.load_gate_record(&lead.task).await?;
-        let base = Revision::Branch(self.base_branch(&lead.repo)?);
+        let base = self.base_branch(&lead.repo)?;
+        if lead.done {
+            git.fetch(&base).await?;
+        }
+        let base = Revision::RemoteBranch(base);
         let waiting = Waiting {
             tip: &tip,
             lead_done: lead.done,
-            // A tip the base branch has is the base branch: the lead committed nothing.
+            // A tip contained in the fetched remote base carries no work of the lead's own.
             own_work: !git.is_ancestor(&Revision::Commit(tip.clone()), &base).await?,
             record: record.as_ref(),
             harness_gate: match own {
@@ -1122,6 +1126,25 @@ impl Owner {
         Ok(pull_text(&pulls.texts, team, repo, ids, record)?)
     }
 
+    /// Reads the item's bounded contribution, falling back only when its file is missing.
+    async fn lead_description_of(&self, task: &TaskId, item: Option<ItemId>) -> Result<String, PublishError> {
+        use crate::daemon::pr::description::{LEAD_DESCRIPTION_FILE, MAX_DESCRIPTION_BYTES, lead_description_file};
+
+        let directory = self.parts.store.home().task_dir(task);
+        let file = lead_description_file(item);
+        let fallback = (file != LEAD_DESCRIPTION_FILE).then_some(LEAD_DESCRIPTION_FILE);
+        for name in std::iter::once(file.as_str()).chain(fallback) {
+            let path = directory.join(name);
+            let contribution = agent_runtime::text_file::read_text_file(&path, MAX_DESCRIPTION_BYTES)
+                .await
+                .map_err(|source| PublishError::Description { path, source })?;
+            if let Some(contribution) = contribution {
+                return Ok(crate::daemon::pr::description::lead_sections(&contribution.text));
+            }
+        }
+        Ok(String::new())
+    }
+
     /// The title and the description of the pull request of `ids`.
     pub(super) async fn pull_text_of(
         &self,
@@ -1138,18 +1161,7 @@ impl Owner {
             .ok_or_else(|| PublishError::RepoGone { repo: repo.clone() })?;
         let (_, lead) = team.crew().roster().into_iter().next().ok_or(PublishError::Lost)?;
         let git = self.worktree_git(repo, lead.task(), &lead.agent().name().parse()?)?;
-        let path = self
-            .parts
-            .store
-            .home()
-            .task_dir(lead.task())
-            .join(crate::daemon::pr::description::LEAD_DESCRIPTION_FILE);
-        let contribution =
-            agent_runtime::text_file::read_text_file(&path, crate::daemon::pr::description::MAX_DESCRIPTION_BYTES)
-                .await
-                .map_err(|source| PublishError::Description { path, source })?;
-        let mut contribution =
-            crate::daemon::pr::description::lead_sections(contribution.as_ref().map_or("", |file| file.text.as_str()));
+        let mut contribution = self.lead_description_of(lead.task(), ids.first().copied()).await?;
         if contribution.is_empty() {
             contribution = pulls.texts.render(AutopilotPrompt::PrNoLead, &Variables::new())?;
         }
