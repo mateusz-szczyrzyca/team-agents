@@ -101,7 +101,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::ids::{AgentName, ItemId, RoundId, TaskId, TeamId};
-use crate::kinds::Role;
+use crate::kinds::{Role, Tier};
 
 /// A `team-replace` call the daemon must complete before the task's next run: the bus must be told the member changed
 /// so it can route messages and deliver reminders to the new agent.
@@ -1200,10 +1200,9 @@ impl State {
         if held_by == holder {
             return Err(HandOverError::SameHolder { task: task.clone() });
         }
-        // A task is never given to a lower tier by the harness; a human swap allows any tier.
-        if matches!(choice, Choice::Harness | Choice::Replacement)
-            && crate::decide::replacement::rank(holder.tier()) < crate::decide::replacement::rank(held_by.tier())
-        {
+        // A task is never given to a lower tier by the harness; a human swap allows any tier. The one exception is a
+        // replacement's: a solo or coordinator task of an investigator may go to a normal agent, as `choose` allows.
+        if lower_tier_refused(choice, role, holder.tier(), held_by.tier()) {
             return Err(HandOverError::LowerTier {
                 task: task.clone(),
                 holder: holder.tier(),
@@ -1926,6 +1925,22 @@ mod short_desc_tests;
 
 #[cfg(test)]
 mod legacy_short_desc_tests;
+
+/// Whether the harness refuses to give a task of `role` held at `held` to a `holder` of `holder` tier: `choice` is not
+/// [`Choice::Human`] and the holder ranks lower, except that a [`Choice::Replacement`] may give the solo or coordinator
+/// task of an investigator to a normal agent.
+fn lower_tier_refused(choice: Choice, role: Role, holder: Tier, held: Tier) -> bool {
+    let lower = crate::decide::replacement::rank(holder) < crate::decide::replacement::rank(held);
+    match choice {
+        Choice::Human => false,
+        Choice::Harness => lower,
+        Choice::Replacement => {
+            let fallback =
+                matches!(role, Role::Solo | Role::Coordinator) && held == Tier::Investigator && holder == Tier::Normal;
+            lower && !fallback
+        }
+    }
+}
 
 #[cfg(test)]
 #[path = "state/split_migration_tests.rs"]

@@ -719,3 +719,30 @@ fn a_replacement_keeps_a_members_task_from_a_lower_tier_than_its_holder() {
         })
     );
 }
+
+#[test]
+fn the_agent_chosen_by_the_replacement_rule_for_an_investigators_coordinator_is_accepted_by_the_state() {
+    use crate::decide::replacement::{Activity, Candidate, Handover, ReplacementMode, choose};
+
+    let mut state = old_state();
+    let coordinator: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+    let agent: AgentName = "claude-9".parse().unwrap();
+    let candidates = [Candidate {
+        agent: &agent,
+        tier: crate::kinds::Tier::Normal,
+        activity: Activity::Idle,
+    }];
+
+    let chosen = choose(
+        Role::Coordinator,
+        crate::kinds::Tier::Investigator,
+        &candidates,
+        ReplacementMode::Auto,
+    );
+    assert_eq!(chosen, Handover::Agent(&agent));
+
+    assert_eq!(
+        state.hand_over_task_as(&coordinator, Participant::Normal(agent), Choice::Replacement, at()),
+        Ok(())
+    );
+}
