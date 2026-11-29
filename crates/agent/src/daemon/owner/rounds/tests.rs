@@ -3018,7 +3018,13 @@ async fn description_instructions_and_gate_provenance_reach_leads_reviewers_and_
     rig.stop().await.unwrap();
     let initial = rig.kept_prompt(&tasks[0], 1);
     assert!(
-        initial.contains(rig.home.task_dir(&tasks[0]).join("description.md").to_str().unwrap()),
+        initial.contains(
+            rig.home
+                .task_dir(&tasks[0])
+                .join("description-1.1.md")
+                .to_str()
+                .unwrap()
+        ),
         "{initial}"
     );
     let team = &state.teams()[0];

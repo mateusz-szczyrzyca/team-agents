@@ -1,14 +1,22 @@
 //! Harness-owned description sections and the lead's editable contribution.
 
 use super::PullTextError;
-use agent_core::ids::AgentName;
+use agent_core::ids::{AgentName, ItemId};
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::state::GateRecord;
 use agent_runtime::agentbus::{DelegationStatus, TaskRequest};
 use agent_runtime::autopilot_prompts::AutopilotPrompts;
 
-/// The lead contribution lives in the task directory, outside the worktree.
+/// Legacy lead contribution, used when the publication's item file is missing.
 pub(crate) const LEAD_DESCRIPTION_FILE: &str = "description.md";
+
+/// The contribution for the publication's first item, or the legacy file without an assigned item.
+pub(crate) fn lead_description_file(item: Option<ItemId>) -> String {
+    item.map_or_else(
+        || LEAD_DESCRIPTION_FILE.to_owned(),
+        |item| format!("description-{item}.md"),
+    )
+}
 
 /// Maximum UTF-8 contribution size in bytes, bounding daemon reads.
 pub(crate) const MAX_DESCRIPTION_BYTES: usize = 1 << 20;

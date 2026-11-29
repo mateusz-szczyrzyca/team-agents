@@ -571,9 +571,11 @@ time: items integrated into the same head share it and move together; a finished
 same branch (a solo agent's items each have a branch). A branch that cannot be published is tried again after a minute, and the human is told once. The harness publishes the passing gated commit directly to the pull request branch without switching worktree branches; agents and leads do not switch branches in their worktree.
 
 **Description ownership** (`daemon/pr/description.rs`, `owner/rounds/publish.rs`). The lead writes
-`tasks/<lead>/description.md`, a bounded UTF-8 file (at most 1 MiB), outside the worktree. Its initial and resumed
-prompts name this file. `pull_text_of` combines the harness header, the lead contribution with its Size and Gate
-sections removed, `Git::pull_request_size` at the recorded head, and `measured_sections` from the gate record.
+`tasks/<lead>/description-<item>.md`, a bounded UTF-8 file (at most 1 MiB), outside the worktree, one per item.
+Its initial and resumed prompts name the current in-progress item or selected fix. A publication reads its first
+item's file, falling back to the legacy `description.md` only when that file is missing, keeping older tasks
+readable. An empty item file uses no legacy contribution. `pull_text_of` combines the harness header, the lead
+contribution with its Size and Gate sections removed, `Git::pull_request_size` at the recorded head, and `measured_sections` from the gate record.
 The existing TEST-FIX disclosure block follows. A missing or empty contribution uses `harness/pr/no-lead.md`
 and does not stop publication. A read error is reported with the file path. Manual GitHub body edits are
 replaced by this assembled description. `refresh_descriptions` runs independently of the publication plan for

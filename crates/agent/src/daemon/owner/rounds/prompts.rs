@@ -154,10 +154,21 @@ pub(in crate::daemon::owner) async fn sections_for_in(
     if !matches!(found.role, Role::Solo | Role::Coordinator) {
         return Ok(addition);
     }
+    let item = fixing_item(found).map(|(item, _, _)| item.id()).or_else(|| {
+        found
+            .team
+            .items()
+            .iter()
+            .find(|item| {
+                matches!(item.phase(), ItemPhase::InProgress { assignee, .. }
+                    if assignee.as_str() == found.member.agent().name())
+            })
+            .map(ItemProgress::id)
+    });
     let file = ctx
         .home
         .task_dir(found.member.task())
-        .join(crate::daemon::pr::description::LEAD_DESCRIPTION_FILE);
+        .join(crate::daemon::pr::description::lead_description_file(item));
     let instruction = texts.render(
         AutopilotPrompt::PrLeadInstructions,
         &Variables::new().with("description_file", file.display().to_string())?,
