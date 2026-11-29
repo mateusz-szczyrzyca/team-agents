@@ -176,8 +176,8 @@ fn a_line_of_the_short_view_is_the_line_of_the_full_view() {
     assert_eq!(listed.len(), 9, "{short}");
     assert_eq!(
         listed[0],
-        "  task-20261111-153001-k3x9  coordinator  inv-opus   running, in a new session, for claude-2, last activity \
-         23:10:11"
+        "  task-20261111-153001-k3x9  coordinator  inv-opus   running, in a new session, taken over from claude-2, last \
+         activity 23:10:11"
     );
     let full_lines: Vec<&str> = full.lines().collect();
     for line in listed {
