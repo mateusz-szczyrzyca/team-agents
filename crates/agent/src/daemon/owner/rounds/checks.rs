@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use std::collections::BTreeMap;
 
 use agent_core::decide::checks::commits::{self, CommitFinding, Said, Settled};
-use agent_core::decide::checks::{Issue, Judge, RoundFacts, Subject, UnchangedLine, assess_near, markers};
+use agent_core::decide::checks::{
+    FileChange, Issue, Judge, RoundFacts, Subject, UnchangedLine, allowance_holds, assess_near, markers,
+};
 use agent_core::decide::disclosure::{test_fix_section, with_section};
 use agent_core::decide::round::{AskReason, Checking, ChecksPolicy, ChecksStep, CommitsLeft};
 use agent_core::history::{CheckOutcome, HistoryEvent};
@@ -20,7 +22,7 @@ use agent_core::ids::{ItemId, TaskId, TeamId};
 use agent_core::prompt::Variables;
 use agent_core::repo_path::RepoPath;
 use agent_core::state::{Asked, Basis, ChecksRecord, CommitId, Covers, PrNumber, Sent, Timestamp};
-use agent_runtime::git::Revision;
+use agent_runtime::git::{Git, Revision};
 use agent_runtime::history::log_decision;
 use agent_runtime::notify::Notification;
 use agent_runtime::text_file::replace_text_file;
@@ -509,13 +511,23 @@ impl Owner {
                 if granted != head {
                     continue;
                 }
-                let touched = changed.as_ref().is_none_or(|files| {
-                    files.iter().any(|file| {
-                        file.path == *path
-                            || matches!(&file.change, agent_core::decide::checks::Change::Renamed { from } if from == path)
-                    })
-                });
-                if touched {
+                let taken_back = match &changed {
+                    None => true,
+                    Some(files) => {
+                        let mut taken_back = false;
+                        for file in files.iter().filter(|file| {
+                            file.path == *path
+                                || matches!(&file.change, agent_core::decide::checks::Change::Renamed { from } if from == path)
+                        }) {
+                            if !allowance_holds_since(&reviewing.ready.git, head, tip, file).await {
+                                taken_back = true;
+                                break;
+                            }
+                        }
+                        taken_back
+                    }
+                };
+                if taken_back {
                     stale.push(Subject::Path(path.clone()));
                 }
             }
@@ -761,4 +773,26 @@ fn not_asked(
         .render(agent_core::prompt::ChecksPrompt::NoticeNotAsked, &values)
         .map_err(crate::daemon::checks::ChecksTextError::from)?;
     Ok(layout_notification(NoticeKind::NotAsked, context, &rendered)?)
+}
+
+/// Whether the allowance of a file that the change `file` touched since `head` still holds, see
+/// [`agent_core::decide::checks::allowance_holds`]. The lines the change added are read from the round; when they cannot be
+/// read, the allowance is taken back, as it is when the head cannot be read: asking again is the safe side.
+async fn allowance_holds_since(git: &Git, head: &CommitId, tip: &CommitId, file: &FileChange) -> bool {
+    let added = match git.range_added_lines(head, tip, std::slice::from_ref(&file.path)).await {
+        Ok(added) => added,
+        Err(error) => {
+            tracing::warn!(
+                event = agent_core::log::LogEvent::ChecksDecided.as_str(),
+                outcome = "allowance_lines_unreadable",
+                %head,
+                path = %file.path,
+                error = %agent_runtime::process::error_chain(&error),
+                "the checks cannot tell the lines added since the human allowed"
+            );
+            return false;
+        }
+    };
+    let texts: Vec<&str> = added.iter().map(|line| line.text.as_str()).collect();
+    allowance_holds(file, &texts)
 }
