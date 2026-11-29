@@ -1,7 +1,7 @@
 //! Growing a crew: a member added to a team or to a solo agent, and the duplicates and wrong tiers refused.
 use super::*;
-use crate::state::values::SessionId;
 use crate::state::fixtures::{at, inv, member, normal, run, task, worker};
+use crate::state::values::SessionId;
 
 /// A team of coordinator `a` (task 1), member `b` (task 2) and worker `w` (task 3).
 fn team_of_two() -> Crew {
@@ -27,7 +27,12 @@ fn adding_to_a_team_appends_a_member() {
 
     let grown = crew.add_member(member(4, normal("c"))).unwrap();
 
-    assert_eq!(grown, CrewGrown { became_coordinator: false });
+    assert_eq!(
+        grown,
+        CrewGrown {
+            became_coordinator: false
+        }
+    );
     assert_eq!(
         roster_of(&crew),
         vec![
@@ -48,8 +53,17 @@ fn adding_to_a_solo_makes_it_the_coordinator_with_the_same_task() {
 
     let grown = crew.add_member(member(2, normal("b"))).unwrap();
 
-    assert_eq!(grown, CrewGrown { became_coordinator: true });
-    assert_eq!(crew.coordinator(), Some(&solo), "the solo agent keeps its task, runs and session");
+    assert_eq!(
+        grown,
+        CrewGrown {
+            became_coordinator: true
+        }
+    );
+    assert_eq!(
+        crew.coordinator(),
+        Some(&solo),
+        "the solo agent keeps its task, runs and session"
+    );
     assert_eq!(
         roster_of(&crew),
         vec![(Role::Coordinator, task(1)), (Role::Member, task(2))]

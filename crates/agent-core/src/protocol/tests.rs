@@ -166,7 +166,10 @@ fn an_add_request_round_trips_with_its_field_names() {
     let extra = serde_json::json!({
         "command": "add", "round": "round-20261120-144101-r7q2", "agent": "claude-9", "task": "task-20261120-144101-r7q2"
     });
-    assert!(serde_json::from_value::<Command>(extra).is_err(), "an unknown field is refused");
+    assert!(
+        serde_json::from_value::<Command>(extra).is_err(),
+        "an unknown field is refused"
+    );
 }
 
 #[test]
@@ -246,7 +249,9 @@ fn every_add_refusal_has_its_line_and_kind() {
             FailureKind::Conflict,
         ),
         (
-            AddRefusal::Unavailable { agent: agent("claude-2") },
+            AddRefusal::Unavailable {
+                agent: agent("claude-2"),
+            },
             "claude-2 takes no new work now: its provider or account is paused",
             FailureKind::Conflict,
         ),
