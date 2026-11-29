@@ -153,6 +153,9 @@ async fn the_new_holder_of_a_round_the_limit_cut_is_briefed_with_the_checkpoint_
 
     rig.advance_history_days(1);
     let briefing = rig.prompt(&tasks[0], 2).await;
+    // Read before run 2 ends: its end records a `RunEnded` checkpoint whose snapshot also holds the files the stand-in
+    // wrote in the worktree, and that one is the last told after it.
+    assert_eq!(last_told(&rig, &team, &tasks[0]).cause, CheckpointCause::RoundOverdue);
     let (head_after, branch_after) = (
         git(&worktree, &["rev-parse", "HEAD"]),
         git(&worktree, &["rev-parse", "--abbrev-ref", "HEAD"]),
@@ -178,7 +181,6 @@ async fn the_new_holder_of_a_round_the_limit_cut_is_briefed_with_the_checkpoint_
         (head, branch),
         "the same branch at the same head"
     );
-    assert_eq!(last_told(&rig, &team, &tasks[0]).cause, CheckpointCause::RoundOverdue);
 }
 
 /// Sends `command` as the command line does and returns the reply.
