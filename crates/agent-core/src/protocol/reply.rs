@@ -338,8 +338,19 @@ pub enum AddRefusal {
 /// The failure kinds of the refusals of `add`: a missing round or agent, a bad agent, and a state that does not allow it.
 impl From<AddRefusal> for Failure {
     fn from(refusal: AddRefusal) -> Self {
+        let kind = match &refusal {
+            AddRefusal::UnknownRound { .. } => FailureKind::NotFound,
+            AddRefusal::UnknownAgent { .. } | AddRefusal::Worker { .. } => FailureKind::Invalid,
+            AddRefusal::RoundClosed { .. }
+            | AddRefusal::TeamStopped { .. }
+            | AddRefusal::TeamPaused { .. }
+            | AddRefusal::InTeam { .. }
+            | AddRefusal::InOtherTeam { .. }
+            | AddRefusal::InRun { .. }
+            | AddRefusal::Unavailable { .. } => FailureKind::Conflict,
+        };
         Self {
-            kind: FailureKind::Internal,
+            kind,
             message: refusal.to_string(),
         }
     }
