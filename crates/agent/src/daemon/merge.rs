@@ -109,7 +109,7 @@ pub(super) fn fix_run_pull(team: &Team, run: &Run) -> Option<PrNumber> {
         return None;
     };
     team.round(round)
-        .and_then(|round| round.item())
+        .and_then(agent_core::state::Round::item)
         .and_then(|item| team.item(item))
         .and_then(pull_of)
 }
@@ -344,7 +344,26 @@ pub(super) fn ran_since(member: &Member, time: Timestamp) -> bool {
     member.runs().last().is_some_and(|run| run.started_at() >= time)
 }
 
-/// The task of an assigned fixer that waits and has not started a run since the request for changes.
+/// Whether a run delivered this item's fix request, retaining the single-PR inference for old runs.
+fn ran_for_fix(team: &Team, member: &Member, item: &ItemProgress, since: Timestamp) -> bool {
+    let Some(pr) = pull_of(item) else {
+        return false;
+    };
+    let ambiguous = team
+        .items()
+        .iter()
+        .any(|other| !other.fix_passes().is_empty() && pull_of(other) != Some(pr));
+    member.runs().iter().filter(|run| run.started_at() >= since).any(|run| {
+        if run.rounds().is_empty() {
+            // An older run without a round binding cannot identify its PR when fixes overlap.
+            !ambiguous
+        } else {
+            fix_run_pull(team, run) == Some(pr)
+        }
+    })
+}
+
+/// The task of an assigned fixer that waits and has not received its selected fix request in a run.
 pub(super) fn fix_delivery(team: &Team) -> Option<TaskId> {
     team.crew().roster().iter().find_map(|(_, member)| {
         if member.status() != TaskStatus::Waiting {
@@ -366,7 +385,7 @@ pub(super) fn fix_delivery(team: &Team) -> Option<TaskId> {
         {
             return Some(member.task().clone());
         }
-        (!ran_since(member, requested)).then(|| member.task().clone())
+        (!ran_for_fix(team, member, item, requested)).then(|| member.task().clone())
     })
 }
 
