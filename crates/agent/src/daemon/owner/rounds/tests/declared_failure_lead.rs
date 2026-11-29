@@ -302,6 +302,101 @@ async fn a_coordinator_takeover_keeps_the_open_round_as_it_was() {
     );
 }
 
+/// The pull request an item carries in its phase, when the phase has one.
+fn item_pull_request(state: &State, team: &agent_core::ids::TeamId) -> Option<agent_core::state::PullRequest> {
+    match state.team(team)?.item("1.1".parse().unwrap())?.phase() {
+        ItemPhase::InReview { pr, .. } | ItemPhase::Fixing { pr, .. } | ItemPhase::Approved { pr, .. } => {
+            Some(pr.clone())
+        }
+        ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Done { .. } => None,
+    }
+}
+
+// Rule: a coordinator that published the team's pull request and then fails in the fix pass is taken over with the pull
+// request intact: the item carries the same pull request and the rounds are as they were after the takeover, the pending rename on the
+// bus is done before the new coordinator's first run is seen, and the new coordinator has the task's name there.
+#[tokio::test]
+async fn a_coordinator_takeover_keeps_the_published_pull_request_and_renames_the_bus_member_before_its_first_run() {
+    const CHANGES: &str = "verify:VERDICT: REQUEST_CHANGES\\nFINDINGS\\n1. [MAJOR] TDD-2 src/lib.rs:7 — the case is untested → add coverage\\n   CHECK: read src/lib.rs:7";
+    let mut rig = Rig::new(
+        &[
+            normal("claude-lead", "sleep,integrate,fail-tool"),
+            normal("claude-1", "work"),
+            normal("claude-2", "sleep"),
+            investigator("inv-r1", CHANGES),
+            investigator("inv-r2", CHANGES),
+        ],
+        5,
+        true,
+    )
+    .await;
+    configure(&rig, "[replacement]\nagents = [\"claude-2\"]\n");
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(
+            &["claude-lead", "claude-1"],
+            ONE,
+            MergeMode::Autopilot,
+            Some("claude-lead"),
+        )
+        .await;
+
+    let published = rig
+        .state_where("the team's pull request is published", |state| {
+            item_pull_request(state, &team).is_some()
+        })
+        .await;
+    let member_head_before = super::rig::git(&rig.worktree(&tasks[1]), &["rev-parse", "HEAD"]);
+    let started = rig
+        .state_where("the replacement started its first run", |state| {
+            state
+                .find_task(&tasks[0])
+                .is_some_and(|found| found.member.agent().name() == "claude-2" && found.member.current_run().is_some())
+        })
+        .await;
+    let members_at_first_run = bus_members(&rig);
+    let member_head_after = super::rig::git(&rig.worktree(&tasks[1]), &["rev-parse", "HEAD"]);
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        member_head_after, member_head_before,
+        "the member's branch is where it was before the takeover"
+    );
+    let pr = item_pull_request(&published, &team).unwrap();
+    assert_eq!(
+        item_pull_request(&started, &team),
+        Some(pr.clone()),
+        "the item keeps the pull request"
+    );
+    let rounds = |state: &State| {
+        state
+            .team(&team)
+            .unwrap()
+            .rounds()
+            .iter()
+            .map(|round| (round.id().clone(), round.is_open(), round.delivered_by().cloned()))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        rounds(&published).iter().any(|(_, open, _)| *open),
+        "a round is open when the pull request is published"
+    );
+    assert_eq!(
+        rounds(&started),
+        rounds(&published),
+        "the takeover leaves the rounds as they were"
+    );
+    assert!(
+        started.pending_team_replaces().is_empty(),
+        "the bus rename is done when the first run of the new coordinator is seen"
+    );
+    assert!(
+        members_at_first_run.contains(&"claude-2".to_owned())
+            && !members_at_first_run.contains(&"claude-lead".to_owned()),
+        "the new coordinator has the task's name on the bus: {members_at_first_run:?}"
+    );
+}
+
 // Rule: the task of an investigator coordinator goes to a normal agent when no investigator of the list can take it.
 #[tokio::test]
 async fn an_investigator_coordinator_is_taken_over_by_a_normal_agent() {
