@@ -1649,6 +1649,16 @@ investigation request, a run of a home that keeps no plan, or a run whose worktr
 the old form, which is for look-ups only and waits
 in the queue as before.
 
+**A `board_done` needs a gate that passed at your last commit.** The bus asks the harness's hidden `agent
+_board_done_check <task>` when a member or a worker submits the result of a board item with `board_done`. The command
+reads the task's recorded gate (`tasks/<task>/gate.json`, written by `agent gate`) and what git says about the task's
+worktree. It says yes (exit 0) when a gate passed at the commit the worktree has out and the tree is clean; it says no
+(exit 3, one line on standard output: `no gate passed at <short-sha>: run agent gate in your worktree, then board_done
+again`) when there is no gate, the gate failed or timed out, it passed at another commit, or the tree has changes. An
+unknown task or an unreadable worktree is a no too, with what is missing. A task without a worktree of its own (a
+reviewer, an investigator) is a yes. When the command gives no answer at all (any other exit status), the result goes
+through and the bus logs it. An agent that has a reason outside its work passes `gate_exception` to `board_done` with the reason, as before.
+
 **A worker's result is checked before it reaches your branch.** The bus keeps, next to the step, the paths the request
 names (`files`), its check (`check`) and what to do (`doing`) — a request that names no path and no check is a look-up, in
 the old form, and its result goes to the requester as before. When a worker's run ends `STATUS: DONE`, the daemon runs the
