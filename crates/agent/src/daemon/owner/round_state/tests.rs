@@ -1,5 +1,7 @@
 use agent_core::ids::{ItemId, RoundId};
 use agent_core::state::{ItemPhase, NewRun, RoundEnd, State};
+use agent_core::state::{PrNumber, PullRequest};
+use std::num::NonZeroU32;
 
 use super::{OwnerError, open_rounds_of, rounds_for};
 use crate::daemon::team::Why;
@@ -142,4 +144,54 @@ fn a_coordinators_follow_up_run_also_records_a_round_opened_since_its_previous_r
     let member = rounds_for(&state, &task(2), Some(&Why::AskHuman)).unwrap();
 
     assert_eq!((coordinator, member), (vec![round(1), round(2)], vec![round(1)]));
+}
+
+#[test]
+fn a_restart_after_a_closed_delivery_starts_fresh_work_and_does_not_continue_the_rounds_still_open() {
+    let mut state = team_state();
+    let team = team_id(0);
+    state
+        .open_round(&team, round(1), Some("1.2".parse().unwrap()), at(1))
+        .unwrap();
+    state
+        .open_round(&team, round(3), Some("1.1".parse().unwrap()), at(1))
+        .unwrap();
+    {
+        let mut team = state.team_mut(&team).unwrap();
+        team.advance_item(
+            "1.2".parse().unwrap(),
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: "agents/claude-1/item-1-2".parse().unwrap(),
+            },
+        )
+        .unwrap();
+        team.deliver_round_with_pr(
+            &round(1),
+            PullRequest {
+                number: PrNumber::new(NonZeroU32::new(7).unwrap()),
+                branch: "agents/claude-1/item-1-2".parse().unwrap(),
+                opened_at: at(2),
+            },
+        )
+        .unwrap();
+        team.end_delivery(&round(1), at(3)).unwrap();
+        team.begin_run(
+            &task(2),
+            NewRun {
+                id: run(2),
+                at: at(4),
+                session: None,
+                rounds: vec![round(1), round(3)],
+            },
+        )
+        .unwrap();
+    }
+    state
+        .open_round(&team, round(2), Some("1.2".parse().unwrap()), at(5))
+        .unwrap();
+
+    let rounds = rounds_for(&state, &task(2), None).unwrap();
+
+    assert_eq!(rounds, vec![round(2)]);
 }
