@@ -1131,6 +1131,8 @@ the direct human fallback. With `conflict_passes = 0`, you are told at once rega
 a pass from the budget; successful publication accounts for the pass once, surviving daemon restarts. Exhausted
 split rounds whose resolutions were never published resume merge attempts automatically once gated work is ready.
 
+A merge GitHub refuses with 409 "Head branch was modified" is retried automatically at the next look (up to three times in a row for the same pull request) after reading the fresh head from GitHub, without notifying you or marking the pull request refused. On the third refusal in a row, you are told and the pull request is marked refused, as for any other non-conflict refusal.
+
 When a branch cannot be published to GitHub (push failure or pull request error), the harness retries with backoff below
 `[publish] tries` (default 3), tells the lead once when the limit is reached so it can fix the issue, and
 asks you once in a questions file if publication still fails, with the normal notification and history entry.

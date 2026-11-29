@@ -71,3 +71,14 @@ fn a_rate_limit_and_a_failing_github_are_no_refusal() {
     assert_eq!(merge_refusal_kind(&limited), None);
     assert_eq!(merge_refusal_kind(&failing), None);
 }
+
+#[test]
+fn a_409_about_a_moved_head_is_a_moved_head() {
+    let error = refused(
+        409,
+        Rejection::Conflict,
+        "Head branch was modified. Review and try the merge again.",
+    );
+
+    assert_eq!(merge_refusal_kind(&error), Some(MergeRefusalKind::HeadMoved));
+}

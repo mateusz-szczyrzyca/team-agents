@@ -10,7 +10,9 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::Variables;
 use agent_core::protocol::EventKind;
 use agent_core::state::{CommitId, Completion, ItemPhase, MergeConflict, PrNumber, PullRequest, RoundEnd, Timestamp};
-use agent_runtime::github::{GitHub, MergeMethod, MergeRefusalKind, MergeRequest, PullState, merge_refusal_kind};
+use agent_runtime::github::{
+    GitHub, GitHubError, MergeMethod, MergeRefusalKind, MergeRequest, PullState, merge_refusal_kind,
+};
 use agent_runtime::process::error_chain;
 
 use super::super::teams::Look;
@@ -24,6 +26,9 @@ use super::{Announcement, AutopilotNotice, Lead, PublishError, Pulls};
 /// How long an approved pull request that waits (for the human, or for a merge that failed) is left alone between two
 /// looks at it.
 pub(super) const POLL_EVERY: time::Duration = time::Duration::seconds(30);
+
+/// How many times in a row GitHub may refuse a merge with "Head branch was modified" before the human is told.
+const HEAD_MOVED_RETRIES: u32 = 3;
 
 /// What the human is told about a pull request.
 #[derive(Clone, Copy)]
@@ -425,15 +430,7 @@ impl Owner {
         if self.watch.refused.contains(&key) || self.asking_human_for_conflict(team, pr.number) {
             return Ok(Merge::Waits);
         }
-        if self.parts.state.team(team).is_some_and(|found| {
-            items_of(found, pr.number).iter().any(|id| {
-                found.item(*id).is_some_and(|item| {
-                    item.conflict_investigation()
-                        .is_some_and(|record| &record.head == head && !record.answered)
-                        && item.merge_conflict().is_none()
-                })
-            })
-        }) {
+        if self.has_unanswered_investigation(team, pr.number, head) {
             return Ok(Merge::Waits);
         }
         let request = MergeRequest {
@@ -445,60 +442,109 @@ impl Owner {
         // The checkpoint of the approval is in the history before the pull request is merged.
         self.flush_checkpoints().await;
         match github.merge_pull_request(pr.number, &request).await {
-            Ok(merged) => Ok(Merge::Merged {
-                commit: Some(merged.commit),
-                url: about.url.to_string(),
-            }),
+            Ok(merged) => {
+                self.watch.head_moved.remove(&key);
+                Ok(Merge::Merged {
+                    commit: Some(merged.commit),
+                    url: about.url.to_string(),
+                })
+            }
             Err(error) => match merge_refusal_kind(&error) {
                 // A busy or failing GitHub is tried again in a while; it refuses nothing.
                 None => Err(error.into()),
                 Some(kind) => {
-                    let budget = self.conflict_budget(team, pr.number);
-                    let refusal = match kind {
-                        MergeRefusalKind::Conflict => Refusal::Conflict,
-                        MergeRefusalKind::Other => Refusal::Other,
-                    };
-                    let decided = after_refusal(
-                        refusal,
-                        budget,
-                        agent_core::decide::merge_refusal::InvestigatorPass {
-                            enabled: self.parts.settings.config.merge().investigator_pass,
-                            filed_for_head: self.parts.state.team(team).is_some_and(|found| {
-                                items_of(found, pr.number).iter().any(|id| {
-                                    found
-                                        .item(*id)
-                                        .and_then(agent_core::state::ItemProgress::conflict_investigation)
-                                        .is_some_and(|record| &record.head == head)
-                                })
-                            }),
-                        },
-                    );
-                    agent_runtime::history::log_decision(
-                        "after_refusal",
-                        &format!("pr={}, refusal={refusal:?}, budget={budget:?}", pr.number),
-                        &format!("{decided:?}"),
-                    );
-                    match decided {
-                        AfterRefusal::TellHuman => {
-                            self.watch.refused.insert(key);
-                            self.tell_about(about, Telling::MergeFailed(&error_chain(&error)));
-                            Ok(Merge::Waits)
-                        }
-                        after @ (AfterRefusal::LeadMergesBase
-                        | AfterRefusal::AskHuman
-                        | AfterRefusal::AskInvestigator) => Ok(Merge::Conflict {
-                            step: match after {
-                                AfterRefusal::AskHuman => ConflictStep::AskHuman,
-                                AfterRefusal::AskInvestigator => ConflictStep::AskInvestigator {
-                                    url: about.url.to_owned(),
-                                },
-                                AfterRefusal::LeadMergesBase | AfterRefusal::TellHuman => ConflictStep::MergeBase,
-                            },
-                            head: head.clone(),
-                        }),
+                    if kind == MergeRefusalKind::HeadMoved && self.retry_head_moved(&key, pr.number) {
+                        return Ok(Merge::Waits);
                     }
+                    Ok(self.decide_merge_refusal(about, head, kind, &key, &error))
                 }
             },
+        }
+    }
+
+    /// Whether an open conflict investigation for `head` is still unanswered for any item of PR `number`.
+    fn has_unanswered_investigation(&self, team: &TeamId, number: PrNumber, head: &CommitId) -> bool {
+        self.parts.state.team(team).is_some_and(|found| {
+            items_of(found, number).iter().any(|id| {
+                found.item(*id).is_some_and(|item| {
+                    item.conflict_investigation()
+                        .is_some_and(|record| &record.head == head && !record.answered)
+                        && item.merge_conflict().is_none()
+                })
+            })
+        })
+    }
+
+    /// Whether GitHub's `HeadMoved` refusal of `key` should be retried without telling the human.
+    fn retry_head_moved(&mut self, key: &(TeamId, PrNumber), pr_number: PrNumber) -> bool {
+        let retries = self.watch.head_moved.entry(key.clone()).or_insert(0);
+        *retries = retries.saturating_add(1);
+        if *retries < HEAD_MOVED_RETRIES {
+            agent_runtime::history::log_decision(
+                "after_refusal",
+                &format!("pr={pr_number}, refusal=HeadMoved, retry={retries}"),
+                "Retry",
+            );
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Decides what happens after GitHub refused to merge the pull request.
+    fn decide_merge_refusal(
+        &mut self,
+        about: &About<'_>,
+        head: &CommitId,
+        kind: MergeRefusalKind,
+        key: &(TeamId, PrNumber),
+        error: &GitHubError,
+    ) -> Merge {
+        let (team, pr) = (about.site.team, about.pr);
+        let budget = self.conflict_budget(team, pr.number);
+        let refusal = match kind {
+            MergeRefusalKind::Conflict => Refusal::Conflict,
+            MergeRefusalKind::Other | MergeRefusalKind::HeadMoved => Refusal::Other,
+        };
+        let filed_for_head = self.parts.state.team(team).is_some_and(|found| {
+            items_of(found, pr.number).iter().any(|id| {
+                found
+                    .item(*id)
+                    .and_then(agent_core::state::ItemProgress::conflict_investigation)
+                    .is_some_and(|record| &record.head == head)
+            })
+        });
+        let decided = after_refusal(
+            refusal,
+            budget,
+            agent_core::decide::merge_refusal::InvestigatorPass {
+                enabled: self.parts.settings.config.merge().investigator_pass,
+                filed_for_head,
+            },
+        );
+        agent_runtime::history::log_decision(
+            "after_refusal",
+            &format!("pr={}, refusal={refusal:?}, budget={budget:?}", pr.number),
+            &format!("{decided:?}"),
+        );
+        match decided {
+            AfterRefusal::TellHuman => {
+                self.watch.refused.insert(key.clone());
+                self.tell_about(about, Telling::MergeFailed(&error_chain(error)));
+                Merge::Waits
+            }
+            after @ (AfterRefusal::LeadMergesBase | AfterRefusal::AskHuman | AfterRefusal::AskInvestigator) => {
+                Merge::Conflict {
+                    step: match after {
+                        AfterRefusal::AskHuman => ConflictStep::AskHuman,
+                        AfterRefusal::AskInvestigator => ConflictStep::AskInvestigator {
+                            url: about.url.to_owned(),
+                        },
+                        AfterRefusal::LeadMergesBase | AfterRefusal::TellHuman => ConflictStep::MergeBase,
+                    },
+                    head: head.clone(),
+                }
+            }
         }
     }
 
