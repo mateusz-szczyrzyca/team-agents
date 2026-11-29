@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.168.0 — 29.11.2026 — PR #422
+
+### Enhancements
+- [agent-core] When no investigator of `[replacement] agents` is free, a soloist's or coordinator's task of an investigator goes to the first free normal agent of the list, never to a worker. Before, it went to you.
+
 ## agent-core 0.167.0 — 29.11.2026 — PR #421
 
 ### Bug fixes
