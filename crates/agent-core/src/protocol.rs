@@ -26,9 +26,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub use event::{ControlAction, Event, EventKind};
 pub use reply::{
     AddRefusal, Failure, FailureKind, ItemCounts, MemberSummary, Outcome, PlanStepSummary, Removal, Reply, Response,
-    Returned,
-    ReviewPass, RoundDetail, RoundItem, RoundTask, RunElsewhere, SharedAgent, SwapRefusal, TeamSummary, Versions,
-    mark_runs_elsewhere,
+    Returned, ReviewPass, RoundDetail, RoundItem, RoundTask, RunElsewhere, SharedAgent, SwapRefusal, TeamSummary,
+    Versions, mark_runs_elsewhere,
 };
 pub use request::{
     AddRequest, AgentList, AgentListError, AnswerInput, AnswerList, AnswerListError, AnswerRequest, Client, Command,
