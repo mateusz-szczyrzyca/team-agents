@@ -160,3 +160,17 @@ fn reopening_preserves_review_and_approval_and_refuses_a_second_reopening() {
     );
     assert_eq!(team, before);
 }
+
+#[test]
+fn reopenable_selection_agrees_with_reopening_and_excludes_completed_deliveries() {
+    let mut team = stopped();
+    assert_eq!(
+        team.reopenable_rounds().map(Round::id).collect::<Vec<_>>(),
+        vec![&round_id(2)]
+    );
+    team.reopen_round(&round_id(2), at(40)).unwrap();
+    assert_eq!(team.reopenable_rounds().count(), 0);
+    team.deliver_round(&round_id(2), pr(7).number).unwrap();
+    team.end_delivery(&round_id(2), at(60)).unwrap();
+    assert_eq!(team.reopenable_rounds().count(), 0);
+}

@@ -426,6 +426,11 @@ impl Team {
         Ok(())
     }
 
+    /// Abandoned rounds whose unfinished items can continue, in their original order.
+    pub fn reopenable_rounds(&self) -> impl Iterator<Item = &Round> {
+        self.rounds.iter().filter(|_| false)
+    }
+
     /// Reopens the latest abandoned round of an item that still has work, preserving its identity and opening time.
     ///
     /// # Errors

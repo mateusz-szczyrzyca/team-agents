@@ -206,3 +206,127 @@ async fn subscribe(
     );
     (reader, writer)
 }
+
+/// Two stopped tasks with independent abandoned items in the same team.
+fn separately_stopped_items() -> agent_core::state::State {
+    use crate::fixtures::{LIST, at, member, normal, repo, task, team_id};
+    use agent_core::state::{Crew, State, TaskListText, Team, TeamMembers};
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, normal("claude-1")),
+        members: vec![member(2, normal("claude-2"))],
+        workers: vec![],
+    })
+    .unwrap();
+    let mut state = State::new();
+    state
+        .insert_team(Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(LIST.to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    for (n, item, agent) in [(1, "1.1", "claude-1"), (2, "1.2", "claude-2")] {
+        let id: agent_core::ids::RoundId = format!("round-20261111-15300{n}-q1w2").parse().unwrap();
+        let item: agent_core::ids::ItemId = item.parse().unwrap();
+        state.open_round(&team_id(0), id.clone(), Some(item), at(10)).unwrap();
+        state
+            .team_mut(&team_id(0))
+            .unwrap()
+            .advance_item(
+                item,
+                ItemPhase::InProgress {
+                    assignee: agent.parse().unwrap(),
+                    branch: format!("agents/work-{n}").parse().unwrap(),
+                },
+            )
+            .unwrap();
+        state.close_round(&id, at(20), RoundEnd::Abandoned).unwrap();
+        state
+            .find_task_mut(&task(n))
+            .unwrap()
+            .1
+            .transition(TaskStatus::Stopped)
+            .unwrap();
+    }
+    state
+}
+
+#[tokio::test]
+async fn assignment_reopens_only_the_assigned_item() {
+    use crate::daemon::owner::{fixture::Daemon, teams::Look};
+    use crate::fixtures::{at, team_id};
+    let daemon = Daemon::new(&separately_stopped_items(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut look = Look::default();
+    owner
+        .open_item_round(&team_id(0), "1.1".parse().unwrap(), at(30), &mut look)
+        .unwrap();
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    assert!(team.round_of("1.1".parse().unwrap()).unwrap().is_open());
+    assert_eq!(
+        team.round_of("1.2".parse().unwrap()).unwrap().ended(),
+        Some(RoundEnd::Abandoned)
+    );
+    assert_eq!(look.events.len(), 1);
+}
+
+#[tokio::test]
+async fn resume_reopens_only_the_reached_tasks_item_and_persists_it() {
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{task, team_id};
+    let daemon = Daemon::new(&separately_stopped_items(), None);
+    daemon.clock.advance(time::Duration::seconds(30));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let reply = owner
+        .resume_request(&Client::Cli, &Target::Task(task(2)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { tasks } if tasks == vec![task(2)]));
+    let state = owner.parts.store.load().await.unwrap();
+    let team = state.team(&team_id(0)).unwrap();
+    assert!(team.round_of("1.2".parse().unwrap()).unwrap().is_open());
+    assert_eq!(
+        team.round_of("1.1".parse().unwrap()).unwrap().ended(),
+        Some(RoundEnd::Abandoned)
+    );
+    assert_eq!(state.find_task(&task(1)).unwrap().member.status(), TaskStatus::Stopped);
+}
+
+#[tokio::test]
+async fn resumed_round_logs_its_identity_and_reopened_change() {
+    use agent_core::log::LogEvent;
+    use agent_runtime::history::Reader;
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold,work,hold"),
+            investigator("inv-r1", "sleep"),
+            investigator("inv-r2", "sleep"),
+        ],
+        3,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let state = rig.status_is(&tasks[0], TaskStatus::Running).await;
+    let id = state.team(&team).unwrap().rounds()[0].id().clone();
+    stop_team(&rig, &team).await;
+    rig.resume(&tasks[0]).await;
+    rig.status_is(&tasks[0], TaskStatus::Running).await;
+    rig.stop().await.unwrap();
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let reopened: Vec<_> = logs
+        .iter()
+        .filter(|row| {
+            row.event() == LogEvent::RoundChanged
+                && row.fields().get("change").and_then(serde_json::Value::as_str) == Some("reopened")
+        })
+        .collect();
+    assert_eq!(reopened.len(), 1);
+    assert_eq!(reopened[0].team(), Some(&team));
+    assert_eq!(reopened[0].rounds(), std::slice::from_ref(&id));
+}
