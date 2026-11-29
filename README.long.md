@@ -981,6 +981,40 @@ Success exits with status `0`; a refusal exits with status `1` and prints its re
 An older daemon cannot read protocol 10; the CLI prints `the daemon does not know swap; restart it with this version`
 and exits with status `1`. Restart the daemon after you install a new binary, and replace the CLI together with it; see [Compatibility and upgrades](#compatibility-and-upgrades).
 
+### Adding an agent to a team
+
+`agent add <round> <agent>` adds a free agent of your configuration to the team that owns an open round. The team
+keeps its items and its pull request; the new member gets its own task, worktree and branch, and the harness gives it
+the next item that is ready. Use it when a team works on a long item and another agent could take part: before, the
+only way was `agent remove` and a new team, which loses the session and the answers in progress.
+
+```text
+codex-1 joined team-20261127-163542-mjam as task-20261127-194012-k2v9 (round-20261127-163542-xpex)
+```
+
+The request is refused, with exit status 1 and one line, in this order:
+
+- `unknown round <round>`;
+- `<round> is closed: add an agent to an open round`;
+- `<team> is stopped: resume it first`;
+- `<team> is paused: unpause it first`;
+- `unknown agent <agent>: it is not in agents.toml`;
+- `<agent> is a worker of [tiers] workers: workers serve every team through delegate`;
+- `<agent> is already in <team> as <task>`;
+- `<agent> holds <task> in <team>: add it when that team ends`;
+- `<agent> runs <task> now: add it when it is free`;
+- `<agent> takes no new work now: its provider or account is paused`.
+
+The team's bus is told that the member joined, with its task and tier, and the team's log records a `team_changed`
+event with `change=member_added` and a `decision_taken` with `decision=member_added`. `agent add` does not count
+against `[replacement] replacements`.
+
+**Limits.** In this version the daemon carries out the request for a team that has a coordinator; the `agent add` command
+line is added later, so until then the request is sent through the daemon's socket only. A team with one agent alone is
+not grown yet: the solo task does not become a team of its own. Taking a member out of a team and choosing the item of
+the new member are not done by `agent add`.
+
+
 ### `agent status`
 
 Every list of `agent status` starts with the versions of the four crates (`agent 0.58.0 · agent-core 0.58.0 · agent-runtime 0.58.0 · agent-web 0.58.0`). The daemon tells its versions with the answer to a status request; when they differ from the command's, a second line says the daemon's versions and that they differ, and a daemon that tells none is shown as `daemon: version unknown`. `agent status --json` stays the bare array of teams, byte for byte as before, with and without `--task`: it carries no versions, since adding them needs a wrapper object that would break scripts that read the array.
