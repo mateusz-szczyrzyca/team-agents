@@ -735,7 +735,10 @@ fn a_selected_fix_defers_the_same_leads_unrelated_item_until_back_in_review() {
     start(&mut team, "2.1", "claude-1", other);
     waits(&mut team, 1);
 
-    assert_eq!(agent_core::decide::fix::current_fix(&team, "claude-1"), Some(item("1.1")));
+    assert_eq!(
+        agent_core::decide::fix::current_fix(&team, "claude-1"),
+        Some(item("1.1"))
+    );
     assert_eq!(
         plan_publications(&team).unwrap(),
         [Publication {
