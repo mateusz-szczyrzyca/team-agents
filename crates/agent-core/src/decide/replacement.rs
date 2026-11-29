@@ -70,8 +70,9 @@ pub const fn rank(tier: Tier) -> u8 {
 /// Who takes over the task of `role`, whose agent had the tier `replaced`, under `mode`: `candidates` are the agents of
 /// `[replacement] agents`, in the order the configuration names them, without the agent that holds the task now.
 ///
-/// The answer is the first candidate that is idle and of the same tier as `replaced`; when there is none,
-/// a member's work goes to its team's lead, and everything else to the human. `[replacement] mode` narrows that: `lead`
+/// The answer is the first candidate that is idle and of the same tier as `replaced`; when there is none, a solo or
+/// coordinator task of an investigator goes to the first idle candidate of the normal tier (never a worker); when
+/// there is still none, a member's work goes to its team's lead, and everything else to the human. `[replacement] mode` narrows that: `lead`
 /// always answers the team's lead, and `off` the human. A worker and a reviewer are outside this choice: the human
 /// decides.
 #[must_use]
@@ -102,9 +103,14 @@ fn first_fit<'a, 'b>(replaced: Tier, candidates: &'b [Candidate<'a>]) -> Option<
         .find(|candidate| candidate.activity == Activity::Idle && candidate.tier == replaced)
 }
 
-/// The first candidate to take the task when none of the same tier does.
-fn fallback_fit<'a, 'b>(_role: Role, _replaced: Tier, _candidates: &'b [Candidate<'a>]) -> Option<&'b Candidate<'a>> {
-    None
+/// The first idle candidate of the normal tier, for a solo or coordinator task of an investigator that no investigator
+/// can take; nobody for any other role or tier. A worker is never a fallback.
+fn fallback_fit<'a, 'b>(role: Role, replaced: Tier, candidates: &'b [Candidate<'a>]) -> Option<&'b Candidate<'a>> {
+    match (role, replaced) {
+        (Role::Solo | Role::Coordinator, Tier::Investigator) => first_fit(Tier::Normal, candidates),
+        (Role::Solo | Role::Coordinator, Tier::Normal | Tier::Worker)
+        | (Role::Member | Role::Worker | Role::Reviewer | Role::Investigator, _) => None,
+    }
 }
 
 /// Who takes the work when no configured agent does: the lead of a member, and the human for a task that has no other
