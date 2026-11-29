@@ -140,9 +140,7 @@ impl Owner {
         let Some(run) = response_run(team, &lead.task).cloned() else {
             return Ok(());
         };
-        let current = agent_core::decide::fix::current_fix(team, lead.agent.as_str())
-            .and_then(|id| team.item(id))
-            .and_then(crate::daemon::merge::pull_of);
+        let current = crate::daemon::merge::fix_run_pull(team, &run);
         // The items of one pull request share its ledger, which counts the pull request's passes: each is answered with
         // that pass, also one that joined a fix pass and has fewer of its own.
         let fixing: Vec<_> = team

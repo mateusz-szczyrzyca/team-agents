@@ -11,7 +11,7 @@ use std::num::NonZeroU32;
 use agent_core::decide::round::{RoundAction, RoundError, RoundEvent, RoundPolicy, RoundState, Stage, Step};
 use agent_core::ids::{InvestigatorName, ItemId, TaskId};
 use agent_core::state::{
-    ItemPhase, ItemProgress, Member, PhaseKind, PrNumber, PullRequest, Review, ReviewOutcome, Team, Timestamp,
+    ItemPhase, ItemProgress, Member, PhaseKind, PrNumber, PullRequest, Review, ReviewOutcome, Run, Team, Timestamp,
 };
 use agent_core::status::{ReviewVerdict, TaskStatus};
 
@@ -101,6 +101,17 @@ pub(super) fn pull_of(progress: &ItemProgress) -> Option<PrNumber> {
         }
         ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Done { .. } => None,
     }
+}
+
+/// The pull request named when this fix run started, even if another fix is current now.
+pub(super) fn fix_run_pull(team: &Team, run: &Run) -> Option<PrNumber> {
+    let [round] = run.rounds() else {
+        return None;
+    };
+    team.round(round)
+        .and_then(|round| round.item())
+        .and_then(|item| team.item(item))
+        .and_then(pull_of)
 }
 
 /// Where the round of `progress` is, as the round machine knows it; `None` for an item that has no pull request or is

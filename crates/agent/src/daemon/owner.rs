@@ -1832,13 +1832,19 @@ impl Owner {
     }
 
     /// Retains the lead's bounded fix response alongside its verification context.
-    fn remember_fix_message(&mut self, located: &Located, message: Option<&str>) -> Result<(), OwnerError> {
+    fn remember_fix_message(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        message: Option<&str>,
+    ) -> Result<(), OwnerError> {
         if let Some(message) = message
             && let Some(mut team) = self.parts.state.team_mut(&located.team)
         {
-            let current = agent_core::decide::fix::current_fix(&team, &located.agent)
-                .and_then(|id| team.item(id))
-                .and_then(super::merge::pull_of);
+            let current = team
+                .find(task)
+                .and_then(|(_, member)| member.runs().last())
+                .and_then(|run| super::merge::fix_run_pull(&team, run));
             let ids: Vec<_> = team
                 .items()
                 .iter()
@@ -1868,7 +1874,7 @@ impl Owner {
         let located = self.locate(task)?;
         self.keep_plan_out_of_delivery(task, &located).await;
         self.attach_session(task, run.session.clone())?;
-        self.remember_fix_message(&located, run.final_message.as_deref())?;
+        self.remember_fix_message(task, &located, run.final_message.as_deref())?;
         let settled = settle(
             located.role,
             &run.classified.end,
