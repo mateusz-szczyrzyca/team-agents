@@ -73,7 +73,7 @@ func TestTeamAddRefusals(t *testing.T) {
 
 func TestTeamAddAddsMember(t *testing.T) {
 	b := newBus(t)
-	createTeam(t, b, "T", map[string][3]string{"L": {"normal", "", "active"}, "M": {"normal", "openai", "sleeping"}})
+	createTeam(t, b, "T", map[string][3]string{"L": {"normal", "", "active"}, "M": {"normal", "openai", "active"}})
 	before := memberSnapshot(t, b, "T")
 
 	out, err := teamAdd(b, "T", "N", addedMemberJSON)
