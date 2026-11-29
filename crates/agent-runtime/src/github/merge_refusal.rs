@@ -17,6 +17,9 @@ pub enum MergeRefusalKind {
 /// Words of GitHub's 405 answers that say the pull request conflicts with its base.
 const CONFLICT_MESSAGES: [&str; 3] = ["merge conflicts", "not mergeable", "Base branch was modified"];
 
+/// Words of GitHub's 409 answers that say the head branch was modified.
+const HEAD_MOVED_MESSAGE: &str = "Head branch was modified";
+
 /// The kind of refusal `error` is, or `None` when the error is not a refusal of the pull request at all (a rate limit,
 /// a failing GitHub, a network failure): those are retried, not told.
 #[must_use]
@@ -28,6 +31,7 @@ pub fn merge_refusal_kind(error: &GitHubError) -> Option<MergeRefusalKind> {
         Rejection::NotAllowed if CONFLICT_MESSAGES.iter().any(|text| message.contains(text)) => {
             Some(MergeRefusalKind::Conflict)
         }
+        Rejection::Conflict if message.contains(HEAD_MOVED_MESSAGE) => Some(MergeRefusalKind::HeadMoved),
         Rejection::NotAllowed
         | Rejection::Conflict
         | Rejection::Invalid
