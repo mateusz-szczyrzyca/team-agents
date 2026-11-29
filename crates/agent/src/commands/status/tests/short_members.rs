@@ -145,6 +145,21 @@ fn the_running_short_view_lists_the_same_tasks() {
     assert_eq!(shown(&[crew()], View::Running, Detail::Short), crew_short());
 }
 
+// Rule: a task another agent took over names the agent it was taken over from, so that the note cannot be read as
+// whom the task waits for.
+#[test]
+fn a_task_taken_over_names_the_agent_it_was_taken_over_from() {
+    let mut team = crew();
+    team.members[0].held_by = Some("gemini-1".parse().unwrap());
+    let teams = [team];
+
+    let full = shown(&teams, View::Full, Detail::Tasks);
+
+    let line = full.lines().find(|line| line.starts_with("  task-20261111-153001-k3x9")).unwrap();
+    assert!(line.contains(", taken over from gemini-1,"), "{line}");
+    assert!(!line.contains(", for gemini-1"), "{line}");
+}
+
 // Rule: the line of a task in the short view is the line the full view writes of it, byte for byte — also when the
 // task runs in a new session and was taken over from another agent.
 #[test]
