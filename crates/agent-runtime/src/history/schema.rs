@@ -506,4 +506,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 38,
         sql: include_str!("038-shift-no-free-agent.sql"),
     },
+    Migration {
+        version: 39,
+        sql: include_str!("039-publish-skipped.sql"),
+    },
 ];

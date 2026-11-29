@@ -248,3 +248,206 @@ async fn a_pr_read_failure_leaves_the_item_in_review_and_retries() {
         .await;
     rig.stop().await.unwrap();
 }
+
+/// Exercises publication after GitHub ends a PR, with the scheduler held between looks.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the end-to-end publication fixture keeps scheduler control and side-effect assertions together"
+)]
+async fn ended_fix_publication(merged: bool) -> Vec<agent_core::log::LogEntry> {
+    use super::publish::{Attempt, Site};
+    use super::rig::git;
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::daemon::owner::teams::Look;
+    use crate::daemon::pr::{Publication, Publish};
+    use agent_core::history::MaxTextBytes;
+    use agent_core::state::Timestamp;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Setup, TracingReporter};
+    use std::sync::Arc;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,sleep"),
+            investigator("inv-r1", "review-reasons"),
+            investigator("inv-r2", "review-reasons"),
+        ],
+        1,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.item_where("1.1", "fixing", |phase| matches!(phase, ItemPhase::Fixing { .. }))
+        .await;
+    rig.stop().await.unwrap();
+
+    let mut daemon = Daemon::new(&rig.state(), None);
+    daemon.home = rig.home.clone();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.parts.clock = rig.history_test_clock();
+    let now = Timestamp::now(&owner.parts.clock).unwrap();
+    let mut lead = owner.lead_of(&team).unwrap();
+    lead.done = true;
+    let item = owner
+        .parts
+        .state
+        .team(&team)
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap();
+    let ItemPhase::Fixing { pr, .. } = item.phase() else {
+        panic!("fixing item")
+    };
+    let publication = Publication {
+        head_branch: pr.branch.clone(),
+        publish: Publish::Update {
+            pr: pr.clone(),
+            fixing: vec![item.id()],
+            joining: Vec::new(),
+        },
+    };
+    let prompts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = owner.parts.settings.config.language();
+    let pulls = super::Pulls::new(
+        Arc::new(
+            agent_runtime::autopilot_prompts::AutopilotPrompts::load(&prompts, language)
+                .await
+                .unwrap(),
+        ),
+        Arc::new(
+            agent_runtime::checks_prompts::ChecksPrompts::load(&prompts, language)
+                .await
+                .unwrap(),
+        ),
+        &owner.parts.settings,
+    )
+    .unwrap()
+    .unwrap();
+    let worktree = rig.worktree(&tasks[0]);
+    std::fs::write(worktree.join("fix.txt"), "fix after review\n").unwrap();
+    git(&worktree, &["add", "fix.txt"]);
+    git(&worktree, &["commit", "-qm", "Fix the reviewed item"]);
+    let tip = git(&worktree, &["rev-parse", "HEAD"]);
+    let mut gate = owner.parts.store.load_gate_record(&lead.task).await.unwrap().unwrap();
+    gate.result.head = tip.parse().unwrap();
+    owner.parts.store.save_gate_record(&lead.task, &gate).await.unwrap();
+    let Publish::Update { pr, .. } = &publication.publish else {
+        panic!("fixing publication")
+    };
+    if merged {
+        rig.github.merged_by_a_human(1);
+    } else {
+        rig.github.closed_by_a_human(1);
+    }
+    owner.watch.merged_polled.insert((team.clone(), pr.number), now);
+    let comments = rig.github.comments(1);
+    let patches = rig.github.calls("PATCH", "/repos/octo/example/pulls/1").len();
+    let remote = rig.remote_tip(publication.head_branch.as_str());
+
+    let logs_dir = tempfile::tempdir().unwrap();
+    let logs_path = logs_dir.path().join("history.db");
+    let started = History::start(
+        HistoryDb::open(&logs_path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Info,
+        owner.parts.clock.clone(),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    async {
+        for _ in 0..3 {
+            let attempt = owner
+                .try_publish(
+                    Site {
+                        pulls: &pulls,
+                        team: &team,
+                        lead: &lead,
+                    },
+                    &publication,
+                    now,
+                )
+                .await
+                .unwrap();
+            assert!(matches!(attempt, Attempt::Nothing), "an ended PR must not be published");
+            assert_eq!(rig.github.comments(1), comments);
+            assert_eq!(rig.github.calls("PATCH", "/repos/octo/example/pulls/1").len(), patches);
+            assert_eq!(rig.remote_tip(publication.head_branch.as_str()), remote);
+        }
+    }
+    .with_subscriber(dispatch)
+    .await;
+    if merged {
+        assert!(!owner.watch.merged_polled.contains_key(&(team.clone(), pr.number)));
+        owner
+            .complete_merged_elsewhere(&pulls, &team, &mut Look::default())
+            .await
+            .unwrap();
+        let state = owner.parts.state.team(&team).unwrap();
+        assert!(matches!(
+            state.item("1.1".parse().unwrap()).unwrap().phase(),
+            ItemPhase::Done {
+                completion: Completion::Merged { .. }
+            }
+        ));
+        assert_eq!(state.rounds().last().unwrap().ended(), Some(RoundEnd::Merged));
+    } else {
+        assert!(matches!(
+            owner
+                .parts
+                .state
+                .team(&team)
+                .unwrap()
+                .item("1.1".parse().unwrap())
+                .unwrap()
+                .phase(),
+            ItemPhase::Fixing { .. }
+        ));
+    }
+    started.writer.close().unwrap();
+    let logs = Reader::open(&logs_path).unwrap().daemon_logs().unwrap();
+    let skipped: Vec<_> = logs
+        .iter()
+        .filter(|entry| entry.event().as_str() == "publish_skipped")
+        .collect();
+    assert_eq!(skipped.len(), 3);
+    for entry in skipped {
+        assert_eq!(entry.level(), LogLevel::Info);
+        assert_eq!(
+            entry.fields().get("reason"),
+            Some(&serde_json::json!("pull_request_not_open"))
+        );
+        assert_eq!(entry.team(), Some(&team));
+        assert_eq!(entry.fields().get("pr"), Some(&serde_json::json!("1")));
+    }
+    logs
+}
+
+#[tokio::test]
+async fn a_fix_pass_on_a_merged_pr_posts_no_update_comment_and_pushes_nothing() {
+    ended_fix_publication(true).await;
+}
+
+#[tokio::test]
+async fn a_fix_pass_on_a_closed_pr_posts_no_update_comment() {
+    let mut observed = std::collections::BTreeSet::new();
+    record_publish_skipped(&mut observed).await;
+    assert_eq!(observed.len(), 1);
+}
+
+/// Adds the event observed at the real closed-PR publication boundary to exhaustive coverage.
+pub(in crate::daemon::owner) async fn record_publish_skipped(observed: &mut std::collections::BTreeSet<LogEvent>) {
+    for entry in ended_fix_publication(false).await {
+        if entry.event().as_str() == "publish_skipped" {
+            observed.insert(entry.event());
+        }
+    }
+}

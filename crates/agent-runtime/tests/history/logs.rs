@@ -860,3 +860,44 @@ fn investigation_failure_events_survive_history_storage() {
         vec!["investigation_requeued", "investigation_failed"]
     );
 }
+
+#[test]
+fn version_38_history_keeps_logs_and_accepts_publish_skipped_after_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(include_str!("fixtures/history-v38-before-publish-skipped.sql"))
+        .unwrap();
+    connection.execute_batch("INSERT INTO daemon_logs VALUES (1, '2026-04-13T09:00:00Z', '2026-04-13T09:00:00Z', 'warn', 'agent::daemon', 'bus_down', NULL, NULL, NULL, 'retained warning', '{}', 1, '');").unwrap();
+    drop(connection);
+    let before = Reader::open(&path).unwrap().daemon_logs().unwrap();
+
+    let upgraded = HistoryDb::open(&path, roomy()).unwrap();
+    assert_eq!(Reader::open(&path).unwrap().daemon_logs().unwrap(), before);
+    drop(upgraded);
+    let connection = Connection::open(&path).unwrap();
+    let inserted = connection.execute("INSERT INTO daemon_logs VALUES (2, '2026-04-13T09:00:01Z', '2026-04-13T09:00:01Z', 'info', 'agent::daemon', 'publish_skipped', NULL, NULL, NULL, 'publication skipped', '{}', 1, '');", []);
+    assert!(
+        matches!(inserted, Ok(1)),
+        "the upgraded schema must accept the required event: {inserted:?}"
+    );
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM history_search WHERE log IS NOT NULL", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        connection
+            .query_row(
+                "SELECT value FROM history_cursors WHERE name = 'daemon_logs'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        2
+    );
+}

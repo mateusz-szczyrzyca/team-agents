@@ -868,6 +868,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
 
         // info (6)
         for variant in [
+            LogEvent::PublishSkipped,
             LogEvent::WorkerRequestReturned,
             LogEvent::WorkerRequestRequeued,
             LogEvent::RunNoToolRetry,
@@ -1412,6 +1413,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     let mut observed = BTreeSet::new();
     record_autopilot_round_events(&mut observed).await;
     super::findings_tests::record_findings_events(&mut observed).await;
+    super::merged_on_github_tests::record_publish_skipped(&mut observed).await;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.db");

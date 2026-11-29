@@ -24,6 +24,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::fake_github::{ACCOUNT, FakeGitHub};
+use super::patience::{Patience, Wait};
 use crate::client::Connection;
 use crate::daemon::{DaemonError, DaemonSetup, Surroundings, Timings, run_in, run_with_log_layer};
 
@@ -35,6 +36,9 @@ pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 /// rest of the rig (see the review note on the split-execution round-open waits). The timeout it reports names the
 /// state it waited for.
 pub(super) const STATE_PATIENCE: Duration = Duration::from_secs(180);
+
+/// How often a wait of the rig looks at the files of the daemon and at the state it waits for.
+const POLL: Duration = Duration::from_millis(10);
 
 /// The store of `rig`, open; a lock that another store has just released can still be held a few milliseconds by a
 /// child that inherited its open file description between fork and exec, so retry a `HomeLocked`.
@@ -424,8 +428,19 @@ impl Rig {
     /// Stops the daemon and returns how it ended.
     pub(super) async fn stop(&mut self) -> Result<(), DaemonError> {
         self.shutdown.cancel();
-        let daemon = self.daemon.take().unwrap();
-        tokio::time::timeout(PATIENCE, daemon).await.unwrap().unwrap()
+        let mut daemon = self.daemon.take().unwrap();
+        let mut wait = self.wait_of(PATIENCE);
+        loop {
+            match tokio::time::timeout(POLL, &mut daemon).await {
+                Ok(ended) => return ended.unwrap(),
+                Err(_elapsed) => {
+                    // The slice ended with the daemon still stopping: only a stalled daemon fails the wait.
+                    if let Some(why) = wait.expired() {
+                        panic!("timed out waiting for the daemon to stop: {why}");
+                    }
+                }
+            }
+        }
     }
 
     /// Ends the daemon as a `SIGKILL` would: its task is dropped where it stands, with no shutdown, no wait for its runs and
@@ -495,6 +510,15 @@ impl Rig {
         assert!(matches!(reply, Reply::Applied { .. }), "unexpected reply: {reply:?}");
     }
 
+    /// A wait that tolerates `idle` without a change of the state, the history or its write-ahead log, and ends at the
+    /// ceiling in any case.
+    fn wait_of(&self, idle: Duration) -> Wait {
+        let history = self.home.history_file();
+        let mut log = history.clone().into_os_string();
+        log.push("-wal");
+        Wait::begin(Patience::idle(idle), vec![self.home.state_file(), history, log.into()])
+    }
+
     /// The state as saved.
     pub(super) fn state(&self) -> State {
         match std::fs::read_to_string(self.home.state_file()) {
@@ -506,7 +530,7 @@ impl Rig {
 
     /// Waits until the saved state satisfies `ready`.
     pub(super) async fn state_where(&self, what: &str, ready: impl Fn(&State) -> bool) -> State {
-        let deadline = Instant::now() + STATE_PATIENCE;
+        let mut wait = self.wait_of(STATE_PATIENCE);
         loop {
             if let Ok(text) = std::fs::read_to_string(self.home.state_file())
                 && let Ok(state) = State::from_json(&text)
@@ -514,26 +538,28 @@ impl Rig {
             {
                 return state;
             }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {what}\nstate: {}\nrequests: {:#?}",
-                std::fs::read_to_string(self.home.state_file()).unwrap_or_default(),
-                self.github.requests()
-            );
+            if let Some(why) = wait.expired() {
+                panic!(
+                    "timed out waiting for {what}: {why}\nstate: {}\nrequests: {:#?}",
+                    std::fs::read_to_string(self.home.state_file()).unwrap_or_default(),
+                    self.github.requests()
+                );
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
     /// Waits until `ready` holds.
     pub(super) async fn wait_for(&self, what: &str, ready: impl Fn() -> bool) {
-        let deadline = Instant::now() + PATIENCE;
+        let mut wait = self.wait_of(PATIENCE);
         while !ready() {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {what}\nstate: {}\nnotifications: {:?}",
-                std::fs::read_to_string(self.home.state_file()).unwrap_or_default(),
-                self.notifications()
-            );
+            if let Some(why) = wait.expired() {
+                panic!(
+                    "timed out waiting for {what}: {why}\nstate: {}\nnotifications: {:?}",
+                    std::fs::read_to_string(self.home.state_file()).unwrap_or_default(),
+                    self.notifications()
+                );
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
@@ -601,7 +627,7 @@ impl Rig {
     /// failure names what the worktree shows.
     pub(super) async fn prompt(&self, task: &TaskId, n: u32) -> String {
         let file = self.worktree(task).join(format!(".fake-prompt-{n}"));
-        let deadline = Instant::now() + PATIENCE;
+        let mut wait = self.wait_of(PATIENCE);
         loop {
             match std::fs::read_to_string(&file) {
                 Ok(text) if !text.trim().is_empty() => return text,
@@ -609,14 +635,15 @@ impl Rig {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => panic!("cannot read prompt {}: {error}", file.display()),
             }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for run {n} of {task} to write its prompt\nruns: {}\nlog:\n{}",
-                std::fs::read_to_string(self.worktree(task).join(".fake-runs"))
-                    .unwrap_or_else(|error| format!("cannot read run counter: {error}")),
-                std::fs::read_to_string(self.worktree(task).join(".fake-log"))
-                    .unwrap_or_else(|error| format!("cannot read run log: {error}")),
-            );
+            if let Some(why) = wait.expired() {
+                panic!(
+                    "timed out waiting for run {n} of {task} to write its prompt: {why}\nruns: {}\nlog:\n{}",
+                    std::fs::read_to_string(self.worktree(task).join(".fake-runs"))
+                        .unwrap_or_else(|error| format!("cannot read run counter: {error}")),
+                    std::fs::read_to_string(self.worktree(task).join(".fake-log"))
+                        .unwrap_or_else(|error| format!("cannot read run log: {error}")),
+                );
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
