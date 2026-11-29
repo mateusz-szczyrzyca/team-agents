@@ -1253,20 +1253,7 @@ impl AgentBus {
         let members: serde_json::Map<String, serde_json::Value> = team
             .members
             .iter()
-            .map(|(name, member)| {
-                let mut json = json!({
-                    "agent": name.as_str(),
-                    "task": member.task.as_str(),
-                    "branch": member.branch.as_str(),
-                    "worktree": member.worktree.as_path(),
-                    "state": member.state.to_string(),
-                    "tier": member.tier.to_string(),
-                });
-                if let (Some(provider), Some(object)) = (&member.provider, json.as_object_mut()) {
-                    object.insert("provider".to_owned(), json!(provider));
-                }
-                (name.to_string(), json)
-            })
+            .map(|(name, member)| (name.to_string(), member_json(name, member)))
             .collect();
         let json = json!({
             "id": team.id.as_str(),
@@ -1277,6 +1264,23 @@ impl AgentBus {
         self.run(BusCommand::TeamCreate, Args::new(), Some(json.to_string().as_bytes()))
             .await
             .map(drop)
+    }
+
+    /// Adds an agent with a task of its own to an open team. The bus tells the team with a notice, and the
+    /// agent starts reading from it.
+    ///
+    /// # Errors
+    /// [`AgentBusError`]; [`FailureClass::NotFound`] when the team does not exist or is finished,
+    /// [`FailureClass::Conflict`] when the agent or its task is already a member,
+    /// [`FailureClass::InvalidArgument`] when the member record is not valid.
+    pub async fn team_add(&self, team: &TeamId, agent: &AgentName, member: &NewMember) -> Result<(), AgentBusError> {
+        let command = BusCommand::TeamAdd;
+        let args = Args::new()
+            .flag("--team", team.as_str())
+            .flag("--agent", agent.as_str())
+            .flag("--member", member_json(agent, member).to_string());
+        let output = self.run(command, args, None).await?;
+        parse_team_added(command, &output, agent)
     }
 
     /// Reads a team.
@@ -1984,14 +1988,29 @@ fn parse_replaced(command: BusCommand, output: &str, from: &AgentName, to: &Agen
 }
 
 /// The output of `team-add`: `ADDED <agent>`.
-///
-/// RED stub: accepts every output, so the parse tests fail on their assertions.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired by AgentBus::team_add in the next commit")
-)]
-fn parse_team_added(_command: BusCommand, _output: &str, _agent: &AgentName) -> Result<(), AgentBusError> {
-    Ok(())
+fn parse_team_added(command: BusCommand, output: &str, agent: &AgentName) -> Result<(), AgentBusError> {
+    if output.trim() == format!("ADDED {agent}") {
+        Ok(())
+    } else {
+        Err(unexpected(command, output))
+    }
+}
+
+/// The JSON of one member for `team-create` and `team-add`: the agent's name is the key in the team and is
+/// repeated in the record.
+fn member_json(name: &AgentName, member: &NewMember) -> serde_json::Value {
+    let mut json = json!({
+        "agent": name.as_str(),
+        "task": member.task.as_str(),
+        "branch": member.branch.as_str(),
+        "worktree": member.worktree.as_path(),
+        "state": member.state.to_string(),
+        "tier": member.tier.to_string(),
+    });
+    if let (Some(provider), Some(object)) = (&member.provider, json.as_object_mut()) {
+        object.insert("provider".to_owned(), json!(provider));
+    }
+    json
 }
 
 /// The IDs `board-release-agent` prints, one a line.
