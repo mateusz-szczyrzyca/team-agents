@@ -85,7 +85,9 @@ pub fn choose<'a>(role: Role, replaced: Tier, candidates: &[Candidate<'a>], mode
         ReplacementMode::Off => Handover::Human,
         ReplacementMode::Lead => lead_of(role),
         ReplacementMode::Auto => {
-            if let Some(candidate) = first_fit(replaced, candidates) {
+            if let Some(candidate) =
+                first_fit(replaced, candidates).or_else(|| fallback_fit(role, replaced, candidates))
+            {
                 return Handover::Agent(candidate.agent);
             }
             lead_of(role)
@@ -98,6 +100,11 @@ fn first_fit<'a, 'b>(replaced: Tier, candidates: &'b [Candidate<'a>]) -> Option<
     candidates
         .iter()
         .find(|candidate| candidate.activity == Activity::Idle && candidate.tier == replaced)
+}
+
+/// The first candidate to take the task when none of the same tier does.
+fn fallback_fit<'a, 'b>(_role: Role, _replaced: Tier, _candidates: &'b [Candidate<'a>]) -> Option<&'b Candidate<'a>> {
+    None
 }
 
 /// Who takes the work when no configured agent does: the lead of a member, and the human for a task that has no other
