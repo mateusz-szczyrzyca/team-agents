@@ -42,10 +42,9 @@ pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Res
         .runs()
         .last()
         .map(|run| run.rounds().to_vec())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|round| open.contains(round))
-        .collect();
+        .unwrap_or_default();
+    // What a follow-up run goes on with: the previous rounds that have not closed since.
+    let still_open: Vec<RoundId> = previous.iter().filter(|round| open.contains(round)).cloned().collect();
     let asked_by: Vec<RoundId> = match why {
         Some(Why::Delegated(request)) => requester_rounds(team, &request.from_task),
         _ => Vec::new(),
@@ -82,10 +81,10 @@ pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Res
         | None
             if goes_on =>
         {
-            if role == Role::Coordinator || previous.is_empty() {
+            if role == Role::Coordinator || still_open.is_empty() {
                 RunStart::Work
             } else {
-                RunStart::Continuation { previous: &previous }
+                RunStart::Continuation { previous: &still_open }
             }
         }
         Some(
