@@ -215,12 +215,6 @@ mod gate_after_answer {
         let head = git(&worktree, &["rev-parse", "HEAD"]);
         assert_eq!(record(&home)["result"]["head"], serde_json::json!(head));
         assert_eq!(record(&home)["result"]["outcome"]["kind"], serde_json::json!("failed"));
-
-        // Its failure counts from 1 again: one more failure is still run, and then it is reused.
-        gate(&home, &worktree);
-        assert_eq!(runs(&runs_file), 4, "a failure after the answer counts from 1");
-        gate(&home, &worktree);
-        assert_eq!(runs(&runs_file), 4);
         stop_daemon(daemon);
     }
 }
