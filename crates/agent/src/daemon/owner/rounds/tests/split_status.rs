@@ -44,6 +44,20 @@ fn part_script(rig: &Rig, part: &str) {
     std::fs::write(dir.join(format!("{part}.sh")), body).unwrap();
 }
 
+/// Holds the script `part` until the file `release` exists, so that the part stays in progress while the test reads the
+/// state across a restart: a part that finished in between would change the expected lines. A part still held after
+/// about a minute fails its run instead of hanging.
+fn held_part_script(rig: &Rig, part: &str, release: &std::path::Path) {
+    part_script(rig, part);
+    let path = rig.home.root().join("fake-scripts").join(format!("{part}.sh"));
+    let body = std::fs::read_to_string(&path).unwrap();
+    let hold = format!(
+        "for _ in $(seq 1 6000); do [ -e '{0}' ] && break; sleep 0.01; done\n[ -e '{0}' ] || exit 1\n",
+        release.display()
+    );
+    std::fs::write(&path, format!("{hold}{body}")).unwrap();
+}
+
 /// Gives the coordinator integration plus new work even when the preceding part is already on the remote base.
 fn lead_script(rig: &Rig) {
     let dir = rig.home.root().join("fake-scripts");
@@ -161,7 +175,8 @@ async fn a_three_part_split_shows_the_same_state_in_every_view_across_merges_and
     )
     .await;
     part_script(&rig, "part-a");
-    part_script(&rig, "part-b");
+    let release_b = rig.home.root().join("release-part-b");
+    held_part_script(&rig, "part-b", &release_b);
     part_script(&rig, "part-c");
     lead_script(&rig);
     rig.start_with_log_layer(HistoryLayer::deferred(
@@ -205,6 +220,7 @@ async fn a_three_part_split_shows_the_same_state_in_every_view_across_merges_and
     assert_eq!(full_parts(&after_restart), expected, "after the restart");
     assert_eq!(running_parts(&after_restart), expected, "after the restart, running");
 
+    std::fs::write(&release_b, "").unwrap();
     let second = merged(&rig, &team, "b").await;
     assert_ne!(first, second);
     let after_second = summary(&rig, &team).await;
