@@ -533,18 +533,18 @@ impl Owner {
                 self.tell_about(about, Telling::MergeFailed(&error_chain(error)));
                 Merge::Waits
             }
-            after @ (AfterRefusal::LeadMergesBase
-            | AfterRefusal::AskHuman
-            | AfterRefusal::AskInvestigator) => Merge::Conflict {
-                step: match after {
-                    AfterRefusal::AskHuman => ConflictStep::AskHuman,
-                    AfterRefusal::AskInvestigator => ConflictStep::AskInvestigator {
-                        url: about.url.to_owned(),
+            after @ (AfterRefusal::LeadMergesBase | AfterRefusal::AskHuman | AfterRefusal::AskInvestigator) => {
+                Merge::Conflict {
+                    step: match after {
+                        AfterRefusal::AskHuman => ConflictStep::AskHuman,
+                        AfterRefusal::AskInvestigator => ConflictStep::AskInvestigator {
+                            url: about.url.to_owned(),
+                        },
+                        AfterRefusal::LeadMergesBase | AfterRefusal::TellHuman => ConflictStep::MergeBase,
                     },
-                    AfterRefusal::LeadMergesBase | AfterRefusal::TellHuman => ConflictStep::MergeBase,
-                },
-                head: head.clone(),
-            },
+                    head: head.clone(),
+                }
+            }
         }
     }
 
