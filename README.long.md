@@ -1376,7 +1376,9 @@ A round that changes code without adding tests, or adds a skipped test, a lint s
 runs under test goes back to the team with the reasons, `[review] check_passes` times (2), and then you are asked. If a check also finds changes that only you may allow, you are asked about those
 changes first, before the team starts its next pass. After your answer, the remaining findings go back to the team;
 the question itself uses no team pass, and what you allowed is asked again if the team changes that file
-afterwards. If the passes are already used up, you are asked about all remaining findings.
+afterwards, unless the change only adds lines to it and no added line skips, compiles out, returns early from or makes
+a test panic (`#[ignore`, `#[cfg(`, `return;`, `return Ok(())`, `should_panic`). A file that loses a line, is renamed,
+deleted or binary-changed is asked again. If the passes are already used up, you are asked about all remaining findings.
 A commit that takes lines out of a test its `RED:` commit froze, and is not a `TEST-FIX:` commit of test files only, is a
 finding the team cannot repair: the commit is in the branch for good and published history is never rewritten. Such a
 finding is never sent back to the team and spends none of its passes: you are asked about it at once, all the commits of
