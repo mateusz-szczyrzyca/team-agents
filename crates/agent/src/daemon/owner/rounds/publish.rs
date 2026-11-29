@@ -631,11 +631,15 @@ impl Owner {
             return Ok(Attempt::Nothing);
         }
         let record = self.parts.store.load_gate_record(&lead.task).await?;
-        let base = Revision::Branch(self.base_branch(&lead.repo)?);
+        let base = self.base_branch(&lead.repo)?;
+        if lead.done {
+            git.fetch(&base).await?;
+        }
+        let base = Revision::RemoteBranch(base);
         let waiting = Waiting {
             tip: &tip,
             lead_done: lead.done,
-            // A tip the base branch has is the base branch: the lead committed nothing.
+            // A tip contained in the fetched remote base carries no work of the lead's own.
             own_work: !git.is_ancestor(&Revision::Commit(tip.clone()), &base).await?,
             record: record.as_ref(),
             harness_gate: match own {
