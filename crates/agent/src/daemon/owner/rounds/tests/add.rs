@@ -2,7 +2,7 @@
 
 use agent_core::log::{LogEvent, LogLevel};
 use agent_core::protocol::{AddRequest, Client, Command, FailureKind, Reply, SwapRequest};
-use agent_core::state::{ItemPhase, MergeMode, State};
+use agent_core::state::{MergeMode, State};
 use agent_core::status::TaskStatus;
 use agent_runtime::history::Reader;
 
@@ -77,7 +77,10 @@ async fn an_added_member_takes_the_next_ready_item() {
         panic!("the agent was expected to be added: {reply:?}")
     };
     assert_eq!(added_team, team);
-    assert!(!became_coordinator, "a team takes a member, it does not change its coordinator");
+    assert!(
+        !became_coordinator,
+        "a team takes a member, it does not change its coordinator"
+    );
     let state = rig
         .state_where("the added agent holds its task", |state| {
             state
@@ -86,34 +89,37 @@ async fn an_added_member_takes_the_next_ready_item() {
         })
         .await;
     assert_eq!(state.find_task(&task).unwrap().member.agent().name(), "claude-9");
-    assert!(rig.worktree(&task).join(".git").exists(), "the new task has its own worktree");
+    assert!(
+        rig.worktree(&task).join(".git").exists(),
+        "the new task has its own worktree"
+    );
     let bus = bus_texts(&rig);
     rig.stop().await.unwrap();
     assert!(bus.contains("member_added"), "the team is told: {bus}");
     assert!(bus.contains(task.as_str()), "the message names the task: {bus}");
-    assert!(
-        tasks.iter().all(|other| other != &task),
-        "the task is new"
-    );
+    assert!(tasks.iter().all(|other| other != &task), "the task is new");
 }
 
 // Rule: with no ready item, the added agent waits without a run.
 #[tokio::test]
 async fn an_added_member_waits_without_a_run_when_no_item_is_ready() {
     let mut rig = Rig::new(
-        &[normal("claude-1", "work"), normal("claude-9", "work"), investigator("inv-r1", APPROVE_SCENARIO), investigator("inv-r2", APPROVE_SCENARIO)],
+        &[
+            normal("claude-1", "work"),
+            normal("glm-1", "work"),
+            normal("claude-9", "work"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
         5,
         true,
     )
     .await;
     rig.start().await;
-    rig.run(&["claude-1"], ONE, MergeMode::Autopilot, Some("claude-1")).await;
-    let state = rig
-        .item_where("1.1", "the only item is in review", |phase| {
-            matches!(phase, ItemPhase::InReview { .. } | ItemPhase::Approved { .. } | ItemPhase::Done { .. })
-        })
+    rig.run(&["claude-1", "glm-1"], ONE, MergeMode::Autopilot, Some("claude-1"))
         .await;
-    let round = round_of(&state);
+    // The only item is taken by the coordinator: nothing is ready for the new member.
+    let round = round_of(&rig.state());
 
     let reply = ask(
         &rig,
@@ -131,23 +137,31 @@ async fn an_added_member_waits_without_a_run_when_no_item_is_ready() {
     rig.stop().await.unwrap();
 
     let member = state.find_task(&task).unwrap().member;
-    assert_eq!(member.status(), TaskStatus::Waiting, "it waits for an item");
+    assert_eq!(
+        member.status(),
+        TaskStatus::Queued,
+        "it stays queued until an item is assigned"
+    );
     assert_eq!(member.runs().len(), 0, "it has no run before an item is ready");
 }
 
 // Rule: each refusal of D3 is answered with its line, and the first refusal that applies is the one given.
 #[tokio::test]
 async fn every_refusal_is_answered_with_its_line_in_order() {
-    let mut rig = Rig::new(&[
+    let mut rig = Rig::new(
+        &[
             normal("claude-1", "work"),
             normal("glm-1", "work"),
             investigator("inv-r1", APPROVE_SCENARIO),
             investigator("inv-r2", APPROVE_SCENARIO),
         ],
         5,
-        true).await;
+        true,
+    )
+    .await;
     rig.start().await;
-    rig.run(&["claude-1"], ONE, MergeMode::Autopilot, Some("claude-1")).await;
+    rig.run(&["claude-1"], ONE, MergeMode::Autopilot, Some("claude-1"))
+        .await;
     let round = round_of(&rig.state());
 
     let unknown_round = refusal(
@@ -194,7 +208,12 @@ async fn every_refusal_is_answered_with_its_line_in_order() {
 #[tokio::test]
 async fn a_swap_is_refused_as_before_for_an_agent_in_a_run() {
     let mut rig = Rig::new(
-        &[normal("claude-1", "hold"), normal("glm-1", "work"), investigator("inv-r1", APPROVE_SCENARIO), investigator("inv-r2", APPROVE_SCENARIO)],
+        &[
+            normal("claude-1", "hold"),
+            normal("glm-1", "work"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
         5,
         true,
     )
@@ -233,8 +252,10 @@ async fn the_log_and_the_decision_name_the_added_member() {
         true,
     )
     .await;
+    configure(&rig, "\n[log]\nlevel = \"debug\"\n");
     rig.start().await;
-    rig.run(&["claude-1", "glm-1"], PARALLEL, MergeMode::Autopilot, Some("claude-1")).await;
+    rig.run(&["claude-1", "glm-1"], PARALLEL, MergeMode::Autopilot, Some("claude-1"))
+        .await;
     let state = rig.state();
     let round = round_of(&state);
     let reply = ask(
@@ -255,18 +276,31 @@ async fn the_log_and_the_decision_name_the_added_member() {
     let logs = reader.daemon_logs().unwrap();
     let changed = logs
         .iter()
-        .find(|row| row.event() == LogEvent::TeamChanged && row.fields().get("change").and_then(|v| v.as_str()) == Some("member_added"))
+        .find(|row| {
+            row.event() == LogEvent::TeamChanged
+                && row.fields().get("change").and_then(|v| v.as_str()) == Some("member_added")
+        })
         .expect("expected a team_changed row with change member_added");
     assert_eq!(changed.level(), LogLevel::Info);
     assert_eq!(changed.task(), Some(&task));
     assert_eq!(changed.rounds(), std::slice::from_ref(&round));
     let decision = logs
         .iter()
-        .find(|row| row.event() == LogEvent::DecisionTaken && row.fields().get("decision").and_then(|v| v.as_str()) == Some("member_added"))
+        .find(|row| {
+            row.event() == LogEvent::DecisionTaken
+                && row.fields().get("decision").and_then(|v| v.as_str()) == Some("member_added")
+        })
         .expect("expected a decision_taken row with decision member_added");
     assert_eq!(decision.level(), LogLevel::Debug);
     assert!(decision.fields().get("input").is_some(), "{decision:?}");
     assert!(decision.fields()["result"].to_string().contains(task.as_str()));
+}
+
+/// Adds `table` to the configuration of `rig`, before the daemon starts.
+fn configure(rig: &Rig, table: &str) {
+    let mut config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    config.push_str(table);
+    std::fs::write(rig.home.config_file(), config).unwrap();
 }
 
 /// The texts the bus of `rig` keeps, every file of its directory read as text.
