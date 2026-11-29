@@ -161,29 +161,29 @@ impl Owner {
         now: Timestamp,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
-        let found = self
-            .parts
-            .state
-            .team(team)
-            .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
-        let selected: Vec<(RoundId, ItemId)> = found
-            .reopenable_rounds()
-            .filter_map(|round| {
-                round
-                    .item()
-                    .filter(|item| items.contains(item))
-                    .map(|item| (round.id().clone(), item))
-            })
-            .collect();
-        for (round, item) in selected {
-            self.parts
+        let reopened = {
+            let mut found = self
+                .parts
                 .state
                 .team_mut(team)
-                .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?
-                .reopen_round(&round, now)
-                .map_err(|source| OwnerError::ReopenRound {
-                    round: round.clone(),
+                .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
+            found
+                .reopen_eligible(items, now)
+                .map_err(|source| OwnerError::ReopenRounds {
+                    team: team.clone(),
                     source,
+                })?
+        };
+        for round in reopened {
+            let item = self
+                .parts
+                .state
+                .team(team)
+                .and_then(|found| found.round(&round))
+                .and_then(|round| round.item())
+                .ok_or_else(|| OwnerError::ReopenRounds {
+                    team: team.clone(),
+                    source: agent_core::state::ReopenRoundError::NotWorking { round: round.clone() },
                 })?;
             self.record_round(team, &round);
             look.events.push(EventKind::RoundOpened {

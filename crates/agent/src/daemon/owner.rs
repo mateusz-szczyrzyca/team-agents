@@ -345,12 +345,12 @@ pub(crate) enum OwnerError {
         /// What the state said.
         source: CloseRoundError,
     },
-    /// An abandoned round cannot be reopened.
-    #[error("the round {round} cannot be reopened")]
-    ReopenRound {
-        /// The round.
-        round: RoundId,
-        /// What the state said.
+    /// The abandoned rounds of a team cannot be reopened: the state refused one it had selected.
+    #[error("the abandoned rounds of team {team} cannot be reopened")]
+    ReopenRounds {
+        /// The team.
+        team: TeamId,
+        /// What the state said, naming the round it refused.
         source: agent_core::state::ReopenRoundError,
     },
     /// An item that has started has no round.

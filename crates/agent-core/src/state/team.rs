@@ -848,6 +848,14 @@ impl CheckedMut<'_, Team> {
         self.value.reopen_round(id, at)
     }
 
+    /// See [`Team::reopen_eligible`].
+    ///
+    /// # Errors
+    /// [`ReopenRoundError`] of the first selected round the state refuses to reopen.
+    pub fn reopen_eligible(&mut self, items: &[ItemId], at: Timestamp) -> Result<Vec<RoundId>, ReopenRoundError> {
+        self.value.reopen_eligible(items, at)
+    }
+
     /// See [`Team::close_round`].
     ///
     /// # Errors

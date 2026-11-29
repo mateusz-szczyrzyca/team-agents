@@ -14,7 +14,7 @@ use agent_core::log::LogEvent;
 use agent_core::protocol::{
     Client, ControlAction, ControlRequest, EventKind, Failure, FailureKind, Reply, SayRequest, Target,
 };
-use agent_core::state::{ItemPhase, ItemProgress, RunEnd, Team, Timestamp};
+use agent_core::state::{RunEnd, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{Outgoing, Recipient};
 use agent_runtime::process::error_chain;
@@ -466,7 +466,7 @@ impl Owner {
                 .state
                 .find_task(task)
                 .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
-            let items = items_worked_by(found.team, found.member.agent().name());
+            let items = found.team.resume_scope(found.member.agent().name());
             match scopes.iter_mut().find(|(team, _)| team == found.team.id()) {
                 Some((_, scope)) => scope.extend(items),
                 None => scopes.push((found.team.id().clone(), items)),
@@ -678,18 +678,3 @@ fn nothing_done(steer: Steer, target: &Target, skipped: &[(TaskId, TaskStatus, S
 mod renew_tests;
 #[cfg(test)]
 mod tests;
-
-/// The items of `team` that its member `agent` works on: the items whose assignee is the member, while in progress or
-/// in a fix pass.
-fn items_worked_by(team: &Team, agent: &str) -> Vec<ItemId> {
-    team.items()
-        .iter()
-        .filter(|progress| match progress.phase() {
-            ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. } => assignee.as_str() == agent,
-            ItemPhase::Pending | ItemPhase::InReview { .. } | ItemPhase::Approved { .. } | ItemPhase::Done { .. } => {
-                false
-            }
-        })
-        .map(ItemProgress::id)
-        .collect()
-}
