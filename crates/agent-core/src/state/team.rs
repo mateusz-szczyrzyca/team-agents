@@ -315,8 +315,35 @@ impl Crew {
     /// # Errors
     /// [`CrewError`] when the member is of the wrong tier, or its name or task is already in the crew; the crew is then
     /// left as it was.
-    pub fn add_member(&mut self, _member: Member) -> Result<CrewGrown, CrewError> {
-        Ok(CrewGrown { became_coordinator: false })
+    pub fn add_member(&mut self, member: Member) -> Result<CrewGrown, CrewError> {
+        let (shape, became_coordinator) = match self.shape.clone() {
+            Shape::Solo { member: coordinator } => (
+                Shape::Team {
+                    coordinator,
+                    members: vec![member],
+                    workers: Vec::new(),
+                },
+                true,
+            ),
+            Shape::Team {
+                coordinator,
+                mut members,
+                workers,
+            } => {
+                members.push(member);
+                (
+                    Shape::Team {
+                        coordinator,
+                        members,
+                        workers,
+                    },
+                    false,
+                )
+            }
+        };
+        // The checks run on the grown shape: a refused member leaves `self` as it was.
+        *self = Self::try_from(shape)?;
+        Ok(CrewGrown { became_coordinator })
     }
 
     /// The coordinator; `None` for one agent alone.
