@@ -269,3 +269,73 @@ fn investigator_with_only_idle_normal_falls_back_to_lead() {
         Handover::Lead
     );
 }
+
+#[test]
+fn an_investigator_soloist_or_coordinator_goes_to_a_normal_agent_when_no_investigator_fits() {
+    let [_, normal, _] = names();
+    let candidates = [idle(&normal, Tier::Normal)];
+
+    for role in [Role::Solo, Role::Coordinator] {
+        assert_eq!(
+            choose(role, Tier::Investigator, &candidates, ReplacementMode::Auto),
+            Handover::Agent(&normal),
+            "{role:?}"
+        );
+    }
+}
+
+#[test]
+fn the_same_tier_comes_before_the_normal_fallback() {
+    let [_, normal, investigator] = names();
+    let candidates = [idle(&normal, Tier::Normal), idle(&investigator, Tier::Investigator)];
+
+    assert_eq!(
+        choose(
+            Role::Coordinator,
+            Tier::Investigator,
+            &candidates,
+            ReplacementMode::Auto
+        ),
+        Handover::Agent(&investigator)
+    );
+}
+
+#[test]
+fn a_busy_normal_agent_is_no_fallback() {
+    let [_, normal, _] = names();
+    let candidates = [Candidate {
+        agent: &normal,
+        tier: Tier::Normal,
+        activity: Activity::InRun,
+    }];
+
+    assert_eq!(
+        choose(Role::Solo, Tier::Investigator, &candidates, ReplacementMode::Auto),
+        Handover::Human
+    );
+}
+
+#[test]
+fn a_worker_is_never_the_fallback() {
+    let [worker, _, _] = names();
+    let candidates = [idle(&worker, Tier::Worker)];
+
+    assert_eq!(
+        choose(Role::Solo, Tier::Investigator, &candidates, ReplacementMode::Auto),
+        Handover::Human
+    );
+}
+
+#[test]
+fn the_lead_and_off_modes_take_no_fallback() {
+    let [_, normal, _] = names();
+    let candidates = [idle(&normal, Tier::Normal)];
+
+    for mode in [ReplacementMode::Lead, ReplacementMode::Off] {
+        assert_eq!(
+            choose(Role::Coordinator, Tier::Investigator, &candidates, mode),
+            Handover::Human,
+            "{mode:?}"
+        );
+    }
+}

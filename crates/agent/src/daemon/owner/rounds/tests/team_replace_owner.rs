@@ -318,3 +318,43 @@ async fn team_replace_open_team_missing_both_names_keeps_the_operation_pending()
         ["claude-2"]
     );
 }
+
+#[tokio::test]
+async fn an_investigators_coordinator_task_goes_to_a_free_normal_agent_through_the_state() {
+    let daemon = Daemon::new(&crate::fixtures::team_state(), None);
+    daemon.configure("[replacement]\nagents = [\"claude-2\"]\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let takeover = owner
+        .take_over(&task(1), Role::Coordinator, Trouble::RoundOverdue)
+        .unwrap();
+
+    assert!(matches!(takeover, super::super::takeover::Takeover::Agent));
+    let held = owner.parts.state.find_task(&task(1)).unwrap().member.agent().clone();
+    assert_eq!(held, crate::fixtures::normal("claude-2"));
+}
+
+#[tokio::test]
+async fn an_investigators_solo_task_goes_to_a_free_normal_agent_through_the_state() {
+    let crew =
+        agent_core::state::Crew::solo(crate::fixtures::member(1, crate::fixtures::investigator("inv-1"))).unwrap();
+    let team = agent_core::state::Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        agent_core::state::MergeMode::Autopilot,
+        agent_core::state::TaskListText::new(crate::fixtures::LIST.to_owned()).unwrap(),
+        crew,
+    );
+    let mut state = agent_core::state::State::new();
+    state.insert_team(team).unwrap();
+    let daemon = Daemon::new(&state, None);
+    daemon.configure("[replacement]\nagents = [\"claude-2\"]\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let takeover = owner.take_over(&task(1), Role::Solo, Trouble::RoundOverdue).unwrap();
+
+    assert!(matches!(takeover, super::super::takeover::Takeover::Agent));
+    let held = owner.parts.state.find_task(&task(1)).unwrap().member.agent().clone();
+    assert_eq!(held, crate::fixtures::normal("claude-2"));
+}
