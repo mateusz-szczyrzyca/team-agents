@@ -3,6 +3,19 @@
 use super::rig::{ONE, Rig, investigator, normal};
 use agent_core::state::MergeMode;
 
+#[tokio::test]
+async fn the_description_file_belongs_to_the_selected_fix_only() {
+    let (mut rig, _, task) = two_pending_fixes().await;
+    rig.stop().await.unwrap();
+    let prompt = rig.kept_prompt(&task, 3);
+    let (_, instruction) = prompt
+        .split_once("# YOUR PART OF THE PULL REQUEST DESCRIPTION")
+        .unwrap();
+    let path = rig.home.task_dir(&task).join("description-2.1.md");
+    assert!(instruction.contains(path.to_str().unwrap()), "{instruction}");
+    assert!(!instruction.contains("description-1.1.md"), "{instruction}");
+}
+
 /// The same issue survives verification and therefore starts a second fix pass.
 const CHANGES_AGAIN: &str = "verify:VERDICT: REQUEST_CHANGES\\nFINDINGS\\n1. [MAJOR] TDD-2 src/lib.rs:7 — café regression missing → add it\\n   CHECK: read src/lib.rs:7";
 
