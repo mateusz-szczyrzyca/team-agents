@@ -481,19 +481,40 @@ impl Team {
 
     /// Items a resume of `agent` reopens the rounds of: its own work and every item in review or approved, which no
     /// member holds.
-    pub fn resume_scope(&self, _agent: &str) -> Vec<ItemId> {
-        Vec::new()
+    pub fn resume_scope(&self, agent: &str) -> Vec<ItemId> {
+        self.items()
+            .iter()
+            .filter(|progress| match progress.phase() {
+                ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. } => {
+                    assignee.as_str() == agent
+                }
+                ItemPhase::InReview { .. } | ItemPhase::Approved { .. } => true,
+                ItemPhase::Pending | ItemPhase::Done { .. } => false,
+            })
+            .map(ItemProgress::id)
+            .collect()
     }
 
     /// Reopens the abandoned rounds of `items` that [`Self::reopen_round`] accepts, and returns them in their order.
-    ///
     /// Either every selected round reopens or none does: a refusal (a time before a round's opening, say) leaves the
     /// team as it was.
     ///
     /// # Errors
     /// [`ReopenRoundError`] of the first selected round the state refuses to reopen.
-    pub fn reopen_eligible(&mut self, _items: &[ItemId], _at: Timestamp) -> Result<Vec<RoundId>, ReopenRoundError> {
-        Ok(Vec::new())
+    pub fn reopen_eligible(&mut self, items: &[ItemId], at: Timestamp) -> Result<Vec<RoundId>, ReopenRoundError> {
+        let selected: Vec<RoundId> = self
+            .rounds
+            .iter()
+            .filter(|round| round.item().is_some_and(|item| items.contains(&item)))
+            .filter(|round| self.reopenable_item(round).is_ok())
+            .map(|round| round.id().clone())
+            .collect();
+        let mut next = self.clone();
+        for id in &selected {
+            next.reopen_round(id, at)?;
+        }
+        *self = next;
+        Ok(selected)
     }
 
     /// Moves item `id` to `next`, as [`ItemMut::advance`](crate::state::ItemMut::advance) does, and refuses to take an
