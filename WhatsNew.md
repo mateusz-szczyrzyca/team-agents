@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.167.0 — 29.11.2026 — PR #TBD
+
+### Bug fixes
+- [agent-core] A coordinator whose own pull request is under review is shifted to the next agent when its shift is over, also while a member works on a newer round. Before, the member's round without a pull request kept the shift from ever being due (a coordinator worked 11h30m of a 2h shift).
+
 ## agent 0.173.0 — 29.11.2026 — PR #420
 
 ### Bug fixes
