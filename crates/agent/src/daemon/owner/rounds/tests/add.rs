@@ -93,10 +93,18 @@ async fn an_added_member_takes_the_next_ready_item() {
         rig.worktree(&task).join(".git").exists(),
         "the new task has its own worktree"
     );
-    let bus = bus_texts(&rig);
+    let messages = bus_messages(&rig);
     rig.stop().await.unwrap();
-    assert!(bus.contains("member_added"), "the team is told: {bus}");
-    assert!(bus.contains(task.as_str()), "the message names the task: {bus}");
+    assert!(
+        messages.iter().any(|message| message["kind"] == "member_added"),
+        "the team is told: {messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|message| message["text"].as_str().is_some_and(|text| text.contains(task.as_str()))),
+        "the message names the task: {messages:?}"
+    );
     assert!(tasks.iter().all(|other| other != &task), "the task is new");
 }
 
@@ -139,8 +147,8 @@ async fn an_added_member_waits_without_a_run_when_no_item_is_ready() {
     let member = state.find_task(&task).unwrap().member;
     assert_eq!(
         member.status(),
-        TaskStatus::Queued,
-        "it stays queued until an item is assigned"
+        TaskStatus::Waiting,
+        "it waits for an item with no run until one is assigned"
     );
     assert_eq!(member.runs().len(), 0, "it has no run before an item is ready");
 }
@@ -303,22 +311,16 @@ fn configure(rig: &Rig, table: &str) {
     std::fs::write(rig.home.config_file(), config).unwrap();
 }
 
-/// The texts the bus of `rig` keeps, every file of its directory read as text.
-fn bus_texts(rig: &Rig) -> String {
-    let mut texts = String::new();
-    let mut dirs = vec![rig.home.root().join("bus")];
-    while let Some(dir) = dirs.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                dirs.push(path);
-            } else if let Ok(text) = std::fs::read_to_string(&path) {
-                texts.push_str(&text);
-            }
-        }
-    }
-    texts
+/// The messages the bus of `rig` has written, one JSON object per line of `messages.jsonl`. A missing file means no
+/// message yet; any other I/O error fails the test rather than hiding a message.
+fn bus_messages(rig: &Rig) -> Vec<serde_json::Value> {
+    let path = rig.home.root().join("bus/messages.jsonl");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => panic!("cannot read the bus messages {}: {error}", path.display()),
+    };
+    text.lines()
+        .map(|line| serde_json::from_str(line).expect("a bus message is one JSON object per line"))
+        .collect()
 }
