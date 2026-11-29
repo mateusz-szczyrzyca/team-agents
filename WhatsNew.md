@@ -13,6 +13,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Bug fixes
 - [agent] [agent-core] Resuming a stopped task reopens its unfinished round with the same ID, so the task can publish its work. Completed deliveries and finished rounds stay closed; the round clock starts again with the resumed run.
+- [agent] [agent-core] An allowance you gave for a test file holds while a fix pass only adds lines to that file: the checks no longer ask you about it again. A change that takes a line out, renames, deletes or binary-changes the file, or adds a line that skips, compiles out, returns early from or makes a test panic (`#[ignore`, `#[cfg(`, `return;`, `return Ok(())`, `should_panic`), is still asked again.
 
 ## agent 0.167.0 — 29.11.2026 — PR #406
 
