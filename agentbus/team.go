@@ -1303,3 +1303,59 @@ func streamTeamMessages(input io.Reader, output io.Writer, st *State, team, from
 	st.OwnedReceiptOffset = offset
 	return nil
 }
+
+// cmdTeamAdd adds an agent with its own task to an open team; --member is one entry of team-create's members map.
+func cmdTeamAdd(args []string) {
+	fs := newFlagSet("team-add")
+	dir := fs.String("dir", defaultDir(), "state directory")
+	team := fs.String("team", "", "team ID")
+	agent := fs.String("agent", "", "agent to add")
+	member := fs.String("member", "", "member record JSON: task, branch, worktree, tier, state, provider")
+	parseFlags(fs, args)
+	out, err := teamAdd(&Bus{dir: *dir}, *team, *agent, *member)
+	exitOn(err.asError())
+	var writer cliWriter // command output errors use the operation's storage cause
+	writer.println(out)
+	exitOn(fromStorage(CmdTeamAddStorage, writer.err).asError())
+}
+
+// teamAdd adds agent to an open team with the member record memberJSON and tells the team with a member_added notice.
+// The new member reads from that notice on: the messages before its join are not its to read.
+func teamAdd(b *Bus, team, agent, memberJSON string) (string, *CmdTeamAddError) {
+	if team == "" || agent == "" || memberJSON == "" {
+		return "", opErr(CmdTeamAddMissingArgument, "--team, --agent and --member must be nonempty")
+	}
+	var member TeamMember
+	if err := json.Unmarshal([]byte(memberJSON), &member); err != nil {
+		return "", &CmdTeamAddError{Cause: CmdTeamAddInvalidMember, Message: "cannot decode the member JSON: " + err.Error(),
+			Err: errors.Join(ErrInvalidArgument, err)}
+	}
+	member.Agent = agent
+	member.BoardSeen = 0
+	err := transact(b, CmdTeamAddStorage, func(st *State) *CmdTeamAddError {
+		t := st.Teams[team]
+		if t == nil || t.Done {
+			return opErr(CmdTeamAddNoSuchTeam, "no open team %s", team)
+		}
+		if _, present := t.Members[agent]; present {
+			return opErr(CmdTeamAddAlreadyMember, "%s is already a member of team %s", agent, team)
+		}
+		for name, other := range t.Members {
+			if other.Task == member.Task {
+				return opErr(CmdTeamAddAlreadyMember, "task %s is already the task of %s in team %s", member.Task, name, team)
+			}
+		}
+		// The notice is posted before the member is listed, so the member is not woken by its own join.
+		notice, serr := b.post(st, "agentbus", teamRecipient(team), memberAddedEvent{Agent: agent, Task: member.Task, Tier: member.Tier})
+		if serr != nil {
+			return fromStorage(CmdTeamAddStorage, serr)
+		}
+		st.Cursors[messageCursor(agent, team)] = notice.ID
+		t.Members[agent] = &member
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return "ADDED " + agent, nil
+}

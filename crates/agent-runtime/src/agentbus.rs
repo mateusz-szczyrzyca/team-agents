@@ -163,6 +163,8 @@ pub enum BusCommand {
     InvGet,
     /// `inv-list`.
     InvList,
+    /// `team-add`.
+    TeamAdd,
     /// `team-replace`.
     TeamReplace,
     /// `claim-lead`.
@@ -1251,20 +1253,7 @@ impl AgentBus {
         let members: serde_json::Map<String, serde_json::Value> = team
             .members
             .iter()
-            .map(|(name, member)| {
-                let mut json = json!({
-                    "agent": name.as_str(),
-                    "task": member.task.as_str(),
-                    "branch": member.branch.as_str(),
-                    "worktree": member.worktree.as_path(),
-                    "state": member.state.to_string(),
-                    "tier": member.tier.to_string(),
-                });
-                if let (Some(provider), Some(object)) = (&member.provider, json.as_object_mut()) {
-                    object.insert("provider".to_owned(), json!(provider));
-                }
-                (name.to_string(), json)
-            })
+            .map(|(name, member)| (name.to_string(), member_json(name, member)))
             .collect();
         let json = json!({
             "id": team.id.as_str(),
@@ -1275,6 +1264,23 @@ impl AgentBus {
         self.run(BusCommand::TeamCreate, Args::new(), Some(json.to_string().as_bytes()))
             .await
             .map(drop)
+    }
+
+    /// Adds an agent with a task of its own to an open team. The bus tells the team with a notice, and the
+    /// agent starts reading from it.
+    ///
+    /// # Errors
+    /// [`AgentBusError`]; [`FailureClass::NotFound`] when the team does not exist or is finished,
+    /// [`FailureClass::Conflict`] when the agent or its task is already a member,
+    /// [`FailureClass::InvalidArgument`] when the member record is not valid.
+    pub async fn team_add(&self, team: &TeamId, agent: &AgentName, member: &NewMember) -> Result<(), AgentBusError> {
+        let command = BusCommand::TeamAdd;
+        let args = Args::new()
+            .flag("--team", team.as_str())
+            .flag("--agent", agent.as_str())
+            .flag("--member", member_json(agent, member).to_string());
+        let output = self.run(command, args, None).await?;
+        parse_team_added(command, &output, agent)
     }
 
     /// Reads a team.
@@ -1979,6 +1985,32 @@ fn parse_replaced(command: BusCommand, output: &str, from: &AgentName, to: &Agen
     } else {
         Err(unexpected(command, output))
     }
+}
+
+/// The output of `team-add`: `ADDED <agent>`.
+fn parse_team_added(command: BusCommand, output: &str, agent: &AgentName) -> Result<(), AgentBusError> {
+    if output.trim() == format!("ADDED {agent}") {
+        Ok(())
+    } else {
+        Err(unexpected(command, output))
+    }
+}
+
+/// The JSON of one member for `team-create` and `team-add`: the agent's name is the key in the team and is
+/// repeated in the record.
+fn member_json(name: &AgentName, member: &NewMember) -> serde_json::Value {
+    let mut json = json!({
+        "agent": name.as_str(),
+        "task": member.task.as_str(),
+        "branch": member.branch.as_str(),
+        "worktree": member.worktree.as_path(),
+        "state": member.state.to_string(),
+        "tier": member.tier.to_string(),
+    });
+    if let (Some(provider), Some(object)) = (&member.provider, json.as_object_mut()) {
+        object.insert("provider".to_owned(), json!(provider));
+    }
+    json
 }
 
 /// The IDs `board-release-agent` prints, one a line.
@@ -2768,6 +2800,66 @@ mod tests {
             AgentBusError::Failed {
                 command: BusCommand::TeamReplace,
                 class: FailureClass::NotFound,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn team_add_parses_the_added_line() {
+        let agent: AgentName = "deepseek-1".parse().unwrap();
+        let captured = captured(exited(0), b"ADDED deepseek-1\n", b"");
+
+        let result = outcome(BusCommand::TeamAdd, captured).unwrap();
+
+        parse_team_added(BusCommand::TeamAdd, &result, &agent).unwrap();
+    }
+
+    #[test]
+    fn team_add_rejects_an_unexpected_output() {
+        let agent: AgentName = "deepseek-1".parse().unwrap();
+        let captured = captured(exited(0), b"REPLACED claude-1 deepseek-1\n", b"");
+
+        let result = outcome(BusCommand::TeamAdd, captured).unwrap();
+
+        let err = parse_team_added(BusCommand::TeamAdd, &result, &agent).unwrap_err();
+        assert!(matches!(
+            err,
+            AgentBusError::Unexpected {
+                command: BusCommand::TeamAdd,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn team_add_failure_conflict_is_classified() {
+        let captured = captured(exited(6), b"", b"agentbus: deepseek-1 is already a member of team t1\n");
+
+        let err = outcome(BusCommand::TeamAdd, captured).unwrap_err();
+
+        assert!(matches!(
+            &err,
+            AgentBusError::Failed {
+                command: BusCommand::TeamAdd,
+                class: FailureClass::Conflict,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn team_add_rejects_another_agent_in_the_added_line() {
+        let agent: AgentName = "deepseek-1".parse().unwrap();
+        let captured = captured(exited(0), b"ADDED claude-1\n", b"");
+
+        let result = outcome(BusCommand::TeamAdd, captured).unwrap();
+
+        let err = parse_team_added(BusCommand::TeamAdd, &result, &agent).unwrap_err();
+        assert!(matches!(
+            err,
+            AgentBusError::Unexpected {
+                command: BusCommand::TeamAdd,
                 ..
             }
         ));

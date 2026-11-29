@@ -14,6 +14,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Bug fixes
 - [agent] A soloist or a coordinator that reports `STATUS: FAILED` after a tool call is no longer failed at once: it gets a new session, then another agent of `[replacement] agents` in the same worktree, and you are asked only after that. A lead that fails in a merge conflict pass keeps the conflict escalation as before. `[replacement] mode = "off"` keeps the failure final.
 
+## agent-runtime 0.143.0 — 29.11.2026 — PR #425
+
+### New features
+- [agent-runtime] [agentbus] New `agentbus team-add --team T --agent A --member JSON` adds an agent with its own task to an open team. The team is told with a `member_added` notice, and the new member reads from it on. It prints `ADDED A`. Nothing in the daemon calls it yet.
+
 ## agent 0.174.0 · agent-core 0.168.0 — 29.11.2026 — PR #422
 
 ### Enhancements
