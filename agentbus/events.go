@@ -47,6 +47,7 @@ const (
 	KindConsultReply           MessageKind = "consult_reply"           // an answer to a consultation (consult_reply)
 	KindExcludedNotice         MessageKind = "excluded_notice"         // tells the excluded member to stop
 	KindMemberReplaced         MessageKind = "member_replaced"         // a member task moved to a replacement agent
+	KindMemberAdded            MessageKind = "member_added"            // a new member joined the team with its own task
 	KindMemberExcluded         MessageKind = "member_excluded"         // tells the team that a member was excluded
 	KindBoardItemAdded         MessageKind = "board_item_added"        // a board item was added
 	KindBoardResult            MessageKind = "board_result"            // a board item was completed (sent to its creator)
@@ -65,7 +66,7 @@ func (k MessageKind) Valid() bool {
 		KindInvestigationWaiting, KindInvestigationRequeued, KindInvestigationFinished, KindDecisionRecorded,
 		KindReviewQueued, KindTeamCreated, KindTeamResumed, KindTeamFinished, KindCoordinatorClaimed,
 		KindCoordinatorTakeover, KindCoordinatorHandover, KindQuizQuestion, KindConsultRequest, KindConsultReply,
-		KindExcludedNotice, KindMemberExcluded, KindMemberReplaced,
+		KindExcludedNotice, KindMemberExcluded, KindMemberReplaced, KindMemberAdded,
 		KindBoardItemAdded, KindBoardResult, KindBoardReturned, KindWorkerRequest, KindCheckpoint, KindStopAll,
 		KindScript:
 		return true
@@ -568,6 +569,21 @@ func (e memberReplacedEvent) Kind() MessageKind { return KindMemberReplaced }
 // Text implements busEvent.
 func (e memberReplacedEvent) Text() string {
 	return fmt.Sprintf("%s was replaced by %s; send to %s from now on.", e.From, e.To, e.To)
+}
+
+// memberAddedEvent tells a team that an agent joined it with its own task.
+type memberAddedEvent struct {
+	Agent string `json:"agent"` // the new member's agent name
+	Task  string `json:"task"`  // the new member's task
+	Tier  Tier   `json:"tier"`  // the new member's tier: normal or worker
+}
+
+// Kind implements busEvent.
+func (e memberAddedEvent) Kind() MessageKind { return KindMemberAdded }
+
+// Text implements busEvent.
+func (e memberAddedEvent) Text() string {
+	return fmt.Sprintf("%s joined the team as %s (%s): the harness gives it the next item that is ready.", e.Agent, e.Task, e.Tier)
 }
 
 // EventFindingAdded announces a finding to the adding task's team.

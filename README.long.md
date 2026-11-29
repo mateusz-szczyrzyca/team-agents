@@ -1802,6 +1802,18 @@ A failed replacement restores membership, unread messages and receipt offsets to
 are rolled back under the bus lock before the next state load; internal `replacement-undo` backups do not change
 the state or message formats. The replacement lead can read the notice, and the moved member keeps its state.
 
+### `agentbus team-add`
+
+`agentbus team-add [--dir D] --team ID --agent NAME --member JSON` adds an agent to an open team as a new member
+with its own task. `--member` is one entry of the `members` map that `team-create` takes: `task`, `branch`,
+`worktree`, `tier`, `state` and, optionally, `provider`. The `agent` field is set from `--agent`. The team reads a
+`member_added` notice ("NAME joined the team as TASK (TIER): the harness gives it the next item that is ready."),
+which wakes a sleeping member with unread messages. The new member reads from that notice on: the messages written
+before its join are not its to read. The command prints `ADDED NAME` on stdout. A missing or finished team exits
+with status 3, an agent or task that is already a member with status 6, a missing argument or a `--member` JSON
+that does not decode with status 2. The `team-add` command does not change the state format: a team that has a
+new member is an ordinary team for an older `agentbus`, which rejects only the `member_added` kind.
+
 ## Development and tests
 
 [`AGENTS.md`](AGENTS.md) holds the rules for whoever changes this repository, human or agent.

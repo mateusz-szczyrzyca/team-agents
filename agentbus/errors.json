@@ -926,6 +926,33 @@
    ]
   },
   {
+   "type": "CmdTeamAdd",
+   "op": "team-add",
+   "what": "the subcommand team-add",
+   "causes": [
+    {
+     "name": "NoSuchTeam",
+     "class": "NotFound",
+     "doc": "nonexistent or finished team"
+    },
+    {
+     "name": "AlreadyMember",
+     "class": "Conflict",
+     "doc": "the agent or its task is already a member of the team"
+    },
+    {
+     "name": "MissingArgument",
+     "class": "InvalidArgument",
+     "doc": "the team, the agent or the member JSON is missing"
+    },
+    {
+     "name": "InvalidMember",
+     "class": "InvalidArgument",
+     "doc": "the member JSON does not decode"
+    }
+   ]
+  },
+  {
    "type": "CmdTeamReplace",
    "op": "team-replace",
    "what": "the subcommand team-replace",
