@@ -7,7 +7,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use agent_core::protocol::EventKind;
-use agent_core::state::{GateOutcome, GateRecord, GateTree};
+use agent_core::state::{GateOutcome, GateRecord, GateTree, QuestionState};
 use agent_runtime::run::WatchdogHold;
 use agent_runtime::store::Home;
 use tokio::task::JoinHandle;
@@ -149,12 +149,29 @@ impl Rig {
     /// A job of task `n` that runs `script`, and the client's end of its answer.
     fn job(&self, n: u32, script: &str, timeout: Duration) -> (GateJob, Answer) {
         let (reply, answer) = oneshot::channel();
+        let answered_at = std::fs::read_to_string(self.home.state_file())
+            .ok()
+            .and_then(|text| serde_json::from_str::<agent_core::state::State>(&text).ok())
+            .and_then(|state| {
+                state.find_task(&task(n)).and_then(|found| {
+                    found
+                        .member
+                        .questions()
+                        .iter()
+                        .filter_map(|q| match q.state() {
+                            QuestionState::Answered { at, .. } => Some(*at),
+                            QuestionState::Open => None,
+                        })
+                        .max()
+                })
+            });
         let job = GateJob {
             task: task(n),
             team: team_id(1),
             worktree: abs(&self.home.worktree_dir(&repo(), &task(n))),
             command: sh(script),
             timeout,
+            answered_at,
             cancel: self.shutdown.child_token(),
             hold: None,
             reply,
@@ -552,6 +569,7 @@ async fn a_gate_command_that_cannot_be_started_refuses_the_gate() {
             worktree: abs(&rig.home.worktree_dir(&repo(), &task(1))),
             command: CommandLine::try_from(vec!["/nonexistent/gate".to_owned()]).unwrap(),
             timeout: LONG,
+            answered_at: None,
             cancel: rig.shutdown.child_token(),
             hold: None,
             reply,
@@ -1653,4 +1671,109 @@ async fn a_process_the_test_run_of_a_gate_leaves_behind_in_a_group_of_its_own_do
 
     assert_eq!(record.result.outcome, GateOutcome::Passed, "{}", told(&record));
     assert!(free.success(), "the lock must be free once the gate is over");
+}
+
+#[test]
+fn a_failure_is_not_reused_after_an_answer() {
+    let failed = GateOutcome::Failed {
+        exit_code: std::num::NonZeroI32::new(1).expect("1 is not zero"),
+    };
+    let finished = crate::fixtures::at(100);
+    let rows = [
+        ("no answer: a failure is reused", failed, None, true),
+        (
+            "an answer before the failure: reused",
+            failed,
+            Some(crate::fixtures::at(50)),
+            true,
+        ),
+        (
+            "an answer at the moment the gate ended: run again",
+            failed,
+            Some(finished),
+            false,
+        ),
+        (
+            "an answer after the failure: run again",
+            failed,
+            Some(crate::fixtures::at(150)),
+            false,
+        ),
+        (
+            "a pass with an answer after it: reused",
+            GateOutcome::Passed,
+            Some(crate::fixtures::at(150)),
+            true,
+        ),
+    ];
+    for (what, outcome, answered_at, expected) in rows {
+        assert_eq!(answer_allows_reuse(outcome, answered_at, finished), expected, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_failure_after_an_answer_counts_from_one_again() {
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "echo tests failed; exit 3");
+
+    // Two failures in a row: the commit has reached the reuse threshold.
+    rig.clock.advance(time::Duration::seconds(1));
+    recorded(rig.ask(1, &script, LONG)).await;
+    rig.clock.advance(time::Duration::seconds(1));
+    let second = recorded(rig.ask(1, &script, LONG)).await;
+    assert_eq!(runs(&count), 2);
+    assert_eq!(
+        second.result.outcome,
+        GateOutcome::Failed {
+            exit_code: NonZeroI32::new(3).unwrap(),
+        }
+    );
+
+    // The human answers a question of task 1.
+    rig.clock.advance(time::Duration::seconds(1));
+    let answer_time = Timestamp::now(&rig.clock).unwrap();
+    let mut state = crate::fixtures::solo_state();
+    let (_, mut member) = state.find_task_mut(&task(1)).unwrap();
+    let questions_file = abs(&rig.home.tasks_dir().join(task(1).as_str()).join("questions-1.md"));
+    member
+        .ask_question(agent_core::state::Question::new(
+            std::num::NonZeroU32::new(1).unwrap(),
+            questions_file,
+            answer_time,
+        ))
+        .unwrap();
+    member
+        .answer_question(
+            std::num::NonZeroU32::new(1).unwrap(),
+            answer_time,
+            agent_core::state::AnsweredVia::Command,
+        )
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+
+    // The first gate after the answer runs because of the answer, and resets the failure streak to 1.
+    rig.clock.advance(time::Duration::seconds(1));
+    recorded(rig.ask(1, &script, LONG)).await;
+    assert_eq!(runs(&count), 3, "the gate after an answer must run again");
+
+    // The second gate after the answer also runs because failures counted from 1 again.
+    rig.clock.advance(time::Duration::seconds(1));
+    let fourth = recorded(rig.ask(1, &script, LONG)).await;
+    assert_eq!(
+        runs(&count),
+        4,
+        "the second failure after the answer must run because failure streak started at 1"
+    );
+
+    // The third gate after the answer is reused because it failed twice in a row after the answer.
+    rig.clock.advance(time::Duration::seconds(1));
+    let fifth = recorded(rig.ask(1, &script, LONG)).await;
+    assert_eq!(runs(&count), 4, "the fifth gate must not run");
+    assert_eq!(fifth.result.finished_at, fourth.result.finished_at);
+    let told = told(&fifth);
+    let note = told.lines().last().unwrap();
+    assert!(note.ends_with("once the human answers, the next gate runs."), "{told}");
 }

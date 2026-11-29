@@ -11,6 +11,7 @@ use std::time::Duration;
 use agent_core::config::{AbsolutePath, CommandLine};
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::protocol::{Failure, FailureKind, GateRequest, Reply};
+use agent_core::state::{QuestionState, Timestamp};
 use agent_runtime::process::error_chain;
 use agent_runtime::run::WatchdogHold;
 use tokio::sync::oneshot;
@@ -29,6 +30,8 @@ struct Planned {
     command: CommandLine,
     /// How long the command may run.
     timeout: Duration,
+    /// The newest answer of the human to a question of the task, when one was answered.
+    answered_at: Option<Timestamp>,
 }
 
 impl Owner {
@@ -59,6 +62,7 @@ impl Owner {
             worktree: planned.worktree,
             command: planned.command,
             timeout: planned.timeout,
+            answered_at: planned.answered_at,
             reply: service_reply,
         };
         if let Err(not_queued) = queue.enqueue(job) {
@@ -109,6 +113,7 @@ impl Owner {
             worktree: planned.worktree,
             command: planned.command,
             timeout: planned.timeout,
+            answered_at: planned.answered_at,
             reply: service_reply,
         };
         queue.enqueue(job).map_err(|not_queued| match not_queued {
@@ -185,11 +190,21 @@ impl Owner {
                 error_chain(&source)
             ),
         })?;
+        let answered_at = found
+            .member
+            .questions()
+            .iter()
+            .filter_map(|question| match question.state() {
+                QuestionState::Answered { at, .. } => Some(*at),
+                QuestionState::Open => None,
+            })
+            .max();
         Ok(Planned {
             team: found.team.id().clone(),
             worktree,
             command: configured.gate.clone(),
             timeout: configured.gate_timeout_minutes.as_duration(),
+            answered_at,
         })
     }
 

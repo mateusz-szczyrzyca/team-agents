@@ -74,6 +74,8 @@ pub(super) struct GateJob {
     pub(super) command: CommandLine,
     /// How long the command may run before it is stopped and the gate counts as failed.
     pub(super) timeout: Duration,
+    /// The newest answer of the human to a question of the task, when one was answered.
+    pub(super) answered_at: Option<Timestamp>,
     /// Cancelled when the task is stopped or paused or the daemon shuts down: a gate that runs is stopped, and one that
     /// waits is answered without running when its turn comes (it keeps its place in the queue until then); neither is
     /// recorded.
@@ -274,6 +276,19 @@ fn refused_by_busy_lock(outcome: GateOutcome) -> bool {
     matches!(outcome, GateOutcome::Failed { exit_code } if exit_code.get() == LOCK_BUSY_EXIT)
 }
 
+/// Whether a gate that ended with `outcome` at `finished_at` may be answered again without running, given the newest
+/// answer of the human to the task's questions (`answered_at`, `None` when there is none).
+fn answer_allows_reuse(outcome: GateOutcome, answered_at: Option<Timestamp>, finished_at: Timestamp) -> bool {
+    match outcome {
+        GateOutcome::Passed => true,
+        GateOutcome::Failed { .. } | GateOutcome::TimedOut => match answered_at {
+            None => true,
+            // An answer at the moment the gate ended is an answer to it: the failure is run again.
+            Some(at) => at < finished_at,
+        },
+    }
+}
+
 /// The last gate of a task that gated its commit (the tree was clean before and after it), as far as a gate asked again
 /// is concerned.
 struct LastGate {
@@ -390,7 +405,8 @@ impl Service {
                 source,
             })
             .inspect_err(|error| self.record_capture_loss_or_clock(job, started_at.as_ref().ok().copied(), error))?;
-        if let Some(last) = self.reusable(job, &before) {
+        let answered_at = job.answered_at;
+        if let Some(last) = self.reusable(job, &before, answered_at) {
             let (record, failures) = (last.record.clone(), last.failures);
             return self.reuse(job, record, failures).await;
         }
@@ -447,7 +463,7 @@ impl Service {
                 task: job.task.clone(),
                 source,
             })?;
-        self.remember(job, &record);
+        self.remember(job, &record, answered_at);
         self.announce(job, &record);
         Ok(record)
     }
@@ -455,24 +471,34 @@ impl Service {
     /// The last gate of `job`'s task, when `job` is answered with it without running: the worktree is clean at the
     /// commit that gate gated, the command is the same, and the gate passed or failed there [`FAILED_RUNS_PER_COMMIT`]
     /// times in a row.
-    fn reusable(&self, job: &GateJob, before: &Inspected) -> Option<&LastGate> {
+    fn reusable(&self, job: &GateJob, before: &Inspected, answered_at: Option<Timestamp>) -> Option<&LastGate> {
         let last = self.last.get(&job.task)?;
         let same = before.tree == GateTree::Clean && last.head == before.head && last.command == job.command;
         let settled = last.record.result.outcome == GateOutcome::Passed || last.failures >= FAILED_RUNS_PER_COMMIT;
-        (same && settled).then_some(last)
+        let allowed = answer_allows_reuse(last.record.result.outcome, answered_at, last.record.result.finished_at);
+        (same && settled && allowed).then_some(last)
     }
 
     /// Keeps `record` of a gate of `job` that ran, when it gated its commit: a gate that did not (the tree was not
     /// clean, or the busy test lock refused it with [`LOCK_BUSY_EXIT`]) tells nothing about the commit, and the gate
     /// before it is kept.
-    fn remember(&mut self, job: &GateJob, record: &GateRecord) {
+    fn remember(&mut self, job: &GateJob, record: &GateRecord, answered_at: Option<Timestamp>) {
         if record.tree != GateTree::Clean || refused_by_busy_lock(record.result.outcome) {
             return;
         }
         let failures = match record.result.outcome {
             GateOutcome::Passed => 0,
+            // A failure after an answer of the human counts from 1: the failures before it are not reused any more.
             GateOutcome::Failed { .. } | GateOutcome::TimedOut => match self.last.get(&job.task) {
-                Some(last) if last.head == record.result.head && last.command == job.command => {
+                Some(last)
+                    if last.head == record.result.head
+                        && last.command == job.command
+                        && answer_allows_reuse(
+                            last.record.result.outcome,
+                            answered_at,
+                            last.record.result.finished_at,
+                        ) =>
+                {
                     last.failures.saturating_add(1)
                 }
                 Some(_) | None => 1,
@@ -502,7 +528,7 @@ impl Service {
             )
         } else {
             format!(
-                "gate: not run again: it failed {failures} times in a row on commit {head} with the same command, and the tree has not changed since; the output above is the last one's. Fix the cause and commit, or, when the failure is not caused by your change (a flaky test, a broken tool), say so in your questions file and wait for the answer."
+                "gate: not run again: it failed {failures} times in a row on commit {head} with the same command, and the tree has not changed since; the output above is the last one's. Fix the cause and commit, or, when the failure is not caused by your change (a flaky test, a broken tool), say so in your questions file; once the human answers, the next gate runs."
             )
         };
         let earlier = record.result.log.as_path();
