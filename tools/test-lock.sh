@@ -171,11 +171,10 @@ acquire() {
     fi
     if [[ -z $WAIT ]]; then
       n=$(waiters | wc -l)
+      printf '%s\n  holder: %s; taken for hung after %s min without CPU for %s s, or after %s min\n' \
+        "$MESSAGE" "$(holder)" "$STALE_MIN" "$IDLE_SEC" "$MAX_MIN" >&2
       if ((n > 0)); then
-        printf '%s\n  %s waiting in line for it\n' "$MESSAGE" "$n" >&2
-      else
-        printf '%s\n  holder: %s; taken for hung after %s min without CPU for %s s, or after %s min\n' \
-          "$MESSAGE" "$(holder)" "$STALE_MIN" "$IDLE_SEC" "$MAX_MIN" >&2
+        printf '  %s waiting in line for it\n' "$n" >&2
       fi
       exit "$EXIT_BUSY"
     fi
