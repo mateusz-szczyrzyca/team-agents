@@ -829,6 +829,7 @@ fn a_legacy_fix_is_delivered_after_another_prs_later_run() {
     )
     .unwrap();
     let (_, mut member) = team.find_mut(&task(1)).unwrap();
+    member.transition(TaskStatus::Queued).unwrap();
     member.transition(TaskStatus::Running).unwrap();
     member
         .end_run(
