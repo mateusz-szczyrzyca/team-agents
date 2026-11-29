@@ -166,10 +166,8 @@ fn an_add_request_round_trips_with_its_field_names() {
     let extra = serde_json::json!({
         "command": "add", "round": "round-20261120-144101-r7q2", "agent": "claude-9", "task": "task-20261120-144101-r7q2"
     });
-    assert!(
-        serde_json::from_value::<Command>(extra).is_err(),
-        "an unknown field is refused"
-    );
+    let err = serde_json::from_value::<Command>(extra).expect_err("an unknown field is refused");
+    assert_eq!(err.classify(), serde_json::error::Category::Data);
 }
 
 #[test]
