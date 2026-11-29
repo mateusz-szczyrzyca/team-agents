@@ -141,7 +141,20 @@ impl Owner {
             .find_task(task)
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
         let agent = found.member.agent().name();
-        let Some(target) = target_branch(found.team.items().iter().map(ItemProgress::phase), agent).cloned() else {
+        let fix = agent_core::decide::fix::current_fix(found.team, agent)
+            .and_then(|id| found.team.item(id))
+            .and_then(|item| match item.phase() {
+                agent_core::state::ItemPhase::Fixing { branch, .. } => Some(branch),
+                agent_core::state::ItemPhase::Pending
+                | agent_core::state::ItemPhase::InProgress { .. }
+                | agent_core::state::ItemPhase::InReview { .. }
+                | agent_core::state::ItemPhase::Approved { .. }
+                | agent_core::state::ItemPhase::Done { .. } => None,
+            });
+        let Some(target) = fix
+            .or_else(|| target_branch(found.team.items().iter().map(ItemProgress::phase), agent))
+            .cloned()
+        else {
             return Ok(());
         };
         let team = found.team.id().clone();

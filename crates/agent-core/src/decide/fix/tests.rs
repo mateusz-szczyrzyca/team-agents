@@ -85,3 +85,68 @@ fn a_lead_run_is_judged_only_when_it_started_after_the_verdict() {
         assert_eq!(response_of(lead, verdict_at), want, "{name}");
     }
 }
+
+/// Item, holder, pull request and request time for one selection case.
+type FixRequest<'a> = (&'a str, &'a str, u32, u32);
+
+/// Requests and the expected selected item.
+type FixCase<'a> = (&'a [FixRequest<'a>], Option<&'a str>);
+
+/// A team with the supplied fix requests; direct item transitions keep the selection fixture independent of scheduling.
+fn fixing_team(requests: &[FixRequest<'_>]) -> crate::state::Team {
+    use crate::state::fixtures::{agent, at, item, pr, review, team};
+    use crate::state::{ItemPhase, ReviewOutcome};
+    let mut team = team(30);
+    for &(id, holder, number, requested) in requests {
+        let pull = pr(number);
+        let mut progress = team.item_mut(item(id)).unwrap();
+        progress
+            .advance(ItemPhase::InProgress {
+                assignee: agent(holder),
+                branch: pull.branch.clone(),
+            })
+            .unwrap();
+        let mut asked = review(
+            "inv-opus",
+            4,
+            ReviewOutcome::Submitted {
+                verdict: crate::status::ReviewVerdict::RequestChanges,
+                at: at(requested + 1),
+            },
+        );
+        asked.requested_at = at(requested);
+        progress
+            .advance(ItemPhase::InReview {
+                pr: pull.clone(),
+                reviews: vec![asked],
+            })
+            .unwrap();
+        progress
+            .advance(ItemPhase::Fixing {
+                assignee: agent(holder),
+                branch: pull.branch.clone(),
+                pr: pull,
+            })
+            .unwrap();
+    }
+    team
+}
+
+#[test]
+fn current_fix_picks_the_oldest_request_then_the_lower_pr() {
+    let cases: &[FixCase<'_>] = &[
+        (&[], None),
+        (&[("1.2", "codex-1", 7, 20)], Some("1.2")),
+        (&[("1.2", "codex-1", 7, 30), ("2.1", "codex-1", 9, 20)], Some("2.1")),
+        (&[("1.2", "codex-1", 9, 20), ("2.1", "codex-1", 7, 20)], Some("2.1")),
+        (&[("1.2", "worker-1", 1, 10), ("2.1", "codex-1", 9, 20)], Some("2.1")),
+    ];
+    for &(requests, expected) in cases {
+        let team = fixing_team(requests);
+        assert_eq!(
+            current_fix(&team, "codex-1"),
+            expected.map(|id| id.parse().unwrap()),
+            "{requests:?}"
+        );
+    }
+}

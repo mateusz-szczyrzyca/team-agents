@@ -1208,15 +1208,27 @@ An unchanged tip can still enter verification when every blocker is explained or
 Legacy unanswered blockers require a committed fix too.
 
 The first run of the lead after a verdict with findings gets the full text of every open finding, with its number, its
-reviewer and its level, and the same text is written to `fix-pass-<n>-findings.md` in the lead's task directory; the line
-that says the pass is still open and the request to correct a response name that file, so a lead that has lost the text
-reads it again instead of asking you. A lead's response is judged only when it was given in a run that started at or
+reviewer and its level. Before each fix run the harness writes the findings to
+`fix-pass-<n>-pr<pr>-findings.md` in the lead's task directory, where `<n>` is the completed review pass
+whose findings it names. Open-pass prompts and response corrections name that file and include the full text
+of the findings they name. Corrections saved by an older daemon also receive the current findings' full text
+when the task resumes. A reader falls back to the old `fix-pass-<n>-findings.md` name when the new file
+is absent. A lead's response is judged only when it was given in a run that started at or
 after the verdict, never a message from before the review. Before a fix pass the harness switches the task's worktree to the item's branch when the tree is clean (no change to a tracked file, nothing staged), and otherwise tells the lead to commit its changes and switch itself. An item's pull request is always pushed from the tip of the item's own branch, never from the branch of another item that the worktree has out (work the lead did on a detached `HEAD` or on a branch of its own, going on from the item, is still the item's work); when the worktree has another branch out and no gate has passed at that tip, nothing is pushed and the lead is sent back to switch to the branch and run `agent gate`.
 
 An ordinary item assigned to the coordinator opens its pull request from its item branch
 (`agents/<lead>/<task>-<item>`), including after earlier items merged from the task branch. Member work
 is published from the coordinator's integration branch. Split parts and returned deliveries keep their
 separate publication branches.
+
+A lead with several pull requests needing fixes works on one at a time: the oldest request in the latest
+fix pass comes first, with the lower pull request number breaking a tie. Its prompt, worktree branch,
+response and publication all concern that pull request. The lead's unrelated items in progress wait for
+that fix to return to review or end before publication. Other pull requests remain in their fix passes without
+being sent back for missing commits. When the current pull request returns to review or ends, the next
+fix pass is delivered, even if its request arrived before the lead's last run, including for older fix passes
+without a verification ledger. A run's response remains tied to the pull request named when it started;
+merging that pull request during the run never assigns its response to the next waiting pull request.
 
 An idle open round's line in `agent status` and `agent status <round>` names what it waits for: a harness gate,
 a review, a free independent investigator (for a review, a second opinion or the replacement of a reviewer that cannot
@@ -1430,6 +1442,18 @@ wait for the answer). A gate that the busy test lock still refused (a gate comma
 answer as `checks_decided` with `outcome` `gate_reused`, the `head`, the `gate` it repeats (`passed`, `failed` or
 `timed_out`) and the `failures` in a row. The daemon remembers the last gates in memory only: after a restart of the
 daemon the first gate of each task runs again. Details: [`docs/architecture.md`](docs/architecture.md), "The gate".
+
+While other teams work, run single tests with `make test-one`, not with a plain `cargo test`: the plain command runs
+beside a gate without the machine's test lock and adds the load that fails it.
+
+```sh
+make test-one CRATE=agent-core TEST=prompt     # cargo test -p agent-core --all-features --locked prompt, under the lock
+GATE_WAIT=1 make test-one CRATE=agent          # waits in line for the lock instead of being refused
+```
+
+`CRATE` is required (without it the target prints `usage: make test-one CRATE=<crate> [TEST=<filter>]` and fails);
+`TEST` is a `cargo test` filter. A busy lock refuses with the message "another tests are running now": the lock script exits with 75, and `make` reports
+it as `Error 75` and exits with 2 itself.
 
 ### Compatibility and upgrades
 
