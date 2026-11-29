@@ -527,7 +527,7 @@ impl Owner {
     }
 
     /// One look at `team`.
-    async fn look_after(&mut self, team: &TeamId) -> Result<(), OwnerError> {
+    pub(super) async fn look_after(&mut self, team: &TeamId) -> Result<(), OwnerError> {
         if self.closed.contains(team) || self.parts.state.team(team).is_none() {
             return Ok(());
         }
