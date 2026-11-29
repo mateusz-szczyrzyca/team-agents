@@ -8,12 +8,12 @@ import (
 // addedMemberJSON is a complete member record for team-add, as team-create's members map holds it.
 const addedMemberJSON = `{"task":"task-N","branch":"agents/new","worktree":"/tmp/new","tier":"normal","state":"active","provider":"anthropic"}`
 
-// memberSnapshot copies the members of a team by agent name, for whole-value comparisons.
-func memberSnapshot(t *testing.T, b *Bus, team string) map[string]TeamMember {
+// memberSnapshot copies the members of team T by agent name, for whole-value comparisons.
+func memberSnapshot(t *testing.T, b *Bus) map[string]TeamMember {
 	t.Helper()
 	out := map[string]TeamMember{}
 	st := replacementState(t, b)
-	for name, m := range st.Teams[team].Members {
+	for name, m := range st.Teams["T"].Members {
 		out[name] = *m
 	}
 	return out
@@ -63,7 +63,7 @@ func TestTeamAddRefusals(t *testing.T) {
 		failsWith(t, CmdTeamAddInvalidMember)(teamAdd(b, "T", "N", `{"task":"task-N","tier":"gold","state":"active"}`))
 	})
 	t.Run("refusals leave the team and the messages unchanged", func(t *testing.T) {
-		if got := len(memberSnapshot(t, b, "T")); got != 2 {
+		if got := len(memberSnapshot(t, b)); got != 2 {
 			t.Fatalf("a refused add changed the team: %d members, want 2", got)
 		}
 		if got := len(addedMessages(t, b)); got != 0 {
@@ -75,7 +75,7 @@ func TestTeamAddRefusals(t *testing.T) {
 func TestTeamAddAddsMember(t *testing.T) {
 	b := newBus(t)
 	createTeam(t, b, "T", map[string][3]string{"L": {"normal", "", "active"}, "M": {"normal", "openai", "active"}})
-	before := memberSnapshot(t, b, "T")
+	before := memberSnapshot(t, b)
 
 	out, err := teamAdd(b, "T", "N", addedMemberJSON)
 	if err != nil {
@@ -85,7 +85,7 @@ func TestTeamAddAddsMember(t *testing.T) {
 		t.Fatalf("output %q, want %q", out, "ADDED N")
 	}
 
-	after := memberSnapshot(t, b, "T")
+	after := memberSnapshot(t, b)
 	if len(after) != 3 {
 		t.Fatalf("team has %d members, want 3", len(after))
 	}
@@ -143,12 +143,12 @@ func TestTeamAddNewMemberDoesNotReadBeforeItsJoin(t *testing.T) {
 func TestTeamAddSameTaskIsAlreadyMember(t *testing.T) {
 	b := newBus(t)
 	createTeam(t, b, "T", map[string][3]string{"L": {"normal", "", "active"}, "M": {"normal", "openai", "active"}})
-	before := memberSnapshot(t, b, "T")
+	before := memberSnapshot(t, b)
 
 	// A different agent name with the task of the existing member M: only the task check refuses it.
 	failsWith(t, CmdTeamAddAlreadyMember)(teamAdd(b, "T", "N", `{"task":"task-M","branch":"agents/x","worktree":"/tmp/x","tier":"normal","state":"active"}`))
 
-	after := memberSnapshot(t, b, "T")
+	after := memberSnapshot(t, b)
 	if len(after) != len(before) || after["M"] != before["M"] {
 		t.Fatalf("a refused add changed the team: %+v became %+v", before, after)
 	}
@@ -159,7 +159,7 @@ func TestTeamAddMissingMemberIsMissingArgument(t *testing.T) {
 	createTeam(t, b, "T", map[string][3]string{"L": {"normal", "", "active"}})
 
 	failsWith(t, CmdTeamAddMissingArgument)(teamAdd(b, "T", "N", ""))
-	if got := len(memberSnapshot(t, b, "T")); got != 1 {
+	if got := len(memberSnapshot(t, b)); got != 1 {
 		t.Fatalf("a refused add changed the team: %d members, want 1", got)
 	}
 }
