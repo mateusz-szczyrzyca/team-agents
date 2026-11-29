@@ -112,6 +112,8 @@ pub enum Command {
     Remove(RemoveRequest),
     /// Change the agent holding a task.
     Swap(SwapRequest),
+    /// Add an agent to the team that owns an open round, as a member with a task of its own.
+    Add(AddRequest),
 }
 
 /// The task, the team or the round a command is about.
@@ -206,6 +208,16 @@ pub struct SwapRequest {
     /// The task to swap.
     pub task: TaskId,
     /// The agent to give the task to.
+    pub agent: AgentName,
+}
+
+/// `add`: add an agent to the team that owns an open round.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddRequest {
+    /// The open round whose team gets the agent.
+    pub round: RoundId,
+    /// The agent to add: configured, and free.
     pub agent: AgentName,
 }
 

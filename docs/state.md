@@ -337,6 +337,11 @@ it.
 **A solo task is a team of one.** Every unit of work is a `Team`; the solo agent is its only member, with the role
 `solo`. One code path serves both.
 
+`agent add` can grow a crew after its formation. A team takes the new member at the end of `members`. A solo task
+becomes a team in place: its agent becomes the `coordinator` of a team whose only member is the new agent, and the
+task ID, worktree, branch, round, runs and session stay the same. No field records the change: the roles come from the
+places in the crew, so a state written with a grown solo team is an ordinary team, and an older daemon reads it as one.
+
 #### `Team`
 
 `idle_watch` is optional in schema 14. When present it holds `last_activity` (a timestamp), `heads` (local branch

@@ -275,6 +275,13 @@ pub enum CrewError {
     },
 }
 
+/// What [`Crew::add_member`] did to the crew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrewGrown {
+    /// Whether the crew was one agent alone, which is now the coordinator of the team it became.
+    pub became_coordinator: bool,
+}
+
 impl Crew {
     /// One agent alone: a normal agent or an investigator.
     ///
@@ -300,6 +307,43 @@ impl Crew {
             members,
             workers,
         })
+    }
+
+    /// Adds `member` to the crew: appended to the members of a team, or, for one agent alone, the agent becomes the
+    /// coordinator of a team with `member` as its only member.
+    ///
+    /// # Errors
+    /// [`CrewError`] when the member is of the wrong tier, or its name or task is already in the crew; the crew is then
+    /// left as it was.
+    pub fn add_member(&mut self, member: Member) -> Result<CrewGrown, CrewError> {
+        let (shape, became_coordinator) = match self.shape.clone() {
+            Shape::Solo { member: coordinator } => (
+                Shape::Team {
+                    coordinator,
+                    members: vec![member],
+                    workers: Vec::new(),
+                },
+                true,
+            ),
+            Shape::Team {
+                coordinator,
+                mut members,
+                workers,
+            } => {
+                members.push(member);
+                (
+                    Shape::Team {
+                        coordinator,
+                        members,
+                        workers,
+                    },
+                    false,
+                )
+            }
+        };
+        // The checks run on the grown shape: a refused member leaves `self` as it was.
+        *self = Self::try_from(shape)?;
+        Ok(CrewGrown { became_coordinator })
     }
 
     /// The coordinator; `None` for one agent alone.
@@ -1738,3 +1782,7 @@ mod tests {
 #[cfg(test)]
 #[path = "team/allowances_tests.rs"]
 mod allowances_tests;
+
+#[cfg(test)]
+#[path = "team/add_tests.rs"]
+mod add_tests;
