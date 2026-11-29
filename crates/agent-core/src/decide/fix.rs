@@ -109,5 +109,30 @@ pub fn response_of(run: Option<LeadRun>, verdict_at: Option<Timestamp>) -> Respo
     }
 }
 
+/// The item whose latest fix request is oldest for `agent`, breaking ties by pull-request number.
+#[must_use]
+pub fn current_fix(team: &crate::state::Team, agent: &str) -> Option<crate::ids::ItemId> {
+    team.items()
+        .iter()
+        .filter_map(|item| {
+            let crate::state::ItemPhase::Fixing { assignee, pr, .. } = item.phase() else {
+                return None;
+            };
+            if assignee.as_str() != agent {
+                return None;
+            }
+            let requested = item
+                .fix_passes()
+                .last()?
+                .requested_by
+                .iter()
+                .map(|review| review.requested_at)
+                .min()?;
+            Some((requested, pr.number, item.id()))
+        })
+        .min_by_key(|(requested, pr, _)| (*requested, *pr))
+        .map(|(_, _, item)| item)
+}
+
 #[cfg(test)]
 mod tests;

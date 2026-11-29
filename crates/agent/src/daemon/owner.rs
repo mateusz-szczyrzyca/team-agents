@@ -214,6 +214,9 @@ pub(crate) enum OwnerError {
     /// A delivery claim cannot be recorded or its refusal rendered.
     #[error(transparent)]
     Delivery(#[from] rounds::DeliveryDaemonError),
+    /// Findings could not be retained before a correction run.
+    #[error("cannot prepare fix response findings")]
+    FixFindings(#[source] rounds::SectionError),
     /// A fix response correction cannot be rendered.
     #[error("cannot render fix response correction")]
     FixResponse(#[from] rounds::ResponseTextError),
@@ -1829,11 +1832,25 @@ impl Owner {
     }
 
     /// Retains the lead's bounded fix response alongside its verification context.
-    fn remember_fix_message(&mut self, located: &Located, message: Option<&str>) -> Result<(), OwnerError> {
+    fn remember_fix_message(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        message: Option<&str>,
+    ) -> Result<(), OwnerError> {
         if let Some(message) = message
             && let Some(mut team) = self.parts.state.team_mut(&located.team)
         {
-            let ids: Vec<_> = team.items().iter().map(agent_core::state::ItemProgress::id).collect();
+            let current = team
+                .find(task)
+                .and_then(|(_, member)| member.runs().last())
+                .and_then(|run| super::merge::fix_run_pull(&team, run));
+            let ids: Vec<_> = team
+                .items()
+                .iter()
+                .filter(|item| super::merge::pull_of(item).is_some_and(|pr| Some(pr) == current))
+                .map(agent_core::state::ItemProgress::id)
+                .collect();
             for id in ids {
                 let mut item = team.item_mut(id).ok_or_else(|| OwnerError::LostItem {
                     team: located.team.clone(),
@@ -1857,7 +1874,7 @@ impl Owner {
         let located = self.locate(task)?;
         self.keep_plan_out_of_delivery(task, &located).await;
         self.attach_session(task, run.session.clone())?;
-        self.remember_fix_message(&located, run.final_message.as_deref())?;
+        self.remember_fix_message(task, &located, run.final_message.as_deref())?;
         let settled = settle(
             located.role,
             &run.classified.end,

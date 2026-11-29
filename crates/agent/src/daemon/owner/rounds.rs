@@ -1109,6 +1109,10 @@ mod split_refusal_tests;
 mod fix_pass_findings_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/fix_pass_files.rs"]
+mod fix_pass_files_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/item_branch.rs"]
 mod item_branch_tests;
 

@@ -29,6 +29,11 @@ pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Res
         .find_task(task)
         .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
     let (team, role, member) = (found.team, found.role, found.member);
+    if let Some(item) = agent_core::decide::fix::current_fix(team, member.agent().name())
+        && let Some(round) = team.round_of(item)
+    {
+        return Ok(vec![round.id().clone()]);
+    }
     let previous: Vec<RoundId> = member
         .runs()
         .last()
