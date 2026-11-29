@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -136,5 +137,56 @@ func TestTeamAddNewMemberDoesNotReadBeforeItsJoin(t *testing.T) {
 	st := replacementState(t, b)
 	if got := st.Cursors[messageCursor("N", "T")]; got != int64(added[0].ID) {
 		t.Fatalf("new member's cursor %d, want the join notice %d (not the message before it, %d)", got, added[0].ID, older.ID)
+	}
+}
+
+func TestTeamAddSameTaskIsAlreadyMember(t *testing.T) {
+	b := newBus(t)
+	createTeam(t, b, "T", map[string][3]string{"L": {"normal", "", "active"}, "M": {"normal", "openai", "active"}})
+	before := memberSnapshot(t, b, "T")
+
+	// A different agent name with the task of the existing member M: only the task check refuses it.
+	failsWith(t, CmdTeamAddAlreadyMember)(teamAdd(b, "T", "N", `{"task":"task-M","branch":"agents/x","worktree":"/tmp/x","tier":"normal","state":"active"}`))
+
+	after := memberSnapshot(t, b, "T")
+	if len(after) != len(before) || after["M"] != before["M"] {
+		t.Fatalf("a refused add changed the team: %+v became %+v", before, after)
+	}
+}
+
+func TestTeamAddMissingMemberIsMissingArgument(t *testing.T) {
+	b := newBus(t)
+	createTeam(t, b, "T", map[string][3]string{"L": {"normal", "", "active"}})
+
+	failsWith(t, CmdTeamAddMissingArgument)(teamAdd(b, "T", "N", ""))
+	if got := len(memberSnapshot(t, b, "T")); got != 1 {
+		t.Fatalf("a refused add changed the team: %d members, want 1", got)
+	}
+}
+
+func TestTeamAddEachOldMemberReadsOneNotice(t *testing.T) {
+	b := newBus(t)
+	createTeam(t, b, "T", map[string][3]string{"L": {"normal", "", "active"}, "M": {"normal", "openai", "active"}})
+
+	if _, err := teamAdd(b, "T", "N", addedMemberJSON); err != nil {
+		t.Fatal(err)
+	}
+
+	const notice = "joined the team as task-N"
+	for _, reader := range []string{"L", "M"} {
+		out, err := server(b, reader, inTeam("T")).read(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(out, notice); got != 1 {
+			t.Fatalf("%s read %d join notices, want 1:\n%s", reader, got, out)
+		}
+	}
+	out, err := server(b, "N", inTeam("T")).read(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, notice) {
+		t.Fatalf("the new member read its own join notice:\n%s", out)
 	}
 }

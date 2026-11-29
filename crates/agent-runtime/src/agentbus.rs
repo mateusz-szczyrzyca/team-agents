@@ -2847,4 +2847,21 @@ mod tests {
             }
         ));
     }
+
+    #[test]
+    fn team_add_rejects_another_agent_in_the_added_line() {
+        let agent: AgentName = "deepseek-1".parse().unwrap();
+        let captured = captured(exited(0), b"ADDED claude-1\n", b"");
+
+        let result = outcome(BusCommand::TeamAdd, captured).unwrap();
+
+        let err = parse_team_added(BusCommand::TeamAdd, &result, &agent).unwrap_err();
+        assert!(matches!(
+            err,
+            AgentBusError::Unexpected {
+                command: BusCommand::TeamAdd,
+                ..
+            }
+        ));
+    }
 }
