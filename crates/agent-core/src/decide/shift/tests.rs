@@ -349,6 +349,77 @@ fn the_leads_own_newer_round_without_pr_still_blocks_the_shift() {
     assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::NotDue);
 }
 
+/// The lead's item 1.2 has a PR when `lead_pull_request` is set; a newer round 2 for item 2.1 is being fixed by
+/// `assignee` after a review asked for changes, and the lead's run records both rounds.
+fn lead_with_a_newer_round_fixed_by(assignee: &str, lead_pull_request: bool) -> State {
+    let mut state = setup(false, lead_pull_request);
+    state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .end_run(at(0), RunEnd::Stopped)
+        .unwrap();
+    let mut team = state.team_mut(&team_id(1)).unwrap();
+    team.open_round(round_id(2), Some(item("2.1")), at(0)).unwrap();
+    let pull = pr(8);
+    let mut progress = team.item_mut(item("2.1")).unwrap();
+    progress
+        .advance(ItemPhase::InProgress {
+            assignee: agent(assignee),
+            branch: pull.branch.clone(),
+        })
+        .unwrap();
+    progress
+        .advance(ItemPhase::InReview {
+            pr: pull.clone(),
+            reviews: vec![review(
+                "inv-codex",
+                21,
+                crate::state::ReviewOutcome::Submitted {
+                    verdict: crate::status::ReviewVerdict::RequestChanges,
+                    at: at(30),
+                },
+            )],
+        })
+        .unwrap();
+    progress
+        .advance(ItemPhase::Fixing {
+            assignee: agent(assignee),
+            branch: pull.branch.clone(),
+            pr: pull,
+        })
+        .unwrap();
+    team.begin_run(
+        &task(1),
+        NewRun {
+            id: run(10),
+            at: at(0),
+            session: None,
+            rounds: vec![round_id(1), round_id(2)],
+        },
+    )
+    .unwrap();
+    state
+}
+
+#[test]
+fn a_members_newer_round_being_fixed_does_not_stand_for_the_leads_round_without_pr() {
+    let state = lead_with_a_newer_round_fixed_by("claude-1", false);
+    assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::NotDue);
+}
+
+#[test]
+fn a_coordinators_reviewed_pr_is_due_while_a_member_fixes_a_newer_round() {
+    let state = lead_with_a_newer_round_fixed_by("claude-1", true);
+    assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::To(agent("claude-1")));
+}
+
+#[test]
+fn the_leads_own_newer_round_being_fixed_counts_as_its_pull_request() {
+    let state = lead_with_a_newer_round_fixed_by("codex-1", false);
+    assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::To(agent("claude-1")));
+}
+
 #[test]
 fn format_span_formats_hours_and_minutes_correctly() {
     use super::format_span;
