@@ -4,8 +4,9 @@
 #   make tools   installs the pinned linters (golangci-lint, staticcheck, shellcheck) into ~/.local/bin
 #   make lint    every static check and the Rust gate (also the CI entry point); fails when a tool is missing
 #   make test    unit tests: Go (agentbus) and the Rust workspace
+#   make test-one CRATE=<crate> [TEST=<filter>]   the tests of one crate, or one filter, under the test lock
 #   make rust    the Rust workspace's checks: fmt, clippy -D warnings, tests, docs (docs/architecture.md)
-.PHONY: gate gate-full test unit-go unit-bats lint lint-go lint-shell lint-docs tools build generate check-generated rust
+.PHONY: gate gate-full test test-one unit-go unit-bats lint lint-go lint-shell lint-docs tools build generate check-generated rust
 
 # Go modules of this repository (each has its own go.mod): the bus the agents talk to, and the tools that check it.
 GO_MODULES := agentbus tools/doccheck tools/errgen
@@ -21,6 +22,12 @@ TEST_LOCK = tools/test-lock.sh $@
 
 test:
 	@$(TEST_LOCK) $(MAKE) --no-print-directory unit-go rust
+
+# One crate's tests, or the ones a filter names, under the test lock: a plain `cargo test` runs beside a gate without it
+# and adds the load that fails the gate. CRATE is required; TEST is a cargo test filter. GATE_WAIT=1 waits in line.
+test-one:
+	@test -n "$(CRATE)" || { echo "usage: make test-one CRATE=<crate> [TEST=<filter>]" >&2; exit 2; }
+	@$(TEST_LOCK) cargo test -p $(CRATE) --all-features --locked $(TEST)
 
 unit-go:
 	@$(TEST_LOCK) bash -c 'set -e; for m in agentbus; do (cd $$m && go vet ./... && go test ./...); done'

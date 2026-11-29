@@ -1443,6 +1443,18 @@ answer as `checks_decided` with `outcome` `gate_reused`, the `head`, the `gate` 
 `timed_out`) and the `failures` in a row. The daemon remembers the last gates in memory only: after a restart of the
 daemon the first gate of each task runs again. Details: [`docs/architecture.md`](docs/architecture.md), "The gate".
 
+While other teams work, run single tests with `make test-one`, not with a plain `cargo test`: the plain command runs
+beside a gate without the machine's test lock and adds the load that fails it.
+
+```sh
+make test-one CRATE=agent-core TEST=prompt     # cargo test -p agent-core --all-features --locked prompt, under the lock
+GATE_WAIT=1 make test-one CRATE=agent          # waits in line for the lock instead of being refused
+```
+
+`CRATE` is required (without it the target prints `usage: make test-one CRATE=<crate> [TEST=<filter>]` and fails);
+`TEST` is a `cargo test` filter. A busy lock refuses with the message "another tests are running now": the lock script exits with 75, and `make` reports
+it as `Error 75` and exits with 2 itself.
+
 ### Compatibility and upgrades
 
 Each version reads what an older one wrote: the state (`state.json`, schema 15 now) is migrated when the daemon loads
