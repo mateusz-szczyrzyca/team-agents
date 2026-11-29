@@ -23,7 +23,9 @@ use agent_core::history::{EventRecord, HistoryEvent, LostCause, LostKind, Record
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::protocol::{Event, EventKind, Failure, FailureKind, Reply};
-use agent_core::state::{CommitId, GateOutcome, GateRecord, GateResult, GateTree, InvalidTimestamp, Timestamp};
+use agent_core::state::{
+    CommitId, GateOutcome, GateRecord, GateResult, GateTree, InvalidTimestamp, QuestionState, Timestamp,
+};
 use agent_runtime::clock::SharedClock;
 use agent_runtime::git::{CommitIdentity, Git, GitError, MergeState, Revision, TreeState};
 use agent_runtime::history::{CaptureKind, History, log_outside_call};
@@ -220,6 +222,15 @@ enum GateError {
         /// What the store said.
         source: StoreError,
     },
+    /// The state cannot be read, so the answers of the human to the task's questions are unknown and the gate is not
+    /// decided.
+    #[error("cannot read the state to find the answers to the questions of task {task}")]
+    State {
+        /// The task.
+        task: TaskId,
+        /// What the store said.
+        source: StoreError,
+    },
 }
 
 impl GateError {
@@ -237,7 +248,8 @@ impl GateError {
             | Self::GitAfter { .. }
             | Self::Supervise { .. }
             | Self::Clock(_)
-            | Self::Record { .. } => FailureKind::Internal,
+            | Self::Record { .. }
+            | Self::State { .. } => FailureKind::Internal,
         };
         Failure {
             kind,
@@ -276,10 +288,6 @@ fn refused_by_busy_lock(outcome: GateOutcome) -> bool {
 
 /// Whether a gate that ended with `outcome` at `finished_at` may be answered again without running, given the newest
 /// answer of the human to the task's questions (`answered_at`, `None` when there is none).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the reuse of the last gate by the next step of the plan")
-)]
 fn answer_allows_reuse(outcome: GateOutcome, answered_at: Option<Timestamp>, finished_at: Timestamp) -> bool {
     match outcome {
         GateOutcome::Passed => true,
@@ -407,7 +415,8 @@ impl Service {
                 source,
             })
             .inspect_err(|error| self.record_capture_loss_or_clock(job, started_at.as_ref().ok().copied(), error))?;
-        if let Some(last) = self.reusable(job, &before) {
+        let answered_at = self.answered_at(job).await?;
+        if let Some(last) = self.reusable(job, &before, answered_at) {
             let (record, failures) = (last.record.clone(), last.failures);
             return self.reuse(job, record, failures).await;
         }
@@ -464,7 +473,7 @@ impl Service {
                 task: job.task.clone(),
                 source,
             })?;
-        self.remember(job, &record);
+        self.remember(job, &record, answered_at);
         self.announce(job, &record);
         Ok(record)
     }
@@ -472,24 +481,50 @@ impl Service {
     /// The last gate of `job`'s task, when `job` is answered with it without running: the worktree is clean at the
     /// commit that gate gated, the command is the same, and the gate passed or failed there [`FAILED_RUNS_PER_COMMIT`]
     /// times in a row.
-    fn reusable(&self, job: &GateJob, before: &Inspected) -> Option<&LastGate> {
+    fn reusable(&self, job: &GateJob, before: &Inspected, answered_at: Option<Timestamp>) -> Option<&LastGate> {
         let last = self.last.get(&job.task)?;
         let same = before.tree == GateTree::Clean && last.head == before.head && last.command == job.command;
         let settled = last.record.result.outcome == GateOutcome::Passed || last.failures >= FAILED_RUNS_PER_COMMIT;
-        (same && settled).then_some(last)
+        let allowed = answer_allows_reuse(last.record.result.outcome, answered_at, last.record.result.finished_at);
+        (same && settled && allowed).then_some(last)
+    }
+
+    /// The newest answer of the human to a question of `job`'s task, read from the state as it is now; `None` when no
+    /// question of the task is answered or the task is not in the state.
+    async fn answered_at(&self, job: &GateJob) -> Result<Option<Timestamp>, GateError> {
+        let state = self.parts.store.load().await.map_err(|source| GateError::State {
+            task: job.task.clone(),
+            source,
+        })?;
+        Ok(state.find_task(&job.task).and_then(|found| {
+            found
+                .member
+                .questions()
+                .iter()
+                .filter_map(|question| match question.state() {
+                    QuestionState::Answered { at, .. } => Some(*at),
+                    QuestionState::Open => None,
+                })
+                .max()
+        }))
     }
 
     /// Keeps `record` of a gate of `job` that ran, when it gated its commit: a gate that did not (the tree was not
     /// clean, or the busy test lock refused it with [`LOCK_BUSY_EXIT`]) tells nothing about the commit, and the gate
     /// before it is kept.
-    fn remember(&mut self, job: &GateJob, record: &GateRecord) {
+    fn remember(&mut self, job: &GateJob, record: &GateRecord, answered_at: Option<Timestamp>) {
         if record.tree != GateTree::Clean || refused_by_busy_lock(record.result.outcome) {
             return;
         }
         let failures = match record.result.outcome {
             GateOutcome::Passed => 0,
+            // A failure after an answer of the human counts from 1: the failures before it are not reused any more.
             GateOutcome::Failed { .. } | GateOutcome::TimedOut => match self.last.get(&job.task) {
-                Some(last) if last.head == record.result.head && last.command == job.command => {
+                Some(last)
+                    if last.head == record.result.head
+                        && last.command == job.command
+                        && answer_allows_reuse(last.record.result.outcome, answered_at, last.record.result.finished_at) =>
+                {
                     last.failures.saturating_add(1)
                 }
                 Some(_) | None => 1,
@@ -519,7 +554,7 @@ impl Service {
             )
         } else {
             format!(
-                "gate: not run again: it failed {failures} times in a row on commit {head} with the same command, and the tree has not changed since; the output above is the last one's. Fix the cause and commit, or, when the failure is not caused by your change (a flaky test, a broken tool), say so in your questions file and wait for the answer."
+                "gate: not run again: it failed {failures} times in a row on commit {head} with the same command, and the tree has not changed since; the output above is the last one's. Fix the cause and commit, or, when the failure is not caused by your change (a flaky test, a broken tool), say so in your questions file; once the human answers, the next gate runs."
             )
         };
         let earlier = record.result.log.as_path();
