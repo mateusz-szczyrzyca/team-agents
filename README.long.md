@@ -1139,8 +1139,11 @@ requested" a question reaches you like any other. Answering grants another `[rev
 The notice names the allowance and open blocking findings. How it works, and its limits, are in
 [`docs/architecture.md`](docs/architecture.md) ("Pull requests, reviews and the merge").
 
-The lead writes its contribution to `tasks/<lead>/description.md` under `AGENTS_HOME`, outside the repository.
-Its prompt names the full path. Include what changed and why, tests and their results, deviations, out of scope,
+The lead writes one contribution per item to `tasks/<lead>/description-<item>.md` under `AGENTS_HOME`, outside
+the repository (for example, `description-2.1.md`). Its prompt names the file for its current item or selected fix.
+A publication uses the file for its first item, so separate PRs keep their own descriptions. For tasks started
+by an older daemon, a missing item file falls back to `description.md`; an empty item file does not.
+Include what changed and why, tests and their results, deviations, out of scope,
 skipped tests and lint suppressions with their paths and reasons. The harness builds the PR description from its
 header, this file, measured **Size** and recorded **Gate**, and the tests changed after RED. It rebuilds the body
 at publication, after a fix pass and while the PR is open, including when only this file changes. Edit the file

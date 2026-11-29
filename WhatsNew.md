@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.166.0 — 29.11.2026 — PR pending
+
+### Bug fixes
+- [agent] A lead publishing several PRs keeps a separate description for each item, so one PR no longer receives another item's description. Tasks started with a shared description file still publish it when no item file exists.
+
 ## agent 0.165.0 — 29.11.2026 — PR #398
 
 ### Bug fixes
