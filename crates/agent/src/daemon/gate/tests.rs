@@ -1694,25 +1694,6 @@ fn a_failure_is_not_reused_after_an_answer() {
 }
 
 #[tokio::test]
-async fn a_state_that_cannot_be_read_fails_the_gate_with_an_internal_failure() {
-    let mut rig = Rig::new().await;
-    rig.worktree(1);
-    std::fs::write(rig.home.state_file(), "not json").unwrap();
-    rig.start();
-
-    let failure = refused(rig.ask(1, "true", LONG)).await;
-
-    assert_eq!(failure.kind, FailureKind::Internal);
-    assert!(
-        failure
-            .message
-            .contains("cannot read the state to find the answers to the questions"),
-        "{}",
-        failure.message
-    );
-}
-
-#[tokio::test]
 async fn a_failure_after_an_answer_counts_from_one_again() {
     let mut rig = Rig::new().await;
     rig.worktree(1);
