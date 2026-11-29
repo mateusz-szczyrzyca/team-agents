@@ -138,6 +138,13 @@ async fn a_405_merge_refusal_is_told_at_once_as_before() {
 
     rig.notification_with("could not be merged").await;
 
+    let pull_path = format!("/repos/{SLUG}/pulls/1");
+    let reads = rig.github.calls("GET", &pull_path).len();
+    rig.wait_for("three further polls of the pull request", || {
+        rig.github.calls("GET", &pull_path).len() >= reads + 3
+    })
+    .await;
+
     let state = rig.state();
     rig.stop().await.unwrap();
 
