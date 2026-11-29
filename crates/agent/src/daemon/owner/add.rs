@@ -149,19 +149,49 @@ impl Owner {
             };
             (team.repo().clone(), lead.task().clone(), lead_name(lead.agent()))
         };
-        let (task, participant) = match self.make_member_workspace(&team_id, &agent, &repo, &lead_task).await? {
-            Ok(joined) => joined,
+        let made = match self.make_member_workspace(&team_id, &agent, &repo, &lead_task).await? {
+            Ok(made) => made,
             Err(failure) => return Ok(Err(failure)),
         };
+        let task = made.task.clone();
+        let member = match waiting_member(made.task.clone(), made.participant.clone()) {
+            Ok(member) => member,
+            Err(failure) => {
+                remove_workspace(&made.git, &made.worktree, &made.branch).await;
+                return Ok(Err(failure));
+            }
+        };
+        // The crew is grown on a copy first: a member the crew refuses never reaches the bus.
+        {
+            let team = self
+                .parts
+                .state
+                .team(&team_id)
+                .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
+            let mut checked = team.crew().clone();
+            if let Err(error) = checked.add_member(member.clone()) {
+                remove_workspace(&made.git, &made.worktree, &made.branch).await;
+                return Ok(Err(failed(format!("{agent} cannot join {team_id}: {error}"))));
+            }
+        }
+        if let Err(error) = self.parts.bus.team_add(&team_id, &agent, &made.bus_member).await {
+            remove_workspace(&made.git, &made.worktree, &made.branch).await;
+            return Ok(Err(failed(format!(
+                "the bus did not add {agent} to {team_id}: {}",
+                error_chain(&error)
+            ))));
+        }
+        // The crew check above ran on the same crew, so the grow cannot be refused now; a refusal is still reported.
         let grown = {
             let Some(mut team) = self.parts.state.team_mut(&team_id) else {
                 return Err(OwnerError::LostTeam { team: team_id.clone() });
             };
-            match team.add_member(Member::new(task.clone(), participant)) {
+            match team.add_member(member) {
                 Ok(grown) => grown,
                 Err(error) => return Ok(Err(failed(format!("{agent} cannot join {team_id}: {error}")))),
             }
         };
+        self.save().await?;
         log_decision(
             "member_added",
             &format!("round={}, agent={agent}", request.round),
@@ -176,8 +206,6 @@ impl Owner {
             round = %request.round,
             "a member joined the team"
         );
-
-        self.save().await?;
         self.publish_summary(now, &team_id);
         self.look_after(&team_id).await?;
 
@@ -189,19 +217,18 @@ impl Owner {
             lead,
         }))
     }
-    /// Makes the worktree and the branch of the new member's task, and tells the bus the member joined the team of
-    /// `team_id`, which is the step the state waits for: a refusal of either leaves the state as it was. Returns the
-    /// task and the participant of the new member.
+    /// Makes the worktree and the branch of the new member's task, from the base branch of the repository. The bus is
+    /// not told here: the caller tells it once the crew accepts the member, and removes the workspace if it refuses.
     ///
     /// # Errors
-    /// [`OwnerError`] when the team is lost or a generated ID cannot be made.
+    /// [`OwnerError`] when a generated ID cannot be made.
     async fn make_member_workspace(
         &mut self,
         team_id: &TeamId,
         agent: &AgentName,
         repo: &RepoName,
         lead_task: &TaskId,
-    ) -> Result<Result<(TaskId, Participant), Failure>, OwnerError> {
+    ) -> Result<Result<MadeWorkspace, Failure>, OwnerError> {
         let task = TaskId::generate(&self.parts.clock, &mut self.parts.rng)?;
         let Some(participant) = self.participant_of(agent) else {
             return Ok(Err(failed(format!("{agent} has no tier in agents.toml"))));
@@ -254,15 +281,42 @@ impl Owner {
             state: MemberState::Active,
             provider: Some(provider),
         };
-        if let Err(error) = self.parts.bus.team_add(team_id, agent, &bus_member).await {
-            remove_workspace(&git, &worktree, &branch).await;
-            return Ok(Err(failed(format!(
-                "the bus did not add {agent} to {team_id}: {}",
-                error_chain(&error)
-            ))));
-        }
-        Ok(Ok((task, participant)))
+        Ok(Ok(MadeWorkspace {
+            task,
+            participant,
+            git,
+            worktree,
+            branch,
+            bus_member,
+        }))
     }
+}
+
+/// The worktree and the branch of a member that is about to join a team, with what the bus is told about it.
+struct MadeWorkspace {
+    /// The new task of the member.
+    task: TaskId,
+    /// The member's place in the crew, from its tier.
+    participant: Participant,
+    /// The checkout that made the worktree; it removes the worktree and the branch again if the member does not join.
+    git: Git,
+    /// The worktree of the task.
+    worktree: AbsolutePath,
+    /// The branch of the task, made from the base branch of the repository.
+    branch: BranchName,
+    /// The record the bus takes for the member.
+    bus_member: NewMember,
+}
+
+/// The member of a new task, waiting for an item: `Queued -> Running -> Waiting` is the only path the status table
+/// allows to `Waiting`. No run starts and nothing of the intermediate status is saved.
+fn waiting_member(task: TaskId, participant: Participant) -> Result<Member, Failure> {
+    let mut member = Member::new(task.clone(), participant);
+    member
+        .transition(TaskStatus::Running)
+        .and_then(|()| member.transition(TaskStatus::Waiting))
+        .map_err(|error| failed(format!("cannot make {task} wait for an item: {error}")))?;
+    Ok(member)
 }
 
 /// Removes the worktree and the branch made for a member that the bus refused: what cannot be removed is logged and
