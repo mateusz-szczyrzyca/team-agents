@@ -1,7 +1,5 @@
-//! Follow-up runs of a task and the rounds they record: a coordinator's run after its question was answered records
-//! the rounds open then and not a merged one, and an answered question while the round is open keeps it. The same
-//! case of a member whose round closed is a test of `rounds_for` in `round_state`: no rig run answers a member after
-//! its round closed, since the item it is assigned next starts a run of its own.
+//! Follow-up runs of a task and the rounds they record: a coordinator records every open round, a member drops closed
+//! rounds and records its current item's round, and an answered question while the round is open keeps it.
 
 use std::num::NonZeroU32;
 
@@ -120,6 +118,68 @@ async fn a_coordinators_follow_up_run_records_the_rounds_open_then_and_not_a_mer
         coordinator.runs().last().unwrap().rounds(),
         &[round_1_2],
         "coordinator follow-up run should record open round 1.2, not closed round 1.1"
+    );
+}
+
+#[tokio::test]
+async fn a_members_follow_up_run_drops_its_closed_round_and_takes_its_items_round() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep,integrate"),
+            normal("claude-1", "work,work"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", "hold-done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+
+    let (team_id, tasks) = rig
+        .run(&["inv-lead", "claude-1"], CHAIN, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+    let member_task = tasks[1].clone();
+
+    // Both reviewers have started on PR 1; inv-r2 holds until released.
+    rig.state_where("both reviewers of item 1.1 have started", |state| {
+        state
+            .team(&team_id)
+            .is_some_and(|team| team.reviewers().len() == 2 && team.reviewers().iter().all(|r| !r.runs().is_empty()))
+    })
+    .await;
+
+    // Hold new launches before releasing the second review so item 1.2 is assigned and queued without starting yet.
+    rig.free_space.set(0);
+    std::fs::write(rig.home.root().join("fake-continue"), "").unwrap();
+    rig.item_where("1.2", "in progress", |phase| {
+        matches!(phase, ItemPhase::InProgress { .. })
+    })
+    .await;
+    rig.status_is(&member_task, TaskStatus::Queued).await;
+
+    // Restart the daemon so the queued member starts its follow-up run without the in-memory Assigned reason.
+    rig.stop().await.unwrap();
+    rig.free_space.set(200 * 1024 * 1024 * 1024);
+    rig.start().await;
+
+    rig.state_where("the member's follow-up run to settle", |state| {
+        state
+            .find_task(&member_task)
+            .is_some_and(|found| found.member.runs().len() >= 2)
+    })
+    .await;
+
+    let state = rig.state();
+    rig.stop().await.unwrap();
+
+    let team = state.team(&team_id).unwrap();
+    let round_1_2 = team.round_of("1.2".parse().unwrap()).unwrap().id().clone();
+    let member = team.find(&member_task).unwrap().1;
+    assert_eq!(
+        member.runs()[1].rounds(),
+        &[round_1_2],
+        "member follow-up run should drop closed round 1.1 and take item 1.2 round"
     );
 }
 
