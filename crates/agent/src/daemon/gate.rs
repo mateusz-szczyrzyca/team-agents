@@ -523,7 +523,11 @@ impl Service {
                 Some(last)
                     if last.head == record.result.head
                         && last.command == job.command
-                        && answer_allows_reuse(last.record.result.outcome, answered_at, last.record.result.finished_at) =>
+                        && answer_allows_reuse(
+                            last.record.result.outcome,
+                            answered_at,
+                            last.record.result.finished_at,
+                        ) =>
                 {
                     last.failures.saturating_add(1)
                 }
