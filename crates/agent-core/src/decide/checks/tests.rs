@@ -1455,7 +1455,12 @@ fn an_allowance_holds_only_while_the_file_gains_lines() {
         ("added ignore", file(Change::Modified, gained), &["#[ignore]"], false),
         ("added cfg", file(Change::Modified, gained), &["#[cfg(test)]"], false),
         ("added return", file(Change::Modified, gained), &["    return;"], false),
-        ("added return ok", file(Change::Modified, gained), &["return Ok(());"], false),
+        (
+            "added return ok",
+            file(Change::Modified, gained),
+            &["return Ok(());"],
+            false,
+        ),
         (
             "added should_panic",
             file(Change::Modified, gained),
