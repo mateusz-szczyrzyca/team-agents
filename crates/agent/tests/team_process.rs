@@ -987,7 +987,10 @@ team=$(grep -o 'team-[0-9]\\{8\\}-[0-9]\\{6\\}-[a-z0-9]\\{4\\}' .fake-prompt-1 |
         let status = world.status_where("the second task to be handed over and done", |status| {
             line_of(status, &second).contains("claude-2") && line_of(status, &second).contains("done")
         });
-        assert!(line_of(&status, &second).contains("for claude-1"), "{status}");
+        assert!(
+            line_of(&status, &second).contains("taken over from claude-1"),
+            "{status}"
+        );
         assert_eq!(world.runs(&second), 1, "{status}");
         let prompt = first_prompt(&world, &second);
         assert!(prompt.contains("busy"), "the briefing says why: {prompt}");
@@ -1584,7 +1587,10 @@ team=$(grep -o 'team-[0-9]\\{8\\}-[0-9]\\{6\\}-[a-z0-9]\\{4\\}' .fake-prompt-1 |
 
         world.status_where(
             "the second task to be handed over after the recorded wait expires",
-            |status| line_of(status, &second).contains("for claude-1") && line_of(status, &second).contains("done"),
+            |status| {
+                line_of(status, &second).contains("taken over from claude-1")
+                    && line_of(status, &second).contains("done")
+            },
         );
         assert_eq!(world.runs(&second), 1);
         release(&world, &first);

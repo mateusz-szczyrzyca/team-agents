@@ -640,7 +640,7 @@ its own facts agree: the member's last run on the item ended `DONE` and the memb
 kept with the item, survives a restart, and `agent status` shows it on the member's line as `returned 3 of 5`
 (`[replacement] rejections = 5`; `0` has no limit) and on the round's line when one more return reaches the limit. A
 lead that writes no such line is never counted. The count is shown only; reaching the limit does not yet replace the agent.
-`agent status` shows such a task as `in a new session`, and as `, for AGENT` when another agent took it over from AGENT. Automatic retries apply only to resumable tasks with a session (solo tasks,
+`agent status` shows such a task as `in a new session`, and as `, taken over from AGENT` when another agent took it over from AGENT. Automatic retries apply only to resumable tasks with a session (solo tasks,
 coordinators, and team members), excluding workers serving requests, reviewers, tasks without a session, or failures
 during startup or execution. Runs ending without a status line upon daemon shutdown or interruption (exit code `None`)
 count toward the consecutive limit; an interruption that exhausts the budget fails the task before another run starts.
