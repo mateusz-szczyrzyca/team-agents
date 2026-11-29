@@ -174,3 +174,30 @@ fn reopenable_selection_agrees_with_reopening_and_excludes_completed_deliveries(
     team.end_delivery(&round_id(2), at(60)).unwrap();
     assert_eq!(team.reopenable_rounds().count(), 0);
 }
+
+/// The item named `s`.
+fn item(s: &str) -> ItemId {
+    s.parse().unwrap()
+}
+
+#[test]
+fn a_resume_reopens_the_items_in_review_or_approved_and_its_own_work() {
+    let team = working_at(PhaseKind::Approved);
+    assert_eq!(team.resume_scope("codex-1"), vec![item("1.2"), item("2.1")]);
+}
+
+#[test]
+fn a_resume_does_not_reopen_the_work_of_another_stopped_agent() {
+    let team = working_at(PhaseKind::InProgress);
+    assert_eq!(team.resume_scope("codex-2"), vec![item("1.2")]);
+}
+
+#[test]
+fn reopen_eligible_reopens_only_the_rounds_of_the_listed_items() {
+    let mut team = working();
+    team.close_round(&round_id(1), at(31), RoundEnd::Abandoned).unwrap();
+    team.close_round(&round_id(2), at(30), RoundEnd::Abandoned).unwrap();
+    assert_eq!(team.reopen_eligible(&[item("2.1")], at(40)).unwrap(), vec![round_id(2)]);
+    assert!(team.round(&round_id(2)).unwrap().is_open());
+    assert!(!team.round(&round_id(1)).unwrap().is_open());
+}

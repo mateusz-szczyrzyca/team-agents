@@ -479,6 +479,23 @@ impl Team {
         Ok(())
     }
 
+    /// Items a resume of `agent` reopens the rounds of: its own work and every item in review or approved, which no
+    /// member holds.
+    pub fn resume_scope(&self, _agent: &str) -> Vec<ItemId> {
+        Vec::new()
+    }
+
+    /// Reopens the abandoned rounds of `items` that [`Self::reopen_round`] accepts, and returns them in their order.
+    ///
+    /// Either every selected round reopens or none does: a refusal (a time before a round's opening, say) leaves the
+    /// team as it was.
+    ///
+    /// # Errors
+    /// [`ReopenRoundError`] of the first selected round the state refuses to reopen.
+    pub fn reopen_eligible(&mut self, _items: &[ItemId], _at: Timestamp) -> Result<Vec<RoundId>, ReopenRoundError> {
+        Ok(Vec::new())
+    }
+
     /// Moves item `id` to `next`, as [`ItemMut::advance`](crate::state::ItemMut::advance) does, and refuses to take an
     /// item out of `pending` that has no round.
     ///
