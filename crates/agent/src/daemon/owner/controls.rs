@@ -8,7 +8,7 @@
 use agent_core::cli::ActivityEvent;
 use agent_core::history::CheckpointCause;
 use agent_core::history::HistoryEvent;
-use agent_core::ids::{AgentName, TaskId, TeamId};
+use agent_core::ids::{AgentName, ItemId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{
@@ -454,7 +454,48 @@ impl Owner {
             // started again for it.
             return Ok(Ok(Reply::Applied { tasks: Vec::new() }));
         }
-        self.control_request(client, Steer::Resume, target).await
+        let reply = self.control_request(client, Steer::Resume, target).await?;
+        let Ok(Reply::Applied { tasks }) = &reply else {
+            return Ok(reply);
+        };
+        // The rounds of the items the resumed tasks work on, per team: the other stopped items stay stopped.
+        let mut scopes: Vec<(TeamId, Vec<ItemId>)> = Vec::new();
+        for task in tasks {
+            let found = self
+                .parts
+                .state
+                .find_task(task)
+                .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+            let items = found.team.resume_scope(found.member.agent().name());
+            match scopes.iter_mut().find(|(team, _)| team == found.team.id()) {
+                Some((_, scope)) => scope.extend(items),
+                None => scopes.push((found.team.id().clone(), items)),
+            }
+        }
+        let now = Timestamp::now(&self.parts.clock)?;
+        for (team, items) in scopes {
+            let mut look = Look::default();
+            // The resume is already applied: a refused reopening is logged, and the reply stays `Applied`. Rounds reopened
+            // before the failure are kept and saved below.
+            if let Err(error) = self.reopen_abandoned_rounds(&team, &items, now, &mut look) {
+                tracing::warn!(
+                    event = LogEvent::RoundChanged.as_str(),
+                    team = %team,
+                    change = "reopen_failed",
+                    error = %error_chain(&error),
+                    "an abandoned round could not be reopened after a resume"
+                );
+            }
+            if look.changed {
+                self.parts.state.record_activities(Timestamp::now(&self.parts.clock)?);
+                self.save().await?;
+                for event in look.events {
+                    self.publish(now, event);
+                }
+                self.publish_summary(now, &team);
+            }
+        }
+        Ok(reply)
     }
 
     // ---- say ------------------------------------------------------------------------------------------------

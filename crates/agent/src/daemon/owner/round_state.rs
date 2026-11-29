@@ -149,8 +149,58 @@ impl Owner {
         Err(OwnerError::NoFreeRoundId)
     }
 
-    /// Opens the round of `item` of `team` when the item has none — it is given to a member for the first time — and says
-    /// so in `look`. An item that has a round already, closed or not, keeps it: an item has one.
+    /// Reopens the abandoned rounds of `items` in `team` that the state accepts, keeping their IDs and opening times.
+    /// Rounds of other items stay abandoned: a resume or an assignment reopens only the rounds it serves.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the team is absent or the state refuses a reopening it had selected.
+    pub(super) fn reopen_abandoned_rounds(
+        &mut self,
+        team: &TeamId,
+        items: &[ItemId],
+        now: Timestamp,
+        look: &mut Look,
+    ) -> Result<(), OwnerError> {
+        let reopened = {
+            let mut found = self
+                .parts
+                .state
+                .team_mut(team)
+                .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
+            found
+                .reopen_eligible(items, now)
+                .map_err(|source| OwnerError::ReopenRounds {
+                    team: team.clone(),
+                    source,
+                })?
+        };
+        for round in reopened {
+            let item = self
+                .parts
+                .state
+                .team(team)
+                .and_then(|found| found.round(&round))
+                .and_then(agent_core::state::Round::item)
+                .ok_or_else(|| OwnerError::ReopenRounds {
+                    team: team.clone(),
+                    source: agent_core::state::ReopenRoundError::NotWorking { round: round.clone() },
+                })?;
+            self.record_round(team, &round);
+            look.events.push(EventKind::RoundOpened {
+                team: team.clone(),
+                round: round.clone(),
+                item: Some(item),
+            });
+            look.changed = true;
+            let span = tracing::error_span!("round", team = %team, rounds = %round);
+            let _entered = span.enter();
+            tracing::info!(event = LogEvent::RoundChanged.as_str(), team = %team,
+                round = %round, change = "reopened", %item, "an abandoned round is reopened");
+        }
+        Ok(())
+    }
+
+    /// Opens an item's first round or reopens its eligible abandoned round, recording the change in `look`.
     ///
     /// # Errors
     /// [`OwnerError`] when the state refuses the round.
@@ -161,6 +211,7 @@ impl Owner {
         now: Timestamp,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
+        self.reopen_abandoned_rounds(team, &[item], now, look)?;
         let found = self
             .parts
             .state

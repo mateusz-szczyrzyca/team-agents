@@ -587,6 +587,11 @@ new_sessions`, however often you use it. It works for a lead or a member, solo o
 does for the task afterwards. It is refused, with the reason, for a task that is running (stop it first with `agent stop`),
 done, never run, a worker or a reviewer. The notice of a round that waits for your instruction names the command.
 
+A stop that leaves nobody working on a team abandons its open rounds. When you resume a task, or its
+unfinished work is assigned again, the latest abandoned round of each active item opens again with the same ID
+and original opening time. A completed delivery, merged or approved round, older round, or pending or done item
+is not reopened. Reopening emits `round_opened` again and logs `round_changed` with `change = "reopened"`. A resume reopens only the rounds of the items its tasks work on and of the items in review or approved, which no task holds; a reopening it cannot apply is logged as `round_changed` with `change = "reopen_failed"` at `warn`, and the resume is still answered as applied.
+
 **A round that goes on too long.** A solo agent, a member or a coordinator that works on an item for more than
 `[limits] round_minutes` (off by default; the example configuration gives `120`) without its pull request in review is stopped by the daemon, and the task is
 handed over as above at once, without a new session of the same agent first: to the first fitting agent of `[replacement]
