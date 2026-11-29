@@ -32,7 +32,9 @@ mod tier_waits;
 pub use splits::{ActivateSplitError, RecordSplitError};
 
 pub(super) use self::legacy::{LegacyError, TeamV1};
-pub use self::rounds::{AdvanceItemError, BeginRunError, CloseRoundError, NewRun, OpenRoundError, RoundsError};
+pub use self::rounds::{
+    AdvanceItemError, BeginRunError, CloseRoundError, NewRun, OpenRoundError, ReopenRoundError, RoundsError,
+};
 
 /// What happens to a pull request that both reviewers approve.
 #[derive(

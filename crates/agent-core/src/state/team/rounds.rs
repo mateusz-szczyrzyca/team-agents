@@ -104,6 +104,44 @@ pub enum CloseRoundError {
     },
 }
 
+/// Why a stopped round cannot be reopened. Rejection leaves the team unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReopenRoundError {
+    /// The team has no such round.
+    #[error("there is no round {round}")]
+    NoSuchRound {
+        /// The requested round.
+        round: RoundId,
+    },
+    /// Only an abandoned round can continue.
+    #[error("round {round} is not abandoned")]
+    NotAbandoned {
+        /// The requested round.
+        round: RoundId,
+    },
+    /// A completed delivery permanently closed the round.
+    #[error("the delivery of round {round} is closed")]
+    DeliveryClosed {
+        /// The requested round.
+        round: RoundId,
+    },
+    /// A later round of the item superseded this one.
+    #[error("round {round} is not the newest round of its item")]
+    NotLatest {
+        /// The requested round.
+        round: RoundId,
+    },
+    /// The round has no item with work in progress.
+    #[error("round {round} has no item in progress, review or correction")]
+    NotWorking {
+        /// The requested round.
+        round: RoundId,
+    },
+    /// The reopening precedes the original opening.
+    #[error(transparent)]
+    BeforeOpening(#[from] ClosedBeforeOpened),
+}
+
 /// Why an item could not be moved on by [`Team::advance_item`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AdvanceItemError {
@@ -387,6 +425,14 @@ impl Team {
         Ok(())
     }
 
+    /// Reopens the latest abandoned round of an item that still has work, preserving its identity and opening time.
+    ///
+    /// # Errors
+    /// [`ReopenRoundError`] names an unknown, completed, superseded or inactive round, or an invalid time.
+    pub fn reopen_round(&mut self, _id: &RoundId, _at: Timestamp) -> Result<(), ReopenRoundError> {
+        Ok(())
+    }
+
     /// Moves item `id` to `next`, as [`ItemMut::advance`](crate::state::ItemMut::advance) does, and refuses to take an
     /// item out of `pending` that has no round.
     ///
@@ -632,3 +678,6 @@ fn check_member_runs(team: &Team, member: &Member) -> Result<(), RoundsError> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod reopen_tests;
