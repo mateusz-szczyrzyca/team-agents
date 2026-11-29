@@ -1654,3 +1654,26 @@ async fn a_process_the_test_run_of_a_gate_leaves_behind_in_a_group_of_its_own_do
     assert_eq!(record.result.outcome, GateOutcome::Passed, "{}", told(&record));
     assert!(free.success(), "the lock must be free once the gate is over");
 }
+
+#[test]
+fn a_failure_is_not_reused_after_an_answer() {
+    let failed = GateOutcome::Failed {
+        exit_code: std::num::NonZeroI32::new(1).expect("1 is not zero"),
+    };
+    let finished = crate::fixtures::at(100);
+    let rows = [
+        ("no answer: a failure is reused", failed, None, true),
+        ("an answer before the failure: reused", failed, Some(crate::fixtures::at(50)), true),
+        ("an answer at the moment the gate ended: run again", failed, Some(finished), false),
+        ("an answer after the failure: run again", failed, Some(crate::fixtures::at(150)), false),
+        (
+            "a pass with an answer after it: reused",
+            GateOutcome::Passed,
+            Some(crate::fixtures::at(150)),
+            true,
+        ),
+    ];
+    for (what, outcome, answered_at, expected) in rows {
+        assert_eq!(answer_allows_reuse(outcome, answered_at, finished), expected, "{what}");
+    }
+}

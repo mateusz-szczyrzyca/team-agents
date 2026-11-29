@@ -274,6 +274,12 @@ fn refused_by_busy_lock(outcome: GateOutcome) -> bool {
     matches!(outcome, GateOutcome::Failed { exit_code } if exit_code.get() == LOCK_BUSY_EXIT)
 }
 
+/// Whether a gate that ended with `outcome` at `finished_at` may be answered again without running, given the newest
+/// answer of the human to the task's questions (`answered_at`, `None` when there is none).
+fn answer_allows_reuse(_outcome: GateOutcome, _answered_at: Option<Timestamp>, _finished_at: Timestamp) -> bool {
+    false
+}
+
 /// The last gate of a task that gated its commit (the tree was clean before and after it), as far as a gate asked again
 /// is concerned.
 struct LastGate {
