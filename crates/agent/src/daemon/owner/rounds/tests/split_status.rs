@@ -44,6 +44,25 @@ fn part_script(rig: &Rig, part: &str) {
     std::fs::write(dir.join(format!("{part}.sh")), body).unwrap();
 }
 
+/// Gives the coordinator integration plus new work even when the preceding part is already on the remote base.
+fn lead_script(rig: &Rig) {
+    let dir = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let body = r#"set -euo pipefail
+current=$(git rev-parse --abbrev-ref HEAD)
+while IFS= read -r other; do
+  if [[ "$other" != "$current" ]]; then
+    git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false merge --no-edit "$other"
+  fi
+done < <(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/*/task-*-*.*')
+file="coordinator-work-$(< .fake-runs).txt"
+echo "coordinator work of run $(< .fake-runs)" > "$file"
+git add -- "$file"
+git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit -q -m "Coordinator work"
+"#;
+    std::fs::write(dir.join("split-lead.sh"), body).unwrap();
+}
+
 /// The status of the team `team`, as the daemon answers `agent status` and `agent status --running` with.
 async fn summary(rig: &Rig, team: &TeamId) -> TeamSummary {
     let reply = Connection::connect(&rig.home.socket_file())
@@ -132,7 +151,7 @@ fn lines(first: &str, second: &str, third: &str) -> Vec<String> {
 async fn a_three_part_split_shows_the_same_state_in_every_view_across_merges_and_a_restart() {
     let mut rig = Rig::new(
         &[
-            investigator("inv-lead", "ask,integrate"),
+            investigator("inv-lead", "ask,script:split-lead"),
             normal("claude-1", "script:part-a,script:part-b,script:part-c"),
             investigator("inv-r1", "done:VERDICT: APPROVE"),
             investigator("inv-r2", "done:VERDICT: APPROVE"),
@@ -144,6 +163,7 @@ async fn a_three_part_split_shows_the_same_state_in_every_view_across_merges_and
     part_script(&rig, "part-a");
     part_script(&rig, "part-b");
     part_script(&rig, "part-c");
+    lead_script(&rig);
     rig.start_with_log_layer(HistoryLayer::deferred(
         LogLevel::Info,
         rig.history_test_clock(),
