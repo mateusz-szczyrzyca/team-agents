@@ -855,6 +855,9 @@ mod history_stories_tests;
 #[path = "rounds/tests/merge_conflict.rs"]
 mod merge_conflict_tests;
 #[cfg(test)]
+#[path = "rounds/tests/merge_head_moved.rs"]
+mod merge_head_moved_tests;
+#[cfg(test)]
 #[path = "rounds/tests/merged_on_github.rs"]
 mod merged_on_github_tests;
 #[cfg(test)]

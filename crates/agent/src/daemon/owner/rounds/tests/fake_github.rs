@@ -66,6 +66,8 @@ pub(super) enum MergeAnswer {
     Allow,
     /// It refuses with this status.
     Refuse(u16),
+    /// It answers 409 "Head branch was modified" this many times, then merges as [`Self::Allow`].
+    HeadMovedTimes(u32),
 }
 
 /// What the fake keeps.
@@ -513,7 +515,14 @@ fn pull_route(world: &mut World, method: &str, number: u32, tail: &str, body: &V
                 status,
                 body: json!({"message": "Pull Request is not mergeable"}),
             },
-            MergeAnswer::Allow => match merge_into_base(world, number) {
+            MergeAnswer::HeadMovedTimes(times) if times > 0 => {
+                world.merge = MergeAnswer::HeadMovedTimes(times.saturating_sub(1));
+                Answer {
+                    status: 409,
+                    body: json!({"message": "Head branch was modified. Review and try the merge again."}),
+                }
+            }
+            MergeAnswer::HeadMovedTimes(_) | MergeAnswer::Allow => match merge_into_base(world, number) {
                 Some(sha) => ok(json!({"sha": sha, "merged": true, "message": "merged"})),
                 None => Answer {
                     status: 405,
