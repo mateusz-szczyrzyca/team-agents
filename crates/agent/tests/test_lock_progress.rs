@@ -221,7 +221,10 @@ mod test_lock_progress {
         let refused = ask(&lock, &[]);
 
         assert_eq!(refused.status, Some(BUSY), "{}", refused.stderr);
-        assert!(!dir.path().join("test.lck.progress").exists(), "a sample was written for a young holder");
+        assert!(
+            !dir.path().join("test.lck.progress").exists(),
+            "a sample was written for a young holder"
+        );
         assert!(holder.alive(), "a young holder was stopped");
     }
 }
