@@ -613,7 +613,13 @@ async fn fix_pass_text(
         .and_then(|l| l.disputes())
         .and_then(|d| d.correction.as_ref())
     {
-        return Ok(Some(named_findings_file(texts, correction.clone(), &findings_file)?));
+        let blocking = super::findings::blocking_text(texts, progress.findings())?;
+        let mut correction = correction.clone();
+        if !blocking.trim_end().is_empty() && !correction.contains(blocking.trim_end()) {
+            correction.push_str("\n\n");
+            correction.push_str(blocking.trim_end());
+        }
+        return Ok(Some(named_findings_file(texts, correction, &findings_file)?));
     }
     let asked_at = asked.requested_by.iter().map(|request| request.requested_at).max();
     if woken && asked_at.is_some_and(|at| found.member.runs().iter().any(|run| run.started_at() >= at)) {
