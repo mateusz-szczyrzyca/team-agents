@@ -669,3 +669,53 @@ fn human_handovers_accept_both_holder_history_boundaries() {
     assert_eq!(error.classify(), serde_json::error::Category::Data);
 }
 mod shift_work_tests;
+
+#[test]
+fn a_replacement_hands_an_investigators_coordinator_task_to_a_normal_agent_and_the_state_loads_again() {
+    let mut state = old_state();
+    let coordinator: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+
+    assert_eq!(
+        state.hand_over_task_as(&coordinator, normal("claude-9"), Choice::Replacement, at()),
+        Ok(())
+    );
+
+    let loaded = State::from_json(&state.to_json().unwrap()).expect("the state loads again");
+    let member = loaded.find_task(&coordinator).unwrap().member;
+    assert_eq!(member.agent(), &normal("claude-9"));
+}
+
+#[test]
+fn a_replacement_never_hands_a_task_to_a_worker() {
+    let mut state = old_state();
+    let coordinator: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+    let worker = Participant::Worker("worker-9".parse::<AgentName>().unwrap());
+
+    let refused = state.hand_over_task_as(&coordinator, worker, Choice::Replacement, at());
+
+    assert_eq!(
+        refused,
+        Err(HandOverError::LowerTier {
+            task: coordinator,
+            holder: crate::kinds::Tier::Worker,
+            held: crate::kinds::Tier::Investigator,
+        })
+    );
+}
+
+#[test]
+fn a_replacement_keeps_a_members_task_from_a_lower_tier_than_its_holder() {
+    let mut state = old_state();
+    state.hand_over_task(&task(), investigator("inv-kimi"), at()).unwrap();
+
+    let refused = state.hand_over_task_as(&task(), normal("claude-9"), Choice::Replacement, at());
+
+    assert_eq!(
+        refused,
+        Err(HandOverError::LowerTier {
+            task: task(),
+            holder: crate::kinds::Tier::Normal,
+            held: crate::kinds::Tier::Investigator,
+        })
+    );
+}

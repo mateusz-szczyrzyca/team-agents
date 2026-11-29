@@ -1201,7 +1201,7 @@ impl State {
             return Err(HandOverError::SameHolder { task: task.clone() });
         }
         // A task is never given to a lower tier by the harness; a human swap allows any tier.
-        if choice == Choice::Harness
+        if matches!(choice, Choice::Harness | Choice::Replacement)
             && crate::decide::replacement::rank(holder.tier()) < crate::decide::replacement::rank(held_by.tier())
         {
             return Err(HandOverError::LowerTier {
