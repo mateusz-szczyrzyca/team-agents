@@ -1484,6 +1484,40 @@ func (c CmdTeamSetCause) info() causeInfo { return cmdTeamSetCauses[c] }
 // String returns the cause name.
 func (c CmdTeamSetCause) String() string { return c.info().name }
 
+// ---------------------------------------------------------------- team-add
+
+// CmdTeamAddCause is a reason why the subcommand team-add failed.
+type CmdTeamAddCause int
+
+const (
+	CmdTeamAddNoSuchTeam      CmdTeamAddCause = iota // nonexistent or finished team [NotFound]
+	CmdTeamAddAlreadyMember                          // the agent or its task is already a member of the team [Conflict]
+	CmdTeamAddMissingArgument                        // the team, the agent or the member JSON is missing [InvalidArgument]
+	CmdTeamAddInvalidMember                          // the member JSON does not decode [InvalidArgument]
+	CmdTeamAddStorage                                // the shared state or a file could not be read or written [Storage]
+)
+
+// CmdTeamAddError is the error of the subcommand team-add.
+type CmdTeamAddError = OpError[CmdTeamAddCause]
+
+// cmdTeamAddCauses describes the CmdTeamAddCause values (same order as the constants).
+var cmdTeamAddCauses = [...]causeInfo{
+	{"NoSuchTeam", ClassNotFound},
+	{"AlreadyMember", ClassConflict},
+	{"MissingArgument", ClassInvalidArgument},
+	{"InvalidMember", ClassInvalidArgument},
+	{"Storage", ClassStorage},
+}
+
+// op implements opCause.
+func (CmdTeamAddCause) op() string { return "team-add" }
+
+// info implements opCause.
+func (c CmdTeamAddCause) info() causeInfo { return cmdTeamAddCauses[c] }
+
+// String returns the cause name.
+func (c CmdTeamAddCause) String() string { return c.info().name }
+
 // ---------------------------------------------------------------- team-replace
 
 // CmdTeamReplaceCause is a reason why the subcommand team-replace failed.
