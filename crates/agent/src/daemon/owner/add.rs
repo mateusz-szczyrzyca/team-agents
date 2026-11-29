@@ -1,12 +1,12 @@
 //! `Owner::add_request`: adds a free agent to the team of an open round, as a new member with its own task.
 
 use agent_core::config::AbsolutePath;
+use agent_core::config::RepoName;
 use agent_core::ids::{AgentName, BranchName, TaskId, TeamId};
 use agent_core::kinds::Tier;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{AddRefusal, AddRequest, Failure, FailureKind, Reply};
-use agent_core::state::Participant;
-use agent_core::state::{Member, Team, Timestamp};
+use agent_core::state::{Member, Participant, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{BusTier, MemberState, NewMember};
 use agent_runtime::git::{CommitIdentity, DeleteMode, Git, RemoveMode, Revision, WorktreeBranch};
@@ -149,6 +149,63 @@ impl Owner {
             };
             (team.repo().clone(), lead.task().clone(), lead_name(lead.agent()))
         };
+        let (task, participant) = match self.make_member_workspace(&team_id, &agent, &repo, &lead_task).await? {
+            Ok(joined) => joined,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        let grown = {
+            let Some(mut team) = self.parts.state.team_mut(&team_id) else {
+                return Err(OwnerError::LostTeam { team: team_id.clone() });
+            };
+            match team.add_member(Member::new(task.clone(), participant)) {
+                Ok(grown) => grown,
+                Err(error) => return Ok(Err(failed(format!("{agent} cannot join {team_id}: {error}")))),
+            }
+        };
+        log_decision(
+            "member_added",
+            &format!("round={}, agent={agent}", request.round),
+            &format!("task={task}, became_coordinator={}", grown.became_coordinator),
+        );
+        tracing::info!(
+            event = LogEvent::TeamChanged.as_str(),
+            change = "member_added",
+            team = %team_id,
+            task = %task,
+            agent = agent.as_str(),
+            round = %request.round,
+            "a member joined the team"
+        );
+
+        self.save().await?;
+        self.publish_summary(now, &team_id);
+        self.look_after(&team_id).await?;
+
+        Ok(Ok(Reply::Added {
+            team: team_id,
+            task,
+            round: request.round,
+            became_coordinator: grown.became_coordinator,
+            lead,
+        }))
+    }
+    /// Makes the worktree and the branch of the new member's task, and tells the bus the member joined the team of
+    /// `team_id`, which is the step the state waits for: a refusal of either leaves the state as it was. Returns the
+    /// task and the participant of the new member.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the team is lost or a generated ID cannot be made.
+    async fn make_member_workspace(
+        &mut self,
+        team_id: &TeamId,
+        agent: &AgentName,
+        repo: &RepoName,
+        lead_task: &TaskId,
+    ) -> Result<Result<(TaskId, Participant), Failure>, OwnerError> {
+        let task = TaskId::generate(&self.parts.clock, &mut self.parts.rng)?;
+        let Some(participant) = self.participant_of(agent) else {
+            return Ok(Err(failed(format!("{agent} has no tier in agents.toml"))));
+        };
         let Some(base) = self
             .parts
             .settings
@@ -158,10 +215,6 @@ impl Owner {
         else {
             return Ok(Err(failed(format!("the repository {repo} is not in agents.toml"))));
         };
-        let Some(participant) = self.participant_of(&agent) else {
-            return Ok(Err(failed(format!("{agent} has no tier in agents.toml"))));
-        };
-        let task = TaskId::generate(&self.parts.clock, &mut self.parts.rng)?;
         let branch = match task_branch(&agent, &task) {
             Ok(branch) => branch,
             Err(error) => return Ok(Err(failed(format!("no branch for task {task}: {error}")))),
@@ -208,46 +261,7 @@ impl Owner {
                 error_chain(&error)
             ))));
         }
-        let grown = {
-            let Some(mut team) = self.parts.state.team_mut(&team_id) else {
-                return Err(OwnerError::LostTeam { team: team_id.clone() });
-            };
-            match team.add_member(Member::new(task.clone(), participant)) {
-                Ok(grown) => grown,
-                Err(error) => return Ok(Err(failed(format!("{agent} cannot join {team_id}: {error}")))),
-            }
-        };
-        let mut events = Vec::new();
-
-        log_decision(
-            "member_added",
-            &format!("round={}, agent={agent}", request.round),
-            &format!("task={task}, became_coordinator={}", grown.became_coordinator),
-        );
-        tracing::info!(
-            event = LogEvent::TeamChanged.as_str(),
-            change = "member_added",
-            team = %team_id,
-            task = %task,
-            agent = agent.as_str(),
-            round = %request.round,
-            "a member joined the team"
-        );
-
-        self.save().await?;
-        for event in events {
-            self.publish(now, event);
-        }
-        self.publish_summary(now, &team_id);
-        self.look_after(&team_id).await?;
-
-        Ok(Ok(Reply::Added {
-            team: team_id,
-            task,
-            round: request.round,
-            became_coordinator: grown.became_coordinator,
-            lead,
-        }))
+        Ok(Ok((task, participant)))
     }
 }
 
