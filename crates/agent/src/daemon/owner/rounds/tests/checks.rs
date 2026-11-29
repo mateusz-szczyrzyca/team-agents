@@ -2276,12 +2276,12 @@ async fn an_allowed_test_file_that_only_gains_lines_in_a_fix_pass_is_not_asked_a
     })
     .await;
     let kept = record(&rig, &tasks[0]).await;
-    let runs = rig.runs(&tasks[0]);
+    let approved = matches!(phase(&rig), ItemPhase::Approved { .. } | ItemPhase::Done { .. });
     rig.stop().await.unwrap();
 
     assert!(!rig.home.questions_file(&tasks[0], NonZeroU32::new(2).unwrap()).exists());
     assert_eq!(kept.asked, None);
-    assert_eq!(runs, 4);
+    assert!(approved, "the item is not approved after the fix pass");
 }
 
 // Rule: an allowed test file that a fix pass takes another line out of is asked again, by name.
