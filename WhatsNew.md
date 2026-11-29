@@ -9,11 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.168.0 · agent-core 0.164.0 — 29.11.2026 — PR pending
+## agent 0.169.0 · agent-core 0.165.0 — 29.11.2026 — PR #413
 
 ### Bug fixes
-- [agent] [agent-core] Resuming a stopped task reopens its unfinished round with the same ID, so the task can publish its work. Completed deliveries and finished rounds stay closed; the round clock starts again with the resumed run.
 - [agent] [agent-core] An allowance you gave for a test file holds while a fix pass only adds lines to that file: the checks no longer ask you about it again. A change that takes a line out, renames, deletes or binary-changes the file, or adds a line that skips, compiles out, returns early from or makes a test panic (`#[ignore`, `#[cfg(`, `return;`, `return Ok(())`, `should_panic`), is still asked again.
+
+## agent 0.168.0 · agent-core 0.164.0 — 29.11.2026 — PR #404
+
+### Bug fixes
+- [agent] [agent-core] A worker's or member's `board_done` is refused until a gate passed at its last commit; before, every result went through without a gate.
 
 ## agent-core 0.163.0 — 29.11.2026 — PR #409
 

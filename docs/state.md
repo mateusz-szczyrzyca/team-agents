@@ -537,7 +537,7 @@ A round is `{id, item?, opened_at, state, part?, delivery?, delivery_closed_at?}
 | `opened_at` | when the daemon opened it: when the item was first given to a member, or when the team started |
 | `state` | `{"status":"open"}`, or `{"status":"closed","at":…,"how":…}` with `how` one of `merged`, `approved` (`--no-merge`: both reviews approved, the pull request is the human's) and `abandoned` (the team was stopped or ended without a merge or an approval) |
 
-A run names the rounds it works for (`rounds`, above). Invariants, checked by the operations (`Team::open_round`, `reopen_round`, `close_round`,
+A run names the rounds it works for (`rounds`, above). Invariants, checked by the operations (`Team::open_round`, `close_round`,
 `advance_item`, `begin_run`, and `State::open_round`, `close_round`, `begin_run` for what needs the whole state) and again when the
 state is read:
 
@@ -546,7 +546,7 @@ state is read:
   round is not opened for an item that is done;
 - a round without an item exists only in a team whose task list has no items, and there is one at most;
 - a round ID is used once in the whole state;
-- closing an already closed round is refused, and so is a second ordinary round for its item unless the old round has an ended delivery claim. Only the newest abandoned round of an item that is neither pending nor done may reopen, and only if its delivery has not ended. Its ID and `opened_at` stay unchanged. An ordinary round closed as
+- a closed round is never opened again: closing it again is refused, and so is a second ordinary round for its item unless the old round has an ended delivery claim. An ordinary round closed as
   `merged` belongs to an item `done` as merged; a merged part retains its own pull request while its parent advances; one closed as `approved` to an item that is `approved` or `done` as merged;
   `abandoned` fits any item (a round of a whole list can end in no other way, since nothing merges it); it is not closed before it
   was opened;
@@ -556,8 +556,8 @@ state is read:
 rounds, and the state that is built with it alone is not read until the item has its round. A round that is still `open` when its
 item is `done` is allowed to be read: the daemon closes it in the same step as it completes the item.
 
-A task resumed after a stop continues its item in the same round. An eligible abandoned round reopens before the
-next run; it uses the existing open representation, so the persisted format and schema do not change.
+A task that is resumed after a stop goes on with its item in the round it had, which stays `abandoned`; the runs that go on name
+it. (The alternatives — a new round for the same item, or a round that opens again — break the invariants above.)
 
 **Version 1.** A state of schema version 1 has no rounds. It is migrated when it is read, by one rule, so that reading the same
 file twice gives the same state: each item past `pending` (not the ones the list marks `[x]`) gets a round, whose ID is derived
@@ -812,7 +812,7 @@ wrong and what to do — and carries no internals.
 | `team_started` | |
 | `team_updated` | `summary`: the team's whole new summary |
 | `task_status` | `task`, `status` |
-| `round_opened` | `round`, `item?` (absent: the whole work of a list without items); reopening repeats the same ID |
+| `round_opened` | `round`, `item?` (absent: the whole work of a list without items) |
 | `round_closed` | `round`, `item?`, `how` (`merged`, `approved`, `abandoned`) |
 | `item_status` | `item`, `round`, `status` |
 | `run_started` | `task`, `run`, `rounds?` (the rounds the run works for; absent = none) |
@@ -945,9 +945,9 @@ These choices are in the model and are expensive to change once state files exis
 16. **A round is a record of its team, found by the item.** It is `{id, item?, opened_at, state}` with optional split and delivery metadata; an item has one current round, and a run
     names the rounds it works for (a list, because a coordinator works for every round that is open). The ID of a team and the ID
     of a round are the two keys the history of item 8.4 is found by.
-17. **Stopped unfinished work reopens its existing round.** A `stop` that leaves a team with nobody to work
-    abandons its open rounds. A resume or assignment reopens only the latest abandoned round of an active item
-    whose delivery has not ended, preserving its ID and opening time. An observed unmerged closure of a delivery PR is
+17. **A closed round is never opened again, also when its team is resumed.** A `stop` that leaves a team with nobody to work
+    abandons its open rounds; a `resume` goes on with the item in its round, which stays `abandoned`, and the runs that go on name
+    it. Such an item can merge in a round that says `abandoned`. An observed unmerged closure of a delivery PR is
     different: it ends that claim permanently and permits a fresh round for the same item or split part. The old
     round stays abandoned with its delivery and closure timestamp.
 18. **The round of a list without items ends `abandoned`.** Nothing merges it and nothing approves it; `abandoned` is the only

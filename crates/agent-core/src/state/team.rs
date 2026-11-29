@@ -32,9 +32,7 @@ mod tier_waits;
 pub use splits::{ActivateSplitError, RecordSplitError};
 
 pub(super) use self::legacy::{LegacyError, TeamV1};
-pub use self::rounds::{
-    AdvanceItemError, BeginRunError, CloseRoundError, NewRun, OpenRoundError, ReopenRoundError, RoundsError,
-};
+pub use self::rounds::{AdvanceItemError, BeginRunError, CloseRoundError, NewRun, OpenRoundError, RoundsError};
 
 /// What happens to a pull request that both reviewers approve.
 #[derive(
@@ -838,14 +836,6 @@ impl CheckedMut<'_, Team> {
     /// [`OpenRoundError`].
     pub fn open_round(&mut self, id: RoundId, item: Option<ItemId>, at: Timestamp) -> Result<(), OpenRoundError> {
         self.value.open_round(id, item, at)
-    }
-
-    /// See [`Team::reopen_round`].
-    ///
-    /// # Errors
-    /// [`ReopenRoundError`] when this round cannot continue.
-    pub fn reopen_round(&mut self, id: &RoundId, at: Timestamp) -> Result<(), ReopenRoundError> {
-        self.value.reopen_round(id, at)
     }
 
     /// See [`Team::close_round`].

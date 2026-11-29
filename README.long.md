@@ -587,11 +587,6 @@ new_sessions`, however often you use it. It works for a lead or a member, solo o
 does for the task afterwards. It is refused, with the reason, for a task that is running (stop it first with `agent stop`),
 done, never run, a worker or a reviewer. The notice of a round that waits for your instruction names the command.
 
-A stop that leaves nobody working on a team abandons its open rounds. When you resume a task, or its
-unfinished work is assigned again, the latest abandoned round of each active item opens again with the same ID
-and original opening time. A completed delivery, merged or approved round, older round, or pending or done item
-is not reopened. Reopening emits `round_opened` again and logs `round_changed` with `change = "reopened"`.
-
 **A round that goes on too long.** A solo agent, a member or a coordinator that works on an item for more than
 `[limits] round_minutes` (off by default; the example configuration gives `120`) without its pull request in review is stopped by the daemon, and the task is
 handed over as above at once, without a new session of the same agent first: to the first fitting agent of `[replacement]
@@ -1664,6 +1659,16 @@ none and is served as before). An agent without a plan — a worker, a reviewer,
 investigation request, a run of a home that keeps no plan, or a run whose worktree has no `.agent/plan.md` yet — sends
 the old form, which is for look-ups only and waits
 in the queue as before.
+
+**A `board_done` needs a gate that passed at your last commit.** The bus asks the harness's hidden `agent
+_board_done_check <task>` when a member or a worker submits the result of a board item with `board_done`. The command
+reads the task's recorded gate (`tasks/<task>/gate.json`, written by `agent gate`) and what git says about the task's
+worktree. It says yes (exit 0) when a gate passed at the commit the worktree has out and the tree is clean; it says no
+(exit 3, one line on standard output: `no gate passed at <short-sha>: run agent gate in your worktree, then board_done
+again`) when there is no gate, the gate failed or timed out, it passed at another commit, or the tree has changes. An
+unknown task or an unreadable worktree is a no too, with what is missing. A task without a worktree of its own (a
+reviewer, an investigator) is a yes. When the command gives no answer at all (any other exit status), the result goes
+through and the bus logs it. An agent that has a reason outside its work passes `gate_exception` to `board_done` with the reason, as before.
 
 **A worker's result is checked before it reaches your branch.** The bus keeps, next to the step, the paths the request
 names (`files`), its check (`check`) and what to do (`doing`) — a request that names no path and no check is a look-up, in

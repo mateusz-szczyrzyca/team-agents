@@ -1,0 +1,199 @@
+//! `agent _board_done_check <task>`: the check the bus asks at a `board_done`, answered from the task's recorded gate.
+//!
+//! The bus reads no gate record and no worktree. It runs this hidden command with the task's ID and reads the exit
+//! status: 0 is a yes, [`NO_STATUS`] a no (the line on standard output tells the submitter what to do), anything else
+//! is no answer, and the bus lets the result through and logs it. The answer is a yes when the task has no worktree of
+//! its own code, or when a gate passed on a clean tree at the commit the worktree has out
+//! ([`agent_core::board_done::board_done_verdict`]).
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::str::FromStr;
+
+use agent_core::board_done::{Verdict, Worktree, board_done_verdict};
+use agent_core::config::AbsolutePath;
+use agent_core::ids::{InvalidId, TaskId};
+use agent_core::state::GateTree;
+use agent_runtime::git::{CommitIdentity, Git, GitError, MergeState, Revision, TreeState};
+use agent_runtime::process::error_chain;
+use agent_runtime::store::{Home, StoreError, read_gate_record};
+use clap::Args;
+
+/// The exit status of a no: the bus shows the line on standard output to the submitter.
+pub(crate) const NO_STATUS: u8 = 3;
+
+/// The name of the identity git is run with here: nothing is committed, but a handle has one.
+const READER_NAME: &str = "team-agents";
+
+/// The e-mail of that identity.
+const READER_EMAIL: &str = "team-agents@team-agents.invalid";
+
+/// The arguments of `agent _board_done_check`.
+#[derive(Debug, Args)]
+pub(crate) struct BoardDoneCheckArgs {
+    /// The task whose result is submitted: the directory name of its task directory.
+    #[arg(value_name = "TASK")]
+    pub(crate) task: String,
+}
+
+/// Why `agent _board_done_check` could not answer yes or no.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum BoardDoneCheckError {
+    /// A directory of the home cannot be read.
+    #[error("cannot read {path:?}")]
+    Read {
+        /// The directory or file.
+        path: PathBuf,
+        /// The failure of the file system.
+        #[source]
+        source: io::Error,
+    },
+    /// The task's gate record cannot be read.
+    #[error(transparent)]
+    GateRecord(#[from] StoreError),
+    /// The answer cannot be written.
+    #[error("cannot write the answer")]
+    Output(#[source] io::Error),
+}
+
+/// What the check says.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// The result may be submitted.
+    Yes,
+    /// The result may not: the line tells why and what to do.
+    No(String),
+}
+
+/// Answers for `args.task` in `home` on `out`, and gives the exit status of the answer.
+///
+/// # Errors
+/// [`BoardDoneCheckError`] when the home, the gate record or `out` cannot be read or written.
+pub(crate) async fn run(
+    home: &Home,
+    args: &BoardDoneCheckArgs,
+    out: &mut impl Write,
+) -> Result<ExitCode, BoardDoneCheckError> {
+    match answer(home, &args.task).await? {
+        Answer::Yes => Ok(ExitCode::SUCCESS),
+        Answer::No(line) => {
+            writeln!(out, "{line}").map_err(BoardDoneCheckError::Output)?;
+            Ok(ExitCode::from(NO_STATUS))
+        }
+    }
+}
+
+/// Whether the result of `task` may be submitted.
+///
+/// # Errors
+/// [`BoardDoneCheckError::Read`] when the home's directories cannot be read, [`BoardDoneCheckError::GateRecord`] when
+/// the record is there and does not read.
+pub(crate) async fn answer(home: &Home, task: &str) -> Result<Answer, BoardDoneCheckError> {
+    let task = match TaskId::from_str(task) {
+        Ok(task) => task,
+        Err(not_a_task) => return Ok(Answer::No(unknown_task(task, &not_a_task))),
+    };
+    let task_dir = home.task_dir(&task);
+    let known = tokio::fs::try_exists(&task_dir)
+        .await
+        .map_err(|source| BoardDoneCheckError::Read {
+            path: task_dir.clone(),
+            source,
+        })?;
+    if !known {
+        return Ok(Answer::No(format!(
+            "unknown task {task}: it has no directory {}",
+            task_dir.display()
+        )));
+    }
+    let Some(path) = find_worktree(home, &task).await? else {
+        return Ok(Answer::Yes);
+    };
+    let worktree = match inspect(&path).await {
+        Ok(worktree) => worktree,
+        Err(problem) => {
+            return Ok(Answer::No(format!(
+                "cannot read the worktree {}: {}",
+                path.display(),
+                error_chain(&problem)
+            )));
+        }
+    };
+    let record = read_gate_record(&home.gate_record_file(&task)).await?;
+    Ok(match board_done_verdict(&worktree, record.as_ref()) {
+        Verdict::Yes => Answer::Yes,
+        no @ Verdict::No { .. } => Answer::No(no.message()),
+    })
+}
+
+/// The line for a task that is not one of the home's.
+fn unknown_task(text: &str, why: &InvalidId) -> String {
+    format!("unknown task {text:?}: {}", error_chain(why))
+}
+
+/// The worktree of `task`: `worktrees/<repository>/<task>` of the first repository that has one; `None` for a task of
+/// no code (a reviewer, an investigator).
+async fn find_worktree(home: &Home, task: &TaskId) -> Result<Option<PathBuf>, BoardDoneCheckError> {
+    let worktrees = home.worktrees_dir();
+    let read = |source| BoardDoneCheckError::Read {
+        path: worktrees.clone(),
+        source,
+    };
+    let mut repositories = match tokio::fs::read_dir(&worktrees).await {
+        Ok(entries) => entries,
+        // A home that never made a worktree has none.
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(read(source)),
+    };
+    while let Some(repository) = repositories.next_entry().await.map_err(read)? {
+        let candidate = repository.path().join(task.as_str());
+        match tokio::fs::metadata(&candidate).await {
+            Ok(found) if found.is_dir() => return Ok(Some(candidate)),
+            // A file of that name, or no entry: this repository has no worktree of the task.
+            Ok(_) => {}
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(BoardDoneCheckError::Read {
+                    path: candidate,
+                    source,
+                });
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Why the worktree cannot be read.
+#[derive(Debug, thiserror::Error)]
+enum InspectError {
+    /// The path is not UTF-8 text.
+    #[error("the path is not UTF-8 text")]
+    NotText,
+    /// The path is not absolute.
+    #[error("the path is not absolute")]
+    NotAbsolute(#[source] agent_core::config::InvalidValue),
+    /// Git cannot say what the worktree holds.
+    #[error("git cannot say what the worktree holds")]
+    Git(#[source] GitError),
+}
+
+/// What git says about the worktree at `path`: the commit it has out and whether the tree is clean.
+///
+/// A merge that waits to be committed makes the tree not clean, as it does for the gate that recorded the result.
+async fn inspect(path: &Path) -> Result<Worktree, InspectError> {
+    let text = path.to_str().ok_or(InspectError::NotText)?;
+    let absolute = AbsolutePath::from_str(text).map_err(InspectError::NotAbsolute)?;
+    let git = Git::new(
+        absolute,
+        CommitIdentity::new(READER_NAME.to_owned(), READER_EMAIL.to_owned(), None),
+    );
+    let head = git.rev_parse(&Revision::Head).await.map_err(InspectError::Git)?;
+    let changes = git.tree_state().await.map_err(InspectError::Git)?;
+    let merge = git.merge_state().await.map_err(InspectError::Git)?;
+    let tree = match (changes, merge) {
+        (TreeState::Clean, MergeState::NotMerging) => GateTree::Clean,
+        (TreeState::Clean, MergeState::InProgress) | (TreeState::Dirty(_), _) => GateTree::NotClean,
+    };
+    Ok(Worktree::Out { head, tree })
+}

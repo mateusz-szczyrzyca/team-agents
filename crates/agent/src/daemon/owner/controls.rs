@@ -454,35 +454,7 @@ impl Owner {
             // started again for it.
             return Ok(Ok(Reply::Applied { tasks: Vec::new() }));
         }
-        let reply = self.control_request(client, Steer::Resume, target).await?;
-        let Ok(Reply::Applied { tasks }) = &reply else {
-            return Ok(reply);
-        };
-        let mut teams = Vec::new();
-        for task in tasks {
-            let found = self
-                .parts
-                .state
-                .find_task(task)
-                .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
-            teams.push(found.team.id().clone());
-        }
-        teams.sort();
-        teams.dedup();
-        let now = Timestamp::now(&self.parts.clock)?;
-        for team in teams {
-            let mut look = Look::default();
-            self.reopen_abandoned_rounds(&team, now, &mut look)?;
-            if look.changed {
-                self.parts.state.record_activities(Timestamp::now(&self.parts.clock)?);
-                self.save().await?;
-                for event in look.events {
-                    self.publish(now, event);
-                }
-                self.publish_summary(now, &team);
-            }
-        }
-        Ok(reply)
+        self.control_request(client, Steer::Resume, target).await
     }
 
     // ---- say ------------------------------------------------------------------------------------------------

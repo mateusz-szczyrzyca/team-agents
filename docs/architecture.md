@@ -1043,18 +1043,15 @@ questions of a task are numbered (`questions-<number>.md`) and the reviews asked
 |---|---|---|
 | a team starts | opens the round of every item given to a member at the start; for a list without items, the one round of the whole work | `round_opened` |
 | an item is given to a member for the first time (`assign_items`) | opens its round, then moves the item on | `round_opened`, then `item_status` |
-| an item is given again (its member left) | keeps its existing round, reopening an eligible abandoned round | `round_opened` when reopened |
+| an item is given again (its member left) | keeps its existing round | |
 | a verified delivery PR is observed closed without merging | abandons the claim round, then opens a fresh round for the same item or split part and queues its member | `round_closed`, then `round_opened` |
 | the pull request of an item is merged — by the daemon or by the human | closes the round `merged`, after the item is `done` as merged | `round_closed` |
 | both reviews approve and the team does not merge by itself (`--no-merge`) | closes the round `approved`; the human's merge later completes the item and leaves the round as it is | `round_closed` |
 | a `stop` leaves every task of a team stopped, failed or done | closes the team's open rounds `abandoned` | `round_closed` |
-| a task is resumed after a stop | reopens eligible abandoned rounds after moving the tasks | `round_opened` with the same round ID |
 | a team ends (all its items done; for a list without items, its lead said `DONE`) | closes the rounds still open `abandoned`: nothing merged the round of a whole list | `round_closed` |
 
-Only an abandoned round may reopen: it must be the newest round of its item, its delivery must not have ended,
-and its item must be neither pending nor done. Reopening preserves the ID and `opened_at`, emits `round_opened`
-again and logs `round_changed` with `change = "reopened"`. The round clock starts again at the first run after
-a stopped run. A round is kept for ever, so the state and history show what happened.
+A closed round is never opened again. A task that is resumed after a stop goes on with the item it had, in the round it had, which is
+closed (`abandoned`): the runs that go on name it. A round is kept for ever, so the state shows what happened.
 
 **The rounds of a run** are decided when the run starts, by a pure function of the task's role and of why the run starts
 (`decide::round::rounds_of_run`), and recorded with the run (`Run::rounds`, `Team::begin_run`):

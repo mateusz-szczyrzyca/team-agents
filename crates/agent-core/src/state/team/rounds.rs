@@ -5,8 +5,7 @@
 //!
 //! - an item has at most one round, and has one as soon as it leaves `pending` (an item the list marks `[x]` has none,
 //!   as it never starts);
-//! - only the latest abandoned round of an unfinished item may reopen, unless its delivery ended; a round closed as
-//!   `merged` belongs to an item done as merged, and one closed as
+//! - a closed round is never opened again; one closed as `merged` belongs to an item done as merged, and one closed as
 //!   `approved` to an item that is approved or done as merged;
 //! - a round without an item is the whole work of a team whose list has no items, and there is one at most;
 //! - a run names only rounds of its own team, none twice.
@@ -50,7 +49,7 @@ pub enum OpenRoundError {
         /// The item.
         item: ItemId,
     },
-    /// The item has a round already; reopening an abandoned round uses its own checked operation.
+    /// The item has a round already: an item has one round, which is never opened again.
     #[error("item {item} has the round {round} already")]
     ItemHasRound {
         /// The item.
@@ -103,44 +102,6 @@ pub enum CloseRoundError {
         /// The phase of the round's item; none for a round without an item.
         item: Option<PhaseKind>,
     },
-}
-
-/// Why a stopped round cannot be reopened. Rejection leaves the team unchanged.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ReopenRoundError {
-    /// The team has no such round.
-    #[error("there is no round {round}")]
-    NoSuchRound {
-        /// The requested round.
-        round: RoundId,
-    },
-    /// Only an abandoned round can continue.
-    #[error("round {round} is not abandoned")]
-    NotAbandoned {
-        /// The requested round.
-        round: RoundId,
-    },
-    /// A completed delivery permanently closed the round.
-    #[error("the delivery of round {round} is closed")]
-    DeliveryClosed {
-        /// The requested round.
-        round: RoundId,
-    },
-    /// A later round of the item superseded this one.
-    #[error("round {round} is not the newest round of its item")]
-    NotLatest {
-        /// The requested round.
-        round: RoundId,
-    },
-    /// The round has no item with work in progress.
-    #[error("round {round} has no item in progress, review or correction")]
-    NotWorking {
-        /// The requested round.
-        round: RoundId,
-    },
-    /// The reopening precedes the original opening.
-    #[error(transparent)]
-    BeforeOpening(#[from] ClosedBeforeOpened),
 }
 
 /// Why an item could not be moved on by [`Team::advance_item`].
@@ -426,46 +387,6 @@ impl Team {
         Ok(())
     }
 
-    /// Reopens the latest abandoned round of an item that still has work, preserving its identity and opening time.
-    ///
-    /// # Errors
-    /// [`ReopenRoundError`] names an unknown, completed, superseded or inactive round, or an invalid time.
-    pub fn reopen_round(&mut self, id: &RoundId, at: Timestamp) -> Result<(), ReopenRoundError> {
-        let round = self
-            .round(id)
-            .ok_or_else(|| ReopenRoundError::NoSuchRound { round: id.clone() })?;
-        if round.ended() != Some(RoundEnd::Abandoned) {
-            return Err(ReopenRoundError::NotAbandoned { round: id.clone() });
-        }
-        if round.delivery_closed_at().is_some() {
-            return Err(ReopenRoundError::DeliveryClosed { round: id.clone() });
-        }
-        let item = round
-            .item()
-            .ok_or_else(|| ReopenRoundError::NotWorking { round: id.clone() })?;
-        if self.round_of(item).is_some_and(|latest| latest.id() != id) {
-            return Err(ReopenRoundError::NotLatest { round: id.clone() });
-        }
-        let progress = self
-            .item(item)
-            .ok_or_else(|| ReopenRoundError::NotWorking { round: id.clone() })?;
-        match progress.phase() {
-            ItemPhase::Pending | ItemPhase::Done { .. } => {
-                return Err(ReopenRoundError::NotWorking { round: id.clone() });
-            }
-            ItemPhase::InProgress { .. }
-            | ItemPhase::InReview { .. }
-            | ItemPhase::Fixing { .. }
-            | ItemPhase::Approved { .. } => {}
-        }
-        self.rounds
-            .iter_mut()
-            .find(|round| round.id() == id)
-            .ok_or_else(|| ReopenRoundError::NoSuchRound { round: id.clone() })?
-            .reopen(at)?;
-        Ok(())
-    }
-
     /// Moves item `id` to `next`, as [`ItemMut::advance`](crate::state::ItemMut::advance) does, and refuses to take an
     /// item out of `pending` that has no round.
     ///
@@ -711,6 +632,3 @@ fn check_member_runs(team: &Team, member: &Member) -> Result<(), RoundsError> {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod reopen_tests;
