@@ -1317,6 +1317,7 @@ async fn record_gate_failure_events(dir: &Path, history: History) {
                 worktree: wt,
                 command: cmd(script),
                 timeout,
+                answered_at: None,
                 cancel: tokio_util::sync::CancellationToken::new(),
                 hold: None,
                 reply,

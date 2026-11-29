@@ -23,9 +23,7 @@ use agent_core::history::{EventRecord, HistoryEvent, LostCause, LostKind, Record
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::protocol::{Event, EventKind, Failure, FailureKind, Reply};
-use agent_core::state::{
-    CommitId, GateOutcome, GateRecord, GateResult, GateTree, InvalidTimestamp, QuestionState, Timestamp,
-};
+use agent_core::state::{CommitId, GateOutcome, GateRecord, GateResult, GateTree, InvalidTimestamp, Timestamp};
 use agent_runtime::clock::SharedClock;
 use agent_runtime::git::{CommitIdentity, Git, GitError, MergeState, Revision, TreeState};
 use agent_runtime::history::{CaptureKind, History, log_outside_call};
@@ -76,6 +74,8 @@ pub(super) struct GateJob {
     pub(super) command: CommandLine,
     /// How long the command may run before it is stopped and the gate counts as failed.
     pub(super) timeout: Duration,
+    /// The newest answer of the human to a question of the task, when one was answered.
+    pub(super) answered_at: Option<Timestamp>,
     /// Cancelled when the task is stopped or paused or the daemon shuts down: a gate that runs is stopped, and one that
     /// waits is answered without running when its turn comes (it keeps its place in the queue until then); neither is
     /// recorded.
@@ -222,15 +222,6 @@ enum GateError {
         /// What the store said.
         source: StoreError,
     },
-    /// The state cannot be read, so the answers of the human to the task's questions are unknown and the gate is not
-    /// decided.
-    #[error("cannot read the state to find the answers to the questions of task {task}")]
-    State {
-        /// The task.
-        task: TaskId,
-        /// What the store said.
-        source: StoreError,
-    },
 }
 
 impl GateError {
@@ -248,8 +239,7 @@ impl GateError {
             | Self::GitAfter { .. }
             | Self::Supervise { .. }
             | Self::Clock(_)
-            | Self::Record { .. }
-            | Self::State { .. } => FailureKind::Internal,
+            | Self::Record { .. } => FailureKind::Internal,
         };
         Failure {
             kind,
@@ -415,7 +405,7 @@ impl Service {
                 source,
             })
             .inspect_err(|error| self.record_capture_loss_or_clock(job, started_at.as_ref().ok().copied(), error))?;
-        let answered_at = self.answered_at(job).await?;
+        let answered_at = job.answered_at;
         if let Some(last) = self.reusable(job, &before, answered_at) {
             let (record, failures) = (last.record.clone(), last.failures);
             return self.reuse(job, record, failures).await;
@@ -487,26 +477,6 @@ impl Service {
         let settled = last.record.result.outcome == GateOutcome::Passed || last.failures >= FAILED_RUNS_PER_COMMIT;
         let allowed = answer_allows_reuse(last.record.result.outcome, answered_at, last.record.result.finished_at);
         (same && settled && allowed).then_some(last)
-    }
-
-    /// The newest answer of the human to a question of `job`'s task, read from the state as it is now; `None` when no
-    /// question of the task is answered or the task is not in the state.
-    async fn answered_at(&self, job: &GateJob) -> Result<Option<Timestamp>, GateError> {
-        let state = self.parts.store.load().await.map_err(|source| GateError::State {
-            task: job.task.clone(),
-            source,
-        })?;
-        Ok(state.find_task(&job.task).and_then(|found| {
-            found
-                .member
-                .questions()
-                .iter()
-                .filter_map(|question| match question.state() {
-                    QuestionState::Answered { at, .. } => Some(*at),
-                    QuestionState::Open => None,
-                })
-                .max()
-        }))
     }
 
     /// Keeps `record` of a gate of `job` that ran, when it gated its commit: a gate that did not (the tree was not

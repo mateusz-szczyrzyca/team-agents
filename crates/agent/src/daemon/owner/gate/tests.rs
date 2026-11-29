@@ -69,6 +69,7 @@ async fn a_gate_is_queued_with_the_gate_command_the_timeout_and_the_worktree_of_
         job.hold.is_none(),
         "a task with no run going has no watchdog to hold off"
     );
+    assert!(job.answered_at.is_none());
     assert!(!job.cancel.is_cancelled());
     let told = Reply::Applied { tasks: vec![task(2)] };
     job.reply.send(Ok(told.clone())).unwrap();
@@ -477,4 +478,36 @@ async fn pausing_a_task_whose_run_ended_while_its_gate_waited_stops_the_gate() {
     .await;
 
     assert!(job.cancel.is_cancelled(), "the gate outlived the run that asked for it");
+}
+
+#[tokio::test]
+async fn a_gate_job_carries_the_newest_answered_question_timestamp() {
+    use agent_core::config::AbsolutePath;
+    use std::str::FromStr;
+
+    let mut state = solo_state();
+    let answer_time = crate::fixtures::at(1234);
+    let (_, mut member) = state.find_task_mut(&task(1)).unwrap();
+    let questions_file = AbsolutePath::from_str("/tmp/questions-1.md").unwrap();
+    member
+        .ask_question(agent_core::state::Question::new(
+            std::num::NonZeroU32::new(1).unwrap(),
+            questions_file,
+            answer_time,
+        ))
+        .unwrap();
+    member
+        .answer_question(
+            std::num::NonZeroU32::new(1).unwrap(),
+            answer_time,
+            agent_core::state::AnsweredVia::Command,
+        )
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, mut waiting) = queued_owner(&daemon).await;
+
+    ask(&mut owner, 1).await;
+
+    let job = waiting.try_recv().unwrap();
+    assert_eq!(job.answered_at, Some(answer_time));
 }

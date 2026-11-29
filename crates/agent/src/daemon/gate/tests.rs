@@ -7,7 +7,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use agent_core::protocol::EventKind;
-use agent_core::state::{GateOutcome, GateRecord, GateTree};
+use agent_core::state::{GateOutcome, GateRecord, GateTree, QuestionState};
 use agent_runtime::run::WatchdogHold;
 use agent_runtime::store::Home;
 use tokio::task::JoinHandle;
@@ -149,12 +149,29 @@ impl Rig {
     /// A job of task `n` that runs `script`, and the client's end of its answer.
     fn job(&self, n: u32, script: &str, timeout: Duration) -> (GateJob, Answer) {
         let (reply, answer) = oneshot::channel();
+        let answered_at = std::fs::read_to_string(self.home.state_file())
+            .ok()
+            .and_then(|text| serde_json::from_str::<agent_core::state::State>(&text).ok())
+            .and_then(|state| {
+                state.find_task(&task(n)).and_then(|found| {
+                    found
+                        .member
+                        .questions()
+                        .iter()
+                        .filter_map(|q| match q.state() {
+                            QuestionState::Answered { at, .. } => Some(*at),
+                            QuestionState::Open => None,
+                        })
+                        .max()
+                })
+            });
         let job = GateJob {
             task: task(n),
             team: team_id(1),
             worktree: abs(&self.home.worktree_dir(&repo(), &task(n))),
             command: sh(script),
             timeout,
+            answered_at,
             cancel: self.shutdown.child_token(),
             hold: None,
             reply,
@@ -552,6 +569,7 @@ async fn a_gate_command_that_cannot_be_started_refuses_the_gate() {
             worktree: abs(&rig.home.worktree_dir(&repo(), &task(1))),
             command: CommandLine::try_from(vec!["/nonexistent/gate".to_owned()]).unwrap(),
             timeout: LONG,
+            answered_at: None,
             cancel: rig.shutdown.child_token(),
             hold: None,
             reply,
