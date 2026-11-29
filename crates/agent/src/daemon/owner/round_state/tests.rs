@@ -111,3 +111,35 @@ fn a_follow_up_run_while_its_round_is_open_keeps_it() {
 
     assert_eq!((member, coordinator), (vec![round(2)], vec![round(2)]));
 }
+
+#[test]
+fn a_coordinators_follow_up_run_also_records_a_round_opened_since_its_previous_run() {
+    let mut state = team_state();
+    let team = team_id(0);
+    state
+        .open_round(&team, round(1), Some("1.1".parse().unwrap()), at(1))
+        .unwrap();
+    for n in [1, 2] {
+        state
+            .team_mut(&team)
+            .unwrap()
+            .begin_run(
+                &task(n),
+                NewRun {
+                    id: run(n),
+                    at: at(2),
+                    session: None,
+                    rounds: vec![round(1)],
+                },
+            )
+            .unwrap();
+    }
+    state
+        .open_round(&team, round(2), Some("1.2".parse().unwrap()), at(3))
+        .unwrap();
+
+    let coordinator = rounds_for(&state, &task(1), Some(&Why::AskHuman)).unwrap();
+    let member = rounds_for(&state, &task(2), Some(&Why::AskHuman)).unwrap();
+
+    assert_eq!((coordinator, member), (vec![round(1), round(2)], vec![round(1)]));
+}

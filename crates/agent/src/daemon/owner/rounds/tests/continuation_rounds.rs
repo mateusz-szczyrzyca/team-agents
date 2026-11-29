@@ -1,6 +1,7 @@
-//! A follow-up run started by the human's answers works for the round its task works on, while that round is open.
-//! The cases of a closed round are in the tests of `round_state`: no rig run reaches a coordinator or a member that is
-//! answered after its round closed.
+//! Follow-up runs of a task and the rounds they record: a coordinator's run after its question was answered records
+//! the rounds open then and not a merged one, and an answered question while the round is open keeps it. The same
+//! case of a member whose round closed is a test of `rounds_for` in `round_state`: no rig run answers a member after
+//! its round closed, since the item it is assigned next starts a run of its own.
 
 use std::num::NonZeroU32;
 
@@ -10,16 +11,17 @@ use agent_core::questions::Verdict;
 use agent_core::state::{ItemPhase, MergeMode};
 use agent_core::status::TaskStatus;
 
-use super::rig::{ONE, Rig, investigator, normal};
+use super::fake_github::MergeAnswer;
+use super::rig::{CHAIN, Rig, git, investigator, normal};
 
 /// A reviewer that approves.
 const APPROVING: &str = "verify:VERDICT: APPROVE\\nSUMMARY: fine";
 
-/// Answers the first question of questions `number` of `task` with `a`, as `agent answer` does.
-async fn answer(rig: &Rig, task: &TaskId, number: u32) {
+/// Answers questions number `number` of `task` with `verdict`, as `client`.
+async fn answer(rig: &Rig, task: &TaskId, number: u32, verdict: &str) {
     let answers = AnswerList::try_from(vec![AnswerInput {
         question: NonZeroU32::MIN,
-        verdict: Verdict::from_text("a").unwrap().unwrap(),
+        verdict: Verdict::from_text(verdict).unwrap().unwrap(),
     }])
     .unwrap();
     let reply = crate::client::Connection::connect(&rig.home.socket_file())
@@ -38,6 +40,89 @@ async fn answer(rig: &Rig, task: &TaskId, number: u32) {
     assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
 }
 
+/// Moves the base on `origin`: a file the task never touches, so that the lead's merge of it makes a commit.
+fn move_base(rig: &Rig) {
+    std::fs::write(rig.repo.join("base-file.txt"), "moved\n").unwrap();
+    git(&rig.repo, &["add", "base-file.txt"]);
+    git(&rig.repo, &["commit", "-q", "-m", "Move the base"]);
+    let origin = rig.origin.to_str().unwrap();
+    git(&rig.repo, &["push", "-q", origin, "HEAD:refs/heads/main"]);
+}
+
+#[tokio::test]
+async fn a_coordinators_follow_up_run_records_the_rounds_open_then_and_not_a_merged_one() {
+    use std::io::Write as _;
+
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep,integrate,merge-base,ask-here,integrate"),
+            normal("claude-1", "work"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        true,
+    )
+    .await;
+    {
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(rig.home.config_file())
+            .unwrap();
+        writeln!(config, "[merge]\nconflict_passes = 1\ninvestigator_pass = false").unwrap();
+    }
+    rig.github.answer_merges(MergeAnswer::Refuse(405));
+    rig.start().await;
+
+    let (team_id, tasks) = rig
+        .run(&["inv-lead", "claude-1"], CHAIN, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+    let lead_task = tasks[0].clone();
+
+    // Member works on item 1.1, coordinator integrates it to open PR 1.
+    rig.state_where("the coordinator is sent to merge the base", |state| {
+        state
+            .team(&team_id)
+            .and_then(|t| t.item("1.1".parse().unwrap()))
+            .is_some_and(|item| item.merge_conflict().is_some())
+    })
+    .await;
+
+    move_base(&rig);
+    std::fs::write(rig.worktree(&lead_task).join(".fake-base-ready"), "").unwrap();
+
+    // Coordinator asked questions during conflict pass on round 1.1.
+    rig.status_is(&lead_task, TaskStatus::Questions).await;
+
+    // Human merges PR 1. Item 1.1 is merged, round 1.2 opens.
+    rig.github.merged_by_a_human(1);
+    rig.item_where("1.1", "done", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+
+    let before_answer = rig.state().find_task(&lead_task).unwrap().member.runs().len();
+    // Answering the coordinator's question starts its follow-up run.
+    answer(&rig, &lead_task, 1, "a").await;
+
+    rig.state_where("the coordinator's follow-up run to settle", |state| {
+        state
+            .find_task(&lead_task)
+            .is_some_and(|found| found.member.runs().len() > before_answer)
+    })
+    .await;
+
+    let state = rig.state();
+    rig.stop().await.unwrap();
+
+    let team = state.team(&team_id).unwrap();
+    let round_1_2 = team.round_of("1.2".parse().unwrap()).unwrap().id().clone();
+    let coordinator = team.find(&lead_task).unwrap().1;
+    assert_eq!(
+        coordinator.runs().last().unwrap().rounds(),
+        &[round_1_2],
+        "coordinator follow-up run should record open round 1.2, not closed round 1.1"
+    );
+}
+
 #[tokio::test]
 async fn a_follow_up_run_while_its_round_is_open_keeps_it() {
     let mut rig = Rig::new(
@@ -52,16 +137,28 @@ async fn a_follow_up_run_while_its_round_is_open_keeps_it() {
     .await;
     rig.start().await;
 
-    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
-    rig.status_is(&tasks[0], TaskStatus::Questions).await;
-    answer(&rig, &tasks[0], 1).await;
-    let state = rig
-        .item_where("1.1", "done", |phase| matches!(phase, ItemPhase::Done { .. }))
-        .await;
+    let (_, tasks) = rig.run(&["claude-1"], CHAIN, MergeMode::Autopilot, None).await;
+    let member_task = tasks[0].clone();
+
+    rig.status_is(&member_task, TaskStatus::Questions).await;
+
+    // Round 1.1 is still open. Answering starts follow-up run.
+    answer(&rig, &member_task, 1, "a").await;
+
+    rig.state_where("the member's follow-up run to settle", |state| {
+        state
+            .find_task(&member_task)
+            .is_some_and(|found| found.member.runs().len() >= 2)
+    })
+    .await;
+
+    let state = rig.state();
     rig.stop().await.unwrap();
 
-    let round = state.team(&team).unwrap().rounds()[0].id().clone();
-    let runs = state.find_task(&tasks[0]).unwrap().member.runs();
-    assert!(runs.len() >= 2, "the first run asked and a follow-up run worked");
-    assert!(runs.iter().all(|run| run.rounds() == std::slice::from_ref(&round)));
+    let member = state.find_task(&member_task).unwrap().member;
+    assert_eq!(
+        member.runs()[1].rounds(),
+        member.runs()[0].rounds(),
+        "follow-up run while round is open should keep the same round"
+    );
 }
