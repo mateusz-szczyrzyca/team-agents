@@ -30,7 +30,9 @@ Keep the live sandbox and the scenario runner on the same implementation.
   `agent` crate, documented in `README.long.md` in a section for developers. Not in `agent --help`.
 - D7 **Never the live installation** (rules S1–S6 below hold in every PR).
 
-## Safety rules (every exposed entry point, tested)
+## Safety rules (every PR, tested)
+
+S1–S6 hold in every PR (D7). A PR that adds an entry point — a command, a binary, a hook, a server — tests each rule that entry point could break.
 
 - S1 Create a new, private directory with `agent _sim up DIR`; refuse an existing nonempty directory.
   Bind `sim/marker` to the canonical root, owner and a random sandbox ID; version the marker format.
@@ -106,6 +108,8 @@ Document each newly exposed interface in `README.long.md` in its own implementat
 Create `agents.toml`, fake mode-0600 `secrets.toml`, `sim/marker`, `sim/clock` and isolated home/config/temp directories.
 Copy the repository prompt catalog into `DIR/prompts`; guard-commit loads it there even with a daemon prompt override.
 Validate the socket pathname, including its temporary bind path, against the platform limit before starting.
+Find `agent-sim-cli` next to `std::env::current_exe()` (the same directory as `agent`); refuse `up` when it is absent, naming the path.
+The documented install copies only `target/release/agent`: the developer section of `README.long.md` adds `install -m 755 target/release/agent-sim-cli ~/.local/bin/agent-sim-cli` after `cargo build --release --locked -p agent`; tests find the binary in the cargo target directory.
 Create a local bare repository at `DIR/remote/sim-repo.git` and checkout at `DIR/work/sim-repo`.
 Seed and push `main`, one commit, a README and a source file; use invented identities.
 Set `[repos.sim-repo]` to that base; verify its local and remote tips agree before admitting a run.
@@ -207,7 +211,7 @@ Do not implement `verdict approve` as an imaginary agentbus tool.
 
 ### Fixture coverage and deliberate limits
 
-The current fixture has 115 action case arms, 126 alternative patterns, plus prompt/deaf transformations; not 68 actions.
+The current fixture has 117 action case arms, 128 alternative patterns, plus prompt/deaf transformations; not 68 actions.
 Use the following crosswalk when adding scenario tests; do not port its shell interpreter:
 
 | Fixture families (line anchors in `team-cli.sh`) | Simulator coverage |
@@ -405,7 +409,7 @@ Commands below are planned checks, not commands run in this research task; test 
 | 13 | GitHub fault matching (`runtime sim/faults/github/`; `cargo test -p agent-runtime sim::faults::github`); Rust receive hook (`sim/faults/push/`; `cargo test -p agent-runtime sim::faults::push`). |
 | 14 | Ownership/restart cases (`agent sim/faults/daemon/`; `cargo test -p agent sim::faults::daemon`); gate/disk fault cases (`sim/faults/host/`; `cargo test -p agent sim::faults::host`). |
 | 15 | Scenario parser (`core sim/scenario/`; `cargo test -p agent-core sim::scenario`); conditions (`runtime sim/scenario/conditions/`; `cargo test -p agent-runtime sim::scenario::conditions`); failure diagnostics (`sim/scenario/player/`; `cargo test -p agent-runtime sim::scenario::player`). |
-| 16 | Write merge/handover scenarios (`sims/`; `cargo test -p agent --test sim_scenarios`); write failure/recovery scenarios (same; same check); developer usage examples (`README.long.md`; `exists README.long.md`). |
+| 16 | Write merge/handover scenarios (`sims/`; `cargo test -p agent --test sim_scenarios`); write failure/recovery scenarios (same; same check); developer usage examples (`README.long.md`; `rg -n 'agent _sim (up|play)' README.long.md`, which fails on `main` until the section exists). |
 
 ## Clock audit on main
 
@@ -498,7 +502,7 @@ Measure the group at implementation time; split coverage into fast unit tests if
 | 2 | Marker/home/config/path safety below; isolated git origin fetch/push; Rust gate success/failure/75 without opening the real lock; no inherited credentials or hooks. |
 | 3 | Every read route, empty/multiple pages and filtering; bounded/truncated/invalid HTTP; invalid persisted world and old-version fixture; listener/task cleanup. |
 | 4 | Create/edit/close/reopen, draft GraphQL, review states/authors, comment IDs/edits, fresh heads, expected-SHA mismatch and successful local merge; errors leave consistent state. |
-| 5 | Real Claude adapter parses emitted sessions, tools, final statuses, max-turns, usage and limits; task-local attempts/repeat-last/restart; every action logged once. |
+| 5 | `agent-sim-cli` refuses a home without a valid marker before it writes or prints anything (S1); real Claude adapter parses emitted sessions, tools, final statuses, max-turns, usage and limits; task-local attempts/repeat-last/restart; every action logged once. |
 | 6 | N commits means N remote commits after push; confined dirty/clean/untracked work, stale gate, valid/missing/malformed questions, report parsing, barrier cancellation and prompt checks. |
 | 7 | Initialize/initialized/call/response sequence; ID correlation; tool error vs RPC error; malformed/oversized/EOF/nonzero-exit; environment propagation; child reaping; real bus claim/done/message flows. |
 | 8 | Real opencode adapter parses config/argv/session/tool/text-only/final/error/usage records; malformed records and duplicate usage do not fabricate progress or usage. |
@@ -506,7 +510,7 @@ Measure the group at implementation time; split coverage into fast unit tests if
 | 10 | Before/at/after watchdog and gate deadlines; output activity at a jump, hold/release, truncation and restart; every git commit producer uses current logical time; fixed-clock real gate tests still pass untouched. |
 | 11 | Reserve, message wait, quiz, consult and registry expiry across jumps; no-variable behaviour unchanged; invalid/missing/disappearing clock fails closed; UTC/local encoding and old bus state still load; paused polls never hold flock. |
 | 12 | Complete up/status/down, startup failure rollback, responding socket and held lock, concurrent up, killed supervisor recovery, PID reuse/executable mismatch refusal, no orphan process; all human commands below. |
-| 13 | Every GitHub status/transport/state fault on each supported route, count N then recovery, overlap precedence, restart durability; refused push N times then remote ref advances. |
+| 13 | Every GitHub status/transport/state fault on each supported route, count N then recovery, overlap precedence, restart durability; refused push N times then remote ref advances; the hook refuses a home without a valid marker (S1). |
 | 14 | Every agent/daemon/gate/disk fault below, stable-point kill/restart, retained work and no duplicate run; restoration after failure and invalid selector/count refusal. |
 | 15 | Grammar errors and Unicode, scoped conditions, logical wait expiry, real safety timeout, cancellation, false expect with exact source line, cleanup failure and missing prerequisites. |
 | 16 | Execute the shipped files themselves; assert history, bus, git, PR state and consumed faults for each scenario; #410/#412 cases run only after their independent fixes land. |
@@ -612,7 +616,7 @@ Preserve existing CLI, socket and persisted state contracts; document new hidden
 
 ## Review (29.11.2026)
 
-Baseline: main `7c3dbe47f23eba3ee808e751ff0b4d0d18dbedee`.
+Baseline: main `8cfca3bf549bc11202c175b74faa83c1d19a62f7` (the research baseline was `7c3dbe47f`; line references were re-checked against this one).
 M1 and final editing: inv-astra, as reassigned by the human; M2: inv-claude-sonnet; M3: inv-gemini-argon.
 All shares answered; none was completed by the lead as a timeout fallback.
 The original appendix is preserved in the first commit; D1–D7 retain their full original text.
@@ -621,6 +625,7 @@ No BLOCKER against D1–D7 was found; the implementation needs more, smaller PRs
 ### V1 — Time reads
 
 Verdict: corrected
+Changed in: Clock audit on main; The fake clock (D2, D3).
 Replace the blanket duration rewrite with the classified Clock audit and the smaller logical-deadline changes.
 Evidence: `crates/agent-core/src/state/values.rs:74` delegates timestamps to Clock; `crates/agent-runtime/src/clock.rs:16` is SystemClock.
 Evidence: `crates/agent-runtime/src/run.rs:876`, `crates/agent-runtime/src/run/hold.rs:61` and `crates/agent/src/daemon/gate.rs:644` still decide with real time.
@@ -633,6 +638,7 @@ Exclude inline/test-only hits after checking module declarations; no production 
 ### V2 — Jumps reach decisions
 
 Verdict: corrected
+Changed in: Which jumps reach a decision; The fake clock (D2, D3).
 Keep the already injected policy comparisons; replace watchdog activity and the armed gate deadline only in sandbox timing mode.
 Evidence: `crates/agent/src/daemon/owner/shift.rs:42`, `crates/agent/src/daemon/owner/round_limit.rs:137`,
 `crates/agent/src/daemon/owner/investigations.rs:572`, `crates/agent/src/daemon/owner/pool_wait.rs:128` and `crates/agent/src/daemon/owner/takeover.rs:586` use supplied now/deadlines.
@@ -643,6 +649,7 @@ Remove the clock.seen settlement promise; wait for observable consequences after
 ### V3 — Clock injection
 
 Verdict: corrected
+Changed in: The fake clock (D2, D3); Boundaries and availability.
 Factor startup, use a validated async cache and inject elapsed policy through additive APIs; preserve normal constructors.
 Evidence: `crates/agent/src/commands/daemon.rs:39` owns startup/signals and `crates/agent/src/commands/daemon.rs:74` constructs SharedClock(SystemClock).
 Evidence: `crates/agent/src/daemon/mod.rs:93`, `crates/agent/src/daemon/mod.rs:377` and `crates/agent/src/daemon/mod.rs:464` carry/configure the supplied clock.
@@ -653,6 +660,7 @@ Evidence: `crates/agent/src/daemon/gate/tests.rs:113` uses a fixed clock; `crate
 ### V4 — Other processes and timestamps
 
 Verdict: corrected
+Changed in: The fake clock (D2, D3); agentbus clock; Clock audit on main.
 Propagate the clock to all bus processes, stamp all git commit producers per operation and keep protective helper timeouts real.
 Evidence: `crates/agent-runtime/src/agentbus.rs:1830` constructs bus command environment; `crates/agent/src/daemon/owner/start.rs:792` constructs MCP commands.
 Evidence: `crates/agent-runtime/src/git/activity.rs:28` reads commit dates; `crates/agent/src/daemon/owner/commit_reminder.rs:322` consumes them.
@@ -663,17 +671,19 @@ Evidence: `agentbus/lead_operations.go:13`, `agentbus/lead_controls.go:146` and 
 ### V5 — Fake agent interface
 
 Verdict: corrected
+Changed in: The fake agent (`agent-sim-cli`); Fixture coverage and deliberate limits.
 Replace guessed argv/429 output with both adapters' actual protocols; add the action crosswalk, session barriers and reports.
 Evidence: `crates/agent-runtime/src/cli/claude.rs:131` builds Claude argv; `crates/agent-runtime/src/cli/claude.rs:482` parses records.
 Evidence: `crates/agent-runtime/src/cli/opencode.rs:241` builds opencode argv; `crates/agent-runtime/src/cli/opencode.rs:479` parses records.
 Evidence: `crates/agent-runtime/src/run/launch.rs:221` passes long prompts by file indirection; `crates/agent-runtime/src/run/launch.rs:345` builds environment; `crates/agent-runtime/src/process.rs:310` inherits ambient environment.
 Evidence: `crates/agent/tests/fixtures/team-cli.sh:171` counts attempts per worktree; `crates/agent/tests/fixtures/team-cli.sh:856` intentionally omits a questions file.
-Evidence: counting top-level action case arms after `case $action in` gives 115 arms and 126 alternative patterns, not 68; the crosswalk names their line ranges.
+Evidence: counting top-level action case arms after `case $action in` gives 117 arms and 128 alternative patterns, not 68; the crosswalk names their line ranges.
 The shell escape, real providers, real Serena and remote services are explicitly Later; no complete fixture-equivalence claim is made.
 
 ### V6 — Bus through MCP
 
 Verdict: corrected
+Changed in: MCP over stdio; Boundaries and availability.
 Specify both config shapes, complete server argv, missing-MCP review roles and a new bounded response-reading client without a new crate.
 Evidence: `crates/agent/src/daemon/owner/start.rs:792` builds server arguments; `crates/agent/src/daemon/owner/start.rs:851` excludes independent reviews/opinions.
 Evidence: `crates/agent/src/daemon/owner/start/plan_flag.rs:31` adds tier/role/investigation/plan flags.
@@ -685,6 +695,7 @@ Evidence: `Cargo.toml:38`, `crates/agent-runtime/Cargo.toml:15` and `crates/agen
 ### V7 — Fake GitHub
 
 Verdict: corrected
+Changed in: The fake GitHub.
 Port the test fake's behaviour safely; add missing collections/general comment editing and verified local-origin setup.
 Evidence: `crates/agent-runtime/src/github.rs:1053`, `crates/agent-runtime/src/github.rs:1192` and `crates/agent-runtime/src/github.rs:1277` start the create/read/review/comment route families.
 Evidence: `crates/agent/src/daemon/owner/rounds/tests/fake_github.rs:376` and `crates/agent/src/daemon/owner/rounds/tests/fake_github.rs:465` show supported routes; GET review/comment collections are absent.
@@ -696,7 +707,8 @@ Evidence: `crates/agent-runtime/src/github.rs:1641` decodes message; `crates/age
 ### V8 — Safety holes
 
 Verdict: corrected
-Strengthen S1–S6 and add S7–S10 with isolation proofs; disable journald, signing/editors and inherited execution paths.
+Changed in: Safety rules (every PR, tested); Isolation proofs (S1–S10).
+Strengthen S1–S6 and add S7–S10 with isolation proofs (sections `## Safety rules`, `### Isolation proofs`); the heading is restored to D7's "every PR" and each PR tests the rules its entry points could break (PR 5: the fake CLI, PR 13: the git hook); disable journald, signing/editors and inherited execution paths.
 Evidence: `crates/agent/src/daemon/mod.rs:348` opens the home lock; socket absence alone does not prove the home is free.
 Evidence: `crates/agent-runtime/src/process.rs:310` inherits environment and `crates/agent-runtime/src/process.rs:321` creates separate process groups; daemon SIGKILL alone cannot reap them.
 Evidence: `Cargo.toml:31` already enables rustix process support; the dependency-source command
@@ -710,9 +722,10 @@ Evidence: `tools/test-lock.sh:27` defaults to the host lock; `crates/agent-runti
 ### V9 — Repository rules
 
 Verdict: corrected
+Changed in: Boundaries and availability; Precheck and compatibility; Human commands in the sandbox.
 Keep pure types in core, effects in runtime and thin binaries; preserve tests, compatibility and per-slice documentation/version rules.
-Evidence: `docs/architecture.md:36`, `docs/architecture.md:39` and `docs/architecture.md:41` define these boundaries; `crates/agent/src/main.rs:207` demonstrates hidden clap commands.
-Evidence: `AGENTS.md:54` freezes existing tests, `AGENTS.md:69` forbids unapproved dependencies, and `AGENTS.md:71` requires compatibility.
+Evidence: `docs/architecture.md:37`, `docs/architecture.md:40` and `docs/architecture.md:42` define these boundaries; `crates/agent/src/main.rs:207` demonstrates hidden clap commands.
+Evidence: `AGENTS.md:55` freezes existing tests, `AGENTS.md:72` forbids unapproved dependencies, and `AGENTS.md:74` requires compatibility.
 Evidence: `AGENTS.md:278` requires same-PR user documentation; `AGENTS.md:300` raises only changed crates.
 Evidence: `cmp AGENTS.md CLAUDE.md` exited 0; both carry the same rules.
 Evidence: `crates/agent-core/src/decide/checks/markers.rs:151` enumerates production test probes; `AGENTS.md:47` reserves precheck allowances for the human.
@@ -721,6 +734,7 @@ Correct O1: the design decision is not a blanket precheck allowance. Keep O2 def
 ### V10 — PR table
 
 Verdict: corrected
+Changed in: Pull requests; Size evidence and allocation; Steps a worker can do.
 Replace seven underestimated bundles with sixteen dependency-ordered slices, each base estimate plus 50% at or below 1350 lines.
 Add 2–3 self-contained worker steps and named checks for each slice; assemble the safe public entry points only after prerequisites.
 Evidence: `wc -l` on the main files gives fake_github.rs 597, claude.rs 588, opencode.rs 555, team-cli.sh 1266,
@@ -732,6 +746,7 @@ These are implementation estimates, not measured future diffs; re-estimate each 
 ### V11 — Tests
 
 Verdict: corrected
+Changed in: Tests for the implementation slices; Isolation proofs (S1–S10); Fault assertions.
 Replace the sparse tests with per-slice acceptance, S1–S10 isolation proofs and every fault variant/count/recovery path.
 Require state/logical-clock barriers, 20-second scenario plus 5-second cleanup limits and a 180-second added scenario-group bound.
 Evidence: `crates/agent/src/daemon/mod.rs:74` uses a five-second tick; `crates/agent-runtime/src/run.rs:66` defines real poll defaults; `crates/agent/src/daemon/owner/rounds/tests/rig.rs:292` supplies faster timings.
@@ -743,9 +758,10 @@ Measure the stated budget when implementing; do not present the investigator's s
 ### V12 — Human commands
 
 Verdict: corrected
+Changed in: Human commands in the sandbox.
 Remove nonexistent agent add; specify isolated command environment, repository/base, prompts, secrets permissions, pools and command preconditions.
-Evidence: `crates/agent/src/main.rs:440` lists steering commands with no Add; `crates/agent-core/src/protocol.rs:78` lists socket commands.
-Evidence: `crates/agent/src/environment.rs:110`, `crates/agent-runtime/src/store.rs:146` and `crates/agent/src/daemon/server.rs:82` resolve home and socket paths.
+Evidence: `crates/agent/src/main.rs:440` lists steering commands with no Add; `crates/agent-core/src/protocol/request.rs:86` lists socket commands.
+Evidence: `crates/agent/src/environment.rs:110`, `crates/agent-runtime/src/store.rs:165` and `crates/agent/src/daemon/server.rs:82` resolve home and socket paths.
 Evidence: `crates/agent/src/commands/guard.rs:300` loads home/prompts; `crates/agent-runtime/src/settings.rs:88` loads the protected secrets file.
 Evidence: `crates/agent/src/commands/run.rs:529`, `crates/agent/src/daemon/owner/teams.rs:342` and `crates/agent-runtime/src/git.rs:1514` discover origin and fetch/check the base.
 Evidence: `crates/agent-core/src/config.rs:595` defaults disk thresholds; `crates/agent-core/src/decide/team.rs:226` checks available investigators.
@@ -754,16 +770,18 @@ Evidence: `crates/agent/src/daemon/owner/controls.rs:355`, `crates/agent/src/dae
 ### V13 — Production coverage
 
 Verdict: added
+Changed in: Production-driven scenarios; Later.
 Add the production-driven scenario crosswalk, pre-session barriers, notification/holder conditions, quota windows and Later list.
 Evidence: `gh issue list --label bug --state all --limit 60 --json number,title,state` returned the bugs inspected by M3;
 relevant titles include #387 “A swap or renew briefing is used up by a run stopped before its session”,
 #382 “A lead waiting for its own running investigation is taken for a sleeping team”,
 and #291 “A commit-reminder cut restarts the round_minutes clock”.
 Evidence: `gh issue view` for 412, 410, 407, 393, 387, 382, 379, 345, 307, 293 and 291 supplied the sequences in the crosswalk.
-Evidence: `WhatsNew.md:67`, `WhatsNew.md:86`, `WhatsNew.md:103` and `WhatsNew.md:155` describe investigation sleep and account/window fixes.
+Evidence: `WhatsNew.md:72`, `WhatsNew.md:92`, `WhatsNew.md:109` and `WhatsNew.md:125` describe investigation sleep and account/window fixes.
 Evidence: `crates/agent-runtime/src/cli/claude.rs:72` identifies max-turns and `crates/agent-runtime/src/cli/claude.rs:214` defines quota-window records needed to reproduce them.
 No claim is made that still-open production bugs pass on this baseline; their fixes remain separate work.
 
 ### Open questions for the human
 
-None.
+1. Accept 16 slices, or trim the first version to about seven PRs? The human planned "about seven"; the code needs 16 (the original table underestimated the files, the production adaptation of the test fake and the clock/agentbus work; every slice is at most 1350 lines with the +50 % reserve).
+   Recommended: accept the 16 slices. The table sums to 19500 lines with the +50 % reserve (13000 base); seven PRs of at most 1500 lines hold 10500, so seven PRs would break PR-1 or drop parts of D1–D7. Each slice is small, builds alone and keeps unfinished work unreachable.
