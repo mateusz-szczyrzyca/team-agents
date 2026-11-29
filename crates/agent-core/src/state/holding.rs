@@ -12,6 +12,9 @@ use crate::kinds::{Role, Tier};
 pub enum Choice {
     /// The harness chose the agent: a task is never given to a lower tier.
     Harness,
+    /// The harness chose the agent through `[replacement]` (`replacement::choose`): tier progression holds, except that
+    /// the task of a solo agent or a coordinator of an investigator may go to a normal agent.
+    Replacement,
     /// A human chose the agent (`agent swap`), or a lead rotation selected it: any tier is allowed.
     Human,
 }

@@ -669,3 +669,118 @@ fn human_handovers_accept_both_holder_history_boundaries() {
     assert_eq!(error.classify(), serde_json::error::Category::Data);
 }
 mod shift_work_tests;
+
+#[test]
+fn a_replacement_hands_an_investigators_coordinator_task_to_a_normal_agent_and_the_state_loads_again() {
+    let mut state = old_state();
+    let coordinator: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+
+    assert_eq!(
+        state.hand_over_task_as(&coordinator, normal("claude-9"), Choice::Replacement, at()),
+        Ok(())
+    );
+
+    let loaded = State::from_json(&state.to_json().unwrap()).expect("the state loads again");
+    let member = loaded.find_task(&coordinator).unwrap().member;
+    assert_eq!(member.agent(), &normal("claude-9"));
+}
+
+#[test]
+fn a_replacement_never_hands_a_task_to_a_worker() {
+    let mut state = old_state();
+    let coordinator: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+    let worker = Participant::Worker("worker-9".parse::<AgentName>().unwrap());
+
+    let refused = state.hand_over_task_as(&coordinator, worker, Choice::Replacement, at());
+
+    assert_eq!(
+        refused,
+        Err(HandOverError::LowerTier {
+            task: coordinator,
+            holder: crate::kinds::Tier::Worker,
+            held: crate::kinds::Tier::Investigator,
+        })
+    );
+}
+
+#[test]
+fn a_replacement_keeps_a_members_task_from_a_lower_tier_than_its_holder() {
+    let mut state = old_state();
+    state.hand_over_task(&task(), investigator("inv-kimi"), at()).unwrap();
+
+    let refused = state.hand_over_task_as(&task(), normal("claude-9"), Choice::Replacement, at());
+
+    assert_eq!(
+        refused,
+        Err(HandOverError::LowerTier {
+            task: task(),
+            holder: crate::kinds::Tier::Normal,
+            held: crate::kinds::Tier::Investigator,
+        })
+    );
+}
+
+#[test]
+fn the_agent_chosen_by_the_replacement_rule_for_an_investigators_coordinator_is_accepted_by_the_state() {
+    use crate::decide::replacement::{Activity, Candidate, Handover, ReplacementMode, choose};
+
+    let mut state = old_state();
+    let coordinator: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+    let agent: AgentName = "claude-9".parse().unwrap();
+    let candidates = [Candidate {
+        agent: &agent,
+        tier: crate::kinds::Tier::Normal,
+        activity: Activity::Idle,
+    }];
+
+    let chosen = choose(
+        Role::Coordinator,
+        crate::kinds::Tier::Investigator,
+        &candidates,
+        ReplacementMode::Auto,
+    );
+    assert_eq!(chosen, Handover::Agent(&agent));
+
+    assert_eq!(
+        state.hand_over_task_as(&coordinator, Participant::Normal(agent), Choice::Replacement, at()),
+        Ok(())
+    );
+}
+
+#[test]
+fn the_agent_chosen_by_the_replacement_rule_for_an_investigators_soloist_is_accepted_by_the_state() {
+    use crate::decide::replacement::{Activity, Candidate, Handover, ReplacementMode, choose};
+    use crate::state::{Crew, Member, MergeMode, TaskListText, Team};
+
+    let solo_task = "task-20261121-150000-s0l0".parse::<TaskId>().unwrap();
+    let crew = Crew::solo(Member::new(solo_task.clone(), investigator("inv-kimi"))).unwrap();
+    let team = Team::new(
+        "team-20261121-150000-s0l0".parse().unwrap(),
+        "team-agents".parse().unwrap(),
+        at(),
+        MergeMode::Autopilot,
+        TaskListText::new("Build the thing.\n".to_owned()).unwrap(),
+        crew,
+    );
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    let agent: AgentName = "claude-9".parse().unwrap();
+    let candidates = [Candidate {
+        agent: &agent,
+        tier: crate::kinds::Tier::Normal,
+        activity: Activity::Idle,
+    }];
+
+    let chosen = choose(
+        Role::Solo,
+        crate::kinds::Tier::Investigator,
+        &candidates,
+        ReplacementMode::Auto,
+    );
+    assert_eq!(chosen, Handover::Agent(&agent));
+
+    assert_eq!(
+        state.hand_over_task_as(&solo_task, Participant::Normal(agent), Choice::Replacement, at()),
+        Ok(())
+    );
+}

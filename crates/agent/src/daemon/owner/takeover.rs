@@ -118,7 +118,7 @@ impl Owner {
         };
         let takeover = match chosen {
             Chosen::Agent(name) => {
-                self.hand_task_over(task, &name, &held, Choice::Harness, trouble, at)?;
+                self.hand_task_over(task, &name, &held, Choice::Replacement, trouble, at)?;
                 log_decision(
                     "takeover",
                     &format!("task={task}, from={}", held.name()),

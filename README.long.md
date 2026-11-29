@@ -561,7 +561,7 @@ task, agent, CLI and model, so they can be monitored independently.
 Every failed team member also wakes its coordinator with the member, item and last words, whether or not it used tools.
 The coordinator may wait for the human or take the work only when its role permits it. When the new session goes bad too, the task is given — with
 its worktree, its branch, its items and a briefing — to the first agent of `[replacement] agents` that is not in its team,
-not in a run, and of the same tier as the agent it replaces — normal for normal and investigator for investigator
+not in a run, and of the same tier as the agent it replaces — normal for normal and investigator for investigator (a solo or coordinator task of an investigator that no free investigator of the list can take goes to the first free normal agent of the list, never to a worker)
 (`[replacement] replacements = 1`; `0` takes none over; a takeover is not counted among the new sessions). Before the replacement's first run, the daemon moves the old agent's membership on the team bus to the new agent;
 the lead receives a message about the change. This also applies to a busy hand-over and to the coordinator.
 If the bus is unavailable, the daemon saves the pending change and retries it on a later pass; the replacement

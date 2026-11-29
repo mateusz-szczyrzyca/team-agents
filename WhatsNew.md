@@ -9,10 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-runtime 0.143.0 — 29.11.2026 — PR #TBD
+## agent-runtime 0.143.0 — 29.11.2026 — PR #425
 
 ### New features
 - [agent-runtime] [agentbus] New `agentbus team-add --team T --agent A --member JSON` adds an agent with its own task to an open team. The team is told with a `member_added` notice, and the new member reads from it on. It prints `ADDED A`. Nothing in the daemon calls it yet.
+
+## agent 0.174.0 · agent-core 0.168.0 — 29.11.2026 — PR #422
+
+### Enhancements
+- [agent] [agent-core] When no investigator of `[replacement] agents` is free, a soloist's or coordinator's task of an investigator goes to the first free normal agent of the list, never to a worker. Before, it went to you.
 
 ## agent-core 0.167.0 — 29.11.2026 — PR #421
 
