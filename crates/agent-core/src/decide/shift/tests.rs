@@ -355,3 +355,99 @@ fn stopped_and_failed_leads_are_not_shifted() {
         assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::NotDue);
     }
 }
+
+/// Another team (number `n`, tasks from `first_task`) whose member task `first_task + 1` is held by `name`, brought
+/// to `status`; `run_going` leaves the holder's run open there.
+fn held_elsewhere(n: u32, first_task: u32, name: &str, status: TaskStatus, run_going: bool) -> Team {
+    let mut other = team_of(n, first_task);
+    let number = first_task + 1;
+    let mut held = other.find_mut(&task(number)).unwrap().1;
+    held.held_task(normal(name), at(0));
+    if status == TaskStatus::Queued {
+        return other;
+    }
+    held.begin_run(run(number), at(0), None).unwrap();
+    held.transition(TaskStatus::Running).unwrap();
+    if !run_going {
+        held.end_run(at(1), RunEnd::Stopped).unwrap();
+    }
+    if status != TaskStatus::Running {
+        held.transition(status).unwrap();
+    }
+    other
+}
+
+/// The solo setup with `claude-1` held elsewhere in `status`.
+fn solo_with_claude_elsewhere(status: TaskStatus, run_going: bool) -> State {
+    let mut state = setup(true, true);
+    state
+        .insert_team(held_elsewhere(2, 10, "claude-1", status, run_going))
+        .unwrap();
+    state
+}
+
+#[test]
+fn solo_takes_agent_whose_task_in_another_team_is_stopped() {
+    let state = solo_with_claude_elsewhere(TaskStatus::Stopped, false);
+    assert_eq!(state.find_task(&task(10)).unwrap().member.status(), TaskStatus::Queued);
+    assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::To(agent("claude-1")));
+}
+
+#[test]
+fn solo_takes_agent_whose_task_in_another_team_is_failed() {
+    let state = solo_with_claude_elsewhere(TaskStatus::Failed, false);
+    assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::To(agent("claude-1")));
+}
+
+#[test]
+fn solo_takes_agent_of_a_finished_team() {
+    let mut other = held_elsewhere(2, 10, "claude-1", TaskStatus::Stopped, false);
+    for number in [10, 12] {
+        let mut done = other.find_mut(&task(number)).unwrap().1;
+        done.transition(TaskStatus::Running).unwrap();
+        done.transition(TaskStatus::Done).unwrap();
+    }
+    let mut state = setup(true, true);
+    state.insert_team(other).unwrap();
+    assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::To(agent("claude-1")));
+}
+
+#[test]
+fn solo_skips_agent_waiting_in_another_team() {
+    let state = solo_with_claude_elsewhere(TaskStatus::Waiting, false);
+    assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::To(agent("gemini-1")));
+}
+
+#[test]
+fn solo_skips_agent_with_questions_in_another_team() {
+    let state = solo_with_claude_elsewhere(TaskStatus::Questions, false);
+    assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::To(agent("gemini-1")));
+}
+
+#[test]
+fn solo_skips_agent_paused_in_another_team() {
+    let state = solo_with_claude_elsewhere(TaskStatus::Paused, false);
+    assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::To(agent("gemini-1")));
+}
+
+#[test]
+fn solo_skips_stopped_agent_with_a_run_going() {
+    let state = solo_with_claude_elsewhere(TaskStatus::Stopped, true);
+    assert!(state.find_task(&task(11)).unwrap().member.current_run().is_some());
+    assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::To(agent("gemini-1")));
+}
+
+#[test]
+fn stopped_agent_elsewhere_and_all_others_live_is_none_free() {
+    let mut state = solo_with_claude_elsewhere(TaskStatus::Stopped, false);
+    state
+        .insert_team(held_elsewhere(3, 20, "gemini-1", TaskStatus::Waiting, false))
+        .unwrap();
+    assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::To(agent("claude-1")));
+
+    let mut state = solo_with_claude_elsewhere(TaskStatus::Running, true);
+    state
+        .insert_team(held_elsewhere(3, 20, "gemini-1", TaskStatus::Waiting, false))
+        .unwrap();
+    assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::NoneFree);
+}
