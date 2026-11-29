@@ -29,7 +29,7 @@ async fn stop_team(rig: &Rig, team: &agent_core::ids::TeamId) {
 async fn a_solo_task_stopped_and_resumed_reaches_a_pull_request() {
     let mut rig = Rig::new(
         &[
-            normal("claude-1", "hold,done,hold"),
+            normal("claude-1", "hold,work,hold"),
             investigator("inv-r1", "sleep"),
             investigator("inv-r2", "sleep"),
         ],
@@ -48,7 +48,7 @@ async fn a_solo_task_stopped_and_resumed_reaches_a_pull_request() {
         .unwrap()
         .id()
         .clone();
-    // The fake records its chosen action before the stop, so the resumed run executes done.
+    // The fake records its chosen action before the stop, so the resumed run executes work.
     rig.wait_for("the first fake run started", || {
         rig.runs(&tasks[0]) >= 1 && rig.worktree(&tasks[0]).join(".fake-prompt-1").exists()
     })
