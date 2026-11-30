@@ -891,11 +891,13 @@ impl State {
     }
 
     /// Records the notice of an investigation the bus refused, to deliver it later.
-    pub fn record_pending_investigation_delivery(&mut self, _delivery: PendingInvestigationDelivery) {}
+    pub fn record_pending_investigation_delivery(&mut self, delivery: PendingInvestigationDelivery) {
+        self.pending_investigation_deliveries.insert(delivery);
+    }
 
     /// Removes the notice of an investigation after the bus took it.
-    pub fn remove_pending_investigation_delivery(&mut self, _delivery: &PendingInvestigationDelivery) -> bool {
-        false
+    pub fn remove_pending_investigation_delivery(&mut self, delivery: &PendingInvestigationDelivery) -> bool {
+        self.pending_investigation_deliveries.remove(delivery)
     }
 
     /// The teams, oldest first.
