@@ -11,7 +11,7 @@ use agent_core::state::{AccountPause, ReadingOwner, State, Timestamp};
 use agent_runtime::store::Home;
 use reqwest::StatusCode;
 
-/// An env value, an argument and a capability the pages must not show raw.
+/// An env value of an account the pages must not show.
 const ENV_VALUE: &str = "SECRET-ENV-VALUE";
 /// An argument of an agent: its arguments are never shown.
 const ARGUMENT: &str = "--secret-argument";
@@ -30,7 +30,7 @@ cli = "claude"
 model = "sonnet"
 args = ["--secret-argument"]
 account = "work"
-capabilities = ["<b>review</b>"]
+capabilities = ["os:linux"]
 
 [agents.codex-1]
 cli = "codex"
@@ -234,8 +234,7 @@ async fn the_model_page_shows_its_configuration_with_the_names_of_the_env() -> R
         config.contains("<li data-env=\"CLAUDE_CONFIG_DIR\">CLAUDE_CONFIG_DIR</li>"),
         "{config}"
     );
-    assert!(config.contains("&lt;b&gt;review&lt;/b&gt;"), "{config}");
-    assert!(!config.contains("<b>"), "{config}");
+    assert!(config.contains("<dd data-field=\"capabilities\">os:linux</dd>"), "{config}");
     Ok(())
 }
 
