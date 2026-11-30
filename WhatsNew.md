@@ -24,6 +24,17 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Bug fixes
 - [agent] A worker's request that ended `done` no longer leaves its job to be looked at for ever. Before, after a restart of the daemon the finished job came back and, with its worktree gone, logged a `git_call_failed` (`checkpoint_look`) warning every minute. Now the job ends with a `run_ended` checkpoint when the workspace is released, and a job whose worktree is gone is dropped at its next look with one `checkpoint_failed` warning.
+## agent-web 0.111.0 — 30.11.2026 — PR #458
+
+### New features
+- [agent-web] `/teams` lists every team with whether it is open or closed, the counts of its items by status, its newest open round, its members and its creation time: a moment of today as its clock, any other in full. A team is closed when its work is over: its items are done and its members are done, stopped or failed (an itemless team also needs its lead to have said `DONE`). Open teams come first and closed teams last.
+- [agent-web] `/team/<id>` shows one team: its people with their roles, states and first unfinished task plan steps, every item of its task list with its status, description and pull request, and its rounds with their pull request (`local only` when none). A pull request links to GitHub and says `(draft)` when it is one. An unknown team is answered 404.
+- [agent-web] The dashboard lists the current teams in activity order, with links to their team, coordinator task and GitHub pull request. Each row shows the newest open round's item and its holder's first unfinished plan step when available.
+- [agent-web] The rounds page `/rounds` lists every round of the teams: open rounds first, then the closed ones, newest first, fifty to a page (`/rounds?page=2`). A row shows the round, its item, team, holder, start, duration, pull request and outcome.
+- [agent-web] The round page `/round/<id>` shows the facts of one round, with links to its team, and its story as `agent log --round` prints it. An unknown round is a 404.
+
+### Enhancements
+- [agent-web] A state or history that cannot be read now gives the same `503` page on every dashboard page, with the reason and no path. Before, `/teams`, `/team/<id>` and the dashboard answered `500` and the rounds pages `503`.
 
 ## agent 0.188.0 — 30.11.2026 — PR #463
 
