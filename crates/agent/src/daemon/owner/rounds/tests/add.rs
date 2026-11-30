@@ -106,9 +106,9 @@ async fn an_added_member_takes_the_next_ready_item() {
         "the team is told: {messages:?}"
     );
     assert!(
-        messages
-            .iter()
-            .any(|message| message["text"].as_str().is_some_and(|text| text.contains(task.as_str()))),
+        messages.iter().any(|message| message["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(task.as_str()))),
         "the message names the task: {messages:?}"
     );
     assert!(tasks.iter().all(|other| other != &task), "the task is new");
@@ -176,7 +176,11 @@ async fn the_added_member_takes_the_ready_item_with_exact_branch_worktree_and_me
     let messages = bus_messages(&rig);
     rig.stop().await.unwrap();
 
-    assert_eq!(checked_out.trim(), item_branch, "the worktree is on the branch of the item it was given");
+    assert_eq!(
+        checked_out.trim(),
+        item_branch,
+        "the worktree is on the branch of the item it was given"
+    );
     let receipts: Vec<&serde_json::Value> = messages
         .iter()
         .filter(|message| message["kind"] == "member_added")
@@ -321,7 +325,11 @@ async fn refusals_of_add_are_answered_with_their_exact_lines() {
             "glm-1",
             "unknown round round-20261120-144101-r7q2".to_owned(),
         ),
-        (round_b.as_str(), "nobody-1", "unknown agent nobody-1: it is not in agents.toml".to_owned()),
+        (
+            round_b.as_str(),
+            "nobody-1",
+            "unknown agent nobody-1: it is not in agents.toml".to_owned(),
+        ),
         (
             round_b.as_str(),
             "glm-1",
@@ -424,7 +432,10 @@ async fn a_swap_to_an_agent_in_a_run_of_another_team_is_refused_with_its_line() 
     );
     rig.stop().await.unwrap();
     assert_eq!(kind, FailureKind::Conflict);
-    assert_eq!(message, format!("claude-1 runs {} now; swap when it is free", tasks_a[0]));
+    assert_eq!(
+        message,
+        format!("claude-1 runs {} now; swap when it is free", tasks_a[0])
+    );
 }
 
 // Rule: an added member is a `team_changed` log row with `change=member_added`, and its decision is a
@@ -553,8 +564,14 @@ async fn a_bus_refusal_leaves_the_crew_the_worktree_and_the_branch_as_before() {
         "{message}"
     );
     assert_eq!(crew_after, crew_before, "the crew is as it was");
-    assert_eq!(worktrees_after, worktrees_before, "no worktree is left for the refused member");
-    assert_eq!(branches_after, branches_before, "no branch is left for the refused member");
+    assert_eq!(
+        worktrees_after, worktrees_before,
+        "no worktree is left for the refused member"
+    );
+    assert_eq!(
+        branches_after, branches_before,
+        "no branch is left for the refused member"
+    );
 }
 
 /// The task and the agent of every member of every team of `state`, in state order: what the crew is, without the
