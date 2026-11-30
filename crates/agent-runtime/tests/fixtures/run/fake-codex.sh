@@ -8,6 +8,9 @@ case $(cat .fake-scenario) in
     cat "$(dirname -- "$0")/../cli/codex/at-capacity.jsonl"
     exit 1
     ;;
+  done)
+    cat "$(dirname -- "$0")/../cli/codex/done.jsonl"
+    ;;
   *)
     printf '%s\n' 'unknown fake Codex scenario' >&2
     exit 2
