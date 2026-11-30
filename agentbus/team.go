@@ -1359,3 +1359,52 @@ func teamAdd(b *Bus, team, agent, memberJSON string) (string, *CmdTeamAddError) 
 	}
 	return "ADDED " + agent, nil
 }
+
+// cmdTeamTrade swaps two members' task bindings and prints the committed trade.
+func cmdTeamTrade(args []string) {
+	fs := newFlagSet("team-trade")
+	dir := fs.String("dir", defaultDir(), "state directory")
+	team := fs.String("team", "", "team ID")
+	a := fs.String("a", "", "first member")
+	bName := fs.String("b", "", "second member")
+	parseFlags(fs, args)
+	out, err := teamTrade(&Bus{dir: *dir}, *team, *a, *bName)
+	exitOn(err.asError())
+	var writer cliWriter // command output failures use the operation's storage cause
+	writer.println(out)
+	exitOn(fromStorage(CmdTeamTradeStorage, writer.err).asError())
+}
+
+// teamTrade exchanges two members' task bindings in one transaction.
+func teamTrade(b *Bus, team, a, bName string) (string, *CmdTeamTradeError) {
+	if a == "" || bName == "" {
+		return "", opErr(CmdTeamTradeMissingArgument, "--a and --b must be nonempty agent names")
+	}
+	if a == bName {
+		return "", opErr(CmdTeamTradeSameAgent, "cannot trade member %s with itself", a)
+	}
+	var aTask, bTask string // committed task bindings for the log record
+	err := transact(b, CmdTeamTradeStorage, func(st *State) *CmdTeamTradeError {
+		t := st.Teams[team]
+		if t == nil || t.Done {
+			return opErr(CmdTeamTradeNoSuchTeam, "no open team %s", team)
+		}
+		first, second := t.Members[a], t.Members[bName]
+		if first == nil {
+			return opErr(CmdTeamTradeNoSuchMember, "no member %s in team %s", a, team)
+		}
+		if second == nil {
+			return opErr(CmdTeamTradeNoSuchMember, "no member %s in team %s", bName, team)
+		}
+		first.Task, second.Task = second.Task, first.Task
+		first.Branch, second.Branch = second.Branch, first.Branch
+		first.Worktree, second.Worktree = second.Worktree, first.Worktree
+		aTask, bTask = first.Task, second.Task
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	logInfo(LogMembersTraded, "team", team, "a", a, "b", bName, "a_task", aTask, "b_task", bTask)
+	return fmt.Sprintf("TRADED %s %s", a, bName), nil
+}

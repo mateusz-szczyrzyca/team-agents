@@ -318,6 +318,12 @@ and `history.db` record the fault before unwinding.
   event still goes to `stderr`, the writer prints a rate-limited line (`the history cannot keep a log entry`) directly
   to `stderr` without re-entering `tracing`, and the daemon continues its work.
 
+## Bus task trade event
+
+The bus writes `members_traded` at `info` after a successful `team-trade` transaction. Fields: `team`,
+`a`, `b`, `a_task`, `b_task`; the task fields hold the bindings after the trade. A refused or failed
+trade emits no success event. This bus diagnostic does not enter the daemon's history database.
+
 ## Events (`agent_core::log::LogEvent`)
 
 Every daemon log entry uses one of the fixed `LogEvent` names below. A test compares this table against

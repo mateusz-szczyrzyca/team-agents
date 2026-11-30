@@ -40,6 +40,7 @@ type LogEvent string
 const (
 	LogFindingAdded        LogEvent = "finding_added"          // A repository finding was added.
 	LogFindingResolved     LogEvent = "finding_resolved"       // A repository finding was resolved.
+	LogMembersTraded       LogEvent = "members_traded"         // two members exchanged task, branch and worktree bindings
 	LogMemberReplaced      LogEvent = "member_replaced"        // a team member was replaced by another agent
 	LogWorkerResultDropped LogEvent = "worker_result_dropped"  // a stale execution or replay could not publish a second result
 	LogServerStarted       LogEvent = "server_started"         // an MCP server started for an agent run
