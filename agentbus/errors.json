@@ -985,6 +985,17 @@
    ]
   },
   {
+   "type": "CmdTeamTrade",
+   "op": "team-trade",
+   "what": "the subcommand team-trade",
+   "causes": [
+    {"name": "MissingArgument", "class": "InvalidArgument", "doc": "either member name is empty"},
+    {"name": "SameAgent", "class": "InvalidArgument", "doc": "both names identify the same agent"},
+    {"name": "NoSuchTeam", "class": "NotFound", "doc": "nonexistent or finished team"},
+    {"name": "NoSuchMember", "class": "NotFound", "doc": "either agent is not a member"}
+   ]
+  },
+  {
    "type": "CmdTeamDone",
    "op": "team-done",
    "what": "the subcommand team-done",

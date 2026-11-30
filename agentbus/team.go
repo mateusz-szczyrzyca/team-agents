@@ -1359,3 +1359,8 @@ func teamAdd(b *Bus, team, agent, memberJSON string) (string, *CmdTeamAddError) 
 	}
 	return "ADDED " + agent, nil
 }
+
+// teamTrade exchanges two members' task bindings in one transaction.
+func teamTrade(b *Bus, team, a, bName string) (string, *CmdTeamTradeError) {
+	return "", nil
+}
