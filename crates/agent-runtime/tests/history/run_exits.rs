@@ -261,3 +261,90 @@ fn an_expired_run_takes_its_exit_with_it() {
         .unwrap();
     assert_eq!(rows, (0, 0));
 }
+
+/// The history of `path` with a `run_exits` table that has no foreign key, so that a test can put rows of runs it does
+/// not write into the history.
+fn loose_table(path: &std::path::Path) -> rusqlite::Connection {
+    let raw = rusqlite::Connection::open(path).unwrap();
+    raw.execute_batch(
+        "DROP TABLE run_exits; \
+         CREATE TABLE run_exits (run TEXT NOT NULL PRIMARY KEY, code INTEGER, signal INTEGER) STRICT, WITHOUT ROWID;",
+    )
+    .unwrap();
+    raw
+}
+
+#[test]
+fn a_number_that_is_no_code_and_a_number_that_is_no_signal_are_refused_by_the_reader() {
+    let (_dir, path, _db) = database();
+    let run = RunId::from_str("run-20261112-100001-r1r1").unwrap();
+    let raw = loose_table(&path);
+
+    for (column, code, signal) in [
+        ("code", Some(i64::MAX), None),
+        ("code", Some(i64::MIN), None),
+        ("signal", None, Some(i64::MAX)),
+        ("signal", None, Some(i64::MIN)),
+    ] {
+        raw.execute("DELETE FROM run_exits", []).unwrap();
+        raw.execute(
+            "INSERT INTO run_exits (run, code, signal) VALUES (?1, ?2, ?3)",
+            rusqlite::params![run.as_str(), code, signal],
+        )
+        .unwrap();
+
+        let err = Reader::open(&path)
+            .unwrap()
+            .run_exits(std::slice::from_ref(&run))
+            .expect_err("a number outside what a process reports");
+
+        assert!(
+            matches!(
+                &err,
+                ReadError::Value {
+                    table: "run_exits",
+                    column: found,
+                    source: ValueProblem::Number(_),
+                    ..
+                } if *found == column
+            ),
+            "{err:?}"
+        );
+    }
+}
+
+#[test]
+fn the_exits_of_more_runs_than_one_query_asks_for_are_all_read_and_the_runs_without_a_row_are_left_out() {
+    let (_dir, path, _db) = database();
+    let raw = loose_table(&path);
+    // More than the 500 runs of one query, and more than two of them.
+    let runs: Vec<RunId> = (0..1_300_u32)
+        .map(|n| RunId::from_str(&format!("run-20261112-{:02}{:02}00-{n:04}", n / 60, n % 60)).unwrap())
+        .collect();
+    let mut expected = std::collections::BTreeMap::new();
+    for (n, run) in (0_i32..).zip(&runs) {
+        match n % 3 {
+            0 => {
+                raw.execute(
+                    "INSERT INTO run_exits (run, code, signal) VALUES (?1, ?2, NULL)",
+                    rusqlite::params![run.as_str(), n],
+                )
+                .unwrap();
+                expected.insert(run.clone(), ExitReport::Exited { code: n });
+            }
+            1 => {
+                raw.execute(
+                    "INSERT INTO run_exits (run, code, signal) VALUES (?1, NULL, ?2)",
+                    rusqlite::params![run.as_str(), n],
+                )
+                .unwrap();
+                expected.insert(run.clone(), ExitReport::Signaled { signal: n });
+            }
+            _ => {}
+        }
+    }
+
+    let found = Reader::open(&path).unwrap().run_exits(&runs).unwrap();
+
+    assert_eq!(found, expected);
+}

@@ -323,9 +323,8 @@ Exactly one of `code` and `signal` is set: a row with both or neither is refused
 
 `run_exits`: `WITHOUT ROWID`.
 
-**Downgrade.** An older daemon opens a history of version 42, since it applies only the migrations above its own version,
-and reads it, since its queries name their columns. Its retention does not know `run_exits`, though: expiring a run that has a
-row there fails on the foreign key. Keep a backup before upgrading if you need to return to an older daemon.
+**Downgrade.** An older daemon refuses a history of version 42, as it refuses any history of a newer schema (`OpenError::Newer`,
+`ReadError::Newer`). Keep a backup of `history.db` before upgrading if you may return to an older daemon.
 
 ### `run_changes`, `commits` and `changed_files`
 
