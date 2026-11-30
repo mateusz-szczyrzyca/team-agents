@@ -4,6 +4,7 @@
 
 /// The version of this crate, taken from its manifest at build time.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+mod closed;
 mod html;
 pub mod server;
 mod state_view;
