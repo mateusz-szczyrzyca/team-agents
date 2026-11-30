@@ -174,5 +174,5 @@ async fn responsive_menu_script_is_embedded_and_versioned() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["content-type"], "text/javascript");
     assert_eq!(headers["cache-control"], "max-age=86400");
-    assert!(!script.is_empty());
+    assert_ne!(script, "");
 }
