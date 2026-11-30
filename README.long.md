@@ -322,6 +322,7 @@ agent status --json                   the teams as one JSON array
 agent answer <task> [-f <file>]       answers the questions of a task; it goes on with the answers
 agent say <task|team> <words...>      a message to a task or a team, through the bus
 agent stop | pause | unpause | resume <task|team>
+agent add <round> <agent>             adds a free agent to the team that owns an open round
 agent remove <team> [--force]         takes a team out: unmerged branches bundled, pull requests closed, files deleted
 agent gate [task]                     runs the repository's gate for a task and records its result
 agent log [--round R | --team T]      the story of a round or a team from the history, or the daemon's log rows
@@ -882,6 +883,7 @@ How the human answers the agents and steers a task or a team, through the daemon
 | `agent answer <task> --file answers.md` | sends the answers written after `**Verdict:**` in a questions file instead of opening the editor |
 | `agent stop <task\|team>` | ends the run; nothing of it starts until it is resumed |
 | `agent swap <task> <agent>` | gives the task to another agent of your configuration, on your word: the task, its worktree, its branch, its open questions and its paused or stopped state stay as they are; a run that is going on is ended first and the task is queued again, in a new session of the new agent; any configured agent that is not a worker fits, whatever its tier; the swap counts no new session against `[replacement] new_sessions` and `[replacement] replacements` does not refuse it; an older daemon refuses the command — restart it after you install a new binary; see [Swapping the agent of a task](#swapping-the-agent-of-a-task) |
+| `agent add <round> <agent>` | adds a free agent to the team that owns an open round: it gets its own task, worktree and branch, and takes the next ready item; see [Adding an agent to a team](#adding-an-agent-to-a-team) |
 | `agent pause <task\|team>` / `agent unpause <task\|team>` | holds the task or team, and lets it go on in the same session |
 | `agent resume <task\|team>` | starts a stopped, failed or waiting task again; when steps of the team wait for GitHub or git, it tries those at once and starts no task |
 | `agent renew <task>` | starts the next run of a task as a new session, briefed from its checkpoint, its commits and its unread messages; not counted against `[replacement] new_sessions`; see [When a run goes wrong](#when-a-run-goes-wrong) |
@@ -1009,10 +1011,7 @@ The team's bus is told that the member joined, with its task and tier, and the t
 event with `change=member_added` and a `decision_taken` with `decision=member_added`. `agent add` does not count
 against `[replacement] replacements`.
 
-**Limits.** In this version the daemon carries out the request for a team that has a coordinator; the `agent add` command
-line is added later, so until then the request is sent through the daemon's socket only. A team with one agent alone is
-not grown yet: the solo task does not become a team of its own. Taking a member out of a team and choosing the item of
-the new member are not done by `agent add`.
+**Limits.** `agent add <round> <agent>` sends the request to the daemon, which carries it out for a team that has a coordinator. A team with one agent alone is not grown yet: the solo task does not become a team of its own. Taking a member out of a team and choosing the item of the new member are not done by `agent add`.
 
 
 ### `agent status`

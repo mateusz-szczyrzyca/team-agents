@@ -170,7 +170,7 @@ impl Connection {
             self.request_plan(client, command).await
         } else if matches!(command, Command::Answer(_)) {
             self.request_split(client, command).await
-        } else if matches!(command, Command::Swap(_)) {
+        } else if matches!(command, Command::Swap(_) | Command::Add(_)) {
             self.request_swap(client, command).await
         } else {
             self.converse(client, command, Some(REQUEST_TIMEOUT)).await

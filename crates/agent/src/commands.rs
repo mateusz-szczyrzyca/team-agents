@@ -1,5 +1,6 @@
 //! The commands that talk to the daemon.
 
+pub(crate) mod add;
 pub(crate) mod answer;
 pub(crate) mod board_done_check;
 pub(crate) mod checkpoints;
