@@ -1,12 +1,14 @@
 //! The `agent-web` dashboard: a web view of the `agent` daemon (see `docs/architecture.md`).
 //!
-//! Its server arrives with a later item of the plan; this version answers `--version` and `--help`.
+//! The serve subcommand reads the configuration from `AGENTS_HOME`.
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
+use agent_core::config::{AbsolutePath, InvalidValue};
+use agent_runtime::store::{HOME_VARIABLE, Home};
 use clap::{CommandFactory, Parser, Subcommand};
 
 /// Exit status of a command line that clap refuses: its own convention for usage errors.
@@ -24,22 +26,47 @@ struct Cli {
 /// Operations supported by the dashboard binary.
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Serve the read-only dashboard using AGENTS_HOME and [web] listen.
+    /// Serve the read-only dashboard using `AGENTS_HOME` and `[web] listen`.
     Serve,
 }
 
-/// Why `agent-web` could not finish its output.
-#[derive(Debug, thiserror::Error)]
+/// Why the dashboard command could not finish.
+#[derive(thiserror::Error)]
 enum OutputError {
     /// Standard output or standard error refused the text (a closed pipe, a full disk).
     #[error("cannot write the output of agent-web")]
     Write(#[source] io::Error),
+    /// The home variable is missing or not UTF-8.
+    #[error("cannot read AGENTS_HOME")]
+    HomeEnvironment(#[source] std::env::VarError),
+    /// The home variable does not name an absolute path.
+    #[error("invalid AGENTS_HOME")]
+    HomePath(#[source] InvalidValue),
+    /// The async runtime cannot start.
+    #[error("cannot start the dashboard runtime")]
+    Runtime(#[source] io::Error),
+    /// Configuration, binding or serving failed.
+    #[error(transparent)]
+    Serve(#[from] agent_web::server::ServeError),
+}
+
+// Result's termination reporter uses Debug, so include the complete human-readable cause chain.
+impl std::fmt::Debug for OutputError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{self}")?;
+        let mut source = std::error::Error::source(self);
+        while let Some(error) = source {
+            write!(formatter, ": {error}")?;
+            source = error.source();
+        }
+        Ok(())
+    }
 }
 
 /// Runs `agent-web` with the command line `args` (the program name first), writing to `out` and `err`.
 ///
 /// # Errors
-/// [`OutputError::Write`] when `out` or `err` refuses the text.
+/// Returns an output, environment, runtime or server error when the command cannot finish.
 fn run<I, T>(args: I, out: &mut impl Write, err: &mut impl Write) -> Result<ExitCode, OutputError>
 where
     I: IntoIterator<Item = T>,
@@ -48,7 +75,16 @@ where
     let code = match Cli::try_parse_from(args) {
         Ok(Cli {
             command: Some(Command::Serve),
-        }) => ExitCode::SUCCESS,
+        }) => {
+            let value = std::env::var(HOME_VARIABLE).map_err(OutputError::HomeEnvironment)?;
+            let root: AbsolutePath = value.parse().map_err(OutputError::HomePath)?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(OutputError::Runtime)?;
+            runtime.block_on(agent_web::server::serve(&Home::new(&root)))?;
+            ExitCode::SUCCESS
+        }
         Ok(Cli { command: None }) => {
             write_text(out, &Cli::command().render_help().to_string())?;
             ExitCode::SUCCESS

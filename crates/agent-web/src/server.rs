@@ -7,6 +7,55 @@ use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::get;
 
 use crate::html::Html;
+use agent_runtime::settings::{Settings, SettingsError};
+use agent_runtime::store::Home;
+use std::net::SocketAddr;
+
+/// Why the dashboard could not start or continue serving.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ServeError {
+    /// The home configuration cannot be loaded.
+    #[error("cannot load dashboard settings")]
+    Settings(#[source] Box<SettingsError>),
+    /// The configured address cannot be bound.
+    #[error("cannot listen for dashboard requests at {address}")]
+    Bind {
+        /// Configured loopback address.
+        address: SocketAddr,
+        /// Operating system failure.
+        source: std::io::Error,
+    },
+    /// The HTTP listener failed.
+    #[error("cannot serve dashboard requests at {address}")]
+    Serve {
+        /// Address the dashboard was serving.
+        address: SocketAddr,
+        /// Listener failure.
+        source: std::io::Error,
+    },
+}
+
+/// Reads the home's settings and serves the dashboard without writing harness files.
+///
+/// # Errors
+/// Returns [`ServeError::Settings`] for invalid or missing configuration,
+/// [`ServeError::Bind`] when the address is unavailable, or [`ServeError::Serve`] for a listener failure.
+///
+/// # Cancellation
+/// Cancellation closes the listener; no harness state is changed.
+pub async fn serve(home: &Home) -> Result<(), ServeError> {
+    let settings = Settings::load(home)
+        .await
+        .map_err(|source| ServeError::Settings(Box::new(source)))?;
+    let address = settings.config.web().listen.as_socket_addr();
+    let listener = tokio::net::TcpListener::bind(address)
+        .await
+        .map_err(|source| ServeError::Bind { address, source })?;
+    axum::serve(listener, router())
+        .await
+        .map_err(|source| ServeError::Serve { address, source })
+}
 
 /// Navigation order shared by the dashboard and placeholder pages.
 const MENU: [(&str, &str, &str); 11] = [
