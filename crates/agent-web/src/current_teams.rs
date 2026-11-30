@@ -3,9 +3,10 @@
 use agent_core::round_work::DraftPull;
 use std::cmp::Reverse;
 
-use agent_core::state::{Completion, ItemPhase, Member, PullRequest, Round, RunEnd, RunState, Team};
-use agent_core::status::{RunOutcome, TaskStatus};
+use agent_core::state::{Completion, ItemPhase, Member, PullRequest, Round, Team};
+use agent_core::status::TaskStatus;
 
+use crate::closed::is_closed;
 use crate::html::Html;
 use agent_runtime::github::RepoSlug;
 
@@ -37,31 +38,6 @@ fn render(rows: &[TeamRow<'_>]) -> String {
 /// The first crew member is the coordinator, or the solo task.
 fn lead(team: &Team) -> Option<&Member> {
     team.crew().roster().into_iter().next().map(|(_, member)| member)
-}
-
-/// Waiting members remain visible, including when every listed item is done.
-fn is_closed(team: &Team) -> bool {
-    team.items()
-        .iter()
-        .all(|item| matches!(item.phase(), ItemPhase::Done { .. }))
-        && team.crew().roster().iter().all(|(_, member)| {
-            matches!(
-                member.status(),
-                TaskStatus::Done | TaskStatus::Stopped | TaskStatus::Failed
-            )
-        })
-        && (!team.items().is_empty()
-            || lead(team).and_then(|member| member.runs().last()).is_some_and(|run| {
-                matches!(
-                    run.state(),
-                    RunState::Ended {
-                        end: RunEnd::Reported {
-                            outcome: RunOutcome::Done
-                        },
-                        ..
-                    }
-                )
-            }))
 }
 
 /// The most active crew status and its sorting rank; an empty roster has the waiting label.
