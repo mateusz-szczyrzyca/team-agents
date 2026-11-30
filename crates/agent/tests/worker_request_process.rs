@@ -2456,6 +2456,35 @@ Integrate the guide.
         eventually("the notice to wake the waiting solo task", || world.runs(member) == 2);
     }
 
+    #[test]
+    fn a_solo_task_that_waits_is_woken_by_the_notice_that_its_request_went_to_another_worker() {
+        let mut world = World::new(&[
+            ("claude-1", "agent", "ask-worker-after:solo,sleep"),
+            ("glm-1", "worker", "script:nothing"),
+            ("glm-2", "worker", "script:slow"),
+        ]);
+        let release = world.home.join("release-second-worker");
+        world.script("nothing", "true\n");
+        // The second worker holds its result back, so that only the notice of the first one can wake the requester.
+        let body = format!(
+            "while [ ! -f '{}' ]; do sleep 0.02; done\n{}",
+            release.display(),
+            commit_script("the walkthrough", &[])
+        );
+        world.script("slow", &body);
+        world.asks("solo", Some(MEMBER_PLAN), &[MEMBER_REQUEST]);
+        world.start();
+        let tasks = world.run(&["claude-1"]);
+        let member = task(&tasks, "claude-1");
+        std::fs::write(world.worktree(member).join(".fake-ask"), "").unwrap();
+
+        world.told("claude-1", "went once more to the worker glm-2");
+
+        eventually("the notice to wake the waiting solo task", || world.runs(member) == 2);
+        std::fs::write(&release, "").unwrap();
+        world.request_is("1", "done");
+    }
+
     /// Full specification of an agent for custom pool scenarios.
     struct AgentDef {
         name: &'static str,
