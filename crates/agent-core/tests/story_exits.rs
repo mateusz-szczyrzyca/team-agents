@@ -3,6 +3,10 @@
 
 #[cfg(test)]
 #[path = "support/story_world.rs"]
+#[expect(
+    dead_code,
+    reason = "the builder is shared with tests that use all of it; this file needs one team, one round and one run"
+)]
 mod story_world;
 
 #[cfg(test)]
