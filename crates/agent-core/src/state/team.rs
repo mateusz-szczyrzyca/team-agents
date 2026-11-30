@@ -27,6 +27,7 @@ mod legacy;
 pub use activities::{Activity, ActivityEnd, ActivityOutcome, ActivityRequest};
 mod recovery;
 mod rounds;
+mod shares;
 mod splits;
 mod tier_waits;
 pub use splits::{ActivateSplitError, RecordSplitError};
@@ -563,6 +564,9 @@ pub struct Team {
     /// Executors keyed by split round; absent in teams written before provenance.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     part_assignments: std::collections::BTreeMap<RoundId, crate::ids::AgentName>,
+    /// The recorded shares of the items' `Share:` lines; absent in teams written before shares.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shares: Vec<super::share::ShareRecord>,
 }
 
 /// How a [`Team`] is read; see [`checked!`].
@@ -619,6 +623,9 @@ struct TeamWire {
     /// Optional executor metadata from newer teams.
     #[serde(default)]
     part_assignments: std::collections::BTreeMap<RoundId, crate::ids::AgentName>,
+    /// Older teams have no shares.
+    #[serde(default)]
+    shares: Vec<super::share::ShareRecord>,
 }
 
 checked!(Team, TeamWire, check_team);
@@ -777,6 +784,7 @@ impl Team {
             tier_waits: std::collections::BTreeMap::new(),
             tier_questions: std::collections::BTreeMap::new(),
             part_assignments: std::collections::BTreeMap::new(),
+            shares: Vec::new(),
         };
         team.record_activities(created_at);
         team

@@ -401,6 +401,26 @@ field; keep a pre-upgrade state backup if a downgrade is needed.
 | `crew` | object | see below |
 | `reviewers` | list | the investigators that review the team's pull requests, each with its task; absent = none |
 
+#### Shares (optional, absent in a state written before agent-core 0.179.0)
+
+`shares` is a list of share records, one for each share of an item's `Share:` lines that the team has opened. A
+state written before the field has none, and an empty list is not written. Each record is `{"id": "2.1#2",
+"state": {...}}`: `id` is the share's ID, `ITEM#N` (`N` from 1, in the order of the item's `Share:` lines), and
+`state` is its state, one of:
+
+| `state` | Other fields | Meaning |
+|---|---|---|
+| `waiting` | `since` (time) | opened and not given to a member yet |
+| `given` | `to` (agent), `task` (task ID), `at` (time), `reminded` (bool) | given to member `to` in task `task`; `reminded` is `true` once the member had its reminder |
+| `answered` | `by` (agent), `at` (time) | the member `by` answered; the answer is in its answer file |
+| `returned` | `at` (time), `why` | given back to the holder of the item; `why` is `no_free_member`, `not_answered` or `member_gone` |
+| `dropped` | `at` (time) | dropped, because its item left the phases in which shares are given out |
+
+The transitions are: waiting → given; given → given with `reminded` set (once), answered, returned, or waiting again; waiting →
+returned or dropped. Any other move is refused, and the state file is never changed by a refused move. A state
+with shares cannot be read by an older binary, which rejects the unknown field: keep a backup of the state before a
+downgrade. The pre-change fixture is `crates/agent-core/tests/fixtures/state-before-shares.json`.
+
 #### `Crew` and roles
 
 | `kind` | Fields | Rules |

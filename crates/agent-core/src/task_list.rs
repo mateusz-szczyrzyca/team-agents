@@ -536,6 +536,12 @@ pub struct ShareId {
 }
 
 impl ShareId {
+    /// The share numbered `number` of item `item`: `2.1#2` for item `2.1` and number 2.
+    #[must_use]
+    pub const fn new(item: ItemId, number: NonZeroU16) -> Self {
+        Self { item, number }
+    }
+
     /// The item the share belongs to: `2.1` in `2.1#2`.
     #[must_use]
     pub const fn item(self) -> ItemId {
