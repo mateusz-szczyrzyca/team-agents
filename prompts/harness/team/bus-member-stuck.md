@@ -1,0 +1,1 @@
+You have slept for {{minutes}} minutes with item {{item}} unfinished, and nobody has written to you. The crew now: {{tasks}}. If you wait for someone who is out or asleep, do not wait: go on with what you can, or tell your coordinator in one message what blocks you. Then end your turn as usual.

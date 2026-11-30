@@ -273,3 +273,33 @@ fn invalid_pull_request_keys_and_counters_are_refused() {
         assert!(matches!(error, StateError::Malformed { .. }));
     }
 }
+
+#[test]
+fn the_stuck_wakes_survive_a_round_trip_and_go_with_their_team() {
+    let mut state = two_teams();
+    let escalations = state.escalations_mut();
+    assert_eq!(escalations.count_stuck_wake(task(2)), 1);
+    assert_eq!(escalations.count_stuck_wake(task(2)), 2);
+    assert_eq!(escalations.count_stuck_wake(task(5)), 1);
+    assert!(!state.escalations().is_empty());
+    assert_eq!(state.escalations().stuck_wakes(&task(3)), 0);
+
+    let value: Value = serde_json::from_str(&state.to_json().unwrap()).unwrap();
+    assert_eq!(
+        value["escalations"],
+        json!({ "stuck_wakes": { task(2).to_string(): 2, task(5).to_string(): 1 } })
+    );
+    let back = State::from_json(&state.to_json().unwrap()).unwrap();
+    assert_eq!(back, state);
+    assert_eq!(back.escalations().stuck_wakes(&task(2)), 2);
+    assert_eq!(back.escalations().stuck_wakes(&task(5)), 1);
+
+    assert!(state.remove_team(&team_id(1)).is_some());
+    assert_eq!(state.escalations().stuck_wakes(&task(2)), 0);
+    assert_eq!(state.escalations().stuck_wakes(&task(5)), 1);
+
+    state.escalations_mut().clear_stuck_wakes(&task(5));
+    assert!(state.escalations().is_empty());
+    let value: Value = serde_json::from_str(&state.to_json().unwrap()).unwrap();
+    assert_eq!(value.get("escalations"), None);
+}

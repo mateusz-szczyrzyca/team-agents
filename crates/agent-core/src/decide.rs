@@ -51,6 +51,7 @@ pub mod session_account;
 pub mod shift;
 pub mod slot;
 pub mod split;
+pub mod stuck;
 pub mod team;
 
 pub mod wait;
