@@ -1859,6 +1859,11 @@ async fn a_failed_solo_growth_notice_is_retried_once_the_bus_recovers() {
         .find(|m| m["text"].as_str().is_some_and(|s| s.contains("You coordinate now:")))
         .unwrap();
     assert_eq!(notice["to"], format!("team:{team}"));
-    assert!(notice["text"].as_str().unwrap().contains(&format!("`{solo}`'s team as `{member}`")));
+    assert!(
+        notice["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("`{solo}`'s team as `{member}`"))
+    );
     rig.stop().await.unwrap();
 }
