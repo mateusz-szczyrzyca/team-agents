@@ -117,7 +117,7 @@ fn team_in(start: Start) -> Team {
 fn a_state_from_before_shares_loads_with_none() {
     let old = include_str!("../../../tests/fixtures/state-before-shares.json");
     let state = State::from_json(old).unwrap();
-    assert!(state.teams()[0].shares().is_empty());
+    assert_eq!(state.teams()[0].shares(), &[] as &[ShareRecord]);
 }
 
 #[test]
