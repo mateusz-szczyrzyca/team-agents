@@ -684,6 +684,13 @@ impl Owner {
             }
             BusJob::Answer { request, update } => bus.helper_set(*request, update).await,
             BusJob::Finish => bus.team_done(&outbound.team).await,
+            BusJob::SoloBecameTeam { text } => {
+                let from: AgentName = BUS_SENDER.parse()?;
+                let to = Recipient::Team(outbound.team.clone());
+                bus.send(&from, &to, &Outgoing::Chat { text: text.clone() })
+                    .await
+                    .map(drop)
+            }
         })
     }
 

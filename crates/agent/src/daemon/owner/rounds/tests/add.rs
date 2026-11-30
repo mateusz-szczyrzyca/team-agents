@@ -1475,3 +1475,439 @@ async fn an_agent_done_in_an_open_other_team_can_join() {
         "{reply:?}"
     );
 }
+
+/// A solo item waiting for a fix with an open pull request.
+async fn open_solo() -> (Rig, agent_core::ids::TeamId, TaskId) {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,sleep,hold"),
+            normal("claude-9", "sleep,hold"),
+            investigator("inv-r1", "verify:VERDICT: REQUEST_CHANGES\\nFINDINGS\\n1. [MAJOR] TDD-2 src/lib.rs:7 — missing case → add coverage\\n   CHECK: read src/lib.rs:7"),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    ).await;
+    let config = std::fs::read_to_string(rig.home.config_file())
+        .unwrap()
+        .replace("hang_minutes = 1\n", "hang_minutes = 100000\n");
+    std::fs::write(
+        rig.home.config_file(),
+        format!("{config}\n[limits]\nlead_shift_minutes = 120\n[commit_reminder]\nlines = 0\ncut_after = 0\n"),
+    )
+    .unwrap();
+    install_bus_refusal_wrapper(&rig);
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    rig.item_where("1.1", "solo pull request in fix pass", |phase| {
+        matches!(phase, ItemPhase::Fixing { .. })
+    })
+    .await;
+    rig.prompt(&tasks[0], 2).await;
+    rig.status_is(&tasks[0], TaskStatus::Waiting).await;
+    (rig, team, tasks[0].clone())
+}
+
+/// Adds the configured free agent and requires the solo promotion reply.
+async fn grow_solo(rig: &Rig) -> TaskId {
+    let reply = ask(
+        rig,
+        Command::Add(AddRequest {
+            round: round_of(&rig.state()),
+            agent: "claude-9".parse().unwrap(),
+        }),
+    )
+    .await;
+    assert!(
+        matches!(
+            &reply,
+            Ok(Reply::Added {
+                became_coordinator: true,
+                ..
+            })
+        ),
+        "{reply:?}"
+    );
+    let Reply::Added { task, lead, .. } = reply.unwrap() else {
+        panic!("checked above")
+    };
+    assert_eq!(lead.as_str(), "claude-1");
+    task
+}
+
+#[tokio::test]
+async fn a_solo_with_an_open_pull_request_becomes_the_coordinator() {
+    let (mut rig, team, solo) = open_solo().await;
+    let before = rig.state();
+    let old_round = before.team(&team).unwrap().rounds()[0].clone();
+    let old_item = before.team(&team).unwrap().items()[0].clone();
+    let checkout = rig.worktree(&solo);
+    let branch = git(&checkout, &["branch", "--show-current"]);
+    let session = before.find_task(&solo).unwrap().member.last_session().cloned();
+    let member = grow_solo(&rig).await;
+    let after = rig.state();
+    let crew = after.team(&team).unwrap().crew();
+    assert_eq!(crew.coordinator().unwrap().task(), &solo);
+    assert_eq!(after.find_task(&member).unwrap().role, agent_core::kinds::Role::Member);
+    assert_eq!(after.find_task(&solo).unwrap().member.last_session().cloned(), session);
+    assert_eq!(after.team(&team).unwrap().rounds()[0], old_round);
+    assert_eq!(after.team(&team).unwrap().items()[0], old_item);
+    assert_eq!(rig.worktree(&solo), checkout);
+    assert_eq!(git(&checkout, &["branch", "--show-current"]), branch);
+    let reply = ask(
+        &rig,
+        Command::Status(agent_core::protocol::StatusRequest { target: None }),
+    )
+    .await
+    .unwrap();
+    let (Reply::Teams { teams } | Reply::Overview { teams, .. }) = reply else {
+        panic!("{reply:?}")
+    };
+    let members: Vec<_> = teams
+        .iter()
+        .find(|t| t.id == team)
+        .unwrap()
+        .members
+        .iter()
+        .filter(|m| {
+            matches!(
+                m.role,
+                agent_core::kinds::Role::Coordinator | agent_core::kinds::Role::Member
+            )
+        })
+        .map(|m| m.agent.name().to_owned())
+        .collect();
+    assert_eq!(members, vec!["claude-1", "claude-9"]);
+    let prompt = rig.prompt(&solo, 3).await;
+    assert!(prompt.contains("# Your role: coordinator"), "{prompt}");
+    assert_eq!(
+        rig.state().find_task(&solo).unwrap().member.last_session().cloned(),
+        session
+    );
+    rig.stop().await.unwrap();
+}
+
+/// Sends the human's word to `task`, which wakes it as a reported resume.
+async fn say_to(rig: &Rig, task: &TaskId) {
+    let said = ask(
+        rig,
+        Command::Say(agent_core::protocol::SayRequest {
+            target: Target::Task(task.clone()),
+            text: "Go on with the next step.".to_owned().try_into().unwrap(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(said, Reply::Applied { .. }), "{said:?}");
+}
+
+#[tokio::test]
+async fn a_promoted_solo_gets_the_role_on_one_reported_resume_only() {
+    let (mut rig, _team, solo) = open_solo().await;
+    grow_solo(&rig).await;
+    let granted = rig.prompt(&solo, 3).await;
+    assert!(granted.contains("# Your role: coordinator"), "{granted}");
+    std::fs::write(rig.worktree(&solo).join(".fake-continue"), "").unwrap();
+    rig.status_is(&solo, TaskStatus::Waiting).await;
+    say_to(&rig, &solo).await;
+    let next = rig.prompt(&solo, 4).await;
+    assert!(!next.contains("# Your role: coordinator"), "{next}");
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_daemon_restart_gives_the_coordinator_role_once_more() {
+    let (mut rig, _team, solo) = open_solo().await;
+    grow_solo(&rig).await;
+    let granted = rig.prompt(&solo, 3).await;
+    assert!(granted.contains("# Your role: coordinator"), "{granted}");
+    std::fs::write(rig.worktree(&solo).join(".fake-continue"), "").unwrap();
+    rig.status_is(&solo, TaskStatus::Waiting).await;
+    rig.stop().await.unwrap();
+    rig.start().await;
+    say_to(&rig, &solo).await;
+    let after_restart = rig.prompt(&solo, 4).await;
+    assert!(after_restart.contains("# Your role: coordinator"), "{after_restart}");
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn solo_growth_handles_chat_failure_without_terminating_daemon() {
+    let (mut rig, team, solo) = open_solo().await;
+    refuse_solo_bus_operation(&rig, "send");
+    let member = grow_solo(&rig).await;
+    let after = rig.state();
+    let crew = after.team(&team).unwrap().crew();
+    assert_eq!(crew.coordinator().unwrap().task(), &solo);
+    assert_eq!(after.find_task(&member).unwrap().role, agent_core::kinds::Role::Member);
+    assert!(rig.home.root().join("solo-operation-refused").exists());
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_bus_team_is_created_with_the_coordinator_as_lead_and_both_members() {
+    let (mut rig, team, solo) = open_solo().await;
+    let member = grow_solo(&rig).await;
+    let bus = AgentBus::new(
+        Program::from_str(crate::daemon::owner::fixture::agentbus_binary().to_str().unwrap()).unwrap(),
+        AbsolutePath::from_str(rig.home.root().to_str().unwrap()).unwrap(),
+    );
+    let on_bus = bus.team_get(&team).await.unwrap();
+    assert_eq!(on_bus.lead, Some("claude-1".parse().unwrap()));
+    assert_eq!(on_bus.members.len(), 2);
+    assert_eq!(on_bus.members[&"claude-1".parse().unwrap()].task, solo);
+    assert_eq!(on_bus.members[&"claude-9".parse().unwrap()].task, member);
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_team_is_told_once_that_the_solo_became_a_team() {
+    let (mut rig, team, solo) = open_solo().await;
+    let member = grow_solo(&rig).await;
+    let expected = format!(
+        "`claude-9` (normal) joined `{solo}`'s team as `{member}`. You coordinate now: your item, round, branch and pull request stay with you. The harness gives `claude-9` the next item that is ready; integrate its branch as a member's."
+    );
+    let messages = bus_messages(&rig);
+    let notices: Vec<_> = messages
+        .iter()
+        .filter(|m| m["text"].as_str().is_some_and(|s| s.contains("You coordinate now:")))
+        .collect();
+    assert_eq!(notices.len(), 1, "{messages:?}");
+    assert_eq!(notices[0]["text"].as_str().unwrap().trim(), expected);
+    assert_eq!(notices[0]["from"], "agentbus");
+    assert_eq!(notices[0]["to"], format!("team:{team}"));
+    assert_eq!(messages.iter().filter(|m| m["kind"] == "member_added").count(), 0);
+    rig.stop().await.unwrap();
+}
+
+/// Installs a configurable wrapper around the bus binary to simulate injected failures.
+fn install_bus_refusal_wrapper(rig: &Rig) {
+    use std::os::unix::fs::PermissionsExt;
+    let wrapper = rig.home.root().join("refuse-solo.sh");
+    let marker = rig.home.root().join("solo-operation-refused");
+    let real = crate::daemon::owner::fixture::agentbus_binary();
+    let root = rig.home.root().to_path_buf();
+    std::fs::write(&wrapper, format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ -f \"{}/refuse-$1\" ]]; then\n touch \"{}\"\n echo 'injected solo refusal' >&2\n exit 1\nfi\nexec \"{}\" \"$@\"\n", root.display(), marker.display(), real.display())).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(
+        rig.home.config_file(),
+        config.replace(
+            &format!("agentbus = \"{}\"", real.display()),
+            &format!("agentbus = \"{}\"", wrapper.display()),
+        ),
+    )
+    .unwrap();
+}
+
+/// Refuses one bus operation, recording that the daemon tried it.
+fn refuse_solo_bus_operation(rig: &Rig, operation: &str) {
+    if operation == "claim-lead-and-team-done" {
+        std::fs::write(rig.home.root().join("refuse-claim-lead"), "").unwrap();
+        std::fs::write(rig.home.root().join("refuse-team-done"), "").unwrap();
+    } else {
+        std::fs::write(rig.home.root().join(format!("refuse-{operation}")), "").unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_failed_bus_team_creation_leaves_the_solo_as_before() {
+    for operation in ["team-create", "claim-lead", "claim-lead-and-team-done"] {
+        let mut rig = Rig::new(
+            &[
+                normal("claude-1", "hold"),
+                normal("claude-9", "hold"),
+                investigator("inv-r1", APPROVE_SCENARIO),
+                investigator("inv-r2", APPROVE_SCENARIO),
+            ],
+            5,
+            true,
+        )
+        .await;
+        install_bus_refusal_wrapper(&rig);
+        refuse_solo_bus_operation(&rig, operation);
+        rig.start().await;
+        let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+        rig.status_is(&tasks[0], TaskStatus::Running).await;
+        let before = rig.state().team(&team).unwrap().crew().clone();
+        let branches = git(&rig.repo, &["branch", "--format=%(refname)"]);
+        let worktrees = git(&rig.repo, &["worktree", "list", "--porcelain"]);
+        let answer = refusal(
+            ask(
+                &rig,
+                Command::Add(AddRequest {
+                    round: round_of(&rig.state()),
+                    agent: "claude-9".parse().unwrap(),
+                }),
+            )
+            .await,
+        );
+        assert_eq!(answer.0, FailureKind::Internal);
+        assert!(
+            rig.home.root().join("solo-operation-refused").exists(),
+            "{operation} was attempted: {answer:?}"
+        );
+        assert_eq!(rig.state().team(&team).unwrap().crew(), &before);
+        assert_eq!(git(&rig.repo, &["branch", "--format=%(refname)"]), branches);
+        assert_eq!(git(&rig.repo, &["worktree", "list", "--porcelain"]), worktrees);
+        if operation == "claim-lead" {
+            let state: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(rig.home.root().join("bus/state.json")).unwrap())
+                    .unwrap();
+            assert_eq!(state["teams"][team.as_str()]["done"], true);
+        }
+        if operation == "claim-lead-and-team-done" {
+            assert!(answer.1.contains("cannot claim the coordinator"), "{answer:?}");
+            assert!(answer.1.contains("cannot end the bus team"), "{answer:?}");
+            let state: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(rig.home.root().join("bus/state.json")).unwrap())
+                    .unwrap();
+            assert_eq!(state["teams"][team.as_str()]["done"], false);
+        }
+        rig.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_grown_solo_past_its_shift_trades_with_the_added_member() {
+    let (mut rig, team, solo) = open_solo().await;
+    let added = grow_solo(&rig).await;
+    rig.advance_history_days(1);
+    let state = rig
+        .state_where("added agent coordinates the grown solo", |state| {
+            state
+                .find_task(&solo)
+                .is_some_and(|t| t.member.agent().name() == "claude-9")
+        })
+        .await;
+    assert_eq!(state.find_task(&added).unwrap().member.agent().name(), "claude-1");
+    assert_eq!(state.team(&team).unwrap().crew().coordinator().unwrap().task(), &solo);
+    assert!(rig.prompt(&solo, 3).await.contains("# Your role: coordinator"));
+    let bus: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(rig.home.root().join("bus/state.json")).unwrap()).unwrap();
+    assert_eq!(bus["teams"][team.as_str()]["lead"], "claude-9");
+    rig.stop().await.unwrap();
+}
+
+/// Installs a bus wrapper that refuses the operations named by `refuse-<operation>` markers and, once `break-state` exists,
+/// moves the daemon's `state.json` aside and puts a directory in its place right after a `team-create` was answered: the
+/// save that follows the bus team then fails.
+fn install_state_breaking_wrapper(rig: &Rig) {
+    use std::os::unix::fs::PermissionsExt;
+    let wrapper = rig.home.root().join("break-state.sh");
+    let real = crate::daemon::owner::fixture::agentbus_binary();
+    let root = rig.home.root().to_path_buf();
+    let state = rig.home.state_file();
+    let script = format!(
+        "#!/usr/bin/env bash\nset -euo pipefail\nif [[ -f \"{root}/refuse-$1\" ]]; then\n echo 'injected refusal' >&2\n exit 1\nfi\n\"{real}\" \"$@\"\nif [[ \"$1\" == team-create && -f \"{root}/break-state\" ]]; then\n mv \"{state}\" \"{state}.kept\"\n mkdir \"{state}\"\nfi\n",
+        root = root.display(),
+        real = real.display(),
+        state = state.display(),
+    );
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(
+        rig.home.config_file(),
+        config.replace(
+            &format!("agentbus = \"{}\"", real.display()),
+            &format!("agentbus = \"{}\"", wrapper.display()),
+        ),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_save_after_the_solo_became_a_team_ends_its_bus_team() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("claude-9", "hold"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    install_state_breaking_wrapper(&rig);
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Running).await;
+    std::fs::write(rig.home.root().join("break-state"), "").unwrap();
+    let answer = ask(
+        &rig,
+        Command::Add(AddRequest {
+            round: round_of(&rig.state()),
+            agent: "claude-9".parse().unwrap(),
+        }),
+    )
+    .await;
+    let stopped = rig.stop().await;
+    let bus: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(rig.home.root().join("bus/state.json")).unwrap()).unwrap();
+    assert_eq!(bus["teams"][team.as_str()]["done"], true, "{answer:?} {stopped:?}");
+}
+
+#[tokio::test]
+async fn a_refused_cleanup_after_a_failed_save_leaves_the_bus_team_open() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("claude-9", "hold"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    install_state_breaking_wrapper(&rig);
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Running).await;
+    std::fs::write(rig.home.root().join("break-state"), "").unwrap();
+    std::fs::write(rig.home.root().join("refuse-team-done"), "").unwrap();
+    let answer = ask(
+        &rig,
+        Command::Add(AddRequest {
+            round: round_of(&rig.state()),
+            agent: "claude-9".parse().unwrap(),
+        }),
+    )
+    .await;
+    let stopped = rig.stop().await;
+    let bus: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(rig.home.root().join("bus/state.json")).unwrap()).unwrap();
+    assert_eq!(bus["teams"][team.as_str()]["done"], false, "{answer:?} {stopped:?}");
+}
+
+#[tokio::test]
+async fn a_failed_solo_growth_notice_is_retried_once_the_bus_recovers() {
+    let (mut rig, team, solo) = open_solo().await;
+    refuse_solo_bus_operation(&rig, "send");
+    let member = grow_solo(&rig).await;
+    let notices = || {
+        bus_messages(&rig)
+            .iter()
+            .filter(|m| m["text"].as_str().is_some_and(|s| s.contains("You coordinate now:")))
+            .count()
+    };
+    assert_eq!(notices(), 0, "the refused notice was not written");
+    std::fs::remove_file(rig.home.root().join("refuse-send")).unwrap();
+    rig.wait_for("the held solo growth notice to reach the team", || notices() == 1)
+        .await;
+    let messages = bus_messages(&rig);
+    let notice = messages
+        .iter()
+        .find(|m| m["text"].as_str().is_some_and(|s| s.contains("You coordinate now:")))
+        .unwrap();
+    assert_eq!(notice["to"], format!("team:{team}"));
+    assert!(
+        notice["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("`{solo}`'s team as `{member}`"))
+    );
+    rig.stop().await.unwrap();
+}

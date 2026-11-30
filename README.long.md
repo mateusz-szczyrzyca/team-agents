@@ -363,7 +363,7 @@ A run is one start of an agent's CLI for a task; a session is the CLI's conversa
 resume. A run ends with a `STATUS:` line in the agent's final message — `DONE`, `QUESTIONS`, `FAILED` or `SLEEPING`
 (a coordinator or member waiting for the bus) — and the daemon acts on it.
 
-A run that resumes its session after a report receives only what happened since that report: answers, checks, a fix pass and other continuation notices. Its working context, rules and brief are already in the conversation. The assigned item is repeated only if it changed (or the previous run had no round); a coordinator still receives the team items. A follow-up run records only rounds that are open then: a coordinator's records every open round of its team, and a member's or solo agent's takes the round of its item if its previous round closed while waiting. Every new session keeps its complete first prompt in `tasks/<task>/session-prompt.md`, overwritten when another new session starts, so the agent can read it after context compaction. A new session, including one replacing a session above its bound, and a session resumed after a human stop receive the whole prompt.
+A run that resumes its session after a report receives only what happened since that report: answers, checks, a fix pass and other continuation notices. Its working context, rules and brief are already in the conversation. The assigned item is repeated only if it changed (or the previous run had no round); a coordinator still receives the team items. A coordinator also receives its role section (`# Your role: coordinator`) on its reported resume when its previous run of this daemon did not start as coordinator: a solo that `agent add` made a coordinator gets it once, on its first reported resume after the growth. After a daemon restart, the first reported resume of each coordinator gets the role section again, so a restart can repeat the role once. A follow-up run records only rounds that are open then: a coordinator's records every open round of its team, and a member's or solo agent's takes the round of its item if its previous round closed while waiting. Every new session keeps its complete first prompt in `tasks/<task>/session-prompt.md`, overwritten when another new session starts, so the agent can read it after context compaction. A new session, including one replacing a session above its bound, and a session resumed after a human stop receive the whole prompt.
 
 Every run is instructed to read code, diffs and logs in small parts, find the place first, and print one dump per command.
 
@@ -1011,7 +1011,17 @@ The team's bus is told that the member joined, with its task and tier, and the t
 event with `change=member_added` and a `decision_taken` with `decision=member_added`. `agent add` does not count
 against `[replacement] replacements`.
 
-**Limits.** `agent add <round> <agent>` sends the request to the daemon, which carries it out for a team that has a coordinator. A team with one agent alone is not grown yet: the solo task does not become a team of its own. Taking a member out of a team and choosing the item of the new member are not done by `agent add`.
+A solo task becomes the team's coordinator when an agent joins. Its task ID, worktree, branch, open round, pull
+request, session and runs stay with it; its next run receives the coordinator's rules. The added agent is a member,
+and both appear in `agent status`. The harness creates their bus team with the original agent as lead and sends
+one message explaining the change. A later lead shift trades the coordinator and member tasks as in any team.
+If bus team creation or claiming the lead fails, the solo crew is restored and the new worktree and branch are
+removed; a bus team created before a failed claim is ended.
+
+No field is added to `state.json`: an older daemon reads the grown crew as an ordinary team. The notice uses the
+existing chat message kind, so this change introduces no additional bus downgrade restriction.
+
+**Limits.** Taking a member out of a team and choosing the item of the new member are not done by `agent add`.
 
 
 ### `agent status`

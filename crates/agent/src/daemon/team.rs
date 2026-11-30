@@ -11,7 +11,7 @@ mod form;
 mod jobs;
 mod prompts;
 
-pub(in crate::daemon) use form::cli_of;
+pub(in crate::daemon) use form::{bus_team, cli_of};
 mod react;
 mod shared;
 #[cfg(test)]

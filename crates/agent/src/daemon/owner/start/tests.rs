@@ -4,6 +4,30 @@ use rand::rngs::Xoshiro256PlusPlus;
 use super::*;
 
 #[test]
+fn the_coordinator_role_is_due_on_a_reported_resume_unless_the_previous_run_was_a_coordinator() {
+    let reported = PromptKind::Resume(ResumeReason::Reported);
+    let rows = [
+        // A solo that reported and grew into a coordinator: its previous run in this daemon was solo.
+        (reported, Role::Coordinator, Some(Role::Solo), true),
+        // An ordinary coordinator whose previous run in this daemon was its coordinator run.
+        (reported, Role::Coordinator, Some(Role::Coordinator), false),
+        // The first reported resume after a daemon restart: no run of this daemon recorded the role.
+        (reported, Role::Coordinator, None, true),
+        // A first prompt carries the role itself.
+        (PromptKind::First, Role::Coordinator, Some(Role::Solo), false),
+        // Only a coordinator is given the coordinator's role.
+        (reported, Role::Member, Some(Role::Solo), false),
+    ];
+    for (kind, role, previous, due) in rows {
+        assert_eq!(
+            coordinator_role_due(kind, role, previous),
+            due,
+            "{kind:?} {role:?} {previous:?}"
+        );
+    }
+}
+
+#[test]
 fn a_run_keeps_a_plan_exactly_when_its_role_is_one_of_the_plan_roles() {
     let configured = Config::default().plan().roles().to_vec();
     let rows = [

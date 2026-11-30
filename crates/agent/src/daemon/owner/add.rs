@@ -4,6 +4,7 @@ use agent_core::config::{AbsolutePath, RepoName};
 use agent_core::ids::{AgentName, BranchName, TaskId, TeamId};
 use agent_core::kinds::Tier;
 use agent_core::log::LogEvent;
+use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::protocol::{AddRefusal, AddRequest, Failure, FailureKind, Reply};
 use agent_core::state::{Member, Participant, Team, Timestamp};
 use agent_core::status::TaskStatus;
@@ -15,7 +16,7 @@ use agent_runtime::process::error_chain;
 use super::removal::absolute;
 use super::round_state::is_stopped;
 use super::{Owner, OwnerError};
-use crate::daemon::team::{cli_of, task_branch};
+use crate::daemon::team::{BusJob, Workspace, bus_team, cli_of, task_branch};
 
 /// The failure of an add request that a step could not carry out, with the cause in its message.
 fn failed(message: String) -> Failure {
@@ -162,19 +163,75 @@ impl Owner {
                 }
             }
         };
-        if let Err(error) = self.parts.bus.team_add(&team_id, &agent, &made.bus_member).await {
+        let bus_result = if grown.became_coordinator {
+            self.create_grown_bus_team(&team_id, &made).await
+        } else {
+            self.parts
+                .bus
+                .team_add(&team_id, &agent, &made.bus_member)
+                .await
+                .map_err(|error| {
+                    failed(format!(
+                        "the bus did not add {agent} to {team_id}: {}",
+                        error_chain(&error)
+                    ))
+                })
+        };
+        if let Err(failure) = bus_result {
             self.parts.state = before;
-            return Ok(Err(rolled_back(
-                &made,
-                format!("the bus did not add {agent} to {team_id}: {}", error_chain(&error)),
-            )
-            .await));
+            return Ok(Err(rolled_back(&made, failure.message).await));
         }
-        self.save().await?;
+        if let Err(error) = self.save().await {
+            if grown.became_coordinator
+                && let Err(cleanup) = self.parts.bus.team_done(&team_id).await
+            {
+                tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    team = %team_id,
+                    error = %error_chain(&cleanup),
+                    "cannot end bus team after save failure"
+                );
+            }
+            return Err(error);
+        }
+        if grown.became_coordinator {
+            self.tell_solo_became_team(&team_id, &lead_task, &made.member)?;
+            // The notice stays in the outbox when the bus refuses it: the next look sends it again.
+            if let Err(error) = self.flush_outbox().await {
+                tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    team = %team_id,
+                    error = %error_chain(&error),
+                    "cannot announce solo team growth on bus; the next look retries it"
+                );
+            }
+        }
+        self.announce_member_added(now, &request, &team_id, &task, &agent, grown.became_coordinator);
+        self.look_after(&team_id).await?;
+
+        Ok(Ok(Reply::Added {
+            team: team_id,
+            task,
+            round: request.round,
+            became_coordinator: grown.became_coordinator,
+            lead,
+        }))
+    }
+
+    /// Records decision, logs team change and updates summary after adding a member.
+    fn announce_member_added(
+        &self,
+        now: Timestamp,
+        request: &AddRequest,
+        team_id: &TeamId,
+        task: &TaskId,
+        agent: &AgentName,
+        became_coordinator: bool,
+    ) {
         log_decision(
             "member_added",
             &format!("round={}, agent={agent}", request.round),
-            &format!("task={task}, became_coordinator={}", grown.became_coordinator),
+            &format!("task={task}, became_coordinator={became_coordinator}"),
         );
         tracing::info!(
             event = LogEvent::TeamChanged.as_str(),
@@ -185,16 +242,78 @@ impl Owner {
             round = %request.round,
             "a member joined the team"
         );
-        self.publish_summary(now, &team_id);
-        self.look_after(&team_id).await?;
+        self.publish_summary(now, team_id);
+    }
 
-        Ok(Ok(Reply::Added {
-            team: team_id,
-            task,
-            round: request.round,
-            became_coordinator: grown.became_coordinator,
-            lead,
-        }))
+    /// Creates the bus team from the grown crew and claims its coordinator, ending the team if the claim fails.
+    async fn create_grown_bus_team(&self, team_id: &TeamId, made: &MadeWorkspace) -> Result<(), Failure> {
+        let team = self
+            .parts
+            .state
+            .team(team_id)
+            .ok_or_else(|| failed(format!("cannot find the grown team {team_id}")))?;
+        let coordinator = team
+            .crew()
+            .coordinator()
+            .ok_or_else(|| failed(format!("{team_id} has no coordinator after growing")))?;
+        let branch = made
+            .git
+            .current_branch()
+            .await
+            .map_err(|error| failed(format!("cannot read the coordinator's branch: {}", error_chain(&error))))?
+            .ok_or_else(|| failed(format!("the coordinator of {team_id} has a detached HEAD")))?;
+        let workspaces = [
+            Workspace {
+                task: coordinator.task().clone(),
+                agent: coordinator.agent().agent_name(),
+                path: absolute(&self.parts.store.home().worktree_dir(team.repo(), coordinator.task()))?,
+                branch,
+            },
+            Workspace {
+                task: made.member.task().clone(),
+                agent: made.member.agent().agent_name(),
+                path: made.bus_member.worktree.clone(),
+                branch: made.bus_member.branch.clone(),
+            },
+        ];
+        let on_bus = bus_team(team, &workspaces, &self.parts.settings.config)
+            .map_err(|error| failed(format!("cannot form the bus team {team_id}: {}", error_chain(&error))))?
+            .ok_or_else(|| failed(format!("{team_id} is still solo after growing")))?;
+        self.parts
+            .bus
+            .team_create(&on_bus)
+            .await
+            .map_err(|error| failed(format!("cannot create the bus team {team_id}: {}", error_chain(&error))))?;
+        if let Err(error) = self
+            .parts
+            .bus
+            .claim_lead(team_id, &coordinator.agent().agent_name())
+            .await
+        {
+            let message = format!("cannot claim the coordinator of {team_id}: {}", error_chain(&error));
+            return Err(match self.parts.bus.team_done(team_id).await {
+                Ok(()) => failed(message),
+                Err(cleanup) => failed(format!("{message}; cannot end the bus team: {}", error_chain(&cleanup))),
+            });
+        }
+        Ok(())
+    }
+
+    /// Tells the team once, after saving its crew, that the solo task now coordinates.
+    fn tell_solo_became_team(
+        &mut self,
+        team: &TeamId,
+        coordinator: &TaskId,
+        member: &Member,
+    ) -> Result<(), OwnerError> {
+        let values = Variables::new()
+            .with("agent", member.agent().name())?
+            .with("tier", member.agent().tier().to_string())?
+            .with("task", coordinator.to_string())?
+            .with("member_task", member.task().to_string())?;
+        let text = self.parts.team_texts.render(TeamPrompt::SoloBecameTeam, &values)?;
+        self.tell_bus(team, BusJob::SoloBecameTeam { text });
+        Ok(())
     }
 
     /// Makes the waiting member, the worktree and the branch of `task`, from the base branch of `repo`. The bus is not

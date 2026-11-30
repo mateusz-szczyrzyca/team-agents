@@ -143,6 +143,8 @@ pub enum TeamPrompt {
     ItemHandedOver,
     /// The notification that a team finished its work.
     NoticeTeamDone,
+    /// The message telling the original solo agent that its task now coordinates a team.
+    SoloBecameTeam,
 }
 
 impl TeamPrompt {
@@ -212,6 +214,7 @@ impl TeamPrompt {
         Self::WorkerInterruptedReturned,
         Self::WorkerWaitReturned,
         Self::NoticeTeamDone,
+        Self::SoloBecameTeam,
     ];
 
     /// Where the text is, who reads it and which variables it uses.
@@ -407,6 +410,11 @@ impl TeamPrompt {
                 "harness/team/notice-team-done.md",
                 Audience::Human,
                 &["team", "repo", "items"],
+            ),
+            Self::SoloBecameTeam => PromptSpec::new(
+                "harness/team/bus-solo-became-team.md",
+                Audience::Model,
+                &["agent", "tier", "task", "member_task"],
             ),
         }
     }
