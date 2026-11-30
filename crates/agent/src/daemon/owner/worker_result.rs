@@ -1251,10 +1251,12 @@ impl Owner {
             Settlement::Conflict { .. } => {}
         }
         if let Some(outcome) = self.settle_owned_request(pending, status, &summary, &notice).await? {
-            if matches!(outcome, OwnedOutcome::Applied | OwnedOutcome::Replay)
-                && let (Settlement::Brought { commit }, Some(step)) = (settlement, checked.step)
-            {
-                self.record_confirmed(pending, checked, step, commit).await?;
+            if matches!(outcome, OwnedOutcome::Applied | OwnedOutcome::Replay) {
+                // The bus put the notice on the requester's session itself: a waiting solo task is woken to read it.
+                self.note_message_to(&pending.requester_task);
+                if let (Settlement::Brought { commit }, Some(step)) = (settlement, checked.step) {
+                    self.record_confirmed(pending, checked, step, commit).await?;
+                }
             }
             return Ok(true);
         }
@@ -1288,7 +1290,7 @@ impl Owner {
                 job,
             };
             match self.carry_out(&outbound).await? {
-                Ok(()) => {}
+                Ok(()) => self.note_carried(&outbound),
                 // What the bus refuses for good would be asked for ever: it is told and let go.
                 Err(error) if !is_transient(&error) => {
                     tracing::warn!(

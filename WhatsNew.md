@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.188.0 — 30.11.2026 — PR #463
+
+### Bug fixes
+- [agent] A solo task is now told what happens to its requests to workers: a result, a failure, or a request given to another worker. Before, the bus refused these notices for a solo task (it is in no team on the bus) and the daemon dropped them with a `bus_down` entry; a solo task that waited for a worker's result was not woken either. It is now woken as for an investigator's answer.
+
 ## agent 0.187.0 · agent-core 0.179.0 — 30.11.2026 — PR #459
 
 ### Bug fixes
