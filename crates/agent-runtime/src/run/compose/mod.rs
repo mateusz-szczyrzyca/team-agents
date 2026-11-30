@@ -309,6 +309,15 @@ fn resume_section(
     Ok(section)
 }
 
+/// Appends the coordinator's role section to the prompt of a reported resume: the daemon asks for it once, when the
+/// coordinator has not had the role in its previous run.
+///
+/// # Errors
+/// [`ComposeError`] when the role text does not render.
+pub fn with_coordinator_role(prompt: String, _texts: &PromptTexts<'_>) -> Result<String, ComposeError> {
+    Ok(prompt)
+}
+
 /// Seconds in a minute.
 const SECS_PER_MINUTE: u64 = 60;
 

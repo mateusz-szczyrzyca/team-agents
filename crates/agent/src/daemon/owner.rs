@@ -644,6 +644,9 @@ pub(super) struct Owner {
     hangs: HashMap<TaskId, u32>,
     /// Why a queued task of a team starts now; read when its run is made ready.
     reasons: HashMap<TaskId, Why>,
+    /// The role each task's last run of this daemon was started with; a task without an entry has had no run since the
+    /// daemon started, and its coordinator is given the role on its next reported resume.
+    roles_started: HashMap<TaskId, Role>,
     /// The member tasks whose work the state owes to their lead and whose message, with its briefing, waits in the outbox:
     /// not briefed again until the bus took it, when the state is told so. Empty after a restart, so that what is still
     /// owed is told again.
@@ -828,6 +831,7 @@ impl Owner {
             human_pauses: HashSet::new(),
             hangs: HashMap::new(),
             reasons: HashMap::new(),
+            roles_started: HashMap::new(),
             leads_being_told: HashSet::new(),
             cut_snapshots: HashMap::new(),
             lead_marks: HashMap::new(),
@@ -1433,6 +1437,7 @@ impl Owner {
                 &task,
                 briefing.as_ref().map(|gathered| gathered.briefed(&review)),
                 last_message.as_ref(),
+                self.roles_started.get(&task).copied(),
             )
             .await
         };
