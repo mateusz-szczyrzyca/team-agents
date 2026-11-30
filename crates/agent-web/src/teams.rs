@@ -345,6 +345,7 @@ fn pull_request(phase: &ItemPhase) -> Option<&agent_core::state::PullRequest> {
 /// `(draft)` after it when the history says the pull request is a draft.
 fn pull_request_label(html: &mut Html, number: PrNumber, facts: &PrFacts) {
     let label = format!("PR #{number}");
+    html.raw("<span>");
     match &facts.repo {
         Some(repo) => {
             html.raw("<a href=\"")
@@ -360,6 +361,7 @@ fn pull_request_label(html: &mut Html, number: PrNumber, facts: &PrFacts) {
     if facts.drafts.contains(&number) {
         html.raw(" (draft)");
     }
+    html.raw("</span>");
 }
 
 /// Writes one round of a team: its link, its item, its state, its pull request and when it was opened.
