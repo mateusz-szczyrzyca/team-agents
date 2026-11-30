@@ -21,7 +21,6 @@ use agent_core::local_time::{TypedTimeError, Zone};
 use agent_core::state::InvalidTimestamp;
 use agent_core::story::{RunExit, RunFacts, Selection, StoryOptions, json_lines, render_with_facts};
 use agent_runtime::history::{ReadError, Reader};
-use agent_runtime::process::ExitReport;
 
 /// The exit status of `agent log` when the round or team asked for is not in the history.
 pub(crate) const UNKNOWN_ID_EXIT: u8 = 3;
@@ -193,18 +192,10 @@ fn facts_of_ended(reader: &Reader, records: &[SequencedRecord]) -> Result<RunFac
     let exits = reader
         .run_exits(&runs)?
         .into_iter()
-        .map(|(run, exit)| (run, run_exit(exit)))
+        .map(|(run, exit)| (run, RunExit::from(exit)))
         .collect();
     Ok(RunFacts {
         usage: reader.run_usages(&runs)?,
         exits,
     })
-}
-
-/// The exit of a process as the story tells it.
-fn run_exit(exit: ExitReport) -> RunExit {
-    match exit {
-        ExitReport::Exited { code } => RunExit::Code(code),
-        ExitReport::Signaled { signal } => RunExit::Signal(signal),
-    }
 }

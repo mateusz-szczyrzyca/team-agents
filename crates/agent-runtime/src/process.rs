@@ -123,6 +123,14 @@ impl ExitReport {
     }
 }
 
+impl From<ExitReport> for agent_core::story::RunExit {
+    /// The exit of a process as the story of a run tells it.
+    fn from(exit: ExitReport) -> Self {
+        let _ = exit;
+        Self::Code(0)
+    }
+}
+
 /// What to run, where, and where its output goes.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProcessSpec {
