@@ -249,3 +249,37 @@ fn current_teams_waiting_members_remain_visible_when_items_are_done() {
     assert_eq!(html.matches("data-team=\"").count(), 1);
     assert!(html.contains("waiting"));
 }
+
+#[test]
+fn current_teams_without_an_open_round_wait_instead_of_showing_idle_crew_status() {
+    let running = team(1, TaskStatus::Running, None);
+    for status in [
+        TaskStatus::Running,
+        TaskStatus::Queued,
+        TaskStatus::Stopped,
+        TaskStatus::Failed,
+        TaskStatus::Done,
+    ] {
+        let base = if status == TaskStatus::Queued {
+            let member = Member::new(
+                "task-20261130-120002-aaaa".parse().unwrap(),
+                Participant::Normal("codex-1".parse().unwrap()),
+            );
+            Crew::solo(member).unwrap()
+        } else {
+            team(2, status, None).crew().clone()
+        };
+        let waiting = Team::new(
+            "team-20261130-120002-aaaa".parse().unwrap(),
+            running.repo().clone(),
+            "2026-11-30T12:00:02Z".parse().unwrap(),
+            running.merge(),
+            running.task_list().clone(),
+            base,
+        );
+        let html = render(&[row(&waiting), row(&running)]);
+        assert!(html.contains(" waiting at "), "{status:?}");
+        assert!(html.find(running.id().as_str()).unwrap() < html.find(waiting.id().as_str()).unwrap());
+        assert_eq!(html.matches("item 1.1").count(), 1);
+    }
+}
