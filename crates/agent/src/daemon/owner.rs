@@ -30,6 +30,9 @@ mod history;
 mod hold_tests;
 mod holds;
 mod idle;
+mod investigation_delivery;
+#[cfg(test)]
+mod investigation_delivery_tests;
 #[cfg(test)]
 mod investigation_failure_tests;
 mod investigations;
