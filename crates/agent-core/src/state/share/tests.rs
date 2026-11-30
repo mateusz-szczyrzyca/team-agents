@@ -123,24 +123,87 @@ fn a_state_from_before_shares_loads_with_none() {
 #[test]
 fn a_team_with_shares_round_trips() {
     let mut team = team_with(
-        "    Share: one\n    Share: two\n    Share: three\n    Share: four\n    Share: five\n    Share: six\n",
+        "    Share: one\n    Share: two\n    Share: three\n    Share: four\n    Share: five\n    Share: six\n    Share: seven\n    Share: eight\n    Share: nine\n",
     );
     team.open_shares(item(), at(1)).unwrap();
-    give(&mut team, share(2), at(2)).unwrap();
-    give(&mut team, share(3), at(2)).unwrap();
-    remind(&mut team, share(3), at(3)).unwrap();
-    give(&mut team, share(4), at(2)).unwrap();
-    answer(&mut team, share(4), at(3)).unwrap();
-    give_back(&mut team, share(5), at(2)).unwrap();
-    drop_it(&mut team, share(6), at(2)).unwrap();
-    assert_eq!(team.shares().len(), 6);
+    team.give_share(share(2), agent("agent-2"), task(2), at(2)).unwrap();
+    team.give_share(share(3), agent("agent-3"), task(3), at(3)).unwrap();
+    team.remind_share(share(3)).unwrap();
+    team.give_share(share(4), agent("agent-4"), task(4), at(4)).unwrap();
+    team.answer_share(share(4), agent("agent-4"), at(5)).unwrap();
+    team.return_share(share(5), ReturnReason::NoFreeMember, at(6)).unwrap();
+    team.give_share(share(6), agent("agent-6"), task(6), at(6)).unwrap();
+    team.return_share(share(6), ReturnReason::NotAnswered, at(7)).unwrap();
+    team.give_share(share(7), agent("agent-7"), task(7), at(7)).unwrap();
+    team.return_share(share(7), ReturnReason::MemberGone, at(8)).unwrap();
+    team.give_share(share(8), agent("agent-8"), task(8), at(8)).unwrap();
+    team.requeue_share(share(8), at(9)).unwrap();
+    team.drop_share(share(9), at(10)).unwrap();
+
+    let expected = vec![
+        ShareRecord::new(share(1), ShareState::Waiting { since: at(1) }),
+        ShareRecord::new(
+            share(2),
+            ShareState::Given {
+                to: agent("agent-2"),
+                task: task(2),
+                at: at(2),
+                reminded: false,
+            },
+        ),
+        ShareRecord::new(
+            share(3),
+            ShareState::Given {
+                to: agent("agent-3"),
+                task: task(3),
+                at: at(3),
+                reminded: true,
+            },
+        ),
+        ShareRecord::new(
+            share(4),
+            ShareState::Answered {
+                by: agent("agent-4"),
+                at: at(5),
+            },
+        ),
+        ShareRecord::new(
+            share(5),
+            ShareState::Returned {
+                at: at(6),
+                why: ReturnReason::NoFreeMember,
+            },
+        ),
+        ShareRecord::new(
+            share(6),
+            ShareState::Returned {
+                at: at(7),
+                why: ReturnReason::NotAnswered,
+            },
+        ),
+        ShareRecord::new(
+            share(7),
+            ShareState::Returned {
+                at: at(8),
+                why: ReturnReason::MemberGone,
+            },
+        ),
+        ShareRecord::new(share(8), ShareState::Waiting { since: at(9) }),
+        ShareRecord::new(share(9), ShareState::Dropped { at: at(10) }),
+    ];
+    assert_eq!(team.shares(), &expected[..]);
 
     let json = serde_json::to_string(&team).unwrap();
     for name in ["waiting", "given", "answered", "returned", "dropped"] {
         assert!(json.contains(&format!("\"state\":\"{name}\"")), "{name} in {json}");
     }
+    for reason in ["no_free_member", "not_answered", "member_gone"] {
+        assert!(json.contains(&format!("\"why\":\"{reason}\"")), "{reason} in {json}");
+    }
     assert!(json.contains("\"reminded\":true"));
+    assert!(json.contains("\"reminded\":false"));
     let back: Team = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.shares(), &expected[..]);
     assert_eq!(back, team);
 }
 
@@ -157,16 +220,208 @@ fn the_table_of_share_transitions_is_as_documented() {
         (Start::Dropped, [false; 6]),
     ];
     for (start, expected) in table {
-        let actual = ops.map(|op| {
+        for (i, &allowed) in expected.iter().enumerate() {
             let mut team = team_in(start);
-            match op(&mut team, share(1), at(3)) {
-                Ok(()) => true,
-                Err(ShareError::Transition { from, .. }) if from == start.kind() => false,
-                other => panic!("from {start:?}: {other:?}"),
+            let before = team.shares()[0].clone();
+            let op = ops[i];
+            let res = op(&mut team, share(1), at(3));
+            if allowed {
+                assert!(res.is_ok(), "from {start:?} op {i} expected Ok, got {res:?}");
+                let expected_state = match i {
+                    0 => ShareState::Given {
+                        to: agent("codex-1"),
+                        task: task(2),
+                        at: at(3),
+                        reminded: false,
+                    },
+                    1 => ShareState::Given {
+                        to: agent("codex-1"),
+                        task: task(2),
+                        at: at(2),
+                        reminded: true,
+                    },
+                    2 => ShareState::Answered {
+                        by: agent("codex-1"),
+                        at: at(3),
+                    },
+                    3 => ShareState::Returned {
+                        at: at(3),
+                        why: ReturnReason::NoFreeMember,
+                    },
+                    4 => ShareState::Waiting { since: at(3) },
+                    _ => ShareState::Dropped { at: at(3) },
+                };
+                assert_eq!(
+                    team.shares()[0].state(),
+                    &expected_state,
+                    "from {start:?} op {i} state mismatch"
+                );
+            } else {
+                assert_eq!(
+                    res,
+                    Err(ShareError::Transition {
+                        id: share(1),
+                        from: start.kind(),
+                    }),
+                    "from {start:?} op {i}"
+                );
+                assert_eq!(
+                    team.shares()[0],
+                    before,
+                    "refused op {i} from {start:?} mutated the share"
+                );
             }
-        });
-        assert_eq!(actual, expected, "from {start:?}");
+        }
     }
+}
+
+#[test]
+fn each_allowed_transition_pins_its_produced_state_and_fields() {
+    // 1. give_share from Waiting pins to, task, at, reminded=false
+    let mut team = team_with("    Share: one\n");
+    team.open_shares(item(), at(10)).unwrap();
+    team.give_share(share(1), agent("gemini-2"), task(42), at(20)).unwrap();
+    assert_eq!(
+        team.shares()[0].state(),
+        &ShareState::Given {
+            to: agent("gemini-2"),
+            task: task(42),
+            at: at(20),
+            reminded: false,
+        }
+    );
+
+    // 2. remind_share from Given pins original to, task, at and sets reminded=true
+    team.remind_share(share(1)).unwrap();
+    assert_eq!(
+        team.shares()[0].state(),
+        &ShareState::Given {
+            to: agent("gemini-2"),
+            task: task(42),
+            at: at(20),
+            reminded: true,
+        }
+    );
+
+    // 3. answer_share from Given pins by and at
+    team.answer_share(share(1), agent("haiku-9"), at(30)).unwrap();
+    assert_eq!(
+        team.shares()[0].state(),
+        &ShareState::Answered {
+            by: agent("haiku-9"),
+            at: at(30),
+        }
+    );
+
+    // 4. return_share pins why (all 3 variants) and at
+    // a) ReturnReason::NoFreeMember from Waiting
+    let mut team_a = team_with("    Share: one\n");
+    team_a.open_shares(item(), at(5)).unwrap();
+    team_a
+        .return_share(share(1), ReturnReason::NoFreeMember, at(15))
+        .unwrap();
+    assert_eq!(
+        team_a.shares()[0].state(),
+        &ShareState::Returned {
+            at: at(15),
+            why: ReturnReason::NoFreeMember,
+        }
+    );
+
+    // b) ReturnReason::NotAnswered from Given
+    let mut team_b = team_with("    Share: one\n");
+    team_b.open_shares(item(), at(5)).unwrap();
+    team_b.give_share(share(1), agent("agent-b"), task(11), at(10)).unwrap();
+    team_b
+        .return_share(share(1), ReturnReason::NotAnswered, at(25))
+        .unwrap();
+    assert_eq!(
+        team_b.shares()[0].state(),
+        &ShareState::Returned {
+            at: at(25),
+            why: ReturnReason::NotAnswered,
+        }
+    );
+
+    // c) ReturnReason::MemberGone from Given
+    let mut team_c = team_with("    Share: one\n");
+    team_c.open_shares(item(), at(5)).unwrap();
+    team_c.give_share(share(1), agent("agent-c"), task(12), at(10)).unwrap();
+    team_c.return_share(share(1), ReturnReason::MemberGone, at(35)).unwrap();
+    assert_eq!(
+        team_c.shares()[0].state(),
+        &ShareState::Returned {
+            at: at(35),
+            why: ReturnReason::MemberGone,
+        }
+    );
+
+    // 5. requeue_share from Given pins since=now
+    let mut team_d = team_with("    Share: one\n");
+    team_d.open_shares(item(), at(5)).unwrap();
+    team_d.give_share(share(1), agent("agent-d"), task(13), at(10)).unwrap();
+    team_d.requeue_share(share(1), at(40)).unwrap();
+    assert_eq!(team_d.shares()[0].state(), &ShareState::Waiting { since: at(40) });
+
+    // 6. drop_share from Waiting pins at
+    let mut team_e = team_with("    Share: one\n");
+    team_e.open_shares(item(), at(5)).unwrap();
+    team_e.drop_share(share(1), at(50)).unwrap();
+    assert_eq!(team_e.shares()[0].state(), &ShareState::Dropped { at: at(50) });
+}
+
+#[test]
+fn all_share_transitions_are_accessible_through_checked_mut_team_and_state_team_mut() {
+    let mut state = State::new();
+    let team = team_with("    Share: one\n    Share: two\n    Share: three\n    Share: four\n");
+    let tid = team.id().clone();
+    state.insert_team(team).unwrap();
+
+    let mut team_mut = state.team_mut(&tid).unwrap();
+    team_mut.open_shares(item(), at(1)).unwrap();
+    team_mut.give_share(share(1), agent("codex-1"), task(1), at(2)).unwrap();
+    team_mut.remind_share(share(1)).unwrap();
+    team_mut.requeue_share(share(1), at(3)).unwrap();
+    team_mut.give_share(share(1), agent("codex-2"), task(2), at(4)).unwrap();
+    team_mut.answer_share(share(1), agent("codex-2"), at(5)).unwrap();
+
+    team_mut.give_share(share(2), agent("codex-3"), task(3), at(2)).unwrap();
+    team_mut
+        .return_share(share(2), ReturnReason::NotAnswered, at(6))
+        .unwrap();
+
+    team_mut.drop_share(share(3), at(2)).unwrap();
+    team_mut
+        .return_share(share(4), ReturnReason::NoFreeMember, at(3))
+        .unwrap();
+
+    assert_eq!(
+        state.teams()[0].shares(),
+        &[
+            ShareRecord::new(
+                share(1),
+                ShareState::Answered {
+                    by: agent("codex-2"),
+                    at: at(5),
+                },
+            ),
+            ShareRecord::new(
+                share(2),
+                ShareState::Returned {
+                    at: at(6),
+                    why: ReturnReason::NotAnswered,
+                },
+            ),
+            ShareRecord::new(share(3), ShareState::Dropped { at: at(2) }),
+            ShareRecord::new(
+                share(4),
+                ShareState::Returned {
+                    at: at(3),
+                    why: ReturnReason::NoFreeMember,
+                },
+            ),
+        ]
+    );
 }
 
 #[test]
