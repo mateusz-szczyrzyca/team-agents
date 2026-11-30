@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.182.0 — 30.11.2026
+## agent 0.182.0 — 30.11.2026 — PR #441
 
 ### Bug fixes
 - [agent] Restarting the daemon preserves gate send-backs and holds, split refusals, asleep-team wake counts and merge refusals, so retries no longer start over and refused merges stay stopped.

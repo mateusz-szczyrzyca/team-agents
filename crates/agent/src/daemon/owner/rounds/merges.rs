@@ -159,8 +159,7 @@ impl Owner {
                     .await?;
                 }
                 Ok(Merge::Waits) => {
-                    // Merge retries and refusals can change without a round transition.
-                    self.save().await?;
+                    // Retry and refusal state changes are saved immediately when their escalations change.
                 }
                 Ok(Merge::Conflict { step, head }) => {
                     self.start_merge_conflict(team_id, &items, step, &head, now, look)
@@ -459,9 +458,10 @@ impl Owner {
                 None => Err(error.into()),
                 Some(kind) => {
                     if kind == MergeRefusalKind::HeadMoved && self.retry_head_moved(&key, pr.number) {
+                        self.save().await?;
                         return Ok(Merge::Waits);
                     }
-                    Ok(self.decide_merge_refusal(about, head, kind, &key, &error))
+                    self.decide_merge_refusal(about, head, kind, &key, &error).await
                 }
             },
         }
@@ -500,14 +500,14 @@ impl Owner {
     }
 
     /// Decides what happens after GitHub refused to merge the pull request.
-    fn decide_merge_refusal(
+    async fn decide_merge_refusal(
         &mut self,
         about: &About<'_>,
         head: &CommitId,
         kind: MergeRefusalKind,
         key: &(TeamId, PrNumber),
         error: &GitHubError,
-    ) -> Merge {
+    ) -> Result<Merge, PublishError> {
         let (team, pr) = (about.site.team, about.pr);
         let budget = self.conflict_budget(team, pr.number);
         let refusal = match kind {
@@ -538,11 +538,12 @@ impl Owner {
         match decided {
             AfterRefusal::TellHuman => {
                 self.parts.state.escalations_mut().refuse_merge(key.0.clone(), key.1);
+                self.save().await?;
                 self.tell_about(about, Telling::MergeFailed(&error_chain(error)));
-                Merge::Waits
+                Ok(Merge::Waits)
             }
             after @ (AfterRefusal::LeadMergesBase | AfterRefusal::AskHuman | AfterRefusal::AskInvestigator) => {
-                Merge::Conflict {
+                Ok(Merge::Conflict {
                     step: match after {
                         AfterRefusal::AskHuman => ConflictStep::AskHuman,
                         AfterRefusal::AskInvestigator => ConflictStep::AskInvestigator {
@@ -551,7 +552,7 @@ impl Owner {
                         AfterRefusal::LeadMergesBase | AfterRefusal::TellHuman => ConflictStep::MergeBase,
                     },
                     head: head.clone(),
-                }
+                })
             }
         }
     }

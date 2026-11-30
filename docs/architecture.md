@@ -557,7 +557,7 @@ at its start) and the items stay where they are; `[github] api_base` points it a
 **Nothing of a round lives in memory only.** A round is a thing of the state, with an ID (see "Rounds" below). Where it is
 in its life is worked out at every look at a team from the items' phases and reviews, the runs and questions of the tasks and
 two files of the task directories (`daemon/merge.rs`), so a daemon that restarts goes on with the same round. What is in memory
-is only when to try again, what the human was told once, how often a report was sent back and when an approved pull request was
+is only when to try again, what the human was told once and when an approved pull request was
 last read.
 
 **Publishing** (`daemon/pr.rs`, `plan_publications`). A pull request is made of the branch of the lead: the coordinator's, which
