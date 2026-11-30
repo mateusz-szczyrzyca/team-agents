@@ -5131,6 +5131,71 @@ git -c user.name=Worker -c user.email=worker@example.com commit -qm 'Complete re
         }
     }
 
+    /// A world whose request 1, delegated by a member to a pool worker, ended `done` and was judged `used`, and the task
+    /// of its worker.
+    fn world_with_a_request_done() -> (World, String) {
+        let mut world = World::new(&[
+            ("inv-opus", "investigator", "sleep"),
+            ("claude-1", "agent", "sleep"),
+            ("w-1", "worker", "sleep,script:guide"),
+        ]);
+        world.script("guide", &commit_script("the walkthrough", &[]));
+        world.start();
+        let tasks = world.run(&["claude-1", "inv-opus"]);
+        let member = task(&tasks, "claude-1");
+        std::fs::create_dir_all(world.worktree(member).join(".agent")).unwrap();
+        std::fs::write(world.worktree(member).join(".agent/plan.md"), MEMBER_PLAN).unwrap();
+        world.ended(member, 1);
+        let reply = world.delegate_as(member, MEMBER_REQUEST);
+        assert!(!answers(&reply)[0].0, "{reply}");
+        world.request_is("1", "done");
+        let worker = world.requests()["1"]["helper_task"].as_str().unwrap().to_owned();
+        world.feedback_as(member, 1, "used");
+        (world, worker)
+    }
+
+    #[test]
+    fn a_request_that_ends_done_leaves_a_run_ended_checkpoint_of_its_worker_task() {
+        let (world, worker) = world_with_a_request_done();
+
+        eventually("a run_ended checkpoint closes the job of the worker", || {
+            world
+                .job_checkpoints()
+                .iter()
+                .rev()
+                .find(|(_, task)| *task == worker)
+                .is_some_and(|(cause, _)| *cause == agent_core::history::CheckpointCause::RunEnded)
+        });
+    }
+
+    #[test]
+    fn a_job_of_a_request_that_ended_done_is_not_taken_up_again_by_a_restart_of_the_daemon() {
+        let (mut world, worker) = world_with_a_request_done();
+        eventually("the workspace of the worker is released", || {
+            !world.worktree(&worker).exists()
+        });
+        world.stop();
+
+        world.start();
+        world.stop();
+
+        let taken = world.job_checkpoints();
+        assert!(
+            !taken.iter().any(|(cause, task)| {
+                *task == worker && *cause == agent_core::history::CheckpointCause::DaemonStarted
+            }),
+            "{taken:?}"
+        );
+        let failed: Vec<_> = agent_runtime::history::Reader::open(&world.home.join("history.db"))
+            .unwrap()
+            .daemon_logs()
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.event() == agent_core::log::LogEvent::CheckpointFailed)
+            .collect();
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
     #[test]
     fn a_daemon_killed_with_a_request_going_goes_on_with_it_from_the_checkpoint_the_start_took() {
         let mut world = World::new(&[
