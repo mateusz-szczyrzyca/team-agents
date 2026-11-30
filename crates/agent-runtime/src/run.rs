@@ -18,14 +18,17 @@ pub use launch::check_environment;
 mod output;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use crate::cli::codex::rollout::{codex_home, codex_home_of_env, rollout_readings};
 use agent_core::cli::{
     ActivityEvent, BuildRunError, McpServerKind, OutputError, OutputParser, RunMode, RunOutput, RunUsage, SessionId,
 };
-use agent_core::config::{AbsolutePath, CliArgs, CommandLine, Config, InvalidValue, ModelName, Secrets, Watchdog};
+use agent_core::config::{
+    AbsolutePath, CliArgs, CommandLine, Config, EnvName, InvalidValue, ModelName, Secrets, Watchdog,
+};
 use agent_core::decide::outcome::{
     Classified, ClassifyError, ExitStatus, LimitContext, RunFinish, StoppedBy, classify_outcome,
 };
@@ -115,6 +118,40 @@ pub struct EngineParts {
     pub timings: RunTimings,
     /// The directory of the agent/daemon executable, prepended to `PATH` for agent runs.
     pub agent_binary_dir: AbsolutePath,
+}
+
+/// Where the readings of a Codex run are: its session file in the Codex home, and the day the file is looked for from.
+struct RolloutLookup {
+    /// The Codex home of the run, in which `sessions/` holds the rollout files.
+    codex_home: PathBuf,
+    /// The session of the run; its file name ends with the session's ID.
+    session: SessionId,
+    /// The local day the search starts from: the day the run ends, when its readings are read. Codex files a session under
+    /// its start day, and the search goes back seven days from this one.
+    today: time::Date,
+}
+
+/// Reads the readings of the session file `lookup` names, off the async thread. A read that fails is logged inside
+/// [`rollout_readings`] or here, and the run keeps no readings for it: the run is not an error.
+async fn read_rollout(job: &RunJob, lookup: RolloutLookup) -> Vec<LimitReading> {
+    let RolloutLookup {
+        codex_home,
+        session,
+        today,
+    } = lookup;
+    match tokio::task::spawn_blocking(move || rollout_readings(&codex_home, &session, today)).await {
+        Ok(readings) => readings,
+        Err(error) => {
+            tracing::warn!(
+                event = agent_core::log::LogEvent::CliOutputUnreadable.as_str(),
+                task = %job.task,
+                run = %job.run,
+                error = %error,
+                "the Codex session file is not read: its limit readings are not shown"
+            );
+            Vec::new()
+        }
+    }
 }
 
 /// One run to carry out.
@@ -634,7 +671,11 @@ impl RunEngine {
         };
         let stopped_by = self.supervise(&job, process, &mut follow, cancel, hold).await?;
         follow.drain().await?;
-        self.keep_shown_readings(&job, &follow.parser.readings())?;
+        let readings = match self.rollout_lookup(&job, &launch.process.env, &*follow.parser)? {
+            Some(lookup) => read_rollout(&job, lookup).await,
+            None => follow.parser.readings(),
+        };
+        self.keep_shown_readings(&job, &readings)?;
         let ended = match &stopped_by {
             Ended::By(_, exit) => Some(exit),
             Ended::Cancelled => None,
@@ -678,6 +719,51 @@ impl RunEngine {
             progress: follow.progress,
             used_tool: follow.used_tool,
         })))
+    }
+
+    /// The place of the readings a Codex run leaves, when its stream shows none: the session file in the Codex home of
+    /// the run. `None` for every other run, which keeps the readings its parser showed.
+    fn rollout_lookup(
+        &self,
+        job: &RunJob,
+        env: &BTreeMap<EnvName, String>,
+        parser: &dyn OutputParser,
+    ) -> Result<Option<RolloutLookup>, RunError> {
+        if job.cli != CliKind::Codex || !parser.readings().is_empty() {
+            return Ok(None);
+        }
+        let session = match &job.mode {
+            RunMode::Resume { session_id } => session_id.clone(),
+            RunMode::New { .. } => match parser.session() {
+                Some(session) => session.clone(),
+                None => return Ok(None),
+            },
+        };
+        // The run's own CODEX_HOME needs no home directory; HOME is read only for the default `~/.codex`.
+        let codex_home = if let Some(dir) = codex_home_of_env(env) {
+            dir
+        } else {
+            let Some(home) = std::env::var_os("HOME") else {
+                // Without a home there is no default Codex home: the run keeps no readings, and the log says why.
+                tracing::warn!(
+                    event = agent_core::log::LogEvent::CliOutputUnreadable.as_str(),
+                    task = %job.task,
+                    run = %job.run,
+                    "HOME is not set and the run sets no CODEX_HOME: the Codex session file cannot be found"
+                );
+                return Ok(None);
+            };
+            codex_home(env, Path::new(&home))
+        };
+        let today = Timestamp::now(&self.parts.clock)?
+            .as_utc()
+            .to_offset(self.parts.local_offset)
+            .date();
+        Ok(Some(RolloutLookup {
+            codex_home,
+            session,
+            today,
+        }))
     }
 
     /// Hands the daemon the `readings` the run of `job` showed, when it showed any, with the time it ended.

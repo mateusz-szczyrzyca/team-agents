@@ -24,6 +24,8 @@ use super::{
     CallUsage, Progress, Server, UsageTally, path_text, read_event, serena_excludes, servers, text_event, tool_activity,
 };
 
+pub(crate) mod rollout;
+
 /// How long agentbus may take to answer a call, in seconds: its `wait_for_message` waits for other agents.
 const BUS_TOOL_TIMEOUT_SECS: u32 = 900;
 
