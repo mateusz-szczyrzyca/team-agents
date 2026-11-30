@@ -106,3 +106,51 @@ async fn listen_comes_from_the_configuration() {
         ["agents.toml", "history.db", "state.json"].map(std::ffi::OsString::from)
     );
 }
+
+#[tokio::test]
+async fn startup_rejects_missing_non_text_and_relative_home() {
+    for value in [None, Some(std::ffi::OsString::from("relative")), {
+        use std::os::unix::ffi::OsStringExt;
+        Some(std::ffi::OsString::from_vec(vec![255]))
+    }] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agent-web"));
+        command.arg("serve").env_remove("AGENTS_HOME").kill_on_drop(true);
+        if let Some(value) = value {
+            command.env("AGENTS_HOME", value);
+        }
+        let output = tokio::time::timeout(Duration::from_secs(5), command.output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8(output.stderr).unwrap().contains("AGENTS_HOME"));
+    }
+}
+
+#[tokio::test]
+async fn startup_rejects_invalid_configuration_and_occupied_listen_address() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let directory = home(listener.local_addr().unwrap().port()).unwrap();
+    for invalid in [false, true] {
+        if invalid {
+            std::fs::write(directory.path().join("agents.toml"), "[web]\nlisten = \"0.0.0.0:8787\"").unwrap();
+        }
+        let output = tokio::time::timeout(
+            Duration::from_secs(5),
+            Command::new(env!("CARGO_BIN_EXE_agent-web"))
+                .arg("serve")
+                .env("AGENTS_HOME", directory.path())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!output.status.success());
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            message.contains(if invalid { "agents.toml" } else { "127.0.0.1:" }),
+            "{message}"
+        );
+    }
+}
