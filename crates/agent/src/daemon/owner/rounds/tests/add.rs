@@ -324,6 +324,42 @@ async fn a_swap_is_refused_as_before_for_an_agent_in_a_run() {
     assert_eq!(kind, FailureKind::Conflict);
 }
 
+// Rule: a swap of another team's task to an agent that runs now is refused with the line of the run; the run check that
+// `agent add` shares with swap gives the same answer as before it was moved.
+#[tokio::test]
+async fn a_swap_to_an_agent_in_a_run_of_another_team_is_refused_with_its_line() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("glm-1", "hold"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (_, tasks_a) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.prompt(&tasks_a[0], 1).await;
+    let (_, tasks_b) = rig.run(&["glm-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.prompt(&tasks_b[0], 1).await;
+
+    let (kind, message) = refusal(
+        ask(
+            &rig,
+            Command::Swap(SwapRequest {
+                task: tasks_b[0].clone(),
+                agent: "claude-1".parse().unwrap(),
+            }),
+        )
+        .await,
+    );
+    rig.stop().await.unwrap();
+    assert_eq!(kind, FailureKind::Conflict);
+    assert_eq!(message, format!("claude-1 runs {} now; swap when it is free", tasks_a[0]));
+}
+
 // Rule: an added member is a `team_changed` log row with `change=member_added`, and its decision is a
 // `decision_taken` row that names the member's task and the round.
 #[tokio::test]
