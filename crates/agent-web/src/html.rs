@@ -1,5 +1,49 @@
 //! Escaping for dashboard text and attributes.
 
+/// Markup that an [`Html`] builder finished: every dynamic value in it went through [`Html::text`] or [`Html::attr`].
+/// Only the builder makes one, so [`Html::trusted`] cannot be given a string that was never escaped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Markup(String);
+
+impl Markup {
+    /// The markup as text, for reading it.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The markup as an owned string, for a response body.
+    pub(crate) fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl std::ops::Deref for Markup {
+    type Target = str;
+
+    /// Read-only access to the markup as `str`; there is no way to build a `Markup` or to change one through it.
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Markup {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl PartialEq<&str> for Markup {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<str> for Markup {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
 /// HTML assembled from escaped values and trusted markup.
 #[derive(Debug, Default)]
 pub(crate) struct Html {
@@ -30,14 +74,14 @@ impl Html {
         self.text(value)
     }
 
-    pub(crate) fn finish(self) -> String {
-        self.output
+    pub(crate) fn finish(self) -> Markup {
+        Markup(self.output)
     }
 
     /// Appends markup that another builder finished; every value in it went through [`Html::text`] or
     /// [`Html::attr`], so it is not escaped again.
-    pub(crate) fn trusted(&mut self, markup: &str) -> &mut Self {
-        self.output.push_str(markup);
+    pub(crate) fn trusted(&mut self, markup: &Markup) -> &mut Self {
+        self.output.push_str(markup.as_str());
         self
     }
 

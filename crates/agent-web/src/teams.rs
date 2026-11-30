@@ -13,10 +13,9 @@ use agent_core::state::{ItemPhase, ItemProgress, PrNumber};
 use agent_core::status::{ItemStatus, TaskStatus};
 use agent_core::task_list::Item;
 
-use crate::clock::page_clock;
 use crate::closed::is_closed;
 use crate::current_teams::{newest_round, pull};
-use crate::html::Html;
+use crate::html::{Html, Markup};
 use crate::when::shown;
 use agent_runtime::github::RepoSlug;
 
@@ -62,12 +61,19 @@ fn ordered(state: &State) -> Vec<&Team> {
 }
 
 /// The HTML of the teams list, built now: every team, active ones first and closed ones last.
+#[cfg(test)]
 pub(crate) fn teams_body(state: &State, zone: Zone) -> String {
-    teams_body_at(state, zone, page_clock())
+    teams_body_at(state, zone, crate::clock::page_clock())
+}
+
+/// The HTML of the teams list at the moment `now`, as text.
+#[cfg(test)]
+pub(crate) fn teams_body_at(state: &State, zone: Zone, now: Option<Timestamp>) -> String {
+    teams_markup(state, zone, now).into_string()
 }
 
 /// The HTML of the teams list at the moment `now`, which decides how the times are shown.
-pub(crate) fn teams_body_at(state: &State, zone: Zone, now: Option<Timestamp>) -> String {
+pub(crate) fn teams_markup(state: &State, zone: Zone, now: Option<Timestamp>) -> Markup {
     let mut html = Html::new();
     html.raw("<h1>Teams</h1>");
     if state.teams().is_empty() {
@@ -229,7 +235,7 @@ pub(crate) fn team_body_with(
     now: Option<Timestamp>,
     facts: &PrFacts,
 ) -> Option<String> {
-    team_body_with_plans(state, id, zone, now, facts, &BTreeMap::new())
+    team_body_with_plans(state, id, zone, now, facts, &BTreeMap::new()).map(Markup::into_string)
 }
 
 /// The first unfinished step from each person's task plan, read without the daemon's private cache.
@@ -257,7 +263,7 @@ pub(crate) fn team_body_with_plans(
     now: Option<Timestamp>,
     facts: &PrFacts,
     task_plans: &BTreeMap<TaskId, String>,
-) -> Option<String> {
+) -> Option<Markup> {
     let team = state.team(id)?;
     let mut html = Html::new();
     html.raw("<section data-team-page=\"")
@@ -299,7 +305,7 @@ pub(crate) fn team_body_at(state: &State, id: &TeamId, zone: Zone, now: Option<T
 /// The HTML of one team, built now, with plain pull request labels, or `None` when the state has no team with `id`.
 #[cfg(test)]
 pub(crate) fn team_body(state: &State, id: &TeamId, zone: Zone) -> Option<String> {
-    team_body_at(state, id, zone, page_clock())
+    team_body_at(state, id, zone, crate::clock::page_clock())
 }
 
 /// Writes one person of a team: its link to the model, its role, its task, its status and its optional first unfinished plan step.

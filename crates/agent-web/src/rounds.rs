@@ -13,7 +13,7 @@ use agent_runtime::store::Home;
 
 use crate::current_teams::{origin, recorded_draft};
 
-use crate::html::Html;
+use crate::html::{Html, Markup};
 
 /// How many rounds one page of the list shows.
 pub(crate) const PAGE_SIZE: usize = 50;
@@ -83,7 +83,7 @@ pub(crate) fn rounds_page_at(
     now: Option<Timestamp>,
     page: usize,
     per_page: usize,
-) -> String {
+) -> Markup {
     rounds_page_linked(state, zone, now, page, per_page, &PullLinks::default())
 }
 
@@ -95,7 +95,7 @@ pub(crate) fn rounds_page_linked(
     page: usize,
     per_page: usize,
     links: &PullLinks,
-) -> String {
+) -> Markup {
     let per_page = per_page.max(1);
     let all = ordered(state);
     let pages = all.len().div_ceil(per_page).max(1);
@@ -165,7 +165,7 @@ pub(crate) fn round_body_linked(
     now: Option<Timestamp>,
     story: &str,
     links: &PullLinks,
-) -> Option<String> {
+) -> Option<Markup> {
     let entry = ordered(state).into_iter().find(|entry| entry.round.id() == round)?;
     let team = entry.team;
     let mut html = Html::new();

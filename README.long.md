@@ -437,6 +437,8 @@ The dashboard follows the system's light or dark appearance, respects screen saf
 table rows as cards below 640 pixels. Menu controls work independently of htmx.
 JavaScript is embedded; assets have versioned URLs and a one-day cache lifetime.
 
+A page that reads the state or the history of the home and cannot (a state file that is not JSON, over the size limit or unreadable, a history that is not a database) answers `503` with the layout and the line `The data of the harness cannot be read`, followed by the reason; the reason names no path. Every page that reads them gives the same answer.
+
 For browser checks, run `make web-e2e` with Node 22 or newer and Chromium installed (`node` and `chromium`
 on `PATH`). No npm packages are needed. The runner uses a temporary home and browser profile, holds the
 test lock, checks phone portrait, phone landscape and desktop layouts, and saves each page at each size

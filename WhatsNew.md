@@ -18,6 +18,9 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent-web] The rounds page `/rounds` lists every round of the teams: open rounds first, then the closed ones, newest first, fifty to a page (`/rounds?page=2`). A row shows the round, its item, team, holder, start, duration, pull request and outcome.
 - [agent-web] The round page `/round/<id>` shows the facts of one round, with links to its team, and its story as `agent log --round` prints it. An unknown round is a 404.
 
+### Enhancements
+- [agent-web] A state or history that cannot be read now gives the same `503` page on every dashboard page, with the reason and no path. Before, `/teams`, `/team/<id>` and the dashboard answered `500` and the rounds pages `503`.
+
 ## agent 0.188.0 — 30.11.2026 — PR #463
 
 ### Bug fixes

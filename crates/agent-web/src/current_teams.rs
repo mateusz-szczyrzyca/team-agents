@@ -7,7 +7,7 @@ use agent_core::state::{Completion, ItemPhase, Member, PullRequest, Round, Team}
 use agent_core::status::TaskStatus;
 
 use crate::closed::is_closed;
-use crate::html::Html;
+use crate::html::{Html, Markup};
 use agent_runtime::github::RepoSlug;
 
 /// A team's state and optional facts from its local files.
@@ -23,7 +23,7 @@ struct TeamRow<'a> {
     draft: DraftPull,
 }
 
-fn render(rows: &[TeamRow<'_>]) -> String {
+fn render(rows: &[TeamRow<'_>]) -> Markup {
     let mut visible: Vec<_> = rows.iter().filter(|row| !is_closed(row.team)).collect();
     visible.sort_by_key(|row| (activity(row.team).0, Reverse(row.team.created_at())));
     let mut html = Html::new();
@@ -131,7 +131,7 @@ fn render_row(html: &mut Html, row: &TeamRow<'_>) {
 
 /// Builds the block from state and optional read-only local facts.
 /// Missing, unreadable or invalid plans omit the step; unavailable origins or history omit links or draft labels.
-pub(crate) async fn block(home: &agent_runtime::store::Home, state: &agent_core::state::State) -> String {
+pub(crate) async fn block(home: &agent_runtime::store::Home, state: &agent_core::state::State) -> Markup {
     let mut rows = Vec::new();
     for team in state.teams().iter().filter(|team| !is_closed(team)) {
         let mut row = TeamRow {

@@ -13,10 +13,10 @@ use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::get;
 
 use crate::clock::{machine_zone, page_clock};
-use crate::html::Html;
+use crate::html::{Html, Markup};
 use crate::rounds::story::{StoryError, story_of};
 use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_page_linked};
-use crate::state_view::{StateReadError, read_state};
+use crate::state_view::read_state;
 use crate::teams;
 
 /// Why the dashboard could not start or continue serving.
@@ -125,7 +125,7 @@ async fn current_teams_page(State(home): State<Home>) -> Response {
 /// Only the block is returned to htmx, retaining its refresh attributes after replacement.
 async fn current_teams_fragment(State(home): State<Home>) -> Response {
     match read_state(&home).await {
-        Ok(state) => ResponseHtml(crate::current_teams::block(&home, &state).await).into_response(),
+        Ok(state) => ResponseHtml(crate::current_teams::block(&home, &state).await.into_string()).into_response(),
         Err(error) => unavailable(&error),
     }
 }
@@ -134,7 +134,7 @@ async fn current_teams_fragment(State(home): State<Home>) -> Response {
 async fn teams_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => page_response(StatusCode::OK, |html| {
-            html.trusted(&teams::teams_body(&state, machine_zone()));
+            html.trusted(&teams::teams_markup(&state, machine_zone(), page_clock()));
         }),
         Err(error) => unavailable(&error),
     }
@@ -295,7 +295,7 @@ fn layout(message: Option<&str>) -> String {
 }
 
 /// The dashboard page around `body`, which is trusted markup built by the pages.
-fn layout_with(body: &str) -> String {
+fn layout_with(body: &Markup) -> String {
     let mut html = Html::new();
     html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>")
         .text("Agent dashboard").raw("</title><link rel=\"stylesheet\" href=\"");
@@ -325,7 +325,7 @@ fn layout_with(body: &str) -> String {
     }
     html.raw("</nav><main id=\"dashboard\">").trusted(body);
     html.raw("</main></body></html>");
-    html.finish()
+    html.finish().into_string()
 }
 
 #[cfg(test)]
