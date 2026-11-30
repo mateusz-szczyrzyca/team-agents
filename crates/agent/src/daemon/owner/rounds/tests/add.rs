@@ -1480,7 +1480,7 @@ async fn an_agent_done_in_an_open_other_team_can_join() {
 async fn open_solo() -> (Rig, agent_core::ids::TeamId, TaskId) {
     let mut rig = Rig::new(
         &[
-            normal("claude-1", "work,hold"),
+            normal("claude-1", "work,fix-done,hold"),
             normal("claude-9", "sleep,hold"),
             investigator("inv-r1", "verify:VERDICT: REQUEST_CHANGES\\nFINDINGS\\n1. [MAJOR] TDD-2 src/lib.rs:7 — missing case → add coverage\\n   CHECK: read src/lib.rs:7"),
             investigator("inv-r2", APPROVE_SCENARIO),
@@ -1493,6 +1493,7 @@ async fn open_solo() -> (Rig, agent_core::ids::TeamId, TaskId) {
         .replace("hang_minutes = 1\n", "hang_minutes = 100000\n");
     std::fs::write(rig.home.config_file(), format!("{config}\n[limits]\nidle_team_minutes = 0\nlead_shift_minutes = 120\n[commit_reminder]\nlines = 0\ncut_after = 0\n")).unwrap();
     rig.wake_sleeping_teams();
+    install_bus_refusal_wrapper(&rig);
     rig.start().await;
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
     rig.item_where("1.1", "solo pull request in fix pass", |phase| {
@@ -1500,6 +1501,7 @@ async fn open_solo() -> (Rig, agent_core::ids::TeamId, TaskId) {
     })
     .await;
     rig.prompt(&tasks[0], 2).await;
+    rig.status_is(&tasks[0], TaskStatus::Waiting).await;
     (rig, team, tasks[0].clone())
 }
 
@@ -1573,24 +1575,25 @@ async fn a_solo_with_an_open_pull_request_becomes_the_coordinator() {
         .map(|m| m.agent.name().to_owned())
         .collect();
     assert_eq!(members, vec!["claude-1", "claude-9"]);
-    // Pause and unpause end the held run with RunEnd::Stopped: the session is kept and the next run is a
-    // first prompt, which renders the coordinator's role. Renew would refuse a paused task.
-    for command in [
-        Command::Pause(ControlRequest {
-            target: Target::Task(solo.clone()),
-        }),
-        Command::Unpause(ControlRequest {
-            target: Target::Task(solo.clone()),
-        }),
-    ] {
-        ask(&rig, command).await.unwrap();
-    }
     let prompt = rig.prompt(&solo, 3).await;
     assert!(prompt.contains("# Your role: coordinator"), "{prompt}");
     assert_eq!(
         rig.state().find_task(&solo).unwrap().member.last_session().cloned(),
         session
     );
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn solo_growth_handles_chat_failure_without_terminating_daemon() {
+    let (mut rig, team, solo) = open_solo().await;
+    refuse_solo_bus_operation(&rig, "send");
+    let member = grow_solo(&rig).await;
+    let after = rig.state();
+    let crew = after.team(&team).unwrap().crew();
+    assert_eq!(crew.coordinator().unwrap().task(), &solo);
+    assert_eq!(after.find_task(&member).unwrap().role, agent_core::kinds::Role::Member);
+    assert!(rig.home.root().join("solo-operation-refused").exists());
     rig.stop().await.unwrap();
 }
 
@@ -1630,13 +1633,14 @@ async fn the_team_is_told_once_that_the_solo_became_a_team() {
     rig.stop().await.unwrap();
 }
 
-/// Refuses one bus operation, recording that the daemon tried it.
-fn refuse_solo_bus_operation(rig: &Rig, operation: &str) {
+/// Installs a configurable wrapper around the bus binary to simulate injected failures.
+fn install_bus_refusal_wrapper(rig: &Rig) {
     use std::os::unix::fs::PermissionsExt;
     let wrapper = rig.home.root().join("refuse-solo.sh");
     let marker = rig.home.root().join("solo-operation-refused");
     let real = crate::daemon::owner::fixture::agentbus_binary();
-    std::fs::write(&wrapper, format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ \"$1\" == {operation} ]]; then\n touch \"{}\"\n echo 'injected solo refusal' >&2\n exit 1\nfi\nexec \"{}\" \"$@\"\n", marker.display(), real.display())).unwrap();
+    let root = rig.home.root().to_path_buf();
+    std::fs::write(&wrapper, format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ -f \"{}/refuse-$1\" ]]; then\n touch \"{}\"\n echo 'injected solo refusal' >&2\n exit 1\nfi\nexec \"{}\" \"$@\"\n", root.display(), marker.display(), real.display())).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
     let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
     std::fs::write(
@@ -1649,9 +1653,19 @@ fn refuse_solo_bus_operation(rig: &Rig, operation: &str) {
     .unwrap();
 }
 
+/// Refuses one bus operation, recording that the daemon tried it.
+fn refuse_solo_bus_operation(rig: &Rig, operation: &str) {
+    if operation == "claim-lead-and-team-done" {
+        std::fs::write(rig.home.root().join("refuse-claim-lead"), "").unwrap();
+        std::fs::write(rig.home.root().join("refuse-team-done"), "").unwrap();
+    } else {
+        std::fs::write(rig.home.root().join(format!("refuse-{operation}")), "").unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_failed_bus_team_creation_leaves_the_solo_as_before() {
-    for operation in ["team-create", "claim-lead"] {
+    for operation in ["team-create", "claim-lead", "claim-lead-and-team-done"] {
         let mut rig = Rig::new(
             &[
                 normal("claude-1", "hold"),
@@ -1663,6 +1677,7 @@ async fn a_failed_bus_team_creation_leaves_the_solo_as_before() {
             true,
         )
         .await;
+        install_bus_refusal_wrapper(&rig);
         refuse_solo_bus_operation(&rig, operation);
         rig.start().await;
         let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
@@ -1693,6 +1708,14 @@ async fn a_failed_bus_team_creation_leaves_the_solo_as_before() {
                 serde_json::from_str(&std::fs::read_to_string(rig.home.root().join("bus/state.json")).unwrap())
                     .unwrap();
             assert_eq!(state["teams"][team.as_str()]["done"], true);
+        }
+        if operation == "claim-lead-and-team-done" {
+            assert!(answer.1.contains("cannot claim the coordinator"), "{answer:?}");
+            assert!(answer.1.contains("cannot end the bus team"), "{answer:?}");
+            let state: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(rig.home.root().join("bus/state.json")).unwrap())
+                    .unwrap();
+            assert_eq!(state["teams"][team.as_str()]["done"], false);
         }
         rig.stop().await.unwrap();
     }
