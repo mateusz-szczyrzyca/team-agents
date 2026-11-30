@@ -24,18 +24,17 @@ async fn get(home: &tempfile::TempDir, path: &str) -> Result<(StatusCode, String
     let root = AbsolutePath::from_str(home.path().to_str().ok_or("temp path is not UTF-8")?)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
-    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let stop = std::sync::Arc::new(tokio::sync::Notify::new());
+    let stopped = std::sync::Arc::clone(&stop);
     let server = tokio::spawn(async move {
         axum::serve(listener, router_with_home(Home::new(&root)))
-            .with_graceful_shutdown(async {
-                stopped.await.expect("test sends shutdown");
-            })
+            .with_graceful_shutdown(async move { stopped.notified().await })
             .await
     });
     let response = reqwest::get(format!("http://{address}{path}")).await?;
     let status = response.status();
     let body = response.text().await?;
-    stop.send(()).map_err(|_| "server stopped early")?;
+    stop.notify_one();
     server.await??;
     Ok((status, body))
 }
