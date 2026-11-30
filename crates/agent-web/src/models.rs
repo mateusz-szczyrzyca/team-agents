@@ -293,7 +293,12 @@ fn configuration(html: &mut Html, facts: &Facts, model: &Entry<'_>) {
             field(html, "Size", key, &value.to_string());
         }
     }
-    field(html, "Capabilities", "capabilities", &model.capabilities.join(", "));
+    let capabilities = if model.capabilities.is_empty() {
+        "none".to_owned()
+    } else {
+        model.capabilities.join(", ")
+    };
+    field(html, "Capabilities", "capabilities", &capabilities);
     html.raw("</dl><h3>Environment variables of its account</h3><ul>");
     let names = model
         .account
