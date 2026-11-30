@@ -691,3 +691,144 @@ async fn swap_command_asks_daemon_and_prints_result() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn add_prints_the_joined_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let round_id: agent_core::ids::RoundId = "round-20261127-163542-xpex".parse().unwrap();
+    let round_str = round_id.to_string();
+    let round_for_daemon = round_id.clone();
+    let _daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| match &request.command {
+        Request::Add(add) => {
+            assert_eq!(add.round, round_for_daemon);
+            assert_eq!(add.agent.as_str(), "glm-1");
+            line(
+                request,
+                Reply::Added {
+                    team: team_id(1),
+                    task: task(2),
+                    round: round_for_daemon.clone(),
+                    became_coordinator: false,
+                    lead: "claude-1".parse().unwrap(),
+                },
+            )
+        }
+        other => panic!("unexpected command: {other:?}"),
+    });
+
+    let (result, out) = steer(&environment(&dir), &["add", &round_str, "glm-1"]).await;
+
+    result.unwrap();
+    assert_eq!(
+        out,
+        format!("glm-1 joined {} as {} ({})\n", team_id(1), task(2), round_id)
+    );
+}
+
+#[tokio::test]
+async fn add_prints_the_line_of_a_solo_that_now_coordinates() {
+    let dir = tempfile::tempdir().unwrap();
+    let round_id: agent_core::ids::RoundId = "round-20261127-163542-xpex".parse().unwrap();
+    let round_str = round_id.to_string();
+    let round_for_daemon = round_id.clone();
+    let _daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| match &request.command {
+        Request::Add(add) => {
+            assert_eq!(add.round, round_for_daemon);
+            assert_eq!(add.agent.as_str(), "glm-1");
+            line(
+                request,
+                Reply::Added {
+                    team: team_id(1),
+                    task: task(2),
+                    round: round_for_daemon.clone(),
+                    became_coordinator: true,
+                    lead: "claude-1".parse().unwrap(),
+                },
+            )
+        }
+        other => panic!("unexpected command: {other:?}"),
+    });
+
+    let (result, out) = steer(&environment(&dir), &["add", &round_str, "glm-1"]).await;
+
+    result.unwrap();
+    assert_eq!(
+        out,
+        format!(
+            "glm-1 joined {} as {} ({}; claude-1 now coordinates)\n",
+            team_id(1),
+            task(2),
+            round_id
+        )
+    );
+}
+
+#[tokio::test]
+async fn add_prints_a_refusal_and_exits_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let round_id: agent_core::ids::RoundId = "round-20261127-163542-xpex".parse().unwrap();
+    let round_str = round_id.to_string();
+    let _daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
+        refusal(
+            request,
+            FailureKind::Conflict,
+            "round-20261127-163542-xpex is closed: add an agent to an open round",
+        )
+    });
+
+    let (result, out) = steer(&environment(&dir), &["add", &round_str, "glm-1"]).await;
+
+    let error = result.unwrap_err();
+    let mut err = Vec::new();
+    let code = finish(Err(error), &mut err).unwrap();
+    assert_eq!(code, ExitCode::FAILURE);
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "agent: round-20261127-163542-xpex is closed: add an agent to an open round\n"
+    );
+    assert_eq!(out, "");
+}
+
+#[tokio::test]
+async fn add_to_an_older_daemon_says_to_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let round_id: agent_core::ids::RoundId = "round-20261127-163542-xpex".parse().unwrap();
+    let round_str = round_id.to_string();
+    let _daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |_request| {
+        Answer::Lines(vec![
+            Frame::Response(Response::error(
+                agent_core::protocol::RequestId(0),
+                Failure {
+                    kind: FailureKind::Invalid,
+                    message: "unknown command".to_string(),
+                },
+            ))
+            .to_line_for(agent_core::protocol::ReplyFormat::Legacy)
+            .unwrap(),
+        ])
+    });
+
+    let (result, out) = steer(&environment(&dir), &["add", &round_str, "glm-1"]).await;
+
+    let error = result.unwrap_err();
+    let mut err = Vec::new();
+    let code = finish(Err(error), &mut err).unwrap();
+    assert_eq!(code, ExitCode::FAILURE);
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "agent: the daemon does not know add; restart it with this version\n"
+    );
+    assert_eq!(out, "");
+}
+
+#[test]
+fn add_with_a_task_id_instead_of_a_round_is_refused_by_the_parser() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, out, err) = agent(&environment(&dir), &["add", task(1).as_str(), "glm-1"]);
+    assert_eq!(code, ExitCode::FAILURE);
+    assert!(
+        err.contains("is not a round ID (round-YYYYMMDD-HHMMSS-xxxx)"),
+        "actual stderr: {err}"
+    );
+    assert_eq!(out, "");
+}
