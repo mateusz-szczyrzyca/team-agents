@@ -1640,7 +1640,7 @@ item that is not split is the proposal; one that names a split item (`Refusal::A
 history as a `split_decision` correction with its reason; the coordinator gets `TeamPrompt::SplitRefusedAlready` or
 `SplitRefusedUnknown` on the bus, which wakes a coordinator that sleeps; the run's own status is acted on as before (a refusal
 replaces nothing). Only a line of the form `SPLIT: <item number>` is a submission. A coordinator that repeats a refused line is told
-`[split] corrections` times, and at least once (`decide::split::submission::telling`; `PullWatch::split_refusals`, kept in memory: a restart counts again), then only its status decides; `wake_after` queues only a sleeping coordinator that the bus could not tell. Every refusal is a `request_refused` warning and a `split_decision` correction in the history, told or not.
+`[split] corrections` times, and at least once (`decide::split::submission::telling`; `State::escalations`, saved before another run: the count survives a restart), then only its status decides; `wake_after` queues only a sleeping coordinator that the bus could not tell. Every refusal is a `request_refused` warning and a `split_decision` correction in the history, told or not.
 Nobody is left waiting for a correction it was not asked for.
 Pending decisions are resumed before team assignment; saved corrections and asked stages are not replayed.
 Catalog entries supply each fault, the next prompt and the question. The append-only history records the outcome

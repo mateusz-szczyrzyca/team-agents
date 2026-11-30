@@ -347,7 +347,7 @@ it.
 
 #### Escalations (optional, absent in a state written before agent-core 0.174.0)
 
-The optional top-level `escalations` object retains budgets and holds for later daemon integration:
+The optional top-level `escalations` object retains daemon budgets and holds across restarts:
 
 - `gate_sent_back`: lead task ID → number of gate send-backs.
 - `gate_held`: array of lead task IDs whose gate awaits a human decision.
@@ -364,7 +364,7 @@ Counters saturate at `u32::MAX` rather than wrap.
 Schema 15 is unchanged. A state written before this field loads with empty escalations; a state without
 escalations is written byte for byte as before. **Downgrade limit:** while any counter or hold remains,
 `state.json` contains `escalations`, and an older daemon refuses that unknown field, just as with `commit_cuts`.
-This version supplies the state model; wiring the daemon's counters into it follows separately.
+The daemon saves changes before starting another run. A restart preserves gate holds and refused merges as well as counters.
 
 **A solo task is a team of one.** Every unit of work is a `Team`; the solo agent is its only member, with the role
 `solo`. One code path serves both.
