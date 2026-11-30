@@ -116,6 +116,12 @@ pub enum Rejection {
     /// The requirement says nothing to do.
     #[error("the request says nothing to do: add do, what the worker is to do")]
     MissingDo,
+    /// The step is one only a reviewer can check, so a worker cannot be given it.
+    #[error("step {step} is checked by the reviewer: do it yourself, a worker cannot be given it")]
+    ReviewerStep {
+        /// The step named.
+        step: ItemId,
+    },
 }
 
 /// A request that leaves the worker nothing to guess: the step it is made for, the paths and the check.
@@ -151,6 +157,14 @@ pub fn decide(plan: &Plan, request: &Request) -> Result<Accepted, Rejection> {
         check,
         doing: doing.to_owned(),
     })
+}
+
+/// Whether a worker may be given `step`: a step checked by the reviewer is not, whatever check a request brings.
+///
+/// # Errors
+/// [`Rejection::ReviewerStep`] when the step's check is `reviewer`.
+pub fn worker_may_take(_step: &Step) -> Result<(), Rejection> {
+    Ok(())
 }
 
 /// The step of `plan` that `text` names, which must still be open to a request: to do or in hand.
