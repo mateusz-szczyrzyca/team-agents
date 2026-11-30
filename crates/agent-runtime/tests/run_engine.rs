@@ -569,6 +569,91 @@ mod run_engine {
         );
     }
 
+    /// An environment whose agent `comp-1` runs the stand-in of codex with the account `comp-codex`, whose `CODEX_HOME`
+    /// is `codex_home`.
+    async fn env_for_codex_account(codex_home: &Path) -> Env {
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = Home::new(&abs(home_dir.path()));
+        let store = Arc::new(StateStore::open(home.clone()).await.unwrap());
+        let binary = format!("{}/tests/fixtures/run/fake-codex.sh", env!("CARGO_MANIFEST_DIR"));
+        let config = Config::from_toml_str(&format!(
+            "[accounts.comp-codex]\nowner = \"comp\"\n[accounts.comp-codex.env]\nCODEX_HOME = \"{}\"\n\
+             [agents.comp-1]\ncli = \"codex\"\naccount = \"comp-codex\"\n[tiers]\nnormal = [\"comp-1\"]\n\
+             [binaries]\ncodex = \"{binary}\"\n",
+            codex_home.display()
+        ))
+        .unwrap();
+        let texts = HarnessPrompts::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
+            &Language::default(),
+        )
+        .await
+        .unwrap();
+        let engine = RunEngine::new(EngineParts {
+            store,
+            texts: Arc::new(texts),
+            config: Arc::new(config),
+            secrets: Arc::new(Secrets::parse("", 0o600).unwrap()),
+            supervisor: Supervisor::new(NonZeroUsize::new(4).unwrap()),
+            clock: SharedClock::new(FixedClock(now().as_utc())),
+            local_offset: time::UtcOffset::UTC,
+            timings: timings(),
+            agent_binary_dir: abs(Path::new("/usr/local/bin")),
+        });
+        Env {
+            home,
+            _home_dir: home_dir,
+            worktree: tempfile::tempdir().unwrap(),
+            engine,
+            task: TaskId::from_str("task-20261112-100000-t1t1").unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_codex_run_leaves_the_readings_of_its_session_file() {
+        // The stream of `done` names this thread as the session; the file is Codex's, in the day of the fixed clock.
+        const THREAD: &str = "01a1aba7-2479-78e1-80a8-ac17afd18b33";
+        const TOKEN_COUNT: &str = r#"{"timestamp":"2026-11-12T10:00:00Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","limit_name":null,"primary":{"used_percent":95.0,"window_minutes":10080,"resets_at":1796040000},"secondary":null,"credits":null,"plan_type":"prolite"}}}"#;
+        let codex_home = tempfile::tempdir().unwrap();
+        let day = codex_home.path().join("sessions").join("2026").join("11").join("12");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-11-12T10-00-00-{THREAD}.jsonl")),
+            TOKEN_COUNT,
+        )
+        .unwrap();
+        let env = env_for_codex_account(codex_home.path()).await;
+        let account = agent_core::config::AccountName::from_str("comp-codex").unwrap();
+        let mut job = env.job("done", Env::new_session());
+        job.cli = CliKind::Codex;
+
+        let verdict = env
+            .engine
+            .run_held_as(
+                job,
+                Some(&account),
+                &CancellationToken::new(),
+                &agent_runtime::run::WatchdogHold::new(),
+            )
+            .await
+            .unwrap();
+
+        assert!(matches!(verdict, RunVerdict::Finished(_)), "{verdict:?}");
+        let readings = env.engine.take_readings();
+        assert_eq!(readings.len(), 1);
+        assert_eq!(
+            readings[0].readings,
+            vec![
+                agent_core::limit_reading::LimitReading::from_unix(
+                    agent_core::limit_reading::LimitWindow::SevenDay,
+                    0.95,
+                    1_796_040_000,
+                )
+                .unwrap()
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn a_claude_rejected_window_keeps_the_complete_result_evidence() {
         let env = env().await;
