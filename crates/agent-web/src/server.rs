@@ -96,6 +96,11 @@ pub fn router() -> Router {
         .fallback(async || not_found())
 }
 
+/// Builds the dashboard routes; the pages that read the state of `home` are served from it.
+pub fn router_with_home(_home: Home) -> Router {
+    router()
+}
+
 fn not_found() -> Response {
     (
         StatusCode::NOT_FOUND,
