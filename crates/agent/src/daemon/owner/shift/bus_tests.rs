@@ -263,3 +263,57 @@ async fn a_replacement_refused_on_every_tick_is_warned_once() {
     assert_eq!(warnings, 1, "{records}");
     assert_eq!(owner.parts.state.pending_team_replaces().len(), 1);
 }
+/// Supplies the actual trade cause to the exhaustive production-event contract.
+pub(crate) async fn record_members_traded(observed: &mut std::collections::BTreeSet<agent_core::log::LogEvent>) {
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup};
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[derive(Debug)]
+    struct TradeReporter;
+    impl agent_runtime::history::Reporter for TradeReporter {
+        fn report(&self, problem: &agent_runtime::history::Problem) {
+            panic!("unexpected history failure: {problem:?}");
+        }
+    }
+    let daemon = Daemon::new(&shift_state(), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    let path = daemon.home.root().join("trade-history.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TradeReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Info,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    owner
+        .execute_team_shift(&team_id(0), &task(1), &"claude-2".parse().unwrap(), at(7200))
+        .with_subscriber(tracing_subscriber::registry().with(layer))
+        .await
+        .unwrap();
+    started.writer.close().unwrap();
+    let rows = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let trades: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::MembersTraded)
+        .collect();
+    assert_eq!(trades.len(), 1);
+    let event = trades[0];
+    assert_eq!(event.level(), LogLevel::Info);
+    assert_eq!(event.team(), Some(&team_id(0)));
+    assert_eq!(event.fields().get("a"), Some(&serde_json::json!("claude-1")));
+    assert_eq!(event.fields().get("b"), Some(&serde_json::json!("claude-2")));
+    observed.insert(LogEvent::MembersTraded);
+}

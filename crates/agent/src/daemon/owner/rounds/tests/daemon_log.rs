@@ -875,6 +875,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::RunNoToolRetry,
             LogEvent::ShiftNoFreeAgent,
             LogEvent::TeamChanged,
+            LogEvent::MembersTraded,
             LogEvent::RoundChanged,
             LogEvent::ItemPhaseChanged,
             LogEvent::TaskStatusChanged,
@@ -1514,6 +1515,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     super::worker_request_damaged_tests::record_worker_request_damaged(&mut observed).await;
     record_worker_request_recovery(&mut observed).await;
     record_shift_no_free_agent(&mut observed).await;
+    crate::daemon::owner::shift::bus_tests::record_members_traded(&mut observed).await;
     super::removal_tests::record_team_removed(&mut observed).await;
     super::serena_reminder_tests::record_serena_reminded(&mut observed).await;
     crate::daemon::owner::commit_reminder::tests::record_commit_events(&mut observed).await;
