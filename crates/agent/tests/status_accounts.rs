@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 use time::format_description::well_known::Rfc3339;
 
 /// Runs `agent` with `args` against the temporary `AGENTS_HOME` `home`.
-fn agent(home: &Path, args: &[&str]) -> Output {
+fn agent(home: &Path, args: &[&str]) -> std::io::Result<Output> {
     Command::new(env!("CARGO_BIN_EXE_agent"))
         .args(args)
         .current_dir(home)
@@ -14,7 +14,6 @@ fn agent(home: &Path, args: &[&str]) -> Output {
         // The times of the output are in UTC, whatever the zone of the machine.
         .env("TZ", "UTC0")
         .output()
-        .expect("the agent binary runs")
 }
 
 /// A configuration with the account `test-claude`, its agent `test-claude-haiku` and the agent `codex-1` on no account.
@@ -23,12 +22,9 @@ const CONFIG: &str = "[tiers]\nnormal = [\"test-claude-haiku\", \"codex-1\"]\nwo
     [agents.codex-1]\ncli = \"codex\"\n\n\
     [accounts.test-claude]\nowner = \"test\"\n";
 
-/// A state file of an old version, with the readings of `test-claude`: its 7d window at 28% resets on 2099-12-04 at 12:00
-/// UTC, read 150 minutes before now.
-fn state_with_a_reading(now: time::OffsetDateTime) -> String {
-    let read_at = (now - time::Duration::minutes(150))
-        .format(&Rfc3339)
-        .expect("a time to format");
+/// A state file with the readings of `test-claude`: its 7d window at 28% resets on 2099-12-04 at 12:00 UTC, read at
+/// `read_at`, an RFC 3339 time.
+fn state_with_a_reading(read_at: &str) -> String {
     format!(
         "{{\"schema_version\": 15, \"teams\": [], \"limit_readings\": {{\"accounts\": {{\"test-claude\": [\
          {{\"reading\": {{\"window\": \"seven_day\", \"used\": 0.28, \"resets_at\": \"2099-12-04T12:00:00Z\"}}, \
@@ -40,10 +36,13 @@ fn state_with_a_reading(now: time::OffsetDateTime) -> String {
 fn status_accounts_prints_only_the_account_lines() {
     let home = tempfile::tempdir().expect("a temporary AGENTS_HOME");
     std::fs::write(home.path().join("agents.toml"), CONFIG).expect("the configuration");
-    let state = state_with_a_reading(time::OffsetDateTime::now_utc());
+    let read_at = (time::OffsetDateTime::now_utc() - time::Duration::minutes(150))
+        .format(&Rfc3339)
+        .expect("a time to format");
+    let state = state_with_a_reading(&read_at);
     std::fs::write(home.path().join("state.json"), state).expect("the state");
 
-    let output = agent(home.path(), &["status", "--accounts"]);
+    let output = agent(home.path(), &["status", "--accounts"]).expect("the agent binary runs");
 
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -61,7 +60,7 @@ fn status_accounts_without_anything_says_so() {
     )
     .expect("the configuration");
 
-    let output = agent(home.path(), &["status", "--accounts"]);
+    let output = agent(home.path(), &["status", "--accounts"]).expect("the agent binary runs");
 
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(
@@ -74,7 +73,7 @@ fn status_accounts_without_anything_says_so() {
 fn status_accounts_conflicts_with_running() {
     let home = tempfile::tempdir().expect("a temporary AGENTS_HOME");
 
-    let output = agent(home.path(), &["status", "--accounts", "--running"]);
+    let output = agent(home.path(), &["status", "--accounts", "--running"]).expect("the agent binary runs");
 
     assert!(!output.status.success());
     assert!(
