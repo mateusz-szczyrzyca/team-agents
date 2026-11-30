@@ -1744,3 +1744,96 @@ async fn a_grown_solo_past_its_shift_trades_with_the_added_member() {
     assert_eq!(bus["teams"][team.as_str()]["lead"], "claude-9");
     rig.stop().await.unwrap();
 }
+
+/// Installs a bus wrapper that refuses the operations named by `refuse-<operation>` markers and, once `break-state` exists,
+/// moves the daemon's `state.json` aside and puts a directory in its place right after a `team-create` was answered: the
+/// save that follows the bus team then fails.
+fn install_state_breaking_wrapper(rig: &Rig) {
+    use std::os::unix::fs::PermissionsExt;
+    let wrapper = rig.home.root().join("break-state.sh");
+    let real = crate::daemon::owner::fixture::agentbus_binary();
+    let root = rig.home.root().to_path_buf();
+    let state = rig.home.state_file();
+    let script = format!(
+        "#!/usr/bin/env bash\nset -euo pipefail\nif [[ -f \"{root}/refuse-$1\" ]]; then\n echo 'injected refusal' >&2\n exit 1\nfi\n\"{real}\" \"$@\"\nif [[ \"$1\" == team-create && -f \"{root}/break-state\" ]]; then\n mv \"{state}\" \"{state}.kept\"\n mkdir \"{state}\"\nfi\n",
+        root = root.display(),
+        real = real.display(),
+        state = state.display(),
+    );
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(
+        rig.home.config_file(),
+        config.replace(
+            &format!("agentbus = \"{}\"", real.display()),
+            &format!("agentbus = \"{}\"", wrapper.display()),
+        ),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_save_after_the_solo_became_a_team_ends_its_bus_team() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("claude-9", "hold"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    install_state_breaking_wrapper(&rig);
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Running).await;
+    std::fs::write(rig.home.root().join("break-state"), "").unwrap();
+    let answer = ask(
+        &rig,
+        Command::Add(AddRequest {
+            round: round_of(&rig.state()),
+            agent: "claude-9".parse().unwrap(),
+        }),
+    )
+    .await;
+    let stopped = rig.stop().await;
+    let bus: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(rig.home.root().join("bus/state.json")).unwrap()).unwrap();
+    assert_eq!(bus["teams"][team.as_str()]["done"], true, "{answer:?} {stopped:?}");
+}
+
+#[tokio::test]
+async fn a_refused_cleanup_after_a_failed_save_leaves_the_bus_team_open() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("claude-9", "hold"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    install_state_breaking_wrapper(&rig);
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Running).await;
+    std::fs::write(rig.home.root().join("break-state"), "").unwrap();
+    std::fs::write(rig.home.root().join("refuse-team-done"), "").unwrap();
+    let answer = ask(
+        &rig,
+        Command::Add(AddRequest {
+            round: round_of(&rig.state()),
+            agent: "claude-9".parse().unwrap(),
+        }),
+    )
+    .await;
+    let stopped = rig.stop().await;
+    let bus: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(rig.home.root().join("bus/state.json")).unwrap()).unwrap();
+    assert_eq!(bus["teams"][team.as_str()]["done"], false, "{answer:?} {stopped:?}");
+}
