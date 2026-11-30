@@ -60,3 +60,31 @@ async fn a_page_not_built_yet_is_404_with_the_layout() {
         assert!(!body.contains("<script>alert"));
     }
 }
+
+#[tokio::test]
+async fn static_files_are_served_with_their_type() {
+    for (file, content_type, signature) in [
+        ("htmx.min.js", "text/javascript", "htmx"),
+        ("sse.js", "text/javascript", "sse"),
+        ("app.css", "text/css", "body"),
+    ] {
+        let (status, headers, body) = get(&format!("/static/{file}?v={}", crate::VERSION)).await;
+        assert_eq!(status, StatusCode::OK, "{file}");
+        assert_eq!(headers["content-type"], content_type, "{file}");
+        assert_eq!(headers["cache-control"], "max-age=86400", "{file}");
+        assert!(body.contains(signature), "{file}");
+    }
+    let (status, _, body) = get("/static/missing.js").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.contains("This page comes in a later item"));
+}
+
+#[tokio::test]
+async fn the_layout_embeds_versioned_assets_and_icons() {
+    let (_, _, body) = get("/").await;
+    for file in ["htmx.min.js", "sse.js", "app.css"] {
+        assert!(body.contains(&format!("/static/{file}?v={}", crate::VERSION)));
+    }
+    assert_eq!(body.matches("<symbol ").count(), 11);
+    assert_eq!(body.matches("<use ").count(), 11);
+}
