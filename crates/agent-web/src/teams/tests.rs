@@ -335,3 +335,23 @@ fn the_team_state_and_activity_share_one_mobile_card_value() {
     }
     assert!(body.contains(marker));
 }
+
+#[test]
+fn a_pull_request_link_and_its_draft_marker_share_one_mobile_card_value() {
+    let body = page_with(&facts(Some(82)));
+    let marker = "<td data-label=\"Pull request\">";
+    let mut drafts = 0;
+    for cell in body.split(marker).skip(1) {
+        let cell = cell.split("</td>").next().expect("a pull request cell");
+        if cell.contains("(draft)") {
+            drafts += 1;
+            assert!(cell.starts_with("<span>"), "the draft PR needs one grid item: {cell}");
+            assert!(
+                cell.ends_with("</span>"),
+                "the draft marker belongs inside the value: {cell}"
+            );
+            assert!(cell.contains("PR #82</a> (draft)"));
+        }
+    }
+    assert_eq!(drafts, 2, "the item and its round both show the draft PR");
+}
