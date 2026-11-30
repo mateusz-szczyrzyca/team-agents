@@ -1,0 +1,4 @@
+body { margin: 1rem; font: 1rem/1.5 system-ui, sans-serif; color: #222; background: #fff; }
+nav { display: flex; flex-wrap: wrap; gap: 1rem; padding-bottom: 1rem; border-bottom: 1px solid #bbb; }
+nav a { display: inline-flex; align-items: center; gap: .3rem; color: #174ea6; }
+main { padding-top: 1rem; }
