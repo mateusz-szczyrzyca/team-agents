@@ -218,6 +218,9 @@ async fn a_pending_delivery_to_an_ended_task_is_dropped() {
     let (mut owner, _sinks) = daemon.bare_owner().await;
     answer(&mut owner).await.unwrap();
     owner
+        .move_to(&task(2), &team_id(0), TaskStatus::Running, &mut vec![])
+        .unwrap();
+    owner
         .move_to(&task(2), &team_id(0), TaskStatus::Done, &mut vec![])
         .unwrap();
     std::fs::write(attempt.dir.path().join("calls"), "").unwrap();
