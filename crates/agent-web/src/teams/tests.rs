@@ -321,3 +321,17 @@ fn every_cell_has_its_label_for_the_card_layout() {
         );
     }
 }
+
+#[test]
+fn the_team_state_and_activity_share_one_mobile_card_value() {
+    let body = list();
+    let marker = "<td data-label=\"State\">";
+    for cell in body.split(marker).skip(1) {
+        let cell = cell.split("</td>").next().expect("a state cell");
+        assert!(cell.starts_with("<div>"), "the state value needs one grid item: {cell}");
+        assert!(cell.ends_with("</div>"), "both badges belong inside the value: {cell}");
+        assert!(cell.contains("data-team-state="));
+        assert!(cell.contains("data-activity="));
+    }
+    assert!(body.contains(marker));
+}
