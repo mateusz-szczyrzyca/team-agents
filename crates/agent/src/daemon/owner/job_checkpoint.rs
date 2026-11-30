@@ -566,6 +566,29 @@ impl Owner {
             Some(_) => {}
         }
         self.checkpoints.looked_at.insert(task.clone(), now);
+        match tokio::fs::try_exists(&facts.worktree).await {
+            Ok(true) => {}
+            Ok(false) => {
+                // A job whose worktree is gone has ended without telling: no look can find anything, and git would fail
+                // at every one of them.
+                Self::job_failed(
+                    &facts,
+                    CheckpointCause::Commit,
+                    "the worktree of the job is gone",
+                    "the job is not looked at again",
+                );
+                self.checkpoints.jobs.remove(task);
+                self.checkpoints.looked_at.remove(task);
+                return;
+            }
+            // The git call below tells what is wrong with the path.
+            Err(error) => Self::job_failed(
+                &facts,
+                CheckpointCause::Commit,
+                &error_chain(&error),
+                "the worktree of a job cannot be looked for",
+            ),
+        }
         if let Some(file) = &facts.findings_file {
             match read_findings(file).await {
                 Ok(text) if text != facts.findings_seen && !text.trim().is_empty() => {
