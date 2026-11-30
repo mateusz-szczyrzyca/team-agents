@@ -66,18 +66,21 @@ fn is_closed(team: &Team) -> bool {
 
 /// The most active crew status and its sorting rank; an empty roster has the waiting label.
 fn activity(team: &Team) -> (u8, &'static str) {
+    let has_round = team.open_rounds().next().is_some();
     team.crew()
         .roster()
         .iter()
-        .map(|(_, member)| match member.status() {
-            TaskStatus::Running => (0, "running"),
-            TaskStatus::Questions => (1, "asking"),
-            TaskStatus::Waiting => (2, "waiting"),
-            TaskStatus::Paused => (3, "paused"),
-            TaskStatus::Queued => (4, "waiting"),
-            TaskStatus::Stopped => (4, "stopped"),
-            TaskStatus::Failed => (4, "failed"),
-            TaskStatus::Done => (4, "done"),
+        .map(|(_, member)| match (member.status(), has_round) {
+            (TaskStatus::Running, true) => (0, "running"),
+            (TaskStatus::Questions, _) => (1, "asking"),
+            (TaskStatus::Waiting, _) | (TaskStatus::Running, false) => (2, "waiting"),
+            (TaskStatus::Paused, _) => (3, "paused"),
+            (TaskStatus::Queued, _) | (TaskStatus::Stopped | TaskStatus::Failed | TaskStatus::Done, false) => {
+                (4, "waiting")
+            }
+            (TaskStatus::Stopped, true) => (4, "stopped"),
+            (TaskStatus::Failed, true) => (4, "failed"),
+            (TaskStatus::Done, true) => (4, "done"),
         })
         .min_by_key(|(rank, _)| *rank)
         .unwrap_or((4, "waiting"))
