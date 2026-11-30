@@ -727,8 +727,38 @@ pub struct SuspectLine {
 ///
 /// [`TaskList::parse`] does not call it: a list stored before it existed keeps loading.
 #[must_use]
-pub fn suspect_item_lines(_text: &str) -> Vec<SuspectLine> {
-    Vec::new()
+pub fn suspect_item_lines(text: &str) -> Vec<SuspectLine> {
+    text.lines()
+        .zip(1_usize..)
+        .filter(|(line, _)| is_suspect_item_line(line))
+        .map(|(line, number)| SuspectLine {
+            line: number,
+            text: line.to_owned(),
+        })
+        .collect()
+}
+
+/// Whether `line` is an item line behind a heading mark, a bullet or both, at column 0.
+fn is_suspect_item_line(line: &str) -> bool {
+    if line.starts_with([' ', '\t']) {
+        return false;
+    }
+    let skip_spaces = |text: &str| text.trim_start_matches([' ', '\t']).to_owned();
+    let without_hashes = line.trim_start_matches('#');
+    let rest = if without_hashes.len() == line.len() {
+        // No heading mark: only a bullet can hide the item.
+        match line.strip_prefix(['-', '*']) {
+            Some(after_bullet) => skip_spaces(after_bullet),
+            None => return false,
+        }
+    } else {
+        let after_hashes = skip_spaces(without_hashes);
+        match after_hashes.strip_prefix(['-', '*']) {
+            Some(after_bullet) => skip_spaces(after_bullet),
+            None => after_hashes,
+        }
+    };
+    parse_item_line(&rest).is_ok()
 }
 
 /// The number of leading spaces and tabs of `line`.
