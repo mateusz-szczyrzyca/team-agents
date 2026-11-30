@@ -106,7 +106,7 @@ pub(super) struct Found {
     /// How every task of the crew ended, a line each.
     pub(super) tasks: Vec<String>,
     /// When the last run of the crew ended; `None` while one runs or none has run.
-    quiet_since: Option<Timestamp>,
+    pub(super) quiet_since: Option<Timestamp>,
     /// Standing items: items in progress whose assignee is failed.
     standings: Vec<Standing>,
 }

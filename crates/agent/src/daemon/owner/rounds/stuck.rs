@@ -29,6 +29,15 @@ enum StuckTextError {
     Render(#[from] RenderTeamTextError),
 }
 
+/// Whether the text of a step reached the bus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    /// The bus took the message.
+    Delivered,
+    /// The message was not sent; the step is left for the next look.
+    Failed,
+}
+
 /// What one look needs of a member of the team, copied out of the state so that the owner can change it.
 struct Candidate {
     /// The member's task.
@@ -268,23 +277,7 @@ impl Owner {
         } = *context;
         let may_sleep = self.parts.settings.config.watchdog().asleep_minutes.as_duration();
         let escalations = self.parts.state.escalations();
-        let team_quiet = self
-            .parts
-            .state
-            .team(team_id)
-            .and_then(|team| {
-                team.crew()
-                    .roster()
-                    .iter()
-                    .map(|(_, member)| match member.runs().last().map(Run::state) {
-                        Some(RunState::Ended { at, .. }) => Some(*at),
-                        Some(RunState::Running) => None,
-                        None => Some(now),
-                    })
-                    .collect::<Option<Vec<Timestamp>>>()
-            })
-            .and_then(|times| times.into_iter().max())
-            .map_or(Duration::ZERO, |at| since(now, at));
+        let team_quiet = found.quiet_since.map_or(Duration::ZERO, |at| since(now, at));
         stuck_step(&Sleeper {
             role: Role::Member,
             status: candidate.status,
@@ -322,28 +315,22 @@ impl Owner {
             return Ok(());
         };
         let minutes = (since(now, *at).as_secs() / 60).to_string();
-        let values = Variables::new()
-            .with("item", item)
-            .and_then(|values| values.with("minutes", minutes.as_str()))
-            .and_then(|values| values.with("tasks", found.tasks.join("\n")));
         let steps = self.parts.state.escalations().stuck_wakes(&candidate.task);
         match step {
             StuckStep::Nothing => return Ok(()),
-            StuckStep::WakeMember => {
-                let text = values
-                    .map_err(StuckTextError::from)
-                    .and_then(|values| Ok(self.parts.team_texts.render(TeamPrompt::MemberStuck, &values)?));
-                if !self.tell_task(&candidate.task, &candidate.task, text).await {
-                    return Ok(());
-                }
-            }
-            StuckStep::TellLead => {
-                let text = values
-                    .and_then(|values| values.with("member", candidate.agent.as_str()))
-                    .map_err(StuckTextError::from)
-                    .and_then(|values| Ok(self.parts.team_texts.render(TeamPrompt::LeadMemberStuck, &values)?));
-                if !self.tell_task(&candidate.task, &lead.task, text).await {
-                    return Ok(());
+            StuckStep::WakeMember | StuckStep::TellLead => {
+                match self.tell_step(context, candidate, item, &minutes, step).await {
+                    Ok(Delivery::Delivered) => {}
+                    Ok(Delivery::Failed) => return Ok(()),
+                    Err(error) => {
+                        tracing::error!(
+                            event = LogEvent::NotificationFailed.as_str(),
+                            task = %candidate.task,
+                            error = %agent_runtime::process::error_chain(&error),
+                            "what a stuck member or its lead is told cannot be made"
+                        );
+                        return Ok(());
+                    }
                 }
             }
             StuckStep::TellHuman => {
@@ -351,13 +338,18 @@ impl Owner {
                     task: candidate.task.clone(),
                     since: *at,
                 };
-                if self.watch.announced.insert(announcement) {
-                    let values = values
-                        .and_then(|values| values.with("team", team_id.as_str()))
-                        .and_then(|values| values.with("member", candidate.agent.as_str()))
-                        .and_then(|values| values.with("lead", lead.task.as_str()));
-                    self.tell_human(pulls, AutopilotNotice::MemberStuck, values, lead, now);
+                // The human is told once for a stretch of sleep: later looks have nothing to do or to log.
+                if !self.watch.announced.insert(announcement) {
+                    return Ok(());
                 }
+                let values = Variables::new()
+                    .with("item", item)
+                    .and_then(|values| values.with("minutes", minutes.as_str()))
+                    .and_then(|values| values.with("tasks", found.tasks.join("\n")))
+                    .and_then(|values| values.with("team", team_id.as_str()))
+                    .and_then(|values| values.with("member", candidate.agent.as_str()))
+                    .and_then(|values| values.with("lead", lead.task.as_str()));
+                self.tell_human(pulls, AutopilotNotice::MemberStuck, values, lead, now);
             }
         }
         tracing::info!(
@@ -379,30 +371,44 @@ impl Owner {
         Ok(())
     }
 
-    /// Puts `text` on the bus for `to`, from the harness; whether it was sent. A text that cannot be made, or a bus that
-    /// does not answer, is logged and leaves the step for the next look.
-    async fn tell_task(&self, member: &TaskId, to: &TaskId, text: Result<String, StuckTextError>) -> bool {
-        let text = match text {
-            Ok(text) => text,
-            Err(error) => {
-                tracing::error!(
-                    event = LogEvent::NotificationFailed.as_str(),
-                    task = %member,
-                    error = %agent_runtime::process::error_chain(&error),
-                    "what a stuck member or its lead is told cannot be made"
-                );
-                return false;
-            }
+    /// Makes the text of `step` (the member's own or the lead's) and puts it on the bus.
+    async fn tell_step(
+        &self,
+        context: &Context<'_>,
+        candidate: &Candidate,
+        item: &str,
+        minutes: &str,
+        step: StuckStep,
+    ) -> Result<Delivery, StuckTextError> {
+        let values = Variables::new()
+            .with("item", item)
+            .and_then(|values| values.with("minutes", minutes))
+            .and_then(|values| values.with("tasks", context.found.tasks.join("\n")))?;
+        let (prompt, to, values) = if step == StuckStep::WakeMember {
+            (TeamPrompt::MemberStuck, &candidate.task, values)
+        } else {
+            (
+                TeamPrompt::LeadMemberStuck,
+                &context.lead.task,
+                values.with("member", candidate.agent.as_str())?,
+            )
         };
+        let text = self.parts.team_texts.render(prompt, &values)?;
+        Ok(self.put_on_bus(&candidate.task, to, &text).await)
+    }
+
+    /// Puts `text` on the bus for `to`, from the harness. A bus that does not answer, or a recipient that is gone, is
+    /// logged and leaves the step for the next look.
+    async fn put_on_bus(&self, member: &TaskId, to: &TaskId, text: &str) -> Delivery {
         let (from, recipient): (AgentName, _) = match ("agentbus".parse(), self.recipient_of(to)) {
             (Ok(from), Ok(recipient)) => (from, recipient),
             (Err(error), _) => {
                 tracing::error!(task = %member, error = %agent_runtime::process::error_chain(&error), "the harness has no name on the bus");
-                return false;
+                return Delivery::Failed;
             }
             (_, Err(error)) => {
                 tracing::warn!(task = %to, error = %agent_runtime::process::error_chain(&error), "the recipient of a step for a stuck member is gone");
-                return false;
+                return Delivery::Failed;
             }
         };
         match self
@@ -417,7 +423,7 @@ impl Owner {
             )
             .await
         {
-            Ok(_) => true,
+            Ok(_) => Delivery::Delivered,
             Err(error) => {
                 tracing::warn!(
                     event = LogEvent::BusDown.as_str(),
@@ -425,7 +431,7 @@ impl Owner {
                     error = %agent_runtime::process::error_chain(&error),
                     "cannot tell a stuck member or its lead: tried again at the next look"
                 );
-                false
+                Delivery::Failed
             }
         }
     }
