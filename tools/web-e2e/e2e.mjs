@@ -58,7 +58,7 @@ async function main() {
         const port = portProbe.address().port;
         await new Promise((resolve, reject) => portProbe.close(error => error ? reject(error) : resolve()));
         const origin = `http://127.0.0.1:${port}`;
-        await writeFile(join(directory, 'agents.toml'), `[web]\nlisten = "127.0.0.1:${port}"\n`);
+        await writeFile(join(directory, 'agents.toml'), `[web]\nlisten = "127.0.0.1:${port}"\n\n[accounts.work]\nowner = "ann"\nmax_runs = 2\n[accounts.work.env]\nCLAUDE_CONFIG_DIR = "/secret/value"\n\n[agents.ann-claude-1]\ncli = "claude"\nmodel = "sonnet"\naccount = "work"\n\n[tiers]\nnormal = ["ann-claude-1"]\n`);
         await writeFile(join(directory, 'state.json'), JSON.stringify({ schema_version: 15, teams: [] }));
         // An empty SQLite file is a valid empty database; item 1.2 has no history readers.
         await writeFile(join(directory, 'history.db'), '');
@@ -237,6 +237,14 @@ async function main() {
             await navigate('/');
         });
         await viewport(390, 844, true);
+        await check('models-pages-show-the-agent-and-hide-env-values', async () => {
+            await navigate('/models');
+            assert(await evaluate(`Boolean(document.querySelector('tr[data-agent="ann-claude-1"] a[href="/model/ann-claude-1"]'))`), 'no row of the agent');
+            await navigate('/model/ann-claude-1');
+            assert(await evaluate(`['model-config','model-account','model-shifts','model-tasks','model-refusals'].every(id => document.getElementById(id))`), 'a section is missing');
+            const page = await evaluate('document.documentElement.outerHTML');
+            assert(page.includes('CLAUDE_CONFIG_DIR') && !page.includes('/secret/value'), 'env names only');
+        });
         await check('phone-tables-become-cards', async () => {
             await evaluate(`document.querySelector('main').innerHTML='<table><thead><tr><th>Name</th></tr></thead><tbody><tr><td data-label="Name">Example</td></tr></tbody></table>'`);
             assert(await evaluate(`getComputedStyle(document.querySelector('tbody tr')).display === 'block' && getComputedStyle(document.querySelector('td'), '::before').content.includes('Name')`), 'table rows or labels are not cards');

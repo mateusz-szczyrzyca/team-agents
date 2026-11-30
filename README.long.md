@@ -403,6 +403,15 @@ The dashboard follows the system's light or dark appearance, respects screen saf
 table rows as cards below 640 pixels. Menu controls work independently of htmx.
 JavaScript is embedded; assets have versioned URLs and a one-day cache lifetime.
 
+**Models** (`/models`) lists every configured agent and investigator: CLI, model, tier, account, the task it works
+on now (a link to `/task/<id>`) and its account's limits line, `5h 62% (resets 15:30, read 3 min ago), 7d —`, with a
+dash for a window without a live reading. The agents with a run going come first, the others follow in the order of
+their names. Each name links to `/model/<name>` (404 for a name the configuration does not have), which shows the
+configuration, the account (`max_runs`, `hold_at`, both windows, any pause or hold), the shifts worked by its lead
+tasks, its current tasks and its last 20 finished ones, and whether its provider refuses it now. The pages read
+`agents.toml`, `state.json` and nothing else, on every request, and show only the names of the variables an account
+sets — never their values and never an agent's `args`. Times are shown in the machine's time zone.
+
 For browser checks, run `make web-e2e` with Node 22 or newer and Chromium installed (`node` and `chromium`
 on `PATH`). No npm packages are needed. The runner uses a temporary home and browser profile, holds the
 test lock, checks phone portrait, phone landscape and desktop layouts, and saves each page at each size
