@@ -617,7 +617,11 @@ mod run_engine {
         let codex_home = tempfile::tempdir().unwrap();
         let day = codex_home.path().join("sessions").join("2026").join("11").join("12");
         std::fs::create_dir_all(&day).unwrap();
-        std::fs::write(day.join(format!("rollout-2026-11-12T10-00-00-{THREAD}.jsonl")), TOKEN_COUNT).unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-11-12T10-00-00-{THREAD}.jsonl")),
+            TOKEN_COUNT,
+        )
+        .unwrap();
         let env = env_for_codex_account(codex_home.path()).await;
         let account = agent_core::config::AccountName::from_str("comp-codex").unwrap();
         let mut job = env.job("done", Env::new_session());
@@ -639,12 +643,14 @@ mod run_engine {
         assert_eq!(readings.len(), 1);
         assert_eq!(
             readings[0].readings,
-            vec![agent_core::limit_reading::LimitReading::from_unix(
-                agent_core::limit_reading::LimitWindow::SevenDay,
-                0.95,
-                1_796_040_000,
-            )
-            .unwrap()]
+            vec![
+                agent_core::limit_reading::LimitReading::from_unix(
+                    agent_core::limit_reading::LimitWindow::SevenDay,
+                    0.95,
+                    1_796_040_000,
+                )
+                .unwrap()
+            ]
         );
     }
 
