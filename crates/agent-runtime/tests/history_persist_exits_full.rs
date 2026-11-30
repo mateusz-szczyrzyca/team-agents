@@ -82,7 +82,10 @@ mod history_persist_exits_full {
             event: ActivityEvent::Info("step".to_owned()),
         })));
         entered_rx.recv().expect("the writer is in its first write");
-        started.history.persist_exits(exit(1)).expect("the queue has room for one job");
+        started
+            .history
+            .persist_exits(exit(1))
+            .expect("the queue has room for one job");
 
         let second = started.history.persist_exits(exit(2));
         let third = started.history.persist_exits(exit(3));
