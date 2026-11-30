@@ -13,11 +13,11 @@ use agent_core::state::{ItemPhase, ItemProgress, PrNumber};
 use agent_core::status::{ItemStatus, TaskStatus};
 use agent_core::task_list::Item;
 
+use crate::clock::page_clock;
 use crate::closed::is_closed;
 use crate::current_teams::{newest_round, pull};
 use crate::html::Html;
 use crate::when::shown;
-use agent_runtime::clock::SystemClock;
 use agent_runtime::github::RepoSlug;
 
 /// The item statuses in the order the counts are shown.
@@ -59,12 +59,6 @@ fn ordered(state: &State) -> Vec<&Team> {
         (is_closed(team), rank, Reverse(team.created_at()))
     });
     teams
-}
-
-/// The moment the page is built, read from the system clock. `None` when the clock cannot be read: the times are then
-/// shown in full, as [`shown`] specifies.
-pub(crate) fn page_clock() -> Option<Timestamp> {
-    Timestamp::now(&SystemClock).ok()
 }
 
 /// The HTML of the teams list, built now: every team, active ones first and closed ones last.

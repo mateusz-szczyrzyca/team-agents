@@ -14,7 +14,7 @@ axum.workspace = true
 clap.workspace = true
 thiserror.workspace = true
 time = { workspace = true, features = ["local-offset"] }
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["fs", "io-util", "net", "rt"] }
 
 [dev-dependencies]
 reqwest.workspace = true

@@ -52,6 +52,9 @@ const DEPENDS_ON_PREFIX: &str = "Depends on:";
 /// What `Depends on:` says for a feature that waits for none; any case.
 const NO_DEPENDENCIES: &str = "none";
 
+/// The label of a share line: the text after it, trimmed, is one share of the item.
+const SHARE_PREFIX: &str = "Share:";
+
 /// How the `Allow:` lines before the brief of a task list are read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -141,6 +144,8 @@ pub struct TaskList {
     features: Vec<Feature>,
     /// Explicit item requirements; absent entries request normal agents.
     tiers: HashMap<ItemId, Tier>,
+    /// The texts of an item's `Share:` lines, in the order written; an item without shares has no entry.
+    shares: HashMap<ItemId, Vec<String>>,
 }
 
 /// An item part that a label starts: `Expected result:` or `Checks:`.
@@ -510,6 +515,92 @@ impl TaskList {
     pub fn item(&self, id: ItemId) -> Option<&Item> {
         self.items().find(|item| item.id == id)
     }
+
+    /// The texts of the `Share:` lines of item `id`, in the order written; empty for an item without shares or an
+    /// unknown item.
+    #[must_use]
+    pub fn shares(&self, id: ItemId) -> &[String] {
+        self.shares.get(&id).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The number of a share of an item: the item's ID and the share's place in the item's `Share:` lines, from 1.
+///
+/// Written `2.1#2`: the second `Share:` line of item `2.1`. It names a share in the messages and in the answer file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ShareId {
+    /// The item the share belongs to.
+    item: ItemId,
+    /// The place of the share's line among the item's `Share:` lines, counted from 1.
+    number: NonZeroU16,
+}
+
+impl ShareId {
+    /// The item the share belongs to: `2.1` in `2.1#2`.
+    #[must_use]
+    pub const fn item(self) -> ItemId {
+        self.item
+    }
+
+    /// The place of the share among its item's `Share:` lines: `2` in `2.1#2`.
+    #[must_use]
+    pub const fn number(self) -> NonZeroU16 {
+        self.number
+    }
+}
+
+impl fmt::Display for ShareId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}#{}", self.item, self.number)
+    }
+}
+
+impl FromStr for ShareId {
+    type Err = InvalidShareId;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let Some((item, number)) = text.split_once('#') else {
+            return Err(InvalidShareId::Shape { value: text.to_owned() });
+        };
+        let item = item.parse::<ItemId>().map_err(|source| InvalidShareId::Item {
+            value: text.to_owned(),
+            source,
+        })?;
+        // Only the canonical form is accepted, so that a share ID prints back as it was read.
+        let canonical = !number.starts_with('0') && number.bytes().all(|byte| byte.is_ascii_digit());
+        let number = match number.parse::<NonZeroU16>() {
+            Ok(number) if canonical => number,
+            _ => {
+                return Err(InvalidShareId::Number { value: text.to_owned() });
+            }
+        };
+        Ok(Self { item, number })
+    }
+}
+
+/// Why a text is not a [`ShareId`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidShareId {
+    /// The text is not an item ID, a `#` and a number.
+    #[error("invalid share ID {value:?}: expected ITEM#NUMBER, such as 2.1#2")]
+    Shape {
+        /// The refused text.
+        value: String,
+    },
+    /// The part before the `#` is not an item ID.
+    #[error("invalid share ID {value:?}: the item ID before # is invalid")]
+    Item {
+        /// The refused text.
+        value: String,
+        /// The item ID error.
+        source: InvalidItemId,
+    },
+    /// The number after the `#` is not a number from 1 to 65535.
+    #[error("invalid share ID {value:?}: the number after # must be from 1 to 65535")]
+    Number {
+        /// The refused text.
+        value: String,
+    },
 }
 
 /// What a line of the text is, by its first characters.
@@ -652,6 +743,17 @@ pub(crate) fn join_trimmed(lines: &[&str]) -> String {
     kept.join("\n")
 }
 
+/// The texts of the `Share:` lines of an item's body, in the order written; a line with no text after the label
+/// is no share and is not an error.
+fn share_texts(body: &[(NonZeroUsize, &str)]) -> Vec<String> {
+    body.iter()
+        .filter_map(|(_, text)| text.trim().strip_prefix(SHARE_PREFIX))
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The part a label line starts, if `line` is one: `Expected result:` or `Checks:` alone on the line, at the
 /// indentation `base` of the item's first text line.
 fn label_of(line: &str, base: usize) -> Option<ItemPart> {
@@ -777,6 +879,8 @@ struct Parser<'a> {
     features: Vec<Feature>,
     /// Explicit item requirements; absent entries request normal agents.
     tiers: HashMap<ItemId, Tier>,
+    /// The texts of the items' `Share:` lines, filled when an item closes; an item without shares has no entry.
+    shares: HashMap<ItemId, Vec<String>>,
     /// The lines of the features' headings, by number, to refuse a repeated number.
     feature_lines: HashMap<NonZeroU16, NonZeroUsize>,
     /// The lines of the item lines, by number, to refuse a repeated number.
@@ -1005,11 +1109,15 @@ impl<'a> Parser<'a> {
         let Some(OpenItem { line, body }) = self.item.take() else {
             return Ok(());
         };
+        let shares = share_texts(&body);
         let ItemText {
             description,
             expected_result,
             checks,
         } = split_item_text(&body)?;
+        if !shares.is_empty() {
+            self.shares.insert(line.id, shares);
+        }
         if let Some(feature) = self.features.last_mut() {
             feature.items.push(Item {
                 id: line.id,
@@ -1037,6 +1145,7 @@ impl<'a> Parser<'a> {
             brief,
             features: self.features,
             tiers: self.tiers,
+            shares: self.shares,
         })
     }
 }
@@ -1714,3 +1823,6 @@ mod short_desc_tests;
 
 #[cfg(test)]
 mod tier_tests;
+
+#[cfg(test)]
+mod share_tests;

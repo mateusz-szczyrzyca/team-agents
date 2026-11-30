@@ -395,6 +395,12 @@ for a later version and does not restrict access. Only expose it to people who m
 The start page shows current teams and the menu: Dashboard, Teams, Tasks, Rounds, Models,
 Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
 Pages not built yet return 404 with the menu and `This page comes in a later item`.
+The Rounds page (`/rounds`) lists every round of every team: open rounds first, then closed ones, newest first.
+It shows fifty rounds a page; `/rounds?page=2` is the next page. Each row gives the round, its item, its team, the
+member working on the item, its start, its duration, its pull request and its outcome. `/round/<id>` shows the same
+facts with links to the team, and the story of the round as `agent log --round` prints it. A round shows `PR #<n>`
+when a pull request delivers it and `local only` when none does; the link to GitHub is not shown yet.
+The other lists arrive in later items, and so do live views.
 
 Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
 come first inside each group. Closed teams are omitted: every item must be done and every crew task done,

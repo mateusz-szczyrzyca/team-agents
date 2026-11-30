@@ -3,18 +3,19 @@
 use std::net::SocketAddr;
 use std::str::FromStr;
 
-use agent_core::ids::TeamId;
-use agent_core::local_time::Zone;
+use agent_core::ids::{RoundId, TeamId};
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::get;
-use time::{OffsetDateTime, UtcOffset};
 
+use crate::clock::{machine_zone, page_clock};
 use crate::html::Html;
+use crate::rounds::story::{StoryError, story_of};
+use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_page_linked};
 use crate::state_view::{StateReadError, read_state};
 use crate::teams;
 
@@ -102,6 +103,8 @@ pub fn router_with_home(home: Home) -> Router {
         .route("/static/{file}", get(async |path| static_file(path)))
         .route("/teams", get(teams_route))
         .route("/team/{id}", get(team_route))
+        .route("/rounds", get(rounds_route))
+        .route("/round/{id}", get(round_route))
         .fallback(async || not_found())
         .with_state(home)
 }
@@ -148,7 +151,7 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
                 return not_found();
             };
             let facts = teams::pr_facts(&home, team).await;
-            match teams::team_body_with(&state, &id, machine_zone(), teams::page_clock(), &facts) {
+            match teams::team_body_with(&state, &id, machine_zone(), crate::clock::page_clock(), &facts) {
                 Some(body) => page_response(StatusCode::OK, |html| {
                     html.trusted(&body);
                 }),
@@ -173,23 +176,94 @@ fn page_response(status: StatusCode, body: impl FnOnce(&mut Html)) -> Response {
     (status, ResponseHtml(layout_with(&html.finish()))).into_response()
 }
 
-/// The zone the pages write the times in: the machine's offset at each moment, UTC when the machine cannot tell it.
-fn machine_zone() -> Zone {
-    Zone::Lookup(system_offset_at)
-}
-
-/// The machine's offset from UTC at `at`; a failure is the specified fallback of [`Zone::Lookup`], which shows UTC
-/// marked as such.
-fn system_offset_at(at: OffsetDateTime) -> Option<UtcOffset> {
-    UtcOffset::local_offset_at(at).ok()
-}
-
 /// Builds the dashboard routes without opening or writing harness files.
 pub fn router() -> Router {
     Router::new()
         .route("/", get(async || ResponseHtml(layout(None))))
         .route("/static/{file}", get(async |path| static_file(path)))
         .fallback(async || not_found())
+}
+
+/// The rounds list: the page of the state of `home` that the query asks for.
+async fn rounds_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Response {
+    let page = page_number(query.as_deref());
+    match read_state(&home).await {
+        Ok(state) => {
+            let links = pull_links(&home, &state, None).await;
+            let mut html = Html::new();
+            html.raw("<h1>").text("Rounds").raw("</h1>");
+            html.trusted(&rounds_page_linked(
+                &state,
+                machine_zone(),
+                page_clock(),
+                page,
+                PAGE_SIZE,
+                &links,
+            ));
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// One round: its facts and its story from the history of `home`, or the 404 page when the state has no round with the
+/// ID.
+async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Response {
+    let Ok(id) = RoundId::from_str(&id) else {
+        return not_found();
+    };
+    let state = match read_state(&home).await {
+        Ok(state) => state,
+        Err(error) => return unavailable(&error),
+    };
+    if !is_known(&state, &id) {
+        return not_found();
+    }
+    let zone = machine_zone();
+    let links = pull_links(&home, &state, Some(&id)).await;
+    let history = home.history_file();
+    // SQLite blocks while it reads the history: the read runs on a blocking thread, not on the async workers.
+    let read = id.clone();
+    let story = match tokio::task::spawn_blocking(move || story_of(&history, &read, zone)).await {
+        Ok(Ok(story)) => story,
+        Ok(Err(error)) => return unavailable(&error),
+        Err(source) => return unavailable(&StoryError::Task(source)),
+    };
+    match round_body_linked(&state, &id, zone, page_clock(), &story, &links) {
+        Some(body) => {
+            let mut html = Html::new();
+            html.trusted(&body);
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+        }
+        None => not_found(),
+    }
+}
+
+/// The page that says a part of the state or of the history cannot be read; the error's text names no path and no
+/// value of it.
+fn unavailable(error: &dyn std::error::Error) -> Response {
+    let mut html = Html::new();
+    html.raw("<p>")
+        .text("The data of the harness cannot be read: ")
+        .text(&error.to_string())
+        .raw("</p>");
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        ResponseHtml(layout_with(&html.finish())),
+    )
+        .into_response()
+}
+
+/// The page asked for by the query string `page=N`. A page is counted from one: a missing or non-numeric value, or
+/// zero, is the first page.
+fn page_number(query: Option<&str>) -> usize {
+    query
+        .unwrap_or_default()
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("page="))
+        .and_then(|number| number.parse::<usize>().ok())
+        .unwrap_or(1)
+        .max(1)
 }
 
 fn not_found() -> Response {
@@ -230,7 +304,7 @@ fn layout(message: Option<&str>) -> String {
     layout_with(&body.finish())
 }
 
-/// The whole page around `body`, which is markup the builder produced.
+/// The dashboard page around `body`, which is trusted markup built by the pages.
 fn layout_with(body: &str) -> String {
     let mut html = Html::new();
     html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>")
