@@ -246,3 +246,34 @@ async fn a_bus_failure_that_is_not_a_refusal_is_still_returned() {
     assert!(matches!(answer(&mut owner).await, Err(super::OwnerError::Bus { .. })));
     assert_eq!(pending(&owner), Vec::<serde_json::Value>::new());
 }
+
+#[tokio::test]
+async fn a_pending_answer_with_a_missing_file_is_retained_without_sending_and_warned_once() {
+    let attempt = Attempt::new();
+    let daemon = Daemon::new(&attempt.state, Some(&attempt.bus));
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    answer(&mut owner).await.unwrap();
+    let expected_pending = pending(&owner);
+    assert_eq!(expected_pending.len(), 1);
+    drop(owner);
+    drop(sinks);
+    std::fs::remove_file(attempt.dir.path().join("answer.md")).unwrap();
+    std::fs::remove_file(attempt.dir.path().join("refuse-send")).unwrap();
+    std::fs::write(attempt.dir.path().join("calls"), "").unwrap();
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    for _ in 0..3 {
+        owner.try_pending_investigation_deliveries().await.unwrap();
+    }
+
+    assert_eq!(attempt.calls(), "");
+    assert_eq!(pending(&owner), expected_pending);
+    assert_eq!(
+        daemon.state().pending_investigation_deliveries(),
+        owner.parts.state.pending_investigation_deliveries()
+    );
+    assert_eq!(events.named("investigation_undelivered").len(), 1);
+    assert_eq!(events.named("investigation_answered").len(), 0);
+}
