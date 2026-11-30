@@ -182,32 +182,54 @@ impl Owner {
             return Ok(Err(rolled_back(&made, failure.message).await));
         }
         if let Err(error) = self.save().await {
-            if grown.became_coordinator {
-                if let Err(cleanup) = self.parts.bus.team_done(&team_id).await {
-                    tracing::warn!(
-                        event = LogEvent::BusDown.as_str(),
-                        team = %team_id,
-                        error = %error_chain(&cleanup),
-                        "cannot end bus team after save failure"
-                    );
-                }
-            }
-            return Err(error);
-        }
-        if grown.became_coordinator {
-            if let Err(error) = self.tell_solo_became_team(&team_id, &lead_task, &made.member).await {
+            if grown.became_coordinator
+                && let Err(cleanup) = self.parts.bus.team_done(&team_id).await
+            {
                 tracing::warn!(
                     event = LogEvent::BusDown.as_str(),
                     team = %team_id,
-                    error = %error_chain(&error),
-                    "cannot announce solo team growth on bus"
+                    error = %error_chain(&cleanup),
+                    "cannot end bus team after save failure"
                 );
             }
+            return Err(error);
         }
+        if grown.became_coordinator
+            && let Err(error) = self.tell_solo_became_team(&team_id, &lead_task, &made.member).await
+        {
+            tracing::warn!(
+                event = LogEvent::BusDown.as_str(),
+                team = %team_id,
+                error = %error_chain(&error),
+                "cannot announce solo team growth on bus"
+            );
+        }
+        self.announce_member_added(now, &request, &team_id, &task, &agent, grown.became_coordinator);
+        self.look_after(&team_id).await?;
+
+        Ok(Ok(Reply::Added {
+            team: team_id,
+            task,
+            round: request.round,
+            became_coordinator: grown.became_coordinator,
+            lead,
+        }))
+    }
+
+    /// Records decision, logs team change and updates summary after adding a member.
+    fn announce_member_added(
+        &self,
+        now: Timestamp,
+        request: &AddRequest,
+        team_id: &TeamId,
+        task: &TaskId,
+        agent: &AgentName,
+        became_coordinator: bool,
+    ) {
         log_decision(
             "member_added",
             &format!("round={}, agent={agent}", request.round),
-            &format!("task={task}, became_coordinator={}", grown.became_coordinator),
+            &format!("task={task}, became_coordinator={became_coordinator}"),
         );
         tracing::info!(
             event = LogEvent::TeamChanged.as_str(),
@@ -218,16 +240,7 @@ impl Owner {
             round = %request.round,
             "a member joined the team"
         );
-        self.publish_summary(now, &team_id);
-        self.look_after(&team_id).await?;
-
-        Ok(Ok(Reply::Added {
-            team: team_id,
-            task,
-            round: request.round,
-            became_coordinator: grown.became_coordinator,
-            lead,
-        }))
+        self.publish_summary(now, team_id);
     }
 
     /// Creates the bus team from the grown crew and claims its coordinator, ending the team if the claim fails.
