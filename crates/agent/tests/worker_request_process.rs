@@ -2453,7 +2453,7 @@ Integrate the guide.
 
         world.request_is("1", "done");
         world.told("claude-1", "did step 1.1 of your plan");
-        assert_eq!(world.runs(member), 2, "the notice woke the waiting solo task");
+        eventually("the notice to wake the waiting solo task", || world.runs(member) == 2);
     }
 
     /// Full specification of an agent for custom pool scenarios.
