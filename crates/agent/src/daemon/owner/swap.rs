@@ -5,7 +5,7 @@ use agent_core::decide::ladder::Trouble;
 use agent_core::history::HistoryEvent;
 use agent_core::ids::{AgentName, TaskId, TeamId};
 use agent_core::kinds::Role;
-use agent_core::protocol::{Client, ControlAction, Failure, FailureKind, Reply, SwapRefusal, SwapRequest, Target};
+use agent_core::protocol::{Client, ControlAction, Failure, Reply, SwapRefusal, SwapRequest, Target};
 use agent_core::state::{Choice, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::history::log_decision;
@@ -53,10 +53,7 @@ impl Owner {
 
         // 2. Check the task in state.
         let Some(found) = self.parts.state.find_task(&request.task) else {
-            return Err(Failure {
-                kind: FailureKind::NotFound,
-                message: format!("there is no task {}", request.task),
-            });
+            return Err(self.no_such_task(&request.task));
         };
 
         let team_id = found.team.id().clone();

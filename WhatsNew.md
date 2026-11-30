@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.190.0 — 30.11.2026 — PR #465
+
+### Bug fixes
+- [agent] `agent status <task>`, `agent swap <task> <agent>`, `agent renew|stop|pause|say|resume <task>` no longer call a pool worker's task non-existent while its request is served. The answer is now "<task> is a worker's task (request H1 of claude-1): see `agent status --running`"; the exit code is the same.
+
 ## agent-core 0.180.0 — 30.11.2026 — PR #461
 
 ### Enhancements
