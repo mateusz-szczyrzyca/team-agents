@@ -855,6 +855,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::RequestRefused,
             LogEvent::WorktreeSwitchRefused,
             LogEvent::PublishOffBranch,
+            LogEvent::InvestigationUndelivered,
             LogEvent::InvestigationKindUnknown,
             LogEvent::FindingsUnavailable,
         ] {
@@ -1410,6 +1411,10 @@ fn assert_owner_and_gate_failure_logs(logs: &[agent_core::log::LogEntry], observ
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive event scenarios stay together; questions-2 permits additions only to this test"
+)]
 async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_ids() {
     let mut observed = BTreeSet::new();
     record_autopilot_round_events(&mut observed).await;
@@ -1439,6 +1444,29 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     Box::pin(async {
         Box::pin(record_owner_and_runtime_failure_events(dir.path(), &base_daemon)).await;
         record_gate_failure_events(dir.path(), started.history.clone()).await;
+        {
+            use agent_core::state::{DeliveryNotice, PendingInvestigationDelivery};
+            use std::os::unix::fs::PermissionsExt;
+
+            let bus = dir.path().join("refuse-investigation-delivery");
+            std::fs::write(&bus, "#!/bin/sh\n[ \"$1\" = send ] || exit 1\nexit 3\n").unwrap();
+            std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let mut state = pair_state();
+            state.record_pending_investigation_delivery(PendingInvestigationDelivery {
+                team: team_id(0),
+                id: std::num::NonZeroU32::MIN,
+                from_task: task(2),
+                from_agent: "claude-2".parse().unwrap(),
+                investigator: "inv-1".parse().unwrap(),
+                notice: DeliveryNotice::Failed {
+                    reason: "cannot answer".to_owned(),
+                },
+            });
+            let daemon = Daemon::new(&state, Some(&bus));
+            let (mut owner, _sinks) = daemon.bare_owner().await;
+            owner.try_pending_investigation_deliveries().await.unwrap();
+            assert_eq!(owner.parts.state.pending_investigation_deliveries().len(), 1);
+        }
     })
     .with_subscriber(dispatch)
     .await;
@@ -1446,6 +1474,16 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     started.writer.close().unwrap();
     let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
     assert_owner_and_gate_failure_logs(&logs, &mut observed);
+    let undelivered = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::InvestigationUndelivered)
+        .expect("a refused investigation delivery must be recorded");
+    assert_eq!(undelivered.level(), LogLevel::Warn);
+    assert_eq!(undelivered.team(), Some(&team_id(0)));
+    assert_eq!(undelivered.fields()["id"], "1");
+    assert_eq!(undelivered.fields()["to_task"], task(2).as_str());
+    assert!(undelivered.fields()["error"].as_str().unwrap().contains("NotFound"));
+    observed.insert(LogEvent::InvestigationUndelivered);
 
     let panic_path = dir.path().join("panic-history.db");
     let output = std::process::Command::new(std::env::current_exe().unwrap())
