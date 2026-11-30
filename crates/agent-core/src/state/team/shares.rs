@@ -75,9 +75,7 @@ impl Team {
                 at: *at,
                 reminded: true,
             }),
-            ShareState::Given {
-                reminded: true, ..
-            }
+            ShareState::Given { reminded: true, .. }
             | ShareState::Waiting { .. }
             | ShareState::Answered { .. }
             | ShareState::Returned { .. }
@@ -106,9 +104,7 @@ impl Team {
     pub fn return_share(&mut self, id: ShareId, why: ReturnReason, now: Timestamp) -> Result<(), ShareError> {
         self.move_share(id, |state| match state {
             ShareState::Waiting { .. } | ShareState::Given { .. } => Some(ShareState::Returned { at: now, why }),
-            ShareState::Answered { .. }
-            | ShareState::Returned { .. }
-            | ShareState::Dropped { .. } => None,
+            ShareState::Answered { .. } | ShareState::Returned { .. } | ShareState::Dropped { .. } => None,
         })
     }
 
