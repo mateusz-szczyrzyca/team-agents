@@ -314,3 +314,86 @@ async fn the_stuck_count_survives_a_restart() {
 
     assert_eq!(told(&rig, "claude-1", MEMBER_TOLD), 1);
 }
+
+/// What a member asks a worker for, as its fake CLI sends it to the bus: a request of the old form, with no plan to
+/// check it against.
+const DELEGATION: &str = r#"{"goal":"a look-up","workdir":"/tmp","steps":"ls","returns":"the list"}"#;
+
+// Rule: a member that sleeps while the worker it asked for has not answered is not stuck; the answer wakes it.
+#[tokio::test]
+async fn a_member_waiting_for_its_delegation_is_not_stuck() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-lead", "hold"),
+            normal("claude-1", "ask-worker-unplanned:member"),
+            investigator("inv-r1", "sleep"),
+            investigator("inv-r2", "sleep"),
+        ],
+        1,
+        true,
+    )
+    .await;
+    patient(&rig);
+    rig.wake_sleeping_teams();
+    std::fs::create_dir(rig.home.root().join("fake-requests")).unwrap();
+    std::fs::write(
+        rig.home.root().join("fake-requests/member.jsonl"),
+        format!("{DELEGATION}\n"),
+    )
+    .unwrap();
+    rig.start().await;
+    let (_, tasks) = rig
+        .run(
+            &["claude-lead", "claude-1"],
+            ONE,
+            MergeMode::Autopilot,
+            Some("claude-lead"),
+        )
+        .await;
+    rig.status_is(&tasks[1], TaskStatus::Waiting).await;
+    rig.wait_for("the request of the member is answered", || {
+        std::fs::read_to_string(rig.worktree(&tasks[1]).join(".fake-delegate-1")).is_ok_and(|answer| !answer.is_empty())
+    })
+    .await;
+    let answer = std::fs::read_to_string(rig.worktree(&tasks[1]).join(".fake-delegate-1")).unwrap();
+    assert!(
+        answer.contains("\"isError\":false") || !answer.contains("isError"),
+        "{answer}"
+    );
+
+    let asked = rig.clock_of().now();
+    rig.wait_for("ten minutes of the clock passed", || {
+        rig.clock_of().now() > asked + time::Duration::minutes(10)
+    })
+    .await;
+    looked_again(&rig).await;
+    let stuck = rig.state().escalations().stuck_wakes(&tasks[1]);
+    let messages = told(&rig, "claude-1", MEMBER_TOLD);
+    rig.stop().await.unwrap();
+
+    assert_eq!(messages, 0);
+    assert_eq!(stuck, 0);
+}
+
+// Rule: the human is told about a stuck member once, however many looks follow the notice.
+#[tokio::test]
+async fn the_human_is_told_about_a_stuck_member_once_while_looks_go_on() {
+    let mut rig = crew("sleep", "work").await;
+    started(&mut rig).await;
+    rig.notification_with("is stuck with item 1.1").await;
+
+    let told_at = rig.clock_of().now();
+    rig.wait_for("an hour of the clock passed after the notice", || {
+        rig.clock_of().now() > told_at + time::Duration::hours(1)
+    })
+    .await;
+    looked_again(&rig).await;
+    rig.stop().await.unwrap();
+
+    let notices: Vec<_> = rig
+        .notifications()
+        .into_iter()
+        .filter(|text| text.contains("is stuck with item"))
+        .collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+}
