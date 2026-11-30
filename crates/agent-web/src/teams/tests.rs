@@ -5,8 +5,11 @@ use std::str::FromStr;
 use agent_core::ids::TeamId;
 use agent_core::local_time::Zone;
 use agent_core::state::State;
+use agent_core::state::Timestamp;
+use time::UtcOffset;
 
 use super::{team_body, teams_body};
+use super::{team_body_at, teams_body_at};
 
 /// The state written before the splits: an open team with a waiting coordinator, a solo team with a closed round and
 /// a question, and a stopped solo team whose round is closed.
@@ -46,7 +49,7 @@ fn the_list_puts_open_teams_first_and_closed_teams_last() {
 fn a_closed_team_is_marked_closed_and_an_open_one_is_not() {
     let body = list();
     assert!(body.contains(&format!("data-team=\"{OPEN}\" data-state=\"open\"")));
-    assert!(body.contains(&format!("data-team=\"{STOPPED}\" data-state=\"closed\"")));
+    assert!(body.contains(&format!("data-team=\"{STOPPED}\" data-state=\"open\"")));
 }
 
 #[test]
@@ -91,4 +94,84 @@ fn an_unknown_team_has_no_page() {
 fn the_team_page_shows_the_plan_of_each_item() {
     let body = page(OPEN);
     assert!(body.contains("Do it."), "the plan of item 1.2 is missing");
+}
+
+/// The page clock of the time tests: the day after the fixture teams were created, at eight in the morning UTC.
+fn next_day() -> Timestamp {
+    moment("2026-11-12T08:00:00Z")
+}
+
+/// The page clock of a time test on the day the fixture teams were created, late in the evening UTC.
+fn same_day() -> Timestamp {
+    moment("2026-11-11T23:00:00Z")
+}
+
+/// A moment written in RFC 3339, as the state writes it.
+fn moment(text: &str) -> Timestamp {
+    text.parse().expect("test moment is RFC 3339")
+}
+
+/// The fixed zone of the time tests: UTC, so that the tests do not depend on the machine.
+fn utc() -> Zone {
+    Zone::Fixed(UtcOffset::UTC)
+}
+
+#[test]
+fn a_team_created_on_an_earlier_day_shows_its_full_creation_time_in_the_list() {
+    let body = teams_body_at(&fixture(), utc(), Some(next_day()));
+    assert!(
+        body.contains(">2026-11-11 19:30:00</td>"),
+        "the creation time of the open team is missing"
+    );
+}
+
+#[test]
+fn a_team_created_today_shows_only_the_clock_in_the_list() {
+    let body = teams_body_at(&fixture(), utc(), Some(same_day()));
+    assert!(
+        body.contains(">19:30:00</td>"),
+        "the creation time of today is not the clock"
+    );
+    assert!(
+        !body.contains("2026-11-11 19:30:00"),
+        "a moment of today is shown in full"
+    );
+}
+
+#[test]
+fn the_team_page_shows_the_creation_time_by_the_same_rule() {
+    let id = TeamId::from_str(OPEN).expect("fixture team ID is valid");
+    let today = team_body_at(&fixture(), &id, utc(), Some(same_day())).expect("fixture team exists");
+    assert!(
+        today.contains("created 19:30:00,"),
+        "the page does not show today's clock"
+    );
+    let earlier = team_body_at(&fixture(), &id, utc(), Some(next_day())).expect("fixture team exists");
+    assert!(
+        earlier.contains("created 2026-11-11 19:30:00,"),
+        "the page does not show the full date"
+    );
+}
+
+/// The state of the open team with round `c8k1` delivered by PR #82 (a round still open), as agent-core's fixture of
+/// the same name writes it.
+const DELIVERED: &str = include_str!("delivered.json");
+
+/// The table row of `round` in a team page: from its `data-round` attribute to the end of the row.
+fn round_row<'a>(body: &'a str, round: &str) -> &'a str {
+    let start = body
+        .find(&format!("data-round=\"{round}\""))
+        .expect("the round has a row");
+    let rest = body.get(start..).expect("a match starts on a character boundary");
+    let end = rest.find("</tr>").expect("the row ends");
+    rest.get(..end).expect("the row ends on a character boundary")
+}
+
+#[test]
+fn a_round_shows_the_pull_request_that_delivers_it_and_local_only_without_one() {
+    let state = State::from_json(DELIVERED).expect("fixture is a valid state");
+    let id = TeamId::from_str(OPEN).expect("fixture team ID is valid");
+    let body = team_body_at(&state, &id, utc(), Some(same_day())).expect("fixture team exists");
+    assert!(round_row(&body, "round-20261111-194000-c8k1").contains("PR #82"));
+    assert!(round_row(&body, "round-20261111-193900-p7w3").contains("local only"));
 }

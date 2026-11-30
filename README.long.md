@@ -408,14 +408,17 @@ read-only history, and unavailable history omits that label. A round without a P
 The same block is available at `/fragment/current-teams` and declares `sse:state` refresh; automatic updates
 will start when the event stream is added. No daemon socket or file lock is used.
 
-`/teams` lists every team of the state: its state (`open`, or `closed` when it has no open round), the counts of
-its items by status, its open round, its members and when it was created. Each member links to its model page
-(`/model/<name>`), the open round to `/round/<id>`. Open teams come first and closed teams last; inside each group
-the team whose busiest member runs, asks, waits or is paused comes first, then the newest. The times are in the
-machine's zone, written as `YYYY-MM-DD HH:MM:SS`.
+`/teams` lists every team of the state: its state, the counts of its items by status, its open round, its members and
+when it was created. A team is `closed` when all its items are done and every member is done, stopped or failed; a
+team without items is closed when its lead's last run ended with `DONE`. A team that waits for a message stays open.
+Each member links to its model page (`/model/<name>`), the open round to `/round/<id>`. Open teams come first and
+closed teams last; inside each group the team whose busiest member runs, asks, waits or is paused comes first, then
+the newest. The times are in the machine's zone: a moment of today is shown as its clock (`HH:MM:SS`), any other
+moment in full (`YYYY-MM-DD HH:MM:SS`).
 `/team/<id>` shows one team: its coordinator, members and workers with their roles, tasks and states, its
 reviewers, every item of the task list with its status, plan and pull request (`PR #<n>`), and its rounds with
-their state. An unknown team ID is 404. The pages only read `state.json`; they never lock it.
+their state and the pull request that delivers each (`PR #<n>`, or `local only` when none does). The pull requests
+are not links yet. An unknown team ID is 404. The pages only read `state.json`; they never lock it.
 On screens at least 1024 pixels wide the menu stays open. Its fold button leaves an icon rail,
 and the browser remembers that choice. On smaller screens, use the hamburger in the top bar;
 a menu link, a tap on the backdrop or Escape closes it. Rotation reflows the layout without a reload.
@@ -1867,11 +1870,11 @@ branch: it takes a snapshot of the requester's worktree first, and the requester
 as they were. The commit that is brought over is what the worker committed since its request was given to it, not
 everything its branch holds. The worker's prompt (`prompts/harness/team/delegation.md`) therefore tells it to commit the files a request names
 in its own worktree before it ends, and to do the job there even when the requester's worktree seems to have it already;
-work it leaves uncommitted is not brought over and the request fails. That rule holds over the request: a worker
+work it leaves uncommitted is not brought over and the request fails. A job that only reads or runs commands needs no commit: when the worker ends `STATUS: DONE`, the check passes and it left no named file uncommitted, its final message is passed on to the requester as a report, exactly as for a request that names no files. That rule holds over the request: a worker
 commits the files also when the request says not to, and says so in its notes; the texts of a member, a coordinator and a
 solo agent tell them never to ask for uncommitted edits. A commit that conflicts, or one that would write over a file the requester changed or has, is
 not applied: the requester is told, with the files. A result that is wrong — the check failed or ran past its limit, the worker changed a
-file the request did not name, it left a file the request names uncommitted, it committed nothing, its run lasted past
+file the request did not name, it left a file the request names uncommitted, its run lasted past
 `[workers] seconds`, or the daemon cannot read what it left (the commit the worker started from, its commits) — is returned
 to the requester with the reasons, and the request is answered as `failed`; the requester reads of the one result when the
 step had one try, and of every result, each named by its try, when an earlier worker's result was wrong too; what cannot be judged is never brought over. The

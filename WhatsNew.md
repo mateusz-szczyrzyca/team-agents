@@ -9,6 +9,16 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.186.0 — 30.11.2026 — PR #454
+
+### Bug fixes
+- [agent] A pool worker that only reads or runs commands for a request that names files no longer has its correct answer thrown away because it committed nothing: when it ends `STATUS: DONE`, the request's check passes and no named file is left uncommitted, its final message reaches the requester as a report.
+
+## agent-core 0.177.0 — 30.11.2026 — PR #453
+
+### Bug fixes
+- [agent-core] An agent's plan prompt now says that `Check: exists PATH` takes a path from the repository's root. Agents wrote absolute paths there, and the daemon could not read their plan for the rest of the round.
+
 ## agent-web 0.112.0 — 30.11.2026 — PR #pending
 
 ### New features
@@ -17,8 +27,8 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ## agent-web 0.111.0 — 30.11.2026 — PR #pending
 
 ### New features
-- [agent-web] `/teams` lists every team with its state (open or closed), the counts of its items by status, its open round, its members and its creation time. Open teams come first and closed teams last.
-- [agent-web] `/team/<id>` shows one team: its people with their roles and states, every item of its task list with its status, plan and pull request, and its rounds. An unknown team is answered 404.
+- [agent-web] `/teams` lists every team with its state (open or closed), the counts of its items by status, its open round, its members and its creation time: a moment of today as its clock, any other in full. A team is closed when its work is over: its items are done and its members are done, stopped or failed (an itemless team also needs its lead to have said `DONE`). Open teams come first and closed teams last.
+- [agent-web] `/team/<id>` shows one team: its people with their roles and states, every item of its task list with its status, plan and pull request, and its rounds with the pull request that delivers each (`local only` when none does). An unknown team is answered 404.
 
 ## agent-web 0.110.0 — 30.11.2026 — PR #451
 

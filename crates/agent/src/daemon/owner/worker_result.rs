@@ -1141,13 +1141,10 @@ impl Owner {
         };
         match decide(&facts) {
             Verdict::Accept if facts.scope == Scope::Facts => Settlement::Report,
-            Verdict::Accept if !checked.committed => {
-                let nothing = vec!["the worker committed nothing, so there is nothing to bring over".to_owned()];
-                let again = tried.number <= 1
-                    && facts.tries > 1
-                    && matches!(facts.elsewhere, Elsewhere::Free | Elsewhere::SameProvider);
-                self.wrong_settlement(pending, nothing, again)
-            }
+            // The worker ended DONE, the request's check passed and no named file was left uncommitted (that is refused
+            // earlier, while the result is gathered): a job that only reads or runs commands has nothing to bring over,
+            // and its answer is the report.
+            Verdict::Accept if !checked.committed => Settlement::Report,
             Verdict::Accept => self.bring_over(pending, checked, workspace).await,
             Verdict::GiveToAnother { wrong } => {
                 self.wrong_settlement(pending, reasons_of(checked, &wrong, limit), true)
