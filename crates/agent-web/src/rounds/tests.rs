@@ -4,13 +4,15 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::Path;
 
-use agent_core::history::{Cut, MaxTextBytes};
+use agent_core::history::{MaxTextBytes, Record, RoundOpening, RoundSubject};
 use agent_core::ids::{RoundId, TeamId};
 use agent_core::local_time::Zone;
-use agent_core::log::{LogEvent, LogRecord, LogTeamScope};
 use agent_core::state::State;
 use agent_core::story::{PromptView, RunFacts, Selection, StepView, StoryOptions, render_with_facts};
 use agent_runtime::history::{HistoryDb, Reader, Store};
+
+/// The brief of the round the history holds: the story shows it.
+const BRIEF: &str = "the whole work of the team";
 
 use super::story::story_of;
 use super::{PAGE_SIZE, rounds_page_at};
@@ -77,21 +79,15 @@ fn a_row_links_its_round_and_its_team_and_shows_its_item_and_outcome() {
     assert!(closed.contains("approved"));
 }
 
-/// Writes two log records of `round` of `team` into the history in `directory`, as the daemon writes them.
+/// Writes the opening of `round` of `team` into the history in `directory`, as the daemon writes it.
 fn write_history(directory: &Path, team: &TeamId, round: &RoundId) -> Result<(), Box<dyn Error>> {
     let mut db = HistoryDb::open(&directory.join("history.db"), MaxTextBytes::default())?;
-    for message in ["first", "second"] {
-        db.write_logs(&[LogRecord {
-            at: "2026-11-11T19:38:20Z".parse()?,
-            module: "example".to_owned(),
-            event: LogEvent::TeamChanged,
-            team: Some(LogTeamScope::new(team.clone(), [round.clone()])),
-            task: None,
-            message: message.to_owned(),
-            fields: BTreeMap::new(),
-            cut: Cut::default(),
-        }])?;
-    }
+    db.write(&[Record::Round(Box::new(RoundOpening {
+        round: round.clone(),
+        team: team.clone(),
+        at: "2026-11-11T19:38:20Z".parse()?,
+        subject: RoundSubject::Brief(BRIEF.to_owned()),
+    }))])?;
     Ok(())
 }
 
@@ -116,7 +112,7 @@ fn the_story_of_a_round_is_the_text_the_renderer_gives_for_its_history() -> Resu
         exits: BTreeMap::new(),
     };
     let expected = render_with_facts(&records, &Selection::Round(round), options, Zone::Utc, &facts);
-    assert!(story.contains("first"));
+    assert!(story.contains(BRIEF));
     assert_eq!(story, expected);
     Ok(())
 }

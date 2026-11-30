@@ -6,10 +6,9 @@ use std::path::Path;
 use std::str::FromStr;
 
 use agent_core::config::AbsolutePath;
-use agent_core::history::{Cut, MaxTextBytes};
-use agent_core::ids::TeamId;
+use agent_core::history::{MaxTextBytes, Record, RoundOpening, RoundSubject};
+use agent_core::ids::{RoundId, TeamId};
 use agent_core::local_time::Zone;
-use agent_core::log::{LogEvent, LogRecord, LogTeamScope};
 use agent_core::story::{PromptView, RunFacts, Selection, StepView, StoryOptions, render_with_facts};
 use agent_runtime::history::{HistoryDb, Reader, Store};
 use agent_runtime::store::Home;
@@ -68,22 +67,15 @@ fn rows(body: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Writes two log records of `round` of `team` into the history in `directory`, as the daemon writes them.
+/// Writes the opening of `round` of `team` into the history in `directory`, as the daemon writes it.
 fn write_history(directory: &Path, team: &TeamId, round: &str) -> Result<(), Box<dyn Error>> {
-    let round = agent_core::ids::RoundId::from_str(round)?;
     let mut db = HistoryDb::open(&directory.join("history.db"), MaxTextBytes::default())?;
-    for message in ["first", "second"] {
-        db.write_logs(&[LogRecord {
-            at: "2026-11-11T19:38:20Z".parse()?,
-            module: "example".to_owned(),
-            event: LogEvent::TeamChanged,
-            team: Some(LogTeamScope::new(team.clone(), [round.clone()])),
-            task: None,
-            message: message.to_owned(),
-            fields: BTreeMap::new(),
-            cut: Cut::default(),
-        }])?;
-    }
+    db.write(&[Record::Round(Box::new(RoundOpening {
+        round: RoundId::from_str(round)?,
+        team: team.clone(),
+        at: "2026-11-11T19:38:20Z".parse()?,
+        subject: RoundSubject::Brief("the whole work of the team".to_owned()),
+    }))])?;
     Ok(())
 }
 
@@ -127,7 +119,7 @@ async fn the_round_page_shows_its_story_as_the_renderer_gives_it_for_the_history
     let team = TeamId::from_str(OPEN_TEAM)?;
     write_history(home.path(), &team, OPEN)?;
     let history = home.path().join("history.db");
-    let round = agent_core::ids::RoundId::from_str(OPEN)?;
+    let round = RoundId::from_str(OPEN)?;
     let reader = Reader::open(&history)?;
     let records = reader.round_records(&round)?;
     let options = StoryOptions {
