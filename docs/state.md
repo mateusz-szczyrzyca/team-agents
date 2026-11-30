@@ -353,12 +353,14 @@ The optional top-level `escalations` object retains daemon budgets and holds acr
 - `gate_held`: array of lead task IDs whose gate awaits a human decision.
 - `split_refusals`: coordinator task ID → number of refused split corrections.
 - `asleep_wakes`: team ID → number of wake-ups spent while asleep.
+- `stuck_wakes`: member task ID → number of steps taken for a member that sleeps with its item unfinished (woken, then its lead told,
+  then the human told); cleared when its run ends with anything but `SLEEPING` or when its item is no longer in progress.
 - `merges`: team ID → pull request number → `{ "head_moved": count, "refused": true }`.
   Pull request numbers are nonzero numeric keys written as JSON strings, for example `"82"`.
 
 Every key defaults to empty, zero or false and is omitted at its default. Unknown keys inside
 `escalations` and merge records are refused. A merge entry with zero head-moved refusals and no hold is removed,
-as is its team map when empty. Removing a team removes its task counters, holds, wake count and merge records.
+as is its team map when empty. Removing a team removes its task counters, holds, wake counts and merge records.
 Counters saturate at `u32::MAX` rather than wrap.
 
 Schema 15 is unchanged. A state written before this field loads with empty escalations; a state without

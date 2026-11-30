@@ -124,6 +124,8 @@ pub enum AutopilotPrompt {
     TeamAsleep,
     /// The notification that a team sleeps with work unfinished after its lead was woken for it.
     NoticeTeamAsleep,
+    /// The notification that a member sleeps with its item unfinished after it and its lead were told so.
+    NoticeMemberStuck,
     /// The notification that a team waits for a standing item behind a failed member while its lead is done.
     NoticeStandingItem,
     /// What the lead is told when it is done, its gate passed, and a failed member has work its branch lacks.
@@ -335,6 +337,7 @@ impl AutopilotPrompt {
         Self::BranchNotJoined,
         Self::TeamAsleep,
         Self::NoticeTeamAsleep,
+        Self::NoticeMemberStuck,
         Self::NoticeStandingItem,
         Self::MemberWorkLacks,
         Self::NoticeMemberWorkLeft,
@@ -419,6 +422,7 @@ impl AutopilotPrompt {
             self,
             Self::NoticeHandoverHeld
                 | Self::NoticeTeamAsleep
+                | Self::NoticeMemberStuck
                 | Self::NoticeStandingItem
                 | Self::NoticeMemberWorkLeft
                 | Self::NoticeApproved
@@ -512,6 +516,7 @@ impl AutopilotPrompt {
             Self::BranchNotJoined => "harness/pr/branch-not-joined.md",
             Self::TeamAsleep => "harness/pr/team-asleep.md",
             Self::NoticeTeamAsleep => "harness/pr/notice-team-asleep.md",
+            Self::NoticeMemberStuck => "harness/pr/notice-member-stuck.md",
             Self::NoticeStandingItem => "harness/pr/notice-standing-item.md",
             Self::MemberWorkLacks => "harness/pr/member-work-lacks.md",
             Self::NoticeMemberWorkLeft => "harness/pr/notice-member-work-left.md",
@@ -665,6 +670,7 @@ impl AutopilotPrompt {
             Self::BranchNotJoined => BRANCH_VARIABLES,
             Self::TeamAsleep => &["team", "items", "minutes", "tasks", "woken", "limit"],
             Self::NoticeTeamAsleep => &["team", "items", "minutes", "tasks", "woken", "lead"],
+            Self::NoticeMemberStuck => &["team", "member", "item", "minutes", "tasks", "lead"],
             Self::NoticeStandingItem => &["team", "item", "member", "task", "line"],
             Self::MemberWorkLacks => &["member", "branch", "worktree", "commits", "files", "snapshot"],
             Self::NoticeMemberWorkLeft => &["team", "item", "member", "task", "commits", "files", "outcome"],
