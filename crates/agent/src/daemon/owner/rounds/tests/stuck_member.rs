@@ -53,6 +53,19 @@ fn told(rig: &Rig, agent: &str, needle: &str) -> usize {
         .count()
 }
 
+/// The first message with `needle` that the harness sent to `agent`, once there is one.
+async fn message_to(rig: &Rig, agent: &str, needle: &str) -> String {
+    rig.wait_for(&format!("a message of the harness to {agent} with {needle:?}"), || {
+        told(rig, agent, needle) > 0
+    })
+    .await;
+    harness_messages(rig)
+        .into_iter()
+        .find(|(to, text)| to == agent && text.contains(needle))
+        .unwrap()
+        .1
+}
+
 /// Lets a task of the rig that holds its run wait as long as the clock goes: the watchdog does not take it for hung.
 fn patient(rig: &Rig) {
     let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
@@ -102,8 +115,8 @@ async fn two_members_that_sleep_with_their_items_while_the_lead_works_are_each_t
     let mut rig = crew("sleep", "sleep").await;
     let (_, tasks) = started(&mut rig).await;
 
-    let first = rig.prompt(&tasks[1], 2).await;
-    let second = rig.prompt(&tasks[2], 2).await;
+    let first = message_to(&rig, "claude-1", MEMBER_TOLD).await;
+    let second = message_to(&rig, "claude-2", MEMBER_TOLD).await;
     rig.wait_for("the lead was told of both members", || {
         told(&rig, "claude-lead", "claude-1").min(told(&rig, "claude-lead", "claude-2")) > 0
     })
@@ -132,7 +145,7 @@ async fn a_member_that_waits_for_a_failed_member_is_told_it_failed() {
     let (_, tasks) = started(&mut rig).await;
     rig.status_is(&tasks[2], TaskStatus::Failed).await;
 
-    let told_to_wait = rig.prompt(&tasks[1], 2).await;
+    let told_to_wait = message_to(&rig, "claude-1", MEMBER_TOLD).await;
     rig.stop().await.unwrap();
 
     assert!(told_to_wait.contains(MEMBER_TOLD), "{told_to_wait}");
