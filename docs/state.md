@@ -345,6 +345,27 @@ of `[limits] round_minutes` does not start again after such a run. Written only 
 the entries of its tasks. A state without it loads with none; a version that does not know it refuses a state that has
 it.
 
+#### Escalations (optional, absent in a state written before agent-core 0.174.0)
+
+The optional top-level `escalations` object retains budgets and holds for later daemon integration:
+
+- `gate_sent_back`: lead task ID → number of gate send-backs.
+- `gate_held`: array of lead task IDs whose gate awaits a human decision.
+- `split_refusals`: coordinator task ID → number of refused split corrections.
+- `asleep_wakes`: team ID → number of wake-ups spent while asleep.
+- `merges`: team ID → pull request number → `{ "head_moved": count, "refused": true }`.
+  Pull request numbers are nonzero numeric keys written as JSON strings, for example `"82"`.
+
+Every key defaults to empty, zero or false and is omitted at its default. Unknown keys inside
+`escalations` and merge records are refused. A merge entry with zero head-moved refusals and no hold is removed,
+as is its team map when empty. Removing a team removes its task counters, holds, wake count and merge records.
+Counters saturate at `u32::MAX` rather than wrap.
+
+Schema 15 is unchanged. A state written before this field loads with empty escalations; a state without
+escalations is written byte for byte as before. **Downgrade limit:** while any counter or hold remains,
+`state.json` contains `escalations`, and an older daemon refuses that unknown field, just as with `commit_cuts`.
+This version supplies the state model; wiring the daemon's counters into it follows separately.
+
 **A solo task is a team of one.** Every unit of work is a `Team`; the solo agent is its only member, with the role
 `solo`. One code path serves both.
 

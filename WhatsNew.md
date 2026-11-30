@@ -14,6 +14,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### New features
 - [agent-runtime] The history now keeps how each run's process ended — its exit code, or the signal that ended it — also for a run that reported a `STATUS:`; a run that said `DONE` and exited with 1 can now be told from a clean one. A cancelled run has none. Nothing shows it yet: `agent log` shows it in the next change. History schema 42 adds the table `run_exits`; **Action:** keep a backup of `history.db` before upgrading if you may return to an older daemon, which refuses a history of schema 42.
 
+## agent-core 0.174.0 — 30.11.2026
+
+### Enhancements
+- [agent-core] The state can retain gate send-backs and holds, split refusals, asleep-team wake counts and merge refusals across restarts. The daemon will use these saved counters in a later release.
+
 ## agent 0.181.0 · agent-core 0.173.0 · agent-runtime 0.147.0 — 30.11.2026
 
 ### Bug fixes
