@@ -1587,6 +1587,50 @@ async fn a_solo_with_an_open_pull_request_becomes_the_coordinator() {
     rig.stop().await.unwrap();
 }
 
+/// Sends the human's word to `task`, which wakes it as a reported resume.
+async fn say_to(rig: &Rig, task: &TaskId) {
+    let said = ask(
+        rig,
+        Command::Say(agent_core::protocol::SayRequest {
+            target: Target::Task(task.clone()),
+            text: "Go on with the next step.".to_owned().try_into().unwrap(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(said, Reply::Applied { .. }), "{said:?}");
+}
+
+#[tokio::test]
+async fn a_promoted_solo_gets_the_role_on_one_reported_resume_only() {
+    let (mut rig, _team, solo) = open_solo().await;
+    grow_solo(&rig).await;
+    let granted = rig.prompt(&solo, 3).await;
+    assert!(granted.contains("# Your role: coordinator"), "{granted}");
+    std::fs::write(rig.worktree(&solo).join(".fake-continue"), "").unwrap();
+    rig.status_is(&solo, TaskStatus::Waiting).await;
+    say_to(&rig, &solo).await;
+    let next = rig.prompt(&solo, 4).await;
+    assert!(!next.contains("# Your role: coordinator"), "{next}");
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_daemon_restart_gives_the_coordinator_role_once_more() {
+    let (mut rig, _team, solo) = open_solo().await;
+    grow_solo(&rig).await;
+    let granted = rig.prompt(&solo, 3).await;
+    assert!(granted.contains("# Your role: coordinator"), "{granted}");
+    std::fs::write(rig.worktree(&solo).join(".fake-continue"), "").unwrap();
+    rig.status_is(&solo, TaskStatus::Waiting).await;
+    rig.stop().await.unwrap();
+    rig.start().await;
+    say_to(&rig, &solo).await;
+    let after_restart = rig.prompt(&solo, 4).await;
+    assert!(after_restart.contains("# Your role: coordinator"), "{after_restart}");
+    rig.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn solo_growth_handles_chat_failure_without_terminating_daemon() {
     let (mut rig, team, solo) = open_solo().await;
