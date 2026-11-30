@@ -138,15 +138,42 @@ fn a_pull_request_links_to_its_repository_and_a_draft_is_marked() -> Result<(), 
     let repo = RepoSlug::from_remote_url("git@github.com:example/agents.git")?;
 
     let mut html = Html::new();
-    pull_request_html(&mut html, Some(&pr), Some(&PullLink { repo: Some(repo.clone()), draft: DraftPull::Open }));
-    assert_eq!(html.finish(), "<a href=\"https://github.com/example/agents/pull/80\">PR #80</a> (draft)");
+    pull_request_html(
+        &mut html,
+        Some(&pr),
+        Some(&PullLink {
+            repo: Some(repo.clone()),
+            draft: DraftPull::Open,
+        }),
+    );
+    assert_eq!(
+        html.finish(),
+        "<a href=\"https://github.com/example/agents/pull/80\">PR #80</a> (draft)"
+    );
 
     let mut html = Html::new();
-    pull_request_html(&mut html, Some(&pr), Some(&PullLink { repo: Some(repo), draft: DraftPull::Absent }));
-    assert_eq!(html.finish(), "<a href=\"https://github.com/example/agents/pull/80\">PR #80</a>");
+    pull_request_html(
+        &mut html,
+        Some(&pr),
+        Some(&PullLink {
+            repo: Some(repo),
+            draft: DraftPull::Absent,
+        }),
+    );
+    assert_eq!(
+        html.finish(),
+        "<a href=\"https://github.com/example/agents/pull/80\">PR #80</a>"
+    );
 
     let mut html = Html::new();
-    pull_request_html(&mut html, Some(&pr), Some(&PullLink { repo: None, draft: DraftPull::Open }));
+    pull_request_html(
+        &mut html,
+        Some(&pr),
+        Some(&PullLink {
+            repo: None,
+            draft: DraftPull::Open,
+        }),
+    );
     assert_eq!(html.finish(), "PR #80 (draft)");
 
     let mut html = Html::new();
