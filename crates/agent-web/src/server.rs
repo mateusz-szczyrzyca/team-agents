@@ -109,6 +109,7 @@ fn static_file(Path(file): Path<String>) -> Response {
         "htmx.min.js" => ("text/javascript", include_bytes!("../static/htmx.min.js")),
         "sse.js" => ("text/javascript", include_bytes!("../static/sse.js")),
         "app.css" => ("text/css", include_bytes!("../static/app.css")),
+        "app.js" => ("text/javascript", include_bytes!("../static/app.js")),
         _ => return not_found(),
     };
     (
@@ -127,22 +128,27 @@ fn asset_url(html: &mut Html, file: &str) {
 
 fn layout(message: Option<&str>) -> String {
     let mut html = Html::new();
-    html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>")
+    html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>")
         .text("Agent dashboard").raw("</title><link rel=\"stylesheet\" href=\"");
     asset_url(&mut html, "app.css");
     html.raw("\">");
-    for file in ["htmx.min.js", "sse.js"] {
+    for file in ["htmx.min.js", "sse.js", "app.js"] {
         html.raw("<script defer src=\"");
         asset_url(&mut html, file);
         html.raw("\"></script>");
     }
     html.raw("</head><body>")
         .raw(ICONS)
-        .raw("<nav aria-label=\"Main navigation\">");
+        .raw("<header id=\"top-bar\"><button id=\"menu-toggle\" type=\"button\" aria-controls=\"menu\" aria-expanded=\"false\" aria-label=\"Open navigation\">")
+        .text("☰").raw("</button><span>").text("Agent dashboard")
+        .raw("</span></header><button id=\"menu-backdrop\" type=\"button\" tabindex=\"-1\" aria-label=\"Close navigation\"></button><nav id=\"menu\" aria-label=\"Main navigation\"><div class=\"menu-heading\"><span class=\"menu-label\">")
+        .text("Agent dashboard")
+        .raw("</span><button id=\"menu-fold\" type=\"button\" aria-controls=\"menu\" aria-expanded=\"true\" aria-label=\"Fold navigation\">").text("«")
+        .raw("</button></div>");
     for (path, label, icon) in MENU {
         html.raw("<a data-page=\"").attr(path).raw("\" href=\"").attr(path)
-            .raw("\"><svg aria-hidden=\"true\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"currentColor\"><use href=\"#").attr(icon)
-            .raw("\"></use></svg>").text(label);
+            .raw("\" title=\"").attr(label).raw("\"><svg aria-hidden=\"true\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"currentColor\"><use href=\"#").attr(icon)
+            .raw("\"></use></svg><span class=\"menu-label\">").text(label).raw("</span>");
         if path == "/questions" {
             html.raw("<span id=\"questions-badge\"></span>");
         }
