@@ -924,3 +924,7 @@ need to return to an older daemon.
 History version 39 admits `publish_skipped` (info). Its forward-only migration preserves existing log IDs, round
 links, search entries and cursors. Older daemons refuse the upgraded history; keep a backup before upgrading if
 you need to return to an older daemon.
+
+History version 40 admits `investigation_undelivered` (warn). Its forward-only migration preserves log IDs, round
+links, search entries and cursors. Older daemons refuse the upgraded history; keep a backup before upgrading if
+you need to return to an older daemon.
