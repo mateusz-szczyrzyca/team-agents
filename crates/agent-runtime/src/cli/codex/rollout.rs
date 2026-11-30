@@ -47,7 +47,10 @@ pub(crate) fn readings_of_line(line: &str) -> Vec<LimitReading> {
     let Ok(value) = serde_json::from_str::<Value>(line) else {
         return Vec::new();
     };
-    let Some(limits) = value.pointer("/payload/rate_limits").filter(|limits| limits.is_object()) else {
+    let Some(limits) = value
+        .pointer("/payload/rate_limits")
+        .filter(|limits| limits.is_object())
+    else {
         return Vec::new();
     };
     ["primary", "secondary"]
