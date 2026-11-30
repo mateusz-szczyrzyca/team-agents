@@ -422,7 +422,7 @@ closed teams last; inside each group the team whose busiest member runs, asks, w
 the newest. The times are in the machine's zone: a moment of today is shown as its clock (`HH:MM:SS`), any other
 moment in full (`YYYY-MM-DD HH:MM:SS`).
 `/team/<id>` shows one team: its coordinator, members and workers with their roles, tasks and states, its
-reviewers, every item of the task list with its status, plan and pull request (`PR #<n>`), and its rounds with
+reviewers, every item of the task list with its status, plan (the item description from the task list) and pull request (`PR #<n>`), and its rounds with
 their state and their pull request: the one that delivers the round, or the one its item carries (`PR #<n>`, or
 `local only` when it has none). A pull request links to `https://github.com/<owner>/<repo>/pull/<n>` when the origin of
 the lead's worktree is a GitHub repository (otherwise it is plain text), and `(draft)` follows it when the history says

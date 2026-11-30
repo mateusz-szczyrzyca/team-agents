@@ -95,11 +95,11 @@ fn team_row(html: &mut Html, team: &Team, zone: Zone, now: Option<Timestamp>) {
         .text(team.id().as_str())
         .raw("</a></td><td data-label=\"Repository\">")
         .text(team.repo().as_str())
-        .raw("</td><td data-label=\"State\"><span data-team-state=\"")
+        .raw("</td><td data-label=\"State\"><div><span data-team-state=\"")
         .raw(if closed { "closed\">closed" } else { "open\">open" })
         .raw("</span> ");
     activity(html, busiest(team));
-    html.raw("</td><td data-label=\"Items\"><div>");
+    html.raw("</div></td><td data-label=\"Items\"><div>");
     item_counts(html, team);
     html.raw("</div></td><td data-label=\"Open round\">");
     match newest_round(team) {
