@@ -105,6 +105,19 @@ Both parse with `TaskList::parse`.
 - **The description** — the indented lines (spaces or tabs) after the item line, until the next line at column 0. The
   smallest indentation of the item's lines is removed; relative indentation, blank lines inside, and non-ASCII text are
   kept; blank lines at the start and the end are dropped.
+- **`Share: TEXT`** — an indented line inside an item (spaces or tabs), after the item line. The text after the label,
+  trimmed, is one share of the item, and the shares keep the order of the lines. The line also stays in the item's
+  description and parts, where the holder reads it. A line with no text after the label is no share and no error.
+  `TaskList::shares` gives the texts of an item's shares. The daemon hands the shares to members in a later part of
+  the shares task. A share is named `ITEM#N`, such as `2.1#2` for the second `Share:` line of item 2.1. Example:
+
+  ```text
+  [ ] 2.1 Rewrite the merge step
+      Expected result: about 300 lines.
+      Share: check every file:line claim of this item against main and list the wrong ones
+  ```
+
+  No `Share:` line makes a list invalid: the parser never fails on one.
 - **The parts** — `Expected result:` and `Checks:`, each **alone on its line, at the same indentation as the item's
   first line of text**, start a part that runs to the next label or the end of the item. A label elsewhere —
   with text after it on the line, deeper or shallower, in a bullet, in another case — is ordinary text. A part with no
