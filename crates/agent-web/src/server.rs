@@ -118,7 +118,7 @@ async fn current_teams_page(State(home): State<Home>) -> Response {
                 html.trusted(&block);
             })
         }
-        Err(error) => state_unavailable(&error),
+        Err(error) => unavailable(&error),
     }
 }
 
@@ -126,7 +126,7 @@ async fn current_teams_page(State(home): State<Home>) -> Response {
 async fn current_teams_fragment(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => ResponseHtml(crate::current_teams::block(&home, &state).await).into_response(),
-        Err(error) => state_unavailable(&error),
+        Err(error) => unavailable(&error),
     }
 }
 
@@ -136,7 +136,7 @@ async fn teams_route(State(home): State<Home>) -> Response {
         Ok(state) => page_response(StatusCode::OK, |html| {
             html.trusted(&teams::teams_body(&state, machine_zone()));
         }),
-        Err(error) => state_unavailable(&error),
+        Err(error) => unavailable(&error),
     }
 }
 
@@ -159,15 +159,8 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
                 None => not_found(),
             }
         }
-        Err(error) => state_unavailable(&error),
+        Err(error) => unavailable(&error),
     }
-}
-
-/// The page that says the state cannot be read; the error's text names no path and no value of the state.
-fn state_unavailable(error: &StateReadError) -> Response {
-    page_response(StatusCode::INTERNAL_SERVER_ERROR, |html| {
-        html.raw("<p>").text(&error.to_string()).raw("</p>");
-    })
 }
 
 /// A page of the dashboard in the layout, answered with `status`.
@@ -243,16 +236,12 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
 /// The page that says a part of the state or of the history cannot be read; the error's text names no path and no
 /// value of it.
 fn unavailable(error: &dyn std::error::Error) -> Response {
-    let mut html = Html::new();
-    html.raw("<p>")
-        .text("The data of the harness cannot be read: ")
-        .text(&error.to_string())
-        .raw("</p>");
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        ResponseHtml(layout_with(&html.finish())),
-    )
-        .into_response()
+    page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
+        html.raw("<p>")
+            .text("The data of the harness cannot be read: ")
+            .text(&error.to_string())
+            .raw("</p>");
+    })
 }
 
 /// The page asked for by the query string `page=N`. A page is counted from one: a missing or non-numeric value, or
