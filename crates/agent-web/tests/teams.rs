@@ -185,3 +185,21 @@ async fn the_team_page_shows_each_tasks_first_unfinished_plan_step() -> Result<(
     assert!(body.contains("<th>Plan</th>"));
     Ok(())
 }
+
+#[tokio::test]
+async fn an_unreadable_state_is_the_same_503_page_on_the_teams_and_the_rounds_pages()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = home(Some("this is not JSON"))?;
+    for path in [
+        "/teams",
+        "/team/team-20261111-193000-a1b2",
+        "/fragment/current-teams",
+        "/rounds",
+    ] {
+        let (status, body) = get(&directory, path).await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert!(body.contains("The data of the harness cannot be read"), "{path}");
+        assert!(!body.contains(&directory.path().display().to_string()), "{path}");
+    }
+    Ok(())
+}
