@@ -44,7 +44,7 @@ use tokio_util::sync::CancellationToken;
 use crate::clock::SharedClock;
 use crate::git::{CommitIdentity, GitError, Revision};
 use crate::harness_prompts::{HarnessPrompts, RenderTextError};
-use crate::history::{CaptureKind, History, RunUsageRecord, log_decision};
+use crate::history::{CaptureKind, History, RunExitRecord, RunUsageRecord, log_decision};
 use crate::process::{ExitReport, ProcessError, RunningProcess, Supervisor, error_chain};
 use crate::run::output::{OutputTail, read_end};
 pub use crate::run::serena::DueReminder;
@@ -635,7 +635,12 @@ impl RunEngine {
         let stopped_by = self.supervise(&job, process, &mut follow, cancel, hold).await?;
         follow.drain().await?;
         self.keep_shown_readings(&job, &follow.parser.readings())?;
-        self.record_process_end(&job, head_before, follow.parser.usage()).await;
+        let ended = match &stopped_by {
+            Ended::By(_, exit) => Some(exit),
+            Ended::Cancelled => None,
+        };
+        self.record_process_end(&job, head_before, follow.parser.usage(), ended)
+            .await;
         let stderr = read_end(&stderr).await?;
         follow.unreadable.report(&job);
         let usage = follow.parser.usage();
@@ -803,10 +808,41 @@ impl RunEngine {
     }
 
     /// What a run leaves in the history once its process is gone, also for a run that was cancelled: what it changed,
-    /// and what its stream told of its usage.
-    async fn record_process_end(&self, job: &RunJob, head_before: Option<CommitId>, usage: RunUsage) {
+    /// and what its stream told of its usage. `exit` is how the process ended, `None` for a run that was cancelled: the
+    /// engine stopped its process, so there is no exit of its own to tell.
+    async fn record_process_end(
+        &self,
+        job: &RunJob,
+        head_before: Option<CommitId>,
+        usage: RunUsage,
+        exit: Option<&ExitReport>,
+    ) {
         self.record_changes(job, head_before).await;
         self.record_usage(job, usage);
+        if let Some(exit) = exit {
+            self.record_exit(job, *exit);
+        }
+    }
+
+    /// Writes how the run's process ended to the history. Best-effort: a refused write is logged with its cause, and the
+    /// run goes on.
+    fn record_exit(&self, job: &RunJob, exit: ExitReport) {
+        if self.history.is_disabled() {
+            return;
+        }
+        let records = vec![RunExitRecord {
+            run: job.run.clone(),
+            exit,
+        }];
+        if let Err(error) = self.history.persist_exits(records) {
+            tracing::warn!(
+                event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+                task = %job.task,
+                run = %job.run,
+                error = %error_chain(&error),
+                "the exit of a run was not written to the history"
+            );
+        }
     }
 
     /// Writes the run's outcome to its own directory. Best-effort: a refused write is logged with its cause, and the owner

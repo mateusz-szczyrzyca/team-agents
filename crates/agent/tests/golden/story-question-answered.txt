@@ -33,7 +33,7 @@ Story
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported QUESTIONS
+    ended: reported QUESTIONS (exit code 0)
     ----- final message (32 bytes) -----
 I have to ask.
 STATUS: QUESTIONS
@@ -106,7 +106,7 @@ b) leave it to me — I merge or close it
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (41 bytes) -----
 Committed, and the gate ran.
 STATUS: DONE
@@ -168,7 +168,7 @@ Log: `<home>/tasks/<task-4>/gate-1.log`.
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (43 bytes) -----
 VERDICT: APPROVE
 SUMMARY: fine
@@ -190,7 +190,7 @@ STATUS: DONE
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (43 bytes) -----
 VERDICT: APPROVE
 SUMMARY: fine

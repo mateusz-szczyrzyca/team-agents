@@ -305,6 +305,27 @@ output tokens of each turn and no context size, so its context is `NULL`.
 
 `run_usage`: `WITHOUT ROWID`.
 
+### `run_exits`
+
+How a run's process ended, written when the process was gone. Kept outside the ledger, like `run_usage`: it is
+informational and does not enter the event order. One row for each run whose process the engine saw end, whatever the
+run reported — a run that said `STATUS: DONE` and exited with 1 has a row with code 1 — written once (the first write of a
+run stays). A run that was cancelled has no row, since the engine stopped its process; a run of a history of version 41 or
+older has none either, and reads as "not told". The row is expired with its run.
+
+| `run_exits` column | Type | Meaning |
+|---|---|---|
+| `run` | TEXT, key | the run (foreign key to `runs`) |
+| `code` | INTEGER | the exit code, when the process returned one; `NULL` when a signal ended it |
+| `signal` | INTEGER | the number of the signal that ended the process; `NULL` when it returned a code |
+
+Exactly one of `code` and `signal` is set: a row with both or neither is refused by the table, and by the reader.
+
+`run_exits`: `WITHOUT ROWID`.
+
+**Downgrade.** An older daemon refuses a history of version 42, as it refuses any history of a newer schema (`OpenError::Newer`,
+`ReadError::Newer`). Keep a backup of `history.db` before upgrading if you may return to an older daemon.
+
 ### `run_changes`, `commits` and `changed_files`
 
 What a run changed, read from git when its process was gone — also for a run that was stopped. One row of `run_changes` for
@@ -931,3 +952,5 @@ you need to return to an older daemon.
 
 History version 41 admits `members_traded` (info). Its forward-only migration preserves log IDs, round
 links, search entries and cursors while allowing the daemon to record repaired bus task bindings.
+
+History version 42 adds the table `run_exits` (above) and changes no existing row or table.

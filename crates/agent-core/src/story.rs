@@ -94,7 +94,8 @@ pub fn render_in(records: &[SequencedRecord], selection: &Selection, options: St
 
 /// The story as [`render_in`] writes it, with the usage of each run told at its end. `usage` has the runs of the
 /// history that have a row; when it is empty, as for a history written before usage was kept, no usage line is told,
-/// and when it is not, a run without a row is told as not told.
+/// and when it is not, a run without a row is told as not told. The story tells no exit of a run: see
+/// [`render_with_facts`].
 #[must_use]
 pub fn render_with_usage(
     records: &[SequencedRecord],
@@ -103,11 +104,47 @@ pub fn render_with_usage(
     zone: Zone,
     usage: &BTreeMap<RunId, RunUsage>,
 ) -> String {
+    let facts = RunFacts {
+        usage: usage.clone(),
+        exits: BTreeMap::new(),
+    };
+    render_with_facts(records, selection, options, zone, &facts)
+}
+
+/// What the history knows of the runs of a story besides the records: told at the end of each run. Both maps hold only
+/// the runs that have a row, so a history from before the rows were kept has empty maps.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunFacts {
+    /// The usage of each run that has a row; empty when the history keeps none, which tells no usage line.
+    pub usage: BTreeMap<RunId, RunUsage>,
+    /// How the process of each run that has a row ended; a run without one is told as before.
+    pub exits: BTreeMap<RunId, RunExit>,
+}
+
+/// How the process of a run ended, as the story tells it: the code it returned or the signal that ended it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunExit {
+    /// The process returned this exit code.
+    Code(i32),
+    /// The process was ended by this signal.
+    Signal(i32),
+}
+
+/// The story as [`render_with_usage`] writes it, and with the exit of each run of `facts` that has one added to its
+/// "ended:" line, unless the end already tells the exit (no `STATUS:` line).
+#[must_use]
+pub fn render_with_facts(
+    records: &[SequencedRecord],
+    selection: &Selection,
+    options: StoryOptions,
+    zone: Zone,
+    facts: &RunFacts,
+) -> String {
     let chosen = selected(records, selection);
     if chosen.is_empty() {
         return String::new();
     }
-    text::render(&chosen, selection, options, zone, usage)
+    text::render(&chosen, selection, options, zone, facts)
 }
 
 /// The line that tells the usage of `run`: each part its CLI told, "not told" for a part it did not tell and for all

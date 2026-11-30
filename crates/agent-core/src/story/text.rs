@@ -21,7 +21,7 @@ use crate::local_time::Zone;
 use crate::protocol::{Client, ControlAction, Target};
 use crate::state::{AnsweredVia, CommitId, PrNumber, RunEnd, Timestamp};
 
-use super::{PREVIEW_LINES, PromptView, Selection, StepView, StoryOptions, usage_line};
+use super::{PREVIEW_LINES, PromptView, RunExit, RunFacts, Selection, StepView, StoryOptions, usage_line};
 
 /// How many characters of a step's text its line shows.
 const STEP_SUMMARY_CHARS: usize = 160;
@@ -38,6 +38,8 @@ struct Page {
     zone: Zone,
     /// The usage of the runs that have a row; empty when the history keeps none, which tells no usage line.
     usage: BTreeMap<RunId, RunUsage>,
+    /// How the process of each run that has a row ended; a run without one is told as before.
+    exits: BTreeMap<RunId, RunExit>,
 }
 
 impl Page {
@@ -78,11 +80,12 @@ pub(super) fn render(
     selection: &Selection,
     options: StoryOptions,
     zone: Zone,
-    usage: &BTreeMap<RunId, RunUsage>,
+    facts: &RunFacts,
 ) -> String {
     let mut page = Page {
         zone,
-        usage: usage.clone(),
+        usage: facts.usage.clone(),
+        exits: facts.exits.clone(),
         ..Page::default()
     };
     let team = chosen.first().map(|record| record.team.clone());
@@ -593,7 +596,13 @@ fn run_rest(page: &mut Page, block: &RunBlock<'_>, start: Option<&RunStart>, opt
         );
     }
     if let Some((stored, end)) = block.end {
-        page.line(4, &format!("ended: {}", run_end(&end.end, page.zone)));
+        page.line(
+            4,
+            &format!(
+                "ended: {}",
+                ended(&end.end, page.exits.get(&end.run).copied(), page.zone)
+            ),
+        );
         if let Some(message) = &end.final_message {
             page.raw(4, "final message", message);
         }
@@ -788,6 +797,17 @@ fn client(client: &Client) -> String {
     match client {
         Client::Cli => "from the terminal".to_owned(),
         Client::Dashboard { login } => format!("through the dashboard as {}", login.as_str()),
+    }
+}
+
+/// How a run ended, in words, with the exit of its process when that adds something: the end that already tells its
+/// exit code (no `STATUS:` line) tells no second one.
+fn ended(end: &RunEnd, exit: Option<RunExit>, zone: Zone) -> String {
+    let told = run_end(end, zone);
+    match (end, exit) {
+        (RunEnd::NoStatus { .. }, _) | (_, None) => told,
+        (_, Some(RunExit::Code(code))) => format!("{told} (exit code {code})"),
+        (_, Some(RunExit::Signal(signal))) => format!("{told} (signal {signal})"),
     }
 }
 
