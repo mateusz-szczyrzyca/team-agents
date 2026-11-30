@@ -379,8 +379,8 @@ investigator_pass = true
 tries = 3
 
 # --- Dashboard -----------------------------------------------------------------------------------------------------
-# It listens on a loopback address only; remote access goes through `tailscale serve`, and only the Tailscale
-# logins listed here get in.
+# It listens on loopback only; remote access goes through `tailscale serve`.
+# This read-only version has no login check: allowed_logins is reserved and does not restrict access yet.
 
 [web]
 listen = "127.0.0.1:8787"
