@@ -8,7 +8,7 @@ use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::protocol::{AddRefusal, AddRequest, Failure, FailureKind, Reply};
 use agent_core::state::{Member, Participant, Team, Timestamp};
 use agent_core::status::TaskStatus;
-use agent_runtime::agentbus::{BusTier, MemberState, NewMember, Outgoing, Recipient};
+use agent_runtime::agentbus::{BusTier, MemberState, NewMember};
 use agent_runtime::git::{CommitIdentity, DeleteMode, Git, RemoveMode, Revision, WorktreeBranch};
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
@@ -16,7 +16,7 @@ use agent_runtime::process::error_chain;
 use super::removal::absolute;
 use super::round_state::is_stopped;
 use super::{Owner, OwnerError};
-use crate::daemon::team::{Workspace, bus_team, cli_of, task_branch};
+use crate::daemon::team::{BusJob, Workspace, bus_team, cli_of, task_branch};
 
 /// The failure of an add request that a step could not carry out, with the cause in its message.
 fn failed(message: String) -> Failure {
@@ -194,15 +194,17 @@ impl Owner {
             }
             return Err(error);
         }
-        if grown.became_coordinator
-            && let Err(error) = self.tell_solo_became_team(&team_id, &lead_task, &made.member).await
-        {
-            tracing::warn!(
-                event = LogEvent::BusDown.as_str(),
-                team = %team_id,
-                error = %error_chain(&error),
-                "cannot announce solo team growth on bus"
-            );
+        if grown.became_coordinator {
+            self.tell_solo_became_team(&team_id, &lead_task, &made.member)?;
+            // The notice stays in the outbox when the bus refuses it: the next look sends it again.
+            if let Err(error) = self.flush_outbox().await {
+                tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    team = %team_id,
+                    error = %error_chain(&error),
+                    "cannot announce solo team growth on bus; the next look retries it"
+                );
+            }
         }
         self.announce_member_added(now, &request, &team_id, &task, &agent, grown.became_coordinator);
         self.look_after(&team_id).await?;
@@ -298,8 +300,8 @@ impl Owner {
     }
 
     /// Tells the team once, after saving its crew, that the solo task now coordinates.
-    async fn tell_solo_became_team(
-        &self,
+    fn tell_solo_became_team(
+        &mut self,
         team: &TeamId,
         coordinator: &TaskId,
         member: &Member,
@@ -310,11 +312,7 @@ impl Owner {
             .with("task", coordinator.to_string())?
             .with("member_task", member.task().to_string())?;
         let text = self.parts.team_texts.render(TeamPrompt::SoloBecameTeam, &values)?;
-        let sender: AgentName = super::teams::BUS_SENDER.parse()?;
-        self.parts
-            .bus
-            .send(&sender, &Recipient::Team(team.clone()), &Outgoing::Chat { text })
-            .await?;
+        self.tell_bus(team, BusJob::SoloBecameTeam { text });
         Ok(())
     }
 
