@@ -126,8 +126,10 @@ impl ExitReport {
 impl From<ExitReport> for agent_core::story::RunExit {
     /// The exit of a process as the story of a run tells it.
     fn from(exit: ExitReport) -> Self {
-        let _ = exit;
-        Self::Code(0)
+        match exit {
+            ExitReport::Exited { code } => Self::Code(code),
+            ExitReport::Signaled { signal } => Self::Signal(signal),
+        }
     }
 }
 
