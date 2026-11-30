@@ -1,0 +1,14 @@
+# Install beside agent-daemon.service; set AGENTS_HOME and the binary path for your user.
+[Unit]
+Description=team-agents read-only dashboard
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=AGENTS_HOME=%h/agents-rs
+ExecStart=%h/.local/bin/agent-web serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

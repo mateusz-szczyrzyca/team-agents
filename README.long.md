@@ -33,7 +33,8 @@ OpenRouter or DeepInfra) — and adds what they lack when several of them work u
 
 The harness is written in Rust (`crates/`). Its first implementation — a Bash script, a rewrite of it in Go, a
 terminal panel and a web interface in Go — was removed in 0.25.0; `agentbus` is the one Go program left. There is no
-panel and no web interface now: `agent status`, `agent log -f` and the notifications are how you watch.
+terminal panel now. The new [dashboard](#the-dashboard) starts with a read-only menu; `agent status`,
+`agent log -f` and notifications still show the runs.
 
 > **Security warning.** Agents run with their CLIs' permission prompts and sandboxes **disabled**. They can run
 > any command as the user they run under, push to your repositories and use every credential that user can read.
@@ -47,6 +48,7 @@ panel and no web interface now: `agent status`, `agent log -f` and the notificat
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Usage](#usage)
+- [The dashboard](#the-dashboard)
 - [What the daemon does](#what-the-daemon-does)
   - [Runs and sessions](#runs-and-sessions) · [Agents, workers and busy hand-overs](#agents-workers-and-busy-hand-overs) ·
     [Serena and the reminders](#serena-and-the-reminders) · [The plan of a task](#the-plan-of-a-task) ·
@@ -366,6 +368,32 @@ Use `agent run --allow-unpushed-base <agents...> "task"` to explicitly start wit
 The CLI prints the count and first commit; the team retains that evidence across daemon restarts, and the harness
 adds it under `## Unpushed base` in every pull request description. The flag does not bypass a failed fetch.
 Older clients and saved teams grant no such permission.
+
+## The dashboard
+
+Build the dashboard with `cargo build --release -p agent-web` and install the binary where your user runs it.
+Point it at the same home as the daemon:
+
+```sh
+AGENTS_HOME="$HOME/agents-rs" agent-web serve
+tailscale serve --bg 8787
+```
+
+`agent-web` without a command prints help; `--help` and `--version` remain available.
+The server reads `agents.toml` from `AGENTS_HOME` and listens on `[web] listen`
+(default `127.0.0.1:8787`, loopback only, nonzero port). A missing home or invalid configuration stops startup.
+It runs independently of the daemon and never writes in the home or uses the daemon socket.
+For a user service, copy `config/systemd/agent-web.service` beside the daemon's unit, edit its binary path
+and `AGENTS_HOME`, then enable it with `systemctl --user enable --now agent-web`.
+
+**This first version has no login check.** Every request is answered; `[web] allowed_logins` is reserved
+for a later version and does not restrict access. Only expose it to people who may read the dashboard.
+
+The start page contains an empty dashboard area and the menu: Dashboard, Teams, Tasks, Rounds, Models,
+Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
+Pages other than Dashboard return 404 with the menu and `This page comes in a later item`.
+There are no lists or sorting yet. Responsive navigation and live views arrive in later items.
+JavaScript is vendored and embedded; assets have versioned URLs and a one-day cache lifetime.
 
 ## What the daemon does
 
@@ -1213,6 +1241,19 @@ The count survives a restart of the daemon. The hold also survives a restart.
 
 A team that sleeps with unfinished work has its lead woken at most twice before the human is told.
 The count survives a restart of the daemon.
+
+A member that sleeps while the team does not (two members that wait for each other, or one that waits for a teammate who
+failed, while the lead or a third member works) is found too. A member is stuck when its last run ended with
+`STATUS: SLEEPING`, it is the assignee of an item in progress or being fixed, it has no open investigation and no open
+delegation, and `[watchdog] asleep_minutes` passed since its run ended. The daemon then tells it, on the bus, how long it
+slept and how every task of the crew stands, so that it stops waiting for someone who is out or asleep. If it sleeps
+again for another `asleep_minutes`, its lead is told, and after one more you are told once, with the tasks and the
+command to answer. When every task of the team sleeps, the watch above acts instead, so nobody is told twice. The steps
+are counted for each member task in `state.json` and survive a restart of the daemon; the count starts again when the
+member's run ends with anything but `STATUS: SLEEPING` or its item leaves "in progress" and "fixing". Each step is
+logged as a `checks_decided` record with `outcome = "member_stuck"` and the `step` (`wake_member`, `tell_lead`,
+`tell_human`). The bus side of the same problem is described under "MCP tools available to agents": `wait_for_message`
+and `reserve` do not wait for a member who is out.
 
 When a branch cannot be published to GitHub (push failure or pull request error), the harness retries with backoff below
 `[publish] tries` (default 3), tells the lead once when the limit is reached so it can fix the issue, and

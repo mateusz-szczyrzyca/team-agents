@@ -66,7 +66,7 @@ Top-level key and tables:
 | `[commit_reminder]` | table | `lines = 300`, `minutes = 30`, `cut_after = 20`, `context_percent = 80` | when a run that holds uncommitted work is reminded to commit it: it must hold at least `lines` uncommitted lines (added plus removed) and have made no commit for `minutes` minutes (counted from the later of its last commit and its start); a key at `0` turns the reminder off. `cut_after` (minutes, default `20`) is how long after the reminder a run that has not committed goes on: then the daemon stops it, never while a gate of `agent gate` or a test run started in its worktree holds the machine's test lock, and resumes the same session with the order to commit first; the cut counts as no retry, turn, rejection or replacement of the task, and `0` turns it off. `context_percent` (`0` to `100`; above `100` is refused) is the percent of its bound (`[session] max_context`, or the agent's own) at which a session is told once to commit and to write down where it is; `0` turns that reminder off, and so does a session with no bound or a CLI that tells no context (Codex) |
 | `[merge]` | table | `conflict_passes = 3` | what happens when GitHub refuses an approved pull request for a conflict |
 | `[publish]` | table | `tries = 3` | what happens when a branch cannot be published to GitHub |
-| `[web]` | table | loopback, nobody let in | the dashboard |
+| `[web]` | table | loopback, no login check | the read-only dashboard |
 | `[repos.NAME]` | table | none | per repository: base branch, gate and the checks before a review |
 
 ### `[agents.NAME]` and `[investigators.NAME]`
@@ -488,7 +488,7 @@ Neither text may contain `<`, `>` or control characters.
 | `questions.vscode_server_dirs` | `.vscode-server`, `.vscode-server-insiders`, `.cursor-server` in the home directory of the user the daemon runs as | an array of absolute paths searched for the remote command of a VS Code server |
 | `questions.editor` | `$VISUAL`, then `$EDITOR` | an array: the editor `agent answer` starts, a program and its arguments; the questions file is its last argument |
 | `web.listen` | `127.0.0.1:8787` | a **loopback** `address:port`, port not `0`: `0.0.0.0`, `::` and LAN or Tailscale addresses are refused. Remote access goes through `tailscale serve` |
-| `web.allowed_logins` | `[]` | Tailscale logins (`you@example.com`, kept in lowercase) let in through `tailscale serve`; with none, nobody is |
+| `web.allowed_logins` | `[]` | reserved Tailscale logins (`you@example.com`, kept in lowercase); this first read-only version has no login check and answers every request, regardless of this list |
 
 ### `[history]`
 

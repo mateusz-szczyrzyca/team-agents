@@ -25,6 +25,7 @@ mod responses;
 pub(crate) use opinions::OpinionDaemonError;
 pub(crate) use responses::ResponseTextError;
 mod reviewers;
+mod stuck;
 mod verdicts;
 mod waiting;
 
@@ -259,6 +260,13 @@ pub(super) enum Announcement {
         /// When its last run ended: a team that worked since and sleeps again is told again.
         since: Timestamp,
     },
+    /// A member sleeps with its item unfinished while its team does not, after it and its lead were told so.
+    MemberStuck {
+        /// The member's task.
+        task: TaskId,
+        /// When its last run ended: a member that worked since and sleeps again is told again.
+        since: Timestamp,
+    },
     /// A team's item is blocked behind a failed member while its lead is done.
     ItemBlocked {
         /// The team.
@@ -448,6 +456,8 @@ pub(super) enum AutopilotNotice {
     HandoverHeld,
     /// Team asleep.
     TeamAsleep,
+    /// A member sleeps with its item unfinished while its team does not.
+    MemberStuck,
     /// A failed member has work the lead's branch lacks, and the lead ended without it.
     MemberWorkLeft,
     /// Standing item behind a failed member while lead is done.
@@ -479,6 +489,7 @@ impl AutopilotNotice {
             Self::PublishFailed => AutopilotPrompt::NoticePublishFailed,
             Self::HandoverHeld => AutopilotPrompt::NoticeHandoverHeld,
             Self::TeamAsleep => AutopilotPrompt::NoticeTeamAsleep,
+            Self::MemberStuck => AutopilotPrompt::NoticeMemberStuck,
             Self::MemberWorkLeft => AutopilotPrompt::NoticeMemberWorkLeft,
             Self::StandingItem => AutopilotPrompt::NoticeStandingItem,
             Self::Closed => AutopilotPrompt::NoticeClosed,
@@ -498,7 +509,7 @@ impl AutopilotNotice {
             Self::ReviewerChanged | Self::ReviewerWaits => NoticeKind::Paused,
             Self::Opinion => NoticeKind::Opinion,
             Self::PublishFailed | Self::HandoverHeld | Self::GithubRefused => NoticeKind::PublishFailed,
-            Self::TeamAsleep | Self::StandingItem | Self::MemberWorkLeft => NoticeKind::TeamAsleep,
+            Self::TeamAsleep | Self::MemberStuck | Self::StandingItem | Self::MemberWorkLeft => NoticeKind::TeamAsleep,
             Self::Closed => NoticeKind::Closed,
             Self::Approved => NoticeKind::Approved,
             Self::MergeFailed => NoticeKind::MergeFailed,
@@ -575,6 +586,7 @@ impl Owner {
         self.deliver_fix_passes(team, look)?;
         self.ask_the_human(&pulls, team, look)?;
         self.wake_sleeping_team(&pulls, team, look).await?;
+        self.watch_stuck_members(&pulls, team).await?;
         Ok(())
     }
 
@@ -1199,3 +1211,7 @@ mod empty_branch_tests;
 #[cfg(test)]
 #[path = "rounds/tests/stop_resume.rs"]
 mod stop_resume_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/stuck_member.rs"]
+mod stuck_member_tests;

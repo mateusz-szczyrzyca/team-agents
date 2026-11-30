@@ -306,6 +306,28 @@ ask_worker() {
   done < "$home/fake-requests/$1.jsonl"
 }
 
+# Asks for workers as `ask_worker` does, from a bus server started without the plan and the command that checks a
+# request against it: the daemon of a unit test has no `agent` to run that check. $1: the name of the requests file.
+ask_worker_unplanned() {
+  local command line index
+  local -a bus_args kept
+  command=$(sed -n '/"agentbus": {/,/]/s/^ *"command": "\(.*\)",$/\1/p' "$mcp_config")
+  mapfile -t bus_args < <(sed -n '/"agentbus": {/,/]/p' "$mcp_config" | sed -n '/"args": \[/,/]/s/^ *"\(.*\)",\{0,1\}$/\1/p')
+  kept=()
+  for ((index = 0; index < ${#bus_args[@]}; index++)); do
+    if [[ ${bus_args[index]} == --plan || ${bus_args[index]} == --agent-cmd ]]; then
+      index=$((index + 1))
+    else
+      kept+=("${bus_args[index]}")
+    fi
+  done
+  : > ".fake-delegate-$n"
+  while IFS= read -r line; do
+    printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delegate","arguments":%s}}\n' "$line" |
+      "$command" "${kept[@]}" >> ".fake-delegate-$n"
+  done < "$home/fake-requests/$1.jsonl"
+}
+
 deaf=false
 if [[ $action == deaf-* ]]; then
   deaf=true
@@ -1230,6 +1252,11 @@ case $action in
     # Asks for workers as the agent of this run does, through the agentbus server of the MCP configuration the daemon
     # wrote for the run: see `ask_worker`. The answers are in `.fake-delegate-N`, one line a call.
     ask_worker "${action#ask-worker:}"
+    result 'Asked for a worker.\nSTATUS: SLEEPING'
+    ;;
+  ask-worker-unplanned:*)
+    # Asks for workers as `ask-worker:NAME` does, without a plan to check the request against.
+    ask_worker_unplanned "${action#ask-worker-unplanned:}"
     result 'Asked for a worker.\nSTATUS: SLEEPING'
     ;;
   worker-investigation-integrate:*)
