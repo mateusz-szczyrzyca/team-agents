@@ -516,6 +516,7 @@ impl Owner {
             .collect();
         let sender: AgentName = super::teams::BUS_SENDER.parse()?;
         let result: Result<(), AgentBusError> = async {
+            self.trade_bus_records(team_id).await?;
             let on_bus = self.parts.bus.team_get(team_id).await?;
             if on_bus.lead.as_ref() == Some(&candidate) {
                 return Ok(());
@@ -552,4 +553,4 @@ impl Owner {
 mod tests;
 
 #[cfg(test)]
-mod bus_tests;
+pub(crate) mod bus_tests;
