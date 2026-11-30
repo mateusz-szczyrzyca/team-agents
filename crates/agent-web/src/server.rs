@@ -97,12 +97,34 @@ const ICONS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" hidden>
 /// Builds the dashboard routes that read the state of `home`; nothing is written to it.
 pub fn router_with_home(home: Home) -> Router {
     Router::new()
-        .route("/", get(async || ResponseHtml(layout(None))))
+        .route("/", get(current_teams_page))
+        .route("/fragment/current-teams", get(current_teams_fragment))
         .route("/static/{file}", get(async |path| static_file(path)))
         .route("/teams", get(teams_route))
         .route("/team/{id}", get(team_route))
         .fallback(async || not_found())
         .with_state(home)
+}
+
+/// The dashboard and its fragment use the same snapshot projection.
+async fn current_teams_page(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => {
+            let block = crate::current_teams::block(&home, &state).await;
+            page_response(StatusCode::OK, |html| {
+                html.trusted(&block);
+            })
+        }
+        Err(error) => state_unavailable(&error),
+    }
+}
+
+/// Only the block is returned to htmx, retaining its refresh attributes after replacement.
+async fn current_teams_fragment(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => ResponseHtml(crate::current_teams::block(&home, &state).await).into_response(),
+        Err(error) => state_unavailable(&error),
+    }
 }
 
 /// The list of the teams of the state of `home`.

@@ -80,7 +80,7 @@ fn activity(team: &Team) -> (u8, &'static str) {
             TaskStatus::Done => (4, "done"),
         })
         .min_by_key(|(rank, _)| *rank)
-        .map_or((4, "waiting"), |status| status)
+        .unwrap_or((4, "waiting"))
 }
 
 /// The most recently opened round, with its ID breaking equal timestamps deterministically.
@@ -94,12 +94,15 @@ fn pull<'a>(team: &'a Team, round: &'a Round) -> Option<&'a PullRequest> {
         return Some(pr);
     }
     match team.item(round.item()?)?.phase() {
-        ItemPhase::Pending | ItemPhase::InProgress { .. } => None,
-        ItemPhase::InReview { pr, .. } | ItemPhase::Fixing { pr, .. } | ItemPhase::Approved { pr, .. } => Some(pr),
-        ItemPhase::Done {
+        ItemPhase::InReview { pr, .. }
+        | ItemPhase::Fixing { pr, .. }
+        | ItemPhase::Approved { pr, .. }
+        | ItemPhase::Done {
             completion: Completion::Merged { pr, .. },
         } => Some(pr),
-        ItemPhase::Done {
+        ItemPhase::Pending
+        | ItemPhase::InProgress { .. }
+        | ItemPhase::Done {
             completion: Completion::Listed,
         } => None,
     }
@@ -145,6 +148,125 @@ fn render_row(html: &mut Html, row: &TeamRow<'_>) {
         }
     }
     html.raw("</li>");
+}
+
+/// Builds the block from state and optional read-only local facts.
+/// Missing, unreadable or invalid plans omit the step; unavailable origins or history omit links or draft labels.
+pub(crate) async fn block(home: &agent_runtime::store::Home, state: &agent_core::state::State) -> String {
+    let mut rows = Vec::new();
+    for team in state.teams().iter().filter(|team| !is_closed(team)) {
+        let mut row = TeamRow {
+            team,
+            step: None,
+            repo: None,
+            draft: DraftPull::Absent,
+        };
+        if let Some(round) = newest_round(team) {
+            row.step = plan_step(home, team, round).await;
+            if pull(team, round).is_some() {
+                row.repo = origin(home, team).await;
+                row.draft = recorded_draft(home, round).await;
+            }
+        }
+        rows.push(row);
+    }
+    render(&rows)
+}
+
+/// The solo task, or the uniquely assigned current holder; never a historical round participant.
+fn holder<'a>(team: &'a Team, round: &Round) -> Option<&'a Member> {
+    let roster = team.crew().roster();
+    if let Some((agent_core::kinds::Role::Solo, member)) = roster.first() {
+        return Some(member);
+    }
+    let assignee = team
+        .part_assignments()
+        .get(round.id())
+        .or_else(|| match team.item(round.item()?)?.phase() {
+            ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. } => Some(assignee),
+            ItemPhase::Pending | ItemPhase::InReview { .. } | ItemPhase::Approved { .. } | ItemPhase::Done { .. } => {
+                None
+            }
+        })?;
+    let mut candidates = roster
+        .into_iter()
+        .map(|(_, member)| member)
+        .filter(|member| member.agent().agent_name() == *assignee);
+    match (candidates.next(), candidates.next()) {
+        (Some(member), None) => Some(member),
+        (None, _) | (Some(_), Some(_)) => None,
+    }
+}
+
+/// Plans are optional snapshots outside the daemon cache, bounded like the existing task-list parser.
+async fn plan_step(home: &agent_runtime::store::Home, team: &Team, round: &Round) -> Option<String> {
+    use agent_core::plan::{PLAN_FILE, StepState, parse_plan};
+    let member = holder(team, round)?;
+    let path = home.worktree_dir(team.repo(), member.task()).join(PLAN_FILE);
+    let text = match agent_runtime::text_file::read_text_file(&path, agent_core::task_list::MAX_TASK_LIST_BYTES).await {
+        Ok(Some(file)) => file.text,
+        // Missing and unreadable plans both have the specified omitted-step presentation.
+        Ok(None) | Err(_) => return None,
+    };
+    let Ok(plan) = parse_plan(&text) else {
+        return None;
+    };
+    plan.steps()
+        .find(|step| matches!(step.state(), StepState::Todo | StepState::InHand))
+        .map(|step| format!("{} {}", step.id(), step.title()))
+}
+
+/// Local-only Git configuration lookup; any unavailable or unusable origin keeps the plain PR label.
+async fn origin(home: &agent_runtime::store::Home, team: &Team) -> Option<RepoSlug> {
+    use agent_runtime::git::{CommitIdentity, Git, GitLimits};
+    let lead = lead(team)?;
+    let path = home.worktree_dir(team.repo(), lead.task());
+    let Ok(dir) = path.to_str()?.parse::<agent_core::config::AbsolutePath>() else {
+        return None;
+    };
+    let identity = CommitIdentity::for_agent(&agent_core::config::GitIdentity::default(), &lead.agent().agent_name());
+    let limits = GitLimits {
+        local_timeout: std::time::Duration::from_secs(2),
+        ..GitLimits::default()
+    };
+    let Ok(url) = Git::new(dir, identity).with_limits(limits).origin_url().await else {
+        return None;
+    };
+    let Ok(repo) = RepoSlug::from_remote_url(&url) else {
+        return None;
+    };
+    Some(repo)
+}
+
+/// SQLite stays off the async runtime. Unavailable history, including a failed worker, means no draft label.
+async fn recorded_draft(home: &agent_runtime::store::Home, round: &Round) -> DraftPull {
+    use agent_core::history::Record;
+    let path = home.history_file();
+    let id = round.id().clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let reader = agent_runtime::history::Reader::open(&path)?;
+        let records = reader.round_records(&id)?;
+        Ok::<_, agent_runtime::history::ReadError>(agent_core::round_work::draft_pull(records.iter().filter_map(
+            |record| match &record.record {
+                Record::Event(event) => Some(&event.event),
+                Record::Team(_)
+                | Record::Round(_)
+                | Record::Run(_)
+                | Record::Launch(_)
+                | Record::Step(_)
+                | Record::RunEnd(_)
+                | Record::Changes(_)
+                | Record::Snapshot(_)
+                | Record::Session(_) => None,
+            },
+        )))
+    })
+    .await;
+    match result {
+        Ok(Ok(draft)) => draft,
+        // The dashboard still renders authoritative state when optional history is unavailable.
+        Ok(Err(_)) | Err(_) => DraftPull::Absent,
+    }
 }
 
 #[cfg(test)]
