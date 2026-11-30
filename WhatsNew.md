@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.189.0 — 30.11.2026
+## agent 0.189.0 — 30.11.2026 — PR #464
 
 ### Bug fixes
 - [agent] A worker's request that ended `done` no longer leaves its job to be looked at for ever. Before, after a restart of the daemon the finished job came back and, with its worktree gone, logged a `git_call_failed` (`checkpoint_look`) warning every minute. Now the job ends with a `run_ended` checkpoint when the workspace is released, and a job whose worktree is gone is dropped at its next look with one `checkpoint_failed` warning.
