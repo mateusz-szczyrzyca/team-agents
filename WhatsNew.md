@@ -9,10 +9,21 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.182.0 — 30.11.2026 — PR #441
+## agent 0.183.0 — 30.11.2026 — PR #441
 
 ### Bug fixes
 - [agent] Restarting the daemon preserves gate send-backs and holds, split refusals, asleep-team wake counts and merge refusals, so retries no longer start over and refused merges stay stopped.
+
+## agentbus — 30.11.2026 — PR #442
+
+### Bug fixes
+- [agentbus] `wait_for_message` for a teammate whose task failed, finished, was stopped, hung or was excluded no longer waits up to 600 s: it returns at once and says that member will not write.
+- [agentbus] `reserve` with `wait_seconds` answers `TAKEN` at once, naming the state, when the holder is such a teammate; the resource is never taken from it.
+
+## agent 0.182.0 · agent-core 0.175.0 · agent-runtime 0.149.0 — 30.11.2026 — PR #440
+
+### New features
+- [agent] [agent-core] [agent-runtime] `agent log --round` and `--team` tell how each run's process ended in its "ended:" line, for example `ended: reported DONE (exit code 2)` or `ended: stopped by the human (signal 15)`; a run that said `DONE` but exited with 2 now shows it. A run without a record of its exit, as in a history from before schema 42, is told as before.
 
 ## agent-runtime 0.148.0 — 30.11.2026 — PR #436
 

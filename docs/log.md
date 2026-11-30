@@ -414,6 +414,11 @@ with `request`, `worker`, `task`, `run` and `outcome`. The bus writes it at `war
 journal. The daemon emits late observations, stale pending results and settlement replay to tracing
 stderr/journal (replay at `info`). These diagnostics are not daemon history database events.
 
+The bus event `wait_ended_member_out` (`info`) reports that a `wait_for_message` or a `reserve` with a wait ended at
+once because the member waited for is out of its team (`done`, `stopped`, `hung` or `excluded`): `agent` is the caller,
+`team`, `from` the member (the sender, or the holder of the resource) and `state` its state. It is not a daemon history
+database event.
+
 The daemon also emits tracing diagnostics `worker_request_requeued` and `worker_request_returned` at `info`,
 with `request` and `run`, after replaying the bus update for an interruption. The first keeps the workspace
 for another execution; the second reports exhaustion of the three-return budget. Replaying startup repair may

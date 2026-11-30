@@ -704,8 +704,9 @@ func (s *Server) setStatus(status string) (string, *SetStatusError) {
 	return "Status set.", nil
 }
 
-// reserve (MCP reserve) takes a shared resource; with wait it polls until the resource is free. "TAKEN" is a
-// result, not an error: the agent decides what to do.
+// reserve (MCP reserve) takes a shared resource; with wait it polls until the resource is free, or until its holder,
+// a member of the caller's team, is out (memberIsOut): that holder will not release it, and it is never taken from
+// it. "TAKEN" is a result, not an error: the agent decides what to do.
 func (s *Server) reserve(res, note string, wait int) (string, *ReserveError) {
 	res = strings.TrimSpace(res)
 	if res == "" {
@@ -721,6 +722,9 @@ func (s *Server) reserve(res, note string, wait int) (string, *ReserveError) {
 	for {
 		var msg string
 		granted := false
+		var holder string
+		var holderState MemberState
+		holderOut := false
 		err := transact(s.bus, ReserveStorage, func(st *State) *ReserveError {
 			s.touch(st)
 			r, held := st.Reservations[res]
@@ -739,6 +743,13 @@ func (s *Server) reserve(res, note string, wait int) (string, *ReserveError) {
 				if r.Note != "" {
 					msg += ", purpose: " + r.Note
 				}
+				holder = r.Agent
+				if holderState, holderOut = s.outMember(st, holder); holderOut && wait > 0 {
+					msg += fmt.Sprintf(". Its task is %s, so it will not release it: do not wait for it, "+
+						"or tell your coordinator that you need it.", holderState)
+					return nil
+				}
+				holderOut = false
 				msg += ". You can message that agent or retry with wait_seconds."
 			}
 			return nil
@@ -746,7 +757,10 @@ func (s *Server) reserve(res, note string, wait int) (string, *ReserveError) {
 		if err != nil {
 			return "", err
 		}
-		if granted || !time.Now().Before(deadline) {
+		if holderOut {
+			logInfo(LogWaitEndedMemberOut, "agent", s.me, "team", s.team, "from", holder, "state", string(holderState))
+		}
+		if granted || holderOut || !time.Now().Before(deadline) {
 			return msg, nil
 		}
 		time.Sleep(pollInterval)
