@@ -143,12 +143,18 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
         return not_found();
     };
     match read_state(&home).await {
-        Ok(state) => match teams::team_body(&state, &id, machine_zone()) {
-            Some(body) => page_response(StatusCode::OK, |html| {
-                html.trusted(&body);
-            }),
-            None => not_found(),
-        },
+        Ok(state) => {
+            let Some(team) = state.team(&id) else {
+                return not_found();
+            };
+            let facts = teams::pr_facts(&home, team).await;
+            match teams::team_body_with(&state, &id, machine_zone(), teams::page_clock(), &facts) {
+                Some(body) => page_response(StatusCode::OK, |html| {
+                    html.trusted(&body);
+                }),
+                None => not_found(),
+            }
+        }
         Err(error) => state_unavailable(&error),
     }
 }

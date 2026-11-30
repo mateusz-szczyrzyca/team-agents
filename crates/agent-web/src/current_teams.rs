@@ -63,12 +63,12 @@ fn activity(team: &Team) -> (u8, &'static str) {
 }
 
 /// The most recently opened round, with its ID breaking equal timestamps deterministically.
-fn newest_round(team: &Team) -> Option<&Round> {
+pub(crate) fn newest_round(team: &Team) -> Option<&Round> {
     team.open_rounds().max_by_key(|round| (round.opened_at(), round.id()))
 }
 
 /// The pull shown for a split part, delivery claim or ordinary item.
-fn pull<'a>(team: &'a Team, round: &'a Round) -> Option<&'a PullRequest> {
+pub(crate) fn pull<'a>(team: &'a Team, round: &'a Round) -> Option<&'a PullRequest> {
     if let Some(pr) = round.part_pull_request().or_else(|| round.delivered_by()) {
         return Some(pr);
     }
@@ -196,7 +196,7 @@ async fn plan_step(home: &agent_runtime::store::Home, team: &Team, round: &Round
 }
 
 /// Local-only Git configuration lookup; any unavailable or unusable origin keeps the plain PR label.
-async fn origin(home: &agent_runtime::store::Home, team: &Team) -> Option<RepoSlug> {
+pub(crate) async fn origin(home: &agent_runtime::store::Home, team: &Team) -> Option<RepoSlug> {
     use agent_runtime::git::{CommitIdentity, Git, GitLimits};
     let lead = lead(team)?;
     let path = home.worktree_dir(team.repo(), lead.task());
@@ -218,7 +218,7 @@ async fn origin(home: &agent_runtime::store::Home, team: &Team) -> Option<RepoSl
 }
 
 /// SQLite stays off the async runtime. Unavailable history, including a failed worker, means no draft label.
-async fn recorded_draft(home: &agent_runtime::store::Home, round: &Round) -> DraftPull {
+pub(crate) async fn recorded_draft(home: &agent_runtime::store::Home, round: &Round) -> DraftPull {
     use agent_core::history::Record;
     let path = home.history_file();
     let id = round.id().clone();

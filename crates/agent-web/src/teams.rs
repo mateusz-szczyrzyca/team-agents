@@ -7,12 +7,14 @@ use std::collections::BTreeSet;
 use agent_core::ids::TeamId;
 use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
+use agent_core::round_work::DraftPull;
 use agent_core::state::{Completion, Member, Round, RoundLife, State, Team, Timestamp};
 use agent_core::state::{ItemPhase, ItemProgress, PrNumber};
 use agent_core::status::{ItemStatus, TaskStatus};
 use agent_core::task_list::Item;
 
 use crate::closed::is_closed;
+use crate::current_teams::{newest_round, pull};
 use crate::html::Html;
 use crate::when::shown;
 use agent_runtime::clock::SystemClock;
@@ -61,7 +63,7 @@ fn ordered(state: &State) -> Vec<&Team> {
 
 /// The moment the page is built, read from the system clock. `None` when the clock cannot be read: the times are then
 /// shown in full, as [`shown`] specifies.
-fn page_clock() -> Option<Timestamp> {
+pub(crate) fn page_clock() -> Option<Timestamp> {
     Timestamp::now(&SystemClock).ok()
 }
 
@@ -93,26 +95,28 @@ fn team_row(html: &mut Html, team: &Team, zone: Zone, now: Option<Timestamp>) {
         .attr(team.id().as_str())
         .raw("\" data-state=\"")
         .raw(if closed { "closed" } else { "open" })
-        .raw("\"><td><a href=\"/team/")
+        .raw("\"><td data-label=\"Team\"><a href=\"/team/")
         .attr(team.id().as_str())
         .raw("\">")
         .text(team.id().as_str())
-        .raw("</a></td><td>")
+        .raw("</a></td><td data-label=\"Repository\">")
         .text(team.repo().as_str())
-        .raw("</td><td>");
+        .raw("</td><td data-label=\"State\"><span data-team-state=\"")
+        .raw(if closed { "closed\">closed" } else { "open\">open" })
+        .raw("</span> ");
     activity(html, busiest(team));
-    html.raw("</td><td>");
+    html.raw("</td><td data-label=\"Items\"><div>");
     item_counts(html, team);
-    html.raw("</td><td>");
-    match team.rounds().iter().find(|round| round.is_open()) {
+    html.raw("</div></td><td data-label=\"Open round\">");
+    match newest_round(team) {
         Some(round) => round_link(html, round.id().as_str()),
         None => {
             html.raw("none");
         }
     }
-    html.raw("</td><td>");
+    html.raw("</td><td data-label=\"Members\"><div>");
     member_links(html, team);
-    html.raw("</td><td>")
+    html.raw("</div></td><td data-label=\"Created\">")
         .text(&shown(zone, team.created_at(), now))
         .raw("</td></tr>");
 }
@@ -197,6 +201,30 @@ impl PrFacts {
     }
 }
 
+/// The GitHub facts of the pull requests of `team`: the repository of its origin and which of its open rounds' pull
+/// requests are drafts. Nothing is read when the team has no pull request; whatever cannot be read leaves the plain
+/// label, as the dashboard block of the current teams does.
+pub(crate) async fn pr_facts(home: &agent_runtime::store::Home, team: &Team) -> PrFacts {
+    let in_a_round = team.rounds().iter().any(|round| pull(team, round).is_some());
+    let in_an_item = team.task_list().list().items().any(|item| {
+        team.item(item.id)
+            .is_some_and(|progress| pull_request(progress.phase()).is_some())
+    });
+    if !in_a_round && !in_an_item {
+        return PrFacts::default();
+    }
+    let repo = crate::current_teams::origin(home, team).await;
+    let mut drafts = Vec::new();
+    for round in team.open_rounds() {
+        if let Some(pr) = pull(team, round)
+            && crate::current_teams::recorded_draft(home, round).await == DraftPull::Open
+        {
+            drafts.push(pr.number);
+        }
+    }
+    PrFacts::new(repo, drafts)
+}
+
 /// The HTML of one team at the moment `now`, with the GitHub facts of its pull requests, or `None` when the state has
 /// no team with `id`.
 pub(crate) fn team_body_with(
@@ -206,17 +234,6 @@ pub(crate) fn team_body_with(
     now: Option<Timestamp>,
     facts: &PrFacts,
 ) -> Option<String> {
-    let _ = facts;
-    team_body_at(state, id, zone, now)
-}
-
-/// The HTML of one team, built now, or `None` when the state has no team with `id`.
-pub(crate) fn team_body(state: &State, id: &TeamId, zone: Zone) -> Option<String> {
-    team_body_at(state, id, zone, page_clock())
-}
-
-/// The HTML of one team at the moment `now`, or `None` when the state has no team with `id`.
-pub(crate) fn team_body_at(state: &State, id: &TeamId, zone: Zone, now: Option<Timestamp>) -> Option<String> {
     let team = state.team(id)?;
     let mut html = Html::new();
     html.raw("<section data-team-page=\"")
@@ -229,23 +246,36 @@ pub(crate) fn team_body_at(state: &State, id: &TeamId, zone: Zone, now: Option<T
         .text(&shown(zone, team.created_at(), now))
         .raw(", ")
         .raw(if is_closed(team) { "closed" } else { "open" })
-        .raw("</p><h2>People</h2><table id=\"crew\"><tbody>");
+        .raw("</p><h2>People</h2><table id=\"crew\"><thead><tr><th>Name</th><th>Role</th><th>Task</th><th>Status</th></tr></thead><tbody>");
     for (role, member) in team.crew().roster() {
         crew_row(&mut html, role, member);
     }
     for reviewer in team.reviewers() {
         crew_row(&mut html, Role::Reviewer, reviewer);
     }
-    html.raw("</tbody></table><h2>Items</h2><table id=\"items\"><tbody>");
+    html.raw("</tbody></table><h2>Items</h2><table id=\"items\"><thead><tr><th>Item</th><th>Title</th><th>Status</th><th>Plan</th><th>Pull request</th></tr></thead><tbody>");
     for item in team.task_list().list().items() {
-        item_row(&mut html, item, team.item(item.id));
+        item_row(&mut html, item, team.item(item.id), facts);
     }
-    html.raw("</tbody></table><h2>Rounds</h2><table id=\"round-list\"><tbody>");
+    html.raw("</tbody></table><h2>Rounds</h2><table id=\"round-list\"><thead><tr><th>Round</th><th>Item</th><th>State</th><th>Pull request</th><th>Opened</th></tr></thead><tbody>");
     for round in team.rounds() {
-        round_row(&mut html, round, zone, now);
+        round_row(&mut html, team, round, zone, now, facts);
     }
     html.raw("</tbody></table></section>");
     Some(html.finish())
+}
+
+/// The HTML of one team at the moment `now` with plain pull request labels, or `None` when the state has no team with
+/// `id`.
+#[cfg(test)]
+pub(crate) fn team_body_at(state: &State, id: &TeamId, zone: Zone, now: Option<Timestamp>) -> Option<String> {
+    team_body_with(state, id, zone, now, &PrFacts::default())
+}
+
+/// The HTML of one team, built now, with plain pull request labels, or `None` when the state has no team with `id`.
+#[cfg(test)]
+pub(crate) fn team_body(state: &State, id: &TeamId, zone: Zone) -> Option<String> {
+    team_body_at(state, id, zone, page_clock())
 }
 
 /// Writes one person of a team: its link to the model, its role, its task and its status.
@@ -253,17 +283,17 @@ fn crew_row(html: &mut Html, role: Role, member: &Member) {
     let name = member.agent().name();
     html.raw("<tr data-member=\"")
         .attr(name)
-        .raw("\"><td><a href=\"/model/")
+        .raw("\"><td data-label=\"Name\"><a href=\"/model/")
         .attr(name)
         .raw("\">")
         .text(name)
-        .raw("</a></td><td>")
+        .raw("</a></td><td data-label=\"Role\">")
         .text(role_label(role))
-        .raw("</td><td><a href=\"/task/")
+        .raw("</td><td data-label=\"Task\"><a href=\"/task/")
         .attr(member.task().as_str())
         .raw("\">")
         .text(member.task().as_str())
-        .raw("</a></td><td><span data-activity=\"")
+        .raw("</a></td><td data-label=\"Status\"><span data-activity=\"")
         .attr(member.status().as_str())
         .raw("\">")
         .text(member.status().as_str())
@@ -283,24 +313,24 @@ fn role_label(role: Role) -> &'static str {
 }
 
 /// Writes one item of the task list: its status, its plan and its pull request when it has one.
-fn item_row(html: &mut Html, item: &Item, progress: Option<&ItemProgress>) {
+fn item_row(html: &mut Html, item: &Item, progress: Option<&ItemProgress>, facts: &PrFacts) {
     let id = item.id.to_string();
     let status = progress.map_or(ItemStatus::Pending, ItemProgress::status);
     html.raw("<tr data-item=\"")
         .attr(&id)
         .raw("\" data-status=\"")
         .attr(status.as_str())
-        .raw("\"><td>")
+        .raw("\"><td data-label=\"Item\">")
         .text(&id)
-        .raw("</td><td>")
+        .raw("</td><td data-label=\"Title\">")
         .text(&item.title)
-        .raw("</td><td>")
+        .raw("</td><td data-label=\"Status\">")
         .text(status.as_str())
-        .raw("</td><td class=\"plan\">")
+        .raw("</td><td data-label=\"Plan\" class=\"plan\">")
         .text(&item.description)
-        .raw("</td><td>");
+        .raw("</td><td data-label=\"Pull request\">");
     if let Some(pr) = progress.and_then(|progress| pull_request(progress.phase())) {
-        html.raw("PR ").text(&format!("#{}", pr.number));
+        pull_request_label(html, pr.number, facts);
     }
     html.raw("</td></tr>");
 }
@@ -317,11 +347,34 @@ fn pull_request(phase: &ItemPhase) -> Option<&agent_core::state::PullRequest> {
     }
 }
 
-/// Writes one round of a team: its link, its item, its state and when it was opened.
-fn round_row(html: &mut Html, round: &Round, zone: Zone, now: Option<Timestamp>) {
-    html.raw("<tr data-round=\"").attr(round.id().as_str()).raw("\"><td>");
+/// Writes `PR #<n>`: a link to the pull request on GitHub when the repository is known, plain text otherwise, and
+/// `(draft)` after it when the history says the pull request is a draft.
+fn pull_request_label(html: &mut Html, number: PrNumber, facts: &PrFacts) {
+    let label = format!("PR #{number}");
+    match &facts.repo {
+        Some(repo) => {
+            html.raw("<a href=\"")
+                .attr(&format!("https://github.com/{repo}/pull/{number}"))
+                .raw("\">")
+                .text(&label)
+                .raw("</a>");
+        }
+        None => {
+            html.text(&label);
+        }
+    }
+    if facts.drafts.contains(&number) {
+        html.raw(" (draft)");
+    }
+}
+
+/// Writes one round of a team: its link, its item, its state, its pull request and when it was opened.
+fn round_row(html: &mut Html, team: &Team, round: &Round, zone: Zone, now: Option<Timestamp>, facts: &PrFacts) {
+    html.raw("<tr data-round=\"")
+        .attr(round.id().as_str())
+        .raw("\"><td data-label=\"Round\">");
     round_link(html, round.id().as_str());
-    html.raw("</td><td>");
+    html.raw("</td><td data-label=\"Item\">");
     match round.item() {
         Some(item) => {
             html.text(&item.to_string());
@@ -330,7 +383,7 @@ fn round_row(html: &mut Html, round: &Round, zone: Zone, now: Option<Timestamp>)
             html.raw("whole list");
         }
     }
-    html.raw("</td><td>");
+    html.raw("</td><td data-label=\"State\">");
     match round.life() {
         RoundLife::Open => {
             html.raw("open");
@@ -339,18 +392,16 @@ fn round_row(html: &mut Html, round: &Round, zone: Zone, now: Option<Timestamp>)
             html.raw("closed, ").text(how.as_str());
         }
     }
-    html.raw("</td><td>");
-    // The pull request that delivers the round, or a split part's merged PR; the link to GitHub follows with the
-    // repository slug of the team (the `(draft)` mark too).
-    match round.delivered_by().or(round.part_pull_request()) {
-        Some(pr) => {
-            html.raw("PR ").text(&format!("#{}", pr.number));
-        }
+    html.raw("</td><td data-label=\"Pull request\">");
+    // The pull request of the round: its delivery, a split part's, or the one its item carries, as `agent log --round`
+    // resolves it.
+    match pull(team, round) {
+        Some(pr) => pull_request_label(html, pr.number, facts),
         None => {
             html.raw("local only");
         }
     }
-    html.raw("</td><td>")
+    html.raw("</td><td data-label=\"Opened\">")
         .text(&shown(zone, round.opened_at(), now))
         .raw("</td></tr>");
 }
