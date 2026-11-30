@@ -9,11 +9,16 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-core 0.179.0 — 30.11.2026 — PR #(to be numbered when opened)
+## agent-core 0.180.0 — 30.11.2026 — PR #461
 
 ### Enhancements
 - [agent-core] A team's state records each share of its items' `Share:` lines as waiting, given, answered, returned or dropped, and moves it only along the allowed transitions. Nothing is handed to members yet.
 - [agent-core] **Action:** a state with shares cannot be read by an older version of `agent`; keep a backup of the state file before a downgrade. A state without shares reads as before.
+
+## agent 0.187.0 · agent-core 0.179.0 — 30.11.2026 — PR #459
+
+### Bug fixes
+- [agent] [agent-core] A request to a worker for a step whose check is `reviewer` is now refused (`CheckRefused`, "step 1.2 is checked by the reviewer: do it yourself"), also when the request brings a command check of its own. Before, the worker took a step that only a reviewer can judge.
 
 ## agent-core 0.178.0 — 30.11.2026 — PR #456
 

@@ -401,7 +401,7 @@ field; keep a pre-upgrade state backup if a downgrade is needed.
 | `crew` | object | see below |
 | `reviewers` | list | the investigators that review the team's pull requests, each with its task; absent = none |
 
-#### Shares (optional, absent in a state written before agent-core 0.179.0)
+#### Shares (optional, absent in a state written before agent-core 0.180.0)
 
 `shares` is a list of share records, one for each share of an item's `Share:` lines that the team has opened. A
 state written before the field has none, and an empty list is not written. Each record is `{"id": "2.1#2",
