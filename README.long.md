@@ -376,8 +376,19 @@ for a later version and does not restrict access. Only expose it to people who m
 The start page contains an empty dashboard area and the menu: Dashboard, Teams, Tasks, Rounds, Models,
 Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
 Pages other than Dashboard return 404 with the menu and `This page comes in a later item`.
-There are no lists or sorting yet. Responsive navigation and live views arrive in later items.
-JavaScript is vendored and embedded; assets have versioned URLs and a one-day cache lifetime.
+There are no lists or sorting yet; live views arrive in later items.
+On screens at least 1024 pixels wide the menu stays open. Its fold button leaves an icon rail,
+and the browser remembers that choice. On smaller screens, use the hamburger in the top bar;
+a menu link, a tap on the backdrop or Escape closes it. Rotation reflows the layout without a reload.
+The dashboard follows the system's light or dark appearance, respects screen safe areas, and displays
+table rows as cards below 640 pixels. Menu controls work independently of htmx.
+JavaScript is embedded; assets have versioned URLs and a one-day cache lifetime.
+
+For browser checks, run `make web-e2e` with Node 22 or newer and Chromium installed (`node` and `chromium`
+on `PATH`). No npm packages are needed. The runner uses a temporary home and browser profile, holds the
+test lock, checks phone portrait, phone landscape and desktop layouts, and saves each page at each size
+under `build/web-e2e/`. It prints `ok` or `FAIL` for each check; missing prerequisites report exit 75
+from the invoked command.
 
 ## What the daemon does
 

@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.110.0 — 30.11.2026
+
+### Enhancements
+- [agent-web] The dashboard menu folds to an icon rail on desktop and opens from a hamburger on phones, remembering the desktop choice. Pages reflow on rotation, follow the system's dark appearance and show small-screen tables as cards.
+
 ## agent-web 0.109.0 — 30.11.2026
 
 ### New features
