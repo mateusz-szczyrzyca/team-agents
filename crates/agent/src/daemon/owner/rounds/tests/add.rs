@@ -6,6 +6,7 @@ use agent_core::config::{AbsolutePath, Program};
 use agent_core::ids::{AgentName, TaskId};
 use agent_core::log::{LogEvent, LogLevel};
 use agent_core::protocol::{AddRequest, Client, Command, FailureKind, Reply, SwapRequest};
+use agent_core::protocol::{ControlRequest, Target};
 use agent_core::state::{ItemPhase, MergeMode, State};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{AgentBus, BusTier, MemberState, NewMember};
@@ -619,4 +620,405 @@ fn bus_messages(rig: &Rig) -> Vec<serde_json::Value> {
     text.lines()
         .map(|line| serde_json::from_str(line).expect("a bus message is one JSON object per line"))
         .collect()
+}
+
+// Rule: a closed round refuses `agent add` with its line, before the agent is checked: an unknown agent gets the same
+// line as a known one.
+#[tokio::test]
+async fn a_closed_round_is_refused_with_its_line_before_the_agent_is_checked() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            normal("glm-1", "work"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (team, _) = rig
+        .run(&["claude-1"], ONE, MergeMode::Autopilot, Some("claude-1"))
+        .await;
+    let state = rig
+        .state_where("the round of claude-1 to be closed", |state| {
+            state
+                .team(&team)
+                .is_some_and(|team| team.rounds().iter().all(|round| !round.is_open()))
+        })
+        .await;
+    let round = round_of(&state);
+
+    let mut answers = Vec::new();
+    for agent in ["nobody-1", "glm-1"] {
+        answers.push(refusal(
+            ask(
+                &rig,
+                Command::Add(AddRequest {
+                    round: round.clone(),
+                    agent: agent.parse().unwrap(),
+                }),
+            )
+            .await,
+        ));
+    }
+    rig.stop().await.unwrap();
+
+    for (kind, message) in answers {
+        assert_eq!(kind, FailureKind::Conflict);
+        assert_eq!(message, format!("{round} is closed: add an agent to an open round"));
+    }
+}
+
+// Rule: a team a human stopped is refused as a closed round: the stop abandons the round before the agent is checked, so
+// the round line comes first. The line of a stopped team is not reached through a stop, since the stop closes the round.
+#[tokio::test]
+async fn a_stopped_team_is_refused_as_its_closed_round() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("glm-1", "work"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Running).await;
+    let reply = ask(
+        &rig,
+        Command::Stop(ControlRequest {
+            target: Target::Team(team.clone()),
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    rig.status_is(&tasks[0], TaskStatus::Stopped).await;
+    let round = round_of(&rig.state());
+
+    let answer = refusal(
+        ask(
+            &rig,
+            Command::Add(AddRequest {
+                round: round.clone(),
+                agent: "glm-1".parse().unwrap(),
+            }),
+        )
+        .await,
+    );
+    rig.stop().await.unwrap();
+    assert_eq!(
+        answer,
+        (
+            FailureKind::Conflict,
+            format!("{round} is closed: add an agent to an open round")
+        )
+    );
+}
+
+// Rule: a paused team refuses `agent add` with its line.
+#[tokio::test]
+async fn a_paused_team_is_refused_with_its_line() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("glm-1", "work"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Running).await;
+    let reply = ask(
+        &rig,
+        Command::Pause(ControlRequest {
+            target: Target::Team(team.clone()),
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    rig.status_is(&tasks[0], TaskStatus::Paused).await;
+    let round = round_of(&rig.state());
+
+    let answer = refusal(
+        ask(
+            &rig,
+            Command::Add(AddRequest {
+                round,
+                agent: "glm-1".parse().unwrap(),
+            }),
+        )
+        .await,
+    );
+    rig.stop().await.unwrap();
+    assert_eq!(
+        answer,
+        (FailureKind::Conflict, format!("{team} is paused: unpause it first"))
+    );
+}
+
+// Rule: a worker of `[tiers] workers` is refused with its line: workers serve every team through `delegate`.
+#[tokio::test]
+async fn a_worker_is_refused_with_its_line() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("worker-1", "work"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    let text = config.replace(
+        "normal = [\"claude-1\", \"worker-1\"]",
+        "normal = [\"claude-1\"]\nworkers = [\"worker-1\"]",
+    );
+    assert_ne!(text, config, "the worker is listed in the configuration");
+    std::fs::write(rig.home.config_file(), text).unwrap();
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Running).await;
+    let round = round_of(&rig.state());
+
+    let answer = refusal(
+        ask(
+            &rig,
+            Command::Add(AddRequest {
+                round,
+                agent: "worker-1".parse().unwrap(),
+            }),
+        )
+        .await,
+    );
+    rig.stop().await.unwrap();
+    assert_eq!(
+        answer,
+        (
+            FailureKind::Invalid,
+            "worker-1 is a worker of [tiers] workers: workers serve every team through delegate".to_owned()
+        )
+    );
+}
+
+// Rule: the kinds of the refusals that two running teams reach are the kinds of their lines: a missing round is not
+// found, an unknown or worker agent is invalid, and a conflict with a team is a conflict.
+#[tokio::test]
+async fn refusals_of_add_carry_their_kinds() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("glm-1", "hold"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (team_a, tasks_a) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks_a[0], TaskStatus::Running).await;
+    let (team_b, tasks_b) = rig.run(&["glm-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks_b[0], TaskStatus::Running).await;
+    let state = rig.state();
+    let round_b = state.team(&team_b).unwrap().rounds()[0].id().clone();
+
+    let cases = [
+        (
+            "round-20261120-144101-r7q2",
+            "glm-1",
+            FailureKind::NotFound,
+            "unknown round round-20261120-144101-r7q2".to_owned(),
+        ),
+        (
+            round_b.as_str(),
+            "nobody-1",
+            FailureKind::Invalid,
+            "unknown agent nobody-1: it is not in agents.toml".to_owned(),
+        ),
+        (
+            round_b.as_str(),
+            "glm-1",
+            FailureKind::Conflict,
+            format!("glm-1 is already in {team_b} as {}", tasks_b[0]),
+        ),
+        (
+            round_b.as_str(),
+            "claude-1",
+            FailureKind::Conflict,
+            format!("claude-1 holds {} in {team_a}: add it when that team ends", tasks_a[0]),
+        ),
+    ];
+    let mut answers = Vec::new();
+    for (round, agent, _, _) in &cases {
+        answers.push(refusal(
+            ask(
+                &rig,
+                Command::Add(AddRequest {
+                    round: round.parse().unwrap(),
+                    agent: agent.parse().unwrap(),
+                }),
+            )
+            .await,
+        ));
+    }
+    rig.stop().await.unwrap();
+
+    for ((_, _, kind, message), answer) in cases.into_iter().zip(answers) {
+        assert_eq!(answer, (kind, message));
+    }
+}
+
+// Rule: a refused add that the bus turns down changes no record of the crews, and logs no member_added decision or
+// team change; the crews are compared as typed values, not as their text.
+#[tokio::test]
+async fn a_refused_add_keeps_every_crew_record_and_logs_no_member_added() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("glm-1", "hold"),
+            normal("claude-9", "work"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    configure(&rig, "\n[log]\nlevel = \"debug\"\n");
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(&["claude-1", "glm-1"], PARALLEL, MergeMode::Autopilot, Some("claude-1"))
+        .await;
+    rig.status_is(&tasks[0], TaskStatus::Running).await;
+    rig.status_is(&tasks[1], TaskStatus::Running).await;
+    let round = round_of(&rig.state());
+    let agent: AgentName = "claude-9".parse().unwrap();
+    let invented = TaskId::from_str("task-20261120-144101-w3xk").unwrap();
+    let bus = AgentBus::new(
+        Program::from_str(crate::daemon::owner::fixture::agentbus_binary().to_str().unwrap()).unwrap(),
+        AbsolutePath::from_str(rig.home.root().to_str().unwrap()).unwrap(),
+    );
+    bus.team_add(
+        &team,
+        &agent,
+        &NewMember {
+            task: invented.clone(),
+            branch: task_branch(&agent, &invented).unwrap(),
+            worktree: AbsolutePath::from_str(rig.home.root().join("bus-only-2").to_str().unwrap()).unwrap(),
+            tier: BusTier::Normal,
+            state: MemberState::Active,
+            provider: Some("claude".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    let crews_before: Vec<_> = rig.state().teams().iter().map(|team| team.crew().clone()).collect();
+
+    let (kind, message) = refusal(
+        ask(
+            &rig,
+            Command::Add(AddRequest {
+                round,
+                agent: agent.clone(),
+            }),
+        )
+        .await,
+    );
+    let crews_after: Vec<_> = rig.state().teams().iter().map(|team| team.crew().clone()).collect();
+    rig.stop().await.unwrap();
+
+    assert_eq!(kind, FailureKind::Internal);
+    assert!(
+        message.starts_with(&format!("the bus did not add claude-9 to {team}")),
+        "{message}"
+    );
+    assert_eq!(crews_after, crews_before, "every crew record is as it was");
+
+    let reader = Reader::open(&rig.home.history_file()).unwrap();
+    let logs = reader.daemon_logs().unwrap();
+    assert!(
+        !logs.iter().any(|row| {
+            (row.event() == LogEvent::TeamChanged
+                && row.fields().get("change").and_then(|v| v.as_str()) == Some("member_added"))
+                || (row.event() == LogEvent::DecisionTaken
+                    && row.fields().get("decision").and_then(|v| v.as_str()) == Some("member_added"))
+        }),
+        "a refused add logs no member_added"
+    );
+}
+
+// Rule: an investigator that reviews a pull request of another team is refused with the line of its run: a reviewer is
+// not in the crew, so the other-team check does not catch it, and the run check does.
+#[tokio::test]
+async fn an_investigator_in_a_review_run_is_refused_with_its_line() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-2", "work"),
+            normal("glm-1", "hold"),
+            investigator("inv-r1", "hold"),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (review_team, _) = rig
+        .run(&["claude-2"], ONE, MergeMode::Autopilot, Some("claude-2"))
+        .await;
+    let state = rig
+        .state_where("two reviewers to be on the review of claude-2", |state| {
+            state.team(&review_team).is_some_and(|team| team.reviewers().len() == 2)
+        })
+        .await;
+    let reviewer = state
+        .team(&review_team)
+        .unwrap()
+        .reviewers()
+        .iter()
+        .find(|member| member.agent().name() == "inv-r1")
+        .expect("inv-r1 reviews the item")
+        .task()
+        .clone();
+    rig.status_is(&reviewer, TaskStatus::Running).await;
+    let (open_team, _) = rig.run(&["glm-1"], ONE, MergeMode::Autopilot, None).await;
+    let round = round_of_team(&rig.state(), &open_team);
+
+    let answer = refusal(
+        ask(
+            &rig,
+            Command::Add(AddRequest {
+                round,
+                agent: "inv-r1".parse().unwrap(),
+            }),
+        )
+        .await,
+    );
+    rig.stop().await.unwrap();
+    assert_eq!(
+        answer,
+        (
+            FailureKind::Conflict,
+            format!("inv-r1 runs {reviewer} now: add it when it is free")
+        )
+    );
+}
+
+/// The open round of team `team` of `state`.
+fn round_of_team(state: &State, team: &agent_core::ids::TeamId) -> agent_core::ids::RoundId {
+    state.team(team).unwrap().rounds()[0].id().clone()
 }
