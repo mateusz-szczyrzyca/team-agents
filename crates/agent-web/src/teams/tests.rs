@@ -97,13 +97,13 @@ fn the_team_page_shows_the_plan_of_each_item() {
 }
 
 /// The page clock of the time tests: the day after the fixture teams were created, at eight in the morning UTC.
-fn next_day() -> Option<Timestamp> {
-    Some(moment("2026-11-12T08:00:00Z"))
+fn next_day() -> Timestamp {
+    moment("2026-11-12T08:00:00Z")
 }
 
 /// The page clock of a time test on the day the fixture teams were created, late in the evening UTC.
-fn same_day() -> Option<Timestamp> {
-    Some(moment("2026-11-11T23:00:00Z"))
+fn same_day() -> Timestamp {
+    moment("2026-11-11T23:00:00Z")
 }
 
 /// A moment written in RFC 3339, as the state writes it.
@@ -118,7 +118,7 @@ fn utc() -> Zone {
 
 #[test]
 fn a_team_created_on_an_earlier_day_shows_its_full_creation_time_in_the_list() {
-    let body = teams_body_at(&fixture(), utc(), next_day());
+    let body = teams_body_at(&fixture(), utc(), Some(next_day()));
     assert!(
         body.contains(">2026-11-11 19:30:00</td>"),
         "the creation time of the open team is missing"
@@ -127,7 +127,7 @@ fn a_team_created_on_an_earlier_day_shows_its_full_creation_time_in_the_list() {
 
 #[test]
 fn a_team_created_today_shows_only_the_clock_in_the_list() {
-    let body = teams_body_at(&fixture(), utc(), same_day());
+    let body = teams_body_at(&fixture(), utc(), Some(same_day()));
     assert!(
         body.contains(">19:30:00</td>"),
         "the creation time of today is not the clock"
@@ -141,12 +141,12 @@ fn a_team_created_today_shows_only_the_clock_in_the_list() {
 #[test]
 fn the_team_page_shows_the_creation_time_by_the_same_rule() {
     let id = TeamId::from_str(OPEN).expect("fixture team ID is valid");
-    let today = team_body_at(&fixture(), &id, utc(), same_day()).expect("fixture team exists");
+    let today = team_body_at(&fixture(), &id, utc(), Some(same_day())).expect("fixture team exists");
     assert!(
         today.contains("created 19:30:00,"),
         "the page does not show today's clock"
     );
-    let earlier = team_body_at(&fixture(), &id, utc(), next_day()).expect("fixture team exists");
+    let earlier = team_body_at(&fixture(), &id, utc(), Some(next_day())).expect("fixture team exists");
     assert!(
         earlier.contains("created 2026-11-11 19:30:00,"),
         "the page does not show the full date"
@@ -162,15 +162,16 @@ fn round_row<'a>(body: &'a str, round: &str) -> &'a str {
     let start = body
         .find(&format!("data-round=\"{round}\""))
         .expect("the round has a row");
-    let rest = &body[start..];
-    &rest[..rest.find("</tr>").expect("the row ends")]
+    let rest = body.get(start..).expect("a match starts on a character boundary");
+    let end = rest.find("</tr>").expect("the row ends");
+    rest.get(..end).expect("the row ends on a character boundary")
 }
 
 #[test]
 fn a_round_shows_the_pull_request_that_delivers_it_and_local_only_without_one() {
     let state = State::from_json(DELIVERED).expect("fixture is a valid state");
     let id = TeamId::from_str(OPEN).expect("fixture team ID is valid");
-    let body = team_body_at(&state, &id, utc(), same_day()).expect("fixture team exists");
+    let body = team_body_at(&state, &id, utc(), Some(same_day())).expect("fixture team exists");
     assert!(round_row(&body, "round-20261111-194000-c8k1").contains("PR #82"));
     assert!(round_row(&body, "round-20261111-193900-p7w3").contains("local only"));
 }
