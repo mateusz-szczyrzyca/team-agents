@@ -161,6 +161,8 @@ pub enum LogEvent {
     HistoryRecordIncomplete,
     /// A team is started or closed.
     TeamChanged,
+    /// The daemon repaired the crossed task bindings of two team members.
+    MembersTraded,
     /// A team was removed, with its preserved bundle and released bytes.
     TeamRemoved,
     /// A round is opened or closed.
@@ -333,6 +335,7 @@ impl LogEvent {
             | Self::HistoryRecordIncomplete => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
+            | Self::MembersTraded
             | Self::FindingsShown
             | Self::RunNoToolRetry
             | Self::TeamRemoved

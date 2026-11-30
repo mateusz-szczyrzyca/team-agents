@@ -928,3 +928,6 @@ you need to return to an older daemon.
 History version 40 admits `investigation_undelivered` (warn). Its forward-only migration preserves log IDs, round
 links, search entries and cursors. Older daemons refuse the upgraded history; keep a backup before upgrading if
 you need to return to an older daemon.
+
+History version 41 admits `members_traded` (info). Its forward-only migration preserves log IDs, round
+links, search entries and cursors while allowing the daemon to record repaired bus task bindings.

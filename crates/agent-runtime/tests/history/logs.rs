@@ -973,3 +973,76 @@ fn a_version_39_history_migrates_and_records_investigation_undelivered_at_warn()
         .unwrap();
     assert_eq!(links, 1);
 }
+
+#[test]
+fn a_version_40_history_migrates_and_records_members_traded_at_info() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let before: Vec<_> = MIGRATIONS
+        .iter()
+        .copied()
+        .filter(|migration| migration.version <= 40)
+        .collect();
+    let mut old = HistoryDb::open_with(&path, &before, roomy()).unwrap();
+    old.write_logs(&[LogRecord {
+        at: at(1, 0),
+        module: "agent::daemon".to_owned(),
+        event: LogEvent::PublishSkipped,
+        team: Some(LogTeamScope::new(team_a(), [round_a(1)])),
+        task: Some(LogTaskScope::new(task_a(), None)),
+        message: "kept from version 40 — résumé".to_owned(),
+        fields: BTreeMap::new(),
+        cut: Cut::default(),
+    }])
+    .unwrap();
+    drop(old);
+    let opened = HistoryDb::open(&path, roomy()).unwrap();
+    drop(opened);
+    let raw = Connection::open(&path).unwrap();
+    let inserted = raw.execute("INSERT INTO daemon_logs (first_at, at, level, module, event, message, fields, count, cut) SELECT first_at, at, 'info', module, 'members_traded', 'repaired bindings', '{}', 1, '' FROM daemon_logs WHERE id = 1", []);
+    assert!(matches!(inserted, Ok(1)), "{inserted:?}");
+    let logs: Vec<(i64, String, String, String)> = raw
+        .prepare("SELECT id, level, event, message FROM daemon_logs ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        logs,
+        vec![
+            (
+                1,
+                "info".to_owned(),
+                "publish_skipped".to_owned(),
+                "kept from version 40 — résumé".to_owned()
+            ),
+            (
+                2,
+                "info".to_owned(),
+                "members_traded".to_owned(),
+                "repaired bindings".to_owned()
+            )
+        ]
+    );
+    let search: Vec<(i64, String)> = raw
+        .prepare("SELECT log, body FROM history_search WHERE log IS NOT NULL ORDER BY log")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        search,
+        vec![
+            (1, "kept from version 40 — résumé".to_owned()),
+            (2, "repaired bindings".to_owned())
+        ]
+    );
+    let links: i64 = raw
+        .query_row("SELECT count(*) FROM daemon_log_rounds WHERE log = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(links, 1);
+}

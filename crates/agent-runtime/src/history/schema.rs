@@ -514,4 +514,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 40,
         sql: include_str!("040-investigation-undelivered.sql"),
     },
+    Migration {
+        version: 41,
+        sql: include_str!("041-members-traded.sql"),
+    },
 ];

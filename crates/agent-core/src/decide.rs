@@ -13,6 +13,7 @@ pub mod account_pause;
 pub mod account_slot;
 pub mod asleep;
 pub mod assign;
+pub mod bus_records;
 pub mod busy;
 pub mod checks;
 pub mod commit_guard;
