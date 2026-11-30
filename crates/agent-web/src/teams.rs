@@ -76,7 +76,7 @@ pub(crate) fn teams_body_at(state: &State, zone: Zone, now: Option<Timestamp>) -
         html.raw("<p data-empty=\"teams\">No team yet.</p>");
         return html.finish();
     }
-    html.raw("<table id=\"teams\"><thead><tr><th>Team</th><th>Repository</th><th>State</th><th>Items</th><th>Open round</th><th>Members</th><th>Created</th></tr></thead><tbody>");
+    html.raw("<table id=\"team-list\"><thead><tr><th>Team</th><th>Repository</th><th>State</th><th>Items</th><th>Open round</th><th>Members</th><th>Created</th></tr></thead><tbody>");
     for team in ordered(state) {
         team_row(&mut html, team, zone, now);
     }
@@ -206,7 +206,7 @@ pub(crate) fn team_body_at(state: &State, id: &TeamId, zone: Zone, now: Option<T
     for item in team.task_list().list().items() {
         item_row(&mut html, item, team.item(item.id));
     }
-    html.raw("</tbody></table><h2>Rounds</h2><table id=\"rounds\"><tbody>");
+    html.raw("</tbody></table><h2>Rounds</h2><table id=\"round-list\"><tbody>");
     for round in team.rounds() {
         round_row(&mut html, round, zone, now);
     }
