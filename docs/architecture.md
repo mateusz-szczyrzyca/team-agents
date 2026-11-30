@@ -1733,7 +1733,8 @@ Each CLI adapter reads, per model call, what the stream tells of the context siz
 ([`OutputParser::usage`](../crates/agent-core/src/cli.rs)); a part the CLI does not tell is "not told", never an estimate.
 The engine writes a run's usage to the history's `run_usage` table once the process is gone, through a fire-and-forget
 job of the history writer (a full queue or a refused write is reported, and the run goes on). The table is outside the
-ledger, like judgements. `agent status` reads the last run's row through `Reader::run_usage`, off the async runtime;
+ledger, like judgements. How the process ended (an exit code or a signal) goes the same way into `run_exits`, once for each run whose
+process the engine saw end and for none that was cancelled; `Reader::run_exits` reads it. `agent status` reads the last run's row through `Reader::run_usage`, off the async runtime;
 `agent log` and `agent debug` read the rows of all their runs through `Reader::run_usages`, one query for every 500 runs; a run with no row
 is "not told". A result line that reports the run's output total (Claude Code, Antigravity) gives the tokens written in
 place of the sum of the calls, and a Claude message that tells no usage is a call that tells nothing, so the call before

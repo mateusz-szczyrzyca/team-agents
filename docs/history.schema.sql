@@ -1,4 +1,4 @@
-PRAGMA user_version = 41;
+PRAGMA user_version = 42;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -422,3 +422,9 @@ CREATE TRIGGER daemon_logs_cursor AFTER INSERT ON daemon_logs BEGIN
  UPDATE history_cursors SET value = max(value, new.id) WHERE name = 'daemon_logs';
 END;
 
+CREATE TABLE run_exits (
+    run TEXT NOT NULL PRIMARY KEY REFERENCES runs (run),
+    code INTEGER,
+    signal INTEGER,
+    CHECK ((code IS NULL) <> (signal IS NULL))
+) STRICT, WITHOUT ROWID;
