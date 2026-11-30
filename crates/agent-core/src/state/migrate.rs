@@ -62,6 +62,7 @@ pub(super) fn from_v1(text: &str) -> Result<State, StateError> {
         account_holds: std::collections::BTreeMap::new(),
         commit_cuts: std::collections::BTreeMap::new(),
         pending_team_replaces: std::collections::BTreeSet::new(),
+        pending_investigation_deliveries: std::collections::BTreeSet::new(),
     })?)
 }
 
