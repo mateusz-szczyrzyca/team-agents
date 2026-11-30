@@ -3,9 +3,9 @@
 use std::io::Write;
 
 use agent_core::ids::{AgentName, RoundId};
-use agent_core::protocol::{Failure, RequestId};
+use agent_core::protocol::{AddRequest, Command, Failure, Reply, RequestId};
 
-use super::control::ControlError;
+use super::control::{CLIENT, ControlError, unexpected};
 use crate::client::{ClientError, Connection};
 
 /// Why an add command could not complete.
@@ -42,11 +42,37 @@ impl From<ClientError> for AddError {
 /// # Errors
 /// [`AddError`].
 pub(crate) async fn add(
-    _connection: &mut Connection,
-    _round: RoundId,
-    _agent: AgentName,
+    connection: &mut Connection,
+    round: RoundId,
+    agent: AgentName,
     out: &mut impl Write,
 ) -> Result<(), AddError> {
-    writeln!(out, "stub").map_err(ControlError::Output)?;
+    let reply = connection
+        .request_swap(
+            CLIENT,
+            Command::Add(AddRequest {
+                round: round.clone(),
+                agent: agent.clone(),
+            }),
+        )
+        .await?;
+    let Reply::Added {
+        team,
+        task,
+        round: reply_round,
+        became_coordinator,
+        lead,
+    } = reply
+    else {
+        return Err(unexpected(&reply).into());
+    };
+
+    let coordinator = if became_coordinator {
+        format!("; {lead} now coordinates")
+    } else {
+        String::new()
+    };
+    writeln!(out, "{agent} joined {team} as {task} ({reply_round}{coordinator})").map_err(ControlError::Output)?;
+    out.flush().map_err(ControlError::Output)?;
     Ok(())
 }

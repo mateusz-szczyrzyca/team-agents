@@ -409,16 +409,6 @@ fn parse_round(text: &str) -> Result<RoundId, RoundArgError> {
     })
 }
 
-/// Reads a round ID from the command line, accepting task IDs as a stub for RED.
-fn parse_round_stub(text: &str) -> Result<RoundId, RoundArgError> {
-    if text.starts_with("task-") {
-        #[expect(clippy::unwrap_used, reason = "stub for RED test")]
-        Ok("round-20261101-100000-stub".parse().unwrap())
-    } else {
-        parse_round(text)
-    }
-}
-
 /// Why a text is not a team.
 #[derive(Debug, thiserror::Error)]
 #[error("{text:?} is not a team ID (team-YYYYMMDD-HHMMSS-xxxx)")]
@@ -475,7 +465,7 @@ enum Steer {
 #[derive(Debug, Args)]
 struct AddArgs {
     /// The open round whose team gets the agent (`round-…`).
-    #[arg(value_parser = parse_round_stub)]
+    #[arg(value_parser = parse_round)]
     round: RoundId,
     /// The agent to add to the team.
     agent: AgentName,
