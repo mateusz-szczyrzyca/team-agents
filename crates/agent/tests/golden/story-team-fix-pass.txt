@@ -35,7 +35,7 @@ Story
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported SLEEPING
+    ended: reported SLEEPING (exit code 0)
     ----- final message (35 bytes) -----
 Nothing to do now.
 STATUS: SLEEPING
@@ -60,7 +60,7 @@ STATUS: SLEEPING
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (35 bytes) -----
 Did the scripted work.
 STATUS: DONE
@@ -83,7 +83,7 @@ STATUS: DONE
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (27 bytes) -----
 Result: looked
 STATUS: DONE
@@ -110,7 +110,7 @@ STATUS: DONE
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (45 bytes) -----
 Led the round, and the gate ran.
 STATUS: DONE
@@ -133,7 +133,7 @@ STATUS: DONE
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported SLEEPING
+    ended: reported SLEEPING (exit code 0)
     ----- final message (35 bytes) -----
 Nothing to do now.
 STATUS: SLEEPING
@@ -193,7 +193,7 @@ Log: `<home>/tasks/<task-4>/gate-1.log`.
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (146 bytes) -----
 VERDICT: REQUEST_CHANGES
 FINDINGS
@@ -217,7 +217,7 @@ STATUS: DONE
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (43 bytes) -----
 VERDICT: APPROVE
 SUMMARY: fine
@@ -300,7 +300,7 @@ or empty, publication continues and says that you supplied no description. If wr
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (48 bytes) -----
 Finished the item.
 FINDING 1: FIXED
@@ -328,7 +328,7 @@ STATUS: DONE
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (64 bytes) -----
 VERDICT: APPROVE
 FINDING 1: RESOLVED
@@ -351,7 +351,7 @@ STATUS: DONE
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (63 bytes) -----
 VERDICT: APPROVE
 FINDING 1: RESOLVED
