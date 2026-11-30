@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 use agent_core::ids::TeamId;
 use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
-use agent_core::state::{Completion, Member, Round, RoundLife, State, Team};
+use agent_core::state::{Completion, Member, Round, RoundLife, State, Team, Timestamp};
 use agent_core::state::{ItemPhase, ItemProgress};
 use agent_core::status::{ItemStatus, TaskStatus};
 use agent_core::task_list::Item;
@@ -53,6 +53,16 @@ fn ordered(state: &State) -> Vec<&Team> {
         (is_closed(team), rank, Reverse(team.created_at()))
     });
     teams
+}
+
+/// The HTML of the teams list at the moment `now` (`None` when the clock cannot be read).
+pub(crate) fn teams_body_at(_state: &State, _zone: Zone, _now: Option<Timestamp>) -> String {
+    String::new()
+}
+
+/// The HTML of one team at the moment `now`, or `None` when the state has no team with `id`.
+pub(crate) fn team_body_at(_state: &State, _id: &TeamId, _zone: Zone, _now: Option<Timestamp>) -> Option<String> {
+    None
 }
 
 /// The HTML of the teams list: every team, active ones first and closed ones last.
