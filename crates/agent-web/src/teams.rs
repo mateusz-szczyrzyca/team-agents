@@ -13,6 +13,8 @@ use agent_core::task_list::Item;
 
 use crate::closed::is_closed;
 use crate::html::Html;
+use crate::when::shown;
+use agent_runtime::clock::SystemClock;
 
 /// The item statuses in the order the counts are shown.
 const ITEM_STATUSES: [ItemStatus; 5] = [
@@ -55,18 +57,19 @@ fn ordered(state: &State) -> Vec<&Team> {
     teams
 }
 
-/// The HTML of the teams list at the moment `now` (`None` when the clock cannot be read).
-pub(crate) fn teams_body_at(_state: &State, _zone: Zone, _now: Option<Timestamp>) -> String {
-    String::new()
+/// The moment the page is built, read from the system clock. `None` when the clock cannot be read: the times are then
+/// shown in full, as [`shown`] specifies.
+fn page_clock() -> Option<Timestamp> {
+    Timestamp::now(&SystemClock).ok()
 }
 
-/// The HTML of one team at the moment `now`, or `None` when the state has no team with `id`.
-pub(crate) fn team_body_at(_state: &State, _id: &TeamId, _zone: Zone, _now: Option<Timestamp>) -> Option<String> {
-    None
-}
-
-/// The HTML of the teams list: every team, active ones first and closed ones last.
+/// The HTML of the teams list, built now: every team, active ones first and closed ones last.
 pub(crate) fn teams_body(state: &State, zone: Zone) -> String {
+    teams_body_at(state, zone, page_clock())
+}
+
+/// The HTML of the teams list at the moment `now`, which decides how the times are shown.
+pub(crate) fn teams_body_at(state: &State, zone: Zone, now: Option<Timestamp>) -> String {
     let mut html = Html::new();
     html.raw("<h1>Teams</h1>");
     if state.teams().is_empty() {
@@ -75,14 +78,14 @@ pub(crate) fn teams_body(state: &State, zone: Zone) -> String {
     }
     html.raw("<table id=\"teams\"><thead><tr><th>Team</th><th>Repository</th><th>State</th><th>Items</th><th>Open round</th><th>Members</th><th>Created</th></tr></thead><tbody>");
     for team in ordered(state) {
-        team_row(&mut html, team, zone);
+        team_row(&mut html, team, zone, now);
     }
     html.raw("</tbody></table>");
     html.finish()
 }
 
 /// Writes the row of `team` in the list.
-fn team_row(html: &mut Html, team: &Team, zone: Zone) {
+fn team_row(html: &mut Html, team: &Team, zone: Zone, now: Option<Timestamp>) {
     let closed = is_closed(team);
     html.raw("<tr data-team=\"")
         .attr(team.id().as_str())
@@ -108,7 +111,7 @@ fn team_row(html: &mut Html, team: &Team, zone: Zone) {
     html.raw("</td><td>");
     member_links(html, team);
     html.raw("</td><td>")
-        .text(&zone.stamp(team.created_at()))
+        .text(&shown(zone, team.created_at(), now))
         .raw("</td></tr>");
 }
 
@@ -173,8 +176,13 @@ fn member_links(html: &mut Html, team: &Team) {
     }
 }
 
-/// The HTML of one team, or `None` when the state has no team with `id`.
+/// The HTML of one team, built now, or `None` when the state has no team with `id`.
 pub(crate) fn team_body(state: &State, id: &TeamId, zone: Zone) -> Option<String> {
+    team_body_at(state, id, zone, page_clock())
+}
+
+/// The HTML of one team at the moment `now`, or `None` when the state has no team with `id`.
+pub(crate) fn team_body_at(state: &State, id: &TeamId, zone: Zone, now: Option<Timestamp>) -> Option<String> {
     let team = state.team(id)?;
     let mut html = Html::new();
     html.raw("<section data-team-page=\"")
@@ -184,7 +192,7 @@ pub(crate) fn team_body(state: &State, id: &TeamId, zone: Zone) -> Option<String
         .raw("</h1><p>Repository ")
         .text(team.repo().as_str())
         .raw(", created ")
-        .text(&zone.stamp(team.created_at()))
+        .text(&shown(zone, team.created_at(), now))
         .raw(", ")
         .raw(if is_closed(team) { "closed" } else { "open" })
         .raw("</p><h2>People</h2><table id=\"crew\"><tbody>");
@@ -200,7 +208,7 @@ pub(crate) fn team_body(state: &State, id: &TeamId, zone: Zone) -> Option<String
     }
     html.raw("</tbody></table><h2>Rounds</h2><table id=\"rounds\"><tbody>");
     for round in team.rounds() {
-        round_row(&mut html, round, zone);
+        round_row(&mut html, round, zone, now);
     }
     html.raw("</tbody></table></section>");
     Some(html.finish())
@@ -276,7 +284,7 @@ fn pull_request(phase: &ItemPhase) -> Option<&agent_core::state::PullRequest> {
 }
 
 /// Writes one round of a team: its link, its item, its state and when it was opened.
-fn round_row(html: &mut Html, round: &Round, zone: Zone) {
+fn round_row(html: &mut Html, round: &Round, zone: Zone, now: Option<Timestamp>) {
     html.raw("<tr data-round=\"").attr(round.id().as_str()).raw("\"><td>");
     round_link(html, round.id().as_str());
     html.raw("</td><td>");
@@ -298,7 +306,7 @@ fn round_row(html: &mut Html, round: &Round, zone: Zone) {
         }
     }
     html.raw("</td><td>")
-        .text(&zone.stamp(round.opened_at()))
+        .text(&shown(zone, round.opened_at(), now))
         .raw("</td></tr>");
 }
 
