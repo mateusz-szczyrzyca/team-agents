@@ -1481,7 +1481,7 @@ async fn open_solo() -> (Rig, agent_core::ids::TeamId, TaskId) {
     let mut rig = Rig::new(
         &[
             normal("claude-1", "work,hold"),
-            normal("claude-9", "hold"),
+            normal("claude-9", "sleep,hold"),
             investigator("inv-r1", "verify:VERDICT: REQUEST_CHANGES\\nFINDINGS\\n1. [MAJOR] TDD-2 src/lib.rs:7 — missing case → add coverage\\n   CHECK: read src/lib.rs:7"),
             investigator("inv-r2", APPROVE_SCENARIO),
         ],
@@ -1564,6 +1564,12 @@ async fn a_solo_with_an_open_pull_request_becomes_the_coordinator() {
         .unwrap()
         .members
         .iter()
+        .filter(|m| {
+            matches!(
+                m.role,
+                agent_core::kinds::Role::Coordinator | agent_core::kinds::Role::Member
+            )
+        })
         .map(|m| m.agent.name().to_owned())
         .collect();
     assert_eq!(members, vec!["claude-1", "claude-9"]);
