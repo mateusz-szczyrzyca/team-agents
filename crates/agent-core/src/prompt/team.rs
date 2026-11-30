@@ -143,7 +143,7 @@ pub enum TeamPrompt {
     ItemHandedOver,
     /// The notification that a team finished its work.
     NoticeTeamDone,
-    /// The message that announces a solo agent became a team member.
+    /// The message telling the original solo agent that its task now coordinates a team.
     SoloBecameTeam,
 }
 

@@ -320,7 +320,15 @@ fn workspaces(team: &Team, given: &[Assigned], home: &Home) -> Result<Vec<Worksp
 }
 
 /// The team on the bus, for a crew that has a coordinator; none for one agent alone.
-fn bus_team(team: &Team, workspaces: &[Workspace], config: &Config) -> Result<Option<NewTeam>, FormError> {
+///
+/// # Errors
+/// [`FormError::NotConfigured`] if a member has no configured CLI; [`FormError::Name`] if the coordinator's name
+/// cannot be used on the bus.
+pub(in crate::daemon) fn bus_team(
+    team: &Team,
+    workspaces: &[Workspace],
+    config: &Config,
+) -> Result<Option<NewTeam>, FormError> {
     let Some(coordinator) = team.crew().coordinator() else {
         return Ok(None);
     };
