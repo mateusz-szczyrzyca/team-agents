@@ -395,7 +395,12 @@ for a later version and does not restrict access. Only expose it to people who m
 The start page contains an empty dashboard area and the menu: Dashboard, Teams, Tasks, Rounds, Models,
 Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
 Pages other than Dashboard return 404 with the menu and `This page comes in a later item`.
-There are no lists or sorting yet; live views arrive in later items.
+The Rounds page (`/rounds`) lists every round of every team: open rounds first, then closed ones, newest first.
+It shows fifty rounds a page; `/rounds?page=2` is the next page. Each row gives the round, its item, its team, the
+member working on the item, its start, its duration, its pull request and its outcome. `/round/<id>` shows the same
+facts with links to the team, and the story of the round as `agent log --round` prints it. A round shows `PR #<n>`
+when a pull request delivers it and `local only` when none does; the link to GitHub is not shown yet.
+The other lists arrive in later items, and so do live views.
 On screens at least 1024 pixels wide the menu stays open. Its fold button leaves an icon rail,
 and the browser remembers that choice. On smaller screens, use the hamburger in the top bar;
 a menu link, a tap on the backdrop or Escape closes it. Rotation reflows the layout without a reload.
