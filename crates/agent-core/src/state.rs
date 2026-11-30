@@ -37,9 +37,11 @@ mod question;
 mod recovery;
 #[cfg(test)]
 mod removal_tests;
+mod share;
 pub use recovery::{
     Recovery, RecoveryDestination, RecoveryError, RecoveryInstallation, RecoveryPhase, RecoveryPreparation,
 };
+pub use share::{ReturnReason, ShareError, ShareKind, ShareRecord, ShareState};
 #[cfg(test)]
 #[path = "state/account_hold/tests.rs"]
 mod account_hold_tests;

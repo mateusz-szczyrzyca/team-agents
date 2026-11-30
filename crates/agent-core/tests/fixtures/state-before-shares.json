@@ -1,0 +1,105 @@
+{
+  "schema_version": 15,
+  "teams": [
+    {
+      "id": "team-20261111-153001-t5m8",
+      "repo": "team-agents",
+      "created_at": "2026-11-11T19:15:00Z",
+      "merge": "autopilot",
+      "task_list": "Coordinator: inv-opus\n\nBuild the thing.\n\n1. First feature\n[x] 1.1 Done long ago\n    Nothing to do.\n[ ] 1.2 The next item\n    Do it.\n    Expected result:\n    - it works\n\n2. Second feature\nDepends on: 1\n[ ] 2.1 Another item\n    Do that.\n",
+      "items": [
+        {
+          "id": "1.1",
+          "phase": {
+            "phase": "done",
+            "completion": {
+              "how": "listed"
+            }
+          }
+        },
+        {
+          "id": "1.2",
+          "phase": {
+            "phase": "pending"
+          }
+        },
+        {
+          "id": "2.1",
+          "phase": {
+            "phase": "pending"
+          }
+        }
+      ],
+      "crew": {
+        "kind": "team",
+        "coordinator": {
+          "task": "task-20261111-153001-k3x9",
+          "agent": {
+            "tier": "investigator",
+            "name": "inv-opus"
+          },
+          "status": "queued",
+          "runs": [],
+          "questions": [],
+          "plan": {
+            "sent_back": 0,
+            "granted": 0,
+            "stage": "open"
+          },
+          "plan_judging": true
+        },
+        "members": [
+          {
+            "task": "task-20261111-153002-k3x9",
+            "agent": {
+              "tier": "normal",
+              "name": "codex-1"
+            },
+            "status": "queued",
+            "runs": [],
+            "questions": [],
+            "plan": {
+              "sent_back": 0,
+              "granted": 0,
+              "stage": "open"
+            },
+            "plan_judging": true
+          }
+        ],
+        "workers": [
+          {
+            "task": "task-20261111-153003-k3x9",
+            "agent": {
+              "tier": "worker",
+              "name": "worker-1"
+            },
+            "status": "queued",
+            "runs": [],
+            "questions": [],
+            "plan": {
+              "sent_back": 0,
+              "granted": 0,
+              "stage": "open"
+            },
+            "plan_judging": true
+          }
+        ]
+      },
+      "reviewers": [],
+      "activities": [
+        {
+          "investigator": "inv-opus",
+          "task": "task-20261111-153001-k3x9",
+          "rounds": [],
+          "request": {
+            "kind": "team_member"
+          },
+          "asked_at": "2026-11-11T19:15:00Z",
+          "outcome": {
+            "status": "working"
+          }
+        }
+      ]
+    }
+  ]
+}
