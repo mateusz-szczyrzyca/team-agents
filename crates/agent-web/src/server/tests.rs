@@ -1,0 +1,125 @@
+//! HTTP contracts for the dashboard layout.
+
+use super::*;
+use axum::http::StatusCode;
+
+/// Requests a route through a real, ephemeral loopback listener and joins the server.
+async fn get(path: &str) -> (StatusCode, reqwest::header::HeaderMap, String) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router())
+            .with_graceful_shutdown(async { stopped.await.unwrap() })
+            .await
+            .unwrap();
+    });
+    let response = reqwest::get(format!("http://{address}{path}")).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = response.text().await.unwrap();
+    stop.send(()).unwrap();
+    task.await.unwrap();
+    (status, headers, body)
+}
+
+#[tokio::test]
+async fn the_start_page_has_the_menu_in_order() {
+    let (status, headers, body) = get("/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+    let pages = [
+        "/",
+        "/teams",
+        "/tasks",
+        "/rounds",
+        "/models",
+        "/questions",
+        "/worktrees",
+        "/instances",
+        "/demon-logs",
+        "/bus-logs",
+        "/info",
+    ];
+    let positions: Vec<_> = pages
+        .iter()
+        .map(|page| body.find(&format!("data-page=\"{page}\"")).expect("menu entry"))
+        .collect();
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(body.contains("id=\"dashboard\""));
+    assert!(body.contains("id=\"questions-badge\""));
+}
+
+#[tokio::test]
+async fn a_page_not_built_yet_is_404_with_the_layout() {
+    for path in ["/teams", "/unknown", "/%3Cscript%3E"] {
+        let (status, _, body) = get(path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.contains("data-page=\"/teams\""));
+        assert!(body.contains("This page comes in a later item"));
+        assert!(!body.contains("<script>alert"));
+    }
+}
+
+#[tokio::test]
+async fn static_files_are_served_with_their_type() {
+    for (file, content_type, signature) in [
+        ("htmx.min.js", "text/javascript", "htmx"),
+        ("sse.js", "text/javascript", "sse"),
+        ("app.css", "text/css", "body"),
+    ] {
+        let (status, headers, body) = get(&format!("/static/{file}?v={}", crate::VERSION)).await;
+        assert_eq!(status, StatusCode::OK, "{file}");
+        assert_eq!(headers["content-type"], content_type, "{file}");
+        assert_eq!(headers["cache-control"], "max-age=86400", "{file}");
+        assert!(body.contains(signature), "{file}");
+    }
+    let (status, _, body) = get("/static/missing.js").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.contains("This page comes in a later item"));
+}
+
+#[tokio::test]
+async fn the_layout_embeds_versioned_assets_and_icons() {
+    let (_, _, body) = get("/").await;
+    for file in ["htmx.min.js", "sse.js", "app.css"] {
+        assert!(body.contains(&format!("/static/{file}?v={}", crate::VERSION)));
+    }
+    assert_eq!(body.matches("<symbol ").count(), 11);
+    assert_eq!(body.matches("<use ").count(), 11);
+}
+
+#[tokio::test]
+async fn startup_errors_preserve_configuration_paths_and_bind_causes() {
+    use super::{ServeError, serve};
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::settings::SettingsError;
+    use agent_runtime::store::Home;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root: AbsolutePath = directory.path().to_str().unwrap().parse().unwrap();
+    let home = Home::new(&root);
+    let error = serve(&home).await.unwrap_err();
+    let ServeError::Settings(source) = error else {
+        panic!("missing configuration must report its settings error");
+    };
+    assert!(matches!(*source, SettingsError::MissingConfig { path } if path == directory.path().join("agents.toml")));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    std::fs::write(
+        directory.path().join("agents.toml"),
+        format!("[web]\nlisten = \"{address}\"\n"),
+    )
+    .unwrap();
+    let error = serve(&home).await.unwrap_err();
+    let ServeError::Bind {
+        address: configured,
+        source,
+    } = error
+    else {
+        panic!("occupied address must report its bind error");
+    };
+    assert_eq!(configured, address);
+    assert_eq!(source.kind(), std::io::ErrorKind::AddrInUse);
+}
