@@ -162,7 +162,9 @@ async fn a_lead_sent_back_for_its_gate_too_often_waits_for_the_human() {
     let found = obligation_after(
         &state,
         |owner, lead, _| {
-            owner.watch.gate_sent_back.insert(lead.clone(), GATE_SEND_BACKS);
+            for _ in 0..GATE_SEND_BACKS {
+                owner.parts.state.escalations_mut().count_send_back(lead.clone());
+            }
         },
         &round,
         &team,

@@ -11,7 +11,9 @@ use agent_runtime::store::StoreError;
 use tokio::sync::mpsc;
 
 use super::*;
+use crate::daemon::owner::OwnerError;
 use crate::daemon::owner::fixture::Daemon;
+use crate::daemon::owner::rounds::PublishError;
 use crate::daemon::owner::rounds::rig::{ONE, Rig, investigator, normal};
 use crate::fixtures::at;
 
@@ -117,4 +119,93 @@ async fn poll_throttling_delays_subsequent_checks_until_poll_interval_passes() {
     assert!(!owner.merged_due(&team, &pr, at(110)));
     assert!(!owner.merged_due(&team, &pr, at(129)));
     assert!(owner.merged_due(&team, &pr, at(131)));
+}
+
+#[tokio::test]
+async fn merge_refusal_notifies_the_human_even_if_saving_state_fails() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(
+        rig.home.config_file(),
+        format!("{config}\n[merge]\nconflict_passes = 0\n"),
+    )
+    .unwrap();
+    rig.start().await;
+    let (team, _) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    let state = rig
+        .item_where("1.1", "approved", |phase| matches!(phase, ItemPhase::Approved { .. }))
+        .await;
+    rig.stop().await.unwrap();
+    let settings = Arc::new(Settings::load(&rig.home).await.unwrap());
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = settings.config.language();
+    let pulls = Pulls::new(
+        Arc::new(AutopilotPrompts::load(&prompts, language).await.unwrap()),
+        Arc::new(ChecksPrompts::load(&prompts, language).await.unwrap()),
+        &settings,
+    )
+    .unwrap()
+    .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.parts.settings = Arc::clone(&settings);
+    let (sender, mut deliveries) = mpsc::channel(8);
+    owner.parts.notices = sender;
+    let item = "1.1".parse().unwrap();
+    let ItemPhase::Approved { pr, .. } = state.team(&team).unwrap().item(item).unwrap().phase() else {
+        panic!("expected an approved pull request");
+    };
+    let lead = owner.lead_of(&team).unwrap();
+    let about = About {
+        site: Site {
+            pulls: &pulls,
+            team: &team,
+            lead: &lead,
+        },
+        pr,
+        url: "https://github.example.com/octo/example/pull/1",
+        now: at(1000),
+    };
+    let key = (team.clone(), pr.number);
+    let head = "a".repeat(40).parse().unwrap();
+    let error = GitHubError::Status {
+        operation: agent_runtime::github::GitHubOperation::MergePullRequest,
+        status: 405,
+        reason: agent_runtime::github::Rejection::NotAllowed,
+        retry_after: None,
+        message: "Pull Request is not mergeable".to_owned(),
+    };
+
+    let path = daemon.home.state_file();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+
+    let Err(err) = owner
+        .decide_merge_refusal(&about, &head, MergeRefusalKind::Other, &key, &error)
+        .await
+    else {
+        panic!("state save should fail");
+    };
+    let PublishError::Owner(owner_err) = err else {
+        panic!("expected PublishError::Owner, got {err:?}");
+    };
+    let OwnerError::Store(StoreError::Replace { path: failed_path, .. }) = *owner_err else {
+        panic!("expected OwnerError::Store(StoreError::Replace), got {owner_err:?}");
+    };
+    assert_eq!(failed_path, path);
+
+    let notice = deliveries.try_recv().expect("human delivery was sent");
+    assert!(notice.notification.body().contains("could not be merged"));
+    assert!(owner.parts.state.escalations().is_refused(&team, pr.number));
+
+    std::fs::remove_dir(&path).unwrap();
 }
