@@ -1575,6 +1575,14 @@ async fn a_solo_with_an_open_pull_request_becomes_the_coordinator() {
     assert_eq!(members, vec!["claude-1", "claude-9"]);
     ask(
         &rig,
+        Command::Pause(ControlRequest {
+            target: Target::Task(solo.clone()),
+        }),
+    )
+    .await
+    .unwrap();
+    ask(
+        &rig,
         Command::Renew(ControlRequest {
             target: Target::Task(solo.clone()),
         }),
