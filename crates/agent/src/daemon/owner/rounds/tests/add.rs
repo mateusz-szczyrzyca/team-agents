@@ -1837,3 +1837,28 @@ async fn a_refused_cleanup_after_a_failed_save_leaves_the_bus_team_open() {
         serde_json::from_str(&std::fs::read_to_string(rig.home.root().join("bus/state.json")).unwrap()).unwrap();
     assert_eq!(bus["teams"][team.as_str()]["done"], false, "{answer:?} {stopped:?}");
 }
+
+#[tokio::test]
+async fn a_failed_solo_growth_notice_is_retried_once_the_bus_recovers() {
+    let (mut rig, team, solo) = open_solo().await;
+    refuse_solo_bus_operation(&rig, "send");
+    let member = grow_solo(&rig).await;
+    let notices = || {
+        bus_messages(&rig)
+            .iter()
+            .filter(|m| m["text"].as_str().is_some_and(|s| s.contains("You coordinate now:")))
+            .count()
+    };
+    assert_eq!(notices(), 0, "the refused notice was not written");
+    std::fs::remove_file(rig.home.root().join("refuse-send")).unwrap();
+    rig.wait_for("the held solo growth notice to reach the team", || notices() == 1)
+        .await;
+    let messages = bus_messages(&rig);
+    let notice = messages
+        .iter()
+        .find(|m| m["text"].as_str().is_some_and(|s| s.contains("You coordinate now:")))
+        .unwrap();
+    assert_eq!(notice["to"], format!("team:{team}"));
+    assert!(notice["text"].as_str().unwrap().contains(&format!("`{solo}`'s team as `{member}`")));
+    rig.stop().await.unwrap();
+}
