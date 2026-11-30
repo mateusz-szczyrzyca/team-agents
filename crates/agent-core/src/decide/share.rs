@@ -1,8 +1,12 @@
 //! What to do with each share at one look of the team: open, give, remind, return, requeue or drop.
 
+use std::collections::HashSet;
+
 use crate::config::Minutes;
 use crate::ids::{AgentName, ItemId, TaskId};
-use crate::state::{Member, ReturnReason, Team, Timestamp};
+use crate::kinds::Role;
+use crate::state::{ItemPhase, ItemProgress, Member, ReturnReason, ShareRecord, ShareState, Team, Timestamp};
+use crate::status::TaskStatus;
 use crate::task_list::ShareId;
 
 /// What the harness does with a share of a team.
@@ -50,15 +54,130 @@ pub enum ShareStep {
 ///
 /// `refused` contains agents whose provider refused them; `period` is the share answer timeout, or `None` if disabled.
 #[must_use]
-pub fn share_steps(_team: &Team, _refused: &[AgentName], _period: Option<Minutes>, _now: Timestamp) -> Vec<ShareStep> {
-    Vec::new()
+pub fn share_steps(team: &Team, refused: &[AgentName], period: Option<Minutes>, now: Timestamp) -> Vec<ShareStep> {
+    let mut steps = Vec::new();
+
+    // 1. An item InProgress or Fixing whose shares have no records -> Open.
+    for item in team.items() {
+        if matches!(item.phase(), ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. })
+            && !team.task_list().list().shares(item.id()).is_empty()
+            && !team.shares().iter().any(|share| share.id().item() == item.id())
+        {
+            steps.push(ShareStep::Open { item: item.id() });
+        }
+    }
+
+    let mut assigned_in_look = HashSet::new();
+
+    for share in team.shares() {
+        match share.state() {
+            ShareState::Waiting { since } => {
+                let item = team.items().iter().find(|i| i.id() == share.id().item());
+                let is_working =
+                    item.is_some_and(|i| matches!(i.phase(), ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. }));
+
+                // 2. Waiting while its item is not InProgress or Fixing -> Drop.
+                if !is_working {
+                    steps.push(ShareStep::Drop { id: share.id() });
+                    continue;
+                }
+
+                let elapsed = now.as_utc() - since.as_utc();
+                let elapsed_secs = elapsed.whole_seconds();
+                let timed_out = period.is_some_and(|p| {
+                    let period_secs = i64::try_from(p.as_duration().as_secs()).unwrap_or(i64::MAX);
+                    elapsed_secs >= period_secs
+                });
+
+                // 5. Waiting for at least one period -> Return { NoFreeMember }.
+                if timed_out {
+                    steps.push(ShareStep::Return {
+                        id: share.id(),
+                        why: ReturnReason::NoFreeMember,
+                    });
+                    continue;
+                }
+
+                // 6. Waiting with a free member (D2) -> Give, members taken in roster order, one share each.
+                let next_free = team.crew().roster().into_iter().find(|(role, member)| {
+                    *role == Role::Member
+                        && is_free_member(member, team, refused)
+                        && !has_open_share(member.agent().name(), team.shares())
+                        && !assigned_in_look.contains(member.agent().name())
+                });
+
+                if let Some((_, member)) = next_free {
+                    assigned_in_look.insert(member.agent().name());
+                    steps.push(ShareStep::Give {
+                        id: share.id(),
+                        to: member.agent().agent_name(),
+                        task: member.task().clone(),
+                    });
+                }
+            }
+            ShareState::Given { task, at, reminded, .. } => {
+                let member_failed_or_stopped = team
+                    .find(task)
+                    .is_some_and(|(_, member)| matches!(member.status(), TaskStatus::Failed | TaskStatus::Stopped));
+
+                // 3. Given to a member whose task is Failed or Stopped -> Requeue.
+                if member_failed_or_stopped {
+                    steps.push(ShareStep::Requeue { id: share.id() });
+                    continue;
+                }
+
+                let elapsed = now.as_utc() - at.as_utc();
+                let elapsed_secs = elapsed.whole_seconds();
+                if let Some(p) = period {
+                    let period_secs = i64::try_from(p.as_duration().as_secs()).unwrap_or(i64::MAX);
+                    let two_periods = period_secs.saturating_mul(2);
+
+                    // 4. Given for at least two periods -> Return { NotAnswered }; at least one period and not reminded -> Remind.
+                    if elapsed_secs >= two_periods {
+                        steps.push(ShareStep::Return {
+                            id: share.id(),
+                            why: ReturnReason::NotAnswered,
+                        });
+                    } else if elapsed_secs >= period_secs && !reminded {
+                        steps.push(ShareStep::Remind { id: share.id() });
+                    }
+                }
+            }
+            ShareState::Answered { .. } | ShareState::Returned { .. } | ShareState::Dropped { .. } => {}
+        }
+    }
+
+    steps
 }
 
-/// Whether `member` is free to take work: its status is queued or waiting, it holds no item in progress or fixing,
-/// and its provider has not refused it.
+/// Whether `member` is free to take work: its status is [`TaskStatus::Queued`] or [`TaskStatus::Waiting`],
+/// it holds no item in progress or being fixed, and its provider has not refused it.
 #[must_use]
-pub fn is_free_member(_member: &Member, _team: &Team, _refused: &[AgentName]) -> bool {
-    false
+pub fn is_free_member(member: &Member, team: &Team, refused: &[AgentName]) -> bool {
+    matches!(member.status(), TaskStatus::Queued | TaskStatus::Waiting)
+        && !is_busy_with_item(member.agent().name(), team.items())
+        && !refused.iter().any(|name| name.as_str() == member.agent().name())
+}
+
+/// Whether an agent with `name` is the assignee of an item in progress or being fixed.
+#[must_use]
+pub fn is_busy_with_item(name: &str, items: &[ItemProgress]) -> bool {
+    items.iter().any(|item| match item.phase() {
+        ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. } => assignee.as_str() == name,
+        ItemPhase::Pending | ItemPhase::InReview { .. } | ItemPhase::Approved { .. } | ItemPhase::Done { .. } => false,
+    })
+}
+
+/// Whether member `name` holds an open share (in state [`ShareState::Given`]).
+#[must_use]
+pub fn has_open_share(name: &str, shares: &[ShareRecord]) -> bool {
+    shares.iter().any(|share| match share.state() {
+        ShareState::Given { to, .. } => to.as_str() == name,
+        ShareState::Waiting { .. }
+        | ShareState::Answered { .. }
+        | ShareState::Returned { .. }
+        | ShareState::Dropped { .. } => false,
+    })
 }
 
 #[cfg(test)]
