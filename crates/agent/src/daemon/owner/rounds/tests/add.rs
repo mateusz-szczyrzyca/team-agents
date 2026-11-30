@@ -1190,3 +1190,288 @@ async fn a_worker_in_a_run_is_refused_as_a_worker_before_its_run() {
         )
     );
 }
+
+/// Refuses team-add after optionally damaging the new checkout, exercising real git cleanup.
+fn install_add_refusal(rig: &Rig, damage: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let wrapper = rig.home.root().join("refuse-add.sh");
+    let sabotage = if damage {
+        r#"member=""
+while [[ $# -gt 0 ]]; do
+    if [[ "$1" == --member ]]; then member="$2"; fi
+    shift
+done
+wt=$(printf '%s' "$member" | sed -n 's/.*"worktree":"\([^"]*\)".*/\1/p')
+rm "$wt/.git"
+"#
+    } else {
+        ""
+    };
+    let real = crate::daemon::owner::fixture::agentbus_binary();
+    std::fs::write(&wrapper, format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ \"$1\" == team-add ]]; then\n{sabotage}echo 'injected add refusal' >&2\nexit 1\nfi\nexec \"{}\" \"$@\"\n", real.display())).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    let replaced = config.replace(
+        &format!(r#"agentbus = "{}""#, real.display()),
+        &format!(r#"agentbus = "{}""#, wrapper.display()),
+    );
+    assert_ne!(config, replaced);
+    std::fs::write(rig.home.config_file(), replaced).unwrap();
+}
+
+/// A running team with all its items held and one free agent.
+async fn refusal_rig(damage: bool) -> (Rig, agent_core::ids::TeamId) {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("glm-1", "hold"),
+            normal("claude-9", "hold"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    install_add_refusal(&rig, damage);
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(&["claude-1", "glm-1"], PARALLEL, MergeMode::Autopilot, Some("claude-1"))
+        .await;
+    for task in tasks {
+        rig.status_is(&task, TaskStatus::Running).await;
+    }
+    (rig, team)
+}
+
+#[tokio::test]
+async fn a_bus_refusal_restores_the_live_crew_before_the_next_request() {
+    let (mut rig, team) = refusal_rig(false).await;
+    let round = round_of_team(&rig.state(), &team);
+    let answer = refusal(
+        ask(
+            &rig,
+            Command::Add(AddRequest {
+                round,
+                agent: "claude-9".parse().unwrap(),
+            }),
+        )
+        .await,
+    );
+    assert_eq!(answer.0, FailureKind::Internal);
+    let reply = ask(
+        &rig,
+        Command::Status(agent_core::protocol::StatusRequest { target: None }),
+    )
+    .await
+    .unwrap();
+    let (Reply::Teams { teams } | Reply::Overview { teams, .. }) = reply else {
+        panic!("{reply:?}")
+    };
+    let members: Vec<_> = teams
+        .iter()
+        .find(|t| t.id == team)
+        .unwrap()
+        .members
+        .iter()
+        .map(|m| m.agent.name().to_owned())
+        .collect();
+    rig.stop().await.unwrap();
+    assert_eq!(members, vec!["claude-1", "glm-1"], "live crew must be restored");
+}
+
+#[tokio::test]
+async fn a_bus_refusal_reports_both_unfinished_cleanup_resources_and_its_cause() {
+    let (mut rig, team) = refusal_rig(true).await;
+    let round = round_of_team(&rig.state(), &team);
+    let answer = refusal(
+        ask(
+            &rig,
+            Command::Add(AddRequest {
+                round,
+                agent: "claude-9".parse().unwrap(),
+            }),
+        )
+        .await,
+    );
+    rig.stop().await.unwrap();
+    assert_eq!(answer.0, FailureKind::Internal);
+    assert!(answer.1.contains("injected add refusal"), "{}", answer.1);
+    assert!(answer.1.contains("cleanup incomplete"), "{}", answer.1);
+    assert!(
+        answer.1.contains("worktree") && answer.1.contains("branch") && answer.1.contains("agents/claude-9/task-"),
+        "{}",
+        answer.1
+    );
+}
+
+#[tokio::test]
+async fn a_reviewer_of_the_requested_team_is_already_in_that_team() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-2", "work"),
+            investigator("inv-r1", "hold"),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (team, _) = rig
+        .run(&["claude-2"], ONE, MergeMode::Autopilot, Some("claude-2"))
+        .await;
+    let state = rig
+        .state_where("reviewer assigned", |s| {
+            s.team(&team).is_some_and(|t| t.reviewers().len() == 2)
+        })
+        .await;
+    let reviewer = state
+        .team(&team)
+        .unwrap()
+        .reviewers()
+        .iter()
+        .find(|m| m.agent().name() == "inv-r1")
+        .unwrap()
+        .task()
+        .clone();
+    rig.status_is(&reviewer, TaskStatus::Running).await;
+    let answer = refusal(
+        ask(
+            &rig,
+            Command::Add(AddRequest {
+                round: round_of_team(&state, &team),
+                agent: "inv-r1".parse().unwrap(),
+            }),
+        )
+        .await,
+    );
+    rig.stop().await.unwrap();
+    assert_eq!(
+        answer,
+        (
+            FailureKind::Conflict,
+            format!("inv-r1 is already in {team} as {reviewer}")
+        )
+    );
+}
+
+/// A list with no items.
+const PLAIN: &str = "Fix the typo in the README.\n";
+
+#[tokio::test]
+async fn an_agent_from_a_closed_other_team_can_join() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("glm-1", "hold"),
+            normal("claude-9", "done"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (other, tasks) = rig.run(&["claude-9"], PLAIN, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Done).await;
+    rig.stop().await.unwrap();
+
+    let text = std::fs::read_to_string(rig.home.state_file()).unwrap();
+    let mut val: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for team in val["teams"].as_array_mut().unwrap() {
+        if team["id"] == other.to_string() && team["crew"]["kind"] == "solo" {
+            team["crew"]["member"]["status"] = serde_json::json!("stopped");
+        }
+    }
+    std::fs::write(rig.home.state_file(), serde_json::to_string(&val).unwrap()).unwrap();
+
+    rig.start().await;
+    let (team, _) = rig
+        .run(&["claude-1", "glm-1"], PARALLEL, MergeMode::Autopilot, Some("claude-1"))
+        .await;
+    let state = rig.state();
+    assert_eq!(state.find_task(&tasks[0]).unwrap().member.status(), TaskStatus::Stopped);
+    let reply = ask(
+        &rig,
+        Command::Add(AddRequest {
+            round: round_of_team(&rig.state(), &team),
+            agent: "claude-9".parse().unwrap(),
+        }),
+    )
+    .await;
+    rig.stop().await.unwrap();
+    assert!(
+        matches!(reply, Ok(Reply::Added { team: ref added, .. }) if added == &team),
+        "{reply:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_done_in_an_open_other_team_can_join() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("glm-1", "hold"),
+            normal("claude-8", "hold"),
+            normal("claude-9", "hold"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (other, tasks) = rig
+        .run(
+            &["claude-1", "claude-9"],
+            PARALLEL,
+            MergeMode::Autopilot,
+            Some("claude-1"),
+        )
+        .await;
+    for task in &tasks {
+        rig.status_is(task, TaskStatus::Running).await;
+    }
+    rig.stop().await.unwrap();
+    let mut state = rig.state();
+    let done = state
+        .team(&other)
+        .unwrap()
+        .crew()
+        .roster()
+        .into_iter()
+        .find(|(_, m)| m.agent().name() == "claude-9")
+        .unwrap()
+        .1
+        .task()
+        .clone();
+    let mut member = state.find_task_mut(&done).unwrap().1;
+    if member.status() == TaskStatus::Queued {
+        member.transition(TaskStatus::Running).unwrap();
+    }
+    member.transition(TaskStatus::Done).unwrap();
+    std::fs::write(rig.home.state_file(), state.to_json().unwrap()).unwrap();
+    rig.start().await;
+    let (team, _) = rig
+        .run(&["glm-1", "claude-8"], PARALLEL, MergeMode::Autopilot, Some("glm-1"))
+        .await;
+    let state = rig.state();
+    assert!(state.team(&other).unwrap().rounds()[0].is_open());
+    assert_eq!(state.find_task(&done).unwrap().member.status(), TaskStatus::Done);
+    let reply = ask(
+        &rig,
+        Command::Add(AddRequest {
+            round: round_of_team(&state, &team),
+            agent: "claude-9".parse().unwrap(),
+        }),
+    )
+    .await;
+    rig.stop().await.unwrap();
+    assert!(
+        matches!(reply, Ok(Reply::Added { team: ref added, .. }) if added == &team),
+        "{reply:?}"
+    );
+}

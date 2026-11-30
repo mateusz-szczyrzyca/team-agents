@@ -1,7 +1,7 @@
 //! `Owner::add_request`: adds a free agent to the team of an open round, as a new member with its own task.
 
-use agent_core::config::RepoName;
-use agent_core::ids::{AgentName, TaskId, TeamId};
+use agent_core::config::{AbsolutePath, RepoName};
+use agent_core::ids::{AgentName, BranchName, TaskId, TeamId};
 use agent_core::kinds::Tier;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{AddRefusal, AddRequest, Failure, FailureKind, Reply};
@@ -154,18 +154,21 @@ impl Owner {
             match team.add_member(made.member.clone()) {
                 Ok(grown) => grown,
                 Err(error) => {
-                    remove_workspace(&made).await;
-                    return Ok(Err(failed(format!("{agent} cannot join {team_id}: {error}"))));
+                    return Ok(Err(rolled_back(
+                        &made,
+                        format!("{agent} cannot join {team_id}: {error}"),
+                    )
+                    .await));
                 }
             }
         };
         if let Err(error) = self.parts.bus.team_add(&team_id, &agent, &made.bus_member).await {
             self.parts.state = before;
-            remove_workspace(&made).await;
-            return Ok(Err(failed(format!(
-                "the bus did not add {agent} to {team_id}: {}",
-                error_chain(&error)
-            ))));
+            return Ok(Err(rolled_back(
+                &made,
+                format!("the bus did not add {agent} to {team_id}: {}", error_chain(&error)),
+            )
+            .await));
         }
         self.save().await?;
         log_decision(
@@ -226,14 +229,10 @@ impl Owner {
             lead_checkout,
             CommitIdentity::for_agent(self.parts.settings.config.git(), agent),
         );
-        let new_branch = WorktreeBranch::New {
-            branch: branch.clone(),
-            start: Revision::Branch(base),
-        };
-        git.worktree_add(&worktree, &new_branch).await.map_err(|e| {
+        create_worktree(&git, &worktree, &branch, base).await.map_err(|error| {
             failed(format!(
                 "cannot make the worktree of {agent} in {team_id}: {}",
-                error_chain(&e)
+                error.message
             ))
         })?;
         Ok(MadeWorkspace {
@@ -273,25 +272,96 @@ fn waiting_member(task: TaskId, participant: Participant) -> Result<Member, Fail
     Ok(member)
 }
 
-/// Removes the worktree and the branch made for a member that the bus refused: what cannot be removed is logged and
-/// left for the human, since the refusal is what the caller reports.
-async fn remove_workspace(made: &MadeWorkspace) {
+/// Reports failure alongside any incomplete rollback left for the human.
+async fn rolled_back(made: &MadeWorkspace, base: String) -> Failure {
+    match remove_workspace(made).await {
+        Some(cleanup) => failed(format!("{base} ({cleanup})")),
+        None => failed(base),
+    }
+}
+
+/// Removes the worktree and branch for a member that the bus refused, logging failures and reporting incomplete cleanup.
+async fn remove_workspace(made: &MadeWorkspace) -> Option<String> {
+    let mut failures = Vec::new();
     if let Err(error) = made
         .git
         .worktree_remove(&made.bus_member.worktree, RemoveMode::Force)
         .await
     {
-        tracing::warn!(
-            event = LogEvent::GitCallFailed.as_str(),
-            error = %error_chain(&error),
-            "a worktree of a refused member cannot be removed"
-        );
+        tracing::warn!(event = LogEvent::GitCallFailed.as_str(), error = %error_chain(&error), "a worktree of a refused member cannot be removed");
+        failures.push(format!(
+            "worktree {}: {}",
+            made.bus_member.worktree.as_path().display(),
+            error_chain(&error)
+        ));
     }
     if let Err(error) = made.git.branch_delete(&made.bus_member.branch, DeleteMode::Force).await {
-        tracing::warn!(
-            event = LogEvent::GitCallFailed.as_str(),
-            error = %error_chain(&error),
-            "a branch of a refused member cannot be removed"
-        );
+        tracing::warn!(event = LogEvent::GitCallFailed.as_str(), error = %error_chain(&error), "a branch of a refused member cannot be removed");
+        failures.push(format!("branch {}: {}", made.bus_member.branch, error_chain(&error)));
     }
+    (!failures.is_empty()).then(|| format!("cleanup incomplete: {}", failures.join("; ")))
 }
+
+/// Creates the member's checkout and branch, removing the branch and reporting any resources left if the attempt fails.
+async fn create_worktree(
+    git: &Git,
+    worktree: &AbsolutePath,
+    branch: &BranchName,
+    base: BranchName,
+) -> Result<(), Failure> {
+    let had_branch = git
+        .branch_tip(branch)
+        .await
+        .map_err(|error| failed(error_chain(&error)))?
+        .is_some();
+    let had_worktree = worktree.as_path().exists();
+    if let Err(add_error) = git
+        .worktree_add(
+            worktree,
+            &WorktreeBranch::New {
+                branch: branch.clone(),
+                start: Revision::Branch(base),
+            },
+        )
+        .await
+    {
+        let mut cleanup = None;
+        if !had_worktree
+            && worktree.as_path().exists()
+            && let Err(error) = git.worktree_remove(worktree, RemoveMode::Force).await
+        {
+            tracing::warn!(event = LogEvent::GitCallFailed.as_str(), error = %error_chain(&error), "cannot remove worktree after failed creation");
+            cleanup = Some(format!(
+                "worktree {}: {}",
+                worktree.as_path().display(),
+                error_chain(&error)
+            ));
+        }
+        if !had_branch {
+            let now_has_branch = git
+                .branch_tip(branch)
+                .await
+                .map_err(|error| failed(error_chain(&error)))?
+                .is_some();
+            if now_has_branch && let Err(error) = git.branch_delete(branch, DeleteMode::Force).await {
+                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), error = %error_chain(&error), "cannot delete branch after failed creation");
+                let branch_err = format!("branch {}: {}", branch, error_chain(&error));
+                cleanup = Some(match cleanup {
+                    Some(prev) => format!("{prev}; {branch_err}"),
+                    None => branch_err,
+                });
+            }
+        }
+        let base_msg = error_chain(&add_error);
+        let msg = match cleanup {
+            Some(err) => format!("{base_msg} (cleanup incomplete: {err})"),
+            None => base_msg,
+        };
+        return Err(failed(msg));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "add/tests.rs"]
+mod add_tests;
