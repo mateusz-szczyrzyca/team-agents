@@ -137,3 +137,25 @@ fn the_team_page_shows_the_creation_time_by_the_same_rule() {
     let earlier = team_body_at(&fixture(), &id, utc(), next_day()).expect("fixture team exists");
     assert!(earlier.contains("created 2026-11-11 19:30:00,"), "the page does not show the full date");
 }
+
+/// The state of the open team with round `c8k1` delivered by PR #82 (a round still open), as agent-core's fixture of
+/// the same name writes it.
+const DELIVERED: &str = include_str!("delivered.json");
+
+/// The table row of `round` in a team page: from its `data-round` attribute to the end of the row.
+fn round_row<'a>(body: &'a str, round: &str) -> &'a str {
+    let start = body
+        .find(&format!("data-round=\"{round}\""))
+        .expect("the round has a row");
+    let rest = &body[start..];
+    &rest[..rest.find("</tr>").expect("the row ends")]
+}
+
+#[test]
+fn a_round_shows_the_pull_request_that_delivers_it_and_local_only_without_one() {
+    let state = State::from_json(DELIVERED).expect("fixture is a valid state");
+    let id = TeamId::from_str(OPEN).expect("fixture team ID is valid");
+    let body = team_body_at(&state, &id, utc(), same_day()).expect("fixture team exists");
+    assert!(round_row(&body, "round-20261111-194000-c8k1").contains("PR #82"));
+    assert!(round_row(&body, "round-20261111-193900-p7w3").contains("local only"));
+}
