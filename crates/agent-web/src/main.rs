@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use clap::{CommandFactory, Parser};
+use clap::{CommandFactory, Parser, Subcommand};
 
 /// Exit status of a command line that clap refuses: its own convention for usage errors.
 const USAGE_ERROR: u8 = 2;
@@ -15,7 +15,18 @@ const USAGE_ERROR: u8 = 2;
 /// The command line of `agent-web`.
 #[derive(Debug, Parser)]
 #[command(name = "agent-web", version, about = "Dashboard of the agent daemon")]
-struct Cli {}
+struct Cli {
+    /// Optional dashboard command; no command prints help.
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+/// Operations supported by the dashboard binary.
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Serve the read-only dashboard using AGENTS_HOME and [web] listen.
+    Serve,
+}
 
 /// Why `agent-web` could not finish its output.
 #[derive(Debug, thiserror::Error)]
@@ -35,8 +46,10 @@ where
     T: Into<OsString> + Clone,
 {
     let code = match Cli::try_parse_from(args) {
-        // No command yet: the help says what there is.
-        Ok(Cli {}) => {
+        Ok(Cli {
+            command: Some(Command::Serve),
+        }) => ExitCode::SUCCESS,
+        Ok(Cli { command: None }) => {
             write_text(out, &Cli::command().render_help().to_string())?;
             ExitCode::SUCCESS
         }
