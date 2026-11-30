@@ -316,7 +316,7 @@ fn reading_line_of_an_agent_without_an_account_names_the_agent() {
 
     assert_eq!(
         reading_text(&readings, "2026-11-27T14:00:00Z"),
-        Some("claude-1: 5h 5% (resets 15:30, read just now)\n".to_owned())
+        Some("claude-1: 5h 5% (resets 15:30, read just now), 7d —\n".to_owned())
     );
 }
 
@@ -374,8 +374,8 @@ fn each_owner_has_a_line_accounts_first() {
     assert_eq!(
         lines,
         [
-            "comp-claude: 5h 90% (resets 16:00, read just now)",
-            "claude-1: 5h 10% (resets 15:30, read just now)"
+            "comp-claude: 5h 90% (resets 16:00, read just now), 7d —",
+            "claude-1: 5h 10% (resets 15:30, read just now), 7d —"
         ]
     );
 }
