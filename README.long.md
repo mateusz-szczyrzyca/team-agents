@@ -285,7 +285,9 @@ does not ask the daemon. It conflicts with a team, a task or a round, `--running
 $ agent status --accounts
 test-claude: 5h 12% (resets 18:30, read 3 min ago), 7d 28% (resets 2026-12-04 20:00, read 3 min ago)
 codex-1: 5h —, 7d 94% (resets 2026-12-03 08:56, read 20 min ago)
-``` A reading is dropped when its window has reset, and
+```
+
+A reading is dropped when its window has reset, and
 a restart of the daemon keeps the others (`limit_readings` of `state.json`, [`docs/state.md`](docs/state.md)). A CLI that writes
 no such record, or a record of another shape, gives no reading and no error. A reading only informs: it pauses nothing and holds no run.
 
@@ -330,6 +332,7 @@ agent status [--running] [--task]     the teams, their rounds, their tasks and a
                                       --running: only rounds that go on, with the workers that served them;
                                       --task: every task with its plan and the parts of a split
 agent status <team|task|round>        one team, task or round; a task ends with the context of its last run
+agent status --accounts               the paused accounts and the rate-limit readings
 agent status --investigators          what every investigator does now
 agent status --json                   the teams as one JSON array
 agent answer <task> [-f <file>]       answers the questions of a task; it goes on with the answers

@@ -240,6 +240,29 @@ fn an_agent_without_an_account_has_its_own_line_after_the_accounts() {
 }
 
 #[test]
+fn an_investigator_without_an_account_has_its_own_line_after_the_accounts() {
+    let config = Config::from_toml_str(
+        "[tiers]\nnormal = [\"test-claude-haiku\"]\nworkers = []\n\n\
+         [agents.test-claude-haiku]\ncli = \"claude\"\naccount = \"test-claude\"\n\n\
+         [investigators.inv-codex]\ncli = \"codex\"\n\n\
+         [accounts.test-claude]\nowner = \"test\"\n",
+    )
+    .expect("a valid configuration");
+    let readings = kept(
+        &ReadingOwner::Agent("inv-codex".parse().unwrap()),
+        &[seven_day(0.94, "2026-12-03T08:56:00Z")],
+        "2026-11-30T14:40:00Z",
+    );
+
+    assert_eq!(
+        reading_text_with(&config, &readings, "2026-11-30T15:00:00Z"),
+        Some(
+            "test-claude: 5h —, 7d —\ninv-codex: 5h —, 7d 94% (resets 2026-12-03 08:56, read 20 min ago)\n".to_owned()
+        )
+    );
+}
+
+#[test]
 fn accounts_come_in_name_order_before_agents() {
     let readings = kept(
         &ReadingOwner::Agent("codex-1".parse().unwrap()),

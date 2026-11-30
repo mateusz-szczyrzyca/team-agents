@@ -543,7 +543,7 @@ struct DaemonArgs {
 #[derive(Debug, Args)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "each bool is one switch of `agent status`: --running, --task, --investigators, --json"
+    reason = "each bool is one switch of `agent status`: --running, --task, --investigators, --json, --accounts"
 )]
 struct StatusArgs {
     /// A team (`team-…`), a task (`task-…`) or a round (`round-…`) to show; every team without one.

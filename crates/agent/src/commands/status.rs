@@ -17,7 +17,7 @@ use agent_core::protocol::{
     Client, Command, PlanStepSummary, Reply, RoundDetail, ShowRequest, StatusRequest, Target, TeamSummary, Versions,
 };
 use agent_core::review_findings::Severity;
-use agent_core::state::{Round, RoundLife, RunState, Timestamp};
+use agent_core::state::{LimitReadings, Round, RoundLife, RunState, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{AgentBus, AgentBusError, HelperEntry, HelperRecord};
 use agent_runtime::clock::{SharedClock, SystemClock};
@@ -248,11 +248,18 @@ impl Activity {
     /// cannot be read.
     pub(crate) async fn accounts_lines(&self) -> Result<Option<String>, StatusError> {
         let config = self.config().await?;
-        let Some((state, now)) = self.state_now().await? else {
-            return Ok(None);
+        let (accounts, readings) = if let Some((state, now)) = self.state_now().await? {
+            (
+                accounts::account_lines(state.account_pauses(), now, self.zone),
+                accounts::reading_lines(config.as_ref(), state.limit_readings(), now, self.zone),
+            )
+        } else {
+            let now = Timestamp::now(&self.clock).map_err(StatusError::Clock)?;
+            (
+                None,
+                accounts::reading_lines(config.as_ref(), &LimitReadings::default(), now, self.zone),
+            )
         };
-        let accounts = accounts::account_lines(state.account_pauses(), now, self.zone);
-        let readings = accounts::reading_lines(config.as_ref(), state.limit_readings(), now, self.zone);
         Ok(match (accounts, readings) {
             (None, None) => None,
             (accounts, readings) => Some(format!(

@@ -52,6 +52,20 @@ fn status_accounts_prints_only_the_account_lines() {
 }
 
 #[test]
+fn status_accounts_with_configured_accounts_but_no_state_prints_account_line() {
+    let home = tempfile::tempdir().expect("a temporary AGENTS_HOME");
+    std::fs::write(home.path().join("agents.toml"), CONFIG).expect("the configuration");
+
+    let output = agent(home.path(), &["status", "--accounts"]).expect("the agent binary runs");
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout).expect("UTF-8 output"),
+        "test-claude: 5h —, 7d —\n"
+    );
+}
+
+#[test]
 fn status_accounts_without_anything_says_so() {
     let home = tempfile::tempdir().expect("a temporary AGENTS_HOME");
     std::fs::write(
