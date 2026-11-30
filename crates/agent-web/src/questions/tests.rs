@@ -247,3 +247,35 @@ fn a_file_the_parser_refuses_takes_the_answer_state_from_the_state() {
 
     assert!(!row(open, Some(&too_large)).answered);
 }
+
+#[tokio::test]
+async fn load_reads_the_files_the_state_names_and_puts_the_unanswered_first() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let state_text = FIXTURE.replace("/home/dev/agents-test", &directory.path().display().to_string());
+    let state = State::from_json(&state_text)?;
+    let answered_dir = directory.path().join("tasks").join(ANSWERED_TASK);
+    let open_dir = directory.path().join("tasks").join(OPEN_TASK);
+    std::fs::create_dir_all(&answered_dir)?;
+    std::fs::create_dir_all(&open_dir)?;
+    std::fs::write(
+        answered_dir.join("questions-1.md"),
+        "# Questions\n\n## 1. Split?\n\n**ANSWERED**\n",
+    )?;
+    std::fs::write(open_dir.join("questions-1.md"), "# Questions\n\n## 1. Split?\n")?;
+
+    let rows = super::load(&state, Some(at("2026-11-12T00:00:00Z"))).await;
+
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].task.as_str(), OPEN_TASK);
+    assert!(!rows[0].answered);
+    assert_eq!(rows[1].task.as_str(), ANSWERED_TASK);
+    assert!(rows[1].answered);
+    assert!(
+        rows[0]
+            .text
+            .as_deref()
+            .is_some_and(|text| text.contains("## 1. Split?"))
+    );
+    Ok(())
+}

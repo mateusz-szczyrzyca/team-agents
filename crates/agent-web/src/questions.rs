@@ -1,14 +1,19 @@
 //! The questions page `/questions` and its menu badge: the questions files of the teams, unanswered ones first.
 //! Read-only; the text of a file goes through the escaping builder of this crate.
 
+use std::cmp::Reverse;
 use std::num::NonZeroU32;
+use std::path::Path;
 
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::local_time::Zone;
+use agent_core::questions::{MAX_QUESTIONS_BYTES, QuestionsFile};
 use agent_core::state::{Question, State, Team, Timestamp};
-use agent_runtime::store::Home;
+use tokio::io::AsyncReadExt;
 
+use crate::closed::is_closed;
 use crate::html::{Html, Markup};
+use crate::when;
 
 /// One questions file the page may list: the question of a member of a team, with its team and task.
 #[derive(Debug, Clone, Copy)]
@@ -38,55 +43,167 @@ pub(crate) struct Row {
     text: Option<String>,
 }
 
+/// How long a closed team's questions stay on the page after they were asked.
+const CLOSED_WINDOW: time::Duration = time::Duration::days(7);
+
 /// The questions the page lists: every question of a team that is not closed, and those of closed teams asked in the
 /// last seven days before `now`. `None` for `now` (the clock is unreadable) lists only the teams that are not closed.
 pub(crate) fn candidates(state: &State, now: Option<Timestamp>) -> Vec<Candidate<'_>> {
-    let _ = (state, now);
-    Vec::new()
+    let since = now.map(|now| now.as_utc() - CLOSED_WINDOW);
+    let mut listed = Vec::new();
+    for team in state.teams() {
+        let closed = is_closed(team);
+        if closed && since.is_none() {
+            continue;
+        }
+        let members = team
+            .crew()
+            .roster()
+            .into_iter()
+            .map(|(_, member)| member)
+            .chain(team.reviewers().iter());
+        for member in members {
+            for question in member.questions() {
+                if closed && since.is_some_and(|since| question.asked_at().as_utc() < since) {
+                    continue;
+                }
+                listed.push(Candidate {
+                    team,
+                    task: member.task(),
+                    question,
+                });
+            }
+        }
+    }
+    listed
 }
 
-/// The row of a candidate: answered when the file's text says so, else when the state has the question answered.
-/// `text` is `None` when the file cannot be read; then the state decides.
+/// The row of a candidate: answered when the file's text ends with the `ANSWERED` marker. The state decides when
+/// `text` is `None` (the file cannot be read or is over the size limit) or when the parser refuses the text.
 pub(crate) fn row(candidate: Candidate<'_>, text: Option<&str>) -> Row {
-    let _ = text;
+    let answered = match text.map(QuestionsFile::parse) {
+        Some(Ok(file)) => file.is_answered(),
+        // The parser's reason is not shown: the state's answer is the specified fallback, and a test covers it.
+        Some(Err(_)) | None => !candidate.question.is_open(),
+    };
     Row {
         team: candidate.team.id().clone(),
         task: candidate.task.clone(),
         number: candidate.question.number(),
         asked_at: candidate.question.asked_at(),
-        answered: false,
-        text: None,
+        answered,
+        text: text.map(str::to_owned),
     }
 }
 
 /// Puts the unanswered rows first and then the answered ones; each group has its newest question first.
 pub(crate) fn ordered(rows: &mut [Row]) {
-    let _ = rows;
+    rows.sort_by_key(|row| (row.answered, Reverse(row.asked_at)));
 }
 
 /// The number of rows whose questions are not answered.
 pub(crate) fn unanswered(rows: &[Row]) -> usize {
-    let _ = rows;
-    0
+    rows.iter().filter(|row| !row.answered).count()
 }
 
-/// The questions page: one `<details>` per file, open for an unanswered one, with the text as preformatted text.
+/// The questions page: one `<article>` per file, its `<details>` open for an unanswered one, with the text as
+/// preformatted text.
 pub(crate) fn page_markup(rows: &[Row], zone: Zone, now: Option<Timestamp>) -> Markup {
-    let _ = (rows, zone, now);
-    Html::new().finish()
+    let mut html = Html::new();
+    html.raw("<h1>").text("Questions").raw("</h1>");
+    if rows.is_empty() {
+        html.raw("<p>")
+            .text("No questions are waiting for the human, and no team closed in the last week asked any.")
+            .raw("</p>");
+    }
+    html.raw("<section id=\"questions\">");
+    for row in rows {
+        render_row(&mut html, row, zone, now);
+    }
+    html.raw("</section>");
+    html.finish()
 }
 
-/// The menu badge with the number of unanswered files; hidden when there is none. It reloads on the state's change.
+/// One questions file: its task, team, number, time and status, then its text.
+fn render_row(html: &mut Html, row: &Row, zone: Zone, now: Option<Timestamp>) {
+    let status = if row.answered { "answered" } else { "unanswered" };
+    html.raw("<article class=\"question\" data-answered=\"")
+        .raw(if row.answered { "true" } else { "false" })
+        .raw("\"><p><a href=\"/task/")
+        .attr(row.task.as_str())
+        .raw("\">")
+        .text(row.task.as_str())
+        .raw("</a> · <a href=\"/team/")
+        .attr(row.team.as_str())
+        .raw("\">")
+        .text(row.team.as_str())
+        .raw("</a> · questions ")
+        .text(&row.number.to_string())
+        .raw(" · ")
+        .text(&when::shown(zone, row.asked_at, now))
+        .raw(" · ")
+        .text(status)
+        .raw("</p>");
+    let open = if row.answered { "<details>" } else { "<details open>" };
+    html.raw(open).raw("<summary>").text("Questions file").raw("</summary>");
+    match &row.text {
+        Some(text) => {
+            html.raw("<pre>").text(text).raw("</pre>");
+        }
+        None => {
+            html.raw("<p>")
+                .text("The file cannot be read or is larger than the limit, so its text is not shown.")
+                .raw("</p>");
+        }
+    }
+    html.raw("</details></article>");
+}
+
+/// The menu badge with the number of unanswered files; hidden when there is none. It reloads on the state's change and
+/// on load, and keeps those attributes when it is swapped.
 pub(crate) fn badge_markup(rows: &[Row]) -> Markup {
-    let _ = rows;
-    Html::new().finish()
+    let count = unanswered(rows);
+    let mut html = Html::new();
+    html.raw("<span id=\"questions-badge\" data-count=\"")
+        .text(&count.to_string())
+        .raw("\"");
+    if count == 0 {
+        html.raw(" hidden");
+    }
+    html.raw(" hx-get=\"/fragment/questions-badge\" hx-trigger=\"load, sse:state\" hx-swap=\"outerHTML\">");
+    if count > 0 {
+        html.text(&count.to_string());
+    }
+    html.raw("</span>");
+    html.finish()
 }
 
-/// The rows of the page for `state`: the candidates of [`candidates`] with their files read from `home`, ordered by
-/// [`ordered`].
-pub(crate) async fn load(home: &Home, state: &State, now: Option<Timestamp>) -> Vec<Row> {
-    let _ = (home, state, now);
-    Vec::new()
+/// The rows of the page for `state`: the candidates of [`candidates`] with their files read, ordered by [`ordered`].
+#[cfg_attr(not(test), expect(dead_code, reason = "the page route is wired in the next commit"))]
+pub(crate) async fn load(state: &State, now: Option<Timestamp>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for candidate in candidates(state, now) {
+        let text = read_bounded(candidate.question.file().as_path()).await;
+        rows.push(row(candidate, text.as_deref()));
+    }
+    ordered(&mut rows);
+    rows
+}
+
+/// The text of a questions file, or `None` when it cannot be read as UTF-8 text or is over the parser's size limit.
+async fn read_bounded(path: &Path) -> Option<String> {
+    // A file that cannot be opened is shown as unreadable; the state's answer still decides the row.
+    let Ok(file) = tokio::fs::File::open(path).await else {
+        return None;
+    };
+    // One byte past the limit tells an oversized file from one exactly at it.
+    let mut text = String::new();
+    let limit = u64::try_from(MAX_QUESTIONS_BYTES).ok()?.saturating_add(1);
+    match file.take(limit).read_to_string(&mut text).await {
+        Ok(_) => {}
+        Err(_) => return None,
+    }
+    (text.len() <= MAX_QUESTIONS_BYTES).then_some(text)
 }
 
 #[cfg(test)]
