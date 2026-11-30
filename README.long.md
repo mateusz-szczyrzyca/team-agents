@@ -391,8 +391,16 @@ for a later version and does not restrict access. Only expose it to people who m
 
 The start page contains an empty dashboard area and the menu: Dashboard, Teams, Tasks, Rounds, Models,
 Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
-Pages other than Dashboard return 404 with the menu and `This page comes in a later item`.
-There are no lists or sorting yet; live views arrive in later items.
+Pages not built yet return 404 with the menu and `This page comes in a later item`.
+
+`/teams` lists every team of the state: its state (`open`, or `closed` when it has no open round), the counts of
+its items by status, its open round, its members and when it was created. Each member links to its model page
+(`/model/<name>`), the open round to `/round/<id>`. Open teams come first and closed teams last; inside each group
+the team whose busiest member runs, asks, waits or is paused comes first, then the newest. The times are in the
+machine's zone, written as `YYYY-MM-DD HH:MM:SS`.
+`/team/<id>` shows one team: its coordinator, members and workers with their roles, tasks and states, its
+reviewers, every item of the task list with its status, plan and pull request (`PR #<n>`), and its rounds with
+their state. An unknown team ID is 404. The pages only read `state.json`; they never lock it.
 On screens at least 1024 pixels wide the menu stays open. Its fold button leaves an icon rail,
 and the browser remembers that choice. On smaller screens, use the hamburger in the top bar;
 a menu link, a tap on the backdrop or Escape closes it. Rotation reflows the layout without a reload.
