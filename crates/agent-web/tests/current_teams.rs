@@ -191,3 +191,79 @@ async fn dashboard_uses_local_origin_and_recorded_draft_events() -> Result<(), B
     assert!(!html.contains("(draft)"));
     Ok(())
 }
+
+#[tokio::test]
+async fn dashboard_selects_the_assigned_holder_and_omits_an_unknown_holder() -> Result<(), Box<dyn std::error::Error>> {
+    use agent_core::state::{PrNumber, PullRequest, TeamMembers};
+    let (_directory, home) = fixture()?;
+    let original = State::from_json(&std::fs::read_to_string(home.state_file())?)?;
+    let base = original.teams().first().ok_or("missing fixture team")?;
+    let holder = base
+        .crew()
+        .roster()
+        .into_iter()
+        .next()
+        .ok_or("missing holder")?
+        .1
+        .clone();
+    let coordinator = Member::new(
+        "task-20261130-120001-aaaa".parse()?,
+        Participant::Normal("claude-1".parse()?),
+    );
+    let plan = home
+        .worktree_dir(base.repo(), coordinator.task())
+        .join(".agent/plan.md");
+    std::fs::create_dir_all(plan.parent().ok_or("plan parent")?)?;
+    std::fs::write(&plan, "Work.\n\n1. Stage\n[>] 1.9 Coordinator step\n")?;
+    let mut team = Team::new(
+        base.id().clone(),
+        base.repo().clone(),
+        base.created_at(),
+        base.merge(),
+        base.task_list().clone(),
+        Crew::team(TeamMembers {
+            coordinator,
+            members: vec![holder],
+            workers: vec![],
+        })?,
+    );
+    team.open_round(
+        "round-20261130-120000-aaaa".parse()?,
+        Some("1.1".parse()?),
+        base.created_at(),
+    )?;
+    team.item_mut("1.1".parse()?)
+        .ok_or("missing item")?
+        .advance(ItemPhase::InProgress {
+            assignee: "codex-1".parse()?,
+            branch: "feature".parse()?,
+        })?;
+    let mut state = State::new();
+    state.insert_team(team)?;
+    std::fs::write(home.state_file(), state.to_json()?)?;
+    let (status, html) = body(&home, "/fragment/current-teams").await?;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert!(html.contains("1.3 Write &lt;日本語&gt;"));
+    assert!(!html.contains("Coordinator step"));
+    assert!(html.contains("href=\"/task/task-20261130-120001-aaaa\""));
+    state
+        .team_mut(base.id())
+        .ok_or("missing team")?
+        .item_mut("1.1".parse()?)
+        .ok_or("missing item")?
+        .advance(ItemPhase::InReview {
+            pr: PullRequest {
+                number: PrNumber::new(std::num::NonZeroU32::new(42).ok_or("nonzero PR")?),
+                branch: "feature".parse()?,
+                opened_at: base.created_at(),
+            },
+            reviews: vec![],
+        })?;
+    std::fs::write(home.state_file(), state.to_json()?)?;
+    let (status, html) = body(&home, "/fragment/current-teams").await?;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert!(html.contains("item 1.1"));
+    assert!(!html.contains("1.3 Write"));
+    assert!(!html.contains("Coordinator step"));
+    Ok(())
+}
