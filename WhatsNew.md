@@ -24,6 +24,12 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Bug fixes
 - [agent] A worker's request that ended `done` no longer leaves its job to be looked at for ever. Before, after a restart of the daemon the finished job came back and, with its worktree gone, logged a `git_call_failed` (`checkpoint_look`) warning every minute. Now the job ends with a `run_ended` checkpoint when the workspace is released, and a job whose worktree is gone is dropped at its next look with one `checkpoint_failed` warning.
+## agent-web 0.112.0 — 01.12.2026 — PR #pending
+
+### New features
+- [agent-web] The questions page `/questions` lists the questions files of the teams: unanswered ones first, newest first, then the answered ones. A file shows its task, team, number, time and status, and its text; closed teams show only the files asked in the last seven days.
+- [agent-web] The Questions entry of the menu has a red badge with the number of unanswered questions files; it is hidden at zero and updates when the state changes.
+
 ## agent-web 0.111.0 — 30.11.2026 — PR #458
 
 ### New features
