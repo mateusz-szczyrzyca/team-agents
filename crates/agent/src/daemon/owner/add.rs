@@ -161,36 +161,29 @@ impl Owner {
                 return Ok(Err(failure));
             }
         };
-        // The crew is grown on a copy first: a member the crew refuses never reaches the bus.
-        {
-            let team = self
-                .parts
-                .state
-                .team(&team_id)
-                .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
-            let mut checked = team.crew().clone();
-            if let Err(error) = checked.add_member(member.clone()) {
-                remove_workspace(&made.git, &made.worktree, &made.branch).await;
-                return Ok(Err(failed(format!("{agent} cannot join {team_id}: {error}"))));
-            }
-        }
-        if let Err(error) = self.parts.bus.team_add(&team_id, &agent, &made.bus_member).await {
-            remove_workspace(&made.git, &made.worktree, &made.branch).await;
-            return Ok(Err(failed(format!(
-                "the bus did not add {agent} to {team_id}: {}",
-                error_chain(&error)
-            ))));
-        }
-        // The crew check above ran on the same crew, so the grow cannot be refused now; a refusal is still reported.
+        // The state before the member joins: a bus refusal puts it back, so the crew, its records and the worktree stay
+        // as they were. The crew refuses a member it cannot take before anything is changed.
+        let before = self.parts.state.clone();
         let grown = {
             let Some(mut team) = self.parts.state.team_mut(&team_id) else {
                 return Err(OwnerError::LostTeam { team: team_id.clone() });
             };
             match team.add_member(member) {
                 Ok(grown) => grown,
-                Err(error) => return Ok(Err(failed(format!("{agent} cannot join {team_id}: {error}")))),
+                Err(error) => {
+                    remove_workspace(&made.git, &made.worktree, &made.branch).await;
+                    return Ok(Err(failed(format!("{agent} cannot join {team_id}: {error}"))));
+                }
             }
         };
+        if let Err(error) = self.parts.bus.team_add(&team_id, &agent, &made.bus_member).await {
+            self.parts.state = before;
+            remove_workspace(&made.git, &made.worktree, &made.branch).await;
+            return Ok(Err(failed(format!(
+                "the bus did not add {agent} to {team_id}: {}",
+                error_chain(&error)
+            ))));
+        }
         self.save().await?;
         log_decision(
             "member_added",
