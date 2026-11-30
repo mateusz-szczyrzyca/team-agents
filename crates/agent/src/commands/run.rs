@@ -15,7 +15,7 @@ use agent_core::protocol::{
     AgentList, AgentListError, Client, Command, Reply, RunRequest, SharedAgent, ShowRequest, Target,
 };
 use agent_core::state::{ItemPhase, MergeMode, TaskListText, Team};
-use agent_core::task_list::{MAX_TASK_LIST_BYTES, TaskListError};
+use agent_core::task_list::{MAX_TASK_LIST_BYTES, SuspectLine, TaskListError};
 use agent_runtime::git::{CommitIdentity, Git, GitError};
 use agent_runtime::store::Home;
 use agent_runtime::text_file::{TextFileError, read_text_file};
@@ -120,6 +120,12 @@ pub(crate) enum RunError {
     /// The task is not a task list.
     #[error("the task is not a valid task list")]
     List(#[from] TaskListError),
+    /// The task list has lines that look like items but are read as text.
+    #[error(
+        "the task list has lines that look like items but are not items:\n{rows}\nAn item is `[ ] N.M Title` at column 0 under a feature `N. Title`. Write it so, or indent the line to keep it as text.",
+        rows = suspect_rows(.0)
+    )]
+    SuspectItems(Vec<SuspectLine>),
     /// The current directory is not an absolute path of UTF-8 text.
     #[error("the directory {directory:?} cannot be used")]
     Directory {
@@ -159,6 +165,15 @@ pub(crate) enum RunError {
     /// The output cannot be written.
     #[error("cannot write what started")]
     Output(#[source] io::Error),
+}
+
+/// The rows of the message of [`RunError::SuspectItems`]: `  line N: TEXT` for each suspect line, one per line.
+fn suspect_rows(lines: &[SuspectLine]) -> String {
+    lines
+        .iter()
+        .map(|suspect| format!("  line {}: {}", suspect.line, suspect.text))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The agents and the task the words of a command line say: all words are agents when a file holds the task, else the
