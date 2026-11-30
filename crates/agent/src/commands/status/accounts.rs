@@ -6,12 +6,13 @@ use agent_core::config::{AccountName, Config};
 use agent_core::decide::account_slot::{AccountSlot, slot_of};
 use agent_core::decide::limit::Limit;
 use agent_core::decide::slot::runs_going;
+use agent_core::ids::AgentName;
 use agent_core::ids::TaskId;
 use agent_core::limit_reading::LimitWindow;
 use agent_core::local_time::Zone;
 use agent_core::protocol::TeamSummary;
 use agent_core::state::State;
-use agent_core::state::{AccountPause, KeptReading, LimitReadings, Timestamp};
+use agent_core::state::{AccountPause, KeptReading, LimitReadings, ReadingOwner, Timestamp};
 use agent_core::status::TaskStatus;
 
 #[cfg(test)]
@@ -46,29 +47,89 @@ pub(crate) fn account_lines<'a>(
     (!lines.is_empty()).then(|| lines.concat())
 }
 
-/// The lines that tell, for each account and each agent without one that has a reading, how much of its rate-limit windows
-/// is used at `now` — `comp-claude: 5h 62% (resets 15:30, read 3 min ago), 7d 41% (...)` — in the order of `readings`;
-/// `None` when no reading is kept.
+/// The lines that tell how much of the rate-limit windows is used at `now`, one per owner, `None` when there is none.
+///
+/// With `config`: one line per configured account, in name order, whether or not it has a live reading, then one line
+/// per agent or investigator without an account that has a live reading; a reading of an owner the configuration does
+/// not have is not shown. Without a configuration every live owner is shown. Each line has both windows, `5h` first,
+/// and a dash for a window without a live reading.
 #[must_use]
-pub(crate) fn reading_lines(readings: &LimitReadings, now: Timestamp, zone: Zone) -> Option<String> {
-    let lines: Vec<String> = readings
-        .live(now)
-        .into_iter()
-        .map(|(owner, kept)| {
-            let windows: Vec<String> = kept.iter().map(|kept| window_text(kept, now, zone)).collect();
-            format!("{owner}: {}\n", windows.join(", "))
-        })
-        .collect();
+pub(crate) fn reading_lines(
+    config: Option<&Config>,
+    readings: &LimitReadings,
+    now: Timestamp,
+    zone: Zone,
+) -> Option<String> {
+    let live = readings.live(now);
+    let lines: Vec<String> = match config {
+        None => live
+            .iter()
+            .map(|(owner, kept)| reading_line(owner, kept, now, zone))
+            .collect(),
+        Some(config) => {
+            let accounts = config.accounts().keys().map(|account| {
+                let owner = ReadingOwner::Account(account.clone());
+                let kept = owner_kept(&live, &owner);
+                reading_line(&owner, kept, now, zone)
+            });
+            let agents = live.iter().filter_map(|(owner, kept)| match owner {
+                ReadingOwner::Agent(agent) if is_configured(config, agent) && config.account_of(agent).is_none() => {
+                    Some(reading_line(owner, kept, now, zone))
+                }
+                ReadingOwner::Agent(_) | ReadingOwner::Account(_) => None,
+            });
+            accounts.chain(agents).collect()
+        }
+    };
     (!lines.is_empty()).then(|| lines.concat())
+}
+
+/// The readings of `owner` in `live`; none when it has no live reading.
+fn owner_kept<'a>(live: &'a [(&ReadingOwner, Vec<KeptReading>)], owner: &ReadingOwner) -> &'a [KeptReading] {
+    live.iter()
+        .find(|(live_owner, _)| *live_owner == owner)
+        .map_or(&[], |(_, kept)| kept.as_slice())
+}
+
+/// Whether `agent` is an agent or an investigator of `config`.
+fn is_configured(config: &Config, agent: &AgentName) -> bool {
+    config.agent(agent).is_some()
+        || config
+            .investigators()
+            .keys()
+            .any(|investigator| AgentName::from(investigator) == *agent)
+}
+
+/// One reading line: the owner, then its `5h` and `7d` windows — `test-claude: 5h 12% (...), 7d —`.
+fn reading_line(owner: &ReadingOwner, kept: &[KeptReading], now: Timestamp, zone: Zone) -> String {
+    format!(
+        "{owner}: {}, {}\n",
+        window_cell(kept, LimitWindow::FiveHour, now, zone),
+        window_cell(kept, LimitWindow::SevenDay, now, zone)
+    )
+}
+
+/// The text of `window` in a reading line: its live reading as [`window_text`], or the label and a dash when no live
+/// reading has the window.
+fn window_cell(kept: &[KeptReading], window: LimitWindow, now: Timestamp, zone: Zone) -> String {
+    kept.iter().find(|kept| kept.reading().window() == window).map_or_else(
+        || format!("{} —", window_label(window)),
+        |kept| window_text(kept, now, zone),
+    )
+}
+
+/// The label of a limit window in the reading lines.
+const fn window_label(window: LimitWindow) -> &'static str {
+    match window {
+        LimitWindow::FiveHour => "5h",
+        LimitWindow::SevenDay => "7d",
+    }
 }
 
 /// One window of a reading line: `5h 62% (resets 15:30, read 3 min ago)`. The share is rounded to a whole percent.
 fn window_text(kept: &KeptReading, now: Timestamp, zone: Zone) -> String {
     let reading = kept.reading();
-    let label = match reading.window() {
-        LimitWindow::FiveHour => "5h",
-        LimitWindow::SevenDay => "7d",
-    };
+    let label = window_label(reading.window());
     let resets = reading.resets_at();
     let resets = if resets.as_utc() - now.as_utc() < SAME_DAY {
         zone.clock_minute(resets)

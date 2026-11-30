@@ -83,7 +83,8 @@ use crate::commands::run::{RunError, RunInput, prepare, start};
 use crate::commands::say::{say, text as say_text};
 use crate::commands::status::requests::Source as RequestsSource;
 use crate::commands::status::{
-    Activity, Detail, StatusError, status_investigators, status_json, status_running_shown, status_shown,
+    Activity, Detail, StatusError, status_accounts, status_investigators, status_json, status_running_shown,
+    status_shown,
 };
 use crate::commands::stop::stop;
 use crate::commands::swap::swap;
@@ -542,7 +543,7 @@ struct DaemonArgs {
 #[derive(Debug, Args)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "each bool is one switch of `agent status`: --running, --task, --investigators, --json"
+    reason = "each bool is one switch of `agent status`: --running, --task, --investigators, --json, --accounts"
 )]
 struct StatusArgs {
     /// A team (`team-…`), a task (`task-…`) or a round (`round-…`) to show; every team without one.
@@ -563,6 +564,10 @@ struct StatusArgs {
     /// Print the teams as JSON, with their descriptions, instead of the lines.
     #[arg(long, conflicts_with_all = ["running", "investigators"])]
     json: bool,
+    /// Only the lines of the paused accounts and of the limit readings: each configured account with its 5h and 7d
+    /// windows, then each agent without an account that has a reading. Reads the files of `AGENTS_HOME`, not the daemon.
+    #[arg(long, conflicts_with_all = ["target", "running", "task", "investigators", "json"])]
+    accounts: bool,
 }
 
 /// Why a text is neither a team nor a task.
@@ -997,6 +1002,11 @@ async fn execute(environment: &Environment, command: Command, out: &mut impl Wri
         Command::Daemon(args) => Ok(daemon(environment, args.prompts_dir).await?),
         Command::Status(args) => {
             let home = environment.home()?;
+            if args.accounts {
+                let activity = Activity::new(home, environment.zone());
+                status_accounts(&activity, out).await?;
+                return Ok(());
+            }
             let mut connection = Connection::connect(&home.socket_file()).await?;
             let activity = Activity::new(home.clone(), environment.zone()).with_requests(requests_source(&home).await);
             let detail = if args.task { Detail::Tasks } else { Detail::Short };

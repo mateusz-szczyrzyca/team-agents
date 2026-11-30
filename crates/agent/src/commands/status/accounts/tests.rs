@@ -100,7 +100,213 @@ fn kept(owner: &ReadingOwner, shown: &[LimitReading], read_at: &str) -> LimitRea
 }
 
 fn reading_text(readings: &LimitReadings, now: &str) -> Option<String> {
-    reading_lines(readings, at(now), Zone::Fixed(time::UtcOffset::UTC))
+    reading_lines(None, readings, at(now), Zone::Fixed(time::UtcOffset::UTC))
+}
+
+/// The reading lines of `readings` at `now` under `config`.
+fn reading_text_with(config: &Config, readings: &LimitReadings, now: &str) -> Option<String> {
+    reading_lines(Some(config), readings, at(now), Zone::Fixed(time::UtcOffset::UTC))
+}
+
+/// A configuration with the account `test-claude` and the agents `test-claude-haiku` (on that account) and `codex-1`
+/// (on none).
+fn config_with_one_account() -> Config {
+    Config::from_toml_str(
+        "[tiers]\nnormal = [\"test-claude-haiku\", \"codex-1\"]\nworkers = []\n\n\
+         [agents.test-claude-haiku]\ncli = \"claude\"\naccount = \"test-claude\"\n\n\
+         [agents.codex-1]\ncli = \"codex\"\n\n\
+         [accounts.test-claude]\nowner = \"test\"\n",
+    )
+    .expect("a valid configuration")
+}
+
+/// A configuration with the accounts `comp-claude` and `test-claude`, the agents `comp-haiku` and `test-claude-haiku` on
+/// them, and `codex-1` on none.
+fn config_with_two_accounts() -> Config {
+    Config::from_toml_str(
+        "[tiers]\nnormal = [\"test-claude-haiku\", \"comp-haiku\", \"codex-1\"]\nworkers = []\n\n\
+         [agents.test-claude-haiku]\ncli = \"claude\"\naccount = \"test-claude\"\n\n\
+         [agents.comp-haiku]\ncli = \"claude\"\naccount = \"comp-claude\"\n\n\
+         [agents.codex-1]\ncli = \"codex\"\n\n\
+         [accounts.test-claude]\nowner = \"test\"\n\n\
+         [accounts.comp-claude]\nowner = \"comp\"\n",
+    )
+    .expect("a valid configuration")
+}
+
+#[test]
+fn an_account_line_shows_both_windows_five_hours_first() {
+    let readings = kept(
+        &ReadingOwner::Account(account("test-claude")),
+        &[
+            seven_day(0.28, "2026-12-04T20:00:00Z"),
+            five_hour(0.12, "2026-11-30T18:30:00Z"),
+        ],
+        "2026-11-30T14:57:00Z",
+    );
+
+    assert_eq!(
+        reading_text_with(&config_with_one_account(), &readings, "2026-11-30T15:00:00Z"),
+        Some(
+            "test-claude: 5h 12% (resets 18:30, read 3 min ago), 7d 28% (resets 2026-12-04 20:00, read 3 min ago)\n"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_window_without_a_live_reading_shows_a_dash() {
+    let readings = kept(
+        &ReadingOwner::Account(account("test-claude")),
+        &[seven_day(0.28, "2026-12-04T20:00:00Z")],
+        "2026-11-30T14:57:00Z",
+    );
+
+    assert_eq!(
+        reading_text_with(&config_with_one_account(), &readings, "2026-11-30T15:00:00Z"),
+        Some("test-claude: 5h —, 7d 28% (resets 2026-12-04 20:00, read 3 min ago)\n".to_owned())
+    );
+}
+
+#[test]
+fn a_configured_account_without_readings_has_a_line_of_dashes() {
+    assert_eq!(
+        reading_text_with(
+            &config_with_one_account(),
+            &LimitReadings::default(),
+            "2026-11-30T15:00:00Z"
+        ),
+        Some("test-claude: 5h —, 7d —\n".to_owned())
+    );
+}
+
+#[test]
+fn a_reading_past_its_reset_shows_a_dash() {
+    let readings = kept(
+        &ReadingOwner::Account(account("test-claude")),
+        &[
+            five_hour(0.30, "2026-11-30T14:00:00Z"),
+            seven_day(0.28, "2026-12-04T20:00:00Z"),
+        ],
+        "2026-11-30T13:57:00Z",
+    );
+
+    assert_eq!(
+        reading_text_with(&config_with_one_account(), &readings, "2026-11-30T15:00:00Z"),
+        Some("test-claude: 5h —, 7d 28% (resets 2026-12-04 20:00, read 1 h ago)\n".to_owned())
+    );
+}
+
+#[test]
+fn readings_of_an_agent_that_now_has_an_account_are_not_shown() {
+    let readings = kept(
+        &ReadingOwner::Agent("test-claude-haiku".parse().unwrap()),
+        &[five_hour(0.05, "2026-11-30T18:30:00Z")],
+        "2026-11-30T14:57:00Z",
+    );
+
+    assert_eq!(
+        reading_text_with(&config_with_one_account(), &readings, "2026-11-30T15:00:00Z"),
+        Some("test-claude: 5h —, 7d —\n".to_owned())
+    );
+}
+
+#[test]
+fn readings_of_an_owner_that_is_not_configured_are_not_shown() {
+    let readings = kept(
+        &ReadingOwner::Agent("claude-haiku".parse().unwrap()),
+        &[five_hour(0.05, "2026-11-30T18:30:00Z")],
+        "2026-11-30T14:57:00Z",
+    );
+
+    assert_eq!(
+        reading_text_with(&config_with_one_account(), &readings, "2026-11-30T15:00:00Z"),
+        Some("test-claude: 5h —, 7d —\n".to_owned())
+    );
+}
+
+#[test]
+fn an_agent_without_an_account_has_its_own_line_after_the_accounts() {
+    let readings = kept(
+        &ReadingOwner::Agent("codex-1".parse().unwrap()),
+        &[seven_day(0.94, "2026-12-03T08:56:00Z")],
+        "2026-11-30T14:40:00Z",
+    );
+
+    assert_eq!(
+        reading_text_with(&config_with_one_account(), &readings, "2026-11-30T15:00:00Z"),
+        Some("test-claude: 5h —, 7d —\ncodex-1: 5h —, 7d 94% (resets 2026-12-03 08:56, read 20 min ago)\n".to_owned())
+    );
+}
+
+#[test]
+fn an_investigator_without_an_account_has_its_own_line_after_the_accounts() {
+    let config = Config::from_toml_str(
+        "[tiers]\nnormal = [\"test-claude-haiku\"]\nworkers = []\n\n\
+         [agents.test-claude-haiku]\ncli = \"claude\"\naccount = \"test-claude\"\n\n\
+         [investigators.inv-codex]\ncli = \"codex\"\n\n\
+         [accounts.test-claude]\nowner = \"test\"\n",
+    )
+    .expect("a valid configuration");
+    let readings = kept(
+        &ReadingOwner::Agent("inv-codex".parse().unwrap()),
+        &[seven_day(0.94, "2026-12-03T08:56:00Z")],
+        "2026-11-30T14:40:00Z",
+    );
+
+    assert_eq!(
+        reading_text_with(&config, &readings, "2026-11-30T15:00:00Z"),
+        Some(
+            "test-claude: 5h —, 7d —\ninv-codex: 5h —, 7d 94% (resets 2026-12-03 08:56, read 20 min ago)\n".to_owned()
+        )
+    );
+}
+
+#[test]
+fn accounts_come_in_name_order_before_agents() {
+    let readings = kept(
+        &ReadingOwner::Agent("codex-1".parse().unwrap()),
+        &[seven_day(0.94, "2026-12-03T08:56:00Z")],
+        "2026-11-30T14:40:00Z",
+    );
+
+    let text = reading_text_with(&config_with_two_accounts(), &readings, "2026-11-30T15:00:00Z").unwrap_or_default();
+
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "comp-claude: 5h —, 7d —",
+            "test-claude: 5h —, 7d —",
+            "codex-1: 5h —, 7d 94% (resets 2026-12-03 08:56, read 20 min ago)",
+        ]
+    );
+}
+
+#[test]
+fn without_a_configuration_every_live_owner_is_shown() {
+    let mut readings = kept(
+        &ReadingOwner::Agent("claude-haiku".parse().unwrap()),
+        &[five_hour(0.05, "2026-11-30T18:30:00Z")],
+        "2026-11-30T14:57:00Z",
+    );
+    readings.keep(
+        &ReadingOwner::Account(account("test-claude")),
+        &[seven_day(0.28, "2026-12-04T20:00:00Z")],
+        at("2026-11-30T14:57:00Z"),
+        at("2026-11-30T14:57:00Z"),
+    );
+
+    let text = reading_text(&readings, "2026-11-30T15:00:00Z").unwrap();
+
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "test-claude: 5h —, 7d 28% (resets 2026-12-04 20:00, read 3 min ago)",
+            "claude-haiku: 5h 5% (resets 18:30, read 3 min ago), 7d —",
+        ]
+    );
 }
 
 #[test]
@@ -133,7 +339,7 @@ fn reading_line_of_an_agent_without_an_account_names_the_agent() {
 
     assert_eq!(
         reading_text(&readings, "2026-11-27T14:00:00Z"),
-        Some("claude-1: 5h 5% (resets 15:30, read just now)\n".to_owned())
+        Some("claude-1: 5h 5% (resets 15:30, read just now), 7d —\n".to_owned())
     );
 }
 
@@ -191,8 +397,8 @@ fn each_owner_has_a_line_accounts_first() {
     assert_eq!(
         lines,
         [
-            "comp-claude: 5h 90% (resets 16:00, read just now)",
-            "claude-1: 5h 10% (resets 15:30, read just now)"
+            "comp-claude: 5h 90% (resets 16:00, read just now), 7d —",
+            "claude-1: 5h 10% (resets 15:30, read just now), 7d —"
         ]
     );
 }

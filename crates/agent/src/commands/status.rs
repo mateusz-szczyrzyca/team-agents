@@ -17,7 +17,7 @@ use agent_core::protocol::{
     Client, Command, PlanStepSummary, Reply, RoundDetail, ShowRequest, StatusRequest, Target, TeamSummary, Versions,
 };
 use agent_core::review_findings::Severity;
-use agent_core::state::{Round, RoundLife, RunState, Timestamp};
+use agent_core::state::{LimitReadings, Round, RoundLife, RunState, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{AgentBus, AgentBusError, HelperEntry, HelperRecord};
 use agent_runtime::clock::{SharedClock, SystemClock};
@@ -212,7 +212,7 @@ impl Activity {
         let state = self.state_now().await?;
         let provider_lines = state
             .as_ref()
-            .and_then(|(state, now)| provider_lines(state, *now, self.zone));
+            .and_then(|(state, now)| provider_lines(state, *now, self.zone, config.as_ref()));
         let account_waits = match (&config, &state) {
             (Some(config), Some((state, _))) => accounts::waits(config, state, teams),
             (None, _) | (_, None) => BTreeMap::new(),
@@ -236,6 +236,38 @@ impl Activity {
             provider_lines,
             account_waits,
             shifts,
+        })
+    }
+
+    /// The lines of the paused accounts and of the limit readings, read from the configuration and the state files of the
+    /// home without the daemon: what `agent status --accounts` shows; `None` when there is none of them.
+    ///
+    /// # Errors
+    /// [`StatusError::ConfigRead`] when the configuration cannot be read, [`StatusError::ConfigParse`] when it is invalid,
+    /// [`StatusError::Refusals`] when the state file exists but cannot be read, [`StatusError::Clock`] when the time
+    /// cannot be read.
+    pub(crate) async fn accounts_lines(&self) -> Result<Option<String>, StatusError> {
+        let config = self.config().await?;
+        let (accounts, readings) = if let Some((state, now)) = self.state_now().await? {
+            (
+                accounts::account_lines(state.account_pauses(), now, self.zone),
+                accounts::reading_lines(config.as_ref(), state.limit_readings(), now, self.zone),
+            )
+        } else {
+            // When state.json is absent, render configured accounts with dashes using default empty readings.
+            let now = Timestamp::now(&self.clock).map_err(StatusError::Clock)?;
+            (
+                None,
+                accounts::reading_lines(config.as_ref(), &LimitReadings::default(), now, self.zone),
+            )
+        };
+        Ok(match (accounts, readings) {
+            (None, None) => None,
+            (accounts, readings) => Some(format!(
+                "{}{}",
+                accounts.unwrap_or_default(),
+                readings.unwrap_or_default()
+            )),
         })
     }
 
@@ -805,6 +837,20 @@ pub(crate) async fn status(
     write(out, &render(&listing.teams), listing.history.as_ref(), None)
 }
 
+/// Writes to `out` what `agent status --accounts` shows: the lines of the paused accounts and of the limit readings, or
+/// `no account or limit reading` when there is none.
+///
+/// # Errors
+/// The errors of [`Activity::accounts_lines`], or [`StatusError::Output`] when `out` cannot be written.
+pub(crate) async fn status_accounts(activity: &Activity, out: &mut impl Write) -> Result<(), StatusError> {
+    let text = activity
+        .accounts_lines()
+        .await?
+        .unwrap_or_else(|| "no account or limit reading\n".to_owned());
+    out.write_all(text.as_bytes()).map_err(StatusError::Output)?;
+    out.flush().map_err(StatusError::Output)
+}
+
 /// Asks the daemon for every team and writes to `out` what `investigators::render` says of the investigators configured in
 /// `home`: for each of them its last two activities in the teams that are not closed, and the one that has none as free.
 ///
@@ -1313,10 +1359,15 @@ pub(crate) fn shifts(
 
 /// The lines of the accounts that are paused at `now`, the line of the agents their provider refused and the lines of
 /// the limit readings that have not reset, in `zone`; `None` when there is none of them.
-fn provider_lines(state: &agent_core::state::State, now: Timestamp, zone: Zone) -> Option<String> {
+fn provider_lines(
+    state: &agent_core::state::State,
+    now: Timestamp,
+    zone: Zone,
+    config: Option<&agent_core::config::Config>,
+) -> Option<String> {
     let accounts = accounts::account_lines(state.account_pauses(), now, zone);
     let agents = refusals::refused_line(&state.refusals_at(now), zone);
-    let readings = accounts::reading_lines(state.limit_readings(), now, zone);
+    let readings = accounts::reading_lines(config, state.limit_readings(), now, zone);
     match (accounts, agents, readings) {
         (None, None, None) => None,
         (accounts, agents, readings) => Some(format!(
