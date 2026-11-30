@@ -9,6 +9,7 @@ use agent_core::local_time::Zone;
 use agent_core::state::{Completion, Member, Round, RoundLife, State, Team};
 use agent_core::state::{ItemPhase, ItemProgress};
 use agent_core::status::{ItemStatus, TaskStatus};
+use agent_core::task_list::Item;
 
 use crate::html::Html;
 
@@ -190,12 +191,7 @@ pub(crate) fn team_body(state: &State, id: &TeamId, zone: Zone) -> Option<String
     }
     html.raw("</tbody></table><h2>Items</h2><table id=\"items\"><tbody>");
     for item in team.task_list().list().items() {
-        item_row(
-            &mut html,
-            item.id.to_string().as_str(),
-            item.title.as_str(),
-            team.item(item.id),
-        );
+        item_row(&mut html, item, team.item(item.id));
     }
     html.raw("</tbody></table><h2>Rounds</h2><table id=\"rounds\"><tbody>");
     for round in team.rounds() {
@@ -240,18 +236,21 @@ fn role_label(role: Role) -> &'static str {
 }
 
 /// Writes one item of the task list: its status, its plan and its pull request when it has one.
-fn item_row(html: &mut Html, id: &str, title: &str, progress: Option<&ItemProgress>) {
+fn item_row(html: &mut Html, item: &Item, progress: Option<&ItemProgress>) {
+    let id = item.id.to_string();
     let status = progress.map_or(ItemStatus::Pending, ItemProgress::status);
     html.raw("<tr data-item=\"")
-        .attr(id)
+        .attr(&id)
         .raw("\" data-status=\"")
         .attr(status.as_str())
         .raw("\"><td>")
-        .text(id)
+        .text(&id)
         .raw("</td><td>")
-        .text(title)
+        .text(&item.title)
         .raw("</td><td>")
         .text(status.as_str())
+        .raw("</td><td class=\"plan\">")
+        .text(&item.description)
         .raw("</td><td>");
     if let Some(pr) = progress.and_then(|progress| pull_request(progress.phase())) {
         html.raw("PR ").text(&format!("#{}", pr.number));
