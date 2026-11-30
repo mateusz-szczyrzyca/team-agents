@@ -1,9 +1,17 @@
-//! The rounds list through the router of a home: the rows of the state, their order, and the page asked for.
+//! The rounds pages through the router of a home: the list, its order and page, and one round with its story.
 
+use std::collections::BTreeMap;
 use std::error::Error;
+use std::path::Path;
 use std::str::FromStr;
 
 use agent_core::config::AbsolutePath;
+use agent_core::history::{Cut, MaxTextBytes};
+use agent_core::ids::TeamId;
+use agent_core::local_time::Zone;
+use agent_core::log::{LogEvent, LogRecord, LogTeamScope};
+use agent_core::story::{PromptView, RunFacts, Selection, StepView, StoryOptions, render_with_facts};
+use agent_runtime::history::{HistoryDb, Reader, Store};
 use agent_runtime::store::Home;
 use axum::http::StatusCode;
 
@@ -14,15 +22,21 @@ const OPEN: &str = "round-20261111-193900-p7w3";
 const LATEST_CLOSED: &str = "round-20261111-200000-q9z1";
 const MIDDLE_CLOSED: &str = "round-20261111-194500-c3d5";
 const OLDEST_CLOSED: &str = "round-20261111-193005-m4k2";
+const OPEN_TEAM: &str = "team-20261111-193000-a1b2";
 
-/// Serves the router of a new home whose state file is `state` (no state file when `None`), requests `path` from it
-/// and returns the status and the body of the answer.
-async fn get(state: Option<&str>, path: &str) -> Result<(StatusCode, String), Box<dyn Error>> {
+/// A new home in a temporary directory, with a state file when `state` is given.
+fn home_with(state: Option<&str>) -> Result<tempfile::TempDir, Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     if let Some(state) = state {
         std::fs::write(directory.path().join("state.json"), state)?;
     }
-    let root = AbsolutePath::from_str(directory.path().to_str().ok_or("temporary path is not UTF-8")?)?;
+    Ok(directory)
+}
+
+/// Serves the router of the home in `directory`, requests `path` from it and returns the status and the body of the
+/// answer.
+async fn get_in(directory: &Path, path: &str) -> Result<(StatusCode, String), Box<dyn Error>> {
+    let root = AbsolutePath::from_str(directory.to_str().ok_or("temporary path is not UTF-8")?)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let (stop, stopped) = tokio::sync::oneshot::channel();
@@ -54,9 +68,30 @@ fn rows(body: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Writes two log records of `round` of `team` into the history in `directory`, as the daemon writes them.
+fn write_history(directory: &Path, team: &TeamId, round: &str) -> Result<(), Box<dyn Error>> {
+    let round = agent_core::ids::RoundId::from_str(round)?;
+    let mut db = HistoryDb::open(&directory.join("history.db"), MaxTextBytes::default())?;
+    for message in ["first", "second"] {
+        db.write_logs(&[LogRecord {
+            at: "2026-11-11T19:38:20Z".parse()?,
+            module: "example".to_owned(),
+            event: LogEvent::TeamChanged,
+            team: Some(LogTeamScope::new(team.clone(), [round.clone()])),
+            task: None,
+            message: message.to_owned(),
+            fields: BTreeMap::new(),
+            cut: Cut::default(),
+        }])?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_list_shows_the_open_round_first_and_the_closed_ones_newest_first() -> Result<(), Box<dyn Error>> {
-    let (status, body) = get(Some(FIXTURE), "/rounds").await?;
+    let home = home_with(Some(FIXTURE))?;
+
+    let (status, body) = get_in(home.path(), "/rounds").await?;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(rows(&body), vec![OPEN, LATEST_CLOSED, MIDDLE_CLOSED, OLDEST_CLOSED]);
@@ -65,7 +100,9 @@ async fn the_list_shows_the_open_round_first_and_the_closed_ones_newest_first() 
 
 #[tokio::test]
 async fn a_page_number_that_is_not_a_number_shows_the_first_page() -> Result<(), Box<dyn Error>> {
-    let (status, body) = get(Some(FIXTURE), "/rounds?page=two").await?;
+    let home = home_with(Some(FIXTURE))?;
+
+    let (status, body) = get_in(home.path(), "/rounds?page=two").await?;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(rows(&body), vec![OPEN, LATEST_CLOSED, MIDDLE_CLOSED, OLDEST_CLOSED]);
@@ -74,10 +111,49 @@ async fn a_page_number_that_is_not_a_number_shows_the_first_page() -> Result<(),
 
 #[tokio::test]
 async fn a_home_without_state_lists_no_rounds() -> Result<(), Box<dyn Error>> {
-    let (status, body) = get(None, "/rounds").await?;
+    let home = home_with(None)?;
+
+    let (status, body) = get_in(home.path(), "/rounds").await?;
 
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("No rounds yet."));
     assert_eq!(rows(&body), Vec::<&str>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_round_page_shows_its_story_as_the_renderer_gives_it_for_the_history() -> Result<(), Box<dyn Error>> {
+    let home = home_with(Some(FIXTURE))?;
+    let team = TeamId::from_str(OPEN_TEAM)?;
+    write_history(home.path(), &team, OPEN)?;
+    let history = home.path().join("history.db");
+    let round = agent_core::ids::RoundId::from_str(OPEN)?;
+    let reader = Reader::open(&history)?;
+    let records = reader.round_records(&round)?;
+    let options = StoryOptions {
+        prompts: PromptView::Preview,
+        steps: StepView::Listed,
+    };
+    let facts = RunFacts {
+        usage: BTreeMap::new(),
+        exits: BTreeMap::new(),
+    };
+    let expected = render_with_facts(&records, &Selection::Round(round), options, Zone::Utc, &facts);
+
+    let (status, body) = get_in(home.path(), &format!("/round/{OPEN}")).await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(&format!("<pre id=\"story\">{expected}</pre>")));
+    assert!(body.contains(&format!("href=\"/team/{OPEN_TEAM}\"")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unknown_round_has_no_page() -> Result<(), Box<dyn Error>> {
+    let home = home_with(Some(FIXTURE))?;
+
+    let (status, _) = get_in(home.path(), "/round/round-20261111-000000-zzzz").await?;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
     Ok(())
 }

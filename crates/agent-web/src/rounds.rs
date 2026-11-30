@@ -167,5 +167,7 @@ fn pull_request(round: &Round) -> Option<&PullRequest> {
     round.delivered_by().or(round.part_pull_request())
 }
 
+mod story;
+
 #[cfg(test)]
 mod tests;
