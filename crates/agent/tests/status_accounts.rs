@@ -11,6 +11,8 @@ fn agent(home: &Path, args: &[&str]) -> Output {
         .args(args)
         .current_dir(home)
         .env("AGENTS_HOME", home)
+        // The times of the output are in UTC, whatever the zone of the machine.
+        .env("TZ", "UTC0")
         .output()
         .expect("the agent binary runs")
 }
@@ -22,13 +24,13 @@ const CONFIG: &str = "[tiers]\nnormal = [\"test-claude-haiku\", \"codex-1\"]\nwo
     [accounts.test-claude]\nowner = \"test\"\n";
 
 /// A state file of an old version, with the readings of `test-claude`: its 7d window at 28% resets on 2099-12-04 at 12:00
-/// UTC, read two hours before now.
+/// UTC, read 150 minutes before now.
 fn state_with_a_reading(now: time::OffsetDateTime) -> String {
-    let read_at = (now - time::Duration::hours(2))
+    let read_at = (now - time::Duration::minutes(150))
         .format(&Rfc3339)
         .expect("a time to format");
     format!(
-        "{{\"schema_version\": 1, \"teams\": {{}}, \"limit_readings\": {{\"accounts\": {{\"test-claude\": [\
+        "{{\"schema_version\": 15, \"teams\": [], \"limit_readings\": {{\"accounts\": {{\"test-claude\": [\
          {{\"reading\": {{\"window\": \"seven_day\", \"used\": 0.28, \"resets_at\": \"2099-12-04T12:00:00Z\"}}, \
          \"read_at\": \"{read_at}\"}}]}}, \"agents\": {{}}}}}}"
     )
