@@ -6,7 +6,7 @@ use agent_core::config::{AbsolutePath, Program};
 use agent_core::ids::{AgentName, TaskId};
 use agent_core::log::{LogEvent, LogLevel};
 use agent_core::protocol::{AddRequest, Client, Command, FailureKind, Reply, SwapRequest};
-use agent_core::state::{MergeMode, State};
+use agent_core::state::{ItemPhase, MergeMode, State};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{AgentBus, BusTier, MemberState, NewMember};
 use agent_runtime::history::Reader;
@@ -112,6 +112,80 @@ async fn an_added_member_takes_the_next_ready_item() {
         "the message names the task: {messages:?}"
     );
     assert!(tasks.iter().all(|other| other != &task), "the task is new");
+}
+
+/// Three items. The coordinator takes no item, so the member takes 1.1 and the next ready item is 2.1.
+const THREE: &str = "\
+Build the things.
+
+1. First
+[ ] 1.1 One
+    Do one.
+
+2. Second
+[ ] 2.1 Two
+    Do two.
+
+3. Third
+[ ] 3.1 Three
+    Do three.
+";
+
+// Rule: the added member takes the next ready item at once, on its own branch in its own worktree, and the team is
+// told once with the text of the member_added message; the item after it stays pending.
+#[tokio::test]
+async fn the_added_member_takes_the_ready_item_with_exact_branch_worktree_and_message() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("glm-1", "hold"),
+            normal("claude-9", "hold"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    rig.run(&["claude-1", "glm-1"], THREE, MergeMode::Autopilot, Some("claude-1"))
+        .await;
+    let round = round_of(&rig.state());
+    let agent: AgentName = "claude-9".parse().unwrap();
+
+    let reply = ask(
+        &rig,
+        Command::Add(AddRequest {
+            round,
+            agent: agent.clone(),
+        }),
+    )
+    .await
+    .unwrap();
+    let Reply::Added { task, .. } = reply else {
+        panic!("the agent was expected to be added: {reply:?}")
+    };
+    let branch = task_branch(&agent, &task).unwrap();
+    // An item's branch is the task's branch with the item's number at its end.
+    let item_branch = format!("{branch}-2.1");
+    rig.item_where("2.1", "the added member is assigned the next ready item", |phase| {
+        matches!(phase, ItemPhase::InProgress { assignee, branch: on } if *assignee == agent && on.to_string() == item_branch)
+    })
+    .await;
+    let checked_out = git(&rig.worktree(&task), &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let messages = bus_messages(&rig);
+    rig.stop().await.unwrap();
+
+    assert_eq!(checked_out.trim(), item_branch, "the worktree is on the branch of the item it was given");
+    let receipts: Vec<&serde_json::Value> = messages
+        .iter()
+        .filter(|message| message["kind"] == "member_added")
+        .collect();
+    assert_eq!(receipts.len(), 1, "the team is told once: {messages:?}");
+    assert_eq!(
+        receipts[0]["text"],
+        format!("claude-9 joined the team as {task} (normal): the harness gives it the next item that is ready."),
+    );
 }
 
 // Rule: with no ready item, the added agent waits without a run.
