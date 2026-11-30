@@ -48,6 +48,7 @@ pub mod reviewer;
 pub mod round;
 pub mod round_limit;
 pub mod session_account;
+pub mod share;
 pub mod shift;
 pub mod slot;
 pub mod split;
