@@ -86,3 +86,9 @@ fn an_unknown_team_has_no_page() {
     let id = TeamId::from_str("team-20261111-000000-zzzz").expect("well-formed ID");
     assert_eq!(team_body(&fixture(), &id, Zone::Utc), None);
 }
+
+#[test]
+fn the_team_page_shows_the_plan_of_each_item() {
+    let body = page(OPEN);
+    assert!(body.contains("Do it."), "the plan of item 1.2 is missing");
+}
