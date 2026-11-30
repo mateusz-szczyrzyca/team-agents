@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.184.0 — 30.11.2026 — PR #444
+
+### New features
+- [agent] A team member that sleeps with its item unfinished while the lead or another member works is no longer left alone: after `[watchdog] asleep_minutes` the daemon tells it how every task of the crew stands (so two members that wait for each other, or one that waits for a failed teammate, learn it), then tells its lead, and then tells you once with `Team <team>: <member> is stuck with item <item>`.
+
 ## agent-core 0.176.0 — 30.11.2026 — PR #443
 
 ### Enhancements
