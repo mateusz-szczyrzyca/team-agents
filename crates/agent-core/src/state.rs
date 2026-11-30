@@ -1422,6 +1422,7 @@ impl State {
         self.wake_deliveries.retain(|task, _| !tasks.contains(task));
         self.limit_refusals.retain(|task, _| !tasks.contains(task));
         self.commit_cuts.retain(|task, _| !tasks.contains(task));
+        self.escalations.remove_team(id, &tasks);
         self.session_accounts.by_task.retain(|task, _| !tasks.contains(task));
         self.account_held.retain(|task| !tasks.contains(task));
         self.account_waits.by_task.retain(|task, _| !tasks.contains(task));
