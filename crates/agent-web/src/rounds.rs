@@ -74,14 +74,9 @@ impl PullLinks {
 }
 
 /// The HTML of page `page` (1-based) of the rounds list, `per_page` rounds to a page; `now` is the moment the page is
-/// built, `None` when the clock could not be read. A page beyond the last one is empty.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the pages use rounds_page_linked; only the unit tests render the list without links"
-    )
-)]
+/// built, `None` when the clock could not be read. A page beyond the last one is empty. Only the unit tests render the
+/// list without links; the pages use [`rounds_page_linked`].
+#[cfg(test)]
 pub(crate) fn rounds_page_at(
     state: &State,
     zone: Zone,
@@ -92,7 +87,7 @@ pub(crate) fn rounds_page_at(
     rounds_page_linked(state, zone, now, page, per_page, &PullLinks::default())
 }
 
-/// [`rounds_page_at`] with the pull-request links of the rounds that have one.
+/// The rounds list with the pull-request links of the rounds that have one.
 pub(crate) fn rounds_page_linked(
     state: &State,
     zone: Zone,
