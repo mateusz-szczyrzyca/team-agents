@@ -1,8 +1,7 @@
 //! `Owner::add_request`: adds a free agent to the team of an open round, as a new member with its own task.
 
-use agent_core::config::AbsolutePath;
 use agent_core::config::RepoName;
-use agent_core::ids::{AgentName, BranchName, TaskId, TeamId};
+use agent_core::ids::{AgentName, TaskId, TeamId};
 use agent_core::kinds::Tier;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{AddRefusal, AddRequest, Failure, FailureKind, Reply};
@@ -23,14 +22,6 @@ fn failed(message: String) -> Failure {
     Failure {
         kind: FailureKind::Internal,
         message,
-    }
-}
-
-/// The name of a participant as an agent name: the lead of a team is named in its reply.
-fn lead_name(participant: &Participant) -> AgentName {
-    match participant {
-        Participant::Normal(name) | Participant::Worker(name) => name.clone(),
-        Participant::Investigator(name) => AgentName::from(name),
     }
 }
 
@@ -67,12 +58,8 @@ impl Owner {
         }
         let agent = &request.agent;
         match self.tier_of(agent) {
-            None => {
-                return Err(AddRefusal::UnknownAgent { agent: agent.clone() });
-            }
-            Some(Tier::Worker) => {
-                return Err(AddRefusal::Worker { agent: agent.clone() });
-            }
+            None => return Err(AddRefusal::UnknownAgent { agent: agent.clone() }),
+            Some(Tier::Worker) => return Err(AddRefusal::Worker { agent: agent.clone() }),
             Some(Tier::Normal | Tier::Investigator) => {}
         }
         let in_team = team
@@ -124,8 +111,8 @@ impl Owner {
         Ok(team_id)
     }
 
-    /// Handles `agent add`: checks the request, makes the worktree and the branch of the new task, tells the bus, adds
-    /// the member to the crew, records the decision and the log event, and assigns the team's ready items.
+    /// Handles `agent add`: checks the request, makes the worktree and the branch of the new task, adds the member to
+    /// the crew, tells the bus, records the decision and the log event, and assigns the team's ready items.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved or the team is lost.
@@ -147,19 +134,15 @@ impl Owner {
                     "{team_id} has no member to take the agent's place"
                 ))));
             };
-            (team.repo().clone(), lead.task().clone(), lead_name(lead.agent()))
+            (team.repo().clone(), lead.task().clone(), lead.agent().agent_name())
         };
-        let made = match self.make_member_workspace(&team_id, &agent, &repo, &lead_task).await? {
+        let task = TaskId::generate(&self.parts.clock, &mut self.parts.rng)?;
+        let made = match self
+            .make_member_workspace(&team_id, &agent, &repo, &lead_task, task.clone())
+            .await
+        {
             Ok(made) => made,
             Err(failure) => return Ok(Err(failure)),
-        };
-        let task = made.task.clone();
-        let member = match waiting_member(made.task.clone(), made.participant.clone()) {
-            Ok(member) => member,
-            Err(failure) => {
-                remove_workspace(&made.git, &made.worktree, &made.branch).await;
-                return Ok(Err(failure));
-            }
         };
         // The state before the member joins: a bus refusal puts it back, so the crew, its records and the worktree stay
         // as they were. The crew refuses a member it cannot take before anything is changed.
@@ -168,17 +151,17 @@ impl Owner {
             let Some(mut team) = self.parts.state.team_mut(&team_id) else {
                 return Err(OwnerError::LostTeam { team: team_id.clone() });
             };
-            match team.add_member(member) {
+            match team.add_member(made.member.clone()) {
                 Ok(grown) => grown,
                 Err(error) => {
-                    remove_workspace(&made.git, &made.worktree, &made.branch).await;
+                    remove_workspace(&made).await;
                     return Ok(Err(failed(format!("{agent} cannot join {team_id}: {error}"))));
                 }
             }
         };
         if let Err(error) = self.parts.bus.team_add(&team_id, &agent, &made.bus_member).await {
             self.parts.state = before;
-            remove_workspace(&made.git, &made.worktree, &made.branch).await;
+            remove_workspace(&made).await;
             return Ok(Err(failed(format!(
                 "the bus did not add {agent} to {team_id}: {}",
                 error_chain(&error)
@@ -210,48 +193,35 @@ impl Owner {
             lead,
         }))
     }
-    /// Makes the worktree and the branch of the new member's task, from the base branch of the repository. The bus is
-    /// not told here: the caller tells it once the crew accepts the member, and removes the workspace if it refuses.
-    ///
-    /// # Errors
-    /// [`OwnerError`] when a generated ID cannot be made.
+
+    /// Makes the waiting member, the worktree and the branch of `task`, from the base branch of `repo`. The bus is not
+    /// told here: the caller tells it once the crew accepts the member, and removes the workspace if it refuses.
     async fn make_member_workspace(
-        &mut self,
+        &self,
         team_id: &TeamId,
         agent: &AgentName,
         repo: &RepoName,
         lead_task: &TaskId,
-    ) -> Result<Result<MadeWorkspace, Failure>, OwnerError> {
-        let task = TaskId::generate(&self.parts.clock, &mut self.parts.rng)?;
-        let Some(participant) = self.participant_of(agent) else {
-            return Ok(Err(failed(format!("{agent} has no tier in agents.toml"))));
-        };
-        let Some(base) = self
+        task: TaskId,
+    ) -> Result<MadeWorkspace, Failure> {
+        let participant = self
+            .participant_of(agent)
+            .ok_or_else(|| failed(format!("{agent} has no tier in agents.toml")))?;
+        let base = self
             .parts
             .settings
             .config
             .repo(repo)
             .map(|config| config.base_branch.clone())
-        else {
-            return Ok(Err(failed(format!("the repository {repo} is not in agents.toml"))));
-        };
-        let branch = match task_branch(agent, &task) {
-            Ok(branch) => branch,
-            Err(error) => return Ok(Err(failed(format!("no branch for task {task}: {error}")))),
-        };
-        let provider = cli_of(&self.parts.settings.config, &participant).map(|cli| cli.to_string());
-        let provider = match provider {
-            Ok(provider) => provider,
-            Err(error) => return Ok(Err(failed(format!("{agent} has no provider: {error}")))),
-        };
-        let worktree = match absolute(&self.parts.store.home().worktree_dir(repo, &task)) {
-            Ok(path) => path,
-            Err(failure) => return Ok(Err(failure)),
-        };
-        let lead_checkout = match absolute(&self.parts.store.home().worktree_dir(repo, lead_task)) {
-            Ok(path) => path,
-            Err(failure) => return Ok(Err(failure)),
-        };
+            .ok_or_else(|| failed(format!("the repository {repo} is not in agents.toml")))?;
+        let branch = task_branch(agent, &task).map_err(|e| failed(format!("no branch for task {task}: {e}")))?;
+        let provider = cli_of(&self.parts.settings.config, &participant)
+            .map_err(|e| failed(format!("{agent} has no provider: {e}")))?
+            .to_string();
+        let member = waiting_member(task.clone(), participant)?;
+        let home = self.parts.store.home();
+        let worktree = absolute(&home.worktree_dir(repo, &task))?;
+        let lead_checkout = absolute(&home.worktree_dir(repo, lead_task))?;
         let git = Git::new(
             lead_checkout,
             CommitIdentity::for_agent(self.parts.settings.config.git(), agent),
@@ -260,43 +230,33 @@ impl Owner {
             branch: branch.clone(),
             start: Revision::Branch(base),
         };
-        if let Err(error) = git.worktree_add(&worktree, &new_branch).await {
-            return Ok(Err(failed(format!(
+        git.worktree_add(&worktree, &new_branch).await.map_err(|e| {
+            failed(format!(
                 "cannot make the worktree of {agent} in {team_id}: {}",
-                error_chain(&error)
-            ))));
-        }
-        let bus_member = NewMember {
-            task: task.clone(),
-            branch: branch.clone(),
-            worktree: worktree.clone(),
-            tier: BusTier::Normal,
-            state: MemberState::Active,
-            provider: Some(provider),
-        };
-        Ok(Ok(MadeWorkspace {
-            task,
-            participant,
+                error_chain(&e)
+            ))
+        })?;
+        Ok(MadeWorkspace {
+            member,
             git,
-            worktree,
-            branch,
-            bus_member,
-        }))
+            bus_member: NewMember {
+                task,
+                branch,
+                worktree,
+                tier: BusTier::Normal,
+                state: MemberState::Active,
+                provider: Some(provider),
+            },
+        })
     }
 }
 
-/// The worktree and the branch of a member that is about to join a team, with what the bus is told about it.
+/// The waiting member, the checkout that made its worktree, and the record the bus takes for it.
 struct MadeWorkspace {
-    /// The new task of the member.
-    task: TaskId,
-    /// The member's place in the crew, from its tier.
-    participant: Participant,
+    /// The member waiting for an item.
+    member: Member,
     /// The checkout that made the worktree; it removes the worktree and the branch again if the member does not join.
     git: Git,
-    /// The worktree of the task.
-    worktree: AbsolutePath,
-    /// The branch of the task, made from the base branch of the repository.
-    branch: BranchName,
     /// The record the bus takes for the member.
     bus_member: NewMember,
 }
@@ -315,15 +275,19 @@ fn waiting_member(task: TaskId, participant: Participant) -> Result<Member, Fail
 
 /// Removes the worktree and the branch made for a member that the bus refused: what cannot be removed is logged and
 /// left for the human, since the refusal is what the caller reports.
-async fn remove_workspace(git: &Git, worktree: &AbsolutePath, branch: &BranchName) {
-    if let Err(error) = git.worktree_remove(worktree, RemoveMode::Force).await {
+async fn remove_workspace(made: &MadeWorkspace) {
+    if let Err(error) = made
+        .git
+        .worktree_remove(&made.bus_member.worktree, RemoveMode::Force)
+        .await
+    {
         tracing::warn!(
             event = LogEvent::GitCallFailed.as_str(),
             error = %error_chain(&error),
             "a worktree of a refused member cannot be removed"
         );
     }
-    if let Err(error) = git.branch_delete(branch, DeleteMode::Force).await {
+    if let Err(error) = made.git.branch_delete(&made.bus_member.branch, DeleteMode::Force).await {
         tracing::warn!(
             event = LogEvent::GitCallFailed.as_str(),
             error = %error_chain(&error),
