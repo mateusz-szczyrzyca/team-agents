@@ -14,6 +14,12 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Bug fixes
 - [agent] A pool worker that only reads or runs commands for a request that names files no longer has its correct answer thrown away because it committed nothing: when it ends `STATUS: DONE`, the request's check passes and no named file is left uncommitted, its final message reaches the requester as a report.
 
+## agent-core 0.179.0 — 30.11.2026 — PR #(to be numbered when opened)
+
+### Enhancements
+- [agent-core] A team's state records each share of its items' `Share:` lines as waiting, given, answered, returned or dropped, and moves it only along the allowed transitions. Nothing is handed to members yet.
+- [agent-core] **Action:** a state with shares cannot be read by an older version of `agent`; keep a backup of the state file before a downgrade. A state without shares reads as before.
+
 ## agent-core 0.178.0 — 30.11.2026 — PR #(to be numbered when opened)
 
 ### Enhancements
