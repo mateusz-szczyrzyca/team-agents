@@ -1,0 +1,1 @@
+`{{agent}}` ({{tier}}) joined `{{task}}`'s team as `{{member_task}}`. You coordinate now: your item, round, branch and pull request stay with you. The harness gives `{{agent}}` the next item that is ready; integrate its branch as a member's.
