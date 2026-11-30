@@ -9,16 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-<<<<<<< HEAD
-## agent 0.181.0 · agent-core 0.173.0 · agent-runtime 0.147.0 — 30.11.2026 — PR #435
-=======
 ## agent-core 0.174.0 — 30.11.2026 — PR #437
 
 ### Enhancements
 - [agent-core] The state can retain gate send-backs and holds, split refusals, asleep-team wake counts and merge refusals across restarts. The daemon does not use them in this version.
 
-## agent 0.181.0 · agent-core 0.173.0 · agent-runtime 0.147.0 — 30.11.2026
->>>>>>> origin/main
+## agent 0.181.0 · agent-core 0.173.0 · agent-runtime 0.147.0 — 30.11.2026 — PR #435
 
 ### Bug fixes
 - [agent] [agent-core] [agent-runtime] Lead shifts now swap the bus's task records before claiming the new lead, so messages wake the right task. Startup repairs exact crossed pairs left by older daemons. Obsolete replacements between current team holders are cleared, and other refused replacements warn once until restart. History schema 41 preserves existing logs and records successful repairs as `members_traded`.
