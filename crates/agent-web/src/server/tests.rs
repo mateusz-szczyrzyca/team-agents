@@ -125,7 +125,7 @@ async fn startup_errors_preserve_configuration_paths_and_bind_causes() {
 }
 
 #[tokio::test]
-async fn responsive_layout_has_the_hamburger_and_the_backdrop() {
+async fn the_layout_has_the_hamburger_and_the_backdrop() {
     for path in ["/", "/teams"] {
         let (_, _, body) = get(path).await;
         assert!(body.contains("id=\"menu-toggle\""));
@@ -146,7 +146,7 @@ async fn responsive_layout_has_the_hamburger_and_the_backdrop() {
 }
 
 #[tokio::test]
-async fn responsive_viewport_meta_allows_the_safe_areas() {
+async fn the_viewport_meta_allows_the_safe_areas() {
     let (_, _, body) = get("/").await;
     let viewport = body
         .split("name=\"viewport\"")
@@ -159,7 +159,7 @@ async fn responsive_viewport_meta_allows_the_safe_areas() {
 }
 
 #[tokio::test]
-async fn responsive_css_has_the_breakpoints() {
+async fn the_css_has_the_breakpoints() {
     let (status, _, css) = get("/static/app.css").await;
     assert_eq!(status, StatusCode::OK);
     assert!(css.contains("@media (min-width: 1024px)"));

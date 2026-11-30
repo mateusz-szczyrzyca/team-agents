@@ -166,7 +166,7 @@ async function main() {
             await check(touch ? `${name}-menu-hidden` : 'desktop-menu-open', async () => {
                 assert(await evaluate(touch ? hidden : visible), 'menu has wrong position');
                 assert(await evaluate(`getComputedStyle(document.querySelector('#menu-toggle')).display ${touch ? '!==' : '==='} 'none'`), 'wrong hamburger visibility');
-                if (!touch) assert(await evaluate(`getComputedStyle(document.querySelector('.menu-label')).display !== 'none'`), 'menu text hidden');
+                if (!touch) assert(await evaluate(`[...document.querySelectorAll('#menu a .menu-label')].every((label) => getComputedStyle(label).display !== 'none')`), 'menu text hidden');
             });
             await check(`layout-content-in-viewport ${name}`, async () => {
                 assert(await evaluate(`(() => { const main=document.querySelector('main').getBoundingClientRect(); const edge=document.querySelector('${touch ? '#top-bar' : '#menu'}').getBoundingClientRect(); return main.top < innerHeight && ${touch ? 'edge.top === 0' : 'edge.left === 0'}; })()`), 'hidden sprite occupies layout space');
@@ -206,11 +206,11 @@ async function main() {
                     assert(await evaluate("Boolean(document.querySelector('#menu-fold'))"), 'fold button missing');
                     const before = await evaluate(`document.querySelector('#menu').getBoundingClientRect().width`);
                     await tap('#menu-fold', false);
-                    await until(() => evaluate(`getComputedStyle(document.querySelector('.menu-label')).display === 'none'`), 500);
+                    await until(() => evaluate(`[...document.querySelectorAll('#menu a .menu-label')].every((label) => getComputedStyle(label).display === 'none')`), 500);
                     assert(await evaluate(`document.querySelector('#menu').getBoundingClientRect().width < ${before}`), 'menu did not become a rail');
                     assert(await evaluate(`document.querySelector('#menu a svg').getBoundingClientRect().width > 0`), 'rail icon hidden');
                     await navigate('/');
-                    assert(await evaluate(`getComputedStyle(document.querySelector('.menu-label')).display === 'none'`), 'fold did not survive reload');
+                    assert(await evaluate(`[...document.querySelectorAll('#menu a .menu-label')].every((label) => getComputedStyle(label).display === 'none')`), 'fold did not survive reload');
                     await tap('#menu-fold', false);
                 });
             }
@@ -232,7 +232,7 @@ async function main() {
             await navigate('/');
             assert(await evaluate(visible), 'menu unavailable without storage');
             await tap('#menu-fold', false);
-            assert(await evaluate(`getComputedStyle(document.querySelector('.menu-label')).display === 'none'`), 'fold unavailable without storage');
+            assert(await evaluate(`[...document.querySelectorAll('#menu a .menu-label')].every((label) => getComputedStyle(label).display === 'none')`), 'fold unavailable without storage');
             await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: script.identifier });
             await navigate('/');
         });
