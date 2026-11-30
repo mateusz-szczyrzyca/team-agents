@@ -149,8 +149,8 @@ fn a_whole_team_asleep_is_left_to_the_team_watch() {
 #[test]
 fn the_second_time_the_lead_is_told_and_the_third_time_the_human() {
     let at = |steps_taken, quiet_for| Sleeper {
-        steps_taken,
         quiet_for,
+        steps_taken,
         ..stuck(&WORKING_LEAD, &SLEEPING)
     };
     let twice = MAY_SLEEP * 2;
@@ -167,8 +167,8 @@ fn the_second_time_the_lead_is_told_and_the_third_time_the_human() {
 #[test]
 fn the_human_is_told_only_after_a_new_wait_since_the_lead() {
     let at = |steps_taken, quiet_for| Sleeper {
-        steps_taken,
         quiet_for,
+        steps_taken,
         ..stuck(&WORKING_LEAD, &SLEEPING)
     };
     let just_short = Duration::from_secs(599);
