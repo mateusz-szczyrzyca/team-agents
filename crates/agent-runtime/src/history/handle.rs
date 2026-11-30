@@ -1019,27 +1019,13 @@ fn write_jobs(mut store: impl Store, jobs: &Receiver<Job>, shared: &Shared) {
                 Job::PersistUsage { records, ack } => {
                     write_batch(&mut store, shared, std::mem::take(&mut batch));
                     write_log_batch(&mut store, shared, std::mem::take(&mut log_batch));
-                    let res = store.write_usage(&records);
-                    if let Err(error) = &res {
-                        shared.lose(count(records.len()));
-                        shared.report(Cause::Write(error.kind()), || error_chain(error));
-                    }
-                    if ack.send(res).is_err() {
-                        tracing::debug!("caller dropped persistence receiver");
-                    }
+                    answer_write(shared, records.len(), store.write_usage(&records), ack);
                     continue;
                 }
                 Job::PersistExits { records, ack } => {
                     write_batch(&mut store, shared, std::mem::take(&mut batch));
                     write_log_batch(&mut store, shared, std::mem::take(&mut log_batch));
-                    let res = store.write_exits(&records);
-                    if let Err(error) = &res {
-                        shared.lose(count(records.len()));
-                        shared.report(Cause::Write(error.kind()), || error_chain(error));
-                    }
-                    if ack.send(res).is_err() {
-                        tracing::debug!("caller dropped persistence receiver");
-                    }
+                    answer_write(shared, records.len(), store.write_exits(&records), ack);
                     continue;
                 }
                 Job::PersistJudgements { records, ack } => {
@@ -1126,6 +1112,23 @@ fn count(len: usize) -> u64 {
     match u64::try_from(len) {
         Ok(count) => count,
         Err(_) => u64::MAX,
+    }
+}
+
+/// Answers a job whose caller does not wait for the commit: a write the database refused loses its `records` and is
+/// reported, and the outcome goes to the caller if it still listens.
+fn answer_write(
+    shared: &Shared,
+    records: usize,
+    result: Result<(), WriteError>,
+    ack: tokio::sync::oneshot::Sender<Result<(), WriteError>>,
+) {
+    if let Err(error) = &result {
+        shared.lose(count(records));
+        shared.report(Cause::Write(error.kind()), || error_chain(error));
+    }
+    if ack.send(result).is_err() {
+        tracing::debug!("caller dropped persistence receiver");
     }
 }
 
