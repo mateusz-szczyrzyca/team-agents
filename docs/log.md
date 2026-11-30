@@ -357,6 +357,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `notification_failed` | `error` | A notification for the human cannot be made, timed, queued or delivered. |
 | `history_record_incomplete` | `warn` | A record of the history cannot be made as it should: it is left out, counted as lost, or made with a fallback (such as a run's reason recorded as a continuation). Plan snapshot recovery also uses this event when retained judgements or plan versions cannot be read, with the task and error cause chain; check output is never logged whole. |
 | `team_changed` | `info` | A team is started or closed, or enters a capability wait (`kind=tier_wait`, `item`, `required_tier`). Each retained wait is logged once, including across restarts. |
+| `members_traded` | `info` | The daemon repaired an exact crossed pair at a shift or startup. Fields: `team`, `a`, `b`. The bus also logs its transaction with the resulting task IDs, as described above. |
 | `team_removed` | `info` | A team was removed. Fields: `team`, `reason`, `bundle` (`none` when absent), `freed_bytes`, `tasks`, `bundled`, and `left_behind` counts. |
 | `round_changed` | `info` | A round is opened, closed or reopened (`change=reopened`, with the same `round` ID). Checked delivery changes carry `change=delivery_accepted` or `delivery_merged` at `info`, and `delivery_refused` or `delivery_poll_failed` as a `warn` record of the same event. A reopening that a resume cannot apply is a `warn` record with `change=reopen_failed`; the resume is still answered as applied. Records name `team`, the known `round` and `pr`, and an `error` cause chain for failed checks or observations. |
 | `delivery_closed` | `warn` | An accepted delivery PR was observed closed without merging; the claim ends and the item returns to its member. Fields: `team`, `round`, `pr`. |
@@ -441,4 +442,3 @@ that were shown to the agent. These events are recorded in both the daemon's std
 | Event | Level | Meaning |
 |---|---|---|
 | `shift_no_free_agent` | `info` | A lead task reached its shift boundary but no eligible replacement agent was free; logged once per shift with `task`, `holder` and `worked_minutes`. |
-| `members_traded` | `info` | The daemon repaired an exact crossed pair at a shift or startup. Fields: `team`, `a`, `b`. The bus also logs its transaction with the resulting task IDs, as described above. |
