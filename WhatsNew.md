@@ -33,14 +33,14 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ## agent-runtime 0.148.0 — 30.11.2026 — PR #436
 
 ### New features
-- [agent-runtime] The history now keeps how each run's process ended — its exit code, or the signal that ended it — also for a run that reported a `STATUS:`; a run that said `DONE` and exited with 1 can now be told from a clean one. A cancelled run has none. Nothing shows it yet: `agent log` shows it in the next change. History schema 42 adds the table `run_exits`; **Action:** keep a backup of `history.db` before upgrading if you may return to an older daemon, which refuses a history of schema 42.
+- [agent-runtime] The history now keeps how each run's process ended — its exit code, or the signal that ended it — also for a run that reported a `STATUS:`; a run that said `DONE` and exited with 1 can now be told from a clean one. A cancelled run has none. History schema 42 adds the table `run_exits`; **Action:** keep a backup of `history.db` before upgrading if you may return to an older daemon, which refuses a history of schema 42.
 
-## agent-core 0.174.0 — 30.11.2026
+## agent-core 0.174.0 — 30.11.2026 — PR #437
 
 ### Enhancements
-- [agent-core] The state can retain gate send-backs and holds, split refusals, asleep-team wake counts and merge refusals across restarts. The daemon will use these saved counters in a later release.
+- [agent-core] The state can retain gate send-backs and holds, split refusals, asleep-team wake counts and merge refusals across restarts. The daemon does not use them in this version.
 
-## agent 0.181.0 · agent-core 0.173.0 · agent-runtime 0.147.0 — 30.11.2026
+## agent 0.181.0 · agent-core 0.173.0 · agent-runtime 0.147.0 — 30.11.2026 — PR #435
 
 ### Bug fixes
 - [agent] [agent-core] [agent-runtime] Lead shifts now swap the bus's task records before claiming the new lead, so messages wake the right task. Startup repairs exact crossed pairs left by older daemons. Obsolete replacements between current team holders are cleared, and other refused replacements warn once until restart. History schema 41 preserves existing logs and records successful repairs as `members_traded`.
@@ -48,9 +48,9 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ## agent-runtime 0.146.0 — 30.11.2026 — PR #434
 
 ### Bug fixes
-- [agent-runtime] [agentbus] `agentbus team-trade --team ID --a NAME --b NAME` swaps two members' tasks, branches and worktrees together, so messages wake their new tasks. The daemon's bus wrapper can call the trade; automatic lead-shift repair follows in the next change.
+- [agent-runtime] [agentbus] `agentbus team-trade --team ID --a NAME --b NAME` swaps two members' tasks, branches and worktrees together, so messages wake their new tasks. The daemon's bus wrapper can call the trade.
 
-## agent 0.180.0 · agent-core 0.172.0 · agent-runtime 0.145.0 — 30.11.2026
+## agent 0.180.0 · agent-core 0.172.0 · agent-runtime 0.145.0 — 30.11.2026 — PR #432
 
 ### Bug fixes
 - [agent] [agent-core] [agent-runtime] When the bus refuses an investigation answer or failure notice, the daemon keeps running and saves the message for retry on every tick, also after a restart. A pending message warns once until restart and is dropped when its requesting task has ended. History schema 40 keeps existing logs and records the new warning.
