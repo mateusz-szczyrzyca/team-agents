@@ -20,6 +20,8 @@ use agent_core::kinds::CliKind;
 use serde::Deserialize;
 use serde_json::Value;
 
+pub(crate) mod rollout;
+
 use super::{
     CallUsage, Progress, Server, UsageTally, path_text, read_event, serena_excludes, servers, text_event, tool_activity,
 };
