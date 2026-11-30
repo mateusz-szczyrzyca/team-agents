@@ -120,6 +120,7 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+use self::briefing::{Briefed, LastMessage};
 pub(crate) use self::rounds::{Pulls, PullsError};
 use self::start::{Context, Plan, StartProblem, next_number, plan, run_why};
 use self::teams::{BUS_SENDER, Outbound, Served};
@@ -612,8 +613,9 @@ struct PoolDispatch {
 
 /// The owner.
 pub(super) struct Owner {
-    /// What it is made of.
-    parts: OwnerParts,
+    /// What it is made of. Boxed: an owner is held by value in the futures of its callers, and clippy's large_futures limit
+    /// would be exceeded by the new role memory without it.
+    parts: Box<OwnerParts>,
     /// Start of this owner, excluding daemon downtime from automatic idle removal.
     started_at: time::UtcDateTime,
     /// Last removal attempt per team, limiting retries to the idle scan interval.
@@ -818,7 +820,7 @@ impl Owner {
         Self {
             started_at: agent_core::ids::Clock::now(&parts.clock),
             idle_attempts: HashMap::new(),
-            parts,
+            parts: Box::new(parts),
             runs: JoinSet::new(),
             running: HashMap::new(),
             request_runs: HashMap::new(),
@@ -1416,31 +1418,13 @@ impl Owner {
             Ok(message) => message,
             Err(problem) => return self.fail_to_start(&task, error_chain(&problem)).await,
         };
-        let planned = {
-            let context = Context {
-                state: &self.parts.state,
-                settings: &self.parts.settings,
-                texts: &self.parts.texts,
-                team_texts: &self.parts.team_texts,
-                question_texts: &self.parts.question_texts,
-                rules: &self.parts.rules,
-                home: self.parts.store.home(),
-                clock: &self.parts.clock,
-                why: why.as_ref(),
-                autopilot: self.pulls.as_ref().map(Pulls::texts),
-                checks: self.pulls.as_ref().map(Pulls::checks),
-            };
-            plan(
-                &context,
-                self.parts.zone,
-                &mut self.parts.rng,
-                &task,
-                briefing.as_ref().map(|gathered| gathered.briefed(&review)),
-                last_message.as_ref(),
-                self.roles_started.get(&task).copied(),
-            )
-            .await
-        };
+        let planned = Box::pin(self.plan_run(
+            &task,
+            why.as_ref(),
+            briefing.as_ref().map(|gathered| gathered.briefed(&review)),
+            last_message.as_ref(),
+        ))
+        .await;
         let plan = match planned {
             Ok(plan) => plan,
             Err(problem) => {
@@ -3640,6 +3624,54 @@ impl Owner {
     }
 
     // ---- the state ------------------------------------------------------------------------------------------
+
+    /// Makes the run of `task` ready. The role its previous run of this daemon started with decides whether its
+    /// coordinator is given the role section again; the role of this run is remembered once the run is ready.
+    async fn plan_run(
+        &mut self,
+        task: &TaskId,
+        why: Option<&Why>,
+        briefing: Option<Briefed<'_>>,
+        last_message: Option<&LastMessage>,
+    ) -> Result<Plan, StartProblem> {
+        let previous_role = self.roles_started.get(task).copied();
+        let planned = {
+            let context = Context {
+                state: &self.parts.state,
+                settings: &self.parts.settings,
+                texts: &self.parts.texts,
+                team_texts: &self.parts.team_texts,
+                question_texts: &self.parts.question_texts,
+                rules: &self.parts.rules,
+                home: self.parts.store.home(),
+                clock: &self.parts.clock,
+                why,
+                autopilot: self.pulls.as_ref().map(Pulls::texts),
+                checks: self.pulls.as_ref().map(Pulls::checks),
+            };
+            // Boxed: the planning future is large, and the owner's run futures must stay under the size clippy allows.
+            Box::pin(plan(
+                &context,
+                self.parts.zone,
+                &mut self.parts.rng,
+                task,
+                briefing,
+                last_message,
+                previous_role,
+            ))
+            .await
+        };
+        planned.inspect(|_| self.remember_role(task))
+    }
+
+    /// Remembers the role `task` is in now, as its run starts with it. A task the state does not hold keeps no entry: its
+    /// next reported resume then gets the coordinator role, which is the safe side of the rule.
+    fn remember_role(&mut self, task: &TaskId) {
+        let role = self.parts.state.find_task(task).map(|found| found.role);
+        if let Some(role) = role {
+            self.roles_started.insert(task.clone(), role);
+        }
+    }
 
     /// Where `task` is: its team, its role and its agent.
     fn locate(&self, task: &TaskId) -> Result<Located, OwnerError> {

@@ -453,12 +453,7 @@ pub(super) async fn plan(
         harness: ctx.texts,
         rules: ctx.rules,
     };
-    let prompt = compose(&texts, &input)?;
-    let prompt = if coordinator_role_due(kind, role, previous_role) {
-        with_coordinator_role(prompt, &texts)?
-    } else {
-        prompt
-    };
+    let prompt = compose_with_due_role(&texts, &input, previous_role)?;
     let prompt = with_commit_order(ctx, kind, prompt)?;
     let (prompt, addition) = compose_run_prompt(ctx, &texts, &found, &working, kind, prompt, zone).await?;
     let prompt = with_run_sections(ctx, &found, kind, prompt, briefing, last_message, zone).await?;
@@ -696,8 +691,27 @@ fn prompt_kind(member: &Member, session: Option<&SessionId>, config: &Config) ->
 
 /// Whether a run gives its coordinator the role section: only a reported resume of a coordinator whose previous run in
 /// this daemon was not as coordinator (a solo that grew into a team, or any coordinator after a daemon restart).
-fn coordinator_role_due(_kind: PromptKind, _role: Role, _previous: Option<Role>) -> bool {
-    false
+fn coordinator_role_due(kind: PromptKind, role: Role, previous: Option<Role>) -> bool {
+    kind == PromptKind::Resume(ResumeReason::Reported)
+        && role == Role::Coordinator
+        && previous != Some(Role::Coordinator)
+}
+
+/// The prompt of a run: [`compose`]d, with the coordinator's role section when the run is due it.
+///
+/// # Errors
+/// [`ComposeError`] when a text does not render.
+fn compose_with_due_role(
+    texts: &PromptTexts<'_>,
+    input: &PromptInput<'_>,
+    previous_role: Option<Role>,
+) -> Result<String, ComposeError> {
+    let prompt = compose(texts, input)?;
+    if coordinator_role_due(input.kind, input.role, previous_role) {
+        with_coordinator_role(prompt, texts)
+    } else {
+        Ok(prompt)
+    }
 }
 
 /// Whether the assignment differs from the last round of the previous run; no round needs the item again.
