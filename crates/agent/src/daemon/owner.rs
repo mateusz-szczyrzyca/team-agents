@@ -613,7 +613,7 @@ struct PoolDispatch {
 
 /// The owner.
 pub(super) struct Owner {
-    /// What it is made of. Boxed: an owner is held by value in the futures of its callers, and clippy's large_futures limit
+    /// What it is made of. Boxed: an owner is held by value in the futures of its callers, and clippy's `large_futures` limit
     /// would be exceeded by the new role memory without it.
     parts: Box<OwnerParts>,
     /// Start of this owner, excluding daemon downtime from automatic idle removal.
