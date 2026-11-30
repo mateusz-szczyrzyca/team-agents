@@ -34,6 +34,13 @@ impl Html {
         self.output
     }
 
+    /// Appends markup that another builder finished; every value in it went through [`Html::text`] or
+    /// [`Html::attr`], so it is not escaped again.
+    pub(crate) fn trusted(&mut self, markup: &str) -> &mut Self {
+        self.output.push_str(markup);
+        self
+    }
+
     /// Appends trusted markup; dynamic values must use text or attr instead.
     pub(crate) fn raw(&mut self, markup: &'static str) -> &mut Self {
         self.output.push_str(markup);
