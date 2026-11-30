@@ -744,11 +744,12 @@ func (s *Server) reserve(res, note string, wait int) (string, *ReserveError) {
 					msg += ", purpose: " + r.Note
 				}
 				holder = r.Agent
-				if holderState, holderOut = s.outMember(st, holder); holderOut {
+				if holderState, holderOut = s.outMember(st, holder); holderOut && wait > 0 {
 					msg += fmt.Sprintf(". Its task is %s, so it will not release it: do not wait for it, "+
 						"or tell your coordinator that you need it.", holderState)
 					return nil
 				}
+				holderOut = false
 				msg += ". You can message that agent or retry with wait_seconds."
 			}
 			return nil
@@ -756,7 +757,7 @@ func (s *Server) reserve(res, note string, wait int) (string, *ReserveError) {
 		if err != nil {
 			return "", err
 		}
-		if holderOut && wait > 0 {
+		if holderOut {
 			logInfo(LogWaitEndedMemberOut, "agent", s.me, "team", s.team, "from", holder, "state", string(holderState))
 		}
 		if granted || holderOut || !time.Now().Before(deadline) {
