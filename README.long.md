@@ -822,6 +822,7 @@ starts to wait, with `team`, `operation`, `pr`, `outlook` (`may_pass` or `will_n
 `operation`. The tries in between log only the `github_call_failed` warnings of the calls themselves.
 
 Read a round with `agent log --round <round-id>`, or a team's rounds with `agent log --team <team-id>`. Both read the history directly and work with the daemon stopped.
+The "ended:" line of each run tells how its process ended when the history has it: `ended: reported DONE (exit code 0)`, `ended: reported DONE (exit code 2)` or `ended: stopped by the human (signal 15)`; a run that ended without a `STATUS:` line tells its exit code as before, and a run of a history written before version 42 tells none. `--json` does not carry the exit yet.
 Use `--prompts` for whole prompts, `--no-steps` to omit individual steps, or `--json` for every record exactly once
 as JSON lines. In text, adjacent reviewer run blocks of the same team, pull request and pass follow their first recorded
 review requests, and the pass's review reports follow all of those runs; if any request is missing, their original order

@@ -11,16 +11,15 @@ mod timeline;
 mod views;
 mod wait;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
-use agent_core::cli::RunUsage;
 use agent_core::history::{Record, SequencedRecord};
 use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::local_time::{TypedTimeError, Zone};
 use agent_core::state::InvalidTimestamp;
-use agent_core::story::{Selection, StoryOptions, json_lines, render_with_usage};
+use agent_core::story::{RunExit, RunFacts, Selection, StoryOptions, json_lines, render_with_facts};
 use agent_runtime::history::{ReadError, Reader};
 
 /// The exit status of `agent log` when the round or team asked for is not in the history.
@@ -159,8 +158,8 @@ pub(crate) fn log_in(history: &Path, request: &LogRequest, zone: Zone, out: &mut
     }
     let text = match request.format {
         Format::Text(options) => {
-            let usage = usage_of_ended(&reader, &records)?;
-            render_with_usage(&records, &request.selection, options, zone, &usage)
+            let facts = facts_of_ended(&reader, &records)?;
+            render_with_facts(&records, &request.selection, options, zone, &facts)
         }
         Format::Json => json_lines(&records, &request.selection)
             .into_iter()
@@ -174,11 +173,11 @@ pub(crate) fn log_in(history: &Path, request: &LogRequest, zone: Zone, out: &mut
     out.flush().map_err(LogError::Output)
 }
 
-/// The usage of every run of `records` that ended, read in one call. A history without usage has none.
+/// The usage and the exit of every run of `records` that ended, each read in one call. A history without them has none.
 ///
 /// # Errors
-/// [`LogError::Read`] when the usage cannot be read.
-fn usage_of_ended(reader: &Reader, records: &[SequencedRecord]) -> Result<BTreeMap<RunId, RunUsage>, LogError> {
+/// [`LogError::Read`] when the usage or the exits cannot be read.
+fn facts_of_ended(reader: &Reader, records: &[SequencedRecord]) -> Result<RunFacts, LogError> {
     let runs: BTreeSet<RunId> = records
         .iter()
         .filter_map(|stored| {
@@ -190,5 +189,13 @@ fn usage_of_ended(reader: &Reader, records: &[SequencedRecord]) -> Result<BTreeM
         })
         .collect();
     let runs: Vec<RunId> = runs.into_iter().collect();
-    Ok(reader.run_usages(&runs)?)
+    let exits = reader
+        .run_exits(&runs)?
+        .into_iter()
+        .map(|(run, exit)| (run, RunExit::from(exit)))
+        .collect();
+    Ok(RunFacts {
+        usage: reader.run_usages(&runs)?,
+        exits,
+    })
 }

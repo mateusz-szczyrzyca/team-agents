@@ -33,7 +33,7 @@ Story
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (35 bytes) -----
 Did the scripted work.
 STATUS: DONE
@@ -98,7 +98,7 @@ Log: `<home>/tasks/<task-4>/gate-1.log`.
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (31 bytes) -----
 Finished the work.
 STATUS: DONE
@@ -128,7 +128,7 @@ STATUS: DONE
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported QUESTIONS
+    ended: reported QUESTIONS (exit code 0)
     ----- final message (32 bytes) -----
 I have to ask.
 STATUS: QUESTIONS
@@ -215,7 +215,7 @@ Write `allow` to let the round go to its review as it is; the harness records it
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (31 bytes) -----
 Finished the work.
 STATUS: DONE
@@ -252,7 +252,7 @@ STATUS: DONE
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported SLEEPING
+    ended: reported SLEEPING (exit code 0)
     ----- final message (35 bytes) -----
 Nothing to do now.
 STATUS: SLEEPING
@@ -277,7 +277,7 @@ STATUS: SLEEPING
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported SLEEPING
+    ended: reported SLEEPING (exit code 0)
     ----- final message (35 bytes) -----
 Nothing to do now.
 STATUS: SLEEPING

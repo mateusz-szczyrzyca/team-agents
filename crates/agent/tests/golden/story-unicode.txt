@@ -33,7 +33,7 @@ Story
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (41 bytes) -----
 Committed, and the gate ran.
 STATUS: DONE
@@ -95,7 +95,7 @@ Log: `<home>/tasks/<task-4>/gate-1.log`.
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (63 bytes) -----
 VERDICT: APPROVE
 SUMMARY: très bien — 日本語
@@ -117,7 +117,7 @@ STATUS: DONE
     steps (2):
       1. <time> info: session started, model fake-model
       2. <time> info: result: success
-    ended: reported DONE
+    ended: reported DONE (exit code 0)
     ----- final message (65 bytes) -----
 VERDICT: APPROVE
 SUMMARY: zażółć gęślą jaźń
