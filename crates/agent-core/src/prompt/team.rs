@@ -13,6 +13,10 @@ use super::{Audience, PromptSpec};
 pub enum TeamPrompt {
     /// Announces the new holders after a coordinator and member trade tasks.
     CoordinationShift,
+    /// What a member is told when it has slept with its item unfinished and nobody wrote to it.
+    MemberStuck,
+    /// What a lead is told when a member slept on after it was told so.
+    LeadMemberStuck,
     /// What the first run of a team's member is told about the team: who is in it, its branch, how it talks to the others.
     Context,
     /// A member asks its coordinator to submit a split proposal.
@@ -151,6 +155,8 @@ impl TeamPrompt {
     /// Every text of the catalog.
     pub const ALL: &'static [Self] = &[
         Self::CoordinationShift,
+        Self::MemberStuck,
+        Self::LeadMemberStuck,
         Self::DeliveryClosed,
         Self::ItemHandedOver,
         Self::Context,
@@ -225,6 +231,8 @@ impl TeamPrompt {
     )]
     pub const fn spec(self) -> PromptSpec {
         match self {
+            Self::MemberStuck => PromptSpec::new("harness/team/bus-member-stuck.md", Audience::Model, &[]),
+            Self::LeadMemberStuck => PromptSpec::new("harness/team/bus-lead-member-stuck.md", Audience::Model, &[]),
             Self::SplitRequested => split_requested_spec(),
             Self::NoticeSplitQuestion => split_question_spec(),
             Self::NoticeTierQuestion => tier_question_spec(),

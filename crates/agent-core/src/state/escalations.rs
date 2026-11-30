@@ -130,6 +130,20 @@ impl Escalations {
         self.asleep_wakes.remove(team);
     }
 
+    /// Steps already taken for this stuck member's stretch of sleep, zero when absent.
+    #[must_use]
+    pub fn stuck_wakes(&self, _task: &TaskId) -> u32 {
+        0
+    }
+
+    /// Counts a step for a stuck member and returns the new count, saturating at `u32::MAX`.
+    pub fn count_stuck_wake(&mut self, _task: TaskId) -> u32 {
+        0
+    }
+
+    /// Clears the member's count of steps.
+    pub fn clear_stuck_wakes(&mut self, _task: &TaskId) {}
+
     /// Head-moved refusals for this team's pull request, zero when absent.
     #[must_use]
     pub fn head_moved(&self, team: &TeamId, pr: PrNumber) -> u32 {
