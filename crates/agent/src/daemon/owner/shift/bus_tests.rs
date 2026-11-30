@@ -57,6 +57,29 @@ fn traded_bindings() -> BTreeMap<String, TaskId> {
     BTreeMap::from([("claude-1".to_owned(), task(2)), ("claude-2".to_owned(), task(1))])
 }
 
+/// A due coordinator whose previous holder session has finished.
+fn shift_state() -> State {
+    let mut state = pair_state();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .begin_run(
+            &task(1),
+            agent_core::state::NewRun {
+                id: crate::fixtures::run(1),
+                at: at(0),
+                session: None,
+                rounds: Vec::new(),
+            },
+        )
+        .unwrap();
+    let mut lead = state.find_task_mut(&task(1)).unwrap().1;
+    lead.transition(TaskStatus::Running).unwrap();
+    lead.end_run(at(1), agent_core::state::RunEnd::Stopped).unwrap();
+    lead.transition(TaskStatus::Queued).unwrap();
+    state
+}
+
 fn crossed_state(pending: bool) -> State {
     let mut state = pair_state();
     state.trade_team_tasks(&team_id(0), &task(1), &task(2), at(1)).unwrap();
@@ -87,7 +110,7 @@ fn prepare(daemon: &Daemon) {
 
 #[tokio::test]
 async fn a_shift_trades_the_bus_records_of_both_tasks() {
-    let daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
+    let daemon = Daemon::new(&shift_state(), Some(agentbus_binary()));
     let (mut owner, _sinks) = daemon.bare_owner().await;
     create_bus(&owner).await;
     owner
@@ -101,7 +124,7 @@ async fn a_shift_trades_the_bus_records_of_both_tasks() {
 
 #[tokio::test]
 async fn a_message_to_the_new_lead_wakes_the_coordinators_task() {
-    let daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
+    let daemon = Daemon::new(&shift_state(), Some(agentbus_binary()));
     let (mut owner, _sinks) = daemon.bare_owner().await;
     create_bus(&owner).await;
     owner
