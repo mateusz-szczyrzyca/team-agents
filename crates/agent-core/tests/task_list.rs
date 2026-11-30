@@ -211,6 +211,12 @@ fn share_id_round_trips_and_refuses_invalid_forms() {
     assert!(matches!("2.1".parse::<ShareId>(), Err(InvalidShareId::Shape { .. })));
     assert!(matches!("2.1#0".parse::<ShareId>(), Err(InvalidShareId::Number { .. })));
     assert!(matches!("#1".parse::<ShareId>(), Err(InvalidShareId::Item { .. })));
-    assert!(matches!("2.1#+2".parse::<ShareId>(), Err(InvalidShareId::Number { .. })));
-    assert!(matches!("2.1#02".parse::<ShareId>(), Err(InvalidShareId::Number { .. })));
+    assert!(matches!(
+        "2.1#+2".parse::<ShareId>(),
+        Err(InvalidShareId::Number { .. })
+    ));
+    assert!(matches!(
+        "2.1#02".parse::<ShareId>(),
+        Err(InvalidShareId::Number { .. })
+    ));
 }
