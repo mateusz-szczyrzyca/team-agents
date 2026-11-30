@@ -123,3 +123,56 @@ async fn startup_errors_preserve_configuration_paths_and_bind_causes() {
     assert_eq!(configured, address);
     assert_eq!(source.kind(), std::io::ErrorKind::AddrInUse);
 }
+
+#[tokio::test]
+async fn the_layout_has_the_hamburger_and_the_backdrop() {
+    for path in ["/", "/teams"] {
+        let (_, _, body) = get(path).await;
+        assert!(body.contains("id=\"menu-toggle\""));
+        let toggle = body
+            .split("id=\"menu-toggle\"")
+            .nth(1)
+            .unwrap()
+            .split('>')
+            .next()
+            .unwrap();
+        assert!(toggle.contains("aria-controls=\"menu\""));
+        assert!(toggle.contains("aria-expanded=\"false\""));
+        assert!(body.contains("id=\"menu-backdrop\""));
+        assert!(body.contains("id=\"menu\""));
+        assert!(body.contains("id=\"menu-fold\""));
+        assert!(body.contains("class=\"menu-label\""));
+    }
+}
+
+#[tokio::test]
+async fn the_viewport_meta_allows_the_safe_areas() {
+    let (_, _, body) = get("/").await;
+    let viewport = body
+        .split("name=\"viewport\"")
+        .nth(1)
+        .unwrap()
+        .split('>')
+        .next()
+        .unwrap();
+    assert!(viewport.contains("viewport-fit=cover"));
+}
+
+#[tokio::test]
+async fn the_css_has_the_breakpoints() {
+    let (status, _, css) = get("/static/app.css").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(css.contains("@media (min-width: 1024px)"));
+    assert!(css.contains("@media (max-width: 640px)"));
+}
+
+#[tokio::test]
+async fn responsive_menu_script_is_embedded_and_versioned() {
+    let (_, _, body) = get("/").await;
+    assert!(body.contains(&format!("/static/app.js?v={}", crate::VERSION)));
+    let (status, headers, script) = get("/static/app.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "text/javascript");
+    assert_eq!(headers["cache-control"], "max-age=86400");
+    assert_ne!(script, "");
+}

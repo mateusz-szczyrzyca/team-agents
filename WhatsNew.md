@@ -13,6 +13,17 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Bug fixes
 - [agent-core] An agent's plan prompt now says that `Check: exists PATH` takes a path from the repository's root. Agents wrote absolute paths there, and the daemon could not read their plan for the rest of the round.
+## agent-web 0.110.0 — 30.11.2026 — PR #451
+
+### Enhancements
+- [agent-web] The dashboard menu folds to an icon rail on desktop and opens from a hamburger on phones, remembering the desktop choice. Pages reflow on rotation, follow the system's dark appearance and show small-screen tables as cards.
+
+## agent-runtime 0.150.0 — 30.11.2026 — PR #450
+
+### New features
+- [agent-runtime] A Codex run now leaves its limit readings. Codex keeps them in its session file, not in its output, so after a
+  run the daemon reads the newest 5-hour and 7-day readings from that file in the Codex home of the account (its `CODEX_HOME`,
+  else `~/.codex`), and `agent status` shows them.
 
 ## agent 0.185.0 — 30.11.2026 — PR #444
 
