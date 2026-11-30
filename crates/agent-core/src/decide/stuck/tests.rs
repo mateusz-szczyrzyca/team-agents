@@ -22,7 +22,6 @@ fn stuck<'a>(tasks: &'a [TaskStatus], last_run: &'a RunEnd) -> Sleeper<'a> {
         open_investigation: false,
         open_delegation: false,
         quiet_for: Duration::from_secs(301),
-        may_sleep: MAY_SLEEP,
         steps_taken: 0,
         team: Team {
             unfinished: true,
@@ -149,17 +148,39 @@ fn a_whole_team_asleep_is_left_to_the_team_watch() {
 // Rule: the steps go member, lead, human, one per count of steps already taken.
 #[test]
 fn the_second_time_the_lead_is_told_and_the_third_time_the_human() {
-    let at = |steps_taken| Sleeper {
+    let at = |steps_taken, quiet_for| Sleeper {
         steps_taken,
+        quiet_for,
         ..stuck(&WORKING_LEAD, &SLEEPING)
     };
+    let twice = MAY_SLEEP * 2;
 
-    assert_eq!(stuck_step(&at(0)), StuckStep::WakeMember);
-    assert_eq!(stuck_step(&at(1)), StuckStep::TellLead);
-    assert_eq!(stuck_step(&at(2)), StuckStep::TellHuman);
+    assert_eq!(stuck_step(&at(0, MAY_SLEEP)), StuckStep::WakeMember);
+    assert_eq!(stuck_step(&at(1, MAY_SLEEP)), StuckStep::TellLead);
+    assert_eq!(stuck_step(&at(2, twice)), StuckStep::TellHuman);
     // The human is told again at every look until the count is cleared; the daemon announces it once.
-    assert_eq!(stuck_step(&at(3)), StuckStep::TellHuman);
-    assert_eq!(stuck_step(&at(u32::MAX)), StuckStep::TellHuman);
+    assert_eq!(stuck_step(&at(3, twice)), StuckStep::TellHuman);
+    assert_eq!(stuck_step(&at(u32::MAX, twice)), StuckStep::TellHuman);
+}
+
+// Rule: the lead gets a new `may_sleep` of quiet to act on what it was told before the human is told.
+#[test]
+fn the_human_is_told_only_after_a_new_wait_since_the_lead() {
+    let at = |steps_taken, quiet_for| Sleeper {
+        steps_taken,
+        quiet_for,
+        ..stuck(&WORKING_LEAD, &SLEEPING)
+    };
+    let just_short = Duration::from_secs(599);
+
+    assert_eq!(stuck_step(&at(1, MAY_SLEEP)), StuckStep::TellLead);
+    assert_eq!(
+        stuck_step(&at(2, MAY_SLEEP + Duration::from_secs(1))),
+        StuckStep::Nothing
+    );
+    assert_eq!(stuck_step(&at(2, just_short)), StuckStep::Nothing);
+    assert_eq!(stuck_step(&at(3, just_short)), StuckStep::Nothing);
+    assert_eq!(stuck_step(&at(2, MAY_SLEEP * 2)), StuckStep::TellHuman);
 }
 
 // Rule: only a member of a team can be stuck, and only while its task waits.
