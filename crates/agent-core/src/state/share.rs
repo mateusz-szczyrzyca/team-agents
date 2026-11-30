@@ -41,7 +41,14 @@ impl ShareRecord {
 
     /// Moves the record to the state `next` gives for its current state; `next` returns `None` for a state the move
     /// does not start from, and the move is then refused with [`ShareError::Transition`] and the record is unchanged.
-    pub(crate) fn step(&mut self, _next: impl FnOnce(&ShareState) -> Option<ShareState>) -> Result<(), ShareError> {
+    pub(crate) fn step(&mut self, next: impl FnOnce(&ShareState) -> Option<ShareState>) -> Result<(), ShareError> {
+        let Some(state) = next(&self.state) else {
+            return Err(ShareError::Transition {
+                id: self.id,
+                from: self.state.kind(),
+            });
+        };
+        self.state = state;
         Ok(())
     }
 }
