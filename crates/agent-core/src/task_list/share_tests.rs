@@ -23,7 +23,7 @@ fn a_share_line_inside_expected_result_is_still_a_share() {
 #[test]
 fn an_empty_share_line_is_no_share_and_no_error() {
     let list = TaskList::parse("1. F\n[ ] 1.1 T\n    Share:   \n").expect("a valid list");
-    assert!(list.shares(item_id("1.1")).is_empty());
+    assert_eq!(list.shares(item_id("1.1")), &[] as &[String]);
 }
 
 #[test]
