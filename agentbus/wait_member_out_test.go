@@ -155,3 +155,38 @@ func TestWaitEndedMemberOutIsLogged(t *testing.T) {
 	}
 	t.Fatalf("no wait_ended_member_out record:\n%s", logs)
 }
+
+func TestReserveWithoutAWaitAgainstAHolderThatIsOutKeepsTheOldAnswer(t *testing.T) {
+	logs := captureLogs(t)
+	b := outTeam(t, MemberActive)
+	holder, w := server(b, "s", inTeam("T")), server(b, "w", inTeam("T"))
+	chk(t).ok(toolResult(holder.reserve("probe-1", "flash", 0)))
+	mustWith(t, b, func(st *State) { st.Teams["T"].Members["s"].State = MemberDone })
+	got := chk(t).ok(toolResult(w.reserve("probe-1", "", 0)))
+	if !strings.HasPrefix(got, "TAKEN") || !strings.HasSuffix(got, ". You can message that agent or retry with wait_seconds.") {
+		t.Fatalf("a reserve without a wait must keep the usual TAKEN answer: %q", got)
+	}
+	for _, r := range records(t, logs) {
+		if r["event"] == string(LogWaitEndedMemberOut) {
+			t.Fatalf("no wait ended, yet the event was logged: %v", r)
+		}
+	}
+}
+
+func TestReserveWaitEndedMemberOutIsLogged(t *testing.T) {
+	logs := captureLogs(t)
+	b := outTeam(t, MemberActive)
+	holder, w := server(b, "s", inTeam("T")), server(b, "w", inTeam("T"))
+	chk(t).ok(toolResult(holder.reserve("probe-1", "flash", 0)))
+	mustWith(t, b, func(st *State) { st.Teams["T"].Members["s"].State = MemberHung })
+	within(t, 5*time.Second, func() (string, error) { return toolResult(w.reserve("probe-1", "", 600)) })
+	for _, r := range records(t, logs) {
+		if r["event"] == string(LogWaitEndedMemberOut) {
+			if r["agent"] != "w" || r["team"] != "T" || r["from"] != "s" || r["state"] != "hung" {
+				t.Fatalf("the record has wrong fields: %v", r)
+			}
+			return
+		}
+	}
+	t.Fatalf("no wait_ended_member_out record:\n%s", logs)
+}
