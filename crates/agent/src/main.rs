@@ -563,6 +563,10 @@ struct StatusArgs {
     /// Print the teams as JSON, with their descriptions, instead of the lines.
     #[arg(long, conflicts_with_all = ["running", "investigators"])]
     json: bool,
+    /// Only the lines of the paused accounts and of the limit readings: each configured account with its 5h and 7d
+    /// windows, then each agent without an account that has a reading. Reads the files of `AGENTS_HOME`, not the daemon.
+    #[arg(long)]
+    accounts: bool,
 }
 
 /// Why a text is neither a team nor a task.
@@ -997,6 +1001,9 @@ async fn execute(environment: &Environment, command: Command, out: &mut impl Wri
         Command::Daemon(args) => Ok(daemon(environment, args.prompts_dir).await?),
         Command::Status(args) => {
             let home = environment.home()?;
+            if args.accounts {
+                return Ok(());
+            }
             let mut connection = Connection::connect(&home.socket_file()).await?;
             let activity = Activity::new(home.clone(), environment.zone()).with_requests(requests_source(&home).await);
             let detail = if args.task { Detail::Tasks } else { Detail::Short };
