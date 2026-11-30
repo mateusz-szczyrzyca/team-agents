@@ -1,0 +1,271 @@
+//! A member that sleeps with its item unfinished while its lead works is told how the crew stands; when that does not
+//! help its lead is told, and then the human.
+
+use agent_core::ids::{Clock, TaskId, TeamId};
+use agent_core::kinds::Role;
+use agent_core::protocol::{Client, Command, Reply, StatusRequest};
+use agent_core::state::{MergeMode, RunEnd, RunState};
+use agent_core::status::{RunOutcome, TaskStatus};
+
+use super::rig::{ONE, PARALLEL, Rig, investigator, normal};
+
+/// What a member is told, by its first words.
+const MEMBER_TOLD: &str = "You have slept for ";
+
+/// What a lead is told, by the words that follow the member's name.
+const LEAD_TOLD: &str = " has slept for ";
+
+/// A look of the daemon at its teams, so that what the clock changed since the last one is acted on.
+async fn looked_again(rig: &Rig) {
+    for _ in 0..3 {
+        let reply = crate::client::Connection::connect(&rig.home.socket_file())
+            .await
+            .unwrap()
+            .request(Client::Cli, Command::Status(StatusRequest { target: None }))
+            .await
+            .unwrap();
+        assert!(matches!(reply, Reply::Teams { .. }), "{reply:?}");
+    }
+}
+
+/// The messages the harness put on the bus, as (recipient, text) pairs, in the order they were sent.
+fn harness_messages(rig: &Rig) -> Vec<(String, String)> {
+    let Ok(text) = std::fs::read_to_string(rig.home.root().join("bus/messages.jsonl")) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|message| message["from"] == "agentbus")
+        .map(|message| {
+            (
+                message["to"].as_str().unwrap().to_owned(),
+                message["text"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// How many messages with `needle` the harness sent to `agent`.
+fn told(rig: &Rig, agent: &str, needle: &str) -> usize {
+    harness_messages(rig)
+        .iter()
+        .filter(|(to, text)| to == agent && text.contains(needle))
+        .count()
+}
+
+/// Lets a task of the rig that holds its run wait as long as the clock goes: the watchdog does not take it for hung.
+fn patient(rig: &Rig) {
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    assert!(config.contains("hang_minutes = 1\n"), "{config}");
+    std::fs::write(
+        rig.home.config_file(),
+        config.replace("hang_minutes = 1\n", "hang_minutes = 100000\n"),
+    )
+    .unwrap();
+}
+
+/// A team of a lead that works and two members of the given scenarios, each with an item of its own, and the reviewers
+/// that say nothing; a team may sleep one minute.
+async fn crew(first: &'static str, second: &'static str) -> Rig {
+    let rig = Rig::new(
+        &[
+            normal("claude-lead", "hold"),
+            normal("claude-1", first),
+            normal("claude-2", second),
+            investigator("inv-r1", "sleep"),
+            investigator("inv-r2", "sleep"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    patient(&rig);
+    rig.wake_sleeping_teams();
+    rig
+}
+
+/// Starts the team of `crew` and returns it with the tasks: the lead, then the members.
+async fn started(rig: &mut Rig) -> (TeamId, Vec<TaskId>) {
+    rig.start().await;
+    rig.run(
+        &["claude-lead", "claude-1", "claude-2"],
+        PARALLEL,
+        MergeMode::Autopilot,
+        Some("claude-lead"),
+    )
+    .await
+}
+
+// Rule: two members that sleep, each for the other, while the lead works, are each told once that the other sleeps too.
+#[tokio::test]
+async fn two_members_that_sleep_with_their_items_while_the_lead_works_are_each_told_once() {
+    let mut rig = crew("sleep", "sleep").await;
+    let (_, tasks) = started(&mut rig).await;
+
+    let first = rig.prompt(&tasks[1], 2).await;
+    let second = rig.prompt(&tasks[2], 2).await;
+    rig.wait_for("the lead was told of both members", || {
+        told(&rig, "claude-lead", "claude-1").min(told(&rig, "claude-lead", "claude-2")) > 0
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert!(first.contains(MEMBER_TOLD), "{first}");
+    assert!(first.contains("with item 1.1 unfinished"), "{first}");
+    assert!(
+        first.contains(&format!("- claude-2 (member, task {}): waiting", tasks[2])),
+        "{first}"
+    );
+    assert!(second.contains("with item 2.1 unfinished"), "{second}");
+    assert!(
+        second.contains(&format!("- claude-1 (member, task {}): waiting", tasks[1])),
+        "{second}"
+    );
+    assert_eq!(told(&rig, "claude-1", MEMBER_TOLD), 1);
+    assert_eq!(told(&rig, "claude-2", MEMBER_TOLD), 1);
+}
+
+// Rule: a member that waits for a member that failed is told that it failed.
+#[tokio::test]
+async fn a_member_that_waits_for_a_failed_member_is_told_it_failed() {
+    let mut rig = crew("sleep", "fail").await;
+    let (_, tasks) = started(&mut rig).await;
+    rig.status_is(&tasks[2], TaskStatus::Failed).await;
+
+    let told_to_wait = rig.prompt(&tasks[1], 2).await;
+    rig.stop().await.unwrap();
+
+    assert!(told_to_wait.contains(MEMBER_TOLD), "{told_to_wait}");
+    assert!(
+        told_to_wait.contains(&format!("- claude-2 (member, task {}): failed", tasks[2])),
+        "{told_to_wait}"
+    );
+}
+
+// Rule: a member that is still stuck after its message is reported to its lead, and when that changes nothing to the
+// human, once.
+#[tokio::test]
+async fn a_member_still_stuck_after_its_message_is_reported_to_the_lead_and_then_to_the_human_once() {
+    let mut rig = crew("sleep", "work").await;
+    let (_, tasks) = started(&mut rig).await;
+
+    let notice = rig.notification_with("is stuck with item 1.1").await;
+    looked_again(&rig).await;
+    rig.stop().await.unwrap();
+
+    assert!(notice.contains("Team "), "{notice}");
+    assert!(notice.contains("claude-1 is stuck with item 1.1"), "{notice}");
+    assert!(notice.contains(&format!("agent say {} ", tasks[0])), "{notice}");
+    assert_eq!(told(&rig, "claude-1", MEMBER_TOLD), 1);
+    assert_eq!(told(&rig, "claude-lead", &format!("claude-1{LEAD_TOLD}")), 1);
+    let notices: Vec<_> = rig
+        .notifications()
+        .into_iter()
+        .filter(|text| text.contains("is stuck with item"))
+        .collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+}
+
+// Rule: a member that works after its message is not stuck any more: its count of steps is cleared.
+#[tokio::test]
+async fn a_member_that_works_after_its_message_starts_counting_again() {
+    let mut rig = crew("sleep,work", "sleep").await;
+    let (_, tasks) = started(&mut rig).await;
+
+    rig.wait_for("the member was told", || told(&rig, "claude-1", MEMBER_TOLD) == 1)
+        .await;
+    rig.state_where("the member worked and its count is cleared", |state| {
+        state.find_task(&tasks[1]).is_some_and(|found| {
+            matches!(
+                found.member.runs().last().map(agent_core::state::Run::state),
+                Some(RunState::Ended {
+                    end: RunEnd::Reported {
+                        outcome: RunOutcome::Done
+                    },
+                    ..
+                })
+            )
+        }) && state.escalations().stuck_wakes(&tasks[1]) == 0
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(told(&rig, "claude-1", MEMBER_TOLD), 1);
+}
+
+// Rule: a member that sleeps while the investigation it asked for goes on is not stuck; the answer wakes it.
+#[tokio::test]
+async fn a_member_waiting_for_its_investigation_is_not_stuck() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-lead", "hold"),
+            normal("claude-1", "inv-add:How to solve this problem?,done"),
+            investigator("inv-r1", "hold-done:Here is the late answer"),
+            investigator("inv-r2", "hold-done:Here is the late answer"),
+        ],
+        1,
+        true,
+    )
+    .await;
+    patient(&rig);
+    rig.wake_sleeping_teams();
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(
+            &["claude-lead", "claude-1"],
+            ONE,
+            MergeMode::Autopilot,
+            Some("claude-lead"),
+        )
+        .await;
+    rig.state_where("the member sleeps while its investigator works", |state| {
+        state
+            .find_task(&tasks[1])
+            .is_some_and(|found| found.member.status() == TaskStatus::Waiting)
+            && state.team(&team).is_some_and(|team| {
+                team.reviewers()
+                    .iter()
+                    .any(|m| m.role() == Some(Role::Investigator) && m.status() == TaskStatus::Running)
+            })
+    })
+    .await;
+
+    let asked = rig.clock_of().now();
+    rig.wait_for("ten minutes of the clock passed", || {
+        rig.clock_of().now() > asked + time::Duration::minutes(10)
+    })
+    .await;
+    looked_again(&rig).await;
+    let stuck = rig.state().escalations().stuck_wakes(&tasks[1]);
+    let messages = told(&rig, "claude-1", MEMBER_TOLD);
+    let runs = rig.runs(&tasks[1]);
+    rig.stop().await.unwrap();
+
+    assert_eq!(messages, 0);
+    assert_eq!(stuck, 0);
+    assert_eq!(runs, 1, "woken while its investigation went on");
+}
+
+// Rule: the steps taken for a member are kept by the daemon across a restart: the step after it is the lead's.
+#[tokio::test]
+async fn the_stuck_count_survives_a_restart() {
+    let mut rig = crew("sleep", "work").await;
+    let (_, tasks) = started(&mut rig).await;
+    rig.wait_for("the member was told", || told(&rig, "claude-1", MEMBER_TOLD) == 1)
+        .await;
+    rig.state_where("the member's first step is saved", |state| {
+        state.escalations().stuck_wakes(&tasks[1]) == 1
+    })
+    .await;
+    rig.stop().await.unwrap();
+    assert_eq!(told(&rig, "claude-lead", &format!("claude-1{LEAD_TOLD}")), 0);
+
+    rig.start().await;
+    rig.wait_for("the lead was told of the member", || {
+        told(&rig, "claude-lead", &format!("claude-1{LEAD_TOLD}")) == 1
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(told(&rig, "claude-1", MEMBER_TOLD), 1);
+}

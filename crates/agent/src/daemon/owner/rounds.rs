@@ -25,6 +25,7 @@ mod responses;
 pub(crate) use opinions::OpinionDaemonError;
 pub(crate) use responses::ResponseTextError;
 mod reviewers;
+mod stuck;
 mod verdicts;
 mod waiting;
 
@@ -575,6 +576,7 @@ impl Owner {
         self.deliver_fix_passes(team, look)?;
         self.ask_the_human(&pulls, team, look)?;
         self.wake_sleeping_team(&pulls, team, look).await?;
+        self.watch_stuck_members(&pulls, team, look)?;
         Ok(())
     }
 
@@ -1199,3 +1201,7 @@ mod empty_branch_tests;
 #[cfg(test)]
 #[path = "rounds/tests/stop_resume.rs"]
 mod stop_resume_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/stuck_member.rs"]
+mod stuck_member_tests;
