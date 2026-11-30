@@ -274,7 +274,10 @@ line per account (and per agent without one), after the lines of the pauses:
 `comp-claude: 5h 62% (resets 15:30, read 3 min ago), 7d 41% (resets 2026-12-01 09:05, read 3 min ago)`. The age is the time since the
 run ended; the reset shows its date when it is a day or more away. A reading is dropped when its window has reset, and
 a restart of the daemon keeps the others (`limit_readings` of `state.json`, [`docs/state.md`](docs/state.md)). A CLI that writes
-no such record, or a record of another shape, gives no reading and no error. A reading only informs: it pauses nothing and holds no run.
+no such record, or a record of another shape, gives no reading and no error. Codex does not write them to its stream: after a
+Codex run the daemon reads the last reading of its session file, `sessions/YYYY/MM/DD/rollout-…-<session>.jsonl` in the Codex
+home of the run (its `CODEX_HOME` from the account's `env`, else `~/.codex`), from the day the run started or one of the seven
+days before. A reading only informs: it pauses nothing and holds no run.
 
 While an account is paused, **no agent of it is picked**: not an investigator for a review or for an investigation, not a
 replacement for a task that waits or whose agent is changed, not a worker for a request. They are chosen among the agents
