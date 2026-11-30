@@ -168,6 +168,9 @@ async function main() {
                 assert(await evaluate(`getComputedStyle(document.querySelector('#menu-toggle')).display ${touch ? '!==' : '==='} 'none'`), 'wrong hamburger visibility');
                 if (!touch) assert(await evaluate(`getComputedStyle(document.querySelector('.menu-label')).display !== 'none'`), 'menu text hidden');
             });
+            await check(`layout-content-in-viewport ${name}`, async () => {
+                assert(await evaluate(`(() => { const main=document.querySelector('main').getBoundingClientRect(); const edge=document.querySelector('${touch ? '#top-bar' : '#menu'}').getBoundingClientRect(); return main.top < innerHeight && ${touch ? 'edge.top === 0' : 'edge.left === 0'}; })()`), 'hidden sprite occupies layout space');
+            });
             if (name === 'phone-portrait') {
                 await check('phone-hamburger-opens', async () => {
                     assert(await evaluate("Boolean(document.querySelector('#menu-toggle'))"), 'hamburger missing');
