@@ -9,10 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-core 0.177.0 — 30.11.2026 — PR #(to be numbered when opened)
+## agent-core 0.178.0 — 30.11.2026 — PR #(to be numbered when opened)
 
 ### Enhancements
 - [agent-core] The task list reads an indented `Share: TEXT` line inside an item as one share of that item. Nothing changes for the daemon yet: the shares are handed to members in a later part of the shares task.
+
+## agent-core 0.177.0 — 30.11.2026 — PR #453
+
+### Bug fixes
+- [agent-core] An agent's plan prompt now says that `Check: exists PATH` takes a path from the repository's root. Agents wrote absolute paths there, and the daemon could not read their plan for the rest of the round.
 
 ## agent-web 0.110.0 — 30.11.2026 — PR #451
 
