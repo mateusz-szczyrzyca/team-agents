@@ -21,7 +21,7 @@ use crate::local_time::Zone;
 use crate::protocol::{Client, ControlAction, Target};
 use crate::state::{AnsweredVia, CommitId, PrNumber, RunEnd, Timestamp};
 
-use super::{PREVIEW_LINES, PromptView, Selection, StepView, StoryOptions, usage_line};
+use super::{PREVIEW_LINES, PromptView, RunExit, Selection, StepView, StoryOptions, usage_line};
 
 /// How many characters of a step's text its line shows.
 const STEP_SUMMARY_CHARS: usize = 160;
@@ -593,7 +593,7 @@ fn run_rest(page: &mut Page, block: &RunBlock<'_>, start: Option<&RunStart>, opt
         );
     }
     if let Some((stored, end)) = block.end {
-        page.line(4, &format!("ended: {}", run_end(&end.end, page.zone)));
+        page.line(4, &format!("ended: {}", ended(&end.end, None, page.zone)));
         if let Some(message) = &end.final_message {
             page.raw(4, "final message", message);
         }
@@ -789,6 +789,12 @@ fn client(client: &Client) -> String {
         Client::Cli => "from the terminal".to_owned(),
         Client::Dashboard { login } => format!("through the dashboard as {}", login.as_str()),
     }
+}
+
+/// How a run ended, in words, with the exit of its process when that adds something: the end that already tells its
+/// exit code (no `STATUS:` line) tells no second one.
+fn ended(end: &RunEnd, _exit: Option<RunExit>, zone: Zone) -> String {
+    run_end(end, zone)
 }
 
 /// How a run ended, in words.

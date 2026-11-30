@@ -103,3 +103,46 @@ fn the_reset_time_of_an_exhausted_quota_is_written_in_the_zone_of_the_story() {
         "quota exhausted (back at 9999-12-31 23:30:00 UTC)"
     );
 }
+
+#[test]
+fn the_ended_line_tells_the_exit() {
+    use crate::status::RunOutcome;
+
+    let cases = [
+        (
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+            Some(RunExit::Code(0)),
+            "reported DONE (exit code 0)",
+        ),
+        (
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+            Some(RunExit::Code(2)),
+            "reported DONE (exit code 2)",
+        ),
+        (
+            RunEnd::Stopped,
+            Some(RunExit::Signal(15)),
+            "stopped by the human (signal 15)",
+        ),
+        (
+            RunEnd::NoStatus { exit_code: Some(1) },
+            Some(RunExit::Code(1)),
+            "no STATUS line (exit code 1)",
+        ),
+        (
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+            None,
+            "reported DONE",
+        ),
+    ];
+
+    for (end, exit, told) in cases {
+        assert_eq!(ended(&end, exit, Zone::Utc), told, "{end:?} with {exit:?}");
+    }
+}
