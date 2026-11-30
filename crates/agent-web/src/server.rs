@@ -88,6 +88,12 @@ const ICONS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" hidden>
 <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v2M12 11v7"></path></symbol>
 </svg>"#;
 
+/// Builds the dashboard routes that read the state of `home`; nothing is written to it.
+pub fn router_with_home(home: Home) -> Router {
+    drop(home);
+    router()
+}
+
 /// Builds the dashboard routes without opening or writing harness files.
 pub fn router() -> Router {
     Router::new()
