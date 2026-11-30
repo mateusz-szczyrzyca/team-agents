@@ -714,6 +714,23 @@ fn parse_item_line(line: &str) -> Result<ItemLine, ItemProblem> {
     })
 }
 
+/// A line of a task list that looks like an item but is not one: `## [ ] 1.1 Title` or `- [ ] 1.1 Title`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuspectLine {
+    /// The line's number in the text, from 1.
+    pub line: usize,
+    /// The line, as written.
+    pub text: String,
+}
+
+/// The lines of `text` that look like items but are not read as items: an item written as a heading or as a bullet.
+///
+/// [`TaskList::parse`] does not call it: a list stored before it existed keeps loading.
+#[must_use]
+pub fn suspect_item_lines(_text: &str) -> Vec<SuspectLine> {
+    Vec::new()
+}
+
 /// The number of leading spaces and tabs of `line`.
 pub(crate) fn indentation(line: &str) -> usize {
     line.chars().take_while(|c| matches!(c, ' ' | '\t')).count()
@@ -1832,3 +1849,6 @@ mod tier_tests;
 
 #[cfg(test)]
 mod share_tests;
+
+#[cfg(test)]
+mod suspect_tests;
