@@ -14,6 +14,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Enhancements
 - [agent-core] The task list reads an indented `Share: TEXT` line inside an item as one share of that item. Nothing changes for the daemon yet: the shares are handed to members in a later part of the shares task.
 
+## agent 0.186.0 — 30.11.2026 — PR #455
+
+### Bug fixes
+- [agent] A pool worker that only reads or runs commands for a request that names files no longer has its correct answer thrown away because it committed nothing: when it ends `STATUS: DONE`, the request's check passes and no named file is left uncommitted, its final message reaches the requester as a report.
+
 ## agent-core 0.177.0 — 30.11.2026 — PR #453
 
 ### Bug fixes

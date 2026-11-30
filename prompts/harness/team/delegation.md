@@ -21,6 +21,7 @@ to spend its own tokens on it. You work unattended.
    This rule holds over the request:
    a request that says not to commit, or to leave the edits uncommitted, is committed all the same; say so under `Notes:`.
    A request that names no files needs no commit. Never push.
+   When the job only reads or runs commands, commit nothing: your answer is passed on as a report.
 5. Make the result precise and verifiable: numbers, paths, literal excerpts, the commands you used. Do not guess; say
    what you could not establish.
 6. If the job cannot be done without a decision of the requester, say what you need and end with `STATUS: FAILED`: the

@@ -856,6 +856,74 @@ Integrate the guide.
         assert!(prompt.contains("the check `exists docs/guide.md` failed"), "{prompt}");
     }
 
+    /// A request for the step 1.1 that names `docs/guide.md` but whose check (`exists README.md`) passes on the requester's
+    /// base: the job only reads or runs commands, so a worker that commits nothing did what was asked.
+    const READ_ONLY_REQUEST: &str = r#"{"goal":"read the guide","workdir":"/tmp","steps":"read the readme","returns":"what it says","for":"1.1","files":"docs/guide.md","check":"exists README.md","do":"Read the readme and tell what it says."}"#;
+
+    /// A member that asks for its step 1.1 with [`READ_ONLY_REQUEST`] once the test says so, served first by the worker
+    /// `glm-1` (its script `first`), with `glm-2` (the script `second`) free to be given the request again; returns the
+    /// world and the tasks, `glm-1`'s first run ended.
+    fn read_only_world(first: &'static str, second: &'static str) -> (World, Vec<(String, String)>) {
+        let mut world = World::new(&[
+            ("inv-opus", "investigator", "sleep"),
+            ("claude-1", "agent", "ask-worker-after:member,sleep"),
+            ("glm-1", "worker", first),
+            ("glm-2", "worker", second),
+        ]);
+        world.script("guide", &commit_script("the walkthrough", &[]));
+        world.script("unsaved", "mkdir -p docs\nprintf 'unsaved\\n' > docs/guide.md\n");
+        world.asks("member", Some(MEMBER_PLAN), &[READ_ONLY_REQUEST]);
+        world.start();
+        let tasks = world.run(&["claude-1", "inv-opus", "glm-1", "glm-2"]);
+        world.ended(task(&tasks, "glm-1"), 1);
+        for name in ["glm-1", "glm-2"] {
+            world.sleeps_on_the_bus(name);
+        }
+        std::fs::write(world.worktree(task(&tasks, "claude-1")).join(".fake-ask"), "").unwrap();
+        (world, tasks)
+    }
+
+    #[test]
+    fn a_worker_that_commits_nothing_for_a_read_only_request_has_its_answer_passed_on_as_a_report() {
+        let (mut world, tasks) = read_only_world("sleep,done:Result: read it.", "sleep,script:guide");
+
+        world.request_is("1", "done");
+
+        let told = world.told("claude-1", "Result: read it.");
+        assert!(!told.contains("is back with you"), "{told}");
+        assert_eq!(
+            world.runs(task(&tasks, "glm-2")),
+            1,
+            "no second worker was given the request"
+        );
+        assert!(!world.worktree(task(&tasks, "claude-1")).join("docs/guide.md").exists());
+        let records = ended_records(&mut world);
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| field(record, "outcome"))
+                .collect::<Vec<_>>(),
+            ["report"],
+            "{records:?}"
+        );
+    }
+
+    #[test]
+    fn a_worker_that_leaves_a_named_file_uncommitted_for_a_read_only_request_is_still_refused_with_that_cause() {
+        let (world, tasks) = read_only_world("sleep,script:unsaved", "sleep,script:guide");
+
+        world.request_is("1", "failed");
+
+        let told = world.told("claude-1", "is back with you");
+        assert!(told.contains("the worker left files uncommitted"), "{told}");
+        assert!(told.contains("docs/guide.md"), "{told}");
+        assert_eq!(
+            world.runs(task(&tasks, "glm-2")),
+            1,
+            "the request was not given to another worker"
+        );
+    }
+
     // Rule: a worker given a request that names files is told to commit them in its own worktree, because the check runs
     // there and only its commit is brought over; the worker that does as told has its commit on the requester's branch.
     #[test]
