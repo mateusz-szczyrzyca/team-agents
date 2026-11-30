@@ -1,5 +1,9 @@
 //! Read-only HTTP routes for the dashboard.
 
+use std::net::SocketAddr;
+
+use agent_runtime::settings::{Settings, SettingsError};
+use agent_runtime::store::Home;
 use axum::Router;
 use axum::extract::Path;
 use axum::http::{StatusCode, header};
@@ -7,9 +11,6 @@ use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::get;
 
 use crate::html::Html;
-use agent_runtime::settings::{Settings, SettingsError};
-use agent_runtime::store::Home;
-use std::net::SocketAddr;
 
 /// Why the dashboard could not start or continue serving.
 #[derive(Debug, thiserror::Error)]
@@ -91,11 +92,11 @@ const ICONS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" hidden>
 pub fn router() -> Router {
     Router::new()
         .route("/", get(async || ResponseHtml(layout(None))))
-        .route("/static/{file}", get(static_file))
-        .fallback(not_found)
+        .route("/static/{file}", get(async |path| static_file(path)))
+        .fallback(async || not_found())
 }
 
-async fn not_found() -> Response {
+fn not_found() -> Response {
     (
         StatusCode::NOT_FOUND,
         ResponseHtml(layout(Some("This page comes in a later item"))),
@@ -103,12 +104,12 @@ async fn not_found() -> Response {
         .into_response()
 }
 
-async fn static_file(Path(file): Path<String>) -> Response {
+fn static_file(Path(file): Path<String>) -> Response {
     let (content_type, bytes): (&str, &[u8]) = match file.as_str() {
         "htmx.min.js" => ("text/javascript", include_bytes!("../static/htmx.min.js")),
         "sse.js" => ("text/javascript", include_bytes!("../static/sse.js")),
         "app.css" => ("text/css", include_bytes!("../static/app.css")),
-        _ => return not_found().await,
+        _ => return not_found(),
     };
     (
         [
