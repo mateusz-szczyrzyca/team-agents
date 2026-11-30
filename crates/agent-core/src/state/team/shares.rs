@@ -5,7 +5,7 @@
 
 use std::num::NonZeroU16;
 
-use super::Team;
+use super::{CheckedMut, Team};
 use crate::ids::{AgentName, ItemId, TaskId};
 use crate::state::share::{ReturnReason, ShareError, ShareRecord, ShareState};
 use crate::state::values::Timestamp;
@@ -51,7 +51,10 @@ impl Team {
                 at: now,
                 reminded: false,
             }),
-            _ => None,
+            ShareState::Given { .. }
+            | ShareState::Answered { .. }
+            | ShareState::Returned { .. }
+            | ShareState::Dropped { .. } => None,
         })
     }
 
@@ -72,7 +75,13 @@ impl Team {
                 at: *at,
                 reminded: true,
             }),
-            _ => None,
+            ShareState::Given {
+                reminded: true, ..
+            }
+            | ShareState::Waiting { .. }
+            | ShareState::Answered { .. }
+            | ShareState::Returned { .. }
+            | ShareState::Dropped { .. } => None,
         })
     }
 
@@ -83,7 +92,10 @@ impl Team {
     pub fn answer_share(&mut self, id: ShareId, by: AgentName, now: Timestamp) -> Result<(), ShareError> {
         self.move_share(id, |state| match state {
             ShareState::Given { .. } => Some(ShareState::Answered { by, at: now }),
-            _ => None,
+            ShareState::Waiting { .. }
+            | ShareState::Answered { .. }
+            | ShareState::Returned { .. }
+            | ShareState::Dropped { .. } => None,
         })
     }
 
@@ -94,7 +106,9 @@ impl Team {
     pub fn return_share(&mut self, id: ShareId, why: ReturnReason, now: Timestamp) -> Result<(), ShareError> {
         self.move_share(id, |state| match state {
             ShareState::Waiting { .. } | ShareState::Given { .. } => Some(ShareState::Returned { at: now, why }),
-            _ => None,
+            ShareState::Answered { .. }
+            | ShareState::Returned { .. }
+            | ShareState::Dropped { .. } => None,
         })
     }
 
@@ -105,7 +119,10 @@ impl Team {
     pub fn requeue_share(&mut self, id: ShareId, now: Timestamp) -> Result<(), ShareError> {
         self.move_share(id, |state| match state {
             ShareState::Given { .. } => Some(ShareState::Waiting { since: now }),
-            _ => None,
+            ShareState::Waiting { .. }
+            | ShareState::Answered { .. }
+            | ShareState::Returned { .. }
+            | ShareState::Dropped { .. } => None,
         })
     }
 
@@ -116,7 +133,10 @@ impl Team {
     pub fn drop_share(&mut self, id: ShareId, now: Timestamp) -> Result<(), ShareError> {
         self.move_share(id, |state| match state {
             ShareState::Waiting { .. } => Some(ShareState::Dropped { at: now }),
-            _ => None,
+            ShareState::Given { .. }
+            | ShareState::Answered { .. }
+            | ShareState::Returned { .. }
+            | ShareState::Dropped { .. } => None,
         })
     }
 
@@ -133,5 +153,63 @@ impl Team {
             Some(record) => record.step(next),
             None => Err(ShareError::Unknown { id }),
         }
+    }
+}
+
+impl CheckedMut<'_, Team> {
+    /// See [`Team::open_shares`].
+    ///
+    /// # Errors
+    /// [`ShareError::TooMany`] when the item has more shares than a share number can name.
+    pub fn open_shares(&mut self, item: ItemId, now: Timestamp) -> Result<(), ShareError> {
+        self.value.open_shares(item, now)
+    }
+
+    /// See [`Team::give_share`].
+    ///
+    /// # Errors
+    /// [`ShareError::Unknown`] or [`ShareError::Transition`] from anything but waiting.
+    pub fn give_share(&mut self, id: ShareId, to: AgentName, task: TaskId, now: Timestamp) -> Result<(), ShareError> {
+        self.value.give_share(id, to, task, now)
+    }
+
+    /// See [`Team::remind_share`].
+    ///
+    /// # Errors
+    /// [`ShareError::Unknown`] or [`ShareError::Transition`] from anything but a given share not yet reminded.
+    pub fn remind_share(&mut self, id: ShareId) -> Result<(), ShareError> {
+        self.value.remind_share(id)
+    }
+
+    /// See [`Team::answer_share`].
+    ///
+    /// # Errors
+    /// [`ShareError::Unknown`] or [`ShareError::Transition`] from anything but given.
+    pub fn answer_share(&mut self, id: ShareId, by: AgentName, now: Timestamp) -> Result<(), ShareError> {
+        self.value.answer_share(id, by, now)
+    }
+
+    /// See [`Team::return_share`].
+    ///
+    /// # Errors
+    /// [`ShareError::Unknown`] or [`ShareError::Transition`] from anything but waiting or given.
+    pub fn return_share(&mut self, id: ShareId, why: ReturnReason, now: Timestamp) -> Result<(), ShareError> {
+        self.value.return_share(id, why, now)
+    }
+
+    /// See [`Team::requeue_share`].
+    ///
+    /// # Errors
+    /// [`ShareError::Unknown`] or [`ShareError::Transition`] from anything but given.
+    pub fn requeue_share(&mut self, id: ShareId, now: Timestamp) -> Result<(), ShareError> {
+        self.value.requeue_share(id, now)
+    }
+
+    /// See [`Team::drop_share`].
+    ///
+    /// # Errors
+    /// [`ShareError::Unknown`] or [`ShareError::Transition`] from anything but waiting.
+    pub fn drop_share(&mut self, id: ShareId, now: Timestamp) -> Result<(), ShareError> {
+        self.value.drop_share(id, now)
     }
 }
