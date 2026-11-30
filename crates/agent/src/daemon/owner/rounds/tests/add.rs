@@ -1480,7 +1480,7 @@ async fn an_agent_done_in_an_open_other_team_can_join() {
 async fn open_solo() -> (Rig, agent_core::ids::TeamId, TaskId) {
     let mut rig = Rig::new(
         &[
-            normal("claude-1", "work,fix-done,hold"),
+            normal("claude-1", "work,sleep,hold"),
             normal("claude-9", "sleep,hold"),
             investigator("inv-r1", "verify:VERDICT: REQUEST_CHANGES\\nFINDINGS\\n1. [MAJOR] TDD-2 src/lib.rs:7 — missing case → add coverage\\n   CHECK: read src/lib.rs:7"),
             investigator("inv-r2", APPROVE_SCENARIO),
@@ -1491,8 +1491,11 @@ async fn open_solo() -> (Rig, agent_core::ids::TeamId, TaskId) {
     let config = std::fs::read_to_string(rig.home.config_file())
         .unwrap()
         .replace("hang_minutes = 1\n", "hang_minutes = 100000\n");
-    std::fs::write(rig.home.config_file(), format!("{config}\n[limits]\nidle_team_minutes = 0\nlead_shift_minutes = 120\n[commit_reminder]\nlines = 0\ncut_after = 0\n")).unwrap();
-    rig.wake_sleeping_teams();
+    std::fs::write(
+        rig.home.config_file(),
+        format!("{config}\n[limits]\nlead_shift_minutes = 120\n[commit_reminder]\nlines = 0\ncut_after = 0\n"),
+    )
+    .unwrap();
     install_bus_refusal_wrapper(&rig);
     rig.start().await;
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
