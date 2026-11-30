@@ -53,7 +53,7 @@ fn a_share_id_prints_and_parses_as_item_hash_number() {
     assert!(matches!(&parsed, Ok(id) if id.to_string() == "2.1#2"));
     assert!(matches!("2.1".parse::<ShareId>(), Err(InvalidShareId::Shape { .. })));
     assert!(matches!("2.1#0".parse::<ShareId>(), Err(InvalidShareId::Number { .. })));
-    assert!(matches!("#1".parse::<ShareId>(), Err(InvalidShareId::Shape { .. })));
+    assert!(matches!("#1".parse::<ShareId>(), Err(InvalidShareId::Item { .. })));
 }
 
 #[test]
