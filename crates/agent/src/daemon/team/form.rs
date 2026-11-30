@@ -353,7 +353,7 @@ fn bus_team(team: &Team, workspaces: &[Workspace], config: &Config) -> Result<Op
 }
 
 /// The CLI the configuration gives `participant`.
-fn cli_of(config: &Config, participant: &Participant) -> Result<CliKind, FormError> {
+pub(in crate::daemon) fn cli_of(config: &Config, participant: &Participant) -> Result<CliKind, FormError> {
     let found = match participant {
         Participant::Normal(name) | Participant::Worker(name) => config.agent(name).map(|agent| agent.cli),
         Participant::Investigator(name) => config.investigator(name).map(|agent| agent.cli),

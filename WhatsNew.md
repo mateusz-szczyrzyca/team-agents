@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.177.0 · agent-core 0.170.0 — 30.11.2026 — PR #428
+
+### New features
+- [agent] [agent-core] The daemon adds a free agent to the team of an open round: the agent gets its own task, worktree and branch, the team is told on the bus, and the team's next ready item goes to it at once. The refusals are answered with one line each, for example `<agent> runs <task> now: add it when it is free`. The `agent add` command line comes in a later version, so the request is sent through the daemon's socket only.
+
 ## agent 0.176.0 · agent-core 0.169.0 — 29.11.2026 — PR #427
 
 ### Enhancements

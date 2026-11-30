@@ -858,6 +858,14 @@ impl Team {
 pub type TeamMut<'a> = CheckedMut<'a, Team>;
 
 impl CheckedMut<'_, Team> {
+    /// See [`Crew::add_member`]: the crew of the team takes the member.
+    ///
+    /// # Errors
+    /// [`CrewError`]: the crew is left as it was.
+    pub fn add_member(&mut self, member: Member) -> Result<CrewGrown, CrewError> {
+        self.value.crew.add_member(member)
+    }
+
     /// See [`Team::item_mut`].
     pub fn item_mut(&mut self, id: ItemId) -> Option<ItemMut<'_>> {
         self.value.item_mut(id)
