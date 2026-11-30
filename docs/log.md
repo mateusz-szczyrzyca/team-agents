@@ -395,10 +395,10 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `publish_skipped` | `info` | GitHub reports that a fix-pass pull request is merged or closed, so publication makes no push, description update or comment. Fields: `team`, `pr`, `reason` (`pull_request_not_open`). |
 | `investigation_started` | `info` | A queued request starts a new investigator task: `id`, `investigator`, `task`, `from_task`. |
 | `investigation_answered` | `info` | A completed answer is saved and delivered: `id`, `investigator`, `chars`. Automatic conflict answers are consumed by the merge round and do not emit this event; their requests emit `merge_conflict_investigated`. |
+| `investigation_undelivered` | `warn` | A refused answer or failure notice is retained for retry: `team`, `id`, `to_task`, `error`. Warned once per entry until restart; `dropped: true` means its requester ended and the notice was discarded. |
 | `merge_conflict_investigated` | `info` | The daemon files a conflict investigation after the lead passes are spent: `item`, `id`. |
 | `investigation_kind_unknown` | `warn` | An unsupported request kind is failed without starting a task, once per request: `id`, `kind`. |
 | `investigation_requeued` | `info` | An unsuccessful attempt is requeued privately: `id`, `investigator`, `reason`. |
-| `investigation_undelivered` | `warn` | A refused answer or failure notice is retained for retry: `team`, `id`, `to_task`, `error`. Warned once per entry until restart; `dropped: true` means its requester ended and the notice was discarded. |
 | `investigation_failed` | `info` | A request ends unsuccessfully: `id`, `reason`. |
 | `checkpoint_failed` | `warn` | A checkpoint of a round could not be taken or recorded (the snapshot of the worktree failed, the worktree is gone, the history refused the record, the commits of the branch cannot be read for its content): the round goes on, and the record is written without a snapshot where it can be. Fields: `round`, `task`, `cause` (the step), `error`. Also logged once, with `cause` `history_stalled` and no `task`, when the history's writer did not answer in 2 seconds: the daemon does not wait for it again until it answers. Stored in daemon history from schema 33. |
 
