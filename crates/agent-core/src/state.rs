@@ -11,6 +11,9 @@ mod checked;
 mod checks;
 #[cfg(test)]
 mod delivery_migration_tests;
+#[cfg(test)]
+mod escalation_tests;
+mod escalations;
 mod findings;
 #[cfg(test)]
 pub(crate) mod fixtures;
@@ -71,6 +74,7 @@ pub use account_pause::AccountPause;
 pub use base::UnpushedBase;
 pub use checked::CheckedMut;
 pub use checks::{Asked, Basis, ChecksRecord, Covers, ItemChecks, Sent};
+pub use escalations::{Escalations, MergeRefusals};
 pub use findings::{
     Decision, Disputes, Explanation, ExplanationStatus, FindingNumbersExhausted, FindingStatus, Findings,
     InvalidFindingNumbers, OpinionAttempt, OpinionFailure, OpinionRequest, OpinionStage, OpinionStateError, Raise,
@@ -246,6 +250,8 @@ pub struct State {
     /// The runs of each task that the daemon cut for an order to commit and resumed in their session: the clock of a
     /// round does not start again after them, as it does after a stop of the human. A task without an entry had none.
     commit_cuts: BTreeMap<TaskId, BTreeSet<crate::ids::RunId>>,
+    /// Escalation budgets and human holds that survive a restart.
+    escalations: Escalations,
     /// Team-replace calls the daemon has not yet completed: their task's next run waits until the bus knows
     /// the new member. A state written before 1.2 loads without this field.
     pub(crate) pending_team_replaces: BTreeSet<PendingTeamReplace>,
@@ -297,6 +303,9 @@ struct StateOut<'a> {
     /// See [`State`]; omitted when no run was cut for an order to commit.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     commit_cuts: &'a BTreeMap<TaskId, BTreeSet<crate::ids::RunId>>,
+    /// See [`State`]; omitted when no escalation is recorded.
+    #[serde(skip_serializing_if = "Escalations::is_empty")]
+    escalations: &'a Escalations,
     /// See [`State`]; omitted when no team-replace call is pending.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pending_team_replaces: &'a BTreeSet<PendingTeamReplace>,
@@ -328,6 +337,7 @@ impl Serialize for State {
             limit_readings: &self.limit_readings,
             account_holds: &self.account_holds.until,
             commit_cuts: &self.commit_cuts,
+            escalations: &self.escalations,
             pending_team_replaces: &self.pending_team_replaces,
             pending_investigation_deliveries: &self.pending_investigation_deliveries,
         }
@@ -350,6 +360,7 @@ impl PartialEq for State {
             && self.limit_readings == other.limit_readings
             && self.account_holds == other.account_holds
             && self.commit_cuts == other.commit_cuts
+            && self.escalations == other.escalations
             && self.pending_team_replaces == other.pending_team_replaces
             && self.pending_investigation_deliveries == other.pending_investigation_deliveries
             && self.effective_queued() == other.effective_queued()
@@ -400,6 +411,9 @@ struct StateWire {
     /// Optional in state written before commit cuts were persisted.
     #[serde(default)]
     commit_cuts: BTreeMap<TaskId, BTreeSet<crate::ids::RunId>>,
+    /// Optional in state written before escalation budgets were persisted.
+    #[serde(default)]
+    escalations: Escalations,
     /// Optional in state written before team-replace calls were persisted.
     #[serde(default)]
     pending_team_replaces: BTreeSet<PendingTeamReplace>,
@@ -546,6 +560,17 @@ pub struct TaskRef<'a> {
 }
 
 impl State {
+    /// Escalation budgets and holds retained across daemon restarts.
+    #[must_use]
+    pub fn escalations(&self) -> &Escalations {
+        &self.escalations
+    }
+
+    /// Changes the escalation budgets and holds to be saved with this state.
+    pub fn escalations_mut(&mut self) -> &mut Escalations {
+        &mut self.escalations
+    }
+
     /// How many refusals by the provider in a row the task had; `0` when none.
     #[must_use]
     pub fn limit_refusals(&self, task: &TaskId) -> u32 {
@@ -762,6 +787,7 @@ impl State {
             limit_readings: Box::default(),
             account_holds: Box::default(),
             commit_cuts: BTreeMap::new(),
+            escalations: Escalations::default(),
             pending_team_replaces: BTreeSet::new(),
             pending_investigation_deliveries: BTreeSet::new(),
         }
@@ -1396,6 +1422,7 @@ impl State {
         self.wake_deliveries.retain(|task, _| !tasks.contains(task));
         self.limit_refusals.retain(|task, _| !tasks.contains(task));
         self.commit_cuts.retain(|task, _| !tasks.contains(task));
+        self.escalations.remove_team(id, &tasks);
         self.session_accounts.by_task.retain(|task, _| !tasks.contains(task));
         self.account_held.retain(|task| !tasks.contains(task));
         self.account_waits.by_task.retain(|task, _| !tasks.contains(task));
@@ -1576,6 +1603,7 @@ impl TryFrom<StateWire> for State {
                 until: wire.account_holds,
             }),
             commit_cuts: wire.commit_cuts,
+            escalations: wire.escalations,
             pending_team_replaces: wire.pending_team_replaces,
             pending_investigation_deliveries: wire.pending_investigation_deliveries,
         };

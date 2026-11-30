@@ -1533,6 +1533,13 @@ it as `Error 75` and exits with 2 itself.
 
 ### Compatibility and upgrades
 
+The optional `escalations` state field (agent-core 0.174.0) can retain gate send-backs and human holds,
+split refusals, asleep-team wake counts and merge refusals. This release supplies the state model; daemon
+integration follows separately. Schema 15 stays unchanged: older state files load with empty escalations,
+and a state without counters or holds is written byte for byte as before. While any counter or hold remains,
+`state.json` includes `escalations`, and an older daemon refuses the unknown field, just as with `commit_cuts`.
+See [the field's format](docs/state.md#escalations-optional-absent-in-a-state-written-before-agent-core-01740).
+
 Each version reads what an older one wrote: the state (`state.json`, schema 15 now) is migrated when the daemon loads
 it, and the history (`history.db`, schema 35 now) when the daemon opens it for writing — `agent log` reads an older
 history as it is. A version that adds a field, a log event or a table migrates forward and keeps every record. The way
