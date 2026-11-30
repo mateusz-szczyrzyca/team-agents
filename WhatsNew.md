@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.178.0 — 30.11.2026 — PR pending
+
+### New features
+- [agent] New `agent add <round> <agent>` adds a free agent to the team that owns an open round: it prints the joined line on success (`<agent> joined <team> as <task> (<round>)`, or `; <lead> now coordinates` when a solo team grew into a team), or the refusal line with exit status 1. An older daemon is answered with `the daemon does not know add; restart it with this version`.
+
 ## agent 0.177.0 · agent-core 0.170.0 — 30.11.2026 — PR #428
 
 ### New features

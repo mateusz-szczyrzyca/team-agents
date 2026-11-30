@@ -322,6 +322,7 @@ agent status --json                   the teams as one JSON array
 agent answer <task> [-f <file>]       answers the questions of a task; it goes on with the answers
 agent say <task|team> <words...>      a message to a task or a team, through the bus
 agent stop | pause | unpause | resume <task|team>
+agent add <round> <agent>             adds a free agent to the team that owns an open round
 agent remove <team> [--force]         takes a team out: unmerged branches bundled, pull requests closed, files deleted
 agent gate [task]                     runs the repository's gate for a task and records its result
 agent log [--round R | --team T]      the story of a round or a team from the history, or the daemon's log rows
