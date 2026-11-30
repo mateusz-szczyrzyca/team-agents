@@ -2407,6 +2407,84 @@ Integrate the guide.
         assert!(message.contains("Brought over from"), "{message}");
     }
 
+    #[test]
+    fn a_solo_task_is_told_that_its_request_went_to_another_worker_and_the_bus_refuses_nothing() {
+        let mut world = World::new(&[
+            ("claude-1", "agent", "ask-worker-after:solo,sleep"),
+            ("glm-1", "worker", "script:nothing"),
+            ("glm-2", "worker", "script:guide"),
+        ]);
+        world.script("nothing", "true\n");
+        world.script("guide", &commit_script("the walkthrough", &[]));
+        world.asks("solo", Some(MEMBER_PLAN), &[MEMBER_REQUEST]);
+        world.start();
+        let tasks = world.run(&["claude-1"]);
+        std::fs::write(world.worktree(task(&tasks, "claude-1")).join(".fake-ask"), "").unwrap();
+
+        world.request_is("1", "done");
+
+        assert_eq!(world.requests()["1"]["worker"], "glm-2");
+        let again = world.told("claude-1", "went once more to the worker glm-2");
+        assert!(again.contains("the check `exists docs/guide.md` failed"), "{again}");
+        world.stop();
+        let refused = agent_runtime::history::Reader::open(&world.home.join("history.db"))
+            .unwrap()
+            .daemon_logs()
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.event() == agent_core::log::LogEvent::BusDown)
+            .count();
+        assert_eq!(refused, 0, "the bus refused a notice to the solo task");
+    }
+
+    #[test]
+    fn a_solo_task_that_waits_for_a_worker_is_woken_when_the_result_notice_arrives() {
+        let mut world = World::new(&[
+            ("claude-1", "agent", "ask-worker:solo,sleep"),
+            ("glm-1", "worker", "script:guide"),
+        ]);
+        world.script("guide", &commit_script("the walkthrough", &[]));
+        world.asks("solo", Some(MEMBER_PLAN), &[MEMBER_REQUEST]);
+        world.start();
+        let tasks = world.run(&["claude-1"]);
+        let member = task(&tasks, "claude-1");
+
+        world.ended(member, 1);
+
+        world.request_is("1", "done");
+        world.told("claude-1", "did step 1.1 of your plan");
+        eventually("the notice to wake the waiting solo task", || world.runs(member) == 2);
+    }
+
+    #[test]
+    fn a_solo_task_that_waits_is_woken_by_the_notice_that_its_request_went_to_another_worker() {
+        let mut world = World::new(&[
+            ("claude-1", "agent", "ask-worker-after:solo,sleep"),
+            ("glm-1", "worker", "script:nothing"),
+            ("glm-2", "worker", "script:slow"),
+        ]);
+        let release = world.home.join("release-second-worker");
+        world.script("nothing", "true\n");
+        // The second worker holds its result back, so that only the notice of the first one can wake the requester.
+        let body = format!(
+            "while [ ! -f '{}' ]; do sleep 0.02; done\n{}",
+            release.display(),
+            commit_script("the walkthrough", &[])
+        );
+        world.script("slow", &body);
+        world.asks("solo", Some(MEMBER_PLAN), &[MEMBER_REQUEST]);
+        world.start();
+        let tasks = world.run(&["claude-1"]);
+        let member = task(&tasks, "claude-1");
+        std::fs::write(world.worktree(member).join(".fake-ask"), "").unwrap();
+
+        world.told("claude-1", "went once more to the worker glm-2");
+
+        eventually("the notice to wake the waiting solo task", || world.runs(member) == 2);
+        std::fs::write(&release, "").unwrap();
+        world.request_is("1", "done");
+    }
+
     /// Full specification of an agent for custom pool scenarios.
     struct AgentDef {
         name: &'static str,

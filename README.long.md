@@ -500,7 +500,7 @@ is free, and takes its turns again after a run that brought its result. The daem
 workers until it restarts. A worker serves each request in a dedicated task and workspace worktree in the requester's
 repository from the requester's commit (`tasks/<requester task>/request-workspace-<n>.json`, `docs/state.md`), with no
 place in the requester's team crew. A second try after a wrong result goes to another provider where one is free.
-Passing an explicit worker to `agent run` is still accepted: that worker is assigned to the team's crew as a legacy team worker and serves requests of that team alone as before, held exclusively by that team for its lifetime.
+Passing an explicit worker to `agent run` is still accepted: that worker is assigned to the team's crew as a legacy team worker and serves requests of that team alone as before, held exclusively by that team for its lifetime. A solo task is told what happens to its requests (the result, a failure, a request given to another worker) as a solo task is told an investigation's answer, and a waiting one is woken to read it.
 
 A queued task that waits longer than `[replacement] busy_after` (300 seconds by default) for its busy agent is handed over to
 a free agent of `[replacement] agents` of the same tier — normal for normal and investigator for investigator — choosing
@@ -1848,11 +1848,11 @@ the worker may read and, when it is to produce something, write (relative to the
 command or `exists PATH` that shows the result is right — never `reviewer`, never the repository's gate (`[plan]
 check_refuse`); and `do`, what to do in the requester's words. The bus asks the harness's `agent _delegation-check` at
 the moment of the request, which reads `.agent/plan.md` of the requester's worktree: a request that lacks one of the
-four, names a step the plan does not have or that is done or given up, a path outside the repository, or a refused
+four, names a step the plan does not have or that is done or given up, a step whose own check is `reviewer` (checked by the reviewer: the requester does it itself, whatever check the request brings), a path outside the repository, or a refused
 check is refused — a check is one command and nothing after it: one that goes on as a sentence (`grep -n x README.md
 shows the line`: a word such as `the`, `and`, `shows`, `gives` or `exits`, a word that ends with a comma, or `…`,
 unquoted after the command's name) is a refused check too, with the word in the cause; a word that belongs to the
-command is quoted (`grep -q 'the' README.md`). Each is refused with a cause of its own (`NoSuchStep`, `StepClosed`, `PathOutside`, `CheckRefused`, `PlanUnreadable`,
+command is quoted (`grep -q 'the' README.md`). Each is refused with a cause of its own (`NoSuchStep`, `StepClosed`, `PathOutside`, `CheckRefused` (also for a reviewer step), `PlanUnreadable`,
 `MissingFor`, `MissingFiles`, `MissingCheck`, `MissingDo`, `CheckFailed`), nothing is queued and no worker starts. Such a request is also refused at once (`NoFreeWorker`) when every worker
 of the installation pool is running, reserved, awaiting settlement or promised to an earlier request. Legacy teams
 with worker members retain their own admission path. The requester does a refused step itself; a higher tier never serves it. The worker's request then quotes the step in full, then `Request files:`, `Request check:`

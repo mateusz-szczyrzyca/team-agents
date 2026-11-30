@@ -607,6 +607,7 @@ impl Owner {
             match carried {
                 Ok(()) => {
                     self.outbox.pop_front();
+                    self.note_carried(&next);
                     // The lead was told of a member's work: nothing is owed to it any more.
                     if let BusJob::Tell {
                         notice: BusNotice::LeadTakesWork(work),
@@ -663,6 +664,31 @@ impl Owner {
         Ok(())
     }
 
+    /// The solo task that `agent` has in `team`; none when the team has a coordinator, so that its members are on the bus.
+    fn solo_task_of(&self, team: &TeamId, agent: &AgentName) -> Option<TaskId> {
+        let found = self.parts.state.team(team)?;
+        if found.crew().coordinator().is_some() {
+            return None;
+        }
+        found
+            .crew()
+            .roster()
+            .into_iter()
+            .find(|(_, member)| member.agent().name() == agent.as_str())
+            .map(|(_, member)| member.task().clone())
+    }
+
+    /// Notes that a notice carried out by [`Owner::carry_out`] went to a solo task, so that a waiting one is woken to read
+    /// it; any other job leaves nothing to note.
+    pub(super) fn note_carried(&mut self, outbound: &Outbound) {
+        let BusJob::Tell { to, .. } = &outbound.job else {
+            return;
+        };
+        if let Some(task) = self.solo_task_of(&outbound.team, to) {
+            self.note_message_to(&task);
+        }
+    }
+
     /// Does one thing on the bus. The outer error is the daemon's own, the inner one the bus's.
     pub(super) async fn carry_out(&self, outbound: &Outbound) -> Result<Result<(), AgentBusError>, OwnerError> {
         let bus = &self.parts.bus;
@@ -670,9 +696,16 @@ impl Owner {
             BusJob::Tell { to, notice } => {
                 let message = render_notice(&self.parts.team_texts, notice)?;
                 let from: AgentName = BUS_SENDER.parse()?;
-                let to = Recipient::Member {
-                    agent: to.clone(),
-                    team: outbound.team.clone(),
+                // A solo task is on no team of the bus, which would refuse the notice for good.
+                let to = match self.solo_task_of(&outbound.team, to) {
+                    Some(task) => Recipient::Task {
+                        agent: to.clone(),
+                        task,
+                    },
+                    None => Recipient::Member {
+                        agent: to.clone(),
+                        team: outbound.team.clone(),
+                    },
                 };
                 bus.send(&from, &to, &message).await.map(drop)
             }

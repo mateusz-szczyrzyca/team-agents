@@ -18,6 +18,16 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent-web] The rounds page `/rounds` lists every round of the teams: open rounds first, then the closed ones, newest first, fifty to a page (`/rounds?page=2`). A row shows the round, its item, team, holder, start, duration, pull request and outcome.
 - [agent-web] The round page `/round/<id>` shows the facts of one round, with links to its team, and its story as `agent log --round` prints it. An unknown round is a 404.
 
+## agent 0.188.0 — 30.11.2026 — PR #463
+
+### Bug fixes
+- [agent] A solo task is now told what happens to its requests to workers: a result, a failure, or a request given to another worker. Before, the bus refused these notices for a solo task (it is in no team on the bus) and the daemon dropped them with a `bus_down` entry; a solo task that waited for a worker's result was not woken either. It is now woken as for an investigator's answer.
+
+## agent 0.187.0 · agent-core 0.179.0 — 30.11.2026 — PR #459
+
+### Bug fixes
+- [agent] [agent-core] A request to a worker for a step whose check is `reviewer` is now refused (`CheckRefused`, "step 1.2 is checked by the reviewer: do it yourself"), also when the request brings a command check of its own. Before, the worker took a step that only a reviewer can judge.
+
 ## agent-core 0.178.0 — 30.11.2026 — PR #456
 
 ### Enhancements
