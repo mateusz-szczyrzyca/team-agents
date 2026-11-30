@@ -65,6 +65,7 @@ mod testing;
 mod versions;
 
 use crate::client::{ClientError, Connection};
+use crate::commands::add::add;
 use crate::commands::answer::{AnswerError, Source, answer};
 use crate::commands::board_done_check::{self, BoardDoneCheckArgs, BoardDoneCheckError};
 use crate::commands::control::ControlError;
@@ -454,8 +455,20 @@ enum Steer {
     Renew(RenewArgs),
     /// Changes the agent holding a task.
     Swap(SwapArgs),
+    /// Adds a free agent to the team that owns an open round.
+    Add(AddArgs),
     /// Takes a team out of the daemon: its unmerged branches are bundled, its open pull requests closed, and its worktrees and branches deleted. `--force` ends its runs first.
     Remove(RemoveArgs),
+}
+
+/// The arguments of `agent add`.
+#[derive(Debug, Args)]
+struct AddArgs {
+    /// The open round whose team gets the agent (`round-…`).
+    #[arg(value_parser = parse_round)]
+    round: RoundId,
+    /// The agent to add to the team.
+    agent: AgentName,
 }
 
 /// The arguments of `agent swap`.
@@ -697,6 +710,9 @@ enum CommandError {
     /// `agent swap` failed.
     #[error(transparent)]
     Swap(#[from] commands::swap::SwapError),
+    /// `agent add` failed.
+    #[error(transparent)]
+    Add(#[from] commands::add::AddError),
     /// The words of `agent say` are not something the daemon takes.
     #[error("the words to say are not valid")]
     Words(#[from] SayError),
@@ -842,6 +858,7 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 | CommandError::Daemon(_)
                 | CommandError::Control(_)
                 | CommandError::Swap(_)
+                | CommandError::Add(_)
                 | CommandError::Words(_)
                 | CommandError::Answer(_)
                 | CommandError::Gate(_)
@@ -1036,6 +1053,9 @@ async fn execute_steer(environment: &Environment, steer: Steer, out: &mut impl W
         }
         Steer::Swap(SwapArgs { task, agent }) => {
             swap(&mut Connection::connect(&socket).await?, task, agent, out).await?;
+        }
+        Steer::Add(AddArgs { round, agent }) => {
+            add(&mut Connection::connect(&socket).await?, round, agent, out).await?;
         }
         Steer::Remove(args) => {
             remove(&mut Connection::connect(&socket).await?, args.team, args.force, out).await?;
