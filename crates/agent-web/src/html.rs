@@ -33,6 +33,12 @@ impl Html {
     pub(crate) fn finish(self) -> String {
         self.output
     }
+
+    /// Appends trusted markup; dynamic values must use text or attr instead.
+    pub(crate) fn raw(&mut self, markup: &'static str) -> &mut Self {
+        self.output.push_str(markup);
+        self
+    }
 }
 
 #[cfg(test)]
