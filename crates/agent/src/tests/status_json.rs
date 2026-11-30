@@ -85,6 +85,7 @@ async fn the_command_prints_what_the_daemon_lists_as_json() {
             running: false,
             task: false,
             investigators: false,
+            accounts: false,
             json: true,
         }),
         &mut out,
