@@ -163,8 +163,11 @@ pub fn decide(plan: &Plan, request: &Request) -> Result<Accepted, Rejection> {
 ///
 /// # Errors
 /// [`Rejection::ReviewerStep`] when the step's check is `reviewer`.
-pub fn worker_may_take(_step: &Step) -> Result<(), Rejection> {
-    Ok(())
+pub fn worker_may_take(step: &Step) -> Result<(), Rejection> {
+    match step.check() {
+        Some(Check::Reviewer) => Err(Rejection::ReviewerStep { step: step.id() }),
+        Some(Check::Command(_) | Check::Exists(_)) | None => Ok(()),
+    }
 }
 
 /// The step of `plan` that `text` names, which must still be open to a request: to do or in hand.

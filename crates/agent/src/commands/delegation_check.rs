@@ -221,7 +221,11 @@ pub(crate) fn answer(args: &DelegationCheckArgs, refused: &[String], out: &mut i
         named,
         refused: refused.to_vec(),
     };
-    match delegation::decide(&plan, &request) {
+    let decided = delegation::decide(&plan, &request).and_then(|accepted| {
+        delegation::worker_may_take(&accepted.step)?;
+        Ok(accepted)
+    });
+    match decided {
         Ok(accepted) => {
             let lines = answer_lines(&accepted.step, &accepted.files, &accepted.check, &accepted.doing);
             write_lines(out, &lines).map_err(AnswerError::Write)
