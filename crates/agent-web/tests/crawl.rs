@@ -2,13 +2,16 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::error::Error;
+use std::str::FromStr;
 use std::time::Duration;
 
+use agent_core::config::AbsolutePath;
+use agent_runtime::store::Home;
+
 /// Placeholder routes are removed from this list as their pages are implemented.
-const LATER: [&str; 10] = [
+const LATER: [&str; 9] = [
     "/teams",
     "/tasks",
-    "/rounds",
     "/models",
     "/questions",
     "/worktrees",
@@ -133,11 +136,12 @@ async fn every_reachable_page_has_valid_markup_and_working_links() -> Result<(),
         agent_core::history::MaxTextBytes::default(),
     )?;
     drop(database);
+    let root = AbsolutePath::from_str(directory.path().to_str().ok_or("temporary path is not UTF-8")?)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
-        axum::serve(listener, agent_web::server::router())
+        axum::serve(listener, agent_web::server::router_with_home(Home::new(&root)))
             .with_graceful_shutdown(async {
                 stopped.await.expect("crawler sends shutdown");
             })
