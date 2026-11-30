@@ -479,11 +479,11 @@ func (s *Server) teamStatus() (string, *TeamStatusError) {
 	return sb.String(), nil
 }
 
-// claimLead (MCP claim_lead): the first normal-tier member to call it becomes the coordinator;
-// a hung coordinator can be replaced. A worker gets an explanation (a result, not an error).
-// leadIsOut reports whether a coordinator in this state is out of its team for good — hung, finished (a failed run
-// ends as done), stopped or excluded —, so that a normal member may take its role over.
-func leadIsOut(st MemberState) bool {
+// memberIsOut reports whether a team member in this state is out of its team for good — hung, finished (a failed run
+// ends as done), stopped or excluded. It serves the coordinator check of claim_lead, so that a normal member may take
+// the role over, and the two waits, wait_for_message and reserve, which stop waiting for such a member. A paused or
+// sleeping member is not out: it comes back.
+func memberIsOut(st MemberState) bool {
 	switch st {
 	case MemberHung, MemberDone, MemberStopped, MemberExcluded:
 		return true
@@ -493,6 +493,22 @@ func leadIsOut(st MemberState) bool {
 	return false
 }
 
+// outMember reports the state of the member name of the caller's team when that member is out (memberIsOut). A name that
+// is empty, the caller itself, not in the team (the human, an investigator) or a caller outside a team give false.
+func (s *Server) outMember(st *State, name string) (MemberState, bool) {
+	t := s.myTeam(st)
+	if t == nil || name == "" || name == s.me {
+		return "", false
+	}
+	m := t.Members[name]
+	if m == nil || !memberIsOut(m.State) {
+		return "", false
+	}
+	return m.State, true
+}
+
+// claimLead (MCP claim_lead): the first normal-tier member to call it becomes the coordinator;
+// a hung coordinator can be replaced. A worker gets an explanation (a result, not an error).
 func (s *Server) claimLead() (string, *ClaimLeadError) {
 	var msg string
 	err := transact(s.bus, ClaimLeadStorage, func(st *State) *ClaimLeadError {
@@ -508,7 +524,7 @@ func (s *Server) claimLead() (string, *ClaimLeadError) {
 			}
 			return nil
 		}
-		if t.Lead != "" && t.Lead != s.me && t.Members[t.Lead] != nil && leadIsOut(t.Members[t.Lead].State) {
+		if t.Lead != "" && t.Lead != s.me && t.Members[t.Lead] != nil && memberIsOut(t.Members[t.Lead].State) {
 			old, was := t.Lead, t.Members[t.Lead].State
 			t.Lead = s.me
 			msg = "You are the coordinator of team " + t.ID + " (taken over from " + string(was) + " " + old + ")."
@@ -565,7 +581,9 @@ func (s *Server) handoverLead(to string) (string, *HandoverLeadError) {
 }
 
 // waitForMessage waits (up to timeout s) for a message to me / my team (optionally from a specific
-// sender). When one arrives, returns all unread messages and marks them read.
+// sender). When one arrives, returns all unread messages and marks them read. When from names a member of my team that is
+// out (memberIsOut) and has written nothing, the wait ends at once, at every poll, with a result that says so and the
+// unread messages: waiting for it would last until the timeout.
 func (s *Server) waitForMessage(from string, timeout int, broadcast bool) (string, *WaitForMessageError) {
 	if timeout <= 0 {
 		timeout = 300
@@ -578,6 +596,8 @@ func (s *Server) waitForMessage(from string, timeout int, broadcast bool) (strin
 	for {
 		var sb strings.Builder
 		found := false
+		var outState MemberState
+		out := false
 		err := transact(s.bus, WaitForMessageStorage, func(st *State) *WaitForMessageError {
 			s.touch(st)
 			msgs, serr := s.bus.messages()
@@ -592,6 +612,9 @@ func (s *Server) waitForMessage(from string, timeout int, broadcast bool) (strin
 				}
 			}
 			if !found {
+				outState, out = s.outMember(st, from)
+			}
+			if !found && !out {
 				return nil
 			}
 			for _, m := range msgs {
@@ -608,12 +631,27 @@ func (s *Server) waitForMessage(from string, timeout int, broadcast bool) (strin
 		if found {
 			return sb.String(), nil
 		}
+		if out {
+			logInfo(LogWaitEndedMemberOut, "agent", s.me, "team", s.team, "from", from, "state", string(outState))
+			return memberOutAnswer(from, outState, sb.String()), nil
+		}
 		if !time.Now().Before(deadline) {
 			return fmt.Sprintf("No new messages after %d s. You can wait again or — if you have nothing to do — "+
 				"end your turn with STATUS: SLEEPING (a message will wake you up).", timeout), nil
 		}
 		time.Sleep(2 * time.Second)
 	}
+}
+
+// memberOutAnswer is the result of a wait_for_message that ended because the sender is out: the reason, what to do
+// instead, and the unread messages (none: "none").
+func memberOutAnswer(from string, state MemberState, unread string) string {
+	if unread == "" {
+		unread = "none\n"
+	}
+	return fmt.Sprintf("%s will not write: its task is %s (failed or finished, stopped, hung or excluded). "+
+		"Stop waiting for it: go on without it, or tell your coordinator what you need. Messages that came: %s",
+		from, state, unread)
 }
 
 // ---------------------------------------------------------------- repository notebook

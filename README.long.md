@@ -1615,6 +1615,16 @@ an empty task set retains the unfiltered behavior of `inv_next`.
 | `board_add`, `board_list`, `board_claim`, `board_progress`, `board_done`, `board_release` | the team board (`board_add` with `for=<member>`: only that member may claim the item; `board_progress` records how far the claimed item got) |
 | `consult_start`, `consult_reply`, `consult_results` | ask the other normal members with a time limit (e.g. for recommendations); silence is shown as NO ANSWER |
 
+`wait_for_message` and `reserve` with `wait_seconds` do not wait for a member who is out. When `from` of
+`wait_for_message` names a member of the caller's team whose state is `done` (a task that failed ends as `done` too),
+`stopped`, `hung` or `excluded`, and it has written nothing, the call returns at once — at every poll, so also when the
+member goes out during the wait — with a result, not an error: `<from> will not write: its task is <state> ...`, what to
+do instead (go on without it, or tell the coordinator) and the unread messages, which are marked read. When the holder
+of the resource that `reserve` waits for is such a member, the call answers `TAKEN` at once, names the holder's state,
+and never takes the resource from it. A `from` that is not a member of the team (the human, an investigator, an empty
+one) and a member that is `sleeping` or `paused` are waited for as before. Each early end writes the bus log event
+`wait_ended_member_out` with `agent`, `team`, `from` and `state`.
+
 The daemon gives investigation tools only to solo, coordinator and member tasks, including those run by an
 investigator-tier agent. Workers, reviewers, investigator tasks and pool worker runs do not see these three tools;
 calls to them are refused. A solo task has nobody else to ask: its role text, like the coordinator's and the
