@@ -1480,7 +1480,7 @@ async fn an_agent_done_in_an_open_other_team_can_join() {
 async fn open_solo() -> (Rig, agent_core::ids::TeamId, TaskId) {
     let mut rig = Rig::new(
         &[
-            normal("claude-1", "work,fix-done,hold"),
+            normal("claude-1", "work,hold"),
             normal("claude-9", "sleep,hold"),
             investigator("inv-r1", "verify:VERDICT: REQUEST_CHANGES\\nFINDINGS\\n1. [MAJOR] TDD-2 src/lib.rs:7 — missing case → add coverage\\n   CHECK: read src/lib.rs:7"),
             investigator("inv-r2", APPROVE_SCENARIO),
@@ -1500,7 +1500,6 @@ async fn open_solo() -> (Rig, agent_core::ids::TeamId, TaskId) {
     })
     .await;
     rig.prompt(&tasks[0], 2).await;
-    rig.status_is(&tasks[0], TaskStatus::Waiting).await;
     (rig, team, tasks[0].clone())
 }
 
@@ -1574,8 +1573,24 @@ async fn a_solo_with_an_open_pull_request_becomes_the_coordinator() {
         .map(|m| m.agent.name().to_owned())
         .collect();
     assert_eq!(members, vec!["claude-1", "claude-9"]);
+    // Pause and unpause end the held run with RunEnd::Stopped: the session is kept and the next run is a
+    // first prompt, which renders the coordinator's role. Renew would refuse a paused task.
+    for command in [
+        Command::Pause(ControlRequest {
+            target: Target::Task(solo.clone()),
+        }),
+        Command::Unpause(ControlRequest {
+            target: Target::Task(solo.clone()),
+        }),
+    ] {
+        ask(&rig, command).await.unwrap();
+    }
     let prompt = rig.prompt(&solo, 3).await;
     assert!(prompt.contains("# Your role: coordinator"), "{prompt}");
+    assert_eq!(
+        rig.state().find_task(&solo).unwrap().member.last_session().cloned(),
+        session
+    );
     rig.stop().await.unwrap();
 }
 
