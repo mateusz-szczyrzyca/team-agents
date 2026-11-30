@@ -66,6 +66,7 @@ fn the_pinned_file_is_the_version_of_the_last_migration_and_every_table_of_it_is
             "rounds",
             "run_changes",
             "run_ends",
+            "run_exits",
             "run_rounds",
             "run_sessions",
             "run_usage",
