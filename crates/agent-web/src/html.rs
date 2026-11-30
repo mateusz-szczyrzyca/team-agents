@@ -1,7 +1,7 @@
 //! Escaping for dashboard text and attributes.
 
 /// HTML assembled from escaped values and trusted markup.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Html {
     /// Rendered markup accumulated so far.
     output: String,
@@ -28,6 +28,12 @@ impl Html {
 
     pub(crate) fn attr(&mut self, value: &str) -> &mut Self {
         self.text(value)
+    }
+
+    /// Appends markup that was built by this builder, so its text and attributes are already escaped.
+    pub(crate) fn append(&mut self, other: &Self) -> &mut Self {
+        self.output.push_str(&other.output);
+        self
     }
 
     pub(crate) fn finish(self) -> String {

@@ -8,8 +8,10 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use agent_core::config::{AbsolutePath, InvalidValue};
+use agent_core::local_time::Zone;
 use agent_runtime::store::{HOME_VARIABLE, Home};
 use clap::{CommandFactory, Parser, Subcommand};
+use time::{OffsetDateTime, UtcOffset};
 
 /// Exit status of a command line that clap refuses: its own convention for usage errors.
 const USAGE_ERROR: u8 = 2;
@@ -78,11 +80,13 @@ where
         }) => {
             let value = std::env::var(HOME_VARIABLE).map_err(OutputError::HomeEnvironment)?;
             let root: AbsolutePath = value.parse().map_err(OutputError::HomePath)?;
+            // The system's zone is read before the runtime exists: `time` refuses it to a process with more threads.
+            let zone = system_zone();
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(OutputError::Runtime)?;
-            runtime.block_on(agent_web::server::serve(&Home::new(&root)))?;
+            runtime.block_on(agent_web::server::serve_in(&Home::new(&root), zone))?;
             ExitCode::SUCCESS
         }
         Ok(Cli { command: None }) => {
@@ -100,6 +104,26 @@ where
         }
     };
     Ok(code)
+}
+
+/// The offset the system has at `at`; `None` when the system cannot tell, which shows the moment as UTC.
+fn system_offset_at(at: OffsetDateTime) -> Option<UtcOffset> {
+    // A failure is the specified fallback of `Zone::Lookup`, which marks the time as UTC; the reason is not kept.
+    UtcOffset::local_offset_at(at).ok()
+}
+
+/// A lookup for a machine whose zone cannot be read: every moment is shown in UTC, marked.
+const fn unknown_offset_at(_at: OffsetDateTime) -> Option<UtcOffset> {
+    None
+}
+
+/// The zone of the machine, in which the pages show their times.
+fn system_zone() -> Zone {
+    if time::util::refresh_tz().is_some() {
+        Zone::Lookup(system_offset_at)
+    } else {
+        Zone::Lookup(unknown_offset_at)
+    }
 }
 
 /// Writes all of `text` to `to` and flushes it.

@@ -6,12 +6,14 @@ use agent_core::local_time::Zone;
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
 use axum::Router;
-use axum::extract::Path;
+use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::get;
 
+use crate::facts::{Facts, FactsError};
 use crate::html::Html;
+use crate::models;
 
 /// Why the dashboard could not start or continue serving.
 #[derive(Debug, thiserror::Error)]
@@ -38,7 +40,7 @@ pub enum ServeError {
     },
 }
 
-/// Reads the home's settings and serves the dashboard without writing harness files.
+/// Reads the home's settings and serves the dashboard, with its times in UTC, without writing harness files.
 ///
 /// # Errors
 /// Returns [`ServeError::Settings`] for invalid or missing configuration,
@@ -47,6 +49,17 @@ pub enum ServeError {
 /// # Cancellation
 /// Cancellation closes the listener; no harness state is changed.
 pub async fn serve(home: &Home) -> Result<(), ServeError> {
+    serve_in(home, Zone::Utc).await
+}
+
+/// Reads the home's settings and serves the dashboard, with its times in `zone`, without writing harness files.
+///
+/// # Errors
+/// The same as [`serve`].
+///
+/// # Cancellation
+/// Cancellation closes the listener; no harness state is changed.
+pub async fn serve_in(home: &Home, zone: Zone) -> Result<(), ServeError> {
     let settings = Settings::load(home)
         .await
         .map_err(|source| ServeError::Settings(Box::new(source)))?;
@@ -54,7 +67,7 @@ pub async fn serve(home: &Home) -> Result<(), ServeError> {
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(|source| ServeError::Bind { address, source })?;
-    axum::serve(listener, router())
+    axum::serve(listener, router_for(home.clone(), zone))
         .await
         .map_err(|source| ServeError::Serve { address, source })
 }
@@ -91,21 +104,66 @@ const ICONS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" hidden>
 
 /// Builds the dashboard routes without opening or writing harness files.
 pub fn router() -> Router {
-    Router::new()
-        .route("/", get(async || ResponseHtml(layout(None))))
+    routes(Router::new())
+}
+
+/// Adds the pages every dashboard has to `router`, with the placeholder for every other path.
+fn routes(router: Router) -> Router {
+    router
+        .route("/", get(async || ResponseHtml(layout(&Html::new()))))
         .route("/static/{file}", get(async |path| static_file(path)))
         .fallback(async || not_found())
 }
 
+/// What the data pages need to answer a request: where the home is and in which zone times are shown.
+#[derive(Clone)]
+struct Dashboard {
+    /// The home the pages read, never write.
+    home: Home,
+    /// Where the times of the pages are shown.
+    zone: Zone,
+}
+
 /// Builds the dashboard routes with the model pages, which read `home` and show times in `zone`.
-pub fn router_for(_home: Home, _zone: Zone) -> Router {
-    router()
+pub fn router_for(home: Home, zone: Zone) -> Router {
+    routes(
+        Router::new()
+            .route("/models", get(models_page))
+            .route("/model/{name}", get(model_page))
+            .with_state(Dashboard { home, zone }),
+    )
+}
+
+async fn models_page(State(dashboard): State<Dashboard>) -> Response {
+    match Facts::load(&dashboard.home, dashboard.zone).await {
+        Ok(facts) => ResponseHtml(layout(&models::models_page(&facts))).into_response(),
+        Err(error) => unavailable(&error),
+    }
+}
+
+async fn model_page(State(dashboard): State<Dashboard>, Path(name): Path<String>) -> Response {
+    match Facts::load(&dashboard.home, dashboard.zone).await {
+        Ok(facts) => match models::model_page(&facts, &name) {
+            Some(page) => ResponseHtml(layout(&page)).into_response(),
+            None => not_found(),
+        },
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// The answer when the home cannot be read: the cause stays out of the page, which anyone who reaches the port sees.
+fn unavailable(_error: &FactsError) -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        ResponseHtml(layout(&message("The dashboard cannot read the agent home right now"))),
+    )
+        .into_response()
 }
 
 fn not_found() -> Response {
     (
         StatusCode::NOT_FOUND,
-        ResponseHtml(layout(Some("This page comes in a later item"))),
+        ResponseHtml(layout(&message("This page comes in a later item"))),
     )
         .into_response()
 }
@@ -132,7 +190,14 @@ fn asset_url(html: &mut Html, file: &str) {
     html.raw("/static/").attr(file).raw("?v=").attr(crate::VERSION);
 }
 
-fn layout(message: Option<&str>) -> String {
+/// A page that says one line.
+fn message(text: &str) -> Html {
+    let mut html = Html::new();
+    html.raw("<p>").text(text).raw("</p>");
+    html
+}
+
+fn layout(content: &Html) -> String {
     let mut html = Html::new();
     html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>")
         .text("Agent dashboard").raw("</title><link rel=\"stylesheet\" href=\"");
@@ -161,9 +226,7 @@ fn layout(message: Option<&str>) -> String {
         html.raw("</a>");
     }
     html.raw("</nav><main id=\"dashboard\">");
-    if let Some(message) = message {
-        html.raw("<p>").text(message).raw("</p>");
-    }
+    html.append(content);
     html.raw("</main></body></html>");
     html.finish()
 }
