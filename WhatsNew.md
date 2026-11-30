@@ -14,6 +14,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Bug fixes
 - [agent] Restarting the daemon preserves gate send-backs and holds, split refusals, asleep-team wake counts and merge refusals, so retries no longer start over and refused merges stay stopped.
 
+## agent-runtime 0.148.0 — 30.11.2026 — PR #436
+
+### New features
+- [agent-runtime] The history now keeps how each run's process ended — its exit code, or the signal that ended it — also for a run that reported a `STATUS:`; a run that said `DONE` and exited with 1 can now be told from a clean one. A cancelled run has none. Nothing shows it yet: `agent log` shows it in the next change. History schema 42 adds the table `run_exits`; **Action:** keep a backup of `history.db` before upgrading if you may return to an older daemon, which refuses a history of schema 42.
+
 ## agent-core 0.174.0 — 30.11.2026
 
 ### Enhancements

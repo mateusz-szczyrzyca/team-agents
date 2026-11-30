@@ -649,6 +649,19 @@ impl Reader {
         super::usage::read_many(&snapshot, runs)
     }
 
+    /// How the process of each of `runs` that has a row ended, in one read; a run without a row is not in the result,
+    /// and a history made before version 42 has none.
+    ///
+    /// # Errors
+    /// [`ReadError`].
+    pub fn run_exits(
+        &self,
+        runs: &[RunId],
+    ) -> Result<std::collections::BTreeMap<RunId, crate::process::ExitReport>, ReadError> {
+        let snapshot = self.snapshot("run_exits")?;
+        super::exits::read_many(&snapshot, runs)
+    }
+
     /// The latest judgement for each step of `task`.
     ///
     /// # Errors

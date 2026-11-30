@@ -288,4 +288,8 @@ impl<S: Store> Store for Noting<S> {
     fn write_usage(&mut self, records: &[super::usage::RunUsageRecord]) -> Result<(), WriteError> {
         self.inner.write_usage(records)
     }
+
+    fn write_exits(&mut self, records: &[super::exits::RunExitRecord]) -> Result<(), WriteError> {
+        self.inner.write_exits(records)
+    }
 }
