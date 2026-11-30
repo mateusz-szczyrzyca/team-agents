@@ -153,10 +153,8 @@ async fn every_reachable_page_has_valid_markup_and_working_links() -> Result<(),
         let mut visited = BTreeSet::new();
         while let Some(path) = pending.pop_front() {
             // A link into a page built by a later item is not followed until that page exists.
-            let later = LATER.contains(&path.as_str())
-                || ["/task/", "/model/"]
-                    .iter()
-                    .any(|prefix| path.starts_with(prefix));
+            let later =
+                LATER.contains(&path.as_str()) || ["/task/", "/model/"].iter().any(|prefix| path.starts_with(prefix));
             if later || !visited.insert(path.clone()) {
                 continue;
             }
