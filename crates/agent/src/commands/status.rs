@@ -212,7 +212,7 @@ impl Activity {
         let state = self.state_now().await?;
         let provider_lines = state
             .as_ref()
-            .and_then(|(state, now)| provider_lines(state, *now, self.zone));
+            .and_then(|(state, now)| provider_lines(state, *now, self.zone, config.as_ref()));
         let account_waits = match (&config, &state) {
             (Some(config), Some((state, _))) => accounts::waits(config, state, teams),
             (None, _) | (_, None) => BTreeMap::new(),
@@ -1313,10 +1313,15 @@ pub(crate) fn shifts(
 
 /// The lines of the accounts that are paused at `now`, the line of the agents their provider refused and the lines of
 /// the limit readings that have not reset, in `zone`; `None` when there is none of them.
-fn provider_lines(state: &agent_core::state::State, now: Timestamp, zone: Zone) -> Option<String> {
+fn provider_lines(
+    state: &agent_core::state::State,
+    now: Timestamp,
+    zone: Zone,
+    config: Option<&agent_core::config::Config>,
+) -> Option<String> {
     let accounts = accounts::account_lines(state.account_pauses(), now, zone);
     let agents = refusals::refused_line(&state.refusals_at(now), zone);
-    let readings = accounts::reading_lines(state.limit_readings(), now, zone);
+    let readings = accounts::reading_lines(config, state.limit_readings(), now, zone);
     match (accounts, agents, readings) {
         (None, None, None) => None,
         (accounts, agents, readings) => Some(format!(

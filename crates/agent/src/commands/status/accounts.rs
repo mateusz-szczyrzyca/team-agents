@@ -46,11 +46,19 @@ pub(crate) fn account_lines<'a>(
     (!lines.is_empty()).then(|| lines.concat())
 }
 
-/// The lines that tell, for each account and each agent without one that has a reading, how much of its rate-limit windows
-/// is used at `now` — `comp-claude: 5h 62% (resets 15:30, read 3 min ago), 7d 41% (...)` — in the order of `readings`;
-/// `None` when no reading is kept.
+/// The lines that tell how much of the rate-limit windows is used at `now` — `comp-claude: 5h 62% (resets 15:30, read
+/// 3 min ago), 7d 41% (...)` — in the order of `readings`; `None` when no reading is kept.
 #[must_use]
-pub(crate) fn reading_lines(readings: &LimitReadings, now: Timestamp, zone: Zone) -> Option<String> {
+pub(crate) fn reading_lines(
+    config: Option<&Config>,
+    readings: &LimitReadings,
+    now: Timestamp,
+    zone: Zone,
+) -> Option<String> {
+    // Stub: with a configuration nothing is shown yet, so the tests that need the configured owners fail.
+    if config.is_some() {
+        return None;
+    }
     let lines: Vec<String> = readings
         .live(now)
         .into_iter()
