@@ -15,7 +15,7 @@ use agent_core::protocol::{
     AgentList, AgentListError, Client, Command, Reply, RunRequest, SharedAgent, ShowRequest, Target,
 };
 use agent_core::state::{ItemPhase, MergeMode, TaskListText, Team};
-use agent_core::task_list::{MAX_TASK_LIST_BYTES, SuspectLine, TaskListError};
+use agent_core::task_list::{MAX_TASK_LIST_BYTES, SuspectLine, TaskListError, suspect_item_lines};
 use agent_runtime::git::{CommitIdentity, Git, GitError};
 use agent_runtime::store::Home;
 use agent_runtime::text_file::{TextFileError, read_text_file};
@@ -412,7 +412,8 @@ fn task_with_short_desc(text: &str, desc: &str) -> String {
 /// The request that starts what `input` says in the repository `directory` is in: nothing is asked of the daemon yet.
 ///
 /// # Errors
-/// [`RunError`] for words that make no task, a task list that cannot be read or parsed, and a directory that is in no
+/// [`RunError`] for words that make no task, a task list that cannot be read or parsed or has lines that look like
+/// items but are not items, and a directory that is in no
 /// repository or in one without an `origin`.
 pub(crate) async fn prepare(directory: &Path, input: RunInput) -> Result<RunRequest, RunError> {
     let (agents, inline) = split_words(&input.words, input.file.is_some())?;
@@ -422,6 +423,10 @@ pub(crate) async fn prepare(directory: &Path, input: RunInput) -> Result<RunRequ
         (None, None) => return Err(WordsError::NoTask.into()),
     };
     let task_list = TaskListText::new(text)?;
+    let suspect = suspect_item_lines(task_list.text());
+    if !suspect.is_empty() {
+        return Err(RunError::SuspectItems(suspect));
+    }
     let (checkout, repo) = repository(directory).await?;
     Ok(RunRequest {
         allow_unpushed_base: input.allow_unpushed_base,
