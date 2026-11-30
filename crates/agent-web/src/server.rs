@@ -1,16 +1,22 @@
 //! Read-only HTTP routes for the dashboard.
 
 use std::net::SocketAddr;
+use std::str::FromStr;
 
+use agent_core::ids::TeamId;
+use agent_core::local_time::Zone;
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
 use axum::Router;
-use axum::extract::Path;
+use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::get;
+use time::{OffsetDateTime, UtcOffset};
 
 use crate::html::Html;
+use crate::state_view::{StateReadError, read_state};
+use crate::teams;
 
 /// Why the dashboard could not start or continue serving.
 #[derive(Debug, thiserror::Error)]
@@ -53,7 +59,7 @@ pub async fn serve(home: &Home) -> Result<(), ServeError> {
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(|source| ServeError::Bind { address, source })?;
-    axum::serve(listener, router())
+    axum::serve(listener, router_with_home(home.clone()))
         .await
         .map_err(|source| ServeError::Serve { address, source })
 }
@@ -90,8 +96,64 @@ const ICONS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" hidden>
 
 /// Builds the dashboard routes that read the state of `home`; nothing is written to it.
 pub fn router_with_home(home: Home) -> Router {
-    drop(home);
-    router()
+    Router::new()
+        .route("/", get(async || ResponseHtml(layout(None))))
+        .route("/static/{file}", get(async |path| static_file(path)))
+        .route("/teams", get(teams_route))
+        .route("/team/{id}", get(team_route))
+        .fallback(async || not_found())
+        .with_state(home)
+}
+
+/// The list of the teams of the state of `home`.
+async fn teams_route(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => page_response(StatusCode::OK, |html| {
+            html.trusted(&teams::teams_body(&state, machine_zone()));
+        }),
+        Err(error) => state_unavailable(&error),
+    }
+}
+
+/// One team of the state of `home`, or the 404 page when the state has no team with the ID.
+async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Response {
+    let Ok(id) = TeamId::from_str(&id) else {
+        return not_found();
+    };
+    match read_state(&home).await {
+        Ok(state) => match teams::team_body(&state, &id, machine_zone()) {
+            Some(body) => page_response(StatusCode::OK, |html| {
+                html.trusted(&body);
+            }),
+            None => not_found(),
+        },
+        Err(error) => state_unavailable(&error),
+    }
+}
+
+/// The page that says the state cannot be read; the error's text names no path and no value of the state.
+fn state_unavailable(error: &StateReadError) -> Response {
+    page_response(StatusCode::INTERNAL_SERVER_ERROR, |html| {
+        html.raw("<p>").text(&error.to_string()).raw("</p>");
+    })
+}
+
+/// A page of the dashboard in the layout, answered with `status`.
+fn page_response(status: StatusCode, body: impl FnOnce(&mut Html)) -> Response {
+    let mut html = Html::new();
+    body(&mut html);
+    (status, ResponseHtml(layout_with(&html.finish()))).into_response()
+}
+
+/// The zone the pages write the times in: the machine's offset at each moment, UTC when the machine cannot tell it.
+fn machine_zone() -> Zone {
+    Zone::Lookup(system_offset_at)
+}
+
+/// The machine's offset from UTC at `at`; a failure is the specified fallback of [`Zone::Lookup`], which shows UTC
+/// marked as such.
+fn system_offset_at(at: OffsetDateTime) -> Option<UtcOffset> {
+    UtcOffset::local_offset_at(at).ok()
 }
 
 /// Builds the dashboard routes without opening or writing harness files.
@@ -133,6 +195,15 @@ fn asset_url(html: &mut Html, file: &str) {
 }
 
 fn layout(message: Option<&str>) -> String {
+    let mut body = Html::new();
+    if let Some(message) = message {
+        body.raw("<p>").text(message).raw("</p>");
+    }
+    layout_with(&body.finish())
+}
+
+/// The whole page around `body`, which is markup the builder produced.
+fn layout_with(body: &str) -> String {
     let mut html = Html::new();
     html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>")
         .text("Agent dashboard").raw("</title><link rel=\"stylesheet\" href=\"");
@@ -160,10 +231,7 @@ fn layout(message: Option<&str>) -> String {
         }
         html.raw("</a>");
     }
-    html.raw("</nav><main id=\"dashboard\">");
-    if let Some(message) = message {
-        html.raw("<p>").text(message).raw("</p>");
-    }
+    html.raw("</nav><main id=\"dashboard\">").trusted(body);
     html.raw("</main></body></html>");
     html.finish()
 }
