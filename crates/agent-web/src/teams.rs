@@ -305,6 +305,17 @@ fn round_row(html: &mut Html, round: &Round, zone: Zone, now: Option<Timestamp>)
             html.raw("closed, ").text(how.as_str());
         }
     }
+    html.raw("</td><td>");
+    // The pull request that delivers the round, or a split part's merged PR; the link to GitHub follows with the
+    // repository slug of the team (the `(draft)` mark too).
+    match round.delivered_by().or(round.part_pull_request()) {
+        Some(pr) => {
+            html.raw("PR ").text(&format!("#{}", pr.number));
+        }
+        None => {
+            html.raw("local only");
+        }
+    }
     html.raw("</td><td>")
         .text(&shown(zone, round.opened_at(), now))
         .raw("</td></tr>");
