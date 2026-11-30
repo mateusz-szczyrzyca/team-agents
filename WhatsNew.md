@@ -9,11 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.179.0 · agent-core 0.171.0 — 30.11.2026 — PR #430
+## agent 0.179.0 · agent-core 0.171.0 · agent-runtime 0.144.0 — 30.11.2026 — PR #431
 
 ### New features
-- [agent] [agent-core] `agent add <round> <agent>` on a solo task makes it the team's coordinator: the task keeps its worktree, branch, round, pull request and session, and the added agent joins as a member. Example: `gemini-1 joined team-… as task-… (round-… ; claude-1 now coordinates)`. The team's bus gets the solo task's agent as lead and one message saying the solo task became a team.
-- [agent] [agent-core] The coordinator's rules reach the coordinator with its next run that starts from the whole prompt (after a stop or in a new session). A run that resumes after a report keeps the rules it had until then.
+- [agent] [agent-core] [agent-runtime] `agent add <round> <agent>` on a solo task makes it the team's coordinator: the task keeps its worktree, branch, round, pull request and session, and the added agent joins as a member. Example: `gemini-1 joined team-… as task-… (round-…; claude-1 now coordinates)`. The team's bus gets the solo task's agent as lead and one message saying the solo task became a team.
+- [agent] [agent-runtime] The coordinator's role instructions reach the coordinator with its next run, both when resuming after reporting and in a whole prompt.
 
 ## agent 0.178.0 — 30.11.2026 — PR #429
 
