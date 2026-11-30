@@ -181,9 +181,28 @@ impl Owner {
             self.parts.state = before;
             return Ok(Err(rolled_back(&made, failure.message).await));
         }
-        self.save().await?;
+        if let Err(error) = self.save().await {
+            if grown.became_coordinator {
+                if let Err(cleanup) = self.parts.bus.team_done(&team_id).await {
+                    tracing::warn!(
+                        event = LogEvent::BusDown.as_str(),
+                        team = %team_id,
+                        error = %error_chain(&cleanup),
+                        "cannot end bus team after save failure"
+                    );
+                }
+            }
+            return Err(error);
+        }
         if grown.became_coordinator {
-            self.tell_solo_became_team(&team_id, &lead_task, &made.member).await?;
+            if let Err(error) = self.tell_solo_became_team(&team_id, &lead_task, &made.member).await {
+                tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    team = %team_id,
+                    error = %error_chain(&error),
+                    "cannot announce solo team growth on bus"
+                );
+            }
         }
         log_decision(
             "member_added",
