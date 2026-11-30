@@ -408,8 +408,8 @@ read-only history, and unavailable history omits that label. A round without a P
 The same block is available at `/fragment/current-teams` and declares `sse:state` refresh; automatic updates
 will start when the event stream is added. No daemon socket or file lock is used.
 
-`/teams` lists every team of the state: its state, the counts of its items by status, its open round, its members and
-when it was created. A team is `closed` when all its items are done and every member is done, stopped or failed; a
+`/teams` lists every team of the state: whether it is open or closed and the status of its busiest member, the counts of
+its items by status, its newest open round, its members and when it was created. A team is `closed` when all its items are done and every member is done, stopped or failed; a
 team without items is closed when its lead's last run ended with `DONE`. A team that waits for a message stays open.
 Each member links to its model page (`/model/<name>`), the open round to `/round/<id>`. Open teams come first and
 closed teams last; inside each group the team whose busiest member runs, asks, waits or is paused comes first, then
@@ -417,8 +417,11 @@ the newest. The times are in the machine's zone: a moment of today is shown as i
 moment in full (`YYYY-MM-DD HH:MM:SS`).
 `/team/<id>` shows one team: its coordinator, members and workers with their roles, tasks and states, its
 reviewers, every item of the task list with its status, plan and pull request (`PR #<n>`), and its rounds with
-their state and the pull request that delivers each (`PR #<n>`, or `local only` when none does). The pull requests
-are not links yet. An unknown team ID is 404. The pages only read `state.json`; they never lock it.
+their state and their pull request: the one that delivers the round, or the one its item carries (`PR #<n>`, or
+`local only` when it has none). A pull request links to `https://github.com/<owner>/<repo>/pull/<n>` when the origin of
+the lead's worktree is a GitHub repository (otherwise it is plain text), and `(draft)` follows it when the history says
+it was opened as a draft. An unknown team ID is 404. The pages only read `state.json`, the origin of the worktree and
+`history.db`; they never lock them.
 On screens at least 1024 pixels wide the menu stays open. Its fold button leaves an icon rail,
 and the browser remembers that choice. On smaller screens, use the hamburger in the top bar;
 a menu link, a tap on the backdrop or Escape closes it. Rotation reflows the layout without a reload.
