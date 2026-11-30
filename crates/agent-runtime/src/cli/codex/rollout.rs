@@ -77,21 +77,22 @@ fn reading_of_window(window: &Value) -> Option<LimitReading> {
     LimitReading::from_unix(kind, raw.used_percent / 100.0, raw.resets_at).ok()
 }
 
-/// The `CODEX_HOME` a run sets in its environment, if it sets one.
-pub(crate) fn codex_home_of_env(_env: &BTreeMap<EnvName, String>) -> Option<PathBuf> {
-    None
+/// The `CODEX_HOME` a run sets in its environment, if it sets one. A run that sets it needs no home directory.
+pub(crate) fn codex_home_of_env(env: &BTreeMap<EnvName, String>) -> Option<PathBuf> {
+    env.iter()
+        .find(|(name, _)| name.as_str() == CODEX_HOME_VAR)
+        .map(|(_, value)| PathBuf::from(value))
 }
 
 /// The `CODEX_HOME` of a run: the one in its environment, else `.codex` under `home`.
 pub(crate) fn codex_home(env: &BTreeMap<EnvName, String>, home: &Path) -> PathBuf {
-    env.iter()
-        .find(|(name, _)| name.as_str() == CODEX_HOME_VAR)
-        .map_or_else(|| home.join(".codex"), |(_, value)| PathBuf::from(value))
+    codex_home_of_env(env).unwrap_or_else(|| home.join(".codex"))
 }
 
 /// The readings of the session `session` in the rollout file of `codex_home`, from the last line that tells any. The
-/// files are looked for in the directories of `today` and the seven days before it, where Codex files a session by its
-/// start. No directory, no file or an unreadable file gives none: the failure is logged, not an error of the run.
+/// files are looked for in the directories of `today` and the seven days before it: Codex files a session under the day
+/// it started, so `today` is the day the run ends and a run that started up to seven days earlier is found. No
+/// directory, no file or an unreadable file gives none: the failure is logged, not an error of the run.
 pub(crate) fn rollout_readings(codex_home: &Path, session: &SessionId, today: Date) -> Vec<LimitReading> {
     let suffix = format!("-{}.jsonl", session.as_str());
     for back in 0..=SESSION_DAYS {

@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use crate::cli::codex::rollout::{codex_home, rollout_readings};
+use crate::cli::codex::rollout::{codex_home, codex_home_of_env, rollout_readings};
 use agent_core::cli::{
     ActivityEvent, BuildRunError, McpServerKind, OutputError, OutputParser, RunMode, RunOutput, RunUsage, SessionId,
 };
@@ -126,7 +126,8 @@ struct RolloutLookup {
     codex_home: PathBuf,
     /// The session of the run; its file name ends with the session's ID.
     session: SessionId,
-    /// The local day the search starts from, the day of the run's start.
+    /// The local day the search starts from: the day the run ends, when its readings are read. Codex files a session under
+    /// its start day, and the search goes back seven days from this one.
     today: time::Date,
 }
 
@@ -738,22 +739,29 @@ impl RunEngine {
                 None => return Ok(None),
             },
         };
-        let Some(home) = std::env::var_os("HOME") else {
-            // Without a home there is no default Codex home: the run keeps no readings, and the log says why.
-            tracing::warn!(
-                event = agent_core::log::LogEvent::CliOutputUnreadable.as_str(),
-                task = %job.task,
-                run = %job.run,
-                "HOME is not set: the Codex session file cannot be found"
-            );
-            return Ok(None);
+        // The run's own CODEX_HOME needs no home directory; HOME is read only for the default `~/.codex`.
+        let codex_home = match codex_home_of_env(env) {
+            Some(dir) => dir,
+            None => {
+                let Some(home) = std::env::var_os("HOME") else {
+                    // Without a home there is no default Codex home: the run keeps no readings, and the log says why.
+                    tracing::warn!(
+                        event = agent_core::log::LogEvent::CliOutputUnreadable.as_str(),
+                        task = %job.task,
+                        run = %job.run,
+                        "HOME is not set and the run sets no CODEX_HOME: the Codex session file cannot be found"
+                    );
+                    return Ok(None);
+                };
+                codex_home(env, Path::new(&home))
+            }
         };
         let today = Timestamp::now(&self.parts.clock)?
             .as_utc()
             .to_offset(self.parts.local_offset)
             .date();
         Ok(Some(RolloutLookup {
-            codex_home: codex_home(env, Path::new(&home)),
+            codex_home,
             session,
             today,
         }))
