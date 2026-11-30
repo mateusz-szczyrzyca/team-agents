@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.186.0 — 30.11.2026 — PR #454
+## agent 0.186.0 — 30.11.2026 — PR #455
 
 ### Bug fixes
 - [agent] A pool worker that only reads or runs commands for a request that names files no longer has its correct answer thrown away because it committed nothing: when it ends `STATUS: DONE`, the request's check passes and no named file is left uncommitted, its final message reaches the requester as a report.
