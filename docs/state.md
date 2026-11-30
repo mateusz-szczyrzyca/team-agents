@@ -177,6 +177,17 @@ An absent list loads as empty; an empty list is omitted when saving. The schema 
 loading the previous format. Older binaries reject this field; before downgrading, finish pending replacements
 with the newer daemon and remove the field from a saved backup if it remains.
 
+The optional top-level `pending_investigation_deliveries` list keeps refused investigation messages across restarts.
+Each entry has `team`, nonzero investigation `id`, requester `from_task` and original `from_agent`, sender
+`investigator`, and `notice`: `{"kind":"answer","file":"/path/to/answer.md"}` or `{"kind":"failed","reason":"…"}`.
+The daemon retries each tick, addressing the task's current holder. Success removes the entry; an ended requester
+also removes it without sending. Failures retain it, warning once per entry per daemon lifetime as
+`investigation_undelivered`; a dropped entry logs `dropped: true`. Missing lists load as empty and empty lists are
+omitted on save; schema version 15 is unchanged. The pre-change fixture
+[`state-before-investigation-deliveries.json`](../crates/agent-core/tests/fixtures/state-before-investigation-deliveries.json)
+checks compatibility. Older binaries reject this field: finish deliveries with the newer daemon before downgrading,
+and remove the empty field from a saved backup if present.
+
 The optional top-level `wake_deliveries` map (added in 0.17.0, schema version unchanged) keeps the wake-up budget of each
 task that the bus woke for an unread message, by task ID. Each value is `{"state": "pending", "message": 12, "count": 1}` (the
 number of wake-ups spent for the newest unread message, with its number on the bus; `message` is null when no message

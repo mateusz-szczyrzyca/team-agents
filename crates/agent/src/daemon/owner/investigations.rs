@@ -409,8 +409,8 @@ impl Owner {
 
 impl Owner {
     /// Whether an investigation still has a live requester in a team.
-    pub(super) fn is_investigation_requester_live(&self, req: &Investigation) -> bool {
-        self.parts.state.find_task(&req.from_task).is_some_and(|found| {
+    pub(super) fn is_investigation_requester_live(&self, task: &TaskId) -> bool {
+        self.parts.state.find_task(task).is_some_and(|found| {
             !matches!(
                 found.member.status(),
                 TaskStatus::Done | TaskStatus::Failed | TaskStatus::Stopped
@@ -468,8 +468,9 @@ impl Owner {
             self.close_investigation_task(task).await?;
         }
         let automatic_team = self.automatic_conflict_team(req);
+        let mut deferred = false;
         if automatic_team.is_none()
-            && self.is_investigation_requester_live(req)
+            && self.is_investigation_requester_live(&req.from_task)
             && let Some(located) = located
         {
             let values = super::Variables::new()
@@ -484,22 +485,32 @@ impl Owner {
                 agent: self.holder_or(&req.from_task, &req.from_agent)?,
                 task: req.from_task.clone(),
             };
-            self.parts
-                .bus
-                .send(&from, &to, &super::Outgoing::Chat { text })
-                .await
-                .map_err(|source| OwnerError::Bus { source })?;
-            self.note_message_to(&req.from_task);
+            match self.parts.bus.send(&from, &to, &super::Outgoing::Chat { text }).await {
+                Ok(_) => self.note_message_to(&req.from_task),
+                Err(source) if super::investigation_delivery::is_refusal(&source) => {
+                    self.defer_investigation_delivery(
+                        req,
+                        located,
+                        agent_core::state::DeliveryNotice::Failed { reason: reason.clone() },
+                        &source,
+                    )
+                    .await?;
+                    deferred = true;
+                }
+                Err(source) => return Err(OwnerError::Bus { source }),
+            }
         }
         self.parts
             .bus
             .inv_set(req.id, &InvTransition::Failed { reason: reason.clone() })
             .await
             .map_err(|source| OwnerError::Bus { source })?;
-        if let Some(located) = located {
-            tracing::info!(event = LogEvent::InvestigationFailed.as_str(), team = %located.team, id = %req.id, reason = %reason);
-        } else {
-            tracing::info!(event = LogEvent::InvestigationFailed.as_str(), id = %req.id, reason = %reason);
+        if !deferred {
+            if let Some(located) = located {
+                tracing::info!(event = LogEvent::InvestigationFailed.as_str(), team = %located.team, id = %req.id, reason = %reason);
+            } else {
+                tracing::info!(event = LogEvent::InvestigationFailed.as_str(), id = %req.id, reason = %reason);
+            }
         }
         if let Some(team) = automatic_team {
             self.look_at(&team);
@@ -517,7 +528,7 @@ impl Owner {
             .map_err(|source| OwnerError::Bus { source })?;
         let now = Timestamp::now(&self.parts.clock)?;
         for req in open {
-            if !self.is_investigation_requester_live(&req) {
+            if !self.is_investigation_requester_live(&req.from_task) {
                 self.fail_investigation(&req, "the requester's task ended", None)
                     .await?;
                 continue;

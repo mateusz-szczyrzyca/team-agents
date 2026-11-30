@@ -1617,6 +1617,14 @@ team on the bus, so the daemon wakes it itself: when the task waits and the bus 
 woken within `[limits] wake_ups_per_message` and told to read them first (a message the daemon sent before its restart
 does not wake it after one: the task reads it in its next run). While an investigator of its team works, the
 team does not count as asleep.
+
+If the bus refuses an investigation answer or failure notice, the daemon saves it in
+`state.json` as `pending_investigation_deliveries` and continues running. It retries every tick, including after a
+restart, until delivered or the requesting task ends. `investigation_undelivered` warns once per pending message
+while the daemon runs; a dropped message has `dropped: true`. Storage, process and unclassified failures on the
+first send still fail the daemon. The history upgrade to schema 40 keeps existing logs and admits this warning;
+older daemons cannot open the upgraded history (keep a backup before upgrading if downgrading may be needed).
+
 Coordinators, members and solo tasks ask an investigator before writing a technical question for the human, following the
 exceptions in their role prompts.
 Split and conflict items use `FEATURE.ITEM`: each number is 1–65535, without leading zeros. Invalid items are

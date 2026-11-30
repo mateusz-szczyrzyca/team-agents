@@ -9,10 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-runtime 0.145.0 — 30.11.2026
+## agent-runtime 0.146.0 — 30.11.2026 — PR #434
 
 ### Bug fixes
 - [agent-runtime] [agentbus] `agentbus team-trade --team ID --a NAME --b NAME` swaps two members' tasks, branches and worktrees together, so messages wake their new tasks. The daemon's bus wrapper can call the trade; automatic lead-shift repair follows in the next change.
+
+## agent 0.180.0 · agent-core 0.172.0 · agent-runtime 0.145.0 — 30.11.2026
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] When the bus refuses an investigation answer or failure notice, the daemon keeps running and saves the message for retry on every tick, also after a restart. A pending message warns once until restart and is dropped when its requesting task has ended. History schema 40 keeps existing logs and records the new warning.
 
 ## agent 0.179.0 · agent-core 0.171.0 · agent-runtime 0.144.0 — 30.11.2026 — PR #431
 

@@ -30,6 +30,9 @@ mod history;
 mod hold_tests;
 mod holds;
 mod idle;
+mod investigation_delivery;
+#[cfg(test)]
+mod investigation_delivery_tests;
 #[cfg(test)]
 mod investigation_failure_tests;
 mod investigations;
@@ -630,6 +633,8 @@ pub(super) struct Owner {
     in_flight: HashSet<TaskId>,
     /// The queued tasks that wait for their agent to finish a run in another task; the wait is logged once per task.
     agent_waits: HashSet<TaskId>,
+    /// Investigation messages already warned about during this daemon lifetime.
+    warned_investigation_deliveries: HashSet<(TeamId, std::num::NonZeroU32)>,
     /// The queued tasks that wait for their account to have room for another run; the wait is logged once per task, apart
     /// from the wait for the agent.
     account_waits: HashSet<TaskId>,
@@ -826,6 +831,7 @@ impl Owner {
             request_runs: HashMap::new(),
             in_flight: HashSet::new(),
             agent_waits: HashSet::new(),
+            warned_investigation_deliveries: HashSet::new(),
             account_waits: HashSet::new(),
             cancels: HashMap::new(),
             halts: HashMap::new(),
@@ -1103,6 +1109,7 @@ impl Owner {
             return Ok(());
         }
         self.try_pending_team_replaces().await?;
+        self.try_pending_investigation_deliveries().await?;
         // A removal that has ended but is not reaped yet would hold its task back while the tasks queued after it start:
         // the loop reaps in a random order against its other events. A removal still running stays in the way.
         while let Some(joined) = self.disk_jobs.try_join_next_with_id() {
@@ -2370,7 +2377,7 @@ impl Owner {
         let Some(inv) = open.into_iter().find(|i| i.inv_task.as_ref() == Some(task)) else {
             return Ok(());
         };
-        if !self.is_investigation_requester_live(&inv) {
+        if !self.is_investigation_requester_live(&inv.from_task) {
             return self.fail_investigation(&inv, "the requester's task ended", None).await;
         }
         if matches!(
@@ -2424,15 +2431,30 @@ impl Owner {
                 self.look_at(&team);
                 return Ok(());
             }
-            self.send_investigation_answer(&inv, located, answer).await?;
+            let delivered = match self.send_investigation_answer(&inv, located, answer).await {
+                Ok(()) => true,
+                Err(OwnerError::Bus { source }) if investigation_delivery::is_refusal(&source) => {
+                    self.defer_investigation_delivery(
+                        &inv,
+                        located,
+                        agent_core::state::DeliveryNotice::Answer { file: inv.file.clone() },
+                        &source,
+                    )
+                    .await?;
+                    false
+                }
+                Err(error) => return Err(error),
+            };
             self.job_ended(task, CheckpointCause::InvestigationAnswered).await;
-            tracing::info!(
-                event = LogEvent::InvestigationAnswered.as_str(),
-                team = %located.team,
-                id = %inv.id,
-                investigator = %located.agent,
-                chars = answer.chars().count(),
-            );
+            if delivered {
+                tracing::info!(
+                    event = LogEvent::InvestigationAnswered.as_str(),
+                    team = %located.team,
+                    id = %inv.id,
+                    investigator = %located.agent,
+                    chars = answer.chars().count(),
+                );
+            }
         } else if let Some(team) = self.automatic_conflict_team(&inv) {
             self.job_ended(task, CheckpointCause::RunEnded).await;
             self.fail_investigation(&inv, "the conflict investigator's run failed", Some(located))

@@ -26,6 +26,9 @@ mod item_tests;
 mod limit_readings;
 mod member;
 mod migrate;
+#[cfg(test)]
+#[path = "state/tests.rs"]
+mod pending_investigation_tests;
 mod plan;
 mod question;
 mod recovery;
@@ -97,6 +100,8 @@ pub use values::{CommitId, InvalidCommitId, InvalidTimestamp, PrNumber, SessionI
 pub use wake_delivery::WakeDelivery;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::num::NonZeroU32;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -113,6 +118,42 @@ pub struct PendingTeamReplace {
     pub from: AgentName,
     /// The replacement agent name.
     pub to: AgentName,
+}
+
+/// What an investigation leaves for the agent that asked for it: the answer it wrote, or why it could not answer.
+///
+/// The notice is the part of a delivery that changes: the answer of an investigation is a file, its failure a reason.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DeliveryNotice {
+    /// The investigator answered.
+    Answer {
+        /// The file the answer was written to.
+        file: PathBuf,
+    },
+    /// The investigator could not answer.
+    Failed {
+        /// Why the investigation failed.
+        reason: String,
+    },
+}
+
+/// The notice of an investigation that the bus refused and that the daemon must deliver to the agent that asked for
+/// it, now or after a restart.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+pub struct PendingInvestigationDelivery {
+    /// The team the investigation belongs to.
+    pub team: TeamId,
+    /// The number of the investigation request on the bus.
+    pub id: NonZeroU32,
+    /// The task that asked for the investigation.
+    pub from_task: TaskId,
+    /// The agent that asked for the investigation.
+    pub from_agent: AgentName,
+    /// The agent that investigated.
+    pub investigator: AgentName,
+    /// What the investigation leaves for the asking agent.
+    pub notice: DeliveryNotice,
 }
 
 /// The schema version this build writes, with investigator activities reconstructed from versions 1 through 10.
@@ -208,6 +249,9 @@ pub struct State {
     /// Team-replace calls the daemon has not yet completed: their task's next run waits until the bus knows
     /// the new member. A state written before 1.2 loads without this field.
     pub(crate) pending_team_replaces: BTreeSet<PendingTeamReplace>,
+    /// The notices of investigations the bus refused: the daemon delivers them to the agents that asked for the
+    /// investigations, now or after a restart. A state written before them loads without this field.
+    pending_investigation_deliveries: BTreeSet<PendingInvestigationDelivery>,
 }
 
 /// How a [`State`] is written as JSON: `queued` is omitted whenever it matches the natural team-creation order.
@@ -256,6 +300,9 @@ struct StateOut<'a> {
     /// See [`State`]; omitted when no team-replace call is pending.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pending_team_replaces: &'a BTreeSet<PendingTeamReplace>,
+    /// See [`State`]; omitted when no notice of an investigation waits for its delivery.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pending_investigation_deliveries: &'a BTreeSet<PendingInvestigationDelivery>,
 }
 
 impl Serialize for State {
@@ -282,6 +329,7 @@ impl Serialize for State {
             account_holds: &self.account_holds.until,
             commit_cuts: &self.commit_cuts,
             pending_team_replaces: &self.pending_team_replaces,
+            pending_investigation_deliveries: &self.pending_investigation_deliveries,
         }
         .serialize(serializer)
     }
@@ -303,6 +351,7 @@ impl PartialEq for State {
             && self.account_holds == other.account_holds
             && self.commit_cuts == other.commit_cuts
             && self.pending_team_replaces == other.pending_team_replaces
+            && self.pending_investigation_deliveries == other.pending_investigation_deliveries
             && self.effective_queued() == other.effective_queued()
     }
 }
@@ -354,6 +403,9 @@ struct StateWire {
     /// Optional in state written before team-replace calls were persisted.
     #[serde(default)]
     pending_team_replaces: BTreeSet<PendingTeamReplace>,
+    /// Optional in state written before the notices of investigations were persisted.
+    #[serde(default)]
+    pending_investigation_deliveries: BTreeSet<PendingInvestigationDelivery>,
 }
 
 /// Only the schema version of a state file, read before the rest.
@@ -711,6 +763,7 @@ impl State {
             account_holds: Box::default(),
             commit_cuts: BTreeMap::new(),
             pending_team_replaces: BTreeSet::new(),
+            pending_investigation_deliveries: BTreeSet::new(),
         }
     }
 
@@ -829,6 +882,22 @@ impl State {
             from: from.clone(),
             to: to.clone(),
         })
+    }
+
+    /// The notices of investigations the daemon has not yet delivered to the agents that asked for them.
+    #[must_use]
+    pub fn pending_investigation_deliveries(&self) -> &BTreeSet<PendingInvestigationDelivery> {
+        &self.pending_investigation_deliveries
+    }
+
+    /// Records the notice of an investigation the bus refused, to deliver it later.
+    pub fn record_pending_investigation_delivery(&mut self, delivery: PendingInvestigationDelivery) {
+        self.pending_investigation_deliveries.insert(delivery);
+    }
+
+    /// Removes the notice of an investigation after the bus took it.
+    pub fn remove_pending_investigation_delivery(&mut self, delivery: &PendingInvestigationDelivery) -> bool {
+        self.pending_investigation_deliveries.remove(delivery)
     }
 
     /// The teams, oldest first.
@@ -1508,6 +1577,7 @@ impl TryFrom<StateWire> for State {
             }),
             commit_cuts: wire.commit_cuts,
             pending_team_replaces: wire.pending_team_replaces,
+            pending_investigation_deliveries: wire.pending_investigation_deliveries,
         };
         state.sync_queued();
         Ok(state)

@@ -1,0 +1,46 @@
+{
+  "schema_version": 15,
+  "teams": [
+    {
+      "id": "team-20261130-070000-d4l1",
+      "repo": "team-agents",
+      "created_at": "2026-11-30T07:00:00Z",
+      "merge": "autopilot",
+      "task_list": "Build it.\n\n1. Feature\n[ ] 1.1 Item\n    Do it.\n",
+      "items": [
+        {
+          "id": "1.1",
+          "phase": {
+            "phase": "pending"
+          }
+        }
+      ],
+      "rounds": [],
+      "crew": {
+        "kind": "solo",
+        "member": {
+          "task": "task-20261130-070001-k7m2",
+          "agent": {
+            "tier": "normal",
+            "name": "codex-1"
+          },
+          "status": "waiting",
+          "runs": [],
+          "questions": []
+        }
+      },
+      "reviewers": [
+        {
+          "task": "task-20261130-070002-k7m2",
+          "agent": {
+            "tier": "investigator",
+            "name": "inv-opus"
+          },
+          "status": "waiting",
+          "runs": [],
+          "questions": []
+        }
+      ]
+    }
+  ]
+}

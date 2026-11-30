@@ -260,6 +260,8 @@ pub enum LogEvent {
     InvestigationStarted,
     /// The investigator's complete answer is delivered to the requester.
     InvestigationAnswered,
+    /// An investigation notice could not be delivered and is retained, or was dropped for an ended requester.
+    InvestigationUndelivered,
     /// The daemon filed an automatic conflict investigation for an item.
     MergeConflictInvestigated,
     /// An investigation with an unsupported kind is failed without starting a task.
@@ -324,6 +326,7 @@ impl LogEvent {
             | Self::DeliveryClosed
             | Self::WorktreeSwitchRefused
             | Self::PublishOffBranch
+            | Self::InvestigationUndelivered
             | Self::InvestigationKindUnknown
             | Self::CheckpointFailed
             | Self::FindingsUnavailable
