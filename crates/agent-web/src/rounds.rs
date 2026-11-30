@@ -9,6 +9,9 @@ use agent_core::local_time::Zone;
 use agent_core::round_work::DraftPull;
 use agent_core::state::{ItemPhase, PullRequest, Round, RoundLife, State, Team, Timestamp};
 use agent_runtime::github::RepoSlug;
+use agent_runtime::store::Home;
+
+use crate::current_teams::{origin, recorded_draft};
 
 use crate::html::Html;
 
@@ -60,11 +63,25 @@ pub(crate) struct PullLink {
 
 impl PullLinks {
     /// Records the link of `round`, replacing an earlier one.
-    pub(crate) fn insert(&mut self, _round: &RoundId, _link: PullLink) {}
+    pub(crate) fn insert(&mut self, round: &RoundId, link: PullLink) {
+        self.by_round.insert(round.as_str().to_owned(), link);
+    }
+
+    /// The link of `round`; `None` when the round has no pull request or its link was not looked up.
+    pub(crate) fn get(&self, round: &RoundId) -> Option<&PullLink> {
+        self.by_round.get(round.as_str())
+    }
 }
 
 /// The HTML of page `page` (1-based) of the rounds list, `per_page` rounds to a page; `now` is the moment the page is
 /// built, `None` when the clock could not be read. A page beyond the last one is empty.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the pages use rounds_page_linked; only the unit tests render the list without links"
+    )
+)]
 pub(crate) fn rounds_page_at(
     state: &State,
     zone: Zone,
@@ -82,7 +99,7 @@ pub(crate) fn rounds_page_linked(
     now: Option<Timestamp>,
     page: usize,
     per_page: usize,
-    _links: &PullLinks,
+    links: &PullLinks,
 ) -> String {
     let per_page = per_page.max(1);
     let all = ordered(state);
@@ -95,7 +112,7 @@ pub(crate) fn rounds_page_linked(
     } else {
         html.raw("<table id=\"rounds-table\"><thead><tr><th>Round</th><th>Item</th><th>Team</th><th>Holder</th><th>Start</th><th>Duration</th><th>PR</th><th>Outcome</th></tr></thead><tbody>");
         for entry in all.iter().skip(start).take(per_page) {
-            row(&mut html, entry, zone, now);
+            row(&mut html, entry, zone, now, links);
         }
         html.raw("</tbody></table>");
     }
@@ -120,7 +137,7 @@ pub(crate) fn rounds_page_linked(
 }
 
 /// Writes the row of one round of the list.
-fn row(html: &mut Html, entry: &Listed<'_>, zone: Zone, now: Option<Timestamp>) {
+fn row(html: &mut Html, entry: &Listed<'_>, zone: Zone, now: Option<Timestamp>, links: &PullLinks) {
     let round = entry.round;
     html.raw("<tr data-round=\"")
         .attr(round.id().as_str())
@@ -140,33 +157,19 @@ fn row(html: &mut Html, entry: &Listed<'_>, zone: Zone, now: Option<Timestamp>) 
         .text(&zone.stamp(round.opened_at()))
         .raw("</td><td>")
         .text(&duration_text(round, now))
-        .raw("</td><td>")
-        .text(&pull_request_text(round))
-        .raw("</td><td>")
-        .text(outcome_text(round))
-        .raw("</td></tr>");
+        .raw("</td><td>");
+    pull_request_html(html, pull_request(round), links.get(round.id()));
+    html.raw("</td><td>").text(outcome_text(round)).raw("</td></tr>");
 }
 
-/// The page of `round`, built now: its facts with links to its team, and its story in a pre element. `None` when the
-/// state has no such round.
-pub(crate) fn round_body(
-    state: &State,
-    round: &RoundId,
-    zone: Zone,
-    now: Option<Timestamp>,
-    story: &str,
-) -> Option<String> {
-    round_body_linked(state, round, zone, now, story, &PullLinks::default())
-}
-
-/// [`round_body`] with the pull-request link of the round, when it has one.
+/// The page of `round` with the pull-request link of the round, when it has one.
 pub(crate) fn round_body_linked(
     state: &State,
     round: &RoundId,
     zone: Zone,
     now: Option<Timestamp>,
     story: &str,
-    _links: &PullLinks,
+    links: &PullLinks,
 ) -> Option<String> {
     let entry = ordered(state).into_iter().find(|entry| entry.round.id() == round)?;
     let team = entry.team;
@@ -185,9 +188,9 @@ pub(crate) fn round_body_linked(
         .text(&zone.stamp(entry.round.opened_at()))
         .raw("</dd><dt>Duration</dt><dd>")
         .text(&duration_text(entry.round, now))
-        .raw("</dd><dt>PR</dt><dd>")
-        .text(&pull_request_text(entry.round))
-        .raw("</dd><dt>Outcome</dt><dd>")
+        .raw("</dd><dt>PR</dt><dd>");
+    pull_request_html(&mut html, pull_request(entry.round), links.get(entry.round.id()));
+    html.raw("</dd><dt>Outcome</dt><dd>")
         .text(outcome_text(entry.round))
         .raw("</dd></dl><h2>Story</h2><pre id=\"story\">")
         .text(story)
@@ -239,15 +242,51 @@ fn outcome_text(round: &Round) -> &'static str {
     }
 }
 
+/// The pull-request links of the rounds of `state`, or of the round `only` alone: the repository of each team from its
+/// local origin and the draft mark from the history. A round without a pull request gets no entry. Unavailable origins
+/// and histories leave the links plain, as the current teams page does.
+pub(crate) async fn pull_links(home: &Home, state: &State, only: Option<&RoundId>) -> PullLinks {
+    let mut links = PullLinks::default();
+    for team in state.teams() {
+        // The origin is read once per team, and only when one of its rounds needs a link.
+        let mut repo: Option<Option<RepoSlug>> = None;
+        for round in team.rounds() {
+            if pull_request(round).is_none() || only.is_some_and(|id| round.id() != id) {
+                continue;
+            }
+            let known = if let Some(known) = &repo {
+                known.clone()
+            } else {
+                let found = origin(home, team).await;
+                repo = Some(found.clone());
+                found
+            };
+            let draft = recorded_draft(home, round).await;
+            links.insert(round.id(), PullLink { repo: known, draft });
+        }
+    }
+    links
+}
+
 /// Writes the pull request of a round: `PR #n`, a link to GitHub when `link` names its repository, with `(draft)`
 /// while it is a draft; `local only` when there is no pull request.
-fn pull_request_html(_html: &mut Html, _pr: Option<&PullRequest>, _link: Option<&PullLink>) {}
-
-/// The pull request of `round` as `PR #n`, or `local only` when no pull request delivers it.
-fn pull_request_text(round: &Round) -> String {
-    match pull_request(round) {
-        Some(pr) => format!("PR #{}", pr.number),
-        None => "local only".to_owned(),
+fn pull_request_html(html: &mut Html, pr: Option<&PullRequest>, link: Option<&PullLink>) {
+    let Some(pr) = pr else {
+        html.raw("local only");
+        return;
+    };
+    let label = format!("PR #{}", pr.number);
+    match link.and_then(|link| link.repo.as_ref()) {
+        Some(repo) => {
+            let url = format!("https://github.com/{repo}/pull/{}", pr.number);
+            html.raw("<a href=\"").attr(&url).raw("\">").text(&label).raw("</a>");
+        }
+        None => {
+            html.text(&label);
+        }
+    }
+    if matches!(link.map(|link| link.draft), Some(DraftPull::Open)) {
+        html.text(" (draft)");
     }
 }
 

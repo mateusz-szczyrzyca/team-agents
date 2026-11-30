@@ -15,7 +15,7 @@ use axum::routing::get;
 use crate::clock::{machine_zone, page_clock};
 use crate::html::Html;
 use crate::rounds::story::{StoryError, story_of};
-use crate::rounds::{PAGE_SIZE, is_known, round_body, rounds_page_at};
+use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_page_linked};
 use crate::state_view::{StateReadError, read_state};
 use crate::teams;
 
@@ -183,9 +183,17 @@ async fn rounds_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Re
     let page = page_number(query.as_deref());
     match read_state(&home).await {
         Ok(state) => {
+            let links = pull_links(&home, &state, None).await;
             let mut html = Html::new();
             html.raw("<h1>").text("Rounds").raw("</h1>");
-            html.trusted(&rounds_page_at(&state, machine_zone(), page_clock(), page, PAGE_SIZE));
+            html.trusted(&rounds_page_linked(
+                &state,
+                machine_zone(),
+                page_clock(),
+                page,
+                PAGE_SIZE,
+                &links,
+            ));
             (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
         }
         Err(error) => unavailable(&error),
@@ -206,6 +214,7 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
         return not_found();
     }
     let zone = machine_zone();
+    let links = pull_links(&home, &state, Some(&id)).await;
     let history = home.history_file();
     // SQLite blocks while it reads the history: the read runs on a blocking thread, not on the async workers.
     let read = id.clone();
@@ -214,7 +223,7 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
         Ok(Err(error)) => return unavailable(&error),
         Err(source) => return unavailable(&StoryError::Task(source)),
     };
-    match round_body(&state, &id, zone, page_clock(), &story) {
+    match round_body_linked(&state, &id, zone, page_clock(), &story, &links) {
         Some(body) => {
             let mut html = Html::new();
             html.trusted(&body);

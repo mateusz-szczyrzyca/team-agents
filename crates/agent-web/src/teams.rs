@@ -11,10 +11,10 @@ use agent_core::state::{ItemPhase, ItemProgress};
 use agent_core::status::{ItemStatus, TaskStatus};
 use agent_core::task_list::Item;
 
+use crate::clock::page_clock;
 use crate::closed::is_closed;
 use crate::html::Html;
 use crate::when::shown;
-use crate::clock::page_clock;
 
 /// The item statuses in the order the counts are shown.
 const ITEM_STATUSES: [ItemStatus; 5] = [
@@ -56,7 +56,6 @@ fn ordered(state: &State) -> Vec<&Team> {
     });
     teams
 }
-
 
 /// The HTML of the teams list, built now: every team, active ones first and closed ones last.
 pub(crate) fn teams_body(state: &State, zone: Zone) -> String {
