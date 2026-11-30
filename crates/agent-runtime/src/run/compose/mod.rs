@@ -153,6 +153,7 @@ pub fn compose(texts: &PromptTexts<'_>, input: &PromptInput<'_>) -> Result<Strin
             sections.extend(numbered_item_sections(texts, item)?);
         }
         if input.role == Role::Coordinator {
+            sections.push(texts.harness.render(role_prompt(input.role), &Variables::new())?);
             sections.extend(team_item_sections(texts, input.team_items)?);
         }
     }
