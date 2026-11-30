@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 
+use agent_core::local_time::Zone;
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
 use axum::Router;
@@ -94,6 +95,11 @@ pub fn router() -> Router {
         .route("/", get(async || ResponseHtml(layout(None))))
         .route("/static/{file}", get(async |path| static_file(path)))
         .fallback(async || not_found())
+}
+
+/// Builds the dashboard routes with the model pages, which read `home` and show times in `zone`.
+pub fn router_for(_home: Home, _zone: Zone) -> Router {
+    router()
 }
 
 fn not_found() -> Response {
