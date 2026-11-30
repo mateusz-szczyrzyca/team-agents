@@ -317,3 +317,93 @@ pub(crate) async fn record_members_traded(observed: &mut std::collections::BTree
     assert_eq!(event.fields().get("b"), Some(&serde_json::json!("claude-2")));
     observed.insert(LogEvent::MembersTraded);
 }
+
+#[tokio::test]
+async fn records_are_repaired_even_when_the_bus_already_has_the_new_lead() {
+    let daemon = Daemon::new(&shift_state(), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    owner
+        .execute_team_shift(&team_id(0), &task(1), &"claude-2".parse().unwrap(), at(7200))
+        .await
+        .unwrap();
+    owner
+        .parts
+        .bus
+        .team_trade(&team_id(0), &"claude-1".parse().unwrap(), &"claude-2".parse().unwrap())
+        .await
+        .unwrap();
+    owner.sync_shift_bus(&team_id(0)).await.unwrap();
+    let bus = owner.parts.bus.team_get(&team_id(0)).await.unwrap();
+    assert_eq!(bindings(&bus), traded_bindings());
+    assert_eq!(bus.lead, Some("claude-2".parse().unwrap()));
+}
+
+/// Refuses only trades while the fixture's refusal marker exists.
+fn refusing_trade_bus(dir: &std::path::Path) -> std::path::PathBuf {
+    let wrapper = dir.join("bus");
+    std::fs::write(dir.join("refuse"), "refuse trades").unwrap();
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nset -eu\nif [ \"$1\" = team-trade ] && [ -f '{}' ]; then exit 6; fi\nexec '{}' \"$@\"\n",
+            dir.join("refuse").display(),
+            agentbus_binary().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    wrapper
+}
+
+#[tokio::test]
+async fn a_refused_shift_trade_is_retried_before_claiming_the_lead() {
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = refusing_trade_bus(dir.path());
+    let daemon = Daemon::new(&shift_state(), Some(&wrapper));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    owner
+        .execute_team_shift(&team_id(0), &task(1), &"claude-2".parse().unwrap(), at(7200))
+        .await
+        .unwrap();
+    let refused = owner.parts.bus.team_get(&team_id(0)).await.unwrap();
+    assert_eq!(refused.lead, Some("claude-1".parse().unwrap()));
+    std::fs::remove_file(dir.path().join("refuse")).unwrap();
+    owner.sync_shift_bus(&team_id(0)).await.unwrap();
+    let repaired = owner.parts.bus.team_get(&team_id(0)).await.unwrap();
+    assert_eq!(bindings(&repaired), traded_bindings());
+    assert_eq!(repaired.lead, Some("claude-2".parse().unwrap()));
+}
+
+#[tokio::test]
+async fn startup_continues_and_warns_when_a_trade_is_refused() {
+    use tracing::instrument::WithSubscriber;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = refusing_trade_bus(dir.path());
+    let daemon = Daemon::new(&crossed_state(false), Some(&wrapper));
+    prepare(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    let logs = Logs::default();
+    let output = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || output.clone())
+        .finish();
+    owner.recover().with_subscriber(subscriber).await.unwrap();
+    owner.start_queued().await.unwrap();
+    let started = owner.in_flight.contains(&task(1));
+    owner.stop_runs().await.unwrap();
+    assert!(started, "a refused startup repair must not stop admission");
+    let records = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        records
+            .lines()
+            .filter(|line| line.contains("event=\"bus_down\"") && line.contains("operation=\"team_trade\""))
+            .count(),
+        1,
+        "{records}"
+    );
+}
