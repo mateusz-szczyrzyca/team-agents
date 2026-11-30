@@ -562,12 +562,18 @@ impl FromStr for ShareId {
         let Some((item, number)) = text.split_once('#') else {
             return Err(InvalidShareId::Shape { value: text.to_owned() });
         };
-        let item = item
-            .parse::<ItemId>()
-            .map_err(|_| InvalidShareId::Shape { value: text.to_owned() })?;
-        let number = number
-            .parse::<NonZeroU16>()
-            .map_err(|_| InvalidShareId::Number { value: text.to_owned() })?;
+        let item = item.parse::<ItemId>().map_err(|source| InvalidShareId::Item {
+            value: text.to_owned(),
+            source,
+        })?;
+        // Only the canonical form is accepted, so that a share ID prints back as it was read.
+        let canonical = !number.starts_with('0') && number.bytes().all(|byte| byte.is_ascii_digit());
+        let number = match number.parse::<NonZeroU16>() {
+            Ok(number) if canonical => number,
+            _ => {
+                return Err(InvalidShareId::Number { value: text.to_owned() });
+            }
+        };
         Ok(Self { item, number })
     }
 }
