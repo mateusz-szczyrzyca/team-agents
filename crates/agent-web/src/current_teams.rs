@@ -179,9 +179,17 @@ fn holder<'a>(team: &'a Team, round: &Round) -> Option<&'a Member> {
 
 /// Plans are optional snapshots outside the daemon cache, bounded like the existing task-list parser.
 async fn plan_step(home: &agent_runtime::store::Home, team: &Team, round: &Round) -> Option<String> {
+    task_plan_step(home, team, holder(team, round)?.task()).await
+}
+
+/// The first unfinished step in a task's optional plan snapshot; missing or invalid plans omit the step.
+pub(crate) async fn task_plan_step(
+    home: &agent_runtime::store::Home,
+    team: &Team,
+    task: &agent_core::ids::TaskId,
+) -> Option<String> {
     use agent_core::plan::{PLAN_FILE, StepState, parse_plan};
-    let member = holder(team, round)?;
-    let path = home.worktree_dir(team.repo(), member.task()).join(PLAN_FILE);
+    let path = home.worktree_dir(team.repo(), task).join(PLAN_FILE);
     let text = match agent_runtime::text_file::read_text_file(&path, agent_core::task_list::MAX_TASK_LIST_BYTES).await {
         Ok(Some(file)) => file.text,
         // Missing and unreadable plans both have the specified omitted-step presentation.

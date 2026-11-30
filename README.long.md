@@ -422,12 +422,14 @@ closed teams last; inside each group the team whose busiest member runs, asks, w
 the newest. The times are in the machine's zone: a moment of today is shown as its clock (`HH:MM:SS`), any other
 moment in full (`YYYY-MM-DD HH:MM:SS`).
 `/team/<id>` shows one team: its coordinator, members and workers with their roles, tasks and states, its
-reviewers, every item of the task list with its status, plan (the item description from the task list) and pull request (`PR #<n>`), and its rounds with
+reviewers, with each person’s first unfinished task plan step when available. Plans are bounded reads of each task’s
+worktree `.agent/plan.md`; missing, unreadable or invalid plans leave that cell empty. The item table shows every item
+of the task list with its status, description and pull request (`PR #<n>`), and its rounds with
 their state and their pull request: the one that delivers the round, or the one its item carries (`PR #<n>`, or
 `local only` when it has none). A pull request links to `https://github.com/<owner>/<repo>/pull/<n>` when the origin of
 the lead's worktree is a GitHub repository (otherwise it is plain text), and `(draft)` follows it when the history says
-it was opened as a draft. An unknown team ID is 404. The pages only read `state.json`, the origin of the worktree and
-`history.db`; they never lock them.
+it was opened as a draft. An unknown team ID is 404. The pages only read `state.json`, the origin of the worktree,
+`history.db` and task plans; they never lock them.
 On screens at least 1024 pixels wide the menu stays open. Its fold button leaves an icon rail,
 and the browser remembers that choice. On smaller screens, use the hamburger in the top bar;
 a menu link, a tap on the backdrop or Escape closes it. Rotation reflows the layout without a reload.

@@ -2,9 +2,9 @@
 //! escaping builder of this crate.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use agent_core::ids::TeamId;
+use agent_core::ids::{TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
 use agent_core::round_work::DraftPull;
@@ -221,12 +221,42 @@ pub(crate) async fn pr_facts(home: &agent_runtime::store::Home, team: &Team) -> 
 
 /// The HTML of one team at the moment `now`, with the GitHub facts of its pull requests, or `None` when the state has
 /// no team with `id`.
+#[cfg(test)]
 pub(crate) fn team_body_with(
     state: &State,
     id: &TeamId,
     zone: Zone,
     now: Option<Timestamp>,
     facts: &PrFacts,
+) -> Option<String> {
+    team_body_with_plans(state, id, zone, now, facts, &BTreeMap::new())
+}
+
+/// The first unfinished step from each person's task plan, read without the daemon's private cache.
+pub(crate) async fn task_plans(home: &agent_runtime::store::Home, team: &Team) -> BTreeMap<TaskId, String> {
+    let mut plans = BTreeMap::new();
+    for member in team
+        .crew()
+        .roster()
+        .into_iter()
+        .map(|(_, member)| member)
+        .chain(team.reviewers())
+    {
+        if let Some(step) = crate::current_teams::task_plan_step(home, team, member.task()).await {
+            plans.insert(member.task().clone(), step);
+        }
+    }
+    plans
+}
+
+/// One team's page with optional task plan steps alongside its people.
+pub(crate) fn team_body_with_plans(
+    state: &State,
+    id: &TeamId,
+    zone: Zone,
+    now: Option<Timestamp>,
+    facts: &PrFacts,
+    task_plans: &BTreeMap<TaskId, String>,
 ) -> Option<String> {
     let team = state.team(id)?;
     let mut html = Html::new();
@@ -240,12 +270,12 @@ pub(crate) fn team_body_with(
         .text(&shown(zone, team.created_at(), now))
         .raw(", ")
         .raw(if is_closed(team) { "closed" } else { "open" })
-        .raw("</p><h2>People</h2><table id=\"crew\"><thead><tr><th>Name</th><th>Role</th><th>Task</th><th>Status</th></tr></thead><tbody>");
+        .raw("</p><h2>People</h2><table id=\"crew\"><thead><tr><th>Name</th><th>Role</th><th>Task</th><th>Status</th><th>Plan</th></tr></thead><tbody>");
     for (role, member) in team.crew().roster() {
-        crew_row(&mut html, role, member);
+        crew_row(&mut html, role, member, task_plans.get(member.task()));
     }
     for reviewer in team.reviewers() {
-        crew_row(&mut html, Role::Reviewer, reviewer);
+        crew_row(&mut html, Role::Reviewer, reviewer, task_plans.get(reviewer.task()));
     }
     html.raw("</tbody></table><h2>Items</h2><table id=\"items\"><thead><tr><th>Item</th><th>Title</th><th>Status</th><th>Plan</th><th>Pull request</th></tr></thead><tbody>");
     for item in team.task_list().list().items() {
@@ -272,8 +302,8 @@ pub(crate) fn team_body(state: &State, id: &TeamId, zone: Zone) -> Option<String
     team_body_at(state, id, zone, page_clock())
 }
 
-/// Writes one person of a team: its link to the model, its role, its task and its status.
-fn crew_row(html: &mut Html, role: Role, member: &Member) {
+/// Writes one person of a team: its link to the model, its role, its task, its status and its optional first unfinished plan step.
+fn crew_row(html: &mut Html, role: Role, member: &Member, step: Option<&String>) {
     let name = member.agent().name();
     html.raw("<tr data-member=\"")
         .attr(name)
@@ -291,7 +321,9 @@ fn crew_row(html: &mut Html, role: Role, member: &Member) {
         .attr(member.status().as_str())
         .raw("\">")
         .text(member.status().as_str())
-        .raw("</span></td></tr>");
+        .raw("</span></td><td data-label=\"Plan\">")
+        .text(step.map_or("", String::as_str))
+        .raw("</td></tr>");
 }
 
 /// The words of a role on the page.

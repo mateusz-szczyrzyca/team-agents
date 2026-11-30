@@ -9,6 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.111.0 — 30.11.2026 — PR #458
+
+### New features
+- [agent-web] `/teams` lists every team with whether it is open or closed, the counts of its items by status, its newest open round, its members and its creation time: a moment of today as its clock, any other in full. A team is closed when its work is over: its items are done and its members are done, stopped or failed (an itemless team also needs its lead to have said `DONE`). Open teams come first and closed teams last.
+- [agent-web] `/team/<id>` shows one team: its people with their roles, states and first unfinished task plan steps, every item of its task list with its status, description and pull request, and its rounds with their pull request (`local only` when none). A pull request links to GitHub and says `(draft)` when it is one. An unknown team is answered 404.
+- [agent-web] The dashboard lists the current teams in activity order, with links to their team, coordinator task and GitHub pull request. Each row shows the newest open round's item and its holder's first unfinished plan step when available.
+- [agent-web] The rounds page `/rounds` lists every round of the teams: open rounds first, then the closed ones, newest first, fifty to a page (`/rounds?page=2`). A row shows the round, its item, team, holder, start, duration, pull request and outcome.
+- [agent-web] The round page `/round/<id>` shows the facts of one round, with links to its team, and its story as `agent log --round` prints it. An unknown round is a 404.
+
 ## agent-core 0.178.0 — 30.11.2026 — PR #456
 
 ### Enhancements
@@ -23,15 +32,6 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Bug fixes
 - [agent-core] An agent's plan prompt now says that `Check: exists PATH` takes a path from the repository's root. Agents wrote absolute paths there, and the daemon could not read their plan for the rest of the round.
-
-## agent-web 0.111.0 — 30.11.2026 — PR #458
-
-### New features
-- [agent-web] `/teams` lists every team with whether it is open or closed, the counts of its items by status, its newest open round, its members and its creation time: a moment of today as its clock, any other in full. A team is closed when its work is over: its items are done and its members are done, stopped or failed (an itemless team also needs its lead to have said `DONE`). Open teams come first and closed teams last.
-- [agent-web] `/team/<id>` shows one team: its people with their roles and states, every item of its task list with its status, plan and pull request, and its rounds with their pull request (`local only` when none). A pull request links to GitHub and says `(draft)` when it is one. An unknown team is answered 404.
-- [agent-web] The dashboard lists the current teams in activity order, with links to their team, coordinator task and GitHub pull request. Each row shows the newest open round's item and its holder's first unfinished plan step when available.
-- [agent-web] The rounds page `/rounds` lists every round of the teams: open rounds first, then the closed ones, newest first, fifty to a page (`/rounds?page=2`). A row shows the round, its item, team, holder, start, duration, pull request and outcome.
-- [agent-web] The round page `/round/<id>` shows the facts of one round, with links to its team, and its story as `agent log --round` prints it. An unknown round is a 404.
 
 ## agent-web 0.110.0 — 30.11.2026 — PR #451
 

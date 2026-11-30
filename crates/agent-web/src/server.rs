@@ -151,7 +151,8 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
                 return not_found();
             };
             let facts = teams::pr_facts(&home, team).await;
-            match teams::team_body_with(&state, &id, machine_zone(), crate::clock::page_clock(), &facts) {
+            let plans = teams::task_plans(&home, team).await;
+            match teams::team_body_with_plans(&state, &id, machine_zone(), crate::clock::page_clock(), &facts, &plans) {
                 Some(body) => page_response(StatusCode::OK, |html| {
                     html.trusted(&body);
                 }),
