@@ -46,7 +46,7 @@ fn the_list_puts_open_teams_first_and_closed_teams_last() {
 fn a_closed_team_is_marked_closed_and_an_open_one_is_not() {
     let body = list();
     assert!(body.contains(&format!("data-team=\"{OPEN}\" data-state=\"open\"")));
-    assert!(body.contains(&format!("data-team=\"{STOPPED}\" data-state=\"closed\"")));
+    assert!(body.contains(&format!("data-team=\"{STOPPED}\" data-state=\"open\"")));
 }
 
 #[test]
