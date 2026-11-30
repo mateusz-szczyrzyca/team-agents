@@ -1480,7 +1480,7 @@ async fn an_agent_done_in_an_open_other_team_can_join() {
 async fn open_solo() -> (Rig, agent_core::ids::TeamId, TaskId) {
     let mut rig = Rig::new(
         &[
-            normal("claude-1", "work,fix-work,hold"),
+            normal("claude-1", "work,fix-done,hold"),
             normal("claude-9", "sleep,hold"),
             investigator("inv-r1", "verify:VERDICT: REQUEST_CHANGES\\nFINDINGS\\n1. [MAJOR] TDD-2 src/lib.rs:7 — missing case → add coverage\\n   CHECK: read src/lib.rs:7"),
             investigator("inv-r2", APPROVE_SCENARIO),
