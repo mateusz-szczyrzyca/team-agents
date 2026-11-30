@@ -7,7 +7,7 @@ use agent_core::config::AbsolutePath;
 use agent_core::decide::limit::Limit;
 use agent_core::limit_reading::{LimitReading, LimitWindow};
 use agent_core::local_time::Zone;
-use agent_core::state::{AccountPause, ReadingOwner, State, Timestamp};
+use agent_core::state::{AccountPause, InvalidTimestamp, ReadingOwner, State, Timestamp};
 use agent_runtime::store::Home;
 use reqwest::StatusCode;
 
@@ -45,8 +45,8 @@ account = "work"
 normal = ["ann-claude-1", "codex-1"]
 "#;
 
-fn at(text: &str) -> Timestamp {
-    text.parse().unwrap()
+fn at(text: &str) -> Result<Timestamp, InvalidTimestamp> {
+    text.parse()
 }
 
 /// A solo team whose one task is `n`, of `agent`, in `status`, with its one run started at `started`.
@@ -85,19 +85,24 @@ fn home() -> Result<tempfile::TempDir, Box<dyn Error>> {
     let mut state = State::from_json(&text)?;
     let work = ReadingOwner::Account("work".parse()?);
     let readings = [
-        LimitReading::new(LimitWindow::FiveHour, 0.62, at("2099-01-01T05:00:00Z"))?,
-        LimitReading::new(LimitWindow::SevenDay, 0.1, at("2099-01-05T00:00:00Z"))?,
+        LimitReading::new(LimitWindow::FiveHour, 0.62, at("2099-01-01T05:00:00Z")?)?,
+        LimitReading::new(LimitWindow::SevenDay, 0.1, at("2099-01-05T00:00:00Z")?)?,
     ];
-    state.keep_limit_readings(&work, &readings, at("2026-11-30T11:57:00Z"), at("2026-11-30T12:00:00Z"));
+    state.keep_limit_readings(
+        &work,
+        &readings,
+        at("2026-11-30T11:57:00Z")?,
+        at("2026-11-30T12:00:00Z")?,
+    );
     state.record_account_pause(
         "work".parse()?,
         Some(AccountPause {
-            until: at("2099-01-01T10:00:00Z"),
+            until: at("2099-01-01T10:00:00Z")?,
             reason: Limit::RateLimit,
         }),
     );
-    state.record_account_hold("work".parse()?, Some(at("2099-01-01T06:00:00Z")));
-    state.record_refused_until("ann-claude-1".parse()?, Some(at("2099-01-02T08:30:00Z")));
+    state.record_account_hold("work".parse()?, Some(at("2099-01-01T06:00:00Z")?));
+    state.record_refused_until("ann-claude-1".parse()?, Some(at("2099-01-02T08:30:00Z")?));
     let directory = tempfile::tempdir()?;
     std::fs::write(directory.path().join("agents.toml"), CONFIG)?;
     std::fs::write(directory.path().join("state.json"), state.to_json()?)?;
@@ -111,7 +116,7 @@ async fn serve(
     (
         SocketAddr,
         tokio::sync::oneshot::Sender<()>,
-        tokio::task::JoinHandle<()>,
+        tokio::task::JoinHandle<std::io::Result<()>>,
     ),
     Box<dyn Error>,
 > {
@@ -123,10 +128,12 @@ async fn serve(
     let task = tokio::spawn(async move {
         axum::serve(listener, router)
             .with_graceful_shutdown(async {
-                stopped.await.expect("the test sends the shutdown");
+                // The test sends the shutdown, or drops its sender when it fails: either ends the server.
+                match stopped.await {
+                    Ok(()) | Err(tokio::sync::oneshot::error::RecvError { .. }) => {}
+                }
             })
             .await
-            .expect("the listener serves until the shutdown");
     });
     Ok((address, stop, task))
 }
@@ -139,22 +146,24 @@ async fn page(path: &str) -> Result<(StatusCode, String), Box<dyn Error>> {
     let status = response.status();
     let body = response.text().await?;
     stop.send(()).map_err(|()| "the server stopped early")?;
-    task.await?;
+    task.await??;
     Ok((status, body))
 }
 
 /// The markup from the first `start` to the next `end` after it.
-fn between<'a>(body: &'a str, start: &str, end: &str) -> &'a str {
-    let from = body.find(start).unwrap_or_else(|| panic!("no {start} in {body}"));
-    let rest = &body[from..];
-    &rest[..rest.find(end).unwrap_or_else(|| panic!("no {end} after {start}"))]
+fn between<'a>(body: &'a str, start: &str, end: &str) -> Result<&'a str, String> {
+    let from = body.find(start).ok_or_else(|| format!("no {start} in the page"))?;
+    let rest = body.get(from..).ok_or("the start is not on a character")?;
+    let length = rest.find(end).ok_or_else(|| format!("no {end} after {start}"))?;
+    rest.get(..length)
+        .ok_or_else(|| format!("the end of {start} is not on a character"))
 }
 
-fn row<'a>(body: &'a str, agent: &str) -> &'a str {
+fn row<'a>(body: &'a str, agent: &str) -> Result<&'a str, String> {
     between(body, &format!("<tr data-agent=\"{agent}\""), "</tr>")
 }
 
-fn section<'a>(body: &'a str, id: &str) -> &'a str {
+fn section<'a>(body: &'a str, id: &str) -> Result<&'a str, String> {
     between(body, &format!("<section id=\"{id}\""), "</section>")
 }
 
@@ -163,20 +172,16 @@ async fn models_lists_every_agent_and_investigator_with_the_running_one_first() 
     let (status, body) = page("/models").await?;
 
     assert_eq!(status, StatusCode::OK);
-    let order: Vec<&str> = ["codex-1", "ann-claude-1", "ann-inv-opus"]
+    let positions = ["codex-1", "ann-claude-1", "ann-inv-opus"]
         .into_iter()
         .map(|name| {
-            assert!(body.contains(&format!("<tr data-agent=\"{name}\"")), "{name}");
-            name
+            body.find(&format!("<tr data-agent=\"{name}\""))
+                .ok_or_else(|| format!("no row of {name}"))
         })
-        .collect();
-    let positions: Vec<usize> = order
-        .iter()
-        .map(|name| body.find(&format!("<tr data-agent=\"{name}\"")).unwrap())
-        .collect();
+        .collect::<Result<Vec<usize>, String>>()?;
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{positions:?}");
-    assert!(row(&body, "codex-1").contains("data-running=\"true\""));
-    assert!(row(&body, "ann-claude-1").contains("data-running=\"false\""));
+    assert!(row(&body, "codex-1")?.contains("data-running=\"true\""));
+    assert!(row(&body, "ann-claude-1")?.contains("data-running=\"false\""));
     Ok(())
 }
 
@@ -184,7 +189,7 @@ async fn models_lists_every_agent_and_investigator_with_the_running_one_first() 
 async fn a_row_shows_the_cli_model_tier_account_and_what_it_does_now() -> Result<(), Box<dyn Error>> {
     let (_, body) = page("/models").await?;
 
-    let claude = row(&body, "ann-claude-1");
+    let claude = row(&body, "ann-claude-1")?;
     assert!(
         claude.contains("<a href=\"/model/ann-claude-1\">ann-claude-1</a>"),
         "{claude}"
@@ -194,12 +199,12 @@ async fn a_row_shows_the_cli_model_tier_account_and_what_it_does_now() -> Result
     assert!(claude.contains("<td data-label=\"Tier\">normal</td>"), "{claude}");
     assert!(claude.contains("<td data-label=\"Account\">work</td>"), "{claude}");
     assert!(claude.contains("<td data-label=\"Now\">idle</td>"), "{claude}");
-    let codex = row(&body, "codex-1");
+    let codex = row(&body, "codex-1")?;
     assert!(
         codex.contains("<a href=\"/task/task-20261130-100030-k3x9\">task-20261130-100030-k3x9</a>"),
         "{codex}"
     );
-    assert!(row(&body, "ann-inv-opus").contains("<td data-label=\"Tier\">investigator</td>"));
+    assert!(row(&body, "ann-inv-opus")?.contains("<td data-label=\"Tier\">investigator</td>"));
     Ok(())
 }
 
@@ -207,10 +212,10 @@ async fn a_row_shows_the_cli_model_tier_account_and_what_it_does_now() -> Result
 async fn the_limits_line_of_a_row_shows_both_windows() -> Result<(), Box<dyn Error>> {
     let (_, body) = page("/models").await?;
 
-    let limits = between(row(&body, "ann-claude-1"), "<td data-label=\"Limits\">", "</td>");
+    let limits = between(row(&body, "ann-claude-1")?, "<td data-label=\"Limits\">", "</td>")?;
     assert!(limits.contains("5h 62%"), "{limits}");
     assert!(limits.contains("7d 10%"), "{limits}");
-    assert!(row(&body, "codex-1").contains("<td data-label=\"Limits\">5h —, 7d —</td>"));
+    assert!(row(&body, "codex-1")?.contains("<td data-label=\"Limits\">5h —, 7d —</td>"));
     Ok(())
 }
 
@@ -230,7 +235,7 @@ async fn no_env_value_and_no_argument_appears_on_either_page() -> Result<(), Box
 async fn the_model_page_shows_its_configuration_with_the_names_of_the_env() -> Result<(), Box<dyn Error>> {
     let (_, body) = page("/model/ann-claude-1").await?;
 
-    let config = section(&body, "model-config");
+    let config = section(&body, "model-config")?;
     assert!(config.contains("<dd data-field=\"cli\">claude</dd>"), "{config}");
     assert!(config.contains("<dd data-field=\"model\">sonnet</dd>"), "{config}");
     assert!(
@@ -248,7 +253,7 @@ async fn the_model_page_shows_its_configuration_with_the_names_of_the_env() -> R
 async fn the_model_page_shows_the_account_its_limits_and_any_hold_or_pause() -> Result<(), Box<dyn Error>> {
     let (_, body) = page("/model/ann-claude-1").await?;
 
-    let account = section(&body, "model-account");
+    let account = section(&body, "model-account")?;
     assert!(account.contains("<dd data-field=\"account\">work</dd>"), "{account}");
     assert!(account.contains("<dd data-field=\"max_runs\">2</dd>"), "{account}");
     assert!(account.contains("<dd data-field=\"hold_at\">90%</dd>"), "{account}");
@@ -265,7 +270,7 @@ async fn the_model_page_shows_the_account_its_limits_and_any_hold_or_pause() -> 
 async fn the_model_page_lists_its_current_task_and_its_last_twenty() -> Result<(), Box<dyn Error>> {
     let (_, body) = page("/model/ann-claude-1").await?;
 
-    let tasks = section(&body, "model-tasks");
+    let tasks = section(&body, "model-tasks")?;
     assert_eq!(tasks.matches("<tr data-task=").count(), 21, "{tasks}");
     assert!(tasks.contains("<tr data-task=\"task-20261130-100026-k3x9\" data-status=\"waiting\">"));
     assert!(tasks.contains("<a href=\"/task/task-20261130-100026-k3x9\">"));
@@ -278,10 +283,10 @@ async fn the_model_page_lists_its_current_task_and_its_last_twenty() -> Result<(
 async fn the_model_page_shows_the_shift_worked_and_the_refusal_of_the_provider() -> Result<(), Box<dyn Error>> {
     let (_, body) = page("/model/ann-claude-1").await?;
 
-    assert!(section(&body, "model-shifts").contains("1h30m"));
-    assert!(section(&body, "model-refusals").contains("refused by its provider until 2099-01-02 08:30"));
+    assert!(section(&body, "model-shifts")?.contains("1h30m"));
+    assert!(section(&body, "model-refusals")?.contains("refused by its provider until 2099-01-02 08:30"));
     let (_, other) = page("/model/ann-inv-opus").await?;
-    assert!(section(&other, "model-refusals").contains("not refused"));
+    assert!(section(&other, "model-refusals")?.contains("not refused"));
     Ok(())
 }
 
@@ -315,6 +320,6 @@ async fn every_link_of_the_models_page_that_leads_to_a_model_answers() -> Result
         assert_eq!(status, StatusCode::OK, "{link}");
     }
     stop.send(()).map_err(|()| "the server stopped early")?;
-    task.await?;
+    task.await??;
     Ok(())
 }
