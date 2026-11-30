@@ -1331,8 +1331,23 @@ impl AgentBus {
     /// # Errors
     /// [`AgentBusError`] for command failures; [`FailureClass::NotFound`] for a missing
     /// open team or member and [`FailureClass::InvalidArgument`] for identical names.
-    pub async fn team_trade(&self, _team: &TeamId, _a: &AgentName, _b: &AgentName) -> Result<(), AgentBusError> {
-        Ok(())
+    pub async fn team_trade(&self, team: &TeamId, a: &AgentName, b: &AgentName) -> Result<(), AgentBusError> {
+        let command = BusCommand::TeamTrade;
+        let output = self
+            .run(
+                command,
+                Args::new()
+                    .flag("--team", team.as_str())
+                    .flag("--a", a.as_str())
+                    .flag("--b", b.as_str()),
+                None,
+            )
+            .await?;
+        if output.trim() == format!("TRADED {a} {b}") {
+            Ok(())
+        } else {
+            Err(unexpected(command, &output))
+        }
     }
 
     /// Replaces a team member with a new agent. The bus retargets any pending messages from the old to

@@ -1360,6 +1360,21 @@ func teamAdd(b *Bus, team, agent, memberJSON string) (string, *CmdTeamAddError) 
 	return "ADDED " + agent, nil
 }
 
+// cmdTeamTrade swaps two members' task bindings and prints the committed trade.
+func cmdTeamTrade(args []string) {
+	fs := newFlagSet("team-trade")
+	dir := fs.String("dir", defaultDir(), "state directory")
+	team := fs.String("team", "", "team ID")
+	a := fs.String("a", "", "first member")
+	bName := fs.String("b", "", "second member")
+	parseFlags(fs, args)
+	out, err := teamTrade(&Bus{dir: *dir}, *team, *a, *bName)
+	exitOn(err.asError())
+	var writer cliWriter // command output failures use the operation's storage cause
+	writer.println(out)
+	exitOn(fromStorage(CmdTeamTradeStorage, writer.err).asError())
+}
+
 // teamTrade exchanges two members' task bindings in one transaction.
 func teamTrade(b *Bus, team, a, bName string) (string, *CmdTeamTradeError) {
 	if a == "" || bName == "" {
