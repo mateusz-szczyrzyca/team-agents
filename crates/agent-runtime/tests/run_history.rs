@@ -719,6 +719,54 @@ mod run_history {
         }
     }
 
+    // Rule: the exit of the process of a run that reported a status is kept, whatever the status was: a run that said
+    // DONE and exited with 3 is not told from one that exited with 0.
+    #[tokio::test]
+    async fn a_run_that_reported_done_and_exited_with_3_leaves_a_row_with_code_3() {
+        let rig = rig(Tree::Repository, Kind::Database).await;
+
+        assert_eq!(rig.run("done-exit-3", "Do the item.").await, done());
+
+        assert_eq!(
+            rig.reader()
+                .run_exits(std::slice::from_ref(&rig.run))
+                .unwrap()
+                .remove(&rig.run),
+            Some(agent_runtime::process::ExitReport::Exited { code: 3 })
+        );
+    }
+
+    // Rule: a run that is cancelled has no exit to tell: the engine stopped its process, so no row is written.
+    #[tokio::test]
+    async fn a_run_that_is_cancelled_leaves_no_exit_row() {
+        let rig = rig(Tree::Repository, Kind::Database).await;
+        rig.record_run_start();
+        let cancel = CancellationToken::new();
+        let job = rig.job("commit-busy", "Do the item.");
+        let running = {
+            let engine = rig.engine.clone();
+            let cancel = cancel.clone();
+            tokio::spawn(async move { engine.run(job, &cancel).await })
+        };
+        let left = rig.worktree.path().join("left.txt");
+        let deadline = Instant::now() + PATIENCE;
+        while !left.exists() {
+            assert!(Instant::now() < deadline, "the run did not leave its file");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        cancel.cancel();
+        let verdict = running.await.unwrap().unwrap();
+
+        assert!(matches!(verdict, RunVerdict::Interrupted { .. }), "{verdict:?}");
+        assert!(
+            rig.reader()
+                .run_exits(std::slice::from_ref(&rig.run))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     /// The bytes a subscriber writes, kept for a test to read.
     #[derive(Clone, Default)]
     struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);

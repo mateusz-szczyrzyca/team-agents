@@ -4,6 +4,7 @@
 # by a test, so that no test races an `exec` of a file that is still open for writing.
 #
 #   done                  a short run that ends with STATUS: DONE
+#   done-exit-3           ends like `done`, then exits with status 3
 #   done-child            ends like `done` after starting a child whose PID is recorded in .fake-child
 #   done-after-ok          run 1 ends like `done`; a later invocation waits for ok.txt to appear before it ends (count in .fake-runs)
 #   fail                  ends with STATUS: FAILED
@@ -168,6 +169,7 @@ read_text() {
 
 case $scenario in
   done) finish_done ;;
+  done-exit-3) finish_done; exit 3 ;;
   serena-reads)
     init
     read_code 0 42

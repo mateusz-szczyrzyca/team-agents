@@ -7,6 +7,7 @@
 mod codec;
 mod db;
 mod error;
+mod exits;
 mod handle;
 pub mod judgements;
 mod ledger;
@@ -23,6 +24,7 @@ mod write;
 
 pub use db::{HistoryDb, Store};
 pub use error::{CloseError, OpenError, ReadError, RecordKind, StartError, ValueProblem, WriteError, WriteKind};
+pub use exits::RunExitRecord;
 pub use handle::{
     CaptureKind, Cause, DEFAULT_QUEUE, Flush, History, PersistJudgementsError, PersistLogError, PersistUsageError,
     Problem, Reporter, Setup, Started, TracingReporter, Writer,
