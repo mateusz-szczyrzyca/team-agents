@@ -3,6 +3,7 @@
 
 use std::cmp::Reverse;
 
+use agent_core::ids::RoundId;
 use agent_core::local_time::Zone;
 use agent_core::state::{ItemPhase, PullRequest, Round, RoundLife, State, Team, Timestamp};
 
@@ -90,76 +91,111 @@ fn row(html: &mut Html, entry: &Listed<'_>, zone: Zone, now: Option<Timestamp>) 
         .attr(round.id().as_str())
         .raw("\">")
         .text(round.id().as_str())
-        .raw("</a></td><td>");
-    match round.item() {
-        Some(item) => {
-            html.text(&item.to_string());
-        }
-        None => {
-            html.raw("whole list");
-        }
-    }
-    html.raw("</td><td><a href=\"/team/")
+        .raw("</a></td><td>")
+        .text(&item_text(round))
+        .raw("</td><td><a href=\"/team/")
         .attr(entry.team.id().as_str())
         .raw("\">")
         .text(entry.team.id().as_str())
-        .raw("</a></td><td>");
-    html.text(holder(entry.team, round).unwrap_or("-"));
-    html.raw("</td><td>")
+        .raw("</a></td><td>")
+        .text(holder(entry.team, round))
+        .raw("</td><td>")
         .text(&zone.stamp(round.opened_at()))
-        .raw("</td><td>");
-    match duration(round, now) {
-        Some(text) => {
-            html.text(&text);
-        }
-        None => {
-            html.raw("-");
-        }
-    }
-    html.raw("</td><td>");
-    match pull_request(round) {
-        Some(pr) => {
-            html.text(&format!("PR #{}", pr.number));
-        }
-        None => {
-            html.raw("local only");
-        }
-    }
-    html.raw("</td><td>");
-    match round.life() {
-        RoundLife::Open => {
-            html.raw("open");
-        }
-        RoundLife::Closed { how, .. } => {
-            html.text(how.as_str());
-        }
-    }
-    html.raw("</td></tr>");
+        .raw("</td><td>")
+        .text(&duration_text(round, now))
+        .raw("</td><td>")
+        .text(&pull_request_text(round))
+        .raw("</td><td>")
+        .text(outcome_text(round))
+        .raw("</td></tr>");
 }
 
-/// The member who works on the item of `round` now; `None` when the round has no item or the item waits.
-fn holder<'a>(team: &'a Team, round: &Round) -> Option<&'a str> {
-    let item = round.item()?;
-    match team.item(item)?.phase() {
+/// The page of `round`, built now: its facts with links to its team, and its story in a pre element. `None` when the
+/// state has no such round.
+pub(crate) fn round_body(
+    state: &State,
+    round: &RoundId,
+    zone: Zone,
+    now: Option<Timestamp>,
+    story: &str,
+) -> Option<String> {
+    let entry = ordered(state).into_iter().find(|entry| entry.round.id() == round)?;
+    let team = entry.team;
+    let mut html = Html::new();
+    html.raw("<h1>Round ")
+        .text(round.as_str())
+        .raw("</h1><dl id=\"round-facts\"><dt>Team</dt><dd><a href=\"/team/")
+        .attr(team.id().as_str())
+        .raw("\">")
+        .text(team.id().as_str())
+        .raw("</a></dd><dt>Item</dt><dd>")
+        .text(&item_text(entry.round))
+        .raw("</dd><dt>Holder</dt><dd>")
+        .text(holder(team, entry.round))
+        .raw("</dd><dt>Start</dt><dd>")
+        .text(&zone.stamp(entry.round.opened_at()))
+        .raw("</dd><dt>Duration</dt><dd>")
+        .text(&duration_text(entry.round, now))
+        .raw("</dd><dt>PR</dt><dd>")
+        .text(&pull_request_text(entry.round))
+        .raw("</dd><dt>Outcome</dt><dd>")
+        .text(outcome_text(entry.round))
+        .raw("</dd></dl><h2>Story</h2><pre id=\"story\">")
+        .text(story)
+        .raw("</pre>");
+    Some(html.finish())
+}
+
+/// Whether the state has a round with this ID.
+pub(crate) fn is_known(state: &State, round: &RoundId) -> bool {
+    ordered(state).iter().any(|entry| entry.round.id() == round)
+}
+
+/// The item of `round` as the list shows it: its number, or the whole list.
+fn item_text(round: &Round) -> String {
+    round
+        .item()
+        .map_or_else(|| "whole list".to_owned(), |item| item.to_string())
+}
+
+/// The member who works on the item of `round` now, or `-` when the round has no item or the item waits.
+fn holder<'a>(team: &'a Team, round: &Round) -> &'a str {
+    let assignee = round.item().and_then(|item| match team.item(item)?.phase() {
         ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. } => Some(assignee.as_str()),
         ItemPhase::Pending | ItemPhase::InReview { .. } | ItemPhase::Approved { .. } | ItemPhase::Done { .. } => None,
+    });
+    assignee.unwrap_or("-")
+}
+
+/// How long the round has lasted, as `H:MM:SS`: to its end when it is closed, to `now` when it is open. `-` when it
+/// is open and the clock is unknown.
+fn duration_text(round: &Round, now: Option<Timestamp>) -> String {
+    let end = match round.life() {
+        RoundLife::Open => match now {
+            Some(now) => now,
+            None => return "-".to_owned(),
+        },
+        RoundLife::Closed { at, .. } => *at,
+    };
+    // A clock behind the opening (a machine whose clock was set back) shows no time, not a negative one.
+    let seconds = (end.as_utc() - round.opened_at().as_utc()).whole_seconds().max(0);
+    format!("{}:{:02}:{:02}", seconds / 3600, seconds % 3600 / 60, seconds % 60)
+}
+
+/// The outcome of `round`: `open`, or how it was closed.
+fn outcome_text(round: &Round) -> &'static str {
+    match round.life() {
+        RoundLife::Open => "open",
+        RoundLife::Closed { how, .. } => how.as_str(),
     }
 }
 
-/// How long the round has lasted: to its end when it is closed, to `now` when it is open; `None` when it is open and
-/// the clock is unknown.
-fn duration(round: &Round, now: Option<Timestamp>) -> Option<String> {
-    let end = match round.life() {
-        RoundLife::Open => now?,
-        RoundLife::Closed { at, .. } => *at,
-    };
-    let seconds = (end.as_utc() - round.opened_at().as_utc()).whole_seconds().max(0);
-    Some(format!(
-        "{}:{:02}:{:02}",
-        seconds / 3600,
-        seconds % 3600 / 60,
-        seconds % 60
-    ))
+/// The pull request of `round` as `PR #n`, or `local only` when no pull request delivers it.
+fn pull_request_text(round: &Round) -> String {
+    match pull_request(round) {
+        Some(pr) => format!("PR #{}", pr.number),
+        None => "local only".to_owned(),
+    }
 }
 
 /// The pull request that delivers `round`: the one of the whole round, else the one of its split part.
@@ -167,7 +203,7 @@ fn pull_request(round: &Round) -> Option<&PullRequest> {
     round.delivered_by().or(round.part_pull_request())
 }
 
-mod story;
+pub(crate) mod story;
 
 #[cfg(test)]
 mod tests;

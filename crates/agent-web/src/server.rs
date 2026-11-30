@@ -1,7 +1,9 @@
 //! Read-only HTTP routes for the dashboard.
 
 use std::net::SocketAddr;
+use std::str::FromStr;
 
+use agent_core::ids::RoundId;
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
 use axum::Router;
@@ -12,8 +14,9 @@ use axum::routing::get;
 
 use crate::clock::{machine_zone, page_clock};
 use crate::html::Html;
-use crate::rounds::{PAGE_SIZE, rounds_page_at};
-use crate::state_view::{StateReadError, read_state};
+use crate::rounds::story::{StoryError, story_of};
+use crate::rounds::{PAGE_SIZE, is_known, round_body, rounds_page_at};
+use crate::state_view::read_state;
 
 /// Why the dashboard could not start or continue serving.
 #[derive(Debug, thiserror::Error)]
@@ -105,6 +108,7 @@ pub fn router_with_home(home: Home) -> Router {
         .route("/", get(async || ResponseHtml(layout(None))))
         .route("/static/{file}", get(async |path| static_file(path)))
         .route("/rounds", get(rounds_route))
+        .route("/round/{id}", get(round_route))
         .fallback(async || not_found())
         .with_state(home)
 }
@@ -119,15 +123,48 @@ async fn rounds_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Re
             html.trusted(&rounds_page_at(&state, machine_zone(), page_clock(), page, PAGE_SIZE));
             (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
         }
-        Err(error) => state_unavailable(&error),
+        Err(error) => unavailable(&error),
     }
 }
 
-/// The page that says the state cannot be read; the error's text names no path and no value of the state.
-fn state_unavailable(error: &StateReadError) -> Response {
+/// One round: its facts and its story from the history of `home`, or the 404 page when the state has no round with the
+/// ID.
+async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Response {
+    let Ok(id) = RoundId::from_str(&id) else {
+        return not_found();
+    };
+    let state = match read_state(&home).await {
+        Ok(state) => state,
+        Err(error) => return unavailable(&error),
+    };
+    if !is_known(&state, &id) {
+        return not_found();
+    }
+    let zone = machine_zone();
+    let history = home.history_file();
+    // SQLite blocks while it reads the history: the read runs on a blocking thread, not on the async workers.
+    let read = id.clone();
+    let story = match tokio::task::spawn_blocking(move || story_of(&history, &read, zone)).await {
+        Ok(Ok(story)) => story,
+        Ok(Err(error)) => return unavailable(&error),
+        Err(source) => return unavailable(&StoryError::Task(source)),
+    };
+    match round_body(&state, &id, zone, page_clock(), &story) {
+        Some(body) => {
+            let mut html = Html::new();
+            html.trusted(&body);
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+        }
+        None => not_found(),
+    }
+}
+
+/// The page that says a part of the state or of the history cannot be read; the error's text names no path and no
+/// value of it.
+fn unavailable(error: &dyn std::error::Error) -> Response {
     let mut html = Html::new();
     html.raw("<p>")
-        .text("The state of the harness cannot be read: ")
+        .text("The data of the harness cannot be read: ")
         .text(&error.to_string())
         .raw("</p>");
     (
