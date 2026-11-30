@@ -603,7 +603,6 @@ impl AutopilotPrompt {
         match self {
             Self::DeliveryRefused => &["reason"],
             Self::WaitMerge
-            | Self::NoticeMemberStuck
             | Self::PrGateRetry
             | Self::PrNoLead
             | Self::ReviewFixNoCommitUndone
@@ -671,6 +670,7 @@ impl AutopilotPrompt {
             Self::BranchNotJoined => BRANCH_VARIABLES,
             Self::TeamAsleep => &["team", "items", "minutes", "tasks", "woken", "limit"],
             Self::NoticeTeamAsleep => &["team", "items", "minutes", "tasks", "woken", "lead"],
+            Self::NoticeMemberStuck => &["team", "member", "item", "minutes", "tasks", "lead"],
             Self::NoticeStandingItem => &["team", "item", "member", "task", "line"],
             Self::MemberWorkLacks => &["member", "branch", "worktree", "commits", "files", "snapshot"],
             Self::NoticeMemberWorkLeft => &["team", "item", "member", "task", "commits", "files", "outcome"],

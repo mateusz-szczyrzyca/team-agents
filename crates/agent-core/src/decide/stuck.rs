@@ -13,10 +13,10 @@
 
 use std::time::Duration;
 
-use super::asleep::Team;
+use super::asleep::{AsleepStep, Team, asleep_step};
 use crate::kinds::Role;
 use crate::state::RunEnd;
-use crate::status::TaskStatus;
+use crate::status::{RunOutcome, TaskStatus};
 
 /// What is known of one member of a team at one look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,8 +58,34 @@ pub enum StuckStep {
 
 /// What the harness does about `sleeper`.
 #[must_use]
-pub fn stuck_step(_sleeper: &Sleeper<'_>) -> StuckStep {
-    StuckStep::Nothing
+pub fn stuck_step(sleeper: &Sleeper<'_>) -> StuckStep {
+    if !is_stuck(sleeper) {
+        return StuckStep::Nothing;
+    }
+    match sleeper.steps_taken {
+        0 => StuckStep::WakeMember,
+        1 => StuckStep::TellLead,
+        // The human is told at every look from then on; announcing it once is the caller's.
+        _ => StuckStep::TellHuman,
+    }
+}
+
+/// Whether `sleeper` has slept on its unfinished item, on its own, for as long as a task may.
+fn is_stuck(sleeper: &Sleeper<'_>) -> bool {
+    let went_to_sleep = matches!(
+        sleeper.last_run,
+        Some(RunEnd::Reported {
+            outcome: RunOutcome::Sleeping
+        })
+    );
+    sleeper.role == Role::Member
+        && sleeper.status == TaskStatus::Waiting
+        && went_to_sleep
+        && sleeper.has_item
+        && !sleeper.open_investigation
+        && !sleeper.open_delegation
+        && sleeper.quiet_for >= sleeper.may_sleep
+        && asleep_step(&sleeper.team) == AsleepStep::Nothing
 }
 
 #[cfg(test)]

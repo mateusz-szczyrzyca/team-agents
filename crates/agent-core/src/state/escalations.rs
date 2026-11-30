@@ -23,6 +23,9 @@ pub struct Escalations {
     /// Wake-ups already spent by each asleep team.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     asleep_wakes: BTreeMap<TeamId, u32>,
+    /// Steps already taken for each member that sleeps with its item unfinished.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    stuck_wakes: BTreeMap<TaskId, u32>,
     /// Merge refusals by team and pull request number.
     #[serde(
         default,
@@ -61,6 +64,7 @@ impl Escalations {
             && self.gate_held.is_empty()
             && self.split_refusals.is_empty()
             && self.asleep_wakes.is_empty()
+            && self.stuck_wakes.is_empty()
             && self.merges.is_empty()
     }
 
@@ -132,17 +136,21 @@ impl Escalations {
 
     /// Steps already taken for this stuck member's stretch of sleep, zero when absent.
     #[must_use]
-    pub fn stuck_wakes(&self, _task: &TaskId) -> u32 {
-        0
+    pub fn stuck_wakes(&self, task: &TaskId) -> u32 {
+        self.stuck_wakes.get(task).copied().unwrap_or(0)
     }
 
     /// Counts a step for a stuck member and returns the new count, saturating at `u32::MAX`.
-    pub fn count_stuck_wake(&mut self, _task: TaskId) -> u32 {
-        0
+    pub fn count_stuck_wake(&mut self, task: TaskId) -> u32 {
+        let count = self.stuck_wakes.entry(task).or_default();
+        *count = count.saturating_add(1);
+        *count
     }
 
     /// Clears the member's count of steps.
-    pub fn clear_stuck_wakes(&mut self, _task: &TaskId) {}
+    pub fn clear_stuck_wakes(&mut self, task: &TaskId) {
+        self.stuck_wakes.remove(task);
+    }
 
     /// Head-moved refusals for this team's pull request, zero when absent.
     #[must_use]
@@ -207,6 +215,7 @@ impl Escalations {
         self.gate_sent_back.retain(|task, _| !tasks.contains(task));
         self.gate_held.retain(|task| !tasks.contains(task));
         self.split_refusals.retain(|task, _| !tasks.contains(task));
+        self.stuck_wakes.retain(|task, _| !tasks.contains(task));
         self.asleep_wakes.remove(team);
         self.merges.remove(team);
     }

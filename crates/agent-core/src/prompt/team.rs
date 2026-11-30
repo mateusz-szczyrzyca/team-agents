@@ -231,8 +231,16 @@ impl TeamPrompt {
     )]
     pub const fn spec(self) -> PromptSpec {
         match self {
-            Self::MemberStuck => PromptSpec::new("harness/team/bus-member-stuck.md", Audience::Model, &[]),
-            Self::LeadMemberStuck => PromptSpec::new("harness/team/bus-lead-member-stuck.md", Audience::Model, &[]),
+            Self::MemberStuck => PromptSpec::new(
+                "harness/team/bus-member-stuck.md",
+                Audience::Model,
+                &["item", "minutes", "tasks"],
+            ),
+            Self::LeadMemberStuck => PromptSpec::new(
+                "harness/team/bus-lead-member-stuck.md",
+                Audience::Model,
+                &["member", "item", "minutes", "tasks"],
+            ),
             Self::SplitRequested => split_requested_spec(),
             Self::NoticeSplitQuestion => split_question_spec(),
             Self::NoticeTierQuestion => tier_question_spec(),

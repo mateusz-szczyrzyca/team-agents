@@ -1,1 +1,1 @@
-A member is stuck.
+{{member}} has slept for {{minutes}} minutes with item {{item}} unfinished after it was told so. The crew now: {{tasks}}. Unblock it: answer what it waits for, give the item to someone else, or exclude it.
