@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 #[path = "support/story_history.rs"]
+#[expect(dead_code, reason = "the history builder is shared; this file uses its rounds only")]
 mod story_history;
 
 #[cfg(test)]
