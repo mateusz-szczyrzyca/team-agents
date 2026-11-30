@@ -163,8 +163,8 @@ async fn a_pending_answer_is_delivered_after_a_restart() {
     assert!(attempt.calls().contains("the answer"));
     assert_eq!(pending(&owner), Vec::<serde_json::Value>::new());
     assert_eq!(
-        serde_json::to_value(daemon.state()).unwrap()["pending_investigation_deliveries"],
-        serde_json::json!([])
+        daemon.state().pending_investigation_deliveries(),
+        &std::collections::BTreeSet::new()
     );
 }
 
