@@ -655,6 +655,62 @@ mod run_engine {
     }
 
     #[tokio::test]
+    async fn a_resumed_codex_run_leaves_the_readings_of_the_session_it_resumes() {
+        // The stream of `done` names THREAD, which is not the session the run resumes: the readings are those of RESUMED's file.
+        const THREAD: &str = "01a1aba7-2479-78e1-80a8-ac17afd18b33";
+        const RESUMED: &str = "ses-resumed-7";
+        const TOKEN_COUNT: &str = r#"{"timestamp":"2026-11-12T10:00:00Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","limit_name":null,"primary":{"used_percent":95.0,"window_minutes":10080,"resets_at":1796040000},"secondary":null,"credits":null,"plan_type":"prolite"}}}"#;
+        let codex_home = tempfile::tempdir().unwrap();
+        let day = codex_home.path().join("sessions").join("2026").join("11").join("12");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-11-12T10-00-00-{THREAD}.jsonl")),
+            TOKEN_COUNT.replace("95.0", "10.0"),
+        )
+        .unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-11-12T10-00-00-{RESUMED}.jsonl")),
+            TOKEN_COUNT,
+        )
+        .unwrap();
+        let env = env_for_codex_account(codex_home.path()).await;
+        let account = agent_core::config::AccountName::from_str("comp-codex").unwrap();
+        let mut job = env.job(
+            "done",
+            RunMode::Resume {
+                session_id: SessionId::from_str(RESUMED).unwrap(),
+            },
+        );
+        job.cli = CliKind::Codex;
+
+        let verdict = env
+            .engine
+            .run_held_as(
+                job,
+                Some(&account),
+                &CancellationToken::new(),
+                &agent_runtime::run::WatchdogHold::new(),
+            )
+            .await
+            .unwrap();
+
+        assert!(matches!(verdict, RunVerdict::Finished(_)), "{verdict:?}");
+        let readings = env.engine.take_readings();
+        assert_eq!(readings.len(), 1);
+        assert_eq!(
+            readings[0].readings,
+            vec![
+                agent_core::limit_reading::LimitReading::from_unix(
+                    agent_core::limit_reading::LimitWindow::SevenDay,
+                    0.95,
+                    1_796_040_000,
+                )
+                .unwrap()
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn a_claude_rejected_window_keeps_the_complete_result_evidence() {
         let env = env().await;
         let run = env.finished("rejected-window-fixture").await;

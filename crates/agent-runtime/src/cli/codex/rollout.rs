@@ -77,6 +77,11 @@ fn reading_of_window(window: &Value) -> Option<LimitReading> {
     LimitReading::from_unix(kind, raw.used_percent / 100.0, raw.resets_at).ok()
 }
 
+/// The `CODEX_HOME` a run sets in its environment, if it sets one.
+pub(crate) fn codex_home_of_env(_env: &BTreeMap<EnvName, String>) -> Option<PathBuf> {
+    None
+}
+
 /// The `CODEX_HOME` of a run: the one in its environment, else `.codex` under `home`.
 pub(crate) fn codex_home(env: &BTreeMap<EnvName, String>, home: &Path) -> PathBuf {
     env.iter()

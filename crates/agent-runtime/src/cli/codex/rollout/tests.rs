@@ -11,7 +11,7 @@ use agent_core::limit_reading::{LimitReading, LimitWindow};
 use serde_json::{Value, json};
 use time::{Date, Month};
 
-use super::{codex_home, readings_of_line, rollout_readings};
+use super::{codex_home, codex_home_of_env, readings_of_line, rollout_readings};
 
 /// 2026-11-30 12:00 UTC, in seconds since the Unix epoch.
 const NOON: i64 = 1_796_040_000;
@@ -195,6 +195,41 @@ fn a_session_file_six_days_old_is_found_and_nine_days_old_is_not() {
         vec![reading(LimitWindow::SevenDay, 0.40, NOON)]
     );
     assert_eq!(rollout_readings(dir.path(), &session("s-older"), today()), Vec::new());
+}
+
+#[test]
+fn a_session_file_seven_days_old_is_found_and_eight_days_old_is_not() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    write_rollout(
+        dir.path(),
+        &["2026", "11", "23"],
+        "rollout-2026-11-23T10-00-00-s-seven.jsonl",
+        &[token_count(&window(10_080, 30.0, NOON), &Value::Null)],
+    );
+    write_rollout(
+        dir.path(),
+        &["2026", "11", "22"],
+        "rollout-2026-11-22T10-00-00-s-eight.jsonl",
+        &[token_count(&window(10_080, 70.0, NOON), &Value::Null)],
+    );
+
+    assert_eq!(
+        rollout_readings(dir.path(), &session("s-seven"), today()),
+        vec![reading(LimitWindow::SevenDay, 0.30, NOON)]
+    );
+    assert_eq!(rollout_readings(dir.path(), &session("s-eight"), today()), Vec::new());
+}
+
+#[test]
+fn codex_home_of_env_is_the_env_value_and_none_without_one() {
+    let mut env = BTreeMap::new();
+    assert_eq!(codex_home_of_env(&env), None);
+
+    env.insert(
+        EnvName::from_str("CODEX_HOME").expect("a valid name"),
+        "/srv/codex".to_owned(),
+    );
+    assert_eq!(codex_home_of_env(&env), Some(PathBuf::from("/srv/codex")));
 }
 
 #[test]
