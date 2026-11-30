@@ -1554,6 +1554,40 @@ func (c CmdTeamReplaceCause) info() causeInfo { return cmdTeamReplaceCauses[c] }
 // String returns the cause name.
 func (c CmdTeamReplaceCause) String() string { return c.info().name }
 
+// ---------------------------------------------------------------- team-trade
+
+// CmdTeamTradeCause is a reason why the subcommand team-trade failed.
+type CmdTeamTradeCause int
+
+const (
+	CmdTeamTradeMissingArgument CmdTeamTradeCause = iota // either member name is empty [InvalidArgument]
+	CmdTeamTradeSameAgent                                // both names identify the same agent [InvalidArgument]
+	CmdTeamTradeNoSuchTeam                               // nonexistent or finished team [NotFound]
+	CmdTeamTradeNoSuchMember                             // either agent is not a member [NotFound]
+	CmdTeamTradeStorage                                  // the shared state or a file could not be read or written [Storage]
+)
+
+// CmdTeamTradeError is the error of the subcommand team-trade.
+type CmdTeamTradeError = OpError[CmdTeamTradeCause]
+
+// cmdTeamTradeCauses describes the CmdTeamTradeCause values (same order as the constants).
+var cmdTeamTradeCauses = [...]causeInfo{
+	{"MissingArgument", ClassInvalidArgument},
+	{"SameAgent", ClassInvalidArgument},
+	{"NoSuchTeam", ClassNotFound},
+	{"NoSuchMember", ClassNotFound},
+	{"Storage", ClassStorage},
+}
+
+// op implements opCause.
+func (CmdTeamTradeCause) op() string { return "team-trade" }
+
+// info implements opCause.
+func (c CmdTeamTradeCause) info() causeInfo { return cmdTeamTradeCauses[c] }
+
+// String returns the cause name.
+func (c CmdTeamTradeCause) String() string { return c.info().name }
+
 // ---------------------------------------------------------------- team-done
 
 // CmdTeamDoneCause is a reason why the subcommand team-done failed.

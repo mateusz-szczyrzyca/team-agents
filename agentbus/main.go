@@ -1642,7 +1642,7 @@ func main() {
   agentbus inv-next|inv-set|inv-get|inv-pending|inv-add   (used by the agent script)
   agentbus normalize --type claude|codex|gemini|opencode   (stdin: CLI stream, stdout: activity JSONL)
   agentbus team-list [--all] | notes --repo R [--section S] [-n 30] [--search Q]
-  agentbus team-create|team-set|team-add|team-replace|team-done|team-get|team-waiting   (used by the agent script)
+  agentbus team-create|team-set|team-add|team-replace|team-trade|team-done|team-get|team-waiting   (used by the agent script)
   agentbus round-size --repo DIR --base REF [--exclude PATTERNS] [--json]   size of a round's change
   agentbus node-request --url URL [--path PATH] [--get|--validate]   node HTTP transport
   agentbus node-checkout --repo NAME --base REF [--sha SHA] --repo-path NAME=PATH   resolve a node job base
@@ -1693,6 +1693,8 @@ func main() {
 		cmdTeamSet(os.Args[2:])
 	case "team-add":
 		cmdTeamAdd(os.Args[2:])
+	case "team-trade":
+		cmdTeamTrade(os.Args[2:])
 	case "team-replace":
 		cmdTeamReplace(os.Args[2:])
 	case "team-done":

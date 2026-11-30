@@ -1858,6 +1858,16 @@ A failed replacement restores membership, unread messages and receipt offsets to
 are rolled back under the bus lock before the next state load; internal `replacement-undo` backups do not change
 the state or message formats. The replacement lead can read the notice, and the moved member keeps its state.
 
+### `agentbus team-trade`
+
+`agentbus team-trade [--dir D] --team ID --a NAME --b NAME` exchanges two existing members' task,
+branch and worktree in one transaction. Member names, states, tiers, providers, board-seen revisions,
+message cursors, messages, the lead and the board stay with their original names. A message waking a
+sleeping member therefore wakes that member's new task. The command prints `TRADED a b` on stdout.
+Missing or finished teams and missing members exit with status 3; identical or empty agent names exit
+with status 2. Storage failures exit with status 8. The `members_traded` info log names `team`, `a`, `b`,
+`a_task` and `b_task`, with the tasks after the trade. Existing bus state and message formats are unchanged.
+
 ### `agentbus team-add`
 
 `agentbus team-add [--dir D] --team ID --agent NAME --member JSON` adds an agent to an open team as a new member
