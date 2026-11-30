@@ -114,6 +114,11 @@ impl Owner {
     }
 
     /// Renders the persisted notice and sends it to the requester's current holder.
+    ///
+    /// # Errors
+    /// Returns [`OwnerError::Variable`] for invalid prompt variables,
+    /// [`OwnerError::TeamText`] if rendering fails, [`OwnerError::Name`] if the
+    /// current recipient's agent name is invalid, or [`OwnerError::Bus`] if sending fails.
     async fn send_pending_investigation_delivery(
         &mut self,
         pending: &PendingInvestigationDelivery,
