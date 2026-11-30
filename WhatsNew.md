@@ -15,6 +15,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent-web] The rounds page `/rounds` lists every round of the teams: open rounds first, then the closed ones, newest first, fifty to a page (`/rounds?page=2`). A row shows the round, its item, team, holder, start, duration, pull request and outcome.
 - [agent-web] The round page `/round/<id>` shows the facts of one round, with links to its team, and its story as `agent log --round` prints it. An unknown round is a 404.
 
+## agent-core 0.178.0 — 30.11.2026 — PR #456
+
+### Enhancements
+- [agent-core] The task list reads an indented `Share: TEXT` line inside an item as one share of that item.
+
 ## agent 0.186.0 — 30.11.2026 — PR #455
 
 ### Bug fixes
