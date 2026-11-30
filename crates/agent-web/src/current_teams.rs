@@ -177,11 +177,28 @@ pub(crate) async fn block(home: &agent_runtime::store::Home, state: &agent_core:
 }
 
 /// The solo task, or the uniquely assigned current holder; never a historical round participant.
-fn holder<'a>(team: &'a Team, _round: &Round) -> Option<&'a Member> {
-    if let Some((agent_core::kinds::Role::Solo, member)) = team.crew().roster().into_iter().next() {
+fn holder<'a>(team: &'a Team, round: &Round) -> Option<&'a Member> {
+    let roster = team.crew().roster();
+    if let Some((agent_core::kinds::Role::Solo, member)) = roster.first() {
         return Some(member);
     }
-    None
+    let assignee = team
+        .part_assignments()
+        .get(round.id())
+        .or_else(|| match team.item(round.item()?)?.phase() {
+            ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. } => Some(assignee),
+            ItemPhase::Pending | ItemPhase::InReview { .. } | ItemPhase::Approved { .. } | ItemPhase::Done { .. } => {
+                None
+            }
+        })?;
+    let mut candidates = roster
+        .into_iter()
+        .map(|(_, member)| member)
+        .filter(|member| member.agent().agent_name() == *assignee);
+    match (candidates.next(), candidates.next()) {
+        (Some(member), None) => Some(member),
+        (None, _) | (Some(_), Some(_)) => None,
+    }
 }
 
 /// Plans are optional snapshots outside the daemon cache, bounded like the existing task-list parser.
