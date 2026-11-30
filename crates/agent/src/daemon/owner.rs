@@ -16,6 +16,7 @@ mod add;
 mod answers;
 mod bound;
 mod briefing;
+mod bus_records;
 mod checkpoint;
 mod commit_reminder;
 mod context_reminder;
@@ -635,6 +636,8 @@ pub(super) struct Owner {
     agent_waits: HashSet<TaskId>,
     /// Investigation messages already warned about during this daemon lifetime.
     warned_investigation_deliveries: HashSet<(TeamId, std::num::NonZeroU32)>,
+    /// Pending replacements already warned about during this daemon lifetime.
+    warned_team_replaces: BTreeSet<agent_core::state::PendingTeamReplace>,
     /// The queued tasks that wait for their account to have room for another run; the wait is logged once per task, apart
     /// from the wait for the agent.
     account_waits: HashSet<TaskId>,
@@ -832,6 +835,7 @@ impl Owner {
             in_flight: HashSet::new(),
             agent_waits: HashSet::new(),
             warned_investigation_deliveries: HashSet::new(),
+            warned_team_replaces: BTreeSet::new(),
             account_waits: HashSet::new(),
             cancels: HashMap::new(),
             halts: HashMap::new(),
@@ -1076,6 +1080,22 @@ impl Owner {
         self.request_recovery = owned_request::RequestRecovery::Pending;
         self.retry_owned_recovery().await?;
         self.recover_plan_checks().await?;
+        self.try_pending_team_replaces().await?;
+        let open_teams: Vec<_> = self
+            .parts
+            .state
+            .teams()
+            .iter()
+            .filter(|team| !super::team::is_finished(team))
+            .map(|team| team.id().clone())
+            .collect();
+        for team in open_teams {
+            if let Err(error) = self.trade_bus_records(&team).await {
+                tracing::warn!(event = LogEvent::BusDown.as_str(), team = %team,
+                    operation = "team_trade", error = %error_chain(&error),
+                    "cannot reconcile bus task bindings at startup");
+            }
+        }
         Ok(())
     }
 
@@ -1252,11 +1272,25 @@ impl Owner {
             let team = &pending_replace.team;
             let from = &pending_replace.from;
             let to = &pending_replace.to;
+            if self
+                .parts
+                .state
+                .team(team)
+                .is_some_and(|team| bus_records::is_trade(team, from, to))
+            {
+                self.parts.state.remove_pending_team_replace(team, from, to);
+                self.warned_team_replaces.remove(pending_replace);
+                continue;
+            }
             match self.replace_team_member(team, from, to).await {
                 Ok(()) => {
                     self.parts.state.remove_pending_team_replace(team, from, to);
+                    self.warned_team_replaces.remove(pending_replace);
                 }
                 Err(error) => {
+                    if !self.warned_team_replaces.insert(pending_replace.clone()) {
+                        continue;
+                    }
                     tracing::warn!(
                         event = LogEvent::BusDown.as_str(),
                         team = %team,
@@ -4160,6 +4194,7 @@ fn queue_legacy_team_replaces(state: &mut agent_core::state::State) {
                     role,
                     agent_core::kinds::Role::Coordinator | agent_core::kinds::Role::Member
                 ) && member.bus_agent() != member.agent()
+                    && !bus_records::is_trade(team, &member.bus_agent().agent_name(), &member.agent().agent_name())
                 {
                     Some((
                         team.id().clone(),

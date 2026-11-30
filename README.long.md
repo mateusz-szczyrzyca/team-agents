@@ -634,8 +634,15 @@ Each affected task continues in a new session briefed with reason `shift`. Shift
 `[replacement] replacements` allowance. They record history decision `shift` and log `task_handed_over` with
 `reason = "shift"` for each task. `agent status` shows a lead's progress, for example `shift: 1h40m of 2h worked`.
 
-The history upgrades to schema 38 for `shift_no_free_agent`, preserving existing log IDs, links, search entries
-and cursors. Older daemons refuse this upgraded history; keep a backup before upgrading if you need to go back.
+Before claiming the new lead, the daemon swaps both agents' bus task records together, so messages wake
+the task each agent now holds. Startup also repairs exact crossed pairs left by older daemons. Other bus
+differences are left alone. Trades do not queue member replacements; old pending replacements between current
+holders are removed. A refused replacement warns once per pending entry until restart and is retried on later ticks.
+Each successful repair logs `members_traded` at `info` with `team`, `a` and `b`.
+
+History schema 41 admits `members_traded` alongside `shift_no_free_agent`, preserving existing log IDs,
+links, search entries and cursors. Older daemons refuse the upgraded history; keep a backup before upgrading
+if you need to go back.
 
 The optional `lead_worked_secs` task field defaults to zero when loading older states and is omitted when zero.
 A holder session may record reason `shift`, also used for the briefing and history decision. Older daemons
