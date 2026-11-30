@@ -8,8 +8,16 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+agent-core.workspace = true
+agent-runtime.workspace = true
+axum.workspace = true
 clap.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["net"] }
+
+[dev-dependencies]
+reqwest.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
