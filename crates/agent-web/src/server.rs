@@ -1,8 +1,9 @@
 //! Read-only HTTP routes for the dashboard.
 
 use axum::Router;
-use axum::http::StatusCode;
-use axum::response::Html as ResponseHtml;
+use axum::extract::Path;
+use axum::http::{StatusCode, header};
+use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::get;
 
 use crate::html::Html;
@@ -41,18 +42,52 @@ const ICONS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" hidden>
 pub fn router() -> Router {
     Router::new()
         .route("/", get(async || ResponseHtml(layout(None))))
-        .fallback(async || {
-            (
-                StatusCode::NOT_FOUND,
-                ResponseHtml(layout(Some("This page comes in a later item"))),
-            )
-        })
+        .route("/static/{file}", get(static_file))
+        .fallback(not_found)
+}
+
+async fn not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        ResponseHtml(layout(Some("This page comes in a later item"))),
+    )
+        .into_response()
+}
+
+async fn static_file(Path(file): Path<String>) -> Response {
+    let (content_type, bytes): (&str, &[u8]) = match file.as_str() {
+        "htmx.min.js" => ("text/javascript", include_bytes!("../static/htmx.min.js")),
+        "sse.js" => ("text/javascript", include_bytes!("../static/sse.js")),
+        "app.css" => ("text/css", include_bytes!("../static/app.css")),
+        _ => return not_found().await,
+    };
+    (
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "max-age=86400"),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+fn asset_url(html: &mut Html, file: &str) {
+    html.raw("/static/").attr(file).raw("?v=").attr(crate::VERSION);
 }
 
 fn layout(message: Option<&str>) -> String {
     let mut html = Html::new();
     html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>")
-        .text("Agent dashboard").raw("</title></head><body>").raw(ICONS)
+        .text("Agent dashboard").raw("</title><link rel=\"stylesheet\" href=\"");
+    asset_url(&mut html, "app.css");
+    html.raw("\">");
+    for file in ["htmx.min.js", "sse.js"] {
+        html.raw("<script defer src=\"");
+        asset_url(&mut html, file);
+        html.raw("\"></script>");
+    }
+    html.raw("</head><body>")
+        .raw(ICONS)
         .raw("<nav aria-label=\"Main navigation\">");
     for (path, label, icon) in MENU {
         html.raw("<a data-page=\"").attr(path).raw("\" href=\"").attr(path)
