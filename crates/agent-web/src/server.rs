@@ -5,12 +5,15 @@ use std::net::SocketAddr;
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
 use axum::Router;
-use axum::extract::Path;
+use axum::extract::{Path, RawQuery, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::get;
 
+use crate::clock::{machine_zone, page_clock};
 use crate::html::Html;
+use crate::rounds::{PAGE_SIZE, rounds_page_at};
+use crate::state_view::{StateReadError, read_state};
 
 /// Why the dashboard could not start or continue serving.
 #[derive(Debug, thiserror::Error)]
@@ -53,7 +56,7 @@ pub async fn serve(home: &Home) -> Result<(), ServeError> {
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(|source| ServeError::Bind { address, source })?;
-    axum::serve(listener, router())
+    axum::serve(listener, router_with_home(home.clone()))
         .await
         .map_err(|source| ServeError::Serve { address, source })
 }
@@ -97,8 +100,53 @@ pub fn router() -> Router {
 }
 
 /// Builds the dashboard routes; the pages that read the state of `home` are served from it.
-pub fn router_with_home(_home: Home) -> Router {
-    router()
+pub fn router_with_home(home: Home) -> Router {
+    Router::new()
+        .route("/", get(async || ResponseHtml(layout(None))))
+        .route("/static/{file}", get(async |path| static_file(path)))
+        .route("/rounds", get(rounds_route))
+        .fallback(async || not_found())
+        .with_state(home)
+}
+
+/// The rounds list: the page of the state of `home` that the query asks for.
+async fn rounds_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Response {
+    let page = page_number(query.as_deref());
+    match read_state(&home).await {
+        Ok(state) => {
+            let mut html = Html::new();
+            html.raw("<h1>").text("Rounds").raw("</h1>");
+            html.trusted(&rounds_page_at(&state, machine_zone(), page_clock(), page, PAGE_SIZE));
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+        }
+        Err(error) => state_unavailable(&error),
+    }
+}
+
+/// The page that says the state cannot be read; the error's text names no path and no value of the state.
+fn state_unavailable(error: &StateReadError) -> Response {
+    let mut html = Html::new();
+    html.raw("<p>")
+        .text("The state of the harness cannot be read: ")
+        .text(&error.to_string())
+        .raw("</p>");
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        ResponseHtml(layout_with(&html.finish())),
+    )
+        .into_response()
+}
+
+/// The page asked for by the query string `page=N`. A page is counted from one: a missing or non-numeric value, or
+/// zero, is the first page.
+fn page_number(query: Option<&str>) -> usize {
+    query
+        .unwrap_or_default()
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("page="))
+        .and_then(|number| number.parse::<usize>().ok())
+        .unwrap_or(1)
+        .max(1)
 }
 
 fn not_found() -> Response {
@@ -133,6 +181,15 @@ fn asset_url(html: &mut Html, file: &str) {
 
 fn layout(message: Option<&str>) -> String {
     let mut html = Html::new();
+    if let Some(message) = message {
+        html.raw("<p>").text(message).raw("</p>");
+    }
+    layout_with(&html.finish())
+}
+
+/// The dashboard page around `body`, which is trusted markup built by the pages.
+fn layout_with(body: &str) -> String {
+    let mut html = Html::new();
     html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>")
         .text("Agent dashboard").raw("</title><link rel=\"stylesheet\" href=\"");
     asset_url(&mut html, "app.css");
@@ -160,9 +217,7 @@ fn layout(message: Option<&str>) -> String {
         html.raw("</a>");
     }
     html.raw("</nav><main id=\"dashboard\">");
-    if let Some(message) = message {
-        html.raw("<p>").text(message).raw("</p>");
-    }
+    html.trusted(body);
     html.raw("</main></body></html>");
     html.finish()
 }

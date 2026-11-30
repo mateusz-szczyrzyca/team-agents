@@ -34,6 +34,12 @@ impl Html {
         self.output
     }
 
+    /// Appends markup that an earlier builder assembled: its values were escaped when they went in.
+    pub(crate) fn trusted(&mut self, markup: &str) -> &mut Self {
+        self.output.push_str(markup);
+        self
+    }
+
     /// Appends trusted markup; dynamic values must use text or attr instead.
     pub(crate) fn raw(&mut self, markup: &'static str) -> &mut Self {
         self.output.push_str(markup);

@@ -27,14 +27,10 @@ fn listed(body: &str) -> Vec<&str> {
         .collect()
 }
 
-/// The table row of `round` on a page.
+/// The table row of `round` on a page; empty when the page has no such row, which the assertions then report.
 fn row_of<'a>(body: &'a str, round: &str) -> &'a str {
-    let start = body
-        .find(&format!("data-round=\"{round}\""))
-        .expect("the round has a row");
-    let rest = &body[start..];
-    let end = rest.find("</tr>").expect("a row ends");
-    &rest[..end]
+    let marker = format!("data-round=\"{round}\"");
+    body.split("<tr").find(|row| row.contains(&marker)).unwrap_or("")
 }
 
 #[test]
