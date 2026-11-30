@@ -98,3 +98,11 @@ check-generated:
 	mkdir -p build
 	cd tools/errgen && go run . -spec ../../agentbus/errors.json -out ../../build/errors_gen.go
 	cmp -s build/errors_gen.go agentbus/errors_gen.go || { echo "agentbus/errors_gen.go is out of date: run make generate"; exit 1; }
+
+# Browser contracts and screenshots; only the host's Node >=22 and chromium, no npm packages.
+.PHONY: web-e2e
+web-e2e:
+	@command -v node >/dev/null || { echo "missing prerequisite: node >= 22" >&2; exit 75; }
+	@command -v chromium >/dev/null || { echo "missing prerequisite: chromium" >&2; exit 75; }
+	@node -e 'if (Number(process.versions.node.split(".")[0]) < 22) { console.error("missing prerequisite: node >= 22"); process.exitCode = 75; }'
+	@$(TEST_LOCK) sh -ec 'cargo build -p agent-web --locked; node tools/web-e2e/e2e.mjs'
