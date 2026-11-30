@@ -11,7 +11,9 @@ use agent_runtime::store::StoreError;
 use tokio::sync::mpsc;
 
 use super::*;
+use crate::daemon::owner::OwnerError;
 use crate::daemon::owner::fixture::Daemon;
+use crate::daemon::owner::rounds::PublishError;
 use crate::daemon::owner::rounds::rig::{ONE, Rig, investigator, normal};
 use crate::fixtures::at;
 
@@ -187,10 +189,19 @@ async fn merge_refusal_notifies_the_human_even_if_saving_state_fails() {
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
 
-    let result = owner
+    let Err(err) = owner
         .decide_merge_refusal(&about, &head, MergeRefusalKind::Other, &key, &error)
-        .await;
-    assert!(result.is_err());
+        .await
+    else {
+        panic!("state save should fail");
+    };
+    let PublishError::Owner(owner_err) = err else {
+        panic!("expected PublishError::Owner, got {err:?}");
+    };
+    let OwnerError::Store(StoreError::Replace { path: failed_path, .. }) = *owner_err else {
+        panic!("expected OwnerError::Store(StoreError::Replace), got {owner_err:?}");
+    };
+    assert_eq!(failed_path, path);
 
     let notice = deliveries.try_recv().expect("human delivery was sent");
     assert!(notice.notification.body().contains("could not be merged"));
