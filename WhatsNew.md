@@ -14,7 +14,13 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Bug fixes
 - [agent] `agent status <task>`, `agent swap <task> <agent>`, `agent renew|stop|pause|say|resume <task>` no longer call a pool worker's task non-existent while its request is served. The answer is now "<task> is a worker's task (request H1 of claude-1): see `agent status --running`"; the exit code is the same.
 
-## agent 0.189.0 — 30.11.2026
+## agent-core 0.180.0 — 30.11.2026 — PR #461
+
+### Enhancements
+- [agent-core] A team's state records each share of its items' `Share:` lines as waiting, given, answered, returned or dropped, and moves it only along the allowed transitions. Nothing is handed to members yet.
+- [agent-core] **Action:** a state with shares cannot be read by an older version of `agent`; keep a backup of the state file before a downgrade. A state without shares reads as before.
+
+## agent 0.189.0 — 30.11.2026 — PR #464
 
 ### Bug fixes
 - [agent] A worker's request that ended `done` no longer leaves its job to be looked at for ever. Before, after a restart of the daemon the finished job came back and, with its worktree gone, logged a `git_call_failed` (`checkpoint_look`) warning every minute. Now the job ends with a `run_ended` checkpoint when the workspace is released, and a job whose worktree is gone is dropped at its next look with one `checkpoint_failed` warning.
