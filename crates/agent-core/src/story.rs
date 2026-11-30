@@ -144,7 +144,7 @@ pub fn render_with_facts(
     if chosen.is_empty() {
         return String::new();
     }
-    text::render(&chosen, selection, options, zone, &facts.usage)
+    text::render(&chosen, selection, options, zone, facts)
 }
 
 /// The line that tells the usage of `run`: each part its CLI told, "not told" for a part it did not tell and for all
