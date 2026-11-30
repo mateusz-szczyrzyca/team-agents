@@ -77,6 +77,31 @@ fn patient(rig: &Rig) {
     .unwrap();
 }
 
+/// How long a team may sleep in the tests that need the crew to have settled before a member is told how it stands.
+const MAY_SLEEP_MINUTES: i64 = 30;
+
+/// Lets a team sleep `MAY_SLEEP_MINUTES` before a member is acted on, so that the test, not the speed of the clock,
+/// decides when it is.
+fn may_sleep_long(rig: &Rig) {
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    assert!(config.contains("asleep_minutes = 1\n"), "{config}");
+    std::fs::write(
+        rig.home.config_file(),
+        config.replace(
+            "asleep_minutes = 1\n",
+            &format!("asleep_minutes = {MAY_SLEEP_MINUTES}\n"),
+        ),
+    )
+    .unwrap();
+}
+
+/// Lets the clock of the rig run on by `MAY_SLEEP_MINUTES`, a second at a reading.
+fn let_a_sleep_pass(rig: &Rig) {
+    for _ in 0..(MAY_SLEEP_MINUTES * 60) {
+        rig.clock_of().now();
+    }
+}
+
 /// A team of a lead that works and two members of the given scenarios, each with an item of its own, and the reviewers
 /// that say nothing; a team may sleep one minute.
 async fn crew(first: &'static str, second: &'static str) -> Rig {
@@ -113,7 +138,11 @@ async fn started(rig: &mut Rig) -> (TeamId, Vec<TaskId>) {
 #[tokio::test]
 async fn two_members_that_sleep_with_their_items_while_the_lead_works_are_each_told_once() {
     let mut rig = crew("sleep", "sleep").await;
+    may_sleep_long(&rig);
     let (_, tasks) = started(&mut rig).await;
+    rig.status_is(&tasks[1], TaskStatus::Waiting).await;
+    rig.status_is(&tasks[2], TaskStatus::Waiting).await;
+    let_a_sleep_pass(&rig);
 
     let first = message_to(&rig, "claude-1", MEMBER_TOLD).await;
     let second = message_to(&rig, "claude-2", MEMBER_TOLD).await;
@@ -142,8 +171,11 @@ async fn two_members_that_sleep_with_their_items_while_the_lead_works_are_each_t
 #[tokio::test]
 async fn a_member_that_waits_for_a_failed_member_is_told_it_failed() {
     let mut rig = crew("sleep", "fail").await;
+    may_sleep_long(&rig);
     let (_, tasks) = started(&mut rig).await;
     rig.status_is(&tasks[2], TaskStatus::Failed).await;
+    rig.status_is(&tasks[1], TaskStatus::Waiting).await;
+    let_a_sleep_pass(&rig);
 
     let told_to_wait = message_to(&rig, "claude-1", MEMBER_TOLD).await;
     rig.stop().await.unwrap();
