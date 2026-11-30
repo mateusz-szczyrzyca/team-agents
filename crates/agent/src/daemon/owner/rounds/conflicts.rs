@@ -1163,7 +1163,7 @@ impl Owner {
             Ok(())
         })?;
         let key = (team.clone(), number);
-        self.watch.refused.remove(&key);
+        self.parts.state.escalations_mut().clear_refused(team, number);
         self.watch.polled.remove(&key);
         Ok(())
     }

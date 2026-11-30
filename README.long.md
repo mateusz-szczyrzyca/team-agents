@@ -735,7 +735,7 @@ Decisions appear in history as `split_decision` and, at debug log level, as `dec
 is answered, not dropped: it is recorded in the log and in the history as a correction with its reason, the coordinator is
 sent a text of the catalog on the bus that says what was refused, why and what to do instead (deliver the part of its round;
 what does not fit is described for a task of its own), and it is woken for it, with no question to you. The status the run ended with is acted on as before, and a coordinator that repeats the
-line is told as many times as a proposal is corrected (`[split] corrections`, and at least once); after that only its own status counts. Every refusal is in the log (`request_refused`) and the history. Only `SPLIT:` and an
+line is told as many times as a proposal is corrected (`[split] corrections`, and at least once); after that only its own status counts. The count survives a restart of the daemon. Every refusal is in the log (`request_refused`) and the history. Only `SPLIT:` and an
 item number is a submission. Requested tiers are retained;
 items and parts are assigned only to agents meeting their minimum tier. When none fits, the harness writes one
 questions file for the lead and keeps the item waiting. An answer goes to the lead without permitting a lower-tier
@@ -1189,7 +1189,13 @@ the direct human fallback. With `conflict_passes = 0`, you are told at once rega
 a pass from the budget; successful publication accounts for the pass once, surviving daemon restarts. Exhausted
 split rounds whose resolutions were never published resume merge attempts automatically once gated work is ready.
 
-A merge GitHub refuses with 409 "Head branch was modified" is retried automatically at the next look (up to three times in a row for the same pull request) after reading the fresh head from GitHub, without notifying you or marking the pull request refused. On the third refusal in a row, you are told and the pull request is marked refused, as for any other non-conflict refusal.
+A merge GitHub refuses with 409 "Head branch was modified" is retried automatically at the next look (up to three times in a row for the same pull request) after reading the fresh head from GitHub, without notifying you or marking the pull request refused. On the third refusal in a row, you are told and the pull request is marked refused, as for any other non-conflict refusal. The count survives a restart of the daemon. A refused merge remains refused after a restart.
+
+A lead whose gate keeps failing is sent back at most three times before the human is told and the lead is held.
+The count survives a restart of the daemon. The hold also survives a restart.
+
+A team that sleeps with unfinished work has its lead woken at most twice before the human is told.
+The count survives a restart of the daemon.
 
 When a branch cannot be published to GitHub (push failure or pull request error), the harness retries with backoff below
 `[publish] tries` (default 3), tells the lead once when the limit is reached so it can fix the issue, and
@@ -1534,9 +1540,8 @@ it as `Error 75` and exits with 2 itself.
 
 ### Compatibility and upgrades
 
-The optional `escalations` state field (agent-core 0.174.0) can retain gate send-backs and human holds,
-split refusals, asleep-team wake counts and merge refusals. This release supplies the state model; daemon
-integration follows separately. Schema 15 stays unchanged: older state files load with empty escalations,
+The optional `escalations` state field (agent-core 0.174.0) retains gate send-backs and human holds,
+split refusals, asleep-team wake counts and merge refusals across daemon restarts. Schema 15 stays unchanged: older state files load with empty escalations,
 and a state without counters or holds is written byte for byte as before. While any counter or hold remains,
 `state.json` includes `escalations`, and an older daemon refuses the unknown field, just as with `commit_cuts`.
 See [the field's format](docs/state.md#escalations-optional-absent-in-a-state-written-before-agent-core-01740).
