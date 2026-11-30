@@ -12,6 +12,7 @@ mod account_queue_tests;
 #[cfg(test)]
 mod account_run_tests;
 mod accounts;
+mod add;
 mod answers;
 mod bound;
 mod briefing;
@@ -3381,6 +3382,7 @@ impl Owner {
                         Command::Say(request) => self.say_request(&client, request).await?,
                         Command::Remove(request) => self.remove_reply(&client, request).await?,
                         Command::Swap(request) => self.swap_request(&client, request).await?,
+                        Command::Add(request) => self.add_request(request).await?,
                         other => self.answer(&other),
                     };
                     if let Err(ref failure) = answer {

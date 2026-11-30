@@ -10,6 +10,8 @@ mod close;
 mod form;
 mod jobs;
 mod prompts;
+
+pub(in crate::daemon) use form::cli_of;
 mod react;
 mod shared;
 #[cfg(test)]

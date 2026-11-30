@@ -960,6 +960,10 @@ mod takeover_tests;
 mod swap_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/add.rs"]
+mod add_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/shift.rs"]
 mod shift_tests;
 

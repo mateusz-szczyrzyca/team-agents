@@ -3,7 +3,7 @@
 use agent_core::cli::ActivityEvent;
 use agent_core::decide::ladder::Trouble;
 use agent_core::history::HistoryEvent;
-use agent_core::ids::TeamId;
+use agent_core::ids::{AgentName, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::protocol::{Client, ControlAction, Failure, FailureKind, Reply, SwapRefusal, SwapRequest, Target};
 use agent_core::state::{Choice, Timestamp};
@@ -14,6 +14,26 @@ use super::{Owner, OwnerError};
 use crate::daemon::control::Halt;
 
 impl Owner {
+    /// The task of `agent` that has a run going in any team, if there is one: a run in progress, a current run, or a
+    /// run the daemon has in flight. `agent swap` and `agent add` refuse an agent that has one.
+    pub(super) fn running_task_of(&self, agent: &AgentName) -> Option<TaskId> {
+        self.parts
+            .state
+            .teams()
+            .iter()
+            .flat_map(|team| {
+                let crew = team.crew().roster().into_iter().map(|(_, m)| m);
+                crew.chain(team.reviewers())
+            })
+            .find(|m| {
+                m.agent().name() == agent.as_str()
+                    && (m.status() == TaskStatus::Running
+                        || m.current_run().is_some()
+                        || self.in_flight.contains(m.task()))
+            })
+            .map(|m| m.task().clone())
+    }
+
     /// Validates a swap request against configuration and current state, returning the task's
     /// [`TeamId`] on success or the refusal [`Failure`].
     fn check_swap_refusal(&self, request: &SwapRequest) -> Result<TeamId, Failure> {
@@ -90,23 +110,7 @@ impl Owner {
         }
 
         // Target agent has a run going in another task.
-        let in_run = self
-            .parts
-            .state
-            .teams()
-            .iter()
-            .flat_map(|team| {
-                let crew = team.crew().roster().into_iter().map(|(_, m)| m);
-                crew.chain(team.reviewers())
-            })
-            .find(|m| {
-                m.agent().name() == request.agent.as_str()
-                    && (m.status() == TaskStatus::Running
-                        || m.current_run().is_some()
-                        || self.in_flight.contains(m.task()))
-            })
-            .map(|m| m.task().clone());
-        if let Some(task) = in_run {
+        if let Some(task) = self.running_task_of(&request.agent) {
             return Err(SwapRefusal::InRun {
                 agent: request.agent.clone(),
                 task,
