@@ -18,21 +18,37 @@ fn utc() -> Zone {
 
 #[test]
 fn a_moment_of_the_same_local_day_as_now_shows_the_clock_only() {
-    let text = shown(utc(), moment("2026-11-30T09:15:07Z"), Some(moment("2026-11-30T20:00:00Z")));
+    let text = shown(
+        utc(),
+        moment("2026-11-30T09:15:07Z"),
+        Some(moment("2026-11-30T20:00:00Z")),
+    );
     assert_eq!(text, "09:15:07");
 }
 
 #[test]
 fn a_moment_of_another_day_shows_the_full_date_and_time() {
-    let text = shown(utc(), moment("2026-11-29T23:59:59Z"), Some(moment("2026-11-30T00:00:01Z")));
+    let text = shown(
+        utc(),
+        moment("2026-11-29T23:59:59Z"),
+        Some(moment("2026-11-30T00:00:01Z")),
+    );
     assert_eq!(text, "2026-11-29 23:59:59");
 }
 
 #[test]
 fn midnight_of_today_shows_the_clock_and_midnight_of_the_next_day_shows_the_date() {
-    let today = shown(utc(), moment("2026-11-30T00:00:00Z"), Some(moment("2026-11-30T00:00:01Z")));
+    let today = shown(
+        utc(),
+        moment("2026-11-30T00:00:00Z"),
+        Some(moment("2026-11-30T00:00:01Z")),
+    );
     assert_eq!(today, "00:00:00");
-    let next = shown(utc(), moment("2026-12-01T00:00:00Z"), Some(moment("2026-11-30T23:59:59Z")));
+    let next = shown(
+        utc(),
+        moment("2026-12-01T00:00:00Z"),
+        Some(moment("2026-11-30T23:59:59Z")),
+    );
     assert_eq!(next, "2026-12-01 00:00:00");
 }
 
