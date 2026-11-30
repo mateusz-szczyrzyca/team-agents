@@ -35,11 +35,11 @@ pub struct Sleeper<'a> {
     pub open_delegation: bool,
     /// How long ago the member's last run ended.
     pub quiet_for: Duration,
-    /// How long a task may sleep (`[watchdog] asleep_minutes`) before it is acted on.
-    pub may_sleep: Duration,
-    /// How many steps were already taken for this member's stretch of sleep.
+    /// How many steps were already taken for this member's stretch of sleep. The first two steps need `team.may_sleep` of
+    /// quiet since the member's last run ended, the human one more.
     pub steps_taken: u32,
-    /// The member's team at the same look, for the whole-team watch to take precedence.
+    /// The member's team at the same look, for the whole-team watch to take precedence; its `may_sleep`
+    /// (`[watchdog] asleep_minutes`) is how long a task may sleep before it is acted on.
     pub team: Team<'a>,
 }
 
@@ -62,11 +62,15 @@ pub fn stuck_step(sleeper: &Sleeper<'_>) -> StuckStep {
     if !is_stuck(sleeper) {
         return StuckStep::Nothing;
     }
+    // The member's run ends again when it is woken, so the second step needs one limit of quiet since then. Telling the
+    // lead does not wake the member: the human is told one more limit later, when the lead had time to act.
+    let may_sleep = sleeper.team.may_sleep;
     match sleeper.steps_taken {
         0 => StuckStep::WakeMember,
         1 => StuckStep::TellLead,
         // The human is told at every look from then on; announcing it once is the caller's.
-        _ => StuckStep::TellHuman,
+        _ if sleeper.quiet_for >= may_sleep.saturating_mul(2) => StuckStep::TellHuman,
+        _ => StuckStep::Nothing,
     }
 }
 
@@ -84,7 +88,7 @@ fn is_stuck(sleeper: &Sleeper<'_>) -> bool {
         && sleeper.has_item
         && !sleeper.open_investigation
         && !sleeper.open_delegation
-        && sleeper.quiet_for >= sleeper.may_sleep
+        && sleeper.quiet_for >= sleeper.team.may_sleep
         && asleep_step(&sleeper.team) == AsleepStep::Nothing
 }
 
