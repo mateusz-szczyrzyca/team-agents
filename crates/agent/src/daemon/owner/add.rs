@@ -338,13 +338,13 @@ async fn create_worktree(
             ));
         }
         if !had_branch {
-            let now_has_branch = git
-                .branch_tip(branch)
-                .await
-                .map_err(|error| failed(error_chain(&error)))?
-                .is_some();
-            if now_has_branch && let Err(error) = git.branch_delete(branch, DeleteMode::Force).await {
-                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), error = %error_chain(&error), "cannot delete branch after failed creation");
+            let branch_err = match git.branch_tip(branch).await {
+                Ok(Some(_)) => git.branch_delete(branch, DeleteMode::Force).await.err(),
+                Ok(None) => None,
+                Err(error) => Some(error),
+            };
+            if let Some(error) = branch_err {
+                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), error = %error_chain(&error), "cannot clean up branch after failed creation");
                 let branch_err = format!("branch {}: {}", branch, error_chain(&error));
                 cleanup = Some(match cleanup {
                     Some(prev) => format!("{prev}; {branch_err}"),
