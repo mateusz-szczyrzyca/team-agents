@@ -9,14 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-web 0.109.0 — 30.11.2026
+## agent-web 0.109.0 — 30.11.2026 — PR #446
 
 ### New features
-- [agent-web] `agent-web serve` starts the read-only dashboard with its navigation menu; pages and live views follow in later items. Static assets are bundled, so no CDN is needed.
+- [agent-web] `agent-web serve` starts the read-only dashboard with its navigation menu; the menu's pages are placeholders in this version. Static assets are bundled, so no CDN is needed.
 
 ### Configuration
 - [agent-web] changed: `[web] listen` (default `127.0.0.1:8787`) — now selects the dashboard server's loopback address and nonzero port.
-- [agent-web] changed: `[web] allowed_logins` (default `[]`) — reserved for a later login check; this first version answers every request regardless of the list.
+- [agent-web] changed: `[web] allowed_logins` (default `[]`) — not checked in this version: the dashboard answers every request regardless of the list.
 
 ## agent-core 0.176.0 — 30.11.2026 — PR #443
 
