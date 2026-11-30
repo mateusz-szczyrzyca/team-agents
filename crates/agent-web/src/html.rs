@@ -34,7 +34,8 @@ impl Html {
         self.output
     }
 
-    /// Appends markup that an earlier builder assembled: its values were escaped when they went in.
+    /// Appends markup that another builder finished; every value in it went through [`Html::text`] or
+    /// [`Html::attr`], so it is not escaped again.
     pub(crate) fn trusted(&mut self, markup: &str) -> &mut Self {
         self.output.push_str(markup);
         self

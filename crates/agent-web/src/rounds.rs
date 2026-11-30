@@ -56,7 +56,7 @@ pub(crate) fn rounds_page_at(
     if all.is_empty() {
         html.raw("<p id=\"rounds-empty\">").text("No rounds yet.").raw("</p>");
     } else {
-        html.raw("<table id=\"rounds\"><thead><tr><th>Round</th><th>Item</th><th>Team</th><th>Holder</th><th>Start</th><th>Duration</th><th>PR</th><th>Outcome</th></tr></thead><tbody>");
+        html.raw("<table id=\"rounds-table\"><thead><tr><th>Round</th><th>Item</th><th>Team</th><th>Holder</th><th>Start</th><th>Duration</th><th>PR</th><th>Outcome</th></tr></thead><tbody>");
         for entry in all.iter().skip(start).take(per_page) {
             row(&mut html, entry, zone, now);
         }
