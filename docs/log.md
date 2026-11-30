@@ -441,3 +441,4 @@ that were shown to the agent. These events are recorded in both the daemon's std
 | Event | Level | Meaning |
 |---|---|---|
 | `shift_no_free_agent` | `info` | A lead task reached its shift boundary but no eligible replacement agent was free; logged once per shift with `task`, `holder` and `worked_minutes`. |
+| `members_traded` | `info` | The daemon repaired an exact crossed pair at a shift or startup. Fields: `team`, `a`, `b`. The bus also logs its transaction with the resulting task IDs, as described above. |
