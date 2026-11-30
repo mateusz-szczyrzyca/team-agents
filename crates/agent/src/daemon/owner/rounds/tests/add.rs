@@ -1022,3 +1022,171 @@ async fn an_investigator_in_a_review_run_is_refused_with_its_line() {
 fn round_of_team(state: &State, team: &agent_core::ids::TeamId) -> agent_core::ids::RoundId {
     state.team(team).unwrap().rounds()[0].id().clone()
 }
+
+// Rule: an open round whose crew has no task left to run (failed, or persisted as stopped while the round stays open)
+// refuses `agent add` with the stopped-team line.
+#[tokio::test]
+async fn an_open_round_whose_crew_is_stopped_or_failed_is_refused_with_the_stopped_line() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "fail-tool"),
+            normal("glm-1", "work"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    configure(&rig, "\n[replacement]\nmode = \"off\"\n");
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Failed).await;
+    let round = round_of(&rig.state());
+
+    let failed_answer = refusal(
+        ask(
+            &rig,
+            Command::Add(AddRequest {
+                round: round.clone(),
+                agent: "glm-1".parse().unwrap(),
+            }),
+        )
+        .await,
+    );
+
+    rig.stop().await.unwrap();
+    let mut state = rig.state();
+    state
+        .find_task_mut(&tasks[0])
+        .unwrap()
+        .1
+        .transition(TaskStatus::Stopped)
+        .unwrap();
+    std::fs::write(rig.home.state_file(), state.to_json().unwrap()).unwrap();
+    rig.start().await;
+
+    let stopped_answer = refusal(
+        ask(
+            &rig,
+            Command::Add(AddRequest {
+                round,
+                agent: "glm-1".parse().unwrap(),
+            }),
+        )
+        .await,
+    );
+    rig.stop().await.unwrap();
+
+    let expected = (FailureKind::Conflict, format!("{team} is stopped: resume it first"));
+    assert_eq!(failed_answer, expected);
+    assert_eq!(stopped_answer, expected);
+}
+
+// Rule: an agent whose provider refused its run and paused it (or whose account is paused) is refused with the
+// unavailable line once no run of it is going.
+#[tokio::test]
+async fn an_unavailable_agent_whose_provider_is_paused_is_refused_with_its_line() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-2", "work"),
+            normal("glm-1", "hold"),
+            investigator("inv-r1", "turn-limit-quota"),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    configure(&rig, "\n[limits]\nquota_pause_minutes = 600\n");
+    rig.start().await;
+    let (review_team, _) = rig
+        .run(&["claude-2"], ONE, MergeMode::Autopilot, Some("claude-2"))
+        .await;
+    rig.state_where("inv-r1 to be paused by its provider", |state| {
+        state.team(&review_team).is_some_and(|team| {
+            team.reviewers()
+                .iter()
+                .any(|member| member.agent().name() == "inv-r1" && member.status() == TaskStatus::Paused)
+        })
+    })
+    .await;
+    let (open_team, _) = rig.run(&["glm-1"], ONE, MergeMode::Autopilot, None).await;
+    let round = round_of_team(&rig.state(), &open_team);
+
+    let answer = refusal(
+        ask(
+            &rig,
+            Command::Add(AddRequest {
+                round,
+                agent: "inv-r1".parse().unwrap(),
+            }),
+        )
+        .await,
+    );
+    rig.stop().await.unwrap();
+    assert_eq!(
+        answer,
+        (
+            FailureKind::Conflict,
+            "inv-r1 takes no new work now: its provider or account is paused".to_owned()
+        )
+    );
+}
+
+// Rule: a worker of `[tiers] workers` that also has a run going in a team is refused as a worker before its run is
+// checked.
+#[tokio::test]
+async fn a_worker_in_a_run_is_refused_as_a_worker_before_its_run() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("glm-1", "hold"),
+            normal("claude-2", "hold"),
+            normal("worker-1", "hold"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    let text = config.replace(
+        "normal = [\"claude-1\", \"glm-1\", \"claude-2\", \"worker-1\"]",
+        "normal = [\"claude-1\", \"glm-1\", \"claude-2\"]\nworkers = [\"worker-1\"]",
+    );
+    assert_ne!(text, config, "the worker is listed in the configuration");
+    std::fs::write(rig.home.config_file(), text).unwrap();
+    rig.start().await;
+    let (_, tasks_a) = rig
+        .run(
+            &["claude-1", "glm-1", "worker-1"],
+            ONE,
+            MergeMode::Autopilot,
+            Some("claude-1"),
+        )
+        .await;
+    rig.status_is(&tasks_a[2], TaskStatus::Running).await;
+    let (open_team, _) = rig.run(&["claude-2"], ONE, MergeMode::Autopilot, None).await;
+    let round = round_of_team(&rig.state(), &open_team);
+
+    let answer = refusal(
+        ask(
+            &rig,
+            Command::Add(AddRequest {
+                round,
+                agent: "worker-1".parse().unwrap(),
+            }),
+        )
+        .await,
+    );
+    rig.stop().await.unwrap();
+    assert_eq!(
+        answer,
+        (
+            FailureKind::Invalid,
+            "worker-1 is a worker of [tiers] workers: workers serve every team through delegate".to_owned()
+        )
+    );
+}
