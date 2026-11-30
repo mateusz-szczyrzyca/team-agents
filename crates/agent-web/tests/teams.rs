@@ -69,3 +69,67 @@ async fn a_home_without_a_state_file_has_an_empty_list() -> Result<(), Box<dyn s
     assert!(!body.contains("data-team="));
     Ok(())
 }
+
+#[tokio::test]
+async fn the_team_page_links_a_pull_request_to_the_origin_and_marks_a_recorded_draft()
+-> Result<(), Box<dyn std::error::Error>> {
+    use agent_core::history::{EventRecord, HistoryEvent, MaxTextBytes, Record, RoundOpening, RoundSubject, TeamStart};
+    use agent_core::state::{MergeMode, PrNumber};
+    use agent_runtime::history::{HistoryDb, Store};
+    let directory = home(Some(FIXTURE))?;
+    let root = AbsolutePath::from_str(directory.path().to_str().ok_or("temp path is not UTF-8")?)?;
+    let store = Home::new(&root);
+    let lead = store.worktree_dir(&"team-agents".parse()?, &"task-20261111-193001-k3x9".parse()?);
+    std::fs::create_dir_all(&lead)?;
+    for args in [
+        vec!["init", "--quiet"],
+        vec!["remote", "add", "origin", "git@github.com:example/project.git"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&lead)
+            .args(args)
+            .output()?;
+        assert!(output.status.success(), "git failed: {:?}", output.stderr);
+    }
+    let at = "2026-11-11T19:40:00Z".parse()?;
+    let team: agent_core::ids::TeamId = "team-20261111-193000-a1b2".parse()?;
+    let round: agent_core::ids::RoundId = "round-20261111-193900-p7w3".parse()?;
+    let number = PrNumber::new(std::num::NonZeroU32::new(82).ok_or("nonzero PR")?);
+    let mut db = HistoryDb::open(&store.history_file(), MaxTextBytes::default())?;
+    db.write(&[
+        Record::Team(Box::new(TeamStart {
+            team: team.clone(),
+            at,
+            repo: "team-agents".into(),
+            base_branch: "main".parse()?,
+            merge: MergeMode::NoMerge,
+            task_list: "Build the thing.".into(),
+            plan: vec![],
+        })),
+        Record::Round(Box::new(RoundOpening {
+            round: round.clone(),
+            team: team.clone(),
+            at,
+            subject: RoundSubject::Brief("Build the thing.".into()),
+        })),
+        Record::Event(Box::new(EventRecord {
+            at,
+            team,
+            rounds: vec![round],
+            event: HistoryEvent::PullOpened {
+                number,
+                branch: "agents/codex-1/item-1-3".parse()?,
+                head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".parse()?,
+                title: "Work".into(),
+                body: "Draft".into(),
+            },
+        })),
+    ])?;
+    drop(db);
+    let (status, body) = get(&directory, "/team/team-20261111-193000-a1b2").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("<a href=\"https://github.com/example/project/pull/82\">PR #82</a> (draft)"));
+    assert!(body.contains("<a href=\"https://github.com/example/project/pull/80\">PR #80</a>"));
+    assert!(!body.contains("PR #80</a> (draft)"));
+    Ok(())
+}

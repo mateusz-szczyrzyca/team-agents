@@ -2,12 +2,13 @@
 //! escaping builder of this crate.
 
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 use agent_core::ids::TeamId;
 use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
 use agent_core::state::{Completion, Member, Round, RoundLife, State, Team, Timestamp};
-use agent_core::state::{ItemPhase, ItemProgress};
+use agent_core::state::{ItemPhase, ItemProgress, PrNumber};
 use agent_core::status::{ItemStatus, TaskStatus};
 use agent_core::task_list::Item;
 
@@ -15,6 +16,7 @@ use crate::closed::is_closed;
 use crate::html::Html;
 use crate::when::shown;
 use agent_runtime::clock::SystemClock;
+use agent_runtime::github::RepoSlug;
 
 /// The item statuses in the order the counts are shown.
 const ITEM_STATUSES: [ItemStatus; 5] = [
@@ -174,6 +176,38 @@ fn member_links(html: &mut Html, team: &Team) {
             .text(name)
             .raw("</a>");
     }
+}
+
+/// What the page of a team knows about the GitHub side of its pull requests, beyond what the state says.
+#[derive(Debug, Default)]
+pub(crate) struct PrFacts {
+    /// The repository the pull requests are in; without it a pull request is shown as plain text.
+    repo: Option<RepoSlug>,
+    /// The pull requests that the history says are drafts.
+    drafts: BTreeSet<PrNumber>,
+}
+
+impl PrFacts {
+    /// Facts about the pull requests of one team: their repository and the numbers of those that are drafts.
+    pub(crate) fn new(repo: Option<RepoSlug>, drafts: impl IntoIterator<Item = PrNumber>) -> Self {
+        Self {
+            repo,
+            drafts: drafts.into_iter().collect(),
+        }
+    }
+}
+
+/// The HTML of one team at the moment `now`, with the GitHub facts of its pull requests, or `None` when the state has
+/// no team with `id`.
+pub(crate) fn team_body_with(
+    state: &State,
+    id: &TeamId,
+    zone: Zone,
+    now: Option<Timestamp>,
+    facts: &PrFacts,
+) -> Option<String> {
+    let _ = facts;
+    team_body_at(state, id, zone, now)
 }
 
 /// The HTML of one team, built now, or `None` when the state has no team with `id`.

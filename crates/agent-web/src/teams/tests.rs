@@ -175,3 +175,147 @@ fn a_round_shows_the_pull_request_that_delivers_it_and_local_only_without_one() 
     assert!(round_row(&body, "round-20261111-194000-c8k1").contains("PR #82"));
     assert!(round_row(&body, "round-20261111-193900-p7w3").contains("local only"));
 }
+
+use std::num::NonZeroU32;
+
+use agent_core::state::PrNumber;
+use agent_runtime::github::RepoSlug;
+
+use super::{PrFacts, team_body_with};
+
+/// Five teams of the closed rule's cases with different creation times: two waiting open teams of one rank, a team
+/// with a pending item, and two closed teams created at different moments.
+const ORDERING: &str = include_str!("ordering.json");
+
+const WAITING_OLD: &str = "team-20261120-100000-w001";
+const WAITING_NEW: &str = "team-20261120-100500-w005";
+const PENDING_ITEM: &str = "team-20261120-100300-n004";
+const CLOSED_OLD: &str = "team-20261120-100100-d002";
+const CLOSED_NEW: &str = "team-20261120-100200-l003";
+
+/// The position of the row of team `id` in `body`.
+fn row_position(body: &str, id: &str) -> usize {
+    body.find(&format!("data-team=\"{id}\"")).expect("each team has a row")
+}
+
+#[test]
+fn open_teams_come_before_closed_ones_and_the_newest_comes_first_in_a_group() {
+    let state = State::from_json(ORDERING).expect("fixture is a valid state");
+    let body = teams_body_at(&state, utc(), None);
+    let order = [WAITING_NEW, WAITING_OLD, PENDING_ITEM, CLOSED_NEW, CLOSED_OLD];
+    let positions: Vec<usize> = order.iter().map(|id| row_position(&body, id)).collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "rows are not in the order {order:?}: {positions:?}"
+    );
+}
+
+#[test]
+fn a_closed_team_is_marked_closed_and_says_so_in_its_row() {
+    let state = State::from_json(ORDERING).expect("fixture is a valid state");
+    let body = teams_body_at(&state, utc(), None);
+    assert!(body.contains(&format!("data-team=\"{CLOSED_OLD}\" data-state=\"closed\"")));
+    let start = row_position(&body, CLOSED_OLD);
+    let row = body.get(start..).expect("a match starts on a character boundary");
+    let row = row
+        .get(..row.find("</tr>").expect("the row ends"))
+        .expect("a row ends on a boundary");
+    assert!(
+        row.contains(">closed</span>"),
+        "the visible text of a closed row: {row}"
+    );
+    let open = body
+        .get(row_position(&body, WAITING_OLD)..)
+        .expect("a match starts on a character boundary");
+    let open = open
+        .get(..open.find("</tr>").expect("the row ends"))
+        .expect("a row ends on a boundary");
+    assert!(open.contains(">open</span>"), "the visible text of an open row: {open}");
+}
+
+#[test]
+fn the_list_shows_the_newest_open_round_of_a_team() {
+    let state = State::from_json(DELIVERED).expect("fixture is a valid state");
+    let body = teams_body_at(&state, utc(), None);
+    let start = row_position(&body, OPEN);
+    let row = body.get(start..).expect("a match starts on a character boundary");
+    let row = row
+        .get(..row.find("</tr>").expect("the row ends"))
+        .expect("a row ends on a boundary");
+    assert!(
+        row.contains("href=\"/round/round-20261111-194000-c8k1\""),
+        "the newest open round is missing"
+    );
+    assert!(
+        !row.contains("round-20261111-193900-p7w3"),
+        "an older open round is shown"
+    );
+}
+
+#[test]
+fn a_round_shows_the_pull_request_of_its_item() {
+    let body = page(OPEN);
+    assert!(round_row(&body, "round-20261111-193005-m4k2").contains("PR #80"));
+    assert!(round_row(&body, "round-20261111-193900-p7w3").contains("PR #82"));
+}
+
+/// The facts of a GitHub repository whose pull request `draft` is a draft, if any.
+fn facts(draft: Option<u32>) -> PrFacts {
+    let repo = RepoSlug::from_remote_url("git@github.com:example/project.git").expect("a GitHub remote");
+    let drafts = draft.map(|number| PrNumber::new(NonZeroU32::new(number).expect("a pull request number is not 0")));
+    PrFacts::new(Some(repo), drafts)
+}
+
+/// The page of the open team with the pull request facts `facts`.
+fn page_with(facts: &PrFacts) -> String {
+    let id = TeamId::from_str(OPEN).expect("fixture team ID is valid");
+    team_body_with(&fixture(), &id, utc(), Some(same_day()), facts).expect("fixture team exists")
+}
+
+#[test]
+fn a_pull_request_links_to_github_in_its_item_and_its_round() {
+    let body = page_with(&facts(None));
+    let link = "<a href=\"https://github.com/example/project/pull/82\">PR #82</a>";
+    assert!(body.contains(link));
+    assert!(round_row(&body, "round-20261111-193900-p7w3").contains(link));
+    let item = body
+        .get(body.find("data-item=\"1.3\"").expect("item 1.3 has a row")..)
+        .expect("on a boundary");
+    assert!(
+        item.get(..item.find("</tr>").expect("the row ends"))
+            .expect("on a boundary")
+            .contains(link)
+    );
+    assert!(!body.contains("(draft)"));
+}
+
+#[test]
+fn a_draft_pull_request_is_marked_in_its_item_and_its_round() {
+    let body = page_with(&facts(Some(82)));
+    assert!(round_row(&body, "round-20261111-193900-p7w3").contains("PR #82</a> (draft)"));
+    assert!(body.contains("PR #82</a> (draft)"));
+    assert!(!body.contains("PR #80</a> (draft)"));
+}
+
+#[test]
+fn without_a_repository_a_pull_request_is_plain_text() {
+    let body = page_with(&PrFacts::new(None, None));
+    assert!(round_row(&body, "round-20261111-193900-p7w3").contains("PR #82"));
+    assert!(!body.contains("github.com"));
+}
+
+#[test]
+fn every_cell_has_its_label_for_the_card_layout() {
+    let state = State::from_json(ORDERING).expect("fixture is a valid state");
+    let list = teams_body_at(&state, utc(), None);
+    let team = page(OPEN);
+    for body in [&list, &team] {
+        assert_eq!(body.matches("<td").count(), body.matches("<td data-label=\"").count());
+    }
+    for table in ["crew", "items", "round-list"] {
+        assert!(
+            team.contains(&format!("id=\"{table}\"><thead>")),
+            "table {table} has no head"
+        );
+    }
+}
