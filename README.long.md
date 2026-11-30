@@ -392,9 +392,21 @@ and `AGENTS_HOME`, then enable it with `systemctl --user enable --now agent-web`
 **This first version has no login check.** Every request is answered; `[web] allowed_logins` is reserved
 for a later version and does not restrict access. Only expose it to people who may read the dashboard.
 
-The start page contains an empty dashboard area and the menu: Dashboard, Teams, Tasks, Rounds, Models,
+The start page shows current teams and the menu: Dashboard, Teams, Tasks, Rounds, Models,
 Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
 Pages not built yet return 404 with the menu and `This page comes in a later item`.
+
+Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
+come first inside each group. Closed teams are omitted: every item must be done and every crew task done,
+stopped or failed; an itemless team also needs a reported DONE from its lead. Waiting teams remain visible.
+Each row links the team and its coordinator task, then shows the newest open round's item and the holder's
+first unfinished plan step when its assignment is unambiguous. With no open round, it says waiting, asking
+or paused. Plans are read directly from the holder's
+worktree `.agent/plan.md`; missing or invalid plans omit the step. Local Git origin configuration supplies
+GitHub PR links without network access; unavailable origins leave plain PR labels. Draft labels come from
+read-only history, and unavailable history omits that label. A round without a PR says `local only`.
+The same block is available at `/fragment/current-teams` and declares `sse:state` refresh; automatic updates
+will start when the event stream is added. No daemon socket or file lock is used.
 
 `/teams` lists every team of the state: its state (`open`, or `closed` when it has no open round), the counts of
 its items by status, its open round, its members and when it was created. Each member links to its model page
