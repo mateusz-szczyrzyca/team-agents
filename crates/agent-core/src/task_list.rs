@@ -52,6 +52,9 @@ const DEPENDS_ON_PREFIX: &str = "Depends on:";
 /// What `Depends on:` says for a feature that waits for none; any case.
 const NO_DEPENDENCIES: &str = "none";
 
+/// The label of a share line: the text after it, trimmed, is one share of the item.
+const SHARE_PREFIX: &str = "Share:";
+
 /// How the `Allow:` lines before the brief of a task list are read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -555,9 +558,17 @@ impl fmt::Display for ShareId {
 impl FromStr for ShareId {
     type Err = InvalidShareId;
 
-    /// Stub for the RED commit: refuses every text.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        Err(InvalidShareId::Shape { value: text.to_owned() })
+        let Some((item, number)) = text.split_once('#') else {
+            return Err(InvalidShareId::Shape { value: text.to_owned() });
+        };
+        let item = item
+            .parse::<ItemId>()
+            .map_err(|_| InvalidShareId::Shape { value: text.to_owned() })?;
+        let number = number
+            .parse::<NonZeroU16>()
+            .map_err(|_| InvalidShareId::Number { value: text.to_owned() })?;
+        Ok(Self { item, number })
     }
 }
 
@@ -569,6 +580,14 @@ pub enum InvalidShareId {
     Shape {
         /// The refused text.
         value: String,
+    },
+    /// The part before the `#` is not an item ID.
+    #[error("invalid share ID {value:?}: the item ID before # is invalid")]
+    Item {
+        /// The refused text.
+        value: String,
+        /// The item ID error.
+        source: InvalidItemId,
     },
     /// The number after the `#` is not a number from 1 to 65535.
     #[error("invalid share ID {value:?}: the number after # must be from 1 to 65535")]
@@ -718,6 +737,17 @@ pub(crate) fn join_trimmed(lines: &[&str]) -> String {
     kept.join("\n")
 }
 
+/// The texts of the `Share:` lines of an item's body, in the order written; a line with no text after the label
+/// is no share and is not an error.
+fn share_texts(body: &[(NonZeroUsize, &str)]) -> Vec<String> {
+    body.iter()
+        .filter_map(|(_, text)| text.trim().strip_prefix(SHARE_PREFIX))
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The part a label line starts, if `line` is one: `Expected result:` or `Checks:` alone on the line, at the
 /// indentation `base` of the item's first text line.
 fn label_of(line: &str, base: usize) -> Option<ItemPart> {
@@ -843,6 +873,8 @@ struct Parser<'a> {
     features: Vec<Feature>,
     /// Explicit item requirements; absent entries request normal agents.
     tiers: HashMap<ItemId, Tier>,
+    /// The texts of the items' `Share:` lines, filled when an item closes; an item without shares has no entry.
+    shares: HashMap<ItemId, Vec<String>>,
     /// The lines of the features' headings, by number, to refuse a repeated number.
     feature_lines: HashMap<NonZeroU16, NonZeroUsize>,
     /// The lines of the item lines, by number, to refuse a repeated number.
@@ -1071,11 +1103,15 @@ impl<'a> Parser<'a> {
         let Some(OpenItem { line, body }) = self.item.take() else {
             return Ok(());
         };
+        let shares = share_texts(&body);
         let ItemText {
             description,
             expected_result,
             checks,
         } = split_item_text(&body)?;
+        if !shares.is_empty() {
+            self.shares.insert(line.id, shares);
+        }
         if let Some(feature) = self.features.last_mut() {
             feature.items.push(Item {
                 id: line.id,
@@ -1103,7 +1139,7 @@ impl<'a> Parser<'a> {
             brief,
             features: self.features,
             tiers: self.tiers,
-            shares: HashMap::new(),
+            shares: self.shares,
         })
     }
 }

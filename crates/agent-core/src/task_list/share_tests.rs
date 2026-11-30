@@ -55,3 +55,16 @@ fn a_share_id_prints_and_parses_as_item_hash_number() {
     assert!(matches!("2.1#0".parse::<ShareId>(), Err(InvalidShareId::Number { .. })));
     assert!(matches!("#1".parse::<ShareId>(), Err(InvalidShareId::Shape { .. })));
 }
+
+#[test]
+fn a_share_id_with_a_bad_item_or_a_non_canonical_number_is_refused() {
+    assert!(matches!(
+        "2.1#+2".parse::<ShareId>(),
+        Err(InvalidShareId::Number { .. })
+    ));
+    assert!(matches!(
+        "2.1#02".parse::<ShareId>(),
+        Err(InvalidShareId::Number { .. })
+    ));
+    assert!(matches!("x.1#2".parse::<ShareId>(), Err(InvalidShareId::Item { .. })));
+}
