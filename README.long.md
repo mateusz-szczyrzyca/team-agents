@@ -270,9 +270,22 @@ the daemon keeps it and its reset. The pause and its end are `decision_taken` re
 **The readings of the limits.** Claude Code 2.1 writes `rate_limit_event` records that tell how much of the five-hour and of the
 seven-day window of the login is used and when each resets. At the end of each run the daemon keeps the newest reading of each
 window with the account of the agent that ran, or with the agent itself when it has no account, and `agent status` shows it, one
-line per account (and per agent without one), after the lines of the pauses:
-`comp-claude: 5h 62% (resets 15:30, read 3 min ago), 7d 41% (resets 2026-12-01 09:05, read 3 min ago)`. The age is the time since the
-run ended; the reset shows its date when it is a day or more away. A reading is dropped when its window has reset, and
+line per owner, after the lines of the pauses. Each line has both windows, the five-hour one first, and a dash for a window
+without a live reading: `comp-claude: 5h 62% (resets 15:30, read 3 min ago), 7d 41% (resets 2026-12-01 09:05, read 3 min ago)`.
+Every account of `agents.toml` has a line, with or without a reading (`comp-claude: 5h —, 7d —`), in the order of the names;
+then each agent or investigator without an account that has a reading. A reading of an owner that `agents.toml` no longer
+names (an agent renamed when an account was added, say) is not shown, and neither is the reading of an agent that now has an
+account; the reading stays in `state.json` until its window resets. Without `agents.toml` every owner with a live reading is
+shown. The age is the time since the run ended; the reset shows its date when it is a day or more away.
+
+`agent status --accounts` prints those lines alone: the paused accounts and the readings, with no version, team or refused
+agent, and `no account or limit reading` when there is none. It reads `agents.toml` and `state.json` of `AGENTS_HOME` and
+does not ask the daemon. It conflicts with a team, a task or a round, `--running`, `--task`, `--investigators` and `--json`:
+```text
+$ agent status --accounts
+test-claude: 5h 12% (resets 18:30, read 3 min ago), 7d 28% (resets 2026-12-04 20:00, read 3 min ago)
+codex-1: 5h —, 7d 94% (resets 2026-12-03 08:56, read 20 min ago)
+``` A reading is dropped when its window has reset, and
 a restart of the daemon keeps the others (`limit_readings` of `state.json`, [`docs/state.md`](docs/state.md)). A CLI that writes
 no such record, or a record of another shape, gives no reading and no error. A reading only informs: it pauses nothing and holds no run.
 
@@ -904,6 +917,7 @@ How the human answers the agents and steers a task or a team, through the daemon
 | `agent status --running --task` | as `agent status --running`, with all the tasks, their plans and the parts |
 | `agent status <team>`, `<task>`, `<round>` | the team or task with its tasks, or the round as before |
 | `agent status --investigators` | what each configured investigator is doing: its last two activities in the teams that are not closed (no versions line) |
+| `agent status --accounts` | only the lines of the paused accounts and of the limit readings: each configured account with its `5h` and `7d` windows (`—` for a window without a live reading), then each agent without an account that has a reading; `no account or limit reading` when there is none. Reads `agents.toml` and `state.json`, not the daemon; conflicts with a target, `--running`, `--task`, `--investigators` and `--json` |
 
 ### Removing a team
 

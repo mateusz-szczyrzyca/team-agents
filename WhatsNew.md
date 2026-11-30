@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.184.0 — 30.11.2026 — PR #TBD
+
+### New features
+- [agent] `agent status --accounts` prints only the lines of the paused accounts and of the limit readings, for example `test-claude: 5h 12% (resets 18:30, read 3 min ago), 7d 28% (resets 2026-12-04 20:00, read 3 min ago)`. It reads the files of the home and does not need the daemon; it prints `no account or limit reading` when there is nothing to show.
+
+### Enhancements
+- [agent] Each reading line shows both the 5-hour and the 7-day window, with a dash for a window that has no live reading, and every account of `agents.toml` has a line even without a reading, so `agent status` lists the subscriptions as they are configured. A reading of an owner that `agents.toml` no longer names is no longer shown.
+
 ## agent 0.183.0 — 30.11.2026 — PR #441
 
 ### Bug fixes
