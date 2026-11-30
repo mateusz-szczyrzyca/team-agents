@@ -292,6 +292,73 @@ async fn every_refusal_is_answered_with_its_line_in_order() {
     rig.stop().await.unwrap();
 }
 
+// Rule: the refusals of `agent add` that two running teams can reach are answered with their exact lines, and the
+// first refusal that applies is the one given: an unknown round comes before an unknown agent.
+#[tokio::test]
+async fn refusals_of_add_are_answered_with_their_exact_lines() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold"),
+            normal("glm-1", "hold"),
+            investigator("inv-r1", APPROVE_SCENARIO),
+            investigator("inv-r2", APPROVE_SCENARIO),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (team_a, tasks_a) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.prompt(&tasks_a[0], 1).await;
+    let (team_b, tasks_b) = rig.run(&["glm-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.prompt(&tasks_b[0], 1).await;
+    let state = rig.state();
+    let round_b = state.team(&team_b).unwrap().rounds()[0].id().clone();
+
+    let cases = [
+        (
+            "round-20261120-144101-r7q2",
+            "glm-1",
+            "unknown round round-20261120-144101-r7q2".to_owned(),
+        ),
+        (round_b.as_str(), "nobody-1", "unknown agent nobody-1: it is not in agents.toml".to_owned()),
+        (
+            round_b.as_str(),
+            "glm-1",
+            format!("glm-1 is already in {team_b} as {}", tasks_b[0]),
+        ),
+        (
+            round_b.as_str(),
+            "claude-1",
+            format!("claude-1 holds {} in {team_a}: add it when that team ends", tasks_a[0]),
+        ),
+        (
+            "round-20261120-144101-r7q2",
+            "nobody-1",
+            "unknown round round-20261120-144101-r7q2".to_owned(),
+        ),
+    ];
+    let mut answers = Vec::new();
+    for (round, agent, _) in &cases {
+        let (_, message) = refusal(
+            ask(
+                &rig,
+                Command::Add(AddRequest {
+                    round: round.parse().unwrap(),
+                    agent: agent.parse().unwrap(),
+                }),
+            )
+            .await,
+        );
+        answers.push(message);
+    }
+    rig.stop().await.unwrap();
+
+    for ((_, _, expected), answer) in cases.iter().zip(&answers) {
+        assert_eq!(answer, expected);
+    }
+}
+
 // Rule: a swap refused for an agent in a run stays refused: the run check moved to `running_task_of` and is shared.
 #[tokio::test]
 async fn a_swap_is_refused_as_before_for_an_agent_in_a_run() {
