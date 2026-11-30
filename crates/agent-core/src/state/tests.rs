@@ -136,3 +136,22 @@ fn a_state_written_before_the_deliveries_existed_loads_with_an_empty_set() {
         "a state written before the deliveries existed must load without any"
     );
 }
+
+#[test]
+fn pending_investigation_answer_and_failure_round_trip_together() {
+    let mut state = State::new();
+    let answer = delivery();
+    let failure = PendingInvestigationDelivery {
+        id: NonZeroU32::new(8).unwrap(),
+        ..failed_delivery()
+    };
+    state.record_pending_investigation_delivery(answer.clone());
+    state.record_pending_investigation_delivery(failure.clone());
+
+    let loaded = State::from_json(&state.to_json().unwrap()).unwrap();
+
+    assert_eq!(
+        loaded.pending_investigation_deliveries(),
+        &BTreeSet::from([answer, failure])
+    );
+}
