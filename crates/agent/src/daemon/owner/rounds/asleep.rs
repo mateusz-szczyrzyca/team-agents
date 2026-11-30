@@ -97,14 +97,14 @@ pub(super) async fn saved_notice_where(
 }
 
 /// What a look at a team found, kept apart from the state so that the owner can change it.
-struct Found {
+pub(super) struct Found {
     /// The numbers of the items that are in progress or being fixed.
     unfinished: Vec<String>,
     /// The status of every task of the crew, the lead first, then that of every investigator task of the team: an
     /// investigator at work answers what a task of the crew asked, so the team is not asleep while it works.
     statuses: Vec<TaskStatus>,
     /// How every task of the crew ended, a line each.
-    tasks: Vec<String>,
+    pub(super) tasks: Vec<String>,
     /// When the last run of the crew ended; `None` while one runs or none has run.
     quiet_since: Option<Timestamp>,
     /// Standing items: items in progress whose assignee is failed.
@@ -152,9 +152,32 @@ fn line_in(role: Role, member: &Member, zone: agent_core::local_time::Zone) -> S
     )
 }
 
+impl Found {
+    /// The team as [`asleep_step`] reads it: `quiet_for` is how long no task of the crew has run, `may_sleep` how long it
+    /// may, and `woken` how often its lead was woken for it.
+    pub(super) fn team(
+        &self,
+        lead_done: bool,
+        quiet_for: std::time::Duration,
+        may_sleep: std::time::Duration,
+        woken: u32,
+    ) -> Team<'_> {
+        Team {
+            unfinished: !self.unfinished.is_empty(),
+            tasks: &self.statuses,
+            lead_done,
+            standing_item: !self.standings.is_empty(),
+            quiet_for,
+            may_sleep,
+            woken,
+            wake_limit: ASLEEP_WAKES,
+        }
+    }
+}
+
 impl Owner {
     /// What the state says of the team `team_id`, or `None` when it is gone.
-    fn look_at_sleep(&self, team_id: &TeamId) -> Option<Found> {
+    pub(super) fn look_at_sleep(&self, team_id: &TeamId) -> Option<Found> {
         let team = self.parts.state.team(team_id)?;
         let roster = team.crew().roster();
         let unfinished = team
@@ -356,16 +379,8 @@ impl Owner {
         let now = Timestamp::now(&self.parts.clock)?;
         let quiet_for = std::time::Duration::try_from(now.as_utc() - quiet_since.as_utc()).unwrap_or_default();
         let woken = self.parts.state.escalations().asleep_wakes(team_id);
-        let step = asleep_step(&Team {
-            unfinished: !found.unfinished.is_empty(),
-            tasks: &found.statuses,
-            lead_done: lead.done,
-            standing_item: !found.standings.is_empty(),
-            quiet_for,
-            may_sleep: self.parts.settings.config.watchdog().asleep_minutes.as_duration(),
-            woken,
-            wake_limit: ASLEEP_WAKES,
-        });
+        let may_sleep = self.parts.settings.config.watchdog().asleep_minutes.as_duration();
+        let step = asleep_step(&found.team(lead.done, quiet_for, may_sleep, woken));
         let values = |woken: u32| {
             Variables::new()
                 .with("team", team_id.as_str())
