@@ -13,7 +13,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### New features
 - [agent] [agent-core] [agent-runtime] `agent add <round> <agent>` on a solo task makes it the team's coordinator: the task keeps its worktree, branch, round, pull request and session, and the added agent joins as a member. Example: `gemini-1 joined team-… as task-… (round-…; claude-1 now coordinates)`. The team's bus gets the solo task's agent as lead and one message saying the solo task became a team.
-- [agent] [agent-runtime] The coordinator's role instructions reach the coordinator with its next run, both when resuming after reporting and in a whole prompt.
+- [agent] [agent-runtime] The coordinator's role instructions reach a solo that became a coordinator with its next run after it reported, once. After a daemon restart the first reported resume of each coordinator repeats them.
 
 ## agent 0.178.0 — 30.11.2026 — PR #429
 
