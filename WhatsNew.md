@@ -26,7 +26,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ## agent-core 0.176.0 — 30.11.2026 — PR #443
 
 ### Enhancements
-- [agent-core] The decision that a team member sleeps on its unfinished item although the team does not (two members waiting for each other, or one waiting for a failed teammate) exists, with the three texts it uses: the member, then its lead, then the human are told. Nothing calls it yet; the daemon uses it in the next change. `state.json` may now hold `escalations.stuck_wakes`, a count per member task; the schema is unchanged.
+- [agent-core] The decision that a team member sleeps on its unfinished item although the team does not (two members waiting for each other, or one waiting for a failed teammate) exists, with the three texts it uses: the member, then its lead, then the human are told. The daemon acts on it from agent 0.184.0 (PR #445). `state.json` may now hold `escalations.stuck_wakes`, a count per member task; the schema is unchanged.
 
 ## agent 0.183.0 — 30.11.2026 — PR #441
 
