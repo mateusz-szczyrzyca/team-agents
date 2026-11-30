@@ -9,12 +9,17 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.187.0 · agent-core 0.178.0 — 30.11.2026 — PR #456
+## agent 0.187.0 · agent-core 0.179.0 — 30.11.2026 — PR #459
 
 ### Bug fixes
 - [agent] [agent-core] A request to a worker for a step whose check is `reviewer` is now refused (`CheckRefused`, "step 1.2 is checked by the reviewer: do it yourself"), also when the request brings a command check of its own. Before, the worker took a step that only a reviewer can judge.
 
-## agent 0.186.0 — 30.11.2026 — PR #454
+## agent-core 0.178.0 — 30.11.2026 — PR #456
+
+### Enhancements
+- [agent-core] The task list reads an indented `Share: TEXT` line inside an item as one share of that item.
+
+## agent 0.186.0 — 30.11.2026 — PR #455
 
 ### Bug fixes
 - [agent] A pool worker that only reads or runs commands for a request that names files no longer has its correct answer thrown away because it committed nothing: when it ends `STATUS: DONE`, the request's check passes and no named file is left uncommitted, its final message reaches the requester as a report.
