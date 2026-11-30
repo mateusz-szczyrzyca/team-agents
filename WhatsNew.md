@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agentbus — 30.11.2026 — PR #442
+
+### Bug fixes
+- [agentbus] `wait_for_message` for a teammate whose task failed, finished, was stopped, hung or was excluded no longer waits up to 600 s: it returns at once and says that member will not write.
+- [agentbus] `reserve` with `wait_seconds` answers `TAKEN` at once, naming the state, when the holder is such a teammate; the resource is never taken from it.
+
 ## agent 0.182.0 · agent-core 0.175.0 · agent-runtime 0.149.0 — 30.11.2026 — PR #440
 
 ### New features
