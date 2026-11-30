@@ -173,7 +173,9 @@ fn a_round_shows_the_pull_request_that_delivers_it_and_local_only_without_one() 
     let id = TeamId::from_str(OPEN).expect("fixture team ID is valid");
     let body = team_body_at(&state, &id, utc(), Some(same_day())).expect("fixture team exists");
     assert!(round_row(&body, "round-20261111-194000-c8k1").contains("PR #82"));
-    assert!(round_row(&body, "round-20261111-193900-p7w3").contains("local only"));
+    let stopped = TeamId::from_str(STOPPED).expect("fixture team ID is valid");
+    let page = team_body_at(&state, &stopped, utc(), Some(same_day())).expect("fixture team exists");
+    assert!(round_row(&page, "round-20261111-200000-q9z1").contains("local only"));
 }
 
 use std::num::NonZeroU32;
