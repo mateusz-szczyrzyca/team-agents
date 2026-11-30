@@ -88,3 +88,38 @@ async fn the_layout_embeds_versioned_assets_and_icons() {
     assert_eq!(body.matches("<symbol ").count(), 11);
     assert_eq!(body.matches("<use ").count(), 11);
 }
+
+#[tokio::test]
+async fn startup_errors_preserve_configuration_paths_and_bind_causes() {
+    use super::{ServeError, serve};
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::settings::SettingsError;
+    use agent_runtime::store::Home;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root: AbsolutePath = directory.path().to_str().unwrap().parse().unwrap();
+    let home = Home::new(&root);
+    let error = serve(&home).await.unwrap_err();
+    let ServeError::Settings(source) = error else {
+        panic!("missing configuration must report its settings error");
+    };
+    assert!(matches!(*source, SettingsError::MissingConfig { path } if path == directory.path().join("agents.toml")));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    std::fs::write(
+        directory.path().join("agents.toml"),
+        format!("[web]\nlisten = \"{address}\"\n"),
+    )
+    .unwrap();
+    let error = serve(&home).await.unwrap_err();
+    let ServeError::Bind {
+        address: configured,
+        source,
+    } = error
+    else {
+        panic!("occupied address must report its bind error");
+    };
+    assert_eq!(configured, address);
+    assert_eq!(source.kind(), std::io::ErrorKind::AddrInUse);
+}
