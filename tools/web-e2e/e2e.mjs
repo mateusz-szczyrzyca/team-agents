@@ -1,0 +1,258 @@
+// Browser contracts for the dashboard, using only Node's built-in CDP WebSocket client.
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { resolve, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const chromium = spawnSync('chromium', ['--version'], { encoding: 'utf8', timeout: 5000 });
+if (Number(process.versions.node.split('.')[0]) < 22 || chromium.error?.code === 'ENOENT') {
+    console.error('missing prerequisite: node >= 22 and chromium are required');
+    process.exitCode = 75;
+} else {
+    if (chromium.error || chromium.status !== 0) throw chromium.error ?? new Error(chromium.stderr);
+    await main();
+}
+
+async function main() {
+    const directory = await mkdtemp(join(tmpdir(), 'agent-web-e2e-'));
+    const screenshots = resolve('build/web-e2e');
+    const deadline = Date.now() + 110_000;
+    const children = [];
+    let socket;
+    let failures = 0;
+    // Poll observable conditions; no fixed sleeps stand in for browser readiness.
+    async function until(probe, timeout = 5000) {
+        const end = Math.min(deadline, Date.now() + timeout);
+        do {
+            if (await probe()) return;
+            await delay(15);
+        } while (Date.now() < end);
+        throw new Error(`condition did not become true within ${timeout} ms`);
+    }
+    function start(command, args, options = {}) {
+        const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'], ...options });
+        const state = { child, error: null, stderr: '', closed: false };
+        state.done = new Promise(resolve => child.once('close', () => { state.closed = true; resolve(); }));
+        child.on('error', error => { state.error = error; });
+        child.stderr.on('data', data => { state.stderr = (state.stderr + data).slice(-16000); });
+        children.push(state);
+        return state;
+    }
+    function alive(state) {
+        if (state.error) throw state.error;
+        if (state.closed) throw new Error(`child exited: ${state.stderr}`);
+    }
+    async function check(name, test) {
+        try { await test(); console.log(`ok ${name}`); }
+        catch (error) { failures++; console.error(`FAIL ${name}: ${error.message}`); }
+    }
+    function assert(value, reason) { if (!value) throw new Error(reason); }
+    try {
+        await mkdir(screenshots, { recursive: true });
+        const portProbe = createServer();
+        portProbe.listen(0, '127.0.0.1');
+        await once(portProbe, 'listening');
+        const port = portProbe.address().port;
+        await new Promise((resolve, reject) => portProbe.close(error => error ? reject(error) : resolve()));
+        const origin = `http://127.0.0.1:${port}`;
+        await writeFile(join(directory, 'agents.toml'), `[web]\nlisten = "127.0.0.1:${port}"\n`);
+        await writeFile(join(directory, 'state.json'), JSON.stringify({ schema_version: 15, teams: [] }));
+        // An empty SQLite file is a valid empty database; item 1.2 has no history readers.
+        await writeFile(join(directory, 'history.db'), '');
+        const server = start(resolve('target/debug/agent-web'), ['serve'], {
+            env: { ...process.env, AGENTS_HOME: directory },
+        });
+        await until(async () => {
+            alive(server);
+            try { return (await fetch(origin, { signal: AbortSignal.timeout(500) })).status === 200; }
+            catch (error) { if (error.cause?.code === 'ECONNREFUSED') return false; throw error; }
+        });
+        const profile = join(directory, 'chromium');
+        // Avoid desktop keyring prompts in this disposable, unattended profile.
+        const browser = start('chromium', ['--headless=new', '--remote-debugging-port=0',
+            '--remote-debugging-address=127.0.0.1', `--user-data-dir=${profile}`, '--no-first-run',
+            '--no-default-browser-check', '--disable-background-networking', '--password-store=basic', 'about:blank']);
+        let debuggingPort;
+        await until(async () => {
+            alive(browser);
+            try { debuggingPort = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]; return true; }
+            catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+        });
+        const targetResponse = await fetch(`http://127.0.0.1:${debuggingPort}/json/new?about:blank`, {
+            method: 'PUT', signal: AbortSignal.timeout(3000),
+        });
+        assert(targetResponse.ok, 'cannot create CDP target');
+        const target = await targetResponse.json();
+        socket = new WebSocket(target.webSocketDebuggerUrl);
+        await Promise.race([once(socket, 'open'), delay(3000).then(() => { throw new Error('CDP connection timed out'); })]);
+        let sequence = 0;
+        const pending = new Map();
+        const browserErrors = [];
+        socket.addEventListener('message', event => {
+            const message = JSON.parse(event.data);
+            if (message.method === 'Runtime.exceptionThrown') browserErrors.push(message.params.exceptionDetails.text);
+            const call = pending.get(message.id);
+            if (call) {
+                pending.delete(message.id);
+                clearTimeout(call.timer);
+                if (message.error) call.reject(new Error(JSON.stringify(message.error)));
+                else call.resolve(message.result);
+            }
+        });
+        function send(method, params = {}) {
+            if (Date.now() >= deadline) throw new Error('browser suite exceeded 110 seconds');
+            return new Promise((resolve, reject) => {
+                const id = ++sequence;
+                const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method} ${JSON.stringify(params)}`)); }, 3000);
+                pending.set(id, { resolve, reject, timer });
+                socket.send(JSON.stringify({ id, method, params }));
+            });
+        }
+        async function evaluate(expression) {
+            const response = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+            if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails));
+            return response.result.value;
+        }
+        async function navigate(path) {
+            const url = `${origin}${path}`;
+            const response = await send('Page.navigate', { url });
+            assert(!response.errorText, response.errorText);
+            await until(() => evaluate(`location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`));
+        }
+        async function viewport(width, height, touch) {
+            await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: touch });
+            await send('Emulation.setTouchEmulationEnabled', { enabled: touch });
+            await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+        }
+        async function tap(selector, touch = true) {
+            const point = await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return {x:r.x+r.width*${selector === '#menu-backdrop' ? '0.95' : '0.5'},y:r.y+r.height/2}; })()`);
+            if (touch) {
+                await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+                await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            } else {
+                await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
+                await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
+            }
+        }
+        const hidden = `(() => { const menu=document.querySelector('#menu'); if(!menu) return false; const r=menu.getBoundingClientRect(); return r.right<=0 || r.left>=innerWidth; })()`;
+        const visible = `(() => { const menu=document.querySelector('#menu'); if(!menu) return false; const r=menu.getBoundingClientRect(); return r.left>=0 && r.right<=innerWidth; })()`;
+        const noScroll = 'document.documentElement.scrollWidth <= innerWidth';
+        const expanded = `document.querySelector('#menu-toggle').getAttribute('aria-expanded') === 'true'`;
+        await send('Page.enable');
+        await send('Runtime.enable');
+        // Navigation must keep working with the vendored htmx scripts unavailable.
+        await send('Network.enable');
+        await send('Network.setBlockedURLs', { urls: ['*/static/htmx.min.js*', '*/static/sse.js*'] });
+        await viewport(390, 844, true);
+        await navigate('/');
+        const pages = new Set(['/']);
+        const queue = ['/'];
+        while (queue.length) {
+            await navigate(queue.shift());
+            const links = await evaluate(`[...document.querySelectorAll('a[href]')].map(a=>a.getAttribute('href')).filter(p=>p.startsWith('/')&&!p.startsWith('//'))`);
+            for (const path of links) if (!pages.has(path)) { pages.add(path); queue.push(path); }
+            assert(pages.size <= 100, 'crawler exceeded 100 pages');
+        }
+        for (const [name, width, height, touch] of [
+            ['phone-portrait', 390, 844, true], ['phone-landscape', 844, 390, true], ['desktop', 1280, 800, false],
+        ]) {
+            await viewport(width, height, touch);
+            await navigate('/');
+            await evaluate('localStorage.clear()');
+            await navigate('/');
+            await check(touch ? `${name}-menu-hidden` : 'desktop-menu-open', async () => {
+                assert(await evaluate(touch ? hidden : visible), 'menu has wrong position');
+                assert(await evaluate(`getComputedStyle(document.querySelector('#menu-toggle')).display ${touch ? '!==' : '==='} 'none'`), 'wrong hamburger visibility');
+                if (!touch) assert(await evaluate(`getComputedStyle(document.querySelector('.menu-label')).display !== 'none'`), 'menu text hidden');
+            });
+            if (name === 'phone-portrait') {
+                await check('phone-hamburger-opens', async () => {
+                    assert(await evaluate("Boolean(document.querySelector('#menu-toggle'))"), 'hamburger missing');
+                    await tap('#menu-toggle');
+                    await until(() => evaluate(`(${visible}) && (${expanded})`), 500);
+                    await tap('#menu-backdrop');
+                    await until(() => evaluate(`(${hidden}) && !(${expanded})`), 500);
+                    await tap('#menu-toggle');
+                    await until(() => evaluate(expanded), 500);
+                    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+                    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
+                    await until(() => evaluate(`(${hidden}) && !(${expanded})`), 500);
+                    await tap('#menu-toggle');
+                    await until(() => evaluate(visible), 500);
+                    await evaluate(`document.querySelector('a[data-page="/teams"]').addEventListener('click', event => event.preventDefault(), {once:true})`);
+                    await tap('a[data-page="/teams"]');
+                    await until(() => evaluate(`(${hidden}) && !(${expanded})`), 500);
+                    await tap('#menu-toggle');
+                    await until(() => evaluate(visible), 500);
+                    await tap('a[data-page="/teams"]');
+                    await until(() => evaluate(`location.pathname === '/teams' && document.readyState === 'complete' && (${hidden})`));
+                    await navigate('/');
+                });
+                await check('rotate-reflows', async () => {
+                    for (const [w, h] of [[844, 390], [390, 844]]) {
+                        await viewport(w, h, true);
+                        assert(await evaluate(`(${hidden}) && (${noScroll})`), 'rotation exposes menu or horizontal overflow');
+                    }
+                });
+            }
+            if (!touch) {
+                await check('desktop-menu-folds', async () => {
+                    assert(await evaluate("Boolean(document.querySelector('#menu-fold'))"), 'fold button missing');
+                    const before = await evaluate(`document.querySelector('#menu').getBoundingClientRect().width`);
+                    await tap('#menu-fold', false);
+                    await until(() => evaluate(`getComputedStyle(document.querySelector('.menu-label')).display === 'none'`), 500);
+                    assert(await evaluate(`document.querySelector('#menu').getBoundingClientRect().width < ${before}`), 'menu did not become a rail');
+                    assert(await evaluate(`document.querySelector('#menu a svg').getBoundingClientRect().width > 0`), 'rail icon hidden');
+                    await navigate('/');
+                    assert(await evaluate(`getComputedStyle(document.querySelector('.menu-label')).display === 'none'`), 'fold did not survive reload');
+                    await tap('#menu-fold', false);
+                });
+            }
+            for (const path of pages) {
+                await navigate(path);
+                await check(`no-horizontal-scroll ${name} ${path}`, async () => assert(await evaluate(noScroll), 'horizontal overflow'));
+                const screenshot = await send('Page.captureScreenshot', { format: 'png' });
+                await writeFile(join(screenshots, `${name}-${path === '/' ? 'dashboard' : path.slice(1).replaceAll('/', '-')}.png`), Buffer.from(screenshot.data, 'base64'));
+            }
+        }
+        await check('dark-mode', async () => {
+            await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+            const light = await evaluate('getComputedStyle(document.body).backgroundColor');
+            await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+            assert(light !== await evaluate('getComputedStyle(document.body).backgroundColor'), 'background did not change');
+        });
+        await check('storage-disabled-menu-works', async () => {
+            const script = await send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(window, 'localStorage', {get() {throw new DOMException('storage disabled', 'SecurityError')}})` });
+            await navigate('/');
+            assert(await evaluate(visible), 'menu unavailable without storage');
+            await tap('#menu-fold', false);
+            assert(await evaluate(`getComputedStyle(document.querySelector('.menu-label')).display === 'none'`), 'fold unavailable without storage');
+            await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: script.identifier });
+            await navigate('/');
+        });
+        await viewport(390, 844, true);
+        await check('phone-tables-become-cards', async () => {
+            await evaluate(`document.querySelector('main').innerHTML='<table><thead><tr><th>Name</th></tr></thead><tbody><tr><td data-label="Name">Example</td></tr></tbody></table>'`);
+            assert(await evaluate(`getComputedStyle(document.querySelector('tbody tr')).display === 'block' && getComputedStyle(document.querySelector('td'), '::before').content.includes('Name')`), 'table rows or labels are not cards');
+        });
+        await check('no-browser-exceptions', async () => assert(browserErrors.length === 0, browserErrors.join('; ')));
+    } catch (error) {
+        failures++;
+        console.error(`FAIL runner: ${error.stack}`);
+        for (const state of children) console.error(state.stderr);
+    } finally {
+        if (socket) socket.close();
+        for (const state of children.reverse()) {
+            if (!state.closed) {
+                state.child.kill('SIGTERM');
+                await Promise.race([state.done, delay(1500)]);
+                if (!state.closed) { state.child.kill('SIGKILL'); await state.done; }
+            }
+        }
+        await rm(directory, { recursive: true, force: true });
+    }
+    if (failures) process.exitCode = 1;
+}
