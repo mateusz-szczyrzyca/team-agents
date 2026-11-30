@@ -25,7 +25,7 @@ hold_at = 0.9
 [accounts.work.env]
 CLAUDE_CONFIG_DIR = "SECRET-ENV-VALUE"
 
-[agents.claude-1]
+[agents.ann-claude-1]
 cli = "claude"
 model = "sonnet"
 args = ["--secret-argument"]
@@ -36,13 +36,13 @@ capabilities = ["os:linux"]
 cli = "codex"
 model = "gpt-5"
 
-[investigators.inv-opus]
+[investigators.ann-inv-opus]
 cli = "claude"
 model = "opus"
 account = "work"
 
 [tiers]
-normal = ["claude-1", "codex-1"]
+normal = ["ann-claude-1", "codex-1"]
 "#;
 
 fn at(text: &str) -> Timestamp {
@@ -65,21 +65,21 @@ fn solo(n: u32, agent: &str, status: &str, started: &str, worked: u64) -> String
     )
 }
 
-/// The home of a dashboard: the configuration and a state with 25 finished tasks and a waiting one of `claude-1`, a
-/// running task of `codex-1`, the readings of the account, its pause and hold, and the refusal of `claude-1`.
+/// The home of a dashboard: the configuration and a state with 25 finished tasks and a waiting one of `ann-claude-1`, a
+/// running task of `codex-1`, the readings of the account, its pause and hold, and the refusal of `ann-claude-1`.
 fn home() -> Result<tempfile::TempDir, Box<dyn Error>> {
     let mut teams: Vec<String> = (1..=25)
         .map(|n| {
             solo(
                 n,
-                "claude-1",
+                "ann-claude-1",
                 "done",
                 &format!("2026-11-29T10:{n:02}:00Z"),
                 if n == 25 { 5400 } else { 0 },
             )
         })
         .collect();
-    teams.push(solo(26, "claude-1", "waiting", "2026-11-30T09:00:00Z", 0));
+    teams.push(solo(26, "ann-claude-1", "waiting", "2026-11-30T09:00:00Z", 0));
     teams.push(solo(30, "codex-1", "running", "2026-11-30T11:50:00Z", 0));
     let text = format!(r#"{{"schema_version":12,"teams":[{}]}}"#, teams.join(","));
     let mut state = State::from_json(&text)?;
@@ -97,7 +97,7 @@ fn home() -> Result<tempfile::TempDir, Box<dyn Error>> {
         }),
     );
     state.record_account_hold("work".parse()?, Some(at("2099-01-01T06:00:00Z")));
-    state.record_refused_until("claude-1".parse()?, Some(at("2099-01-02T08:30:00Z")));
+    state.record_refused_until("ann-claude-1".parse()?, Some(at("2099-01-02T08:30:00Z")));
     let directory = tempfile::tempdir()?;
     std::fs::write(directory.path().join("agents.toml"), CONFIG)?;
     std::fs::write(directory.path().join("state.json"), state.to_json()?)?;
@@ -163,7 +163,7 @@ async fn models_lists_every_agent_and_investigator_with_the_running_one_first() 
     let (status, body) = page("/models").await?;
 
     assert_eq!(status, StatusCode::OK);
-    let order: Vec<&str> = ["codex-1", "claude-1", "inv-opus"]
+    let order: Vec<&str> = ["codex-1", "ann-claude-1", "ann-inv-opus"]
         .into_iter()
         .map(|name| {
             assert!(body.contains(&format!("<tr data-agent=\"{name}\"")), "{name}");
@@ -176,7 +176,7 @@ async fn models_lists_every_agent_and_investigator_with_the_running_one_first() 
         .collect();
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{positions:?}");
     assert!(row(&body, "codex-1").contains("data-running=\"true\""));
-    assert!(row(&body, "claude-1").contains("data-running=\"false\""));
+    assert!(row(&body, "ann-claude-1").contains("data-running=\"false\""));
     Ok(())
 }
 
@@ -184,8 +184,11 @@ async fn models_lists_every_agent_and_investigator_with_the_running_one_first() 
 async fn a_row_shows_the_cli_model_tier_account_and_what_it_does_now() -> Result<(), Box<dyn Error>> {
     let (_, body) = page("/models").await?;
 
-    let claude = row(&body, "claude-1");
-    assert!(claude.contains("<a href=\"/model/claude-1\">claude-1</a>"), "{claude}");
+    let claude = row(&body, "ann-claude-1");
+    assert!(
+        claude.contains("<a href=\"/model/ann-claude-1\">ann-claude-1</a>"),
+        "{claude}"
+    );
     assert!(claude.contains("<td data-label=\"CLI\">claude</td>"), "{claude}");
     assert!(claude.contains("<td data-label=\"Model\">sonnet</td>"), "{claude}");
     assert!(claude.contains("<td data-label=\"Tier\">normal</td>"), "{claude}");
@@ -196,7 +199,7 @@ async fn a_row_shows_the_cli_model_tier_account_and_what_it_does_now() -> Result
         codex.contains("<a href=\"/task/task-20261130-100030-k3x9\">task-20261130-100030-k3x9</a>"),
         "{codex}"
     );
-    assert!(row(&body, "inv-opus").contains("<td data-label=\"Tier\">investigator</td>"));
+    assert!(row(&body, "ann-inv-opus").contains("<td data-label=\"Tier\">investigator</td>"));
     Ok(())
 }
 
@@ -204,7 +207,7 @@ async fn a_row_shows_the_cli_model_tier_account_and_what_it_does_now() -> Result
 async fn the_limits_line_of_a_row_shows_both_windows() -> Result<(), Box<dyn Error>> {
     let (_, body) = page("/models").await?;
 
-    let limits = between(row(&body, "claude-1"), "<td data-label=\"Limits\">", "</td>");
+    let limits = between(row(&body, "ann-claude-1"), "<td data-label=\"Limits\">", "</td>");
     assert!(limits.contains("5h 62%"), "{limits}");
     assert!(limits.contains("7d 10%"), "{limits}");
     assert!(row(&body, "codex-1").contains("<td data-label=\"Limits\">5h —, 7d —</td>"));
@@ -213,7 +216,7 @@ async fn the_limits_line_of_a_row_shows_both_windows() -> Result<(), Box<dyn Err
 
 #[tokio::test]
 async fn no_env_value_and_no_argument_appears_on_either_page() -> Result<(), Box<dyn Error>> {
-    for path in ["/models", "/model/claude-1", "/model/inv-opus"] {
+    for path in ["/models", "/model/ann-claude-1", "/model/ann-inv-opus"] {
         let (status, body) = page(path).await?;
 
         assert_eq!(status, StatusCode::OK, "{path}");
@@ -225,7 +228,7 @@ async fn no_env_value_and_no_argument_appears_on_either_page() -> Result<(), Box
 
 #[tokio::test]
 async fn the_model_page_shows_its_configuration_with_the_names_of_the_env() -> Result<(), Box<dyn Error>> {
-    let (_, body) = page("/model/claude-1").await?;
+    let (_, body) = page("/model/ann-claude-1").await?;
 
     let config = section(&body, "model-config");
     assert!(config.contains("<dd data-field=\"cli\">claude</dd>"), "{config}");
@@ -234,13 +237,16 @@ async fn the_model_page_shows_its_configuration_with_the_names_of_the_env() -> R
         config.contains("<li data-env=\"CLAUDE_CONFIG_DIR\">CLAUDE_CONFIG_DIR</li>"),
         "{config}"
     );
-    assert!(config.contains("<dd data-field=\"capabilities\">os:linux</dd>"), "{config}");
+    assert!(
+        config.contains("<dd data-field=\"capabilities\">os:linux</dd>"),
+        "{config}"
+    );
     Ok(())
 }
 
 #[tokio::test]
 async fn the_model_page_shows_the_account_its_limits_and_any_hold_or_pause() -> Result<(), Box<dyn Error>> {
-    let (_, body) = page("/model/claude-1").await?;
+    let (_, body) = page("/model/ann-claude-1").await?;
 
     let account = section(&body, "model-account");
     assert!(account.contains("<dd data-field=\"account\">work</dd>"), "{account}");
@@ -257,7 +263,7 @@ async fn the_model_page_shows_the_account_its_limits_and_any_hold_or_pause() -> 
 
 #[tokio::test]
 async fn the_model_page_lists_its_current_task_and_its_last_twenty() -> Result<(), Box<dyn Error>> {
-    let (_, body) = page("/model/claude-1").await?;
+    let (_, body) = page("/model/ann-claude-1").await?;
 
     let tasks = section(&body, "model-tasks");
     assert_eq!(tasks.matches("<tr data-task=").count(), 21, "{tasks}");
@@ -270,18 +276,18 @@ async fn the_model_page_lists_its_current_task_and_its_last_twenty() -> Result<(
 
 #[tokio::test]
 async fn the_model_page_shows_the_shift_worked_and_the_refusal_of_the_provider() -> Result<(), Box<dyn Error>> {
-    let (_, body) = page("/model/claude-1").await?;
+    let (_, body) = page("/model/ann-claude-1").await?;
 
     assert!(section(&body, "model-shifts").contains("1h30m"));
     assert!(section(&body, "model-refusals").contains("refused by its provider until 2099-01-02 08:30"));
-    let (_, other) = page("/model/inv-opus").await?;
+    let (_, other) = page("/model/ann-inv-opus").await?;
     assert!(section(&other, "model-refusals").contains("not refused"));
     Ok(())
 }
 
 #[tokio::test]
 async fn an_unknown_name_is_404_with_the_layout() -> Result<(), Box<dyn Error>> {
-    assert_eq!(page("/model/claude-1").await?.0, StatusCode::OK);
+    assert_eq!(page("/model/ann-claude-1").await?.0, StatusCode::OK);
     for path in ["/model/nobody", "/model/%3Cscript%3E", "/model/work"] {
         let (status, body) = page(path).await?;
 
