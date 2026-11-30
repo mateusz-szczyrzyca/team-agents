@@ -740,21 +740,20 @@ impl RunEngine {
             },
         };
         // The run's own CODEX_HOME needs no home directory; HOME is read only for the default `~/.codex`.
-        let codex_home = match codex_home_of_env(env) {
-            Some(dir) => dir,
-            None => {
-                let Some(home) = std::env::var_os("HOME") else {
-                    // Without a home there is no default Codex home: the run keeps no readings, and the log says why.
-                    tracing::warn!(
-                        event = agent_core::log::LogEvent::CliOutputUnreadable.as_str(),
-                        task = %job.task,
-                        run = %job.run,
-                        "HOME is not set and the run sets no CODEX_HOME: the Codex session file cannot be found"
-                    );
-                    return Ok(None);
-                };
-                codex_home(env, Path::new(&home))
-            }
+        let codex_home = if let Some(dir) = codex_home_of_env(env) {
+            dir
+        } else {
+            let Some(home) = std::env::var_os("HOME") else {
+                // Without a home there is no default Codex home: the run keeps no readings, and the log says why.
+                tracing::warn!(
+                    event = agent_core::log::LogEvent::CliOutputUnreadable.as_str(),
+                    task = %job.task,
+                    run = %job.run,
+                    "HOME is not set and the run sets no CODEX_HOME: the Codex session file cannot be found"
+                );
+                return Ok(None);
+            };
+            codex_home(env, Path::new(&home))
         };
         let today = Timestamp::now(&self.parts.clock)?
             .as_utc()
