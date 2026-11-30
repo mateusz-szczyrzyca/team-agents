@@ -1236,6 +1236,19 @@ The count survives a restart of the daemon. The hold also survives a restart.
 A team that sleeps with unfinished work has its lead woken at most twice before the human is told.
 The count survives a restart of the daemon.
 
+A member that sleeps while the team does not (two members that wait for each other, or one that waits for a teammate who
+failed, while the lead or a third member works) is found too. A member is stuck when its last run ended with
+`STATUS: SLEEPING`, it is the assignee of an item in progress or being fixed, it has no open investigation and no open
+delegation, and `[watchdog] asleep_minutes` passed since its run ended. The daemon then tells it, on the bus, how long it
+slept and how every task of the crew stands, so that it stops waiting for someone who is out or asleep. If it sleeps
+again for another `asleep_minutes`, its lead is told, and after one more you are told once, with the tasks and the
+command to answer. When every task of the team sleeps, the watch above acts instead, so nobody is told twice. The steps
+are counted for each member task in `state.json` and survive a restart of the daemon; the count starts again when the
+member's run ends with anything but `STATUS: SLEEPING` or its item leaves "in progress" and "fixing". Each step is
+logged as a `checks_decided` record with `outcome = "member_stuck"` and the `step` (`wake_member`, `tell_lead`,
+`tell_human`). The bus side of the same problem is described under "MCP tools available to agents": `wait_for_message`
+and `reserve` do not wait for a member who is out.
+
 When a branch cannot be published to GitHub (push failure or pull request error), the harness retries with backoff below
 `[publish] tries` (default 3), tells the lead once when the limit is reached so it can fix the issue, and
 asks you once in a questions file if publication still fails, with the normal notification and history entry.

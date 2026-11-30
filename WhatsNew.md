@@ -14,19 +14,24 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Enhancements
 - [agent-web] The dashboard menu folds to an icon rail on desktop and opens from a hamburger on phones, remembering the desktop choice. Pages reflow on rotation, follow the system's dark appearance and show small-screen tables as cards.
 
-## agent-web 0.109.0 — 30.11.2026
+## agent 0.184.0 — 30.11.2026 — PR #445
 
 ### New features
-- [agent-web] `agent-web serve` starts the read-only dashboard with its navigation menu; pages and live views follow in later items. Static assets are bundled, so no CDN is needed.
+- [agent] A team member that sleeps with its item unfinished while the lead or another member works is no longer left alone: after `[watchdog] asleep_minutes` the daemon tells it how every task of the crew stands (so two members that wait for each other, or one that waits for a failed teammate, learn it), then tells its lead, and then tells you once with `Team <team>: <member> is stuck with item <item>`.
+
+## agent-web 0.109.0 — 30.11.2026 — PR #446
+
+### New features
+- [agent-web] `agent-web serve` starts the read-only dashboard with its navigation menu; the menu's pages are placeholders in this version. Static assets are bundled, so no CDN is needed.
 
 ### Configuration
 - [agent-web] changed: `[web] listen` (default `127.0.0.1:8787`) — now selects the dashboard server's loopback address and nonzero port.
-- [agent-web] changed: `[web] allowed_logins` (default `[]`) — reserved for a later login check; this first version answers every request regardless of the list.
+- [agent-web] changed: `[web] allowed_logins` (default `[]`) — not checked in this version: the dashboard answers every request regardless of the list.
 
 ## agent-core 0.176.0 — 30.11.2026 — PR #443
 
 ### Enhancements
-- [agent-core] The decision that a team member sleeps on its unfinished item although the team does not (two members waiting for each other, or one waiting for a failed teammate) exists, with the three texts it uses: the member, then its lead, then the human are told. Nothing calls it yet; the daemon uses it in the next change. `state.json` may now hold `escalations.stuck_wakes`, a count per member task; the schema is unchanged.
+- [agent-core] The decision that a team member sleeps on its unfinished item although the team does not (two members waiting for each other, or one waiting for a failed teammate) exists, with the three texts it uses: the member, then its lead, then the human are told. The daemon acts on it from agent 0.184.0 (PR #445). `state.json` may now hold `escalations.stuck_wakes`, a count per member task; the schema is unchanged.
 
 ## agent 0.183.0 — 30.11.2026 — PR #441
 
