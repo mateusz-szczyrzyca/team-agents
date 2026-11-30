@@ -1537,7 +1537,9 @@ Each version reads what an older one wrote: the state (`state.json`, schema 15 n
 it, and the history (`history.db`, schema 35 now) when the daemon opens it for writing — `agent log` reads an older
 history as it is. A version that adds a field, a log event or a table migrates forward and keeps every record. The way
 back is closed: **an older daemon refuses a state or a history of a newer schema**, so keep a copy of `state.json` and
-`history.db` before an upgrade if you may need to return. The CLI and the daemon talk over `agent.sock` with protocol
+`history.db` before an upgrade if you may need to return. One limit of going back to a daemon older than history version 42:
+it opens and reads that history, but its retention does not know the table `run_exits`, so expiring a run that has a row there
+fails on the foreign key. The CLI and the daemon talk over `agent.sock` with protocol
 negotiation (versions 3 to 10 now): a newer CLI falls back to what an older daemon speaks, and loses only the fields the
 older protocol lacks; an older daemon refuses a command declared with a newer protocol version with `UnsupportedVersion`,
 such as `swap` (protocol 10). The socket API introduces `Command::Swap(SwapRequest { task, agent })` and replies with

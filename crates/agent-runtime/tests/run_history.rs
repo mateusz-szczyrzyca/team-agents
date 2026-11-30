@@ -814,6 +814,37 @@ mod run_history {
         assert!(text.contains("history writer is unavailable"), "{text}");
     }
 
+    // Rule: an exit the history refuses is logged as a warning with its cause, and the run ends as it would have.
+    #[tokio::test]
+    async fn an_exit_the_history_refuses_is_logged_as_a_warning_with_its_cause_and_the_run_ends() {
+        let mut rig = rig(Tree::Repository, Kind::Database).await;
+        // The writer stops before the run: the exit of the run has no writer to go to.
+        rig.started.take().unwrap().writer.close().unwrap();
+        let kept = Kept::default();
+        let logs = kept.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || logs.clone())
+            .with_ansi(false)
+            .finish();
+        let run = RunId::from_str("run-20261112-100006-r6r6").unwrap();
+        let mode = RunMode::New {
+            session_id: SessionId::from_str(SESSION).unwrap(),
+        };
+        let end = tracing::instrument::WithSubscriber::with_subscriber(
+            run_of_session(&rig, &run, mode, RunWhy::FirstRun, "done"),
+            tracing::Dispatch::new(subscriber),
+        )
+        .await;
+        assert_eq!(end, done());
+        let text = String::from_utf8(kept.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            text.contains("WARN") && text.contains("the exit of a run was not written to the history"),
+            "{text}"
+        );
+        assert!(text.contains("history_record_incomplete"), "{text}");
+        assert!(text.contains("history writer is unavailable"), "{text}");
+    }
+
     // Rule: a run leaves its outcome in its own directory, whole and independent of the history: the context of its last model
     // call, and its final message whole. The owner decides on a session's bound from this file first.
     #[tokio::test]

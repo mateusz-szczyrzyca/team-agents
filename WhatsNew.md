@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-runtime 0.148.0 — 30.11.2026
+
+### New features
+- [agent-runtime] The history now keeps how each run's process ended — its exit code, or the signal that ended it — also for a run that reported a `STATUS:`; a run that said `DONE` and exited with 1 can now be told from a clean one. A cancelled run has none. Nothing shows it yet: `agent log` shows it in the next change. History schema 42 adds the table `run_exits`; **Action:** keep a backup of `history.db` before upgrading if you may return to an older daemon, whose retention fails on a run that has a row in it.
+
 ## agent 0.181.0 · agent-core 0.173.0 · agent-runtime 0.147.0 — 30.11.2026
 
 ### Bug fixes
