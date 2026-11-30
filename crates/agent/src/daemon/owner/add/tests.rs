@@ -89,3 +89,78 @@ async fn failed_worktree_creation_preserves_a_preexisting_directory() {
     assert_eq!(std::fs::read_to_string(path.join("keep")).unwrap(), "untouched");
     assert_eq!(git_output(dir.path(), &["branch", "--list"]), branches);
 }
+
+#[tokio::test]
+async fn failed_worktree_creation_reports_both_add_failure_and_failed_branch_inspection() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper_dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("marker");
+    let path = dir.path().join("task");
+    let real_git = String::from_utf8(Command::new("which").arg("git").output().unwrap().stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+
+    let wrapper_script = wrapper_dir.path().join("git");
+    std::fs::write(
+        &wrapper_script,
+        format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" =~ "worktree add" ]]; then
+    mkdir -p "{target}"
+    touch "{marker}"
+    echo "injected worktree add failure" >&2
+    exit 128
+fi
+if [[ "$*" =~ "worktree remove" ]]; then
+    echo "injected worktree removal failure" >&2
+    exit 128
+fi
+if [[ -f "{marker}" && "$*" =~ "rev-parse" ]]; then
+    echo "injected branch tip failure" >&2
+    exit 128
+fi
+exec "{real_git}" "$@"
+"#,
+            target = path.display(),
+            marker = marker.display(),
+            real_git = real_git,
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path_env = format!("{}:{}", wrapper_dir.path().display(), std::env::var("PATH").unwrap());
+    let git = repository(dir.path()).with_env("PATH".parse().unwrap(), path_env);
+
+    let worktree = path.to_str().unwrap().parse().unwrap();
+    let branch: BranchName = "member".parse().unwrap();
+    let failure = create_worktree(&git, &worktree, &branch, "main".parse().unwrap())
+        .await
+        .unwrap_err();
+
+    assert_eq!(failure.kind, FailureKind::Internal);
+    assert!(
+        failure.message.contains("injected worktree add failure"),
+        "expected original add failure in: {}",
+        failure.message
+    );
+    assert!(
+        failure.message.contains("cleanup incomplete"),
+        "expected cleanup incomplete in: {}",
+        failure.message
+    );
+    assert!(
+        failure.message.contains("worktree") && failure.message.contains("injected worktree removal failure"),
+        "expected worktree removal failure in: {}",
+        failure.message
+    );
+    assert!(
+        failure.message.contains("branch member:") && failure.message.contains("injected branch tip failure"),
+        "expected branch inspection failure in: {}",
+        failure.message
+    );
+}
