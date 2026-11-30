@@ -116,7 +116,7 @@ pub(crate) fn page_markup(rows: &[Row], zone: Zone, now: Option<Timestamp>) -> M
             .text("No questions are waiting for the human, and no team closed in the last week asked any.")
             .raw("</p>");
     }
-    html.raw("<section id=\"questions\">");
+    html.raw("<section id=\"questions-list\">");
     for row in rows {
         render_row(&mut html, row, zone, now);
     }
@@ -179,7 +179,6 @@ pub(crate) fn badge_markup(rows: &[Row]) -> Markup {
 }
 
 /// The rows of the page for `state`: the candidates of [`candidates`] with their files read, ordered by [`ordered`].
-#[cfg_attr(not(test), expect(dead_code, reason = "the page route is wired in the next commit"))]
 pub(crate) async fn load(state: &State, now: Option<Timestamp>) -> Vec<Row> {
     let mut rows = Vec::new();
     for candidate in candidates(state, now) {

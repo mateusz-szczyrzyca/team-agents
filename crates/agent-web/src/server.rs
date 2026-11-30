@@ -105,6 +105,8 @@ pub fn router_with_home(home: Home) -> Router {
         .route("/team/{id}", get(team_route))
         .route("/rounds", get(rounds_route))
         .route("/round/{id}", get(round_route))
+        .route("/questions", get(questions_route))
+        .route("/fragment/questions-badge", get(questions_badge_fragment))
         .fallback(async || not_found())
         .with_state(home)
 }
@@ -233,6 +235,31 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
     }
 }
 
+/// The questions page: every questions file of the teams that are open and of the closed ones of the last week.
+async fn questions_route(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => {
+            let now = page_clock();
+            let rows = crate::questions::load(&state, now).await;
+            let mut html = Html::new();
+            html.trusted(&crate::questions::page_markup(&rows, machine_zone(), now));
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// The menu badge with the number of unanswered questions files; htmx swaps it on load and on each state change.
+async fn questions_badge_fragment(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => {
+            let rows = crate::questions::load(&state, page_clock()).await;
+            ResponseHtml(crate::questions::badge_markup(&rows).into_string()).into_response()
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
 /// The page that says a part of the state or of the history cannot be read; the error's text names no path and no
 /// value of it.
 fn unavailable(error: &dyn std::error::Error) -> Response {
@@ -319,7 +346,7 @@ fn layout_with(body: &Markup) -> String {
             .raw("\" title=\"").attr(label).raw("\"><svg aria-hidden=\"true\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"currentColor\"><use href=\"#").attr(icon)
             .raw("\"></use></svg><span class=\"menu-label\">").text(label).raw("</span>");
         if path == "/questions" {
-            html.raw("<span id=\"questions-badge\"></span>");
+            html.trusted(&crate::questions::badge_markup(&[]));
         }
         html.raw("</a>");
     }
