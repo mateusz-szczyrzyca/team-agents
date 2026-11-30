@@ -16,6 +16,12 @@ const BRIEF: &str = "the whole work of the team";
 
 use super::story::story_of;
 use super::{PAGE_SIZE, rounds_page_at};
+use super::{PullLink, pull_request_html};
+use crate::html::Html;
+use agent_core::round_work::DraftPull;
+use agent_core::state::{PrNumber, PullRequest};
+use agent_runtime::github::RepoSlug;
+use std::num::NonZeroU32;
 
 /// The state of the team pages: an open team with an open round and two closed ones, and a stopped solo team with a
 /// closed round.
@@ -114,5 +120,37 @@ fn the_story_of_a_round_is_the_text_the_renderer_gives_for_its_history() -> Resu
     let expected = render_with_facts(&records, &Selection::Round(round), options, Zone::Utc, &facts);
     assert!(story.contains(BRIEF));
     assert_eq!(story, expected);
+    Ok(())
+}
+
+/// A pull request of the fixture's team, opened at the time the fixture's item 1.2 was.
+fn pull_request(number: u32) -> Result<PullRequest, Box<dyn Error>> {
+    Ok(PullRequest {
+        number: PrNumber::new(NonZeroU32::new(number).ok_or("a pull request number is not zero")?),
+        branch: "agents/codex-1/item-1-2".parse()?,
+        opened_at: "2026-11-11T19:32:00Z".parse()?,
+    })
+}
+
+#[test]
+fn a_pull_request_links_to_its_repository_and_a_draft_is_marked() -> Result<(), Box<dyn Error>> {
+    let pr = pull_request(80)?;
+    let repo = RepoSlug::from_remote_url("git@github.com:example/agents.git")?;
+
+    let mut html = Html::new();
+    pull_request_html(&mut html, Some(&pr), Some(&PullLink { repo: Some(repo.clone()), draft: DraftPull::Open }));
+    assert_eq!(html.finish(), "<a href=\"https://github.com/example/agents/pull/80\">PR #80</a> (draft)");
+
+    let mut html = Html::new();
+    pull_request_html(&mut html, Some(&pr), Some(&PullLink { repo: Some(repo), draft: DraftPull::Absent }));
+    assert_eq!(html.finish(), "<a href=\"https://github.com/example/agents/pull/80\">PR #80</a>");
+
+    let mut html = Html::new();
+    pull_request_html(&mut html, Some(&pr), Some(&PullLink { repo: None, draft: DraftPull::Open }));
+    assert_eq!(html.finish(), "PR #80 (draft)");
+
+    let mut html = Html::new();
+    pull_request_html(&mut html, None, None);
+    assert_eq!(html.finish(), "local only");
     Ok(())
 }

@@ -2,10 +2,13 @@
 //! escaping builder of this crate.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 
 use agent_core::ids::RoundId;
 use agent_core::local_time::Zone;
+use agent_core::round_work::DraftPull;
 use agent_core::state::{ItemPhase, PullRequest, Round, RoundLife, State, Team, Timestamp};
+use agent_runtime::github::RepoSlug;
 
 use crate::html::Html;
 
@@ -38,6 +41,28 @@ fn ordered(state: &State) -> Vec<Listed<'_>> {
     listed
 }
 
+/// The pull-request links of the rounds on the pages, keyed by round ID: the repository of the round's team and
+/// whether its pull request is still a draft. A round without an entry shows its pull request as plain text.
+#[derive(Debug, Default)]
+pub(crate) struct PullLinks {
+    /// The link of each round that has one.
+    by_round: HashMap<String, PullLink>,
+}
+
+/// What the pull request of one round links to.
+#[derive(Debug)]
+pub(crate) struct PullLink {
+    /// The repository the pull request belongs to; `None` when the team's origin names none, and then no link is shown.
+    pub(crate) repo: Option<RepoSlug>,
+    /// Whether the pull request is still a draft, as the history records it.
+    pub(crate) draft: DraftPull,
+}
+
+impl PullLinks {
+    /// Records the link of `round`, replacing an earlier one.
+    pub(crate) fn insert(&mut self, _round: &RoundId, _link: PullLink) {}
+}
+
 /// The HTML of page `page` (1-based) of the rounds list, `per_page` rounds to a page; `now` is the moment the page is
 /// built, `None` when the clock could not be read. A page beyond the last one is empty.
 pub(crate) fn rounds_page_at(
@@ -46,6 +71,18 @@ pub(crate) fn rounds_page_at(
     now: Option<Timestamp>,
     page: usize,
     per_page: usize,
+) -> String {
+    rounds_page_linked(state, zone, now, page, per_page, &PullLinks::default())
+}
+
+/// [`rounds_page_at`] with the pull-request links of the rounds that have one.
+pub(crate) fn rounds_page_linked(
+    state: &State,
+    zone: Zone,
+    now: Option<Timestamp>,
+    page: usize,
+    per_page: usize,
+    _links: &PullLinks,
 ) -> String {
     let per_page = per_page.max(1);
     let all = ordered(state);
@@ -119,6 +156,18 @@ pub(crate) fn round_body(
     now: Option<Timestamp>,
     story: &str,
 ) -> Option<String> {
+    round_body_linked(state, round, zone, now, story, &PullLinks::default())
+}
+
+/// [`round_body`] with the pull-request link of the round, when it has one.
+pub(crate) fn round_body_linked(
+    state: &State,
+    round: &RoundId,
+    zone: Zone,
+    now: Option<Timestamp>,
+    story: &str,
+    _links: &PullLinks,
+) -> Option<String> {
     let entry = ordered(state).into_iter().find(|entry| entry.round.id() == round)?;
     let team = entry.team;
     let mut html = Html::new();
@@ -189,6 +238,10 @@ fn outcome_text(round: &Round) -> &'static str {
         RoundLife::Closed { how, .. } => how.as_str(),
     }
 }
+
+/// Writes the pull request of a round: `PR #n`, a link to GitHub when `link` names its repository, with `(draft)`
+/// while it is a draft; `local only` when there is no pull request.
+fn pull_request_html(_html: &mut Html, _pr: Option<&PullRequest>, _link: Option<&PullLink>) {}
 
 /// The pull request of `round` as `PR #n`, or `local only` when no pull request delivers it.
 fn pull_request_text(round: &Round) -> String {
