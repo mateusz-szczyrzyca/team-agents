@@ -30,7 +30,7 @@ use agent_runtime::prompts::PromptLoader;
 use agent_runtime::questions_prompts::QuestionsPrompts;
 use agent_runtime::run::RunJob;
 use agent_runtime::run::compose::{
-    ComposeError, PromptInput, PromptKind, PromptTexts, ResumeReason, Serena, TeamItem, compose,
+    ComposeError, PromptInput, PromptKind, PromptTexts, ResumeReason, Serena, TeamItem, compose, with_coordinator_role,
 };
 use agent_runtime::settings::Settings;
 use agent_runtime::store::Home;
@@ -384,6 +384,7 @@ pub(super) async fn plan(
     task: &TaskId,
     briefing: Option<Briefed<'_>>,
     last_message: Option<&LastMessage>,
+    previous_role: Option<Role>,
 ) -> Result<Plan, StartProblem> {
     let found = ctx
         .state
@@ -452,7 +453,7 @@ pub(super) async fn plan(
         harness: ctx.texts,
         rules: ctx.rules,
     };
-    let prompt = compose(&texts, &input)?;
+    let prompt = compose_with_due_role(&texts, &input, previous_role)?;
     let prompt = with_commit_order(ctx, kind, prompt)?;
     let (prompt, addition) = compose_run_prompt(ctx, &texts, &found, &working, kind, prompt, zone).await?;
     let prompt = with_run_sections(ctx, &found, kind, prompt, briefing, last_message, zone).await?;
@@ -685,6 +686,31 @@ fn prompt_kind(member: &Member, session: Option<&SessionId>, config: &Config) ->
         Some(RunEnd::Reported { .. }) => PromptKind::Resume(ResumeReason::Reported),
         // Stops and exhausted no-status retries get the whole task again.
         Some(RunEnd::NoStatus { exit_code: Some(_) } | RunEnd::Stopped) | None => PromptKind::First,
+    }
+}
+
+/// Whether a run gives its coordinator the role section: only a reported resume of a coordinator whose previous run in
+/// this daemon was not as coordinator (a solo that grew into a team, or any coordinator after a daemon restart).
+fn coordinator_role_due(kind: PromptKind, role: Role, previous: Option<Role>) -> bool {
+    kind == PromptKind::Resume(ResumeReason::Reported)
+        && role == Role::Coordinator
+        && previous != Some(Role::Coordinator)
+}
+
+/// The prompt of a run: [`compose`]d, with the coordinator's role section when the run is due it.
+///
+/// # Errors
+/// [`ComposeError`] when a text does not render.
+fn compose_with_due_role(
+    texts: &PromptTexts<'_>,
+    input: &PromptInput<'_>,
+    previous_role: Option<Role>,
+) -> Result<String, ComposeError> {
+    let prompt = compose(texts, input)?;
+    if coordinator_role_due(input.kind, input.role, previous_role) {
+        with_coordinator_role(prompt, texts)
+    } else {
+        Ok(prompt)
     }
 }
 

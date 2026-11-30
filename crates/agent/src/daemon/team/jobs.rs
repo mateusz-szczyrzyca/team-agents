@@ -38,6 +38,11 @@ pub(in crate::daemon) enum BusJob {
     },
     /// Mark the team finished.
     Finish,
+    /// Tell the whole team that its solo lead now coordinates; kept until the bus takes it.
+    SoloBecameTeam {
+        /// The rendered notice.
+        text: String,
+    },
 }
 
 /// Why a notice cannot be made into a message.
