@@ -201,6 +201,20 @@ async fn startup_uncrosses_records_left_by_an_older_daemon() {
 }
 
 #[tokio::test]
+async fn crossed_records_are_not_queued_as_legacy_team_replaces() {
+    let daemon = Daemon::new(&crossed_state(false), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    assert_eq!(
+        owner.parts.state.pending_team_replaces().len(),
+        0,
+        "a trade must not be queued as a legacy team replacement"
+    );
+    create_bus(&owner).await;
+    owner.recover().await.unwrap();
+    assert_eq!(owner.parts.state.pending_team_replaces().len(), 0);
+}
+
+#[tokio::test]
 async fn a_pending_replacement_for_a_trade_is_settled_without_the_bus() {
     let dir = tempfile::tempdir().unwrap();
     let wrapper = dir.path().join("bus");
