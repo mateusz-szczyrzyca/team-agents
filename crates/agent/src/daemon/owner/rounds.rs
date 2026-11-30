@@ -156,28 +156,8 @@ pub(super) struct PullWatch {
     merged_polled: Box<HashMap<(TeamId, PrNumber), Timestamp>>,
     /// The gates the harness runs or ran by itself for the leads that were done without one.
     own_gates: HashMap<TaskId, publish::OwnGate>,
-    /// How many times in a row the lead of each team was woken because the whole team slept.
-    asleep_wakes: HashMap<TeamId, u32>,
     /// What each lead was told of the work a failed member has that its branch lacks, by the member's task.
     delivered: Box<delivered::ToldWorks>,
-    /// How many times in a row each lead was sent back because the gate had not passed at the tip of its branch.
-    gate_sent_back: HashMap<TaskId, u32>,
-    /// The leads that ended again after their last correction: the gate still does not pass, and the human was told that
-    /// they wait. Unlike the count of send-backs, which reaches its limit when the last correction is released, it holds
-    /// only once that correction has failed.
-    gate_held: HashSet<TaskId>,
-    /// How many times in a row each coordinator ended a run with a `SPLIT:` line the harness refused: it is told as often
-    /// as a proposal is corrected, and then its own status decides. A restart counts again from none.
-    pub(in crate::daemon::owner) split_refusals: HashMap<TaskId, u32>,
-    /// How many times GitHub refused the merge of each pull request with "Head branch was modified":
-    /// below 3 the merge is retried on the next look, at 3 the human is told and the PR is marked refused.
-    #[expect(
-        clippy::box_collection,
-        reason = "avoid large_futures on stack-allocated Owner in tests"
-    )]
-    head_moved: Box<HashMap<(TeamId, PrNumber), u32>>,
-    /// The pull requests whose merge GitHub refused: they are not merged again, only looked at for the human's merge.
-    refused: HashSet<(TeamId, PrNumber)>,
     /// The steps that call GitHub or git and failed: what each waits for, and until when.
     pub(super) github_waits: waiting::Waits,
     /// The final messages of the verifiers whose verdict waits for git to read the commit they verified, by task:

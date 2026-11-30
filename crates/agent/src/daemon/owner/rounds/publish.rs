@@ -514,8 +514,7 @@ impl Owner {
                 Ok(Attempt::Nothing) => {}
                 Ok(Attempt::Published(published)) => {
                     self.watch.retry_at.remove(&key);
-                    self.watch.gate_sent_back.remove(&lead.task);
-                    self.watch.gate_held.remove(&lead.task);
+                    self.parts.state.escalations_mut().clear_gate(&lead.task);
                     self.watch.own_gates.remove(&lead.task);
                     self.each_item(team_id, &published.items, |item| {
                         item.reset_publish_tries();
@@ -993,7 +992,7 @@ impl Owner {
                 return Ok(Attempt::Nothing);
             }
             let answers = self.unchanged_answers(team, fixing);
-            let budget = if self.watch.gate_sent_back.get(&lead.task).copied().unwrap_or(0) < GATE_SEND_BACKS {
+            let budget = if self.parts.state.escalations().sent_back(&lead.task) < GATE_SEND_BACKS {
                 Budget::Available
             } else {
                 Budget::Exhausted
@@ -1587,9 +1586,10 @@ impl Owner {
         look: &mut Look,
     ) -> Result<(), OwnerError> {
         let Site { pulls, team, lead } = site;
-        let sent = self.watch.gate_sent_back.get(&lead.task).copied().unwrap_or(0);
+        let sent = self.parts.state.escalations().sent_back(&lead.task);
         if sent >= GATE_SEND_BACKS {
-            self.watch.gate_held.insert(lead.task.clone());
+            self.parts.state.escalations_mut().hold_for_human(lead.task.clone());
+            self.save().await?;
             let announcement = Announcement::GateNotPassed {
                 team: team.clone(),
                 branch: publication.head_branch.clone(),
@@ -1668,7 +1668,8 @@ impl Owner {
             reason = %back.told,
             "the lead is done and its branch cannot be published as it is: it is sent back"
         );
-        self.watch.gate_sent_back.insert(lead.task.clone(), sent);
+        self.parts.state.escalations_mut().count_send_back(lead.task.clone());
+        self.save().await?;
         self.release(&lead.task, Why::Gate(text.trim_end().to_owned()), look)
     }
 

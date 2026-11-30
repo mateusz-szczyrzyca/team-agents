@@ -445,20 +445,17 @@ impl Owner {
             .then_some(Obligation::QueuedRun)
     }
 
-    /// Whether the lead `task` was sent back as often as it is and now waits for the human; a restart of the daemon counts
-    /// again from none.
+    /// Whether the lead `task` was sent back as often as it is and now waits for the human; the count survives a restart
+    /// of the daemon.
     pub(in crate::daemon::owner) fn sent_back_to_its_limit(&self, task: &TaskId) -> bool {
-        self.watch
-            .gate_sent_back
-            .get(task)
-            .is_some_and(|sent| *sent >= GATE_SEND_BACKS)
+        self.parts.state.escalations().sent_back(task) >= GATE_SEND_BACKS
     }
 
     /// Whether the lead `task` ended again after its last correction, so that the human was told it waits for them; a
-    /// restart of the daemon counts again from none. Unlike [`Owner::sent_back_to_its_limit`] it is false while the last
+    /// restart of the daemon preserves the hold. Unlike [`Owner::sent_back_to_its_limit`] it is false while the last
     /// correction is still to be run.
     pub(in crate::daemon::owner) fn held_for_the_human(&self, task: &TaskId) -> bool {
-        self.watch.gate_held.contains(task)
+        self.parts.state.escalations().is_held(task)
     }
 
     /// The pending operation, including gates which do not run a model task.

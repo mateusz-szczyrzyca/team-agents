@@ -91,16 +91,18 @@ impl Owner {
             .collect();
         let item = match judge_submission(&items, &split, message) {
             Submission::NotSubmitted => {
-                self.watch.split_refusals.remove(task);
+                if self.parts.state.escalations().split_refusals(task) > 0 {
+                    self.parts.state.escalations_mut().clear_split_refusals(task);
+                    self.save().await?;
+                }
                 return Ok(None);
             }
             Submission::Refused(refusal) => return self.refuse_split(task, located, &refusal, own).await,
-            Submission::Taken(item) => {
-                self.watch.split_refusals.remove(task);
-                item
-            }
+            Submission::Taken(item) => item,
         };
         let keeping = team.split_proposal(item).cloned();
+        self.parts.state.escalations_mut().clear_split_refusals(task);
+        self.save().await?;
         let path = self
             .parts
             .store
@@ -135,7 +137,7 @@ impl Owner {
     /// refusal replaces nothing, and `STATUS: DONE` and `STATUS: QUESTIONS` are never thrown away.
     ///
     /// An author that repeats the line is told as often as a proposal is corrected (`[split] corrections`); after that the
-    /// refusal is only logged, and its own status decides, so it is not run again for ever.
+    /// refusal is only logged, and its own status decides, so it is not run again for ever. The count survives a restart.
     async fn refuse_split(
         &mut self,
         task: &TaskId,
@@ -143,9 +145,8 @@ impl Owner {
         refusal: &Refusal,
         own: &Settled,
     ) -> Result<Option<Settled>, OwnerError> {
-        let refused = self.watch.split_refusals.entry(task.clone()).or_insert(0);
-        *refused = refused.saturating_add(1);
-        let refused = *refused;
+        let refused = self.parts.state.escalations_mut().count_split_refusal(task.clone());
+        self.save().await?;
         let limit = self.parts.settings.config.split().corrections;
         let (id, values, item) = match refusal {
             Refusal::AlreadySplit { item } => (

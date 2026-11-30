@@ -342,9 +342,10 @@ impl Owner {
         };
 
         let lead = self.lead_of(team_id)?;
-        if lead.done {
+        if lead.done && self.parts.state.escalations().asleep_wakes(team_id) > 0 {
             // The lead handed its branch over: what follows is a new stretch of work.
-            self.watch.asleep_wakes.remove(team_id);
+            self.parts.state.escalations_mut().clear_asleep_wakes(team_id);
+            self.save().await?;
         }
 
         self.check_standing_items(pulls, team_id, &lead, &found).await?;
@@ -354,7 +355,7 @@ impl Owner {
         };
         let now = Timestamp::now(&self.parts.clock)?;
         let quiet_for = std::time::Duration::try_from(now.as_utc() - quiet_since.as_utc()).unwrap_or_default();
-        let woken = self.watch.asleep_wakes.get(team_id).copied().unwrap_or(0);
+        let woken = self.parts.state.escalations().asleep_wakes(team_id);
         let step = asleep_step(&Team {
             unfinished: !found.unfinished.is_empty(),
             tasks: &found.statuses,
@@ -401,7 +402,8 @@ impl Owner {
                     woken,
                     "every task of a team sleeps with an item unfinished: its lead is woken"
                 );
-                self.watch.asleep_wakes.insert(team_id.clone(), woken);
+                self.parts.state.escalations_mut().count_asleep_wake(team_id.clone());
+                self.save().await?;
                 self.release(&lead.task, Why::Asleep(text.trim_end().to_owned()), look)
             }
             AsleepStep::TellHuman => {
