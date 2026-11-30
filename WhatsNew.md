@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-runtime 0.145.0 — 30.11.2026
+
+### Bug fixes
+- [agent-runtime] [agentbus] `agentbus team-trade --team ID --a NAME --b NAME` swaps two members' tasks, branches and worktrees together, so messages wake their new tasks. The daemon's bus wrapper can call the trade; automatic lead-shift repair follows in the next change.
+
 ## agent 0.179.0 · agent-core 0.171.0 · agent-runtime 0.144.0 — 30.11.2026 — PR #431
 
 ### New features
