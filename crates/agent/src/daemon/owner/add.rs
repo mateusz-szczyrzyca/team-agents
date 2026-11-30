@@ -311,11 +311,12 @@ struct MadeWorkspace {
 /// The member of a new task, waiting for an item: `Queued -> Running -> Waiting` is the only path the status table
 /// allows to `Waiting`. No run starts and nothing of the intermediate status is saved.
 fn waiting_member(task: TaskId, participant: Participant) -> Result<Member, Failure> {
-    let mut member = Member::new(task.clone(), participant);
+    let label = task.clone();
+    let mut member = Member::new(task, participant);
     member
         .transition(TaskStatus::Running)
         .and_then(|()| member.transition(TaskStatus::Waiting))
-        .map_err(|error| failed(format!("cannot make {task} wait for an item: {error}")))?;
+        .map_err(|error| failed(format!("cannot make {label} wait for an item: {error}")))?;
     Ok(member)
 }
 
