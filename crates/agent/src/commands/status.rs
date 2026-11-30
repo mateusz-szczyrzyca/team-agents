@@ -254,6 +254,7 @@ impl Activity {
                 accounts::reading_lines(config.as_ref(), state.limit_readings(), now, self.zone),
             )
         } else {
+            // When state.json is absent, render configured accounts with dashes using default empty readings.
             let now = Timestamp::now(&self.clock).map_err(StatusError::Clock)?;
             (
                 None,

@@ -51,6 +51,7 @@ fn status_accounts_prints_only_the_account_lines() {
     );
 }
 
+/// Regression test for missing state.json fallback in `accounts_lines`.
 #[test]
 fn status_accounts_with_configured_accounts_but_no_state_prints_account_line() {
     let home = tempfile::tempdir().expect("a temporary AGENTS_HOME");
