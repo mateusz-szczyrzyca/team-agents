@@ -11,6 +11,7 @@ use agent_core::state::{ItemPhase, ItemProgress};
 use agent_core::status::{ItemStatus, TaskStatus};
 use agent_core::task_list::Item;
 
+use crate::closed::is_closed;
 use crate::html::Html;
 
 /// The item statuses in the order the counts are shown.
@@ -32,12 +33,6 @@ fn rank(status: TaskStatus) -> u8 {
         TaskStatus::Paused => 3,
         TaskStatus::Queued | TaskStatus::Stopped | TaskStatus::Failed | TaskStatus::Done => 4,
     }
-}
-
-/// Whether the team is closed: it has no open round. The rule is the one the investigators view of `agent status`
-/// uses; a team that never opened a round is closed as well.
-fn is_closed(team: &Team) -> bool {
-    !team.rounds().iter().any(Round::is_open)
 }
 
 /// The status of the team's busiest member, by [`rank`]; `None` for a team without members.
