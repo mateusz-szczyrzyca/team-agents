@@ -538,8 +538,8 @@ impl Owner {
         match decided {
             AfterRefusal::TellHuman => {
                 self.parts.state.escalations_mut().refuse_merge(key.0.clone(), key.1);
-                self.save().await?;
                 self.tell_about(about, Telling::MergeFailed(&error_chain(error)));
+                self.save().await?;
                 Ok(Merge::Waits)
             }
             after @ (AfterRefusal::LeadMergesBase | AfterRefusal::AskHuman | AfterRefusal::AskInvestigator) => {
