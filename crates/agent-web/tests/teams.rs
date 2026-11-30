@@ -133,3 +133,55 @@ async fn the_team_page_links_a_pull_request_to_the_origin_and_marks_a_recorded_d
     assert!(!body.contains("PR #80</a> (draft)"));
     Ok(())
 }
+
+/// Each person's optional task plan contributes its first unfinished step, escaped and kept in its row.
+#[tokio::test]
+async fn the_team_page_shows_each_tasks_first_unfinished_plan_step() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = home(Some(FIXTURE))?;
+    let root = AbsolutePath::from_str(directory.path().to_str().ok_or("temp path is not UTF-8")?)?;
+    let store = Home::new(&root);
+    let state = agent_core::state::State::from_json(FIXTURE)?;
+    let team = state
+        .team(&"team-20261111-193000-a1b2".parse()?)
+        .ok_or("fixture team missing")?;
+    let people: Vec<_> = team
+        .crew()
+        .roster()
+        .into_iter()
+        .map(|(_, member)| member)
+        .chain(team.reviewers())
+        .collect();
+    for (index, member) in people.iter().enumerate() {
+        let plan = store
+            .worktree_dir(team.repo(), member.task())
+            .join(agent_core::plan::PLAN_FILE);
+        std::fs::create_dir_all(plan.parent().ok_or("plan parent missing")?)?;
+        std::fs::write(
+            plan,
+            format!("1. Work\n[x] 1.1 Completed only\n[>] 1.2 Inspect <task-{index}> & report\n[ ] 1.3 Later only\n"),
+        )?;
+    }
+    let (status, body) = get(&directory, "/team/team-20261111-193000-a1b2").await?;
+    assert_eq!(status, StatusCode::OK);
+    for (index, member) in people.iter().enumerate() {
+        let marker = format!("<tr data-member=\"{}\"", member.agent().name());
+        let row = body
+            .split(&marker)
+            .nth(1)
+            .ok_or("person row missing")?
+            .split("</tr>")
+            .next()
+            .ok_or("person row unfinished")?;
+        assert!(
+            row.contains(&format!(
+                "<td data-label=\"Plan\">1.2 Inspect &lt;task-{index}&gt; &amp; report</td>"
+            )),
+            "task plan missing for {}: {row}",
+            member.task()
+        );
+        assert!(!row.contains("Completed only"));
+        assert!(!row.contains("Later only"));
+    }
+    assert!(body.contains("<th>Plan</th>"));
+    Ok(())
+}
