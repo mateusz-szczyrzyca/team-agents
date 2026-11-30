@@ -30,7 +30,7 @@ fn window(window_minutes: u32, used_percent: f64, resets_at: i64) -> Value {
 }
 
 /// A `token_count` line of a rollout file with the given `primary` and `secondary` windows.
-fn token_count(primary: Value, secondary: Value) -> String {
+fn token_count(primary: &Value, secondary: &Value) -> String {
     json!({
         "timestamp": "2026-11-30T14:35:05Z",
         "type": "event_msg",
@@ -40,8 +40,8 @@ fn token_count(primary: Value, secondary: Value) -> String {
             "rate_limits": {
                 "limit_id": "codex",
                 "limit_name": null,
-                "primary": primary,
-                "secondary": secondary,
+                "primary": primary.clone(),
+                "secondary": secondary.clone(),
                 "credits": null,
                 "plan_type": "prolite"
             }
@@ -72,7 +72,7 @@ fn write_rollout(codex_home: &Path, dir: &[&str], name: &str, lines: &[String]) 
 
 #[test]
 fn a_token_count_line_with_two_windows_gives_both() {
-    let line = token_count(window(300, 12.0, NOON), window(10_080, 94.0, EVENING));
+    let line = token_count(&window(300, 12.0, NOON), &window(10_080, 94.0, EVENING));
 
     assert_eq!(
         readings_of_line(&line),
@@ -85,18 +85,24 @@ fn a_token_count_line_with_two_windows_gives_both() {
 
 #[test]
 fn a_null_secondary_gives_one_reading() {
-    let line = token_count(window(10_080, 95.0, NOON), Value::Null);
+    let line = token_count(&window(10_080, 95.0, NOON), &Value::Null);
 
-    assert_eq!(readings_of_line(&line), vec![reading(LimitWindow::SevenDay, 0.95, NOON)]);
+    assert_eq!(
+        readings_of_line(&line),
+        vec![reading(LimitWindow::SevenDay, 0.95, NOON)]
+    );
 }
 
 #[test]
 fn a_window_of_another_length_is_skipped() {
-    let line = token_count(window(1_440, 50.0, NOON), Value::Null);
-    let five_hours = token_count(window(300, 50.0, NOON), Value::Null);
+    let line = token_count(&window(1_440, 50.0, NOON), &Value::Null);
+    let five_hours = token_count(&window(300, 50.0, NOON), &Value::Null);
 
     assert_eq!(readings_of_line(&line), Vec::new());
-    assert_eq!(readings_of_line(&five_hours), vec![reading(LimitWindow::FiveHour, 0.50, NOON)]);
+    assert_eq!(
+        readings_of_line(&five_hours),
+        vec![reading(LimitWindow::FiveHour, 0.50, NOON)]
+    );
 }
 
 #[test]
@@ -104,18 +110,21 @@ fn a_line_without_rate_limits_or_not_json_gives_none() {
     let without_limits = json!({"type": "event_msg", "payload": {"type": "token_count", "rate_limits": null}});
     let turn_context = json!({"type": "turn_context", "payload": {"model": "gpt-5"}});
 
-    let with_limits = token_count(window(10_080, 95.0, NOON), Value::Null);
+    let with_limits = token_count(&window(10_080, 95.0, NOON), &Value::Null);
 
     assert_eq!(readings_of_line(&without_limits.to_string()), Vec::new());
     assert_eq!(readings_of_line(&turn_context.to_string()), Vec::new());
     assert_eq!(readings_of_line("not json"), Vec::new());
-    assert_eq!(readings_of_line(&with_limits), vec![reading(LimitWindow::SevenDay, 0.95, NOON)]);
+    assert_eq!(
+        readings_of_line(&with_limits),
+        vec![reading(LimitWindow::SevenDay, 0.95, NOON)]
+    );
 }
 
 #[test]
 fn a_used_percent_above_100_gives_none() {
-    let line = token_count(window(300, 101.0, NOON), Value::Null);
-    let full = token_count(window(300, 100.0, NOON), Value::Null);
+    let line = token_count(&window(300, 101.0, NOON), &Value::Null);
+    let full = token_count(&window(300, 100.0, NOON), &Value::Null);
 
     assert_eq!(readings_of_line(&line), Vec::new());
     assert_eq!(readings_of_line(&full), vec![reading(LimitWindow::FiveHour, 1.0, NOON)]);
@@ -124,12 +133,17 @@ fn a_used_percent_above_100_gives_none() {
 #[test]
 fn the_last_line_with_rate_limits_wins() {
     let lines = vec![
-        token_count(window(10_080, 94.0, NOON), Value::Null),
-        token_count(window(10_080, 95.0, NOON), Value::Null),
+        token_count(&window(10_080, 94.0, NOON), &Value::Null),
+        token_count(&window(10_080, 95.0, NOON), &Value::Null),
         json!({"type": "turn_context", "payload": {}}).to_string(),
     ];
     let dir = tempfile::tempdir().expect("a temporary directory");
-    write_rollout(dir.path(), &["2026", "11", "30"], "rollout-2026-11-30T14-35-05-s-a.jsonl", &lines);
+    write_rollout(
+        dir.path(),
+        &["2026", "11", "30"],
+        "rollout-2026-11-30T14-35-05-s-a.jsonl",
+        &lines,
+    );
 
     assert_eq!(
         rollout_readings(dir.path(), &session("s-a"), today()),
@@ -145,13 +159,13 @@ fn the_file_of_the_session_is_found_and_another_sessions_file_is_not() {
         dir.path(),
         &day,
         "rollout-2026-11-30T14-35-05-s-a.jsonl",
-        &[token_count(window(10_080, 95.0, NOON), Value::Null)],
+        &[token_count(&window(10_080, 95.0, NOON), &Value::Null)],
     );
     write_rollout(
         dir.path(),
         &day,
         "rollout-2026-11-30T14-36-00-s-b.jsonl",
-        &[token_count(window(10_080, 10.0, NOON), Value::Null)],
+        &[token_count(&window(10_080, 10.0, NOON), &Value::Null)],
     );
 
     assert_eq!(
@@ -167,13 +181,13 @@ fn a_session_file_six_days_old_is_found_and_nine_days_old_is_not() {
         dir.path(),
         &["2026", "11", "24"],
         "rollout-2026-11-24T10-00-00-s-old.jsonl",
-        &[token_count(window(10_080, 40.0, NOON), Value::Null)],
+        &[token_count(&window(10_080, 40.0, NOON), &Value::Null)],
     );
     write_rollout(
         dir.path(),
         &["2026", "11", "21"],
         "rollout-2026-11-21T10-00-00-s-older.jsonl",
-        &[token_count(window(10_080, 60.0, NOON), Value::Null)],
+        &[token_count(&window(10_080, 60.0, NOON), &Value::Null)],
     );
 
     assert_eq!(
