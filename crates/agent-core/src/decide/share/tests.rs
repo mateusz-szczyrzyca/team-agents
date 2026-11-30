@@ -91,7 +91,7 @@ fn rows_dispatch(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow> {
         vec![],
     );
     make_in_progress(&mut team, "holder");
-    team.open_shares(item("1.1"), at(0)).unwrap();
+    team.open_shares(item("1.1"), now).unwrap();
     rows.push((
         "two waiting shares, two free members -> two Give in roster order",
         team,
@@ -115,7 +115,7 @@ fn rows_dispatch(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow> {
     // 3: the holder is the only member -> nothing (it waits)
     let mut team = test_team(vec![member(2, normal("holder"))], vec![]);
     make_in_progress(&mut team, "holder");
-    team.open_shares(item("1.1"), at(0)).unwrap();
+    team.open_shares(item("1.1"), now).unwrap();
     rows.push((
         "the holder is the only member -> nothing (it waits)",
         team,
@@ -133,7 +133,7 @@ fn rows_dispatch(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow> {
         .1
         .transition(TaskStatus::Running)
         .unwrap();
-    team.open_shares(item("1.1"), at(0)).unwrap();
+    team.open_shares(item("1.1"), now).unwrap();
     rows.push(("a member Running -> not given", team, vec![], period_60, now, vec![]));
 
     rows
@@ -145,7 +145,7 @@ fn rows_availability(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow
     // 5: a member with a share given -> not given a second
     let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
     make_in_progress(&mut team, "holder");
-    team.open_shares(item("1.1"), at(0)).unwrap();
+    team.open_shares(item("1.1"), now).unwrap();
     team.give_share(share_id("1.1#1"), agent("member-1"), task(3), now)
         .unwrap();
     rows.push((
@@ -160,7 +160,7 @@ fn rows_availability(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow
     // 6: a refused member -> not given
     let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
     make_in_progress(&mut team, "holder");
-    team.open_shares(item("1.1"), at(0)).unwrap();
+    team.open_shares(item("1.1"), now).unwrap();
     rows.push((
         "a refused member -> not given",
         team,
@@ -175,7 +175,7 @@ fn rows_availability(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow
     make_in_progress(&mut team, "holder");
     team.add_reviewer(member(4, crate::state::fixtures::inv("reviewer-1")))
         .unwrap();
-    team.open_shares(item("1.1"), at(0)).unwrap();
+    team.open_shares(item("1.1"), now).unwrap();
     rows.push((
         "a coordinator, a worker and a reviewer -> never given",
         team,
@@ -194,7 +194,7 @@ fn rows_deadlines(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow> {
     // 8: given 61 minutes ago, not reminded -> Remind
     let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
     make_in_progress(&mut team, "holder");
-    team.open_shares(item("1.1"), at(0)).unwrap();
+    team.open_shares(item("1.1"), now).unwrap();
     team.give_share(share_id("1.1#1"), agent("member-1"), task(3), mins_ago(now, 61))
         .unwrap();
     rows.push((
@@ -209,7 +209,7 @@ fn rows_deadlines(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow> {
     // 9: given 121 minutes ago -> Return { NotAnswered }
     let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
     make_in_progress(&mut team, "holder");
-    team.open_shares(item("1.1"), at(0)).unwrap();
+    team.open_shares(item("1.1"), now).unwrap();
     team.give_share(share_id("1.1#1"), agent("member-1"), task(3), mins_ago(now, 121))
         .unwrap();
     team.remind_share(share_id("1.1#1")).unwrap();
@@ -228,7 +228,7 @@ fn rows_deadlines(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow> {
     // 10: given to a failed member -> Requeue
     let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
     make_in_progress(&mut team, "holder");
-    team.open_shares(item("1.1"), at(0)).unwrap();
+    team.open_shares(item("1.1"), now).unwrap();
     team.give_share(share_id("1.1#1"), agent("member-1"), task(3), now)
         .unwrap();
     team.find_mut(&task(3))
@@ -281,7 +281,7 @@ fn rows_lifecycle(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow> {
     // 12: the item InReview with a waiting share -> Drop
     let mut team = test_team(vec![member(2, normal("holder"))], vec![]);
     make_in_progress(&mut team, "holder");
-    team.open_shares(item("1.1"), at(0)).unwrap();
+    team.open_shares(item("1.1"), now).unwrap();
     team.item_mut(item("1.1"))
         .unwrap()
         .advance(ItemPhase::InReview {
@@ -304,7 +304,7 @@ fn rows_lifecycle(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow> {
     // 13: period None with a share given 10 hours ago -> nothing
     let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
     make_in_progress(&mut team, "holder");
-    team.open_shares(item("1.1"), at(0)).unwrap();
+    team.open_shares(item("1.1"), now).unwrap();
     team.give_share(share_id("1.1#1"), agent("member-1"), task(3), mins_ago(now, 600))
         .unwrap();
     rows.push((
