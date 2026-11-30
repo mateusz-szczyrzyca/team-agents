@@ -149,3 +149,27 @@ async fn an_unknown_round_has_no_page() -> Result<(), Box<dyn Error>> {
     assert_eq!(status, StatusCode::NOT_FOUND);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_round_without_a_history_file_has_an_empty_story() -> Result<(), Box<dyn Error>> {
+    let home = home_with(Some(FIXTURE))?;
+
+    let (status, body) = get_in(home.path(), &format!("/round/{OPEN}")).await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("<pre id=\"story\"></pre>"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unreadable_history_is_a_503_page_that_names_no_path() -> Result<(), Box<dyn Error>> {
+    let home = home_with(Some(FIXTURE))?;
+    std::fs::write(home.path().join("history.db"), "not a SQLite database")?;
+
+    let (status, body) = get_in(home.path(), &format!("/round/{OPEN}")).await?;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("The data of the harness cannot be read"));
+    assert!(!body.contains(&home.path().display().to_string()));
+    Ok(())
+}
