@@ -179,3 +179,38 @@ fn the_plan_read_from_a_file_with_crlf_line_ends_is_the_same_list() {
 
     assert_eq!(TaskList::parse(&crlf).unwrap(), TaskList::parse(PLAN).unwrap());
 }
+
+#[test]
+fn an_item_gives_its_share_lines_in_order() {
+    let text = "1. First\n[ ] 1.1 Item one\n    Description line\n    Share: first share text\n    Expected result:\n    Share: second share text\n";
+    let list = TaskList::parse(text).unwrap();
+    let id: ItemId = "1.1".parse().unwrap();
+    assert_eq!(list.shares(id), ["first share text", "second share text"]);
+}
+
+#[test]
+fn an_empty_share_line_is_ignored_and_shares_defaults_to_empty() {
+    let text = "1. First\n[ ] 1.1 Item one\n    Share:   \n";
+    let list = TaskList::parse(text).unwrap();
+    let id: ItemId = "1.1".parse().unwrap();
+    assert_eq!(list.shares(id), &[] as &[String]);
+
+    let unknown: ItemId = "9.9".parse().unwrap();
+    assert_eq!(list.shares(unknown), &[] as &[String]);
+}
+
+#[test]
+fn share_id_round_trips_and_refuses_invalid_forms() {
+    use agent_core::task_list::{InvalidShareId, ShareId};
+
+    let id: ShareId = "2.1#2".parse().unwrap();
+    assert_eq!(id.to_string(), "2.1#2");
+    assert_eq!(id.item(), "2.1".parse::<ItemId>().unwrap());
+    assert_eq!(id.number().get(), 2);
+
+    assert!(matches!("2.1".parse::<ShareId>(), Err(InvalidShareId::Shape { .. })));
+    assert!(matches!("2.1#0".parse::<ShareId>(), Err(InvalidShareId::Number { .. })));
+    assert!(matches!("#1".parse::<ShareId>(), Err(InvalidShareId::Item { .. })));
+    assert!(matches!("2.1#+2".parse::<ShareId>(), Err(InvalidShareId::Number { .. })));
+    assert!(matches!("2.1#02".parse::<ShareId>(), Err(InvalidShareId::Number { .. })));
+}
