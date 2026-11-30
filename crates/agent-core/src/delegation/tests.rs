@@ -257,3 +257,42 @@ fn the_refusal_of_a_sentence_says_a_check_is_one_command_and_how_to_keep_a_word(
     assert!(text.contains("one command"), "{text}");
     assert!(text.contains("quote"), "{text}");
 }
+
+/// A plan whose three steps carry a command check, the reviewer and no check.
+const CHECKS: &str = "\
+Publish the guide.
+
+1. Draft
+[ ] 1.1 Run the tests
+    Check: cargo test -p agent-core
+[ ] 1.2 Judge the wording
+    Check: reviewer
+[ ] 1.3 Write the notes
+";
+
+/// The step `text` of the plan of the checks.
+fn checked_step(text: &str) -> Step {
+    parse_plan(CHECKS)
+        .expect("the plan parses")
+        .step(&id(text))
+        .expect("the plan has the step")
+        .clone()
+}
+
+#[test]
+fn worker_may_take_refuses_a_step_checked_by_the_reviewer() {
+    let rejection = worker_may_take(&checked_step("1.2")).expect_err("a reviewer step is not for a worker");
+
+    assert_eq!(rejection, Rejection::ReviewerStep { step: id("1.2") });
+    assert_eq!(
+        rejection.to_string(),
+        "step 1.2 is checked by the reviewer: do it yourself, a worker cannot be given it"
+    );
+}
+
+#[test]
+fn worker_may_take_accepts_a_step_with_a_command_check_and_a_step_with_no_check() {
+    for step in ["1.1", "1.3"] {
+        assert_eq!(worker_may_take(&checked_step(step)), Ok(()), "step {step}");
+    }
+}

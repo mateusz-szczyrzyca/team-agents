@@ -144,7 +144,10 @@ pub(crate) fn keyword(rejection: &Rejection) -> &'static str {
         Rejection::MissingFiles => MISSING_FILES,
         Rejection::BadFiles { .. } => PATH_OUTSIDE,
         Rejection::MissingCheck => MISSING_CHECK,
-        Rejection::CheckRefused { .. } | Rejection::BadCheck { .. } | Rejection::SentenceCheck { .. } => CHECK_REFUSED,
+        Rejection::CheckRefused { .. }
+        | Rejection::BadCheck { .. }
+        | Rejection::SentenceCheck { .. }
+        | Rejection::ReviewerStep { .. } => CHECK_REFUSED,
         Rejection::MissingDo => MISSING_DO,
     }
 }
@@ -218,7 +221,11 @@ pub(crate) fn answer(args: &DelegationCheckArgs, refused: &[String], out: &mut i
         named,
         refused: refused.to_vec(),
     };
-    match delegation::decide(&plan, &request) {
+    let decided = delegation::decide(&plan, &request).and_then(|accepted| {
+        delegation::worker_may_take(&accepted.step)?;
+        Ok(accepted)
+    });
+    match decided {
         Ok(accepted) => {
             let lines = answer_lines(&accepted.step, &accepted.files, &accepted.check, &accepted.doing);
             write_lines(out, &lines).map_err(AnswerError::Write)

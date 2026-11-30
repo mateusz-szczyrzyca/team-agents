@@ -230,3 +230,25 @@ fn a_check_that_goes_on_as_a_sentence_is_refused_before_any_worker_runs() {
     assert_eq!(lines.next(), Some("REFUSED CHECK-REFUSED"), "{out}");
     assert!(lines.next().is_some_and(|line| line.contains("\"shows\"")), "{out}");
 }
+
+#[test]
+fn a_step_checked_by_the_reviewer_is_refused_even_when_the_request_brings_a_command_check() {
+    let (_dir, plan) = home_with_plan();
+
+    let (code, out) = check(
+        &plan,
+        "1.1",
+        "docs/guide.md",
+        "exists docs/guide.md",
+        "List the questions.",
+    );
+
+    assert_eq!(code, ExitCode::SUCCESS);
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("REFUSED CHECK-REFUSED"), "{out}");
+    assert_eq!(
+        lines.next(),
+        Some("step 1.1 is checked by the reviewer: do it yourself, a worker cannot be given it"),
+        "{out}"
+    );
+}
