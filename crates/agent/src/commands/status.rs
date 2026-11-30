@@ -239,6 +239,30 @@ impl Activity {
         })
     }
 
+    /// The lines of the paused accounts and of the limit readings, read from the configuration and the state files of the
+    /// home without the daemon: what `agent status --accounts` shows; `None` when there is none of them.
+    ///
+    /// # Errors
+    /// [`StatusError::ConfigRead`] when the configuration cannot be read, [`StatusError::ConfigParse`] when it is invalid,
+    /// [`StatusError::Refusals`] when the state file exists but cannot be read, [`StatusError::Clock`] when the time
+    /// cannot be read.
+    pub(crate) async fn accounts_lines(&self) -> Result<Option<String>, StatusError> {
+        let config = self.config().await?;
+        let Some((state, now)) = self.state_now().await? else {
+            return Ok(None);
+        };
+        let accounts = accounts::account_lines(state.account_pauses(), now, self.zone);
+        let readings = accounts::reading_lines(config.as_ref(), state.limit_readings(), now, self.zone);
+        Ok(match (accounts, readings) {
+            (None, None) => None,
+            (accounts, readings) => Some(format!(
+                "{}{}",
+                accounts.unwrap_or_default(),
+                readings.unwrap_or_default()
+            )),
+        })
+    }
+
     /// The line counting the runs going per configured CLI across `teams`, when at least one run is going. A missing
     /// configuration has no configured CLIs and is the only reason a configuration is omitted. What the status prints
     /// reads the file once, through [`Activity::reads`].
@@ -803,6 +827,20 @@ pub(crate) async fn status(
     }
     let listing = teams(connection, target, VersionsQuery::Omit).await?;
     write(out, &render(&listing.teams), listing.history.as_ref(), None)
+}
+
+/// Writes to `out` what `agent status --accounts` shows: the lines of the paused accounts and of the limit readings, or
+/// `no account or limit reading` when there is none.
+///
+/// # Errors
+/// The errors of [`Activity::accounts_lines`], or [`StatusError::Output`] when `out` cannot be written.
+pub(crate) async fn status_accounts(activity: &Activity, out: &mut impl Write) -> Result<(), StatusError> {
+    let text = activity
+        .accounts_lines()
+        .await?
+        .unwrap_or_else(|| "no account or limit reading\n".to_owned());
+    out.write_all(text.as_bytes()).map_err(StatusError::Output)?;
+    out.flush().map_err(StatusError::Output)
 }
 
 /// Asks the daemon for every team and writes to `out` what `investigators::render` says of the investigators configured in
