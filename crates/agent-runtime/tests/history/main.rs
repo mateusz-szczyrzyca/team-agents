@@ -109,6 +109,7 @@ mod job_checkpoint;
 mod last_checkpoint;
 mod task_agent_changed;
 
+#[cfg(test)]
 mod itemless_work;
 #[cfg(test)]
 mod plan_unreadable;
