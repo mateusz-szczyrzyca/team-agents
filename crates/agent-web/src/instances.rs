@@ -3,8 +3,10 @@
 //! come later. Read-only: the readings come from `/proc` and `statvfs`, and nothing is written.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+use agent_runtime::disk::gibibytes_text;
 
 use crate::html::{Html, Markup};
 use crate::worktrees::Outcome;
@@ -132,34 +134,191 @@ pub(crate) struct Host {
     pub(crate) home: Option<Outcome>,
 }
 
+/// The kinds of file system that are not storage: the kernel's own, memory-backed and container layers.
+const VIRTUAL_TYPES: [&str; 24] = [
+    "autofs",
+    "binfmt_misc",
+    "bpf",
+    "cgroup",
+    "cgroup2",
+    "configfs",
+    "debugfs",
+    "devpts",
+    "devtmpfs",
+    "efivarfs",
+    "fusectl",
+    "hugetlbfs",
+    "mqueue",
+    "nsfs",
+    "overlay",
+    "proc",
+    "pstore",
+    "ramfs",
+    "securityfs",
+    "squashfs",
+    "sysfs",
+    "tmpfs",
+    "tracefs",
+    "rpc_pipefs",
+];
+
+/// The number of state counters of the line `cpu` that count towards the total; the guest counters after them are
+/// already part of `user` and `nice`.
+const CPU_STATES: usize = 8;
+
+/// Splits `line` into whitespace-separated counters named `field` in an error.
+fn counters(line: &str, field: &'static str) -> Result<Vec<u64>, ParseError> {
+    line.split_whitespace()
+        .map(|word| {
+            word.parse::<u64>()
+                .map_err(|source| ParseError::Number { field, source })
+        })
+        .collect()
+}
+
 /// Reads the counters of the line `cpu` of `/proc/stat`.
-pub(crate) fn parse_cpu_stat(_text: &str) -> Result<CpuTimes, ParseError> {
-    Ok(CpuTimes { total: 0, idle: 0 })
+///
+/// # Errors
+/// [`ParseError::Missing`] without the line or with fewer counters than the idle ones, [`ParseError::Number`] for a
+/// counter that is not a number.
+pub(crate) fn parse_cpu_stat(text: &str) -> Result<CpuTimes, ParseError> {
+    let line = text
+        .lines()
+        .find_map(|line| line.strip_prefix("cpu "))
+        .ok_or(ParseError::Missing { field: "cpu line" })?;
+    let states = counters(line, "cpu counter")?;
+    let counted = states.get(..CPU_STATES.min(states.len())).unwrap_or_default();
+    let idle = states
+        .get(3)
+        .copied()
+        .ok_or(ParseError::Missing { field: "idle counter" })?
+        .saturating_add(states.get(4).copied().unwrap_or(0));
+    Ok(CpuTimes {
+        total: counted.iter().fold(0, |sum: u64, tick| sum.saturating_add(*tick)),
+        idle,
+    })
 }
 
 /// The CPU use between two readings; `None` when no tick passed or a counter went back.
-pub(crate) fn cpu_use(_before: CpuTimes, _after: CpuTimes) -> Option<Tenths> {
-    Some(Tenths(0))
+pub(crate) fn cpu_use(before: CpuTimes, after: CpuTimes) -> Option<Tenths> {
+    let total = after.total.checked_sub(before.total).filter(|ticks| *ticks > 0)?;
+    let idle = after.idle.checked_sub(before.idle)?;
+    let busy = total.checked_sub(idle)?;
+    let tenths = busy.checked_mul(1000)?.checked_div(total)?;
+    u16::try_from(tenths).ok().map(Tenths)
+}
+
+/// The kibibytes of the line `name:` of `/proc/meminfo`.
+fn meminfo_field(text: &str, name: &'static str) -> Result<u64, ParseError> {
+    let value = text
+        .lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
+        .and_then(|rest| rest.split_whitespace().next())
+        .ok_or(ParseError::Missing { field: name })?;
+    value
+        .parse::<u64>()
+        .map_err(|source| ParseError::Number { field: name, source })
 }
 
 /// Reads memory and swap from `/proc/meminfo`.
-pub(crate) fn parse_meminfo(_text: &str) -> Result<Memory, ParseError> {
-    Err(ParseError::Missing { field: "MemTotal" })
+///
+/// # Errors
+/// [`ParseError::Missing`] for a line the text lacks, [`ParseError::Number`] for a value that is not a number.
+pub(crate) fn parse_meminfo(text: &str) -> Result<Memory, ParseError> {
+    Ok(Memory {
+        total: meminfo_field(text, "MemTotal")?,
+        available: meminfo_field(text, "MemAvailable")?,
+        swap_total: meminfo_field(text, "SwapTotal")?,
+        swap_free: meminfo_field(text, "SwapFree")?,
+    })
 }
 
 /// Reads `/proc/loadavg`.
-pub(crate) fn parse_loadavg(_text: &str) -> Result<Load, ParseError> {
-    Err(ParseError::Missing { field: "load" })
+///
+/// # Errors
+/// [`ParseError::Missing`] for fewer than three averages, [`ParseError::Decimal`] for one that is not a number.
+pub(crate) fn parse_loadavg(text: &str) -> Result<Load, ParseError> {
+    let mut words = text.split_whitespace();
+    let mut next = || -> Result<f64, ParseError> {
+        words
+            .next()
+            .ok_or(ParseError::Missing { field: "load" })?
+            .parse::<f64>()
+            .map_err(|source| ParseError::Decimal { field: "load", source })
+    };
+    Ok(Load {
+        one: next()?,
+        five: next()?,
+        fifteen: next()?,
+    })
 }
 
 /// Reads `/proc/uptime`, whole seconds.
-pub(crate) fn parse_uptime(_text: &str) -> Result<Duration, ParseError> {
-    Err(ParseError::Missing { field: "uptime" })
+///
+/// # Errors
+/// [`ParseError::Missing`] for an empty text, [`ParseError::Decimal`] for a first field that is not a number.
+pub(crate) fn parse_uptime(text: &str) -> Result<Duration, ParseError> {
+    let seconds = text
+        .split_whitespace()
+        .next()
+        .ok_or(ParseError::Missing { field: "uptime" })?
+        .parse::<f64>()
+        .map_err(|source| ParseError::Decimal {
+            field: "uptime",
+            source,
+        })?;
+    Ok(Duration::from_secs(whole_seconds(seconds)))
+}
+
+/// The whole seconds of `seconds`, rounded down; a negative or huge value gives zero or the largest count.
+fn whole_seconds(seconds: f64) -> u64 {
+    Duration::try_from_secs_f64(seconds.max(0.0)).map_or(u64::MAX, |duration| duration.as_secs())
+}
+
+/// Undoes the octal escapes `\040` (space), `\011`, `\012` and `\134` that the kernel puts in a mount point.
+fn unescape(field: &str) -> String {
+    let mut out = String::with_capacity(field.len());
+    let mut rest = field;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(rest.get(..at).unwrap_or_default());
+        let tail = rest.get(at + 1..).unwrap_or_default();
+        let decoded = tail
+            .get(..3)
+            .and_then(|digits| u8::from_str_radix(digits, 8).ok())
+            .map(char::from);
+        match decoded {
+            Some(character) => {
+                out.push(character);
+                rest = tail.get(3..).unwrap_or_default();
+            }
+            None => {
+                out.push('\\');
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The real file systems of `/proc/self/mounts`: virtual kinds and a second mount of a device are left out.
-pub(crate) fn parse_mounts(_text: &str) -> Vec<Mount> {
-    Vec::new()
+pub(crate) fn parse_mounts(text: &str) -> Vec<Mount> {
+    let mut mounts: Vec<Mount> = Vec::new();
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(source), Some(point), Some(fs_type)) = (fields.next(), fields.next(), fields.next()) else {
+            continue;
+        };
+        if VIRTUAL_TYPES.contains(&fs_type) || mounts.iter().any(|mount| mount.source == source) {
+            continue;
+        }
+        mounts.push(Mount {
+            source: unescape(source),
+            point: PathBuf::from(unescape(point)),
+            fs_type: fs_type.to_owned(),
+        });
+    }
+    mounts
 }
 
 /// The CPU readings the page keeps between two requests.
@@ -180,16 +339,173 @@ struct Readings {
 
 impl CpuSampler {
     /// Records a reading taken at `now` and answers the CPU use of the interval it ends; `None` while only one
-    /// reading exists.
-    pub(crate) fn observe(&self, _now: Instant, _times: CpuTimes) -> Option<Tenths> {
-        let _ = &self.readings;
-        None
+    /// reading exists. A reading less than [`CPU_INTERVAL`] after the last one does not move the interval: the
+    /// answer is the last full interval's.
+    pub(crate) fn observe(&self, now: Instant, times: CpuTimes) -> Option<Tenths> {
+        // The lock guards plain copies, so a poisoned one is still consistent.
+        let mut readings = self.readings.lock().unwrap_or_else(PoisonError::into_inner);
+        match readings.latest {
+            None => readings.latest = Some((now, times)),
+            Some((at, _)) if now.saturating_duration_since(at) >= CPU_INTERVAL => {
+                readings.previous = readings.latest;
+                readings.latest = Some((now, times));
+            }
+            Some(_) => {}
+        }
+        let ((_, before), (_, after)) = (readings.previous?, readings.latest?);
+        cpu_use(before, after)
     }
 }
 
+/// The text of a duration as days, hours and minutes.
+fn uptime_text(uptime: Duration) -> String {
+    let minutes = uptime.as_secs() / 60;
+    format!("{} d {} h {} min", minutes / 1440, minutes % 1440 / 60, minutes % 60)
+}
+
+/// The text of `kib` kibibytes in gibibytes.
+fn kib_text(kib: u64) -> String {
+    gibibytes_text(kib.saturating_mul(1024))
+}
+
+/// Writes a cell of the metric `metric` with the data attributes `data` (already escaped) and the text `text`.
+fn metric(html: &mut Html, metric: &'static str, label: &'static str, data: &[(&'static str, String)], text: &str) {
+    html.raw("<tr data-metric=\"").raw(metric).raw("\"");
+    for (name, value) in data {
+        html.raw(" data-").raw(name).raw("=\"").attr(value).raw("\"");
+    }
+    html.raw("><th>")
+        .raw(label)
+        .raw("</th><td>")
+        .text(text)
+        .raw("</td></tr>");
+}
+
 /// The HTML of the page: one section for each host.
-pub(crate) fn markup(_hosts: &[Host]) -> Markup {
-    Html::new().finish()
+pub(crate) fn markup(hosts: &[Host]) -> Markup {
+    let mut html = Html::new();
+    html.raw("<h1>Instances</h1>");
+    for host in hosts {
+        write_host(&mut html, host);
+    }
+    html.finish()
+}
+
+/// Writes the section of one host.
+fn write_host(html: &mut Html, host: &Host) {
+    html.raw("<section class=\"host\" data-host=\"")
+        .attr(&host.name)
+        .raw("\"><h2>")
+        .text(&host.name)
+        .raw("</h2><table class=\"readings\"><tbody>");
+    let uptime = host.uptime.as_secs();
+    metric_uptime(html, uptime, host.uptime);
+    let load = format!("{:.2} {:.2} {:.2}", host.load.one, host.load.five, host.load.fifteen);
+    metric(html, "load", "Load (1, 5, 15 min)", &[], &load);
+    let (cpu_value, cpu_text) = host.cpu.map_or(("none".to_owned(), "measuring".to_owned()), |tenths| {
+        (tenths.0.to_string(), format!("{}.{} %", tenths.0 / 10, tenths.0 % 10))
+    });
+    metric(html, "cpu", "CPU use", &[("value", cpu_value)], &cpu_text);
+    let memory = host.memory;
+    let used = memory.total.saturating_sub(memory.available);
+    let counts = |used: u64, total: u64| [("used", used.to_string()), ("total", total.to_string())];
+    metric(
+        html,
+        "memory",
+        "Memory used",
+        &counts(used, memory.total),
+        &format!("{} of {}", kib_text(used), kib_text(memory.total)),
+    );
+    let swap_used = memory.swap_total.saturating_sub(memory.swap_free);
+    metric(
+        html,
+        "swap",
+        "Swap used",
+        &counts(swap_used, memory.swap_total),
+        &format!("{} of {}", kib_text(swap_used), kib_text(memory.swap_total)),
+    );
+    write_home(html, host.home.as_ref());
+    html.raw("</tbody></table><table class=\"disks\"><thead><tr><th>File system</th><th>Mount</th><th>Size</th><th>Used</th><th>Free</th></tr></thead><tbody>");
+    for disk in &host.disks {
+        write_disk(html, disk);
+    }
+    html.raw("</tbody></table></section>");
+}
+
+/// Writes the uptime row.
+fn metric_uptime(html: &mut Html, seconds: u64, uptime: Duration) {
+    metric(
+        html,
+        "uptime",
+        "Uptime",
+        &[("value", seconds.to_string())],
+        &uptime_text(uptime),
+    );
+}
+
+/// Writes the row of the size of `AGENTS_HOME`.
+fn write_home(html: &mut Html, home: Option<&Outcome>) {
+    match home {
+        Some(Outcome::Measured(measured)) => metric(
+            html,
+            "home-size",
+            "AGENTS_HOME size",
+            &[("state", "measured".to_owned()), ("bytes", measured.bytes.to_string())],
+            &gibibytes_text(measured.bytes),
+        ),
+        Some(Outcome::Failed(failure)) => metric(
+            html,
+            "home-size",
+            "AGENTS_HOME size",
+            &[("state", "failed".to_owned())],
+            &format!("cannot be measured: {}", failure.text()),
+        ),
+        None => metric(
+            html,
+            "home-size",
+            "AGENTS_HOME size",
+            &[("state", "measuring".to_owned())],
+            "measuring",
+        ),
+    }
+}
+
+/// Writes the row of a file system.
+fn write_disk(html: &mut Html, disk: &Disk) {
+    let point = disk.mount.point.display().to_string();
+    html.raw("<tr data-mount=\"").attr(&point);
+    let (total, used, free) = match disk.usage {
+        Usage::Known { total, free } => {
+            html.raw("\" data-total=\"")
+                .attr(&total.to_string())
+                .raw("\" data-free=\"")
+                .attr(&free.to_string());
+            (
+                gibibytes_text(total),
+                gibibytes_text(total.saturating_sub(free)),
+                gibibytes_text(free),
+            )
+        }
+        Usage::Unreadable => {
+            html.raw("\" data-total=\"unreadable");
+            let text = "unreadable".to_owned();
+            (text.clone(), text.clone(), text)
+        }
+    };
+    html.raw("\"><td data-label=\"File system\">")
+        .text(&disk.mount.source)
+        .raw(" (")
+        .text(&disk.mount.fs_type)
+        .raw(")</td>");
+    html.raw("<td data-label=\"Mount\">").text(&point).raw("</td>");
+    for (label, text) in [("Size", total), ("Used", used), ("Free", free)] {
+        html.raw("<td data-label=\"")
+            .raw(label)
+            .raw("\">")
+            .text(&text)
+            .raw("</td>");
+    }
+    html.raw("</tr>");
 }
 
 #[cfg(test)]
