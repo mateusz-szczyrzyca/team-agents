@@ -1,6 +1,8 @@
 //! A team on a list without items that closes with commits on its lead's branch tells the human: nothing publishes that
 //! work, so the branch and the lead's worktree are kept and a notification and a log record say so.
 
+use std::fmt::Write as _;
+
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::log::{LogEntry, LogEvent};
 use agent_core::state::{MergeMode, RoundEnd};
@@ -38,10 +40,12 @@ async fn rig_with(script: &str) -> Rig {
 fn commits(count: u32) -> String {
     let mut script = String::from("set -eu\n");
     for number in 1..=count {
-        script.push_str(&format!(
+        write!(
+            script,
             "printf 'work {number}\\n' > work-{number}.txt\ngit add work-{number}.txt\n\
              git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit -qm 'Work {number}'\n"
-        ));
+        )
+        .unwrap();
     }
     script
 }
