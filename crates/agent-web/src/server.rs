@@ -110,6 +110,8 @@ pub fn router_with_home(home: Home) -> Router {
 /// to it.
 pub fn router_for(home: Home, zone: Zone) -> Router {
     let worktree_sizes = Arc::new(worktrees::SizeCache::default());
+    let host = Arc::new(crate::instances::Readings::default());
+    let host_fragment = Arc::clone(&host);
     Router::new()
         .route("/", get(current_teams_page))
         .route("/fragment/current-teams", get(current_teams_fragment))
@@ -126,6 +128,14 @@ pub fn router_for(home: Home, zone: Zone) -> Router {
         .route(
             "/worktrees",
             get(move |State(home): State<Home>| worktrees_route(home, Arc::clone(&worktree_sizes))),
+        )
+        .route(
+            "/instances",
+            get(move |State(home): State<Home>| instances_route(home, Arc::clone(&host), false)),
+        )
+        .route(
+            "/fragment/instances",
+            get(move |State(home): State<Home>| instances_route(home, Arc::clone(&host_fragment), true)),
         )
         .with_state(home.clone())
         .merge(models_routes(Dashboard { home, zone }))
@@ -147,6 +157,17 @@ struct Dashboard {
     home: Home,
     /// The zone the times of the pages are shown in.
     zone: Zone,
+}
+
+/// The instances page, or only its block when `fragment` is set. `readings` is shared by the requests.
+async fn instances_route(home: Home, readings: Arc<crate::instances::Readings>, fragment: bool) -> Response {
+    match crate::instances::block(&home, &readings).await {
+        Ok(block) if fragment => ResponseHtml(block.into_string()).into_response(),
+        Ok(block) => page_response(StatusCode::OK, |html| {
+            html.trusted(&block);
+        }),
+        Err(error) => unavailable(&error),
+    }
 }
 
 /// The dashboard and its fragment use the same snapshot projection.

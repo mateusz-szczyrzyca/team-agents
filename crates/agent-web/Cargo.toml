@@ -1,7 +1,7 @@
 [package]
 name = "agent-web"
 description = "The agent dashboard: a web client of the daemon"
-version = "0.115.0"
+version = "0.116.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -12,6 +12,7 @@ agent-core.workspace = true
 agent-runtime.workspace = true
 axum.workspace = true
 clap.workspace = true
+rustix.workspace = true
 thiserror.workspace = true
 # `local-offset`: the times of the pages are shown in the machine's time zone.
 time = { workspace = true, features = ["local-offset"] }

@@ -430,6 +430,14 @@ disappears while a tree is measured is not counted. The branch is `detached` for
 directory that is no checkout and `unreadable: <reason>` when its `HEAD` cannot be read. The page reads the
 directories and their `HEAD` files; the only git commands are two short ones per measurement for the commit time, each
 with a time limit of 30 s, and it never writes in the home.
+`/instances` shows this host, in a list of hosts that holds one entry today: its name, uptime, the load averages, the CPU
+use, memory and swap in use, the size of `AGENTS_HOME` and every mounted file system that is not virtual, with its size,
+use and free space. The CPU use is the busy share between two readings of `/proc/stat` one second apart; the first request
+after the start of the dashboard waits that second for its second reading. Memory in use is `MemTotal` less
+`MemAvailable`. Virtual file systems (`proc`, `sysfs`, `tmpfs`, `overlay`, the cgroup ones and the like) and a second
+mount of the same device are left out; a file system that `statvfs` cannot read says `unreadable`. The size of
+`AGENTS_HOME` is measured in the background at most every five minutes, like a worktree's, and says `measuring` until the
+first measurement is there. The block reloads on every `sse:tick`. The page reads `/proc` and never writes in the home.
 The other lists arrive in later items, and so do live views.
 
 Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams

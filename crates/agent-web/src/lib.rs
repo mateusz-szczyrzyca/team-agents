@@ -10,6 +10,7 @@ mod current_actions;
 mod current_teams;
 mod facts;
 mod html;
+mod instances;
 mod models;
 mod questions;
 mod rounds;
