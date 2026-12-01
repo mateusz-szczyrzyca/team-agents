@@ -1,16 +1,23 @@
 //! Read-only HTTP routes for the dashboard.
 
 use std::net::SocketAddr;
+use std::str::FromStr;
 
+use agent_core::ids::{RoundId, TeamId};
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
 use axum::Router;
-use axum::extract::Path;
+use axum::extract::{Path, RawQuery, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::get;
 
-use crate::html::Html;
+use crate::clock::{machine_zone, page_clock};
+use crate::html::{Html, Markup};
+use crate::rounds::story::{StoryError, story_of};
+use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_page_linked};
+use crate::state_view::read_state;
+use crate::teams;
 
 /// Why the dashboard could not start or continue serving.
 #[derive(Debug, thiserror::Error)]
@@ -53,7 +60,7 @@ pub async fn serve(home: &Home) -> Result<(), ServeError> {
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(|source| ServeError::Bind { address, source })?;
-    axum::serve(listener, router())
+    axum::serve(listener, router_with_home(home.clone()))
         .await
         .map_err(|source| ServeError::Serve { address, source })
 }
@@ -88,12 +95,165 @@ const ICONS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" hidden>
 <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v2M12 11v7"></path></symbol>
 </svg>"#;
 
+/// Builds the dashboard routes that read the state of `home`; nothing is written to it.
+pub fn router_with_home(home: Home) -> Router {
+    Router::new()
+        .route("/", get(current_teams_page))
+        .route("/fragment/current-teams", get(current_teams_fragment))
+        .route("/static/{file}", get(async |path| static_file(path)))
+        .route("/teams", get(teams_route))
+        .route("/team/{id}", get(team_route))
+        .route("/rounds", get(rounds_route))
+        .route("/round/{id}", get(round_route))
+        .fallback(async || not_found())
+        .with_state(home)
+}
+
+/// The dashboard and its fragment use the same snapshot projection.
+async fn current_teams_page(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => {
+            let block = crate::current_teams::block(&home, &state).await;
+            page_response(StatusCode::OK, |html| {
+                html.trusted(&block);
+            })
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// Only the block is returned to htmx, retaining its refresh attributes after replacement.
+async fn current_teams_fragment(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => ResponseHtml(crate::current_teams::block(&home, &state).await.into_string()).into_response(),
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// The list of the teams of the state of `home`.
+async fn teams_route(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => page_response(StatusCode::OK, |html| {
+            html.trusted(&teams::teams_markup(&state, machine_zone(), page_clock()));
+        }),
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// One team of the state of `home`, or the 404 page when the state has no team with the ID.
+async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Response {
+    let Ok(id) = TeamId::from_str(&id) else {
+        return not_found();
+    };
+    match read_state(&home).await {
+        Ok(state) => {
+            let Some(team) = state.team(&id) else {
+                return not_found();
+            };
+            let facts = teams::pr_facts(&home, team).await;
+            let plans = teams::task_plans(&home, team).await;
+            match teams::team_body_with_plans(&state, &id, machine_zone(), crate::clock::page_clock(), &facts, &plans) {
+                Some(body) => page_response(StatusCode::OK, |html| {
+                    html.trusted(&body);
+                }),
+                None => not_found(),
+            }
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// A page of the dashboard in the layout, answered with `status`.
+fn page_response(status: StatusCode, body: impl FnOnce(&mut Html)) -> Response {
+    let mut html = Html::new();
+    body(&mut html);
+    (status, ResponseHtml(layout_with(&html.finish()))).into_response()
+}
+
 /// Builds the dashboard routes without opening or writing harness files.
 pub fn router() -> Router {
     Router::new()
         .route("/", get(async || ResponseHtml(layout(None))))
         .route("/static/{file}", get(async |path| static_file(path)))
         .fallback(async || not_found())
+}
+
+/// The rounds list: the page of the state of `home` that the query asks for.
+async fn rounds_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Response {
+    let page = page_number(query.as_deref());
+    match read_state(&home).await {
+        Ok(state) => {
+            let links = pull_links(&home, &state, None).await;
+            let mut html = Html::new();
+            html.raw("<h1>").text("Rounds").raw("</h1>");
+            html.trusted(&rounds_page_linked(
+                &state,
+                machine_zone(),
+                page_clock(),
+                page,
+                PAGE_SIZE,
+                &links,
+            ));
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// One round: its facts and its story from the history of `home`, or the 404 page when the state has no round with the
+/// ID.
+async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Response {
+    let Ok(id) = RoundId::from_str(&id) else {
+        return not_found();
+    };
+    let state = match read_state(&home).await {
+        Ok(state) => state,
+        Err(error) => return unavailable(&error),
+    };
+    if !is_known(&state, &id) {
+        return not_found();
+    }
+    let zone = machine_zone();
+    let links = pull_links(&home, &state, Some(&id)).await;
+    let history = home.history_file();
+    // SQLite blocks while it reads the history: the read runs on a blocking thread, not on the async workers.
+    let read = id.clone();
+    let story = match tokio::task::spawn_blocking(move || story_of(&history, &read, zone)).await {
+        Ok(Ok(story)) => story,
+        Ok(Err(error)) => return unavailable(&error),
+        Err(source) => return unavailable(&StoryError::Task(source)),
+    };
+    match round_body_linked(&state, &id, zone, page_clock(), &story, &links) {
+        Some(body) => {
+            let mut html = Html::new();
+            html.trusted(&body);
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+        }
+        None => not_found(),
+    }
+}
+
+/// The page that says a part of the state or of the history cannot be read; the error's text names no path and no
+/// value of it.
+fn unavailable(error: &dyn std::error::Error) -> Response {
+    page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
+        html.raw("<p>")
+            .text("The data of the harness cannot be read: ")
+            .text(&error.to_string())
+            .raw("</p>");
+    })
+}
+
+/// The page asked for by the query string `page=N`. A page is counted from one: a missing or non-numeric value, or
+/// zero, is the first page.
+fn page_number(query: Option<&str>) -> usize {
+    query
+        .unwrap_or_default()
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("page="))
+        .and_then(|number| number.parse::<usize>().ok())
+        .unwrap_or(1)
+        .max(1)
 }
 
 fn not_found() -> Response {
@@ -127,6 +287,15 @@ fn asset_url(html: &mut Html, file: &str) {
 }
 
 fn layout(message: Option<&str>) -> String {
+    let mut body = Html::new();
+    if let Some(message) = message {
+        body.raw("<p>").text(message).raw("</p>");
+    }
+    layout_with(&body.finish())
+}
+
+/// The dashboard page around `body`, which is trusted markup built by the pages.
+fn layout_with(body: &Markup) -> String {
     let mut html = Html::new();
     html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>")
         .text("Agent dashboard").raw("</title><link rel=\"stylesheet\" href=\"");
@@ -154,12 +323,9 @@ fn layout(message: Option<&str>) -> String {
         }
         html.raw("</a>");
     }
-    html.raw("</nav><main id=\"dashboard\">");
-    if let Some(message) = message {
-        html.raw("<p>").text(message).raw("</p>");
-    }
+    html.raw("</nav><main id=\"dashboard\">").trusted(body);
     html.raw("</main></body></html>");
-    html.finish()
+    html.finish().into_string()
 }
 
 #[cfg(test)]
