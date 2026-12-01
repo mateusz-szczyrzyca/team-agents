@@ -271,6 +271,9 @@ pub enum GitOperation {
     /// `git config`, to discover extension commands that history must disable.
     #[strum(serialize = "config")]
     Config,
+    /// `git show`, to read a file as a commit has it.
+    #[strum(serialize = "show")]
+    Show,
     /// `git ls-tree`, to list the files in a commit tree.
     #[strum(serialize = "ls-tree")]
     LsTree,
