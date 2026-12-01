@@ -121,6 +121,7 @@ pub fn router_for(home: Home, zone: Zone) -> Router {
         .route("/round/{id}", get(round_route))
         .route("/questions", get(questions_route))
         .route("/fragment/questions-badge", get(questions_badge_fragment))
+        .route("/bus-logs", get(bus_logs_route))
         .route("/tasks", get(tasks_route))
         .route("/task/{id}", get(task_route))
         .route(
@@ -208,6 +209,23 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
                 }),
                 None => not_found(),
             }
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// The bus logs page: the messages of the teams that are not closed and the agentbus log records, newest first, with
+/// the `team=<id>` filter and the `page=<n>` paging of the query string.
+async fn bus_logs_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Response {
+    match read_state(&home).await {
+        Ok(state) => {
+            let filter = crate::bus_logs::team_filter(query.as_deref());
+            let page = page_number(query.as_deref());
+            let scope = crate::bus_logs::Scope::new(&state, filter, machine_zone(), page);
+            let logs = crate::bus_logs::load(&home, &scope).await;
+            page_response(StatusCode::OK, |html| {
+                html.trusted(&crate::bus_logs::page_markup(&scope, &logs, page, page_clock()));
+            })
         }
         Err(error) => unavailable(&error),
     }

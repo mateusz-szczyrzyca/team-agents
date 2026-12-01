@@ -61,6 +61,13 @@ async function main() {
         await writeFile(join(directory, 'agents.toml'), `[web]\nlisten = "127.0.0.1:${port}"\n\n[accounts.work]\nowner = "ann"\nmax_runs = 2\n[accounts.work.env]\nCLAUDE_CONFIG_DIR = "/secret/value"\n\n[agents.ann-claude-1]\ncli = "claude"\nmodel = "sonnet"\naccount = "work"\n\n[tiers]\nnormal = ["ann-claude-1"]\n`);
         // The teams fixture of the Rust tests: the crawl reaches /teams and the pages of its teams.
         await copyFile(resolve('crates/agent-web/tests/fixtures/state-teams.json'), join(directory, 'state.json'));
+        // A long, unbroken bus message for each team of the fixture: /bus-logs must wrap it, not widen the page.
+        await mkdir(join(directory, 'bus'), { recursive: true });
+        const fixtureTeams = JSON.parse(await readFile(join(directory, 'state.json'), 'utf8')).teams.map(team => team.id);
+        await writeFile(join(directory, 'bus', 'messages.jsonl'), fixtureTeams.map((team, index) => JSON.stringify({
+            id: index + 1, ts: '2026-11-20 10:00:00', from: 'ann-claude-1', to: `team:${team}`, team, kind: 'chat',
+            text: `${'a long message '.repeat(50)}${'unbroken'.repeat(60)}`,
+        })).join('\n') + '\n');
         // An empty SQLite file is a valid empty database; item 1.2 has no history readers.
         await writeFile(join(directory, 'history.db'), '');
         const server = start(resolve('target/debug/agent-web'), ['serve'], {

@@ -117,3 +117,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
 @media (prefers-color-scheme: dark) {
     :root { --background: #101723; --surface: #192334; --text: #e7edf5; --border: #435069; --accent: #94beff; }
 }
+
+/* A bus message is free text: it wraps instead of widening the page. */
+.bus-message pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
