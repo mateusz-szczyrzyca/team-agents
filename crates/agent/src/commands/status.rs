@@ -214,7 +214,18 @@ impl Activity {
             .as_ref()
             .and_then(|(state, now)| provider_lines(state, *now, self.zone, config.as_ref()));
         let account_waits = match (&config, &state) {
-            (Some(config), Some((state, _))) => accounts::waits(config, state, teams),
+            (Some(config), Some((state, now))) => {
+                let mut waits: BTreeMap<TaskId, accounts::AccountWait> = accounts::waits(config, state, teams)
+                    .into_iter()
+                    .map(|(task, said)| (task, accounts::AccountWait::Full(said)))
+                    .collect();
+                waits.extend(
+                    accounts::holds(config, state, *now, self.zone, teams)
+                        .into_iter()
+                        .map(|(task, said)| (task, accounts::AccountWait::Held(said))),
+                );
+                waits
+            }
             (None, _) | (_, None) => BTreeMap::new(),
         };
         let shifts = match (&config, &state) {
@@ -1164,7 +1175,7 @@ fn render_with_waits(
             under: waiting.under,
             accounts: &BTreeMap::new(),
         },
-        waits: waiting.accounts,
+        waits: &|task| (waiting.accounts)(task).map(accounts::AccountWait::Full),
         shifts: &|_| None,
     };
     render_with_notes(teams, view, detail, activity, rounds, notes, zone)
@@ -1196,8 +1207,10 @@ fn render_with_accounts(
 struct Notes<'a> {
     /// What goes under the lines of a team and the account of each agent.
     extras: Extras<'a>,
-    /// What a queued task says of the account it waits for, such as `waiting for account comp-claude (1/1 runs)`.
-    waits: &'a dyn Fn(&TaskId) -> Option<String>,
+    /// What a queued task says of the account it waits for: `waiting for account comp-claude (1/1 runs)` after its status
+    /// while the account has its most runs going, `paused due to comp-claude's 5h hold until 18:56` in place of its status
+    /// while the account is held.
+    waits: &'a dyn Fn(&TaskId) -> Option<accounts::AccountWait>,
     /// What a lead task says of its shift time worked, such as `shift: 1h40m of 2h worked`.
     shifts: &'a dyn Fn(&TaskId) -> Option<String>,
 }
@@ -1315,8 +1328,8 @@ pub(crate) struct Reads {
     accounts: members::Accounts,
     /// The lines of the paused accounts, of the agents their provider refused and of the kept limit readings, when there are any.
     provider_lines: Option<String>,
-    /// What each queued task whose account has its `max_runs` going says of it, by task.
-    account_waits: BTreeMap<TaskId, String>,
+    /// What each queued task whose account has its `max_runs` going or is held says of it, by task.
+    account_waits: BTreeMap<TaskId, accounts::AccountWait>,
     /// What each lead task with shifts says of its worked time, by task.
     shifts: BTreeMap<TaskId, String>,
 }

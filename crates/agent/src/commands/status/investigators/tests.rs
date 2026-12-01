@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use time::UtcOffset;
 
 use agent_core::state::{ActivityEnd, ActivityRequest};
+use agent_core::status::TaskStatus;
 
 use super::*;
 use crate::commands::status::tests::team;
@@ -239,4 +240,25 @@ fn passes_asked_in_one_second_are_shown_newest_pass_first() {
             "task-20261111-153021-k3x9  reviewer  inv-codex  for team-20261111-153000-t5m8  done at 2026-11-11 19:15:40, 2nd review finished",
         ]
     );
+}
+
+// Rule: a review that is going while the task of its reviewer is paused, failed or stopped says the status of that task,
+// not `working`: no process works on it then (#479).
+#[test]
+fn a_review_whose_task_does_not_run_says_the_status_of_its_task() {
+    for (status, said) in [(TaskStatus::Paused, "paused"), (TaskStatus::Stopped, "stopped")] {
+        let mut open = team(
+            0,
+            false,
+            vec![activity("inv-codex", 4, 1, 20, &ActivityRequest::FirstReview, None)],
+        );
+        open.members[3].status = status;
+
+        let text = render(&[open], &configured(&["inv-codex"]), Zone::Fixed(UtcOffset::UTC));
+
+        assert_eq!(
+            text,
+            format!("task-20261111-153004-k3x9  reviewer  inv-codex  for team-20261111-153000-t5m8  {said}\n")
+        );
+    }
 }

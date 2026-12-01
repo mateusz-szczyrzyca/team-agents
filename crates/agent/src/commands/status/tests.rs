@@ -2153,3 +2153,35 @@ async fn the_last_activity_of_a_running_task_ends_with_the_local_time_and_no_off
     assert!(text.contains("running, last activity 2026-11-24 23:29:39\n"), "{text}");
     assert!(!text.contains("+01:00"), "{text}");
 }
+
+// Rule: a reviewer whose review is going but whose task is paused, failed or stopped says the status of its task, not
+// `working`: no process works on the review then (#479). A running or queued one still says `working`.
+#[test]
+fn a_reviewer_whose_task_is_paused_failed_or_stopped_says_so_rather_than_working() {
+    let cases = [
+        (TaskStatus::Paused, "paused"),
+        (TaskStatus::Failed, "failed"),
+        (TaskStatus::Stopped, "stopped"),
+        (TaskStatus::Queued, "working"),
+    ];
+    for (status, said) in cases {
+        let mut teams = sample();
+        teams[0].activities = vec![review_activity(
+            "inv-codex",
+            4,
+            20,
+            &ActivityRequest::FirstReview,
+            &ActivityOutcome::Working,
+        )];
+        teams[0].members[3].status = status;
+
+        let text = render_active(&teams, &|_| None);
+
+        assert!(
+            text.contains(&format!(
+                "  task-20261111-153004-k3x9  reviewer     inv-codex  {said}\n"
+            )),
+            "{status}: {text}"
+        );
+    }
+}
