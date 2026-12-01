@@ -3,28 +3,34 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use time::UtcDateTime;
 
 use agent_core::config::RepoName;
 use agent_core::ids::{AgentName, TaskId, TeamId};
+use agent_core::local_time::Zone;
 use agent_core::state::{State, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::store::Home;
 
-use crate::closed::settled;
+use crate::closed::status_is_over;
 use crate::html::{Html, Markup};
 use crate::when::shown;
-use agent_core::local_time::Zone;
 
 /// How long a measurement of a worktree is kept before the page measures it again.
 pub(crate) const REFRESH_EVERY: Duration = Duration::from_mins(5);
+
+/// How long one git command may run before it is killed and the measurement fails.
+const GIT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How often a running git command is looked at while the measurement waits for it.
+const GIT_POLL: Duration = Duration::from_millis(20);
 
 /// The size of one block of the disk, in bytes: what `st_blocks` counts in.
 const BLOCK_BYTES: u64 = 512;
@@ -40,10 +46,29 @@ pub(crate) struct Named {
     pub(crate) task: TaskId,
     /// The agent that runs the task, shown as a link to its page.
     pub(crate) agent: AgentName,
-    /// Where the task is now: running tasks are listed first.
+    /// Where the task is now: running tasks are listed first, and an over task makes its worktree `closed`.
     pub(crate) status: TaskStatus,
+}
+
+impl Named {
     /// Whether the task is over, so that its worktree is no longer in use.
-    pub(crate) closed: bool,
+    pub(crate) fn closed(&self) -> bool {
+        status_is_over(self.status)
+    }
+
+    /// The directory of the worktree of this task under `home`.
+    fn directory(&self, home: &Home) -> PathBuf {
+        home.worktree_dir(&self.repo, &self.task)
+    }
+}
+
+/// Who a directory of the worktrees belongs to.
+#[derive(Debug, Clone)]
+pub(crate) enum Owner {
+    /// The state names the directory for a task.
+    Task(Named),
+    /// No task of the state names the directory: it is a leftover on disk.
+    Orphan,
 }
 
 /// What the disk holds of one worktree, measured by [`measure`].
@@ -59,43 +84,168 @@ pub(crate) struct Measured {
     pub(crate) at: Instant,
 }
 
-/// One line of the page: a worktree on disk, the task that the state names for it when there is one.
+/// Why a measurement failed, in words that name no path: the page shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// A directory or a file of the tree could not be read.
+    Unreadable,
+    /// The git command could not be started or waited for.
+    GitUnavailable,
+    /// The git command ran and failed.
+    GitFailed,
+    /// The git command did not finish within [`GIT_TIMEOUT`] and was killed.
+    GitTimedOut,
+    /// A time of the tree is outside the calendar or unreadable text.
+    BadTime,
+    /// The measuring task stopped without an answer.
+    Stopped,
+}
+
+impl Failure {
+    /// The text of the page for this failure.
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Self::Unreadable => "a file cannot be read",
+            Self::GitUnavailable => "git cannot be run",
+            Self::GitFailed => "git failed",
+            Self::GitTimedOut => "git took too long",
+            Self::BadTime => "a time is unusable",
+            Self::Stopped => "the measurement stopped",
+        }
+    }
+}
+
+/// The result of one finished measurement.
+#[derive(Debug, Clone)]
+pub(crate) enum Outcome {
+    /// The tree was measured.
+    Measured(Measured),
+    /// The tree could not be measured, for this reason.
+    Failed(Failure),
+}
+
+/// One line of the page: a worktree on disk.
 #[derive(Debug, Clone)]
 pub(crate) struct Row {
     /// The directory of the worktree.
     pub(crate) path: PathBuf,
-    /// The task the state names for the directory; `None` for an orphan.
-    pub(crate) named: Option<Named>,
-    /// Whether no task of the state names the directory: it is a leftover on disk.
-    pub(crate) orphan: bool,
-    /// The cached measurement, when the cache has one.
-    pub(crate) measured: Option<Measured>,
+    /// The task that works in the directory, or none.
+    pub(crate) owner: Owner,
+    /// The branch checked out in the directory.
+    pub(crate) branch: Branch,
+    /// The last finished measurement kept by the cache; `None` until the first one finishes.
+    pub(crate) outcome: Option<Outcome>,
 }
 
-/// The measurements of the worktrees, kept between two page requests. Each directory has one slot; the slot records
-/// when its measurement started, so that a measurement is not started again while it is due to be kept.
+/// The cache state of one worktree.
+#[derive(Debug, Clone)]
+enum Slot {
+    /// A measurement is running; the last finished one, if there is one, is still shown meanwhile.
+    Running {
+        /// When the running measurement was started.
+        started: Instant,
+        /// The outcome of the measurement before this one.
+        previous: Option<Outcome>,
+    },
+    /// The last measurement finished.
+    Done {
+        /// When that measurement was started.
+        started: Instant,
+        /// What it found.
+        outcome: Outcome,
+    },
+}
+
+/// The measurements of the worktrees, kept between two page requests.
 #[derive(Debug, Default)]
 pub(crate) struct SizeCache {
     /// The slots by directory. The lock guards only the map: no measurement runs while it is held.
     slots: Mutex<BTreeMap<PathBuf, Slot>>,
 }
 
-impl Slot {
-    /// Whether the slot holds a finished measurement that failed.
-    fn started_and_failed(&self) -> bool {
-        self.measured.is_none() && self.failed
+impl SizeCache {
+    /// Records that the measurement of `path` starts at `now` and answers `true`, when none is running and the last
+    /// one is [`REFRESH_EVERY`] or more old (or there is none). The check and the record are one step, so two
+    /// requests never both start a measurement.
+    pub(crate) fn try_begin(&self, path: &Path, now: Instant) -> bool {
+        let mut slots = self.slots();
+        let previous = match slots.get(path) {
+            None => None,
+            Some(Slot::Running { .. }) => return false,
+            Some(Slot::Done { started, outcome }) => {
+                if now.saturating_duration_since(*started) < REFRESH_EVERY {
+                    return false;
+                }
+                Some(outcome.clone())
+            }
+        };
+        slots.insert(
+            path.to_owned(),
+            Slot::Running {
+                started: now,
+                previous,
+            },
+        );
+        true
+    }
+
+    /// Stores the outcome of the measurement of `path`. A path the cache has dropped meanwhile is left out.
+    fn finish(&self, path: &Path, outcome: Outcome) {
+        if let Some(slot) = self.slots().get_mut(path) {
+            let started = match slot {
+                Slot::Running { started, .. } | Slot::Done { started, .. } => *started,
+            };
+            *slot = Slot::Done { started, outcome };
+        }
+    }
+
+    /// Drops the slots of the directories that are not in `paths`: their worktrees are gone.
+    fn prune(&self, paths: &[PathBuf]) {
+        let keep: BTreeSet<&PathBuf> = paths.iter().collect();
+        self.slots().retain(|path, _| keep.contains(path));
+    }
+
+    /// The last finished outcome for `path`; `None` while the first measurement is not finished.
+    pub(crate) fn outcome(&self, path: &Path) -> Option<Outcome> {
+        match self.slots().get(path)? {
+            Slot::Running { previous, .. } => previous.clone(),
+            Slot::Done { outcome, .. } => Some(outcome.clone()),
+        }
+    }
+
+    /// The map of slots. A poisoned lock is recovered: the map holds only finished copies of values, so a panic
+    /// elsewhere cannot leave it half-written.
+    fn slots(&self) -> MutexGuard<'_, BTreeMap<PathBuf, Slot>> {
+        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// The cache state of one worktree.
-#[derive(Debug, Clone)]
-struct Slot {
-    /// When the measurement of the directory started.
-    started: Instant,
-    /// The outcome of the last finished measurement; `None` while none has finished or the last one failed.
-    measured: Option<Measured>,
-    /// Whether the last finished measurement failed.
-    failed: bool,
+/// Starts the measurement of each directory of `paths` that is due at `now`, one after another in one background
+/// task: the page does not wait for it, and a slow tree does not make the others compete for the disk. The slots of
+/// directories that are gone are dropped. Answers how many measurements it started.
+pub(crate) fn refresh(cache: &Arc<SizeCache>, paths: &[PathBuf], now: Instant) -> usize {
+    cache.prune(paths);
+    let due: Vec<PathBuf> = paths.iter().filter(|path| cache.try_begin(path, now)).cloned().collect();
+    let started = due.len();
+    if due.is_empty() {
+        return started;
+    }
+    let cache = Arc::clone(cache);
+    // The task is detached on purpose: every outcome, a panic of the measurement too, is stored in the cache, so no
+    // result is lost and the page reads it from there.
+    drop(tokio::spawn(async move {
+        for path in due {
+            let blocking = path.clone();
+            let outcome = match tokio::task::spawn_blocking(move || measure(&blocking)).await {
+                Ok(Ok(measured)) => Outcome::Measured(measured),
+                Ok(Err(error)) => Outcome::Failed(error.failure()),
+                // The measuring thread panicked or was cancelled: that is the failure the page shows.
+                Err(_stopped) => Outcome::Failed(Failure::Stopped),
+            };
+            cache.finish(&path, outcome);
+        }
+    }));
+    started
 }
 
 /// The worktrees the state names: one per member and reviewer of every team, in the repository of its team.
@@ -115,20 +265,28 @@ pub(crate) fn named(state: &State) -> Vec<Named> {
                 task: member.task().clone(),
                 agent: member.agent().agent_name(),
                 status: member.status(),
-                closed: settled(member),
             });
         }
     }
     named
 }
 
+/// A directory of the form `worktrees/<repo>/<task>` on disk, with the branch checked out in it.
+#[derive(Debug, Clone)]
+pub(crate) struct Checkout {
+    /// The directory.
+    pub(crate) path: PathBuf,
+    /// The branch checked out in it.
+    pub(crate) branch: Branch,
+}
+
 /// Every directory of the form `worktrees/<repo>/<task>` on disk, sorted by path. An absent `worktrees/` directory
 /// holds no worktree yet.
-pub(crate) fn on_disk(home: &Home) -> std::io::Result<Vec<PathBuf>> {
+pub(crate) fn on_disk(home: &Home) -> std::io::Result<Vec<Checkout>> {
     let mut paths = Vec::new();
     let repos = match std::fs::read_dir(home.worktrees_dir()) {
         Ok(repos) => repos,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(paths),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
     for repo in repos {
@@ -144,120 +302,124 @@ pub(crate) fn on_disk(home: &Home) -> std::io::Result<Vec<PathBuf>> {
         }
     }
     paths.sort();
-    Ok(paths)
+    Ok(paths
+        .into_iter()
+        .map(|path| Checkout {
+            branch: branch(&path),
+            path,
+        })
+        .collect())
 }
 
-/// The named worktrees that have no directory on disk: the state names them, but nothing is there.
-pub(crate) fn absent(named: &[Named], disk: &[PathBuf]) -> Vec<Named> {
-    named
-        .iter()
-        .filter(|named| !disk.iter().any(|path| names(named, path)))
-        .cloned()
-        .collect()
+/// What a worktree has checked out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Branch {
+    /// A branch of this name.
+    On(String),
+    /// A commit, no branch.
+    Detached,
+    /// The directory has no `.git`: it is not a checkout.
+    NotACheckout,
+    /// The `HEAD` could not be read, for this reason.
+    Unreadable(std::io::ErrorKind),
 }
 
-/// The branch checked out in the worktree at `path`, from its `HEAD` file; `None` when the `HEAD` names no branch
-/// (a detached head) or the directory is not a checkout. Reading the file avoids a git process per page.
-pub(crate) fn branch(path: &Path) -> std::io::Result<Option<String>> {
+impl Branch {
+    /// The text of the page for the branch.
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Self::On(name) => name.clone(),
+            Self::Detached => "detached".to_owned(),
+            Self::NotACheckout => "none".to_owned(),
+            Self::Unreadable(kind) => format!("unreadable: {kind}"),
+        }
+    }
+}
+
+/// The branch checked out in the worktree at `path`, from its `HEAD` file: reading the file avoids a git process
+/// per directory and request.
+pub(crate) fn branch(path: &Path) -> Branch {
+    let head = match head_text(path) {
+        Ok(Some(head)) => head,
+        Ok(None) => return Branch::NotACheckout,
+        Err(error) => return Branch::Unreadable(error.kind()),
+    };
+    match head.trim().strip_prefix("ref: refs/heads/") {
+        Some(name) => Branch::On(name.to_owned()),
+        None => Branch::Detached,
+    }
+}
+
+/// The text of the `HEAD` of the checkout at `path`; `None` when the directory has no `.git`.
+fn head_text(path: &Path) -> std::io::Result<Option<String>> {
     let dot_git = path.join(".git");
     let git_dir = match std::fs::metadata(&dot_git) {
         Ok(metadata) if metadata.is_dir() => dot_git,
         Ok(_) => {
-            // A linked worktree has a `.git` file holding `gitdir: <directory>`, relative to the worktree.
+            // A linked worktree has a `.git` file holding `gitdir: <directory>`; a relative one is the worktree's.
             let text = std::fs::read_to_string(&dot_git)?;
-            let target =
-                text.trim().strip_prefix("gitdir:").map(str::trim).ok_or_else(|| {
-                    std::io::Error::new(std::io::ErrorKind::InvalidData, "a .git file without gitdir")
-                })?;
+            let target = text.trim().strip_prefix("gitdir:").map(str::trim).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "a .git file without gitdir")
+            })?;
             path.join(target)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let head = std::fs::read_to_string(git_dir.join("HEAD"))?;
-    Ok(head.trim().strip_prefix("ref: refs/heads/").map(str::to_owned))
+    std::fs::read_to_string(git_dir.join("HEAD")).map(Some)
 }
 
-/// The branch of the worktree at `path` as the page shows it: the branch name, `none` for a detached head or a
-/// directory that is not a checkout, and `unknown` when its `HEAD` cannot be read. The page shows the failure as
-/// text; the reason of an unreadable file is not shown.
-pub(crate) fn branch_text(path: &Path) -> String {
-    match branch(path) {
-        Ok(Some(name)) => name,
-        Ok(None) => "none".to_owned(),
-        Err(_) => "unknown".to_owned(),
-    }
+/// What the page shows: the rows in their order and the named worktrees that have no directory.
+#[derive(Debug, Default)]
+pub(crate) struct Listing {
+    /// One row per directory on disk, sorted by [`order`].
+    pub(crate) rows: Vec<Row>,
+    /// The named worktrees that have no directory on disk.
+    pub(crate) absent: Vec<Named>,
+    /// The worktrees directory; the paths on the page are shown from it.
+    pub(crate) root: PathBuf,
 }
 
-/// Starts the measurement of each directory of `paths` that is due at `now`, in the background: the page does not
-/// wait for it. A measurement that fails is stored as a failure, so the page shows it.
-pub(crate) fn refresh(cache: &Arc<SizeCache>, paths: &[PathBuf], now: Instant) {
-    for path in paths {
-        if !cache.needs_measure(path, now) {
-            continue;
-        }
-        cache.begin(path, now);
-        let cache = Arc::clone(cache);
-        let path = path.clone();
-        // The task is detached on purpose: its outcome is stored in the cache, and a panic in the measurement is
-        // stored as a failure too, so no result is lost.
-        drop(tokio::spawn(async move {
-            let blocking = path.clone();
-            let outcome = match tokio::task::spawn_blocking(move || measure(&blocking)).await {
-                Ok(Ok(measured)) => Some(measured),
-                // The reason of a failed measurement is not shown: the page says the worktree cannot be measured.
-                Ok(Err(_)) | Err(_) => None,
-            };
-            cache.finish(&path, outcome);
-        }));
-    }
-}
-
-/// One row per directory on disk, with the named task of the directory when the state has one; a directory no task
-/// names is an orphan.
-pub(crate) fn rows(named: Vec<Named>, disk: Vec<PathBuf>) -> Vec<Row> {
-    // Each named worktree belongs to one directory, so a directory takes its named task out of the pool.
-    let mut pool = named;
-    disk.into_iter()
-        .map(|path| {
-            let named = pool
-                .iter()
-                .position(|named| names(named, &path))
-                .map(|index| pool.swap_remove(index));
-            Row {
-                orphan: named.is_none(),
-                path,
-                named,
-                measured: None,
-            }
+/// The listing of the directories `disk` against the tasks `named`, with the outcomes the cache holds. A directory
+/// that is the worktree of a named task belongs to it; every other directory is an orphan.
+pub(crate) fn listing(home: &Home, named: Vec<Named>, disk: Vec<Checkout>, cache: &SizeCache) -> Listing {
+    let mut pool: BTreeMap<PathBuf, Named> = named
+        .into_iter()
+        .map(|named| (named.directory(home), named))
+        .collect();
+    let mut rows: Vec<Row> = disk
+        .into_iter()
+        .map(|checkout| Row {
+            owner: pool.remove(&checkout.path).map_or(Owner::Orphan, Owner::Task),
+            outcome: cache.outcome(&checkout.path),
+            path: checkout.path,
+            branch: checkout.branch,
         })
-        .collect()
-}
-
-/// Whether the directory `path` is the worktree of `named`: the directory `<repo>/<task>` of the worktrees.
-fn names(named: &Named, path: &Path) -> bool {
-    let task = path.file_name().and_then(|name| name.to_str());
-    let repo = path.parent().and_then(Path::file_name).and_then(|name| name.to_str());
-    task == Some(named.task.as_str()) && repo == Some(named.repo.as_str())
+        .collect();
+    order(&mut rows);
+    Listing {
+        rows,
+        // What is left in the pool has no directory.
+        absent: pool.into_values().collect(),
+        root: home.worktrees_dir(),
+    }
 }
 
 /// Sorts the rows of the page: rows of running tasks first, then by the newest activity, newest first. A row without
 /// a measurement has no activity and comes last in its group.
 pub(crate) fn order(rows: &mut [Row]) {
     rows.sort_by_key(|row| {
-        let running = row
-            .named
-            .as_ref()
-            .is_some_and(|named| named.status == TaskStatus::Running);
+        let running = matches!(&row.owner, Owner::Task(named) if named.status == TaskStatus::Running);
         (!running, Reverse(activity(row)))
     });
 }
 
 /// The newest moment the tree of `row` changed or was committed, from its measurement.
 fn activity(row: &Row) -> Option<Timestamp> {
-    row.measured
-        .as_ref()
-        .and_then(|measured| [measured.last_change, measured.last_commit].into_iter().flatten().max())
+    match &row.outcome {
+        Some(Outcome::Measured(measured)) => [measured.last_change, measured.last_commit].into_iter().flatten().max(),
+        Some(Outcome::Failed(_)) | None => None,
+    }
 }
 
 /// Why a worktree could not be measured. Messages name the path, never the content of its files.
@@ -272,8 +434,8 @@ pub(crate) enum MeasureError {
         #[source]
         source: std::io::Error,
     },
-    /// The git command for the last commit cannot be started.
-    #[error("cannot start git in the worktree {path:?}")]
+    /// The git command cannot be started, waited for or read.
+    #[error("cannot run git in the worktree {path:?}")]
     Spawn {
         /// The checkout git was started in.
         path: PathBuf,
@@ -281,13 +443,19 @@ pub(crate) enum MeasureError {
         #[source]
         source: std::io::Error,
     },
+    /// The git command did not finish within its time and was killed.
+    #[error("git did not finish in the worktree {path:?}")]
+    GitTimeout {
+        /// The checkout git was started in.
+        path: PathBuf,
+    },
     /// The git command for the last commit ran and failed.
     #[error("git cannot read the last commit of the worktree {path:?}: {status}")]
     GitFailed {
         /// The checkout git was started in.
         path: PathBuf,
         /// The exit status git gave.
-        status: std::process::ExitStatus,
+        status: ExitStatus,
     },
     /// Git printed a commit time that is not text.
     #[error("git prints no text for the last commit of the worktree {path:?}")]
@@ -327,6 +495,21 @@ pub(crate) enum MeasureError {
     },
 }
 
+impl MeasureError {
+    /// The failure of the page for this error: its class, without the path.
+    pub(crate) fn failure(&self) -> Failure {
+        match self {
+            Self::Read { .. } => Failure::Unreadable,
+            Self::Spawn { .. } => Failure::GitUnavailable,
+            Self::GitTimeout { .. } => Failure::GitTimedOut,
+            Self::GitFailed { .. } => Failure::GitFailed,
+            Self::CommitText { .. } | Self::CommitNumber { .. } | Self::CommitTime { .. } | Self::Time { .. } => {
+                Failure::BadTime
+            }
+        }
+    }
+}
+
 /// What [`walk`] adds up over a tree: its size on disk and its newest file change.
 #[derive(Debug, Default)]
 struct Tree {
@@ -347,26 +530,39 @@ pub(crate) fn measure(path: &Path) -> Result<Measured, MeasureError> {
     Ok(Measured {
         bytes: tree.bytes,
         last_change,
-        last_commit: last_commit(path)?,
+        last_commit: last_commit(path, GIT_TIMEOUT)?,
         at: Instant::now(),
     })
 }
 
 /// Adds the size of `path` and, below it, of every entry to `tree`. Symbolic links count as themselves, never as
-/// their targets, so a link cannot make the walk leave the tree or loop.
+/// their targets, so a link cannot make the walk leave the tree or loop. An entry that vanishes during the walk is
+/// not counted; the running agent of a worktree creates and deletes files all the time.
 fn walk(path: &Path, tree: &mut Tree) -> Result<(), MeasureError> {
     let metadata = std::fs::symlink_metadata(path).map_err(read_error(path))?;
     tree.bytes = tree.bytes.saturating_add(metadata.blocks().saturating_mul(BLOCK_BYTES));
     if metadata.is_dir() {
         for entry in std::fs::read_dir(path).map_err(read_error(path))? {
-            let entry = entry.map_err(read_error(path))?;
-            walk(&entry.path(), tree)?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(source) => return Err(read_error(path)(source)),
+            };
+            skip_vanished(walk(&entry.path(), tree))?;
         }
     } else {
         let modified = metadata.modified().map_err(read_error(path))?;
         tree.newest = Some(tree.newest.map_or(modified, |newest| newest.max(modified)));
     }
     Ok(())
+}
+
+/// Turns the failure of the walk of an entry that no longer exists into success; any other failure stays.
+fn skip_vanished(result: Result<(), MeasureError>) -> Result<(), MeasureError> {
+    match result {
+        Err(MeasureError::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
 }
 
 /// The error for a failed read of `path`, for `map_err`.
@@ -387,12 +583,12 @@ fn stamp(path: &Path, time: UtcDateTime) -> Result<Timestamp, MeasureError> {
 
 /// The time of the commit at `HEAD` of the checkout at `path`. A tree without a commit, and a directory that is not
 /// a checkout, have none: `None`, which the page shows as `no commit`. Any other failure of git is an error.
-fn last_commit(path: &Path) -> Result<Option<Timestamp>, MeasureError> {
-    let head = git(path, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+fn last_commit(path: &Path, timeout: Duration) -> Result<Option<Timestamp>, MeasureError> {
+    let head = git(path, &["rev-parse", "--verify", "--quiet", "HEAD"], timeout)?;
     if !head.status.success() {
         return Ok(None);
     }
-    let log = git(path, &["log", "-1", "--format=%ct", "HEAD"])?;
+    let log = git(path, &["log", "-1", "--format=%ct", "HEAD"], timeout)?;
     if !log.status.success() {
         return Err(MeasureError::GitFailed {
             path: path.to_owned(),
@@ -414,93 +610,52 @@ fn last_commit(path: &Path) -> Result<Option<Timestamp>, MeasureError> {
     stamp(path, time).map(Some)
 }
 
-/// Runs git with `arguments` in the checkout at `path`, and returns its output.
-fn git(path: &Path, arguments: &[&str]) -> Result<std::process::Output, MeasureError> {
-    Command::new("git")
+/// What a finished git command left: its exit status and what it printed.
+#[derive(Debug)]
+struct GitOutput {
+    /// How the command ended.
+    status: ExitStatus,
+    /// What it printed on its standard output.
+    stdout: Vec<u8>,
+}
+
+/// Runs git with `arguments` in the checkout at `path` and waits at most `timeout` for it; a command that is still
+/// running then is killed. Git does not look above `path`'s parent for a repository, so a directory that is no
+/// checkout does not report the repository around it.
+fn git(path: &Path, arguments: &[&str], timeout: Duration) -> Result<GitOutput, MeasureError> {
+    let io_error = |source| MeasureError::Spawn {
+        path: path.to_owned(),
+        source,
+    };
+    let mut command = Command::new("git");
+    command
         .current_dir(path)
         .args(arguments)
-        .output()
-        .map_err(|source| MeasureError::Spawn {
-            path: path.to_owned(),
-            source,
-        })
-}
-
-impl SizeCache {
-    /// Whether the measurement of `path` must be started at `now`: no slot yet, or the slot started
-    /// [`REFRESH_EVERY`] or more ago.
-    pub(crate) fn needs_measure(&self, path: &Path, now: Instant) -> bool {
-        let slots = self.slots();
-        match slots.get(path) {
-            None => true,
-            Some(slot) => now.saturating_duration_since(slot.started) >= REFRESH_EVERY,
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(parent) = path.parent() {
+        command.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+    let mut child = command.spawn().map_err(io_error)?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait().map_err(io_error)? {
+            let mut stdout = Vec::new();
+            if let Some(mut pipe) = child.stdout.take() {
+                pipe.read_to_end(&mut stdout).map_err(io_error)?;
+            }
+            return Ok(GitOutput { status, stdout });
         }
+        if Instant::now() >= deadline {
+            child.kill().map_err(io_error)?;
+            child.wait().map_err(io_error)?;
+            return Err(MeasureError::GitTimeout {
+                path: path.to_owned(),
+            });
+        }
+        std::thread::sleep(GIT_POLL);
     }
-
-    /// Records that the measurement of `path` started at `now`; the slot keeps its last outcome until the new one
-    /// is stored.
-    pub(crate) fn begin(&self, path: &Path, now: Instant) {
-        let mut slots = self.slots();
-        let (measured, failed) = slots
-            .get(path)
-            .map_or((None, false), |slot| (slot.measured.clone(), slot.failed));
-        slots.insert(
-            path.to_owned(),
-            Slot {
-                started: now,
-                measured,
-                failed,
-            },
-        );
-    }
-
-    /// Stores the outcome of the measurement of `path`; `None` when it failed.
-    pub(crate) fn finish(&self, path: &Path, measured: Option<Measured>) {
-        let mut slots = self.slots();
-        // A measurement finished without a `begin` (no caller does that today) is taken to have started now.
-        let started = slots.get(path).map_or_else(Instant::now, |slot| slot.started);
-        let failed = measured.is_none();
-        slots.insert(
-            path.to_owned(),
-            Slot {
-                started,
-                measured,
-                failed,
-            },
-        );
-    }
-
-    /// Whether the last measurement of `path` failed.
-    pub(crate) fn failed(&self, path: &Path) -> bool {
-        self.slots().get(path).is_some_and(Slot::started_and_failed)
-    }
-
-    /// The last outcome stored for `path`, if any.
-    pub(crate) fn get(&self, path: &Path) -> Option<Measured> {
-        self.slots().get(path).and_then(|slot| slot.measured.clone())
-    }
-
-    /// The map of slots. A poisoned lock is recovered: the map holds only finished copies of values, so a panic
-    /// elsewhere cannot leave it half-written.
-    fn slots(&self) -> std::sync::MutexGuard<'_, BTreeMap<PathBuf, Slot>> {
-        self.slots.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-/// What the page shows: the rows in their order, the named worktrees with no directory, the branch of each directory
-/// as text, and the directories whose last measurement failed.
-#[derive(Debug, Default)]
-pub(crate) struct Listing {
-    /// One row per directory on disk, sorted by [`order`].
-    pub(crate) rows: Vec<Row>,
-    /// The named worktrees that have no directory on disk.
-    pub(crate) absent: Vec<Named>,
-    /// The branch of each directory, as the text the page shows.
-    pub(crate) branches: BTreeMap<PathBuf, String>,
-    /// The directories whose last measurement failed.
-    pub(crate) failed: BTreeSet<PathBuf>,
-    /// The worktrees directory; the paths on the page are shown from it.
-    pub(crate) root: PathBuf,
 }
 
 /// The HTML of the worktrees page, with the ages counted from `clock`. The times are shown in `zone`, relative to
@@ -514,7 +669,7 @@ pub(crate) fn markup(listing: &Listing, zone: Zone, now: Option<Timestamp>, cloc
     }
     html.raw("<table id=\"worktree-list\"><thead><tr><th>Path</th><th>Task</th><th>Agent</th><th>Team</th><th>Task state</th><th>Branch</th><th>Last commit</th><th>Last change</th><th>Size</th></tr></thead><tbody>");
     for row in &listing.rows {
-        write_row(&mut html, row, listing, zone, now, clock);
+        write_row(&mut html, row, &listing.root, zone, now, clock);
     }
     for named in &listing.absent {
         write_absent(&mut html, named);
@@ -523,40 +678,47 @@ pub(crate) fn markup(listing: &Listing, zone: Zone, now: Option<Timestamp>, cloc
     html.finish()
 }
 
-/// Writes the row of a directory on disk.
-fn write_row(html: &mut Html, row: &Row, listing: &Listing, zone: Zone, now: Option<Timestamp>, clock: Instant) {
-    let name = row.path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    let state = row.named.as_ref().map_or("none", |named| named.status.as_str());
-    let bytes = row
-        .measured
-        .as_ref()
-        .map_or_else(|| "none".to_owned(), |measured| measured.bytes.to_string());
+/// Writes a cell of the column `label` with `text`.
+fn cell(html: &mut Html, label: &'static str, text: &str) {
+    html.raw("<td data-label=\"").raw(label).raw("\">").text(text).raw("</td>");
+}
+
+/// Writes the opening of a row: its data attributes for the test and the scripts.
+fn open_row(html: &mut Html, name: &str, orphan: bool, state: &str, bytes: &str) {
     html.raw("<tr data-worktree=\"")
         .attr(name)
         .raw("\" data-orphan=\"")
-        .raw(if row.orphan { "yes" } else { "no" })
+        .raw(if orphan { "yes" } else { "no" })
         .raw("\" data-state=\"")
         .attr(state)
         .raw("\" data-bytes=\"")
-        .attr(&bytes)
+        .attr(bytes)
         .raw("\">");
-    let relative = row
-        .path
-        .strip_prefix(&listing.root)
-        .unwrap_or(&row.path)
-        .display()
-        .to_string();
+}
+
+/// Writes the row of a directory on disk.
+fn write_row(html: &mut Html, row: &Row, root: &Path, zone: Zone, now: Option<Timestamp>, clock: Instant) {
+    let name = row.path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let (orphan, state) = match &row.owner {
+        Owner::Task(named) => (false, named.status.as_str()),
+        Owner::Orphan => (true, "none"),
+    };
+    let measured = match &row.outcome {
+        Some(Outcome::Measured(measured)) => Some(measured),
+        Some(Outcome::Failed(_)) | None => None,
+    };
+    let bytes = measured.map_or_else(|| "none".to_owned(), |measured| measured.bytes.to_string());
+    open_row(html, name, orphan, state, &bytes);
+    let relative = row.path.strip_prefix(root).unwrap_or(&row.path).display().to_string();
     html.raw("<td data-label=\"Path\">").text(&relative);
-    if row.orphan {
+    if orphan {
         html.raw(" <span data-mark=\"orphan\">orphan</span>");
     }
     html.raw("</td>");
-    write_named_cells(html, row.named.as_ref());
-    let branch = listing.branches.get(&row.path).map_or("unknown", String::as_str);
-    html.raw("<td data-label=\"Branch\">").text(branch).raw("</td>");
-    let failed = listing.failed.contains(&row.path);
-    let (commit, change, size) = if let Some(measured) = &row.measured {
-        (
+    write_owner_cells(html, &row.owner);
+    cell(html, "Branch", &row.branch.text());
+    let (commit, change, size) = match &row.outcome {
+        Some(Outcome::Measured(measured)) => (
             measured
                 .last_commit
                 .map_or_else(|| "no commit".to_owned(), |at| shown(zone, at, now)),
@@ -564,59 +726,60 @@ fn write_row(html: &mut Html, row: &Row, listing: &Listing, zone: Zone, now: Opt
                 .last_change
                 .map_or_else(|| "no file".to_owned(), |at| shown(zone, at, now)),
             format!("{} bytes, measured {}", measured.bytes, age(measured.at, clock)),
-        )
-    } else {
-        let pending = if failed { "cannot be measured" } else { "measuring" };
-        (pending.to_owned(), pending.to_owned(), pending.to_owned())
+        ),
+        Some(Outcome::Failed(failure)) => {
+            let text = format!("cannot be measured: {}", failure.text());
+            (text.clone(), text.clone(), text)
+        }
+        None => {
+            let text = "measuring".to_owned();
+            (text.clone(), text.clone(), text)
+        }
     };
-    html.raw("<td data-label=\"Last commit\">").text(&commit).raw("</td>");
-    html.raw("<td data-label=\"Last change\">").text(&change).raw("</td>");
-    html.raw("<td data-label=\"Size\">").text(&size).raw("</td>");
+    cell(html, "Last commit", &commit);
+    cell(html, "Last change", &change);
+    cell(html, "Size", &size);
     html.raw("</tr>");
 }
 
 /// Writes the row of a named worktree that has no directory on disk.
 fn write_absent(html: &mut Html, named: &Named) {
-    html.raw("<tr data-worktree=\"")
-        .attr(named.task.as_str())
-        .raw("\" data-orphan=\"no\" data-state=\"")
-        .attr(named.status.as_str())
-        .raw("\" data-bytes=\"none\">");
-    html.raw("<td data-label=\"Path\">not on disk</td>");
-    write_named_cells(html, Some(named));
-    html.raw("<td data-label=\"Branch\">none</td>");
-    for label in ["Last commit", "Last change", "Size"] {
-        html.raw("<td data-label=\"").raw(label).raw("\">none</td>");
+    open_row(html, named.task.as_str(), false, named.status.as_str(), "none");
+    cell(html, "Path", "not on disk");
+    write_owner_cells(html, &Owner::Task(named.clone()));
+    for label in ["Branch", "Last commit", "Last change", "Size"] {
+        cell(html, label, "none");
     }
     html.raw("</tr>");
 }
 
 /// Writes the task, agent, team and state cells of a row; an orphan has none of them.
-fn write_named_cells(html: &mut Html, named: Option<&Named>) {
-    let Some(named) = named else {
-        html.raw("<td data-label=\"Task\">none</td><td data-label=\"Agent\">none</td><td data-label=\"Team\">none</td><td data-label=\"Task state\">none</td>");
+fn write_owner_cells(html: &mut Html, owner: &Owner) {
+    let Owner::Task(named) = owner else {
+        for label in ["Task", "Agent", "Team", "Task state"] {
+            cell(html, label, "none");
+        }
         return;
     };
-    html.raw("<td data-label=\"Task\"><a href=\"/task/")
-        .attr(named.task.as_str())
-        .raw("\">")
-        .text(named.task.as_str())
-        .raw("</a></td>");
-    html.raw("<td data-label=\"Agent\"><a href=\"/model/")
-        .attr(named.agent.as_str())
-        .raw("\">")
-        .text(named.agent.as_str())
-        .raw("</a></td>");
-    html.raw("<td data-label=\"Team\"><a href=\"/team/")
-        .attr(named.team.as_str())
-        .raw("\">")
-        .text(named.team.as_str())
-        .raw("</a></td>");
+    for (label, route, id) in [
+        ("Task", "/task/", named.task.as_str()),
+        ("Agent", "/model/", named.agent.as_str()),
+        ("Team", "/team/", named.team.as_str()),
+    ] {
+        html.raw("<td data-label=\"")
+            .raw(label)
+            .raw("\"><a href=\"")
+            .raw(route)
+            .attr(id)
+            .raw("\">")
+            .text(id)
+            .raw("</a></td>");
+    }
     html.raw("<td data-label=\"Task state\"><span data-closed=\"")
-        .raw(if named.closed { "yes" } else { "no" })
+        .raw(if named.closed() { "yes" } else { "no" })
         .raw("\">")
         .text(named.status.as_str())
-        .raw(if named.closed { " (closed)" } else { "" })
+        .raw(if named.closed() { " (closed)" } else { "" })
         .raw("</span></td>");
 }
 

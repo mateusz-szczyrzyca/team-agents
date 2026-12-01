@@ -36,11 +36,13 @@ fn lead_said_done(team: &Team) -> bool {
 }
 
 /// Whether `member` is over: done, stopped or failed. A waiting member is not, because its task may be woken again.
-pub(crate) fn settled(member: &Member) -> bool {
-    matches!(
-        member.status(),
-        TaskStatus::Done | TaskStatus::Stopped | TaskStatus::Failed
-    )
+fn settled(member: &Member) -> bool {
+    status_is_over(member.status())
+}
+
+/// Whether a task in `status` is over: done, stopped or failed. A waiting task is not, because it may be woken again.
+pub(crate) fn status_is_over(status: TaskStatus) -> bool {
+    matches!(status, TaskStatus::Done | TaskStatus::Stopped | TaskStatus::Failed)
 }
 
 #[cfg(test)]
