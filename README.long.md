@@ -253,7 +253,8 @@ the account's variables in its environment, over `[agent_env]` (the daemon's env
 agent that names a missing account, a name without its owner, a variable set in both `env` and `[account_env.NAME]`
 and an `[account_env.NAME]` without an account are refused when the home is loaded, naming the
 account and never a value; the values of `[account_env.NAME]` are cut from `agent debug` bundles and the history.
-Files without accounts load as before. See [`docs/configuration.md`](docs/configuration.md), `[accounts.NAME]`.
+Files without accounts load as before. See [`docs/configuration.md`](docs/configuration.md), `[accounts.NAME]`. To attach
+another Anthropic or OpenAI subscription step by step, see [`docs/accounts.md`](docs/accounts.md).
 
 **The pause of an account.** When the provider refuses a run of an agent that has an account — an exhausted quota or a rate
 limit — the daemon pauses the account: every queued task of every agent of the account that a team's own agent works on, and the
@@ -392,16 +393,52 @@ and `AGENTS_HOME`, then enable it with `systemctl --user enable --now agent-web`
 **This first version has no login check.** Every request is answered; `[web] allowed_logins` is reserved
 for a later version and does not restrict access. Only expose it to people who may read the dashboard.
 
-The start page contains an empty dashboard area and the menu: Dashboard, Teams, Tasks, Rounds, Models,
+The start page shows current teams and the menu: Dashboard, Teams, Tasks, Rounds, Models,
 Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
-Pages other than Dashboard return 404 with the menu and `This page comes in a later item`.
-There are no lists or sorting yet; live views arrive in later items.
+Pages not built yet return 404 with the menu and `This page comes in a later item`.
+The Rounds page (`/rounds`) lists every round of every team: open rounds first, then closed ones, newest first.
+It shows fifty rounds a page; `/rounds?page=2` is the next page. Each row gives the round, its item, its team, the
+member working on the item, its start, its duration, its pull request and its outcome. `/round/<id>` shows the same
+facts with links to the team, and the story of the round as `agent log --round` prints it. A round shows `PR #<n>`
+as a link to the pull request on GitHub, with `(draft)` when it is a draft, and `local only` when no pull request delivers it.
+The other lists arrive in later items, and so do live views.
+
+Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
+come first inside each group. Closed teams are omitted: every item must be done and every crew task done,
+stopped or failed; an itemless team also needs a reported DONE from its lead. Waiting teams remain visible.
+Each row links the team and its coordinator task, then shows the newest open round's item and the holder's
+first unfinished plan step when its assignment is unambiguous. With no open round, it says waiting, asking
+or paused. Plans are read directly from the holder's
+worktree `.agent/plan.md`; missing or invalid plans omit the step. Local Git origin configuration supplies
+GitHub PR links without network access; unavailable origins leave plain PR labels. Draft labels come from
+read-only history, and unavailable history omits that label. A round without a PR says `local only`.
+The same block is available at `/fragment/current-teams` and declares `sse:state` refresh; automatic updates
+will start when the event stream is added. No daemon socket or file lock is used.
+
+`/teams` lists every team of the state: whether it is open or closed and the status of its busiest member, the counts of
+its items by status, its newest open round, its members and when it was created. A team is `closed` when all its items are done and every member is done, stopped or failed; a
+team without items is closed when its lead's last run ended with `DONE`. A team that waits for a message stays open.
+Each member links to its model page (`/model/<name>`), the open round to `/round/<id>`. Open teams come first and
+closed teams last; inside each group the team whose busiest member runs, asks, waits or is paused comes first, then
+the newest. The times are in the machine's zone: a moment of today is shown as its clock (`HH:MM:SS`), any other
+moment in full (`YYYY-MM-DD HH:MM:SS`).
+`/team/<id>` shows one team: its coordinator, members and workers with their roles, tasks and states, its
+reviewers, with each person’s first unfinished task plan step when available. Plans are bounded reads of each task’s
+worktree `.agent/plan.md`; missing, unreadable or invalid plans leave that cell empty. The item table shows every item
+of the task list with its status, description and pull request (`PR #<n>`), and its rounds with
+their state and their pull request: the one that delivers the round, or the one its item carries (`PR #<n>`, or
+`local only` when it has none). A pull request links to `https://github.com/<owner>/<repo>/pull/<n>` when the origin of
+the lead's worktree is a GitHub repository (otherwise it is plain text), and `(draft)` follows it when the history says
+it was opened as a draft. An unknown team ID is 404. The pages only read `state.json`, the origin of the worktree,
+`history.db` and task plans; they never lock them.
 On screens at least 1024 pixels wide the menu stays open. Its fold button leaves an icon rail,
 and the browser remembers that choice. On smaller screens, use the hamburger in the top bar;
 a menu link, a tap on the backdrop or Escape closes it. Rotation reflows the layout without a reload.
 The dashboard follows the system's light or dark appearance, respects screen safe areas, and displays
 table rows as cards below 640 pixels. Menu controls work independently of htmx.
 JavaScript is embedded; assets have versioned URLs and a one-day cache lifetime.
+
+A page that reads the state or the history of the home and cannot (a state file that is not JSON, over the size limit or unreadable, a history that is not a database) answers `503` with the layout and the line `The data of the harness cannot be read`, followed by the reason; the reason names no path. Every page that reads them gives the same answer.
 
 For browser checks, run `make web-e2e` with Node 22 or newer and Chromium installed (`node` and `chromium`
 on `PATH`). No npm packages are needed. The runner uses a temporary home and browser profile, holds the
@@ -580,6 +617,14 @@ on as it is or send it back once more. A step whose check matches `[plan] check_
 next run is told once in its prompt that the gate is never a step's check. Tasks created before plans were checked are never
 sent back. The plan is kept out of git and out of the pull request: a plan an agent commits by mistake is taken out of
 its branch by a commit "Keep the plan out of the delivery". See [configuration](docs/configuration.md#plan).
+
+A member or coordinator whose plan does not read is not left to learn it when it says DONE: the checkpoint that finds the
+file unreadable (for instance a `Check: exists /abs/path`, which must be a path from the repository's root) puts the
+parser's message, with its line, on the bus for that agent, once for each text of the plan. The same text is not told
+again; a text that changes and still does not read is told again; a text that reads clears the record, so a later fault is
+told anew. The record is kept in the daemon's memory only, so the first unreadable checkpoint after a restart tells once
+more. Each message is logged as `plan_unreadable_told` (fields `task`, `error`). A solo task has no bus team and is told
+only at DONE, as before; its unreadable plan is still logged as `checkpoint_failed`.
 
 At every run's end, the daemon also judges done steps, for every role and outcome. `exists PATH` confirms a file or
 folder inside the worktree; an absent path or a symlink outside it is a mismatch. A command check runs in the
@@ -793,7 +838,7 @@ Decisions appear in history as `split_decision` and, at debug log level, as `dec
 is answered, not dropped: it is recorded in the log and in the history as a correction with its reason, the coordinator is
 sent a text of the catalog on the bus that says what was refused, why and what to do instead (deliver the part of its round;
 what does not fit is described for a task of its own), and it is woken for it, with no question to you. The status the run ended with is acted on as before, and a coordinator that repeats the
-line is told as many times as a proposal is corrected (`[split] corrections`, and at least once); after that only its own status counts. The count survives a restart of the daemon. Every refusal is in the log (`request_refused`) and the history. Only `SPLIT:` and an
+line is told as many times as a proposal is corrected (`[split] corrections`, and at least once); after that only its own status counts. The count survives a restart of the daemon. Every refusal is in the log (`request_refused`) and the history. A solo task cannot split: its `SPLIT: <item>` has no bus team to be answered on, so the daemon logs `split_refused_solo` (fields `task`, `item`) and notifies you once for each task and item, also across a restart of the daemon (the history holds the record, which the daemon reads back); the run's end is handled as before, and the proposal file stays in its worktree. To split the item, run the list as a team. Only `SPLIT:` and an
 item number is a submission. Requested tiers are retained;
 items and parts are assigned only to agents meeting their minimum tier. When none fits, the harness writes one
 questions file for the lead and keeps the item waiting. An answer goes to the lead without permitting a lower-tier
@@ -1184,6 +1229,16 @@ VS Code server discovery skips plain files beside builds (such as `cli/servers/l
 `remote-cli` directory in either server layout. Directory symlinks are followed; other listing errors are reported.
 
 ### Pull requests, reviews and merges
+
+A task list without items (plain text, or a list in which no line is an item) is one round for the whole work of the team's
+lead, and it has no pull request: nothing publishes the work, and the team's end abandons the round. When such a team
+closes and the lead's branch has commits that the base branch does not, the daemon tells you once — a notification
+"Work of a list without items is not published" that names the team, the task, the branch and the number of commits — and
+logs `itemless_work_unpublished` at `warn` with `team`, `task`, `branch` and `commits` (`an unknown number of` when git
+cannot count; a git failure is logged as `git_call_failed`, a repository missing from the configuration as `configuration_name_missing`). The branch and the lead's worktree are kept: open a pull request
+from the branch yourself, or run a list with items. A lead without commits is not told. History schema 43 admits the event
+while preserving existing logs, links, search entries and cursors; older daemons refuse the upgraded history, so keep a backup
+if you need to downgrade.
 
 With a `github_token` in `secrets.toml` the daemon runs the autopilot: when an item's branch has a green gate it opens the pull
 request, `[review] min_first_full_reviews` investigators from outside the team review it (default `2`). The harness publishes

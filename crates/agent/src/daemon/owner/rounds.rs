@@ -1019,6 +1019,13 @@ mod history_deadline_tests;
 mod daemon_log_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/itemless_work.rs"]
+mod itemless_work_tests;
+#[cfg(test)]
+#[path = "rounds/tests/plan_told.rs"]
+mod plan_told_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/daemon_log_causes.rs"]
 mod daemon_log_cause_tests;
 
@@ -1215,3 +1222,7 @@ mod stop_resume_tests;
 #[cfg(test)]
 #[path = "rounds/tests/stuck_member.rs"]
 mod stuck_member_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/solo_split.rs"]
+mod solo_split_tests;

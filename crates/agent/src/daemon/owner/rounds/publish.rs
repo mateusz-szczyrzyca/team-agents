@@ -1236,7 +1236,7 @@ impl Owner {
     }
 
     /// The branch the pull requests of `repo` are made against.
-    pub(super) fn base_branch(&self, repo: &RepoName) -> Result<BranchName, PublishError> {
+    pub(in crate::daemon::owner) fn base_branch(&self, repo: &RepoName) -> Result<BranchName, PublishError> {
         self.parts
             .settings
             .config

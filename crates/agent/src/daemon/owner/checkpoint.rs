@@ -27,8 +27,9 @@ use agent_runtime::process::error_chain;
 use agent_runtime::snapshot::{branch_commits, prune_snapshots, take_checkpoint_snapshot};
 
 use super::Owner;
-use super::briefing::{standing_states, try_read_plan};
+use super::briefing::{PlanFileError, standing_states, try_read_plan};
 use super::commit_reminder::watched_run;
+use super::plan_told::PlanTold;
 use super::snapshots::validate_worktree_path;
 
 /// The seconds between two looks at the worktree of one task for a new commit.
@@ -147,6 +148,8 @@ pub(super) struct Checkpoints {
     pub(super) looked_at: HashMap<TaskId, Timestamp>,
     /// The rounds that have a checkpoint of their opening, queued or in the history.
     opened: HashSet<RoundId>,
+    /// The plans that did not read, as the agents of the bus teams were told of them at a checkpoint.
+    pub(super) plan_told: PlanTold,
     /// Whether the last wait for the history's writer ended without its answer: the writer is stuck or far behind, and the
     /// owner does not wait for it longer than [`STALLED_FLUSH_WAIT`] until it answers again.
     stalled: bool,
@@ -584,7 +587,7 @@ impl Owner {
     /// `None` for a round with no item, and when a fact cannot be read: that is logged as `checkpoint_failed`, and the
     /// checkpoint is taken without a content.
     async fn checkpoint_text(
-        &self,
+        &mut self,
         team: &TeamId,
         round: &RoundId,
         cause: CheckpointCause,
@@ -629,9 +632,16 @@ impl Owner {
             }
         };
         let plan = match try_read_plan(&worktree).await {
-            Ok(plan) => plan,
+            Ok(plan) => {
+                self.checkpoints.plan_told.forget(&facts.task);
+                plan
+            }
             Err(error) => {
                 failed(&error_chain(&error));
+                if let PlanFileError::Parse { digest, source } = &error {
+                    self.tell_plan_unreadable(&facts.task, *digest, &source.to_string())
+                        .await;
+                }
                 return None;
             }
         };

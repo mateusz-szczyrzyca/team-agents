@@ -118,6 +118,7 @@ agent log --team <team>                          # what a team did, step by step
 - [`docs/daemon-overview.md`](docs/daemon-overview.md) tells what the daemon watches and when it acts.
 - [`docs/checkpoints.md`](docs/checkpoints.md) tells how the work survives a lost session.
 - [`docs/configuration.md`](docs/configuration.md) is the reference of `agents.toml` and `secrets.toml`.
+- [`docs/accounts.md`](docs/accounts.md) attaches more Anthropic or OpenAI subscriptions, step by step.
 - [`docs/architecture.md`](docs/architecture.md) shows how the parts fit together.
 - [`WhatsNew.md`](WhatsNew.md) says what each version brought.
 - [`AGENTS.md`](AGENTS.md) holds the rules the agents follow when they work on this project.

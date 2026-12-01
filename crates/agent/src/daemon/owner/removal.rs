@@ -769,6 +769,8 @@ impl Owner {
         self.gate_stops.retain(|task, _| !gone(task));
         self.task_plans.retain(|task, _| !gone(task));
         self.deferred_targets.retain(|task, _| !gone(task));
+        self.solo_splits.forget_tasks(tasks);
+        self.checkpoints.plan_told.forget_tasks(tasks);
     }
 
     /// Deletes the worktrees, the task directories and the local branches of a removed team. A step that fails is

@@ -1010,7 +1010,8 @@ These choices are in the model and are expensive to change once state files exis
     different: it ends that claim permanently and permits a fresh round for the same item or split part. The old
     round stays abandoned with its delivery and closure timestamp.
 18. **The round of a list without items ends `abandoned`.** Nothing merges it and nothing approves it; `abandoned` is the only
-    ending that fits it, and it is what the team's end says.
+    ending that fits it, and it is what the team's end says. The work is not published as a pull request; when the lead's branch
+    has commits the human is told.
 19. **The migration of version 1 is by one rule and opens its rounds when the team was started.** Version 1 did not record when
     an item was given out; the derived ID and the time of the team's start make reading the same file twice give the same state.
 20. **The item's own move does not know rounds; the team's does.** `ItemMut::advance` is unchanged; `Team::advance_item` refuses to

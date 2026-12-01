@@ -32,6 +32,7 @@ use agent_runtime::run::outcome::read_outcome;
 use agent_runtime::snapshot::{SnapshotError, take_snapshot};
 use agent_runtime::text_file::read_text_file;
 
+use super::plan_told::PlanTextDigest;
 use super::round_state;
 
 mod review;
@@ -1248,7 +1249,13 @@ pub(super) enum PlanFileError {
     Read(#[source] agent_runtime::text_file::TextFileError),
     /// The file is not a plan.
     #[error("the plan file is not a plan")]
-    Parse(#[source] agent_core::plan::PlanError),
+    Parse {
+        /// A digest of the text of the file, to tell this text from another one that does not read either.
+        digest: PlanTextDigest,
+        /// Where the parser stopped and why.
+        #[source]
+        source: agent_core::plan::PlanError,
+    },
 }
 
 /// The plan in the worktree: `None` when there is no plan file.
@@ -1259,8 +1266,13 @@ pub(super) async fn try_read_plan(worktree: &AbsolutePath) -> Result<Option<Plan
     let read = read_text_file(&worktree.as_path().join(PLAN_FILE), MAX_TASK_LIST_BYTES)
         .await
         .map_err(PlanFileError::Read)?;
-    read.map(|file| parse_plan(&file.text).map_err(PlanFileError::Parse))
-        .transpose()
+    read.map(|file| {
+        parse_plan(&file.text).map_err(|source| PlanFileError::Parse {
+            digest: PlanTextDigest::of(&file.text),
+            source,
+        })
+    })
+    .transpose()
 }
 
 /// The plan in the worktree; `None` when there is none or it does not read. A plan that does not read is logged and left

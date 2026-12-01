@@ -2,13 +2,15 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::error::Error;
+use std::str::FromStr;
 use std::time::Duration;
 
+use agent_core::config::AbsolutePath;
+use agent_runtime::store::Home;
+
 /// Placeholder routes are removed from this list as their pages are implemented.
-const LATER: [&str; 10] = [
-    "/teams",
+const LATER: [&str; 8] = [
     "/tasks",
-    "/rounds",
     "/models",
     "/questions",
     "/worktrees",
@@ -120,9 +122,10 @@ fn crawler_accepts_escaped_attributes_void_tags_and_unicode() {
 #[tokio::test]
 async fn every_reachable_page_has_valid_markup_and_working_links() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
+    // A team with items, a closed one and a stopped one: the pages of the teams are reached and checked too.
     std::fs::write(
         directory.path().join("state.json"),
-        agent_core::state::State::default().to_json()?,
+        include_str!("fixtures/state-teams.json"),
     )?;
     std::fs::write(
         directory.path().join("agents.toml"),
@@ -133,11 +136,12 @@ async fn every_reachable_page_has_valid_markup_and_working_links() -> Result<(),
         agent_core::history::MaxTextBytes::default(),
     )?;
     drop(database);
+    let root = AbsolutePath::from_str(directory.path().to_str().ok_or("temporary path is not UTF-8")?)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
-        axum::serve(listener, agent_web::server::router())
+        axum::serve(listener, agent_web::server::router_with_home(Home::new(&root)))
             .with_graceful_shutdown(async {
                 stopped.await.expect("crawler sends shutdown");
             })
@@ -148,7 +152,10 @@ async fn every_reachable_page_has_valid_markup_and_working_links() -> Result<(),
         let mut pending = VecDeque::from([String::from("/")]);
         let mut visited = BTreeSet::new();
         while let Some(path) = pending.pop_front() {
-            if LATER.contains(&path.as_str()) || !visited.insert(path.clone()) {
+            // A link into a page built by a later item is not followed until that page exists.
+            let later =
+                LATER.contains(&path.as_str()) || ["/task/", "/model/"].iter().any(|prefix| path.starts_with(prefix));
+            if later || !visited.insert(path.clone()) {
                 continue;
             }
             let response = client.get(format!("http://{address}{path}")).send().await?;

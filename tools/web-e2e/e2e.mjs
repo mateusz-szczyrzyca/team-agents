@@ -1,7 +1,7 @@
 // Browser contracts for the dashboard, using only Node's built-in CDP WebSocket client.
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
@@ -59,7 +59,8 @@ async function main() {
         await new Promise((resolve, reject) => portProbe.close(error => error ? reject(error) : resolve()));
         const origin = `http://127.0.0.1:${port}`;
         await writeFile(join(directory, 'agents.toml'), `[web]\nlisten = "127.0.0.1:${port}"\n`);
-        await writeFile(join(directory, 'state.json'), JSON.stringify({ schema_version: 15, teams: [] }));
+        // The teams fixture of the Rust tests: the crawl reaches /teams and the pages of its teams.
+        await copyFile(resolve('crates/agent-web/tests/fixtures/state-teams.json'), join(directory, 'state.json'));
         // An empty SQLite file is a valid empty database; item 1.2 has no history readers.
         await writeFile(join(directory, 'history.db'), '');
         const server = start(resolve('target/debug/agent-web'), ['serve'], {
