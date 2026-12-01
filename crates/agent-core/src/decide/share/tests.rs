@@ -476,14 +476,7 @@ fn rows_edges(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow> {
     let mut team = test_team(vec![member(2, normal("holder"))], vec![]);
     make_in_progress(&mut team, "holder");
     team.open_shares(item("1.1"), mins_ago(now, 59)).unwrap();
-    rows.push((
-        "waiting 59 minutes -> nothing",
-        team,
-        vec![],
-        period_60,
-        now,
-        vec![],
-    ));
+    rows.push(("waiting 59 minutes -> nothing", team, vec![], period_60, now, vec![]));
 
     // 20: given exactly 60 minutes ago, not reminded -> Remind; 59 minutes -> nothing
     let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
