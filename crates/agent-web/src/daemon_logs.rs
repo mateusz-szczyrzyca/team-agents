@@ -181,20 +181,37 @@ fn log_row(html: &mut Html, entry: &LogEntry, zone: Zone, now: Option<Timestamp>
         .raw("</td><td>");
     if let Some(team) = entry.team() {
         html.raw("<a href=\"/team/")
-            .attr(&team.to_string())
+            .attr(team.as_ref())
             .raw("\">")
-            .text(&team.to_string())
+            .text(team.as_ref())
             .raw("</a>");
     }
     html.raw("</td><td>");
     if let Some(task) = entry.task() {
         html.raw("<a href=\"/task/")
-            .attr(&task.to_string())
+            .attr(task.as_ref())
             .raw("\">")
-            .text(&task.to_string())
+            .text(task.as_ref())
             .raw("</a>");
     }
     html.raw("</td><td>").text(entry.message()).raw("</td></tr>");
+}
+
+/// The form that sets the level and the text filters; it submits to the first page.
+pub(crate) fn filter_form(view: &View) -> Markup {
+    let mut html = Html::new();
+    html.raw("<form class=\"log-filter\" method=\"get\" action=\"/demon-logs\"><label>Level <select name=\"level\">");
+    for (value, label) in [("all", "All"), ("info", "Info and up"), ("warn", "Warn and up")] {
+        html.raw("<option value=\"").attr(value).raw("\"");
+        if view.level.keyword() == value {
+            html.raw(" selected");
+        }
+        html.raw(">").text(label).raw("</option>");
+    }
+    html.raw("</select></label> <label>Text <input type=\"search\" name=\"q\" value=\"")
+        .attr(&view.text)
+        .raw("\"></label> <button type=\"submit\">Show</button></form>");
+    html.finish()
 }
 
 /// Why the daemon log cannot be shown.
@@ -255,13 +272,22 @@ fn hex_byte(pair: &[u8]) -> Option<u8> {
     u8::from_str_radix(text, 16).ok()
 }
 
+/// The upper-case hex digit of `nibble`, which is below 16: every value of it has a digit.
+fn hex_digit(nibble: u8) -> char {
+    char::from_digit(u32::from(nibble), 16).map_or('0', |digit| digit.to_ascii_uppercase())
+}
+
 /// Percent-encodes every byte of `raw` that is not an unreserved URL character.
 fn percent_encode(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for byte in raw.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(char::from(byte)),
-            _ => out.push_str(&format!("%{byte:02X}")),
+            _ => {
+                out.push('%');
+                out.push(hex_digit(byte >> 4));
+                out.push(hex_digit(byte & 0x0F));
+            }
         }
     }
     out
