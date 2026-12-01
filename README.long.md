@@ -333,7 +333,9 @@ A message an agent sends to `human` with the bus's `send` tool is a notification
 log at every look, and each message to `human` becomes one notification, `Message from <agent> (<team>)` and its text,
 cut to 2000 characters with `…` at the end when it is longer. The daemon keeps how far it has read in `state.json`
 (`human_messages_cursor`), so a restart does not send a message again, and messages written before the daemon
-knew the cursor are not sent.
+knew the cursor are not sent. The bus writes no team for a message to `human`, so `<team>` is the only open team the
+sender is in (empty when it is in none or in several). A notification the notification directory refuses (for instance
+more than 100 in one second) is sent at the next look, in order, and the ones before it are not sent again.
 
 ## Usage
 

@@ -178,8 +178,6 @@ loading the previous format. Older binaries reject this field; before downgradin
 with the newer daemon and remove the field from a saved backup if it remains.
 
 The optional top-level `pending_investigation_deliveries` list keeps refused investigation messages across restarts.
-
-The optional top-level `human_messages_cursor` number is the byte after the last complete line of the bus's message log that the daemon read for the messages addressed to `human`. A state without it (written before the key existed, or a new installation) has no cursor: the first look sets it to the length of the log, so messages written before are not notified. The daemon writes it after it has notified each message it read.
 Each entry has `team`, nonzero investigation `id`, requester `from_task` and original `from_agent`, sender
 `investigator`, and `notice`: `{"kind":"answer","file":"/path/to/answer.md"}` or `{"kind":"failed","reason":"…"}`.
 The daemon retries each tick, addressing the task's current holder. Success removes the entry; an ended requester
@@ -189,6 +187,8 @@ omitted on save; schema version 15 is unchanged. The pre-change fixture
 [`state-before-investigation-deliveries.json`](../crates/agent-core/tests/fixtures/state-before-investigation-deliveries.json)
 checks compatibility. Older binaries reject this field: finish deliveries with the newer daemon before downgrading,
 and remove the empty field from a saved backup if present.
+
+The optional top-level `human_messages_cursor` number is the byte after the last complete line of the bus's message log that the daemon read for the messages addressed to `human`. A state without it (written before the key existed, or a new installation) has no cursor: the first look sets it to the length of the log, so messages written before are not notified. The daemon writes it after it has notified the messages it read; a message whose notification could not be written keeps the cursor before it, so the next look sends it, and a log shorter than the cursor (cut or replaced) moves the saved cursor back to its length.
 
 The optional top-level `wake_deliveries` map (added in 0.17.0, schema version unchanged) keeps the wake-up budget of each
 task that the bus woke for an unread message, by task ID. Each value is `{"state": "pending", "message": 12, "count": 1}` (the
