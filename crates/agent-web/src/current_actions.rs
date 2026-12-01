@@ -88,8 +88,9 @@ fn item_of(state: &State, start: &RunStart) -> Option<String> {
 
 /// Reads the running runs of `teams` from the history at `path`, with the newest tool call of each.
 pub(crate) fn read_rows(path: &Path, teams: &[TeamId]) -> Result<Vec<ActionRow>, ReadError> {
-    // A home that has recorded no run has no history file yet: it has no running runs, which is not an error.
-    if !path.exists() {
+    // No selected teams means no rows to query; a missing history also means no runs. Opening SQLite creates
+    // the `-wal` and `-shm` files, so an empty query must not open it.
+    if teams.is_empty() || !path.exists() {
         return Ok(Vec::new());
     }
     let reader = Reader::open(path)?;
@@ -138,9 +139,13 @@ fn tool_call_text(event: &ActivityEvent) -> Option<String> {
     match event {
         ActivityEvent::Command(text) => Some(format!("command: {}", cut(text))),
         ActivityEvent::FileEdit { path } => Some(format!("file edit: {}", cut(path))),
-        ActivityEvent::BusCall { tool, arguments } => Some(format!("bus call: {}", cut(&format!("{tool} {arguments}")))),
+        ActivityEvent::BusCall { tool, arguments } => {
+            Some(format!("bus call: {}", cut(&format!("{tool} {arguments}"))))
+        }
         ActivityEvent::ToolCall { name, summary } => Some(format!("tool call: {}", cut(&format!("{name} {summary}")))),
-        ActivityEvent::Text(_) | ActivityEvent::Error(_) | ActivityEvent::Info(_) | ActivityEvent::Control { .. } => None,
+        ActivityEvent::Text(_) | ActivityEvent::Error(_) | ActivityEvent::Info(_) | ActivityEvent::Control { .. } => {
+            None
+        }
     }
 }
 
@@ -187,7 +192,11 @@ fn render_row(html: &mut Html, row: &ActionRow, zone: Zone, now: Option<Timestam
     let start = &row.start;
     let run = start.run.to_string();
     let task = start.task.to_string();
-    html.raw("<li data-run=\"").attr(&run).raw("\" data-task=\"").attr(&task).raw("\">");
+    html.raw("<li data-run=\"")
+        .attr(&run)
+        .raw("\" data-task=\"")
+        .attr(&task)
+        .raw("\">");
     let team = start.team.to_string();
     link(html, &format!("/team/{team}"), &team);
     if let Some(round) = start.rounds.last() {
