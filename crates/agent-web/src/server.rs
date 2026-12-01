@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use agent_core::ids::{RoundId, TeamId};
 use agent_runtime::settings::{Settings, SettingsError};
@@ -97,6 +98,7 @@ const ICONS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" hidden>
 
 /// Builds the dashboard routes that read the state of `home`; nothing is written to it.
 pub fn router_with_home(home: Home) -> Router {
+    let worktree_sizes = Arc::new(crate::worktrees::SizeCache::default());
     Router::new()
         .route("/", get(current_teams_page))
         .route("/fragment/current-teams", get(current_teams_fragment))
@@ -105,6 +107,10 @@ pub fn router_with_home(home: Home) -> Router {
         .route("/team/{id}", get(team_route))
         .route("/rounds", get(rounds_route))
         .route("/round/{id}", get(round_route))
+        .route(
+            "/worktrees",
+            get(move |State(home): State<Home>| worktrees_route(home, Arc::clone(&worktree_sizes))),
+        )
         .fallback(async || not_found())
         .with_state(home)
 }
@@ -161,6 +167,49 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
         }
         Err(error) => unavailable(&error),
     }
+}
+
+/// The worktrees page: the directories under the worktrees directory and the worktrees the state names. The sizes
+/// and times come from the cache, which measures the due directories in the background.
+async fn worktrees_route(home: Home, sizes: Arc<crate::worktrees::SizeCache>) -> Response {
+    let state = match read_state(&home).await {
+        Ok(state) => state,
+        Err(error) => return unavailable(&error),
+    };
+    let named = crate::worktrees::named(&state);
+    let scan_home = home.clone();
+    // The directory is read off the async runtime, with the branch of each directory read from its `HEAD` file.
+    let scan = tokio::task::spawn_blocking(move || {
+        let disk = crate::worktrees::on_disk(&scan_home)?;
+        let branches = disk
+            .iter()
+            .map(|path| (path.clone(), crate::worktrees::branch_text(path)))
+            .collect();
+        Ok::<_, std::io::Error>((disk, branches))
+    })
+    .await;
+    let (disk, branches) = match scan {
+        Ok(Ok(scan)) => scan,
+        Ok(Err(error)) => return unavailable(&error),
+        Err(error) => return unavailable(&error),
+    };
+    let now = std::time::Instant::now();
+    crate::worktrees::refresh(&sizes, &disk, now);
+    let mut rows = crate::worktrees::rows(named.clone(), disk.clone());
+    for row in &mut rows {
+        row.measured = sizes.get(&row.path);
+    }
+    crate::worktrees::order(&mut rows);
+    let listing = crate::worktrees::Listing {
+        absent: crate::worktrees::absent(&named, &disk),
+        failed: disk.iter().filter(|path| sizes.failed(path)).cloned().collect(),
+        branches,
+        root: home.worktrees_dir(),
+        rows,
+    };
+    page_response(StatusCode::OK, |html| {
+        html.trusted(&crate::worktrees::markup(&listing, machine_zone(), page_clock(), now));
+    })
 }
 
 /// A page of the dashboard in the layout, answered with `status`.
