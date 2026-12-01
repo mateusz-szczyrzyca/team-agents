@@ -7,7 +7,7 @@ use std::num::NonZeroU16;
 
 use super::{CheckedMut, Team};
 use crate::ids::{AgentName, ItemId, TaskId};
-use crate::state::share::{ReturnReason, ShareError, ShareRecord, ShareState};
+use crate::state::share::{OwedAnswer, ReturnReason, ShareError, ShareRecord, ShareState};
 use crate::state::values::Timestamp;
 use crate::task_list::ShareId;
 
@@ -211,37 +211,78 @@ impl CheckedMut<'_, Team> {
 }
 
 impl Team {
-    /// Records that the member of `id` was asked for the answer file of the share, which had no text: returns `true` the
-    /// first time and `false` after it. The mark is kept in the team, so a share of another team is asked for on its own.
+    /// Records that the member of share `id` was asked for the answer file of the share, which had no text: returns `true`
+    /// the first time and `false` after it. The mark lives in the team, so a share of another team is asked on its own.
     ///
     /// # Errors
     /// [`ShareError::Unknown`] when the team records no share `id`.
-    pub fn mark_share_file_asked(&mut self, _id: ShareId) -> Result<bool, ShareError> {
-        Ok(false)
+    pub fn mark_share_file_asked(&mut self, id: ShareId) -> Result<bool, ShareError> {
+        self.known_share(id)?;
+        if self.share_files_asked.contains(&id) {
+            return Ok(false);
+        }
+        self.share_files_asked.push(id);
+        Ok(true)
     }
 
-    /// Whether the member of `id` was already asked for the answer file of the share.
+    /// Whether the member of share `id` was already asked for the answer file of the share.
     #[must_use]
-    pub fn share_file_asked(&self, _id: ShareId) -> bool {
-        false
+    pub fn share_file_asked(&self, id: ShareId) -> bool {
+        self.share_files_asked.contains(&id)
     }
 
-    /// Keeps the answer `text` of share `id` for `to` until the bus takes its chat.
+    /// Keeps the answer `text` of share `id`, for `to`, until the bus has taken its chat.
     ///
     /// # Errors
     /// [`ShareError::Unknown`] when the team records no share `id`.
-    pub fn owe_share_answer(&mut self, _id: ShareId, _to: AgentName, _text: String) -> Result<(), ShareError> {
+    pub fn owe_share_answer(&mut self, id: ShareId, to: AgentName, text: String) -> Result<(), ShareError> {
+        self.known_share(id)?;
+        self.share_answers_owed.push(OwedAnswer::new(id, to, text));
         Ok(())
     }
 
     /// The answers the bus has not taken yet, oldest first; empty for a team without any.
     #[must_use]
-    pub fn owed_share_answers(&self) -> &[crate::state::share::OwedAnswer] {
-        &[]
+    pub fn owed_share_answers(&self) -> &[OwedAnswer] {
+        &self.share_answers_owed
     }
 
     /// Drops the owed answer of share `id` once the bus has taken its chat; `false` when none is owed.
-    pub fn settle_share_answer(&mut self, _id: ShareId) -> bool {
-        false
+    pub fn settle_share_answer(&mut self, id: ShareId) -> bool {
+        let before = self.share_answers_owed.len();
+        self.share_answers_owed.retain(|owed| owed.share() != id);
+        self.share_answers_owed.len() != before
+    }
+
+    /// Refuses a share the team does not record.
+    fn known_share(&self, id: ShareId) -> Result<(), ShareError> {
+        if self.shares.iter().any(|record| record.id() == id) {
+            Ok(())
+        } else {
+            Err(ShareError::Unknown { id })
+        }
+    }
+}
+
+impl CheckedMut<'_, Team> {
+    /// See [`Team::mark_share_file_asked`].
+    ///
+    /// # Errors
+    /// [`ShareError::Unknown`] when the team records no share `id`.
+    pub fn mark_share_file_asked(&mut self, id: ShareId) -> Result<bool, ShareError> {
+        self.value.mark_share_file_asked(id)
+    }
+
+    /// See [`Team::owe_share_answer`].
+    ///
+    /// # Errors
+    /// [`ShareError::Unknown`] when the team records no share `id`.
+    pub fn owe_share_answer(&mut self, id: ShareId, to: AgentName, text: String) -> Result<(), ShareError> {
+        self.value.owe_share_answer(id, to, text)
+    }
+
+    /// See [`Team::settle_share_answer`].
+    pub fn settle_share_answer(&mut self, id: ShareId) -> bool {
+        self.value.settle_share_answer(id)
     }
 }

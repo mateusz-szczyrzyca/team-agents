@@ -117,6 +117,8 @@ impl Team {
             split_proposals: std::collections::BTreeMap::new(),
             part_assignments: std::collections::BTreeMap::new(),
             shares: Vec::new(),
+            share_files_asked: Vec::new(),
+            share_answers_owed: Vec::new(),
             tier_waits: std::collections::BTreeMap::new(),
             tier_questions: std::collections::BTreeMap::new(),
         };
