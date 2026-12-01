@@ -113,4 +113,6 @@ mod itemless_work;
 #[cfg(test)]
 mod plan_unreadable;
 #[cfg(test)]
+mod share_events;
+#[cfg(test)]
 mod split_refused_solo;

@@ -1536,6 +1536,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     super::investigations_tests::record_investigation_events(&mut observed).await;
     super::investigations_tests::record_investigation_failure_events(&mut observed).await;
     super::merge_conflict_tests::record_merge_conflict_investigated(&mut observed).await;
+    super::shares_tests::record_share_events(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(

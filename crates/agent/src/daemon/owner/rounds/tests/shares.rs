@@ -2,9 +2,19 @@
 //! member that holds item 1.1 (task 2, `claude-1`) and a free member (task 3, `claude-2`) work through the real
 //! `agentbus`; the tests move the clock of the daemon, never the wall clock.
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use agent_core::config::Secrets;
+use agent_core::history::MaxTextBytes;
 use agent_core::ids::ItemId;
+use agent_core::log::{LogEvent, LogLevel};
 use agent_core::state::{Crew, ItemPhase, MergeMode, ReturnReason, ShareState, State, TaskListText, Team, TeamMembers};
 use agent_core::task_list::ShareId;
+use agent_runtime::clock::SharedClock;
+use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Problem, Reader, Reporter, Setup};
+use tracing::instrument::WithSubscriber;
+use tracing_subscriber::layer::SubscriberExt;
 
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::{Daemon, agentbus_binary};
@@ -305,4 +315,97 @@ async fn a_waiting_share_is_dropped_when_its_item_goes_to_review() {
         matches!(share(&owner, "1.1#2"), Some(ShareState::Dropped { .. })),
         "every waiting share of the item is dropped"
     );
+}
+
+/// Reporter for the history of the helper below: a problem of the history is not part of what it checks.
+#[derive(Debug)]
+struct QuietReporter;
+
+impl Reporter for QuietReporter {
+    fn report(&self, _problem: &Problem) {}
+}
+
+/// The scenario of the first two tests of this file, up to the holder's share being returned after two periods: the
+/// share is given, reminded and returned.
+async fn given_reminded_and_returned() {
+    let mut state = team_state();
+    work_on(&mut state, "1.1", "claude-1");
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    look(&mut owner).await;
+    look(&mut owner).await;
+    daemon.clock.advance(time::Duration::minutes(61));
+    look(&mut owner).await;
+    daemon.clock.advance(time::Duration::minutes(60));
+    look(&mut owner).await;
+}
+
+/// The scenario of the last test of this file: a waiting share is dropped when its item goes to review.
+async fn dropped_when_in_review() {
+    let mut state = team_state();
+    work_on(&mut state, "1.1", "claude-1");
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .open_shares("1.1".parse::<ItemId>().unwrap(), at(0))
+        .unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .advance_item(
+            "1.1".parse::<ItemId>().unwrap(),
+            ItemPhase::InReview {
+                pr: pr(1),
+                reviews: vec![],
+            },
+        )
+        .unwrap();
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    look(&mut owner).await;
+}
+
+/// Plays the scenarios of this file with a history layer, reads the daemon's log back and checks that the four share
+/// events are in it with their levels; records them in `observed` for the coverage test of every log event.
+pub(super) async fn record_share_events(observed: &mut BTreeSet<LogEvent>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(QuietReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(crate::testing::ManualClock::new(at(0))),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    Box::pin(async {
+        given_reminded_and_returned().await;
+        dropped_when_in_review().await;
+    })
+    .with_subscriber(dispatch)
+    .await;
+
+    started.writer.close().unwrap();
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    for (event, level) in [
+        (LogEvent::ShareGiven, LogLevel::Info),
+        (LogEvent::ShareReminded, LogLevel::Info),
+        (LogEvent::ShareReturned, LogLevel::Warn),
+        (LogEvent::ShareDropped, LogLevel::Info),
+    ] {
+        let found = logs.iter().find(|entry| entry.event() == event);
+        let found = found.unwrap_or_else(|| panic!("the daemon log has no {event} record"));
+        assert_eq!(found.level(), level, "{event}");
+        observed.insert(event);
+    }
 }

@@ -286,6 +286,14 @@ pub enum LogEvent {
     FindingsUnavailable,
     /// A lead task reached its shift boundary but no eligible replacement agent was free; logged once per shift.
     ShiftNoFreeAgent,
+    /// A share of an item was given to a free member, who is told to answer it in its task's share file.
+    ShareGiven,
+    /// A member that holds a share was reminded once to answer it, after one share answer period.
+    ShareReminded,
+    /// A share went back to the holder of its item: no free member took it, or its member did not answer or failed.
+    ShareReturned,
+    /// A waiting share was dropped because its item left the phases that take shares.
+    ShareDropped,
 }
 
 impl Keyword for LogEvent {
@@ -341,7 +349,8 @@ impl LogEvent {
             | Self::ItemlessWorkUnpublished
             | Self::CheckpointFailed
             | Self::FindingsUnavailable
-            | Self::HistoryRecordIncomplete => LogLevel::Warn,
+            | Self::HistoryRecordIncomplete
+            | Self::ShareReturned => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded
@@ -360,6 +369,9 @@ impl LogEvent {
             | Self::RequestDelegated
             | Self::QuestionsAnswered
             | Self::ControlUsed
+            | Self::ShareGiven
+            | Self::ShareReminded
+            | Self::ShareDropped
             | Self::SerenaReminded
             | Self::ChecksDecided
             | Self::GithubStepResumed
