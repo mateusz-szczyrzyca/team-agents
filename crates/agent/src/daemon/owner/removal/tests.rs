@@ -919,9 +919,10 @@ async fn removal_drops_what_was_told_about_the_unreadable_plans_of_its_tasks_onl
     make_team_files(&daemon, checkout.path(), &state, 1);
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let digest = PlanTextDigest::of("a plan that does not read");
-    for number in 1..=4 {
-        owner.checkpoints.plan_told.remember(&task(number), digest);
-    }
+    owner
+        .checkpoints
+        .plan_told
+        .seed(&[task(1), task(2), task(3), task(4)], digest);
 
     owner
         .remove_request(
@@ -935,10 +936,10 @@ async fn removal_drops_what_was_told_about_the_unreadable_plans_of_its_tasks_onl
         .unwrap()
         .unwrap();
 
-    let told: Vec<bool> = (1..=4)
-        .map(|number| owner.checkpoints.plan_told.is_told(&task(number), digest))
-        .collect();
-    assert_eq!(told, vec![false, false, true, true]);
+    assert_eq!(
+        owner.checkpoints.plan_told.recorded_tasks(),
+        BTreeSet::from([task(3), task(4)])
+    );
 }
 
 #[tokio::test]
