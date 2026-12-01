@@ -1,1 +1,2 @@
-stub {{from}} {{team}} {{text}}
+Message from {{from}} ({{team}})
+{{text}}
