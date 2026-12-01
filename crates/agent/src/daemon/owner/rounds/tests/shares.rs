@@ -822,7 +822,7 @@ async fn an_owed_answer_is_sent_to_the_bus_when_the_owner_queues_it_at_recovery(
     let (mut owner, _sinks) = daemon.bare_owner().await;
     create_bus(&owner).await;
 
-    owner.queue_owed_share_answers().await.unwrap();
+    owner.queue_owed_share_answers();
     owner.flush_outbox().await.unwrap();
 
     let told: Vec<_> = chats(&daemon).into_iter().filter(|(to, _)| to == "claude-1").collect();
