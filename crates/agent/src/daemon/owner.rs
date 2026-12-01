@@ -64,6 +64,7 @@ mod shift;
 #[cfg(test)]
 mod shutdown_tests;
 mod snapshots;
+mod solo_split;
 mod split;
 mod start;
 mod swap;
@@ -756,6 +757,8 @@ pub(super) struct Owner {
     disk_jobs: JoinSet<disk::DiskJob>,
     /// Build directories of tasks whose run was going when their round closed; removed when the run ends.
     deferred_targets: BTreeMap<TaskId, PathBuf>,
+    /// The proposals of solo tasks to split an item that the human was told about, once for each task and item.
+    solo_splits: solo_split::SoloSplitsTold,
     /// Build directory removals not yet ended; a task with one is not started.
     pending_removals: disk::PendingRemovals,
     /// Whether free space was below min threshold on last check.
@@ -898,6 +901,7 @@ impl Owner {
             was_low_space: false,
             disk_jobs: JoinSet::new(),
             deferred_targets: BTreeMap::new(),
+            solo_splits: solo_split::SoloSplitsTold::default(),
             pending_removals: disk::PendingRemovals::default(),
             was_min_space: false,
             task_plans: HashMap::new(),
