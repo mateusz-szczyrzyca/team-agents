@@ -20,6 +20,7 @@ use crate::rounds::story::{StoryError, story_of};
 use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_page_linked};
 use crate::state_view::read_state;
 use crate::teams;
+use agent_core::local_time::Zone;
 
 /// Why the dashboard could not start or continue serving.
 #[derive(Debug, thiserror::Error)]
@@ -99,6 +100,12 @@ const ICONS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" hidden>
 
 /// Builds the dashboard routes that read the state of `home`; nothing is written to it.
 pub fn router_with_home(home: Home) -> Router {
+    router_for(home, machine_zone())
+}
+
+/// Builds the dashboard routes that read the state of `home` and show the models' times in `zone`; nothing is written
+/// to it.
+pub fn router_for(home: Home, zone: Zone) -> Router {
     Router::new()
         .route("/", get(current_teams_page))
         .route("/fragment/current-teams", get(current_teams_fragment))
@@ -107,12 +114,28 @@ pub fn router_with_home(home: Home) -> Router {
         .route("/team/{id}", get(team_route))
         .route("/rounds", get(rounds_route))
         .route("/round/{id}", get(round_route))
-        .route("/models", get(models_route))
-        .route("/model/{name}", get(model_route))
         .route("/questions", get(questions_route))
         .route("/fragment/questions-badge", get(questions_badge_fragment))
+        .with_state(home.clone())
+        .merge(models_routes(Dashboard { home, zone }))
         .fallback(async || not_found())
-        .with_state(home)
+}
+
+/// The models pages, which read `dashboard.home` and show their times in `dashboard.zone`.
+fn models_routes(dashboard: Dashboard) -> Router {
+    Router::new()
+        .route("/models", get(models_route))
+        .route("/model/{name}", get(model_route))
+        .with_state(dashboard)
+}
+
+/// What the models pages need: the home they read and the zone their times are shown in.
+#[derive(Clone)]
+struct Dashboard {
+    /// The home the pages read; they never write it.
+    home: Home,
+    /// The zone the times of the pages are shown in.
+    zone: Zone,
 }
 
 /// The dashboard and its fragment use the same snapshot projection.
@@ -240,16 +263,20 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
 }
 
 /// The models page: every configured agent and investigator, the running ones first.
-async fn models_route(State(home): State<Home>) -> Response {
-    match Facts::load(&home, machine_zone()).await {
-        Ok(facts) => (StatusCode::OK, ResponseHtml(layout_with(&models::models_page(&facts).finish()))).into_response(),
+async fn models_route(State(dashboard): State<Dashboard>) -> Response {
+    match Facts::load(&dashboard.home, dashboard.zone).await {
+        Ok(facts) => (
+            StatusCode::OK,
+            ResponseHtml(layout_with(&models::models_page(&facts).finish())),
+        )
+            .into_response(),
         Err(error) => unavailable(&error),
     }
 }
 
 /// One model: its configuration, account and tasks, or the 404 page when the configuration has no agent with the name.
-async fn model_route(State(home): State<Home>, Path(name): Path<String>) -> Response {
-    match Facts::load(&home, machine_zone()).await {
+async fn model_route(State(dashboard): State<Dashboard>, Path(name): Path<String>) -> Response {
+    match Facts::load(&dashboard.home, dashboard.zone).await {
         Ok(facts) => match models::model_page(&facts, &name) {
             Some(page) => (StatusCode::OK, ResponseHtml(layout_with(&page.finish()))).into_response(),
             None => not_found(),
