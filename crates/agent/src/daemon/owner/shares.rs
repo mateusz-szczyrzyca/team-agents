@@ -123,6 +123,8 @@ impl Owner {
         };
         let (share, item) = (id.to_string(), id.item().to_string());
         let file = self.share_file(&task, id).display().to_string();
+        // The messages go out before the state changes, so a failed second message leaves the share Waiting: the next
+        // look repeats the member's message, as `tell_or_log` says, and may give the share to another free member.
         let told = self
             .tell_or_log(
                 team,
@@ -210,6 +212,8 @@ impl Owner {
     ) -> Result<(), OwnerError> {
         let details = self.share_details(team, id)?;
         let share = id.to_string();
+        // Two messages go out before the state changes: when the second fails, the share stays open and the next look
+        // sends the holder's message again, as `tell_or_log` says. The holder's message is then repeated.
         if let Some(holder_task) = &details.holder_task {
             let told = self
                 .tell_or_log(
