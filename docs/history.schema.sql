@@ -339,6 +339,13 @@ END,'') AS body
 FROM history_records h WHERE sequence=new.sequence;
 END;
 
+CREATE TABLE run_exits (
+    run TEXT NOT NULL PRIMARY KEY REFERENCES runs (run),
+    code INTEGER,
+    signal INTEGER,
+    CHECK ((code IS NULL) <> (signal IS NULL))
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE daemon_logs (
     id INTEGER PRIMARY KEY,
     first_at TEXT NOT NULL,
@@ -422,9 +429,3 @@ CREATE TRIGGER daemon_logs_cursor AFTER INSERT ON daemon_logs BEGIN
  UPDATE history_cursors SET value = max(value, new.id) WHERE name = 'daemon_logs';
 END;
 
-CREATE TABLE run_exits (
-    run TEXT NOT NULL PRIMARY KEY REFERENCES runs (run),
-    code INTEGER,
-    signal INTEGER,
-    CHECK ((code IS NULL) <> (signal IS NULL))
-) STRICT, WITHOUT ROWID;
