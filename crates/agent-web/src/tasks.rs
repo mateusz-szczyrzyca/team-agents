@@ -2,10 +2,11 @@
 //! value goes through the escaping builder of this crate.
 
 use std::cmp::Reverse;
+use std::num::NonZeroUsize;
 
 use agent_core::decide::shift::worked_secs;
 use agent_core::history::{Record, RunStart, SequencedRecord};
-use agent_core::ids::{TaskId, TeamId};
+use agent_core::ids::TaskId;
 use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
 use agent_core::plan::{Plan, StepState};
@@ -20,6 +21,17 @@ use crate::when::shown;
 
 /// How many run records one page of the actions of a task shows.
 pub(crate) const ACTIONS_PAGE: usize = 100;
+
+/// How many run records one query of a task page reads: a page and one more, which tells whether an older page exists.
+const RECORDS_QUERY: NonZeroUsize = NonZeroUsize::MIN.saturating_add(ACTIONS_PAGE);
+
+/// The history of one task that its page shows: the page of its run records and its newest run.
+pub(crate) struct TaskHistory {
+    /// The run records of the task, newest first and older than the cursor, at most [`RECORDS_QUERY`] of them.
+    pub(crate) page: Vec<SequencedRecord>,
+    /// The newest run record of the task, which tells its worktree and branch; `None` when the task has not run.
+    pub(crate) newest: Option<SequencedRecord>,
+}
 
 /// Why the history could not be read for a task page; the text names no path.
 #[derive(Debug, thiserror::Error)]
@@ -124,26 +136,31 @@ fn task_row(html: &mut Html, listed: &ListedTask<'_>, zone: Zone, now: Option<Ti
         .raw("</a></td></tr>");
 }
 
-/// The page of one task, or `None` when the state has no task with that ID. `records` is the history of the task's
-/// team; `plan` is the task's plan when its file can be read.
+/// The page of one task, or `None` when the state has no task with that ID. `history` is what the history gave for the
+/// task; `plan` is the task's plan when its file can be read.
 pub(crate) fn task_markup(
     state: &State,
     task: &TaskId,
     zone: Zone,
     now: Option<Timestamp>,
-    records: &[SequencedRecord],
-    before: Option<u64>,
+    history: &TaskHistory,
     plan: Option<&Plan>,
 ) -> Option<Markup> {
     let found = state.find_task(task)?;
     let mut html = Html::new();
     html.raw("<h1>Task ").text(task.as_str()).raw("</h1>");
-    facts(&mut html, state, &found, records, now);
+    facts(
+        &mut html,
+        state,
+        &found,
+        history.newest.as_ref().and_then(run_start_of),
+        now,
+    );
     if let Some(plan) = plan {
         plan_steps(&mut html, plan);
     }
     questions(&mut html, found.member, zone, now);
-    actions(&mut html, records, task, before, zone, now);
+    actions(&mut html, &history.page, task, zone, now);
     Some(html.finish())
 }
 
@@ -176,13 +193,12 @@ fn plan_steps(html: &mut Html, plan: &Plan) {
     html.raw("</ol></section>");
 }
 
-/// The newest run that the history records for `task`, if any.
-fn newest_start<'a>(records: &'a [SequencedRecord], task: &TaskId) -> Option<&'a RunStart> {
-    records.iter().rev().find_map(|record| match &record.record {
-        Record::Run(run) if run.task == *task => Some(run.as_ref()),
+/// The run a record starts, when the record is a run record; any other record is not a run.
+fn run_start_of(record: &SequencedRecord) -> Option<&RunStart> {
+    match &record.record {
+        Record::Run(run) => Some(run.as_ref()),
         Record::Team(_)
         | Record::Round(_)
-        | Record::Run(_)
         | Record::Launch(_)
         | Record::Step(_)
         | Record::RunEnd(_)
@@ -190,14 +206,14 @@ fn newest_start<'a>(records: &'a [SequencedRecord], task: &TaskId) -> Option<&'a
         | Record::Snapshot(_)
         | Record::Session(_)
         | Record::Event(_) => None,
-    })
+    }
 }
 
-/// Writes the facts of a task: its agent, account, team, round, worktree, branch, shift and session.
-fn facts(html: &mut Html, state: &State, found: &TaskRef<'_>, records: &[SequencedRecord], now: Option<Timestamp>) {
+/// Writes the facts of a task: its agent, account, team, round, worktree, branch, shift and session. `newest` is the
+/// newest run of the task, when it has run.
+fn facts(html: &mut Html, state: &State, found: &TaskRef<'_>, newest: Option<&RunStart>, now: Option<Timestamp>) {
     let member = found.member;
     let task = member.task();
-    let newest = newest_start(records, task);
     html.raw("<section id=\"task-facts\"><dl><dt>Agent</dt><dd><a href=\"/model/")
         .attr(member.agent().name())
         .raw("\">")
@@ -291,32 +307,11 @@ fn questions(html: &mut Html, member: &Member, zone: Zone, now: Option<Timestamp
 
 /// Writes the run records of `task`, newest first, a page of [`ACTIONS_PAGE`] from the record `before` (or from the
 /// newest one), each with its prompt folded. The link to the next page names the oldest record of this one.
-fn actions(
-    html: &mut Html,
-    records: &[SequencedRecord],
-    task: &TaskId,
-    before: Option<u64>,
-    zone: Zone,
-    now: Option<Timestamp>,
-) {
-    let mut runs: Vec<(u64, &RunStart)> = records
+fn actions(html: &mut Html, records: &[SequencedRecord], task: &TaskId, zone: Zone, now: Option<Timestamp>) {
+    let runs: Vec<(u64, &RunStart)> = records
         .iter()
-        .filter_map(|record| match &record.record {
-            Record::Run(run) if run.task == *task => Some((record.sequence, run.as_ref())),
-            Record::Team(_)
-            | Record::Round(_)
-            | Record::Run(_)
-            | Record::Launch(_)
-            | Record::Step(_)
-            | Record::RunEnd(_)
-            | Record::Changes(_)
-            | Record::Snapshot(_)
-            | Record::Session(_)
-            | Record::Event(_) => None,
-        })
-        .filter(|(sequence, _)| before.is_none_or(|before| *sequence < before))
+        .filter_map(|record| run_start_of(record).map(|run| (record.sequence, run)))
         .collect();
-    runs.sort_by_key(|(sequence, _)| Reverse(*sequence));
     html.raw("<section id=\"actions\"><ol>");
     for (_, run) in runs.iter().take(ACTIONS_PAGE) {
         html.raw("<li data-run=\"")
@@ -343,25 +338,39 @@ fn actions(
     html.raw("</section>");
 }
 
-/// The records of the history of `team`, in the order they were written; empty when no history exists yet. The
-/// history is read on a blocking thread, as SQLite may wait for the daemon's writes.
-pub(crate) async fn history_of_team(home: &Home, team: &TeamId) -> Result<Vec<SequencedRecord>, HistoryReadError> {
+/// The history of `task` that its page shows: the run records older than `before` (or the newest ones), and the newest
+/// run of the task. The history is read on a blocking thread, as SQLite may wait for the daemon's writes; a history
+/// file that is not there or has no record yet is the specified start of a home, with no run.
+pub(crate) async fn task_history(
+    home: &Home,
+    task: &TaskId,
+    before: Option<u64>,
+) -> Result<TaskHistory, HistoryReadError> {
     let path = home.history_file();
-    let team = team.clone();
+    let task = task.clone();
     let read = tokio::task::spawn_blocking(move || {
-        // The history is only read, so a file that is not there is the specified start of a home.
+        let empty = TaskHistory {
+            page: Vec::new(),
+            newest: None,
+        };
         if !path.is_file() {
-            return Ok(Vec::new());
+            return Ok(empty);
         }
         let reader = match Reader::open(&path) {
             Ok(reader) => reader,
-            // A history no daemon has written to yet has no record of the team.
-            Err(ReadError::Empty { .. }) => return Ok(Vec::new()),
+            // A history no daemon has written to yet has no run of the task.
+            Err(ReadError::Empty { .. }) => return Ok(empty),
             Err(source) => return Err(HistoryReadError::Read { source }),
         };
-        reader
-            .team_records(&team)
-            .map_err(|source| HistoryReadError::Read { source })
+        let page = reader
+            .task_run_records(&task, before, RECORDS_QUERY)
+            .map_err(|source| HistoryReadError::Read { source })?;
+        let newest = reader
+            .task_run_records(&task, None, NonZeroUsize::MIN)
+            .map_err(|source| HistoryReadError::Read { source })?
+            .into_iter()
+            .next();
+        Ok(TaskHistory { page, newest })
     })
     .await;
     match read {

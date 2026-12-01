@@ -9,11 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-web 0.112.0 — 01.12.2026 — PR #TBD
+## agent-runtime 0.156.0 · agent-web 0.112.0 — 01.12.2026 — PR #486
 
 ### New features
-- [agent-web] `/tasks` lists the tasks of every team that is not closed, with their agent, role, state and last activity; active tasks first.
-- [agent-web] `/task/<id>` shows one task: its facts, its first unfinished plan step, its questions and its run records, newest first, 100 a page with `?before=<seq>`; an unknown task is 404.
+- [agent-web] `/tasks` lists the tasks of every team that is not closed, with their agent, role, state and last activity: the time the output of the task's runs last changed; active tasks first.
+- [agent-web] `/task/<id>` shows one task: its facts, its whole plan with each step's state and the current step marked, its questions and its run records, newest first, 100 a page with `?before=<seq>`; an unknown task is 404 and a `before` that is not a number is 400.
+
+### Enhancements
+- [agent-runtime] [agent-web] The task page reads only the run records of its own task, a page at a time, instead of the whole history of its team.
 
 ## agent 0.196.0 · agent-core 0.188.0 · agent-runtime 0.155.0 — 01.12.2026 — PR #482
 

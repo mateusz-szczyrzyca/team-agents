@@ -196,20 +196,12 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
     let Some(found) = state.find_task(&id) else {
         return not_found();
     };
-    let records = match tasks::history_of_team(&home, found.team.id()).await {
-        Ok(records) => records,
+    let history = match tasks::task_history(&home, &id, before).await {
+        Ok(history) => history,
         Err(error) => return unavailable(&error),
     };
     let plan = crate::current_teams::task_plan(&home, found.team, &id).await;
-    match tasks::task_markup(
-        &state,
-        &id,
-        machine_zone(),
-        page_clock(),
-        &records,
-        before,
-        plan.as_ref(),
-    ) {
+    match tasks::task_markup(&state, &id, machine_zone(), page_clock(), &history, plan.as_ref()) {
         Some(body) => page_response(StatusCode::OK, |html| {
             html.trusted(&body);
         }),
