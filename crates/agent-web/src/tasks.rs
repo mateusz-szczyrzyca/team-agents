@@ -2,6 +2,7 @@
 //! value goes through the escaping builder of this crate.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
 use agent_core::decide::shift::worked_secs;
@@ -12,6 +13,7 @@ use agent_core::local_time::Zone;
 use agent_core::plan::{Plan, StepState};
 use agent_core::state::{Member, State, TaskRef, Team, Timestamp};
 use agent_runtime::history::{ReadError, Reader};
+use agent_runtime::run::activity::last_activity;
 use agent_runtime::store::Home;
 
 use crate::closed::is_closed;
@@ -60,7 +62,7 @@ struct ListedTask<'a> {
     member: &'a Member,
 }
 
-/// The tasks of the teams that are not closed, active ones first and the newest first inside each group.
+/// The tasks of the teams that are not closed, in the order of the team and the roster; the list sorts them.
 fn listed(state: &State) -> Vec<ListedTask<'_>> {
     let mut tasks: Vec<ListedTask<'_>> = Vec::new();
     for team in state.teams().iter().filter(|team| !is_closed(team)) {
@@ -68,41 +70,108 @@ fn listed(state: &State) -> Vec<ListedTask<'_>> {
             tasks.push(ListedTask { team, role, member });
         }
         for member in team.reviewers() {
+            // A reviewer's role is its explicit role; one without it is a reviewer.
             tasks.push(ListedTask {
                 team,
-                role: Role::Reviewer,
+                role: member.role().unwrap_or(Role::Reviewer),
                 member,
             });
         }
     }
-    tasks.sort_by_key(|listed| {
-        (
-            rank(listed.member.status()),
-            Reverse(listed.member.runs().last().map(agent_core::state::Run::started_at)),
-        )
-    });
     tasks
 }
 
-/// The list of the tasks of the teams that are not closed, one row each.
-pub(crate) fn tasks_markup(state: &State, zone: Zone, now: Option<Timestamp>) -> Markup {
+/// When the output of a task's runs last changed, as the list shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Activity {
+    /// The output of the task's runs last changed at this moment.
+    Changed(Timestamp),
+    /// No run of the task has written output yet.
+    NoOutput,
+    /// The output cannot be read, or its time is outside the years the state holds; the page says so and does not
+    /// name the path, which an error of the reading would carry.
+    Unknown,
+}
+
+/// The last activity of `task`, read from the output files of its runs.
+fn activity_of(home: &Home, task: &TaskId) -> Activity {
+    match last_activity(home, task) {
+        Ok(Some(changed)) => match Timestamp::from_utc(time::UtcDateTime::from(changed)) {
+            Ok(at) => Activity::Changed(at),
+            // The state cannot hold a time outside the years 0 to 9999: the list says unknown rather than guess.
+            Err(_) => Activity::Unknown,
+        },
+        Ok(None) => Activity::NoOutput,
+        // The page is not failed by one task's output: its activity is unknown, and the error text is kept off the page.
+        Err(_) => Activity::Unknown,
+    }
+}
+
+/// The last activity of every task of the list, read on a blocking thread: the output files are read from the disk.
+/// A task missing from the map, or a blocking thread that ended without a result, shows its activity as unknown.
+pub(crate) async fn task_activity(home: &Home, state: &State) -> BTreeMap<TaskId, Activity> {
+    let tasks: Vec<TaskId> = listed(state)
+        .into_iter()
+        .map(|listed| listed.member.task().clone())
+        .collect();
+    let home = home.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        tasks
+            .into_iter()
+            .map(|task| {
+                let activity = activity_of(&home, &task);
+                (task, activity)
+            })
+            .collect::<BTreeMap<TaskId, Activity>>()
+    })
+    .await;
+    // A thread that ended without a result leaves the map empty: every task then shows its activity as unknown.
+    read.unwrap_or_default()
+}
+
+/// The time an activity sorts by: the moment of a change, and none for a task with no change to tell.
+fn sort_time(activity: Activity) -> Option<Timestamp> {
+    match activity {
+        Activity::Changed(at) => Some(at),
+        Activity::NoOutput | Activity::Unknown => None,
+    }
+}
+
+/// The list of the tasks of the teams that are not closed, one row each. Active tasks come first, the newest output
+/// first inside each group; `activity` gives each task's last activity.
+pub(crate) fn tasks_markup(
+    state: &State,
+    zone: Zone,
+    now: Option<Timestamp>,
+    activity: &BTreeMap<TaskId, Activity>,
+) -> Markup {
     let mut html = Html::new();
     html.raw("<h1>Tasks</h1>");
-    let tasks = listed(state);
+    let mut tasks = listed(state);
     if tasks.is_empty() {
         html.raw("<p data-empty=\"tasks\">No open task.</p>");
         return html.finish();
     }
+    tasks.sort_by_key(|listed| {
+        let last = activity_of_task(activity, listed.member.task());
+        (rank(listed.member.status()), Reverse(sort_time(last)))
+    });
     html.raw("<table id=\"task-list\"><thead><tr><th>Task</th><th>Agent</th><th>Role</th><th>State</th><th>Last activity</th><th>Team</th></tr></thead><tbody>");
     for listed in &tasks {
-        task_row(&mut html, listed, zone, now);
+        let last = activity_of_task(activity, listed.member.task());
+        task_row(&mut html, listed, last, zone, now);
     }
     html.raw("</tbody></table>");
     html.finish()
 }
 
-/// Writes the row of one task in the list.
-fn task_row(html: &mut Html, listed: &ListedTask<'_>, zone: Zone, now: Option<Timestamp>) {
+/// The activity of `task` in the map; a task the map does not name is unknown.
+fn activity_of_task(activity: &BTreeMap<TaskId, Activity>, task: &TaskId) -> Activity {
+    activity.get(task).copied().unwrap_or(Activity::Unknown)
+}
+
+/// Writes the row of one task in the list, with its last activity `last`.
+fn task_row(html: &mut Html, listed: &ListedTask<'_>, last: Activity, zone: Zone, now: Option<Timestamp>) {
     let task = listed.member.task();
     html.raw("<tr data-task=\"")
         .attr(task.as_str())
@@ -121,12 +190,15 @@ fn task_row(html: &mut Html, listed: &ListedTask<'_>, zone: Zone, now: Option<Ti
         .raw("</td><td data-label=\"State\">")
         .text(listed.member.status().as_str())
         .raw("</td><td data-label=\"Last activity\">");
-    match listed.member.runs().last() {
-        Some(run) => {
-            html.text(&shown(zone, run.started_at(), now));
+    match last {
+        Activity::Changed(at) => {
+            html.text(&shown(zone, at, now));
         }
-        None => {
+        Activity::NoOutput => {
             html.raw("none");
+        }
+        Activity::Unknown => {
+            html.raw("unknown");
         }
     }
     html.raw("</td><td data-label=\"Team\"><a href=\"/team/")

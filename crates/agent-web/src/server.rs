@@ -169,9 +169,12 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
 /// The list of the tasks of the teams that are not closed, in the state of `home`.
 async fn tasks_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
-        Ok(state) => page_response(StatusCode::OK, |html| {
-            html.trusted(&tasks::tasks_markup(&state, machine_zone(), page_clock()));
-        }),
+        Ok(state) => {
+            let activity = tasks::task_activity(&home, &state).await;
+            page_response(StatusCode::OK, |html| {
+                html.trusted(&tasks::tasks_markup(&state, machine_zone(), page_clock(), &activity));
+            })
+        }
         Err(error) => unavailable(&error),
     }
 }
