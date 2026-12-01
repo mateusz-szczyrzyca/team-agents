@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use super::{FileChange, Issue};
+use super::{Change, FileChange, Issue};
 use crate::config::Checks;
 use crate::repo_path::{PathPatterns, RepoPath};
 
@@ -35,7 +35,11 @@ impl CrateVersion {
     /// The version a round that changes the code must give the directory: minor + 1, patch 0.
     #[must_use]
     pub fn raised(&self) -> Self {
-        *self
+        Self {
+            major: self.major,
+            minor: self.minor.saturating_add(1),
+            patch: 0,
+        }
     }
 }
 
@@ -43,8 +47,46 @@ impl CrateVersion {
 /// none when it has no such line (a workspace member that inherits its version, or no `[package]`).
 #[must_use]
 pub fn package_version(manifest: &str) -> Option<CrateVersion> {
-    let _ = manifest;
+    let mut in_package = false;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_package = without_comment(line) == "[package]";
+        } else if in_package {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            if key.trim() == "version" {
+                return quoted_version(value);
+            }
+        }
+    }
     None
+}
+
+/// The line without a trailing comment and the blanks before it.
+fn without_comment(line: &str) -> &str {
+    line.split_once('#').map_or(line, |(code, _)| code).trim()
+}
+
+/// The version that `value`, what follows `version =`, spells as a string `"X.Y.Z"`; none for anything else.
+fn quoted_version(value: &str) -> Option<CrateVersion> {
+    let text = without_comment(value).strip_prefix('"')?.strip_suffix('"')?;
+    let mut numbers = text.split('.').map(number);
+    let version = CrateVersion {
+        major: numbers.next()??,
+        minor: numbers.next()??,
+        patch: numbers.next()??,
+    };
+    numbers.next().is_none().then_some(version)
+}
+
+/// The number that `part` spells with digits only.
+fn number(part: &str) -> Option<u64> {
+    if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    part.parse().ok()
 }
 
 /// The versions of one directory before and after a round.
@@ -62,8 +104,29 @@ pub struct DirVersions {
 /// versions are to be read.
 #[must_use]
 pub fn version_candidates(versioned: &PathPatterns, files: &[FileChange]) -> Vec<RepoPath> {
-    let _ = (versioned, files);
-    Vec::new()
+    let mut found: Vec<RepoPath> = Vec::new();
+    for path in files.iter().flat_map(touched_paths) {
+        for dir in path.directories() {
+            if versioned.matches(&dir) && !found.contains(&dir) {
+                found.push(dir);
+            }
+        }
+    }
+    found
+}
+
+/// The paths a change touches: where the file is, and where it was when it moved.
+fn touched_paths(file: &FileChange) -> impl Iterator<Item = &RepoPath> {
+    let from = match &file.change {
+        Change::Renamed { from } => Some(from),
+        Change::Added | Change::Modified | Change::Deleted => None,
+    };
+    std::iter::once(&file.path).chain(from)
+}
+
+/// Whether `path` is a file of `dir`, at any depth.
+fn is_inside(dir: &RepoPath, path: &RepoPath) -> bool {
+    path.directories().contains(dir)
 }
 
 /// The issues of the version rule in a round that changes `files` and whose directories have `versions`: for each
@@ -77,8 +140,32 @@ pub fn version_issues(
     files: &[FileChange],
     versions: &[DirVersions],
 ) -> Vec<Issue> {
-    let _ = (versioned, rules, files, versions);
-    Vec::new()
+    versions
+        .iter()
+        .filter(|found| versioned.matches(&found.dir))
+        .filter_map(|found| {
+            let (base, head) = found.base.zip(found.head)?;
+            let code_changed = changes_code(rules, files, &found.dir);
+            if code_changed && head != base.raised() {
+                Some(Issue::VersionNotRaised {
+                    dir: found.dir.clone(),
+                    base,
+                    head,
+                })
+            } else if !code_changed && head != base {
+                Some(Issue::VersionRaisedWithoutChange { dir: found.dir.clone() })
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Whether the round changes a file of `dir` that is neither a test nor the directory's own manifest.
+fn changes_code(rules: &Checks, files: &[FileChange], dir: &RepoPath) -> bool {
+    files.iter().flat_map(touched_paths).any(|path| {
+        is_inside(dir, path) && !rules.test_paths.matches(path) && path.as_str() != format!("{dir}/{MANIFEST}")
+    })
 }
 
 #[cfg(test)]
