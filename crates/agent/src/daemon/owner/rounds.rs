@@ -1019,6 +1019,10 @@ mod history_deadline_tests;
 mod daemon_log_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/plan_told.rs"]
+mod plan_told_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/daemon_log_causes.rs"]
 mod daemon_log_cause_tests;
 

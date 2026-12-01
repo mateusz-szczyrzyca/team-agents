@@ -163,6 +163,8 @@ pub enum LogEvent {
     TeamChanged,
     /// The daemon repaired the crossed task bindings of two team members.
     MembersTraded,
+    /// A member or coordinator whose plan does not read was told so on the bus, once for each text of the plan.
+    PlanUnreadableTold,
     /// A team was removed, with its preserved bundle and released bytes.
     TeamRemoved,
     /// A round is opened or closed.
@@ -330,6 +332,7 @@ impl LogEvent {
             | Self::PublishOffBranch
             | Self::InvestigationUndelivered
             | Self::InvestigationKindUnknown
+            | Self::PlanUnreadableTold
             | Self::CheckpointFailed
             | Self::FindingsUnavailable
             | Self::HistoryRecordIncomplete => LogLevel::Warn,

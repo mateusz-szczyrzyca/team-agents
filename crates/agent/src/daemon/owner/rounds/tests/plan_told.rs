@@ -1,0 +1,187 @@
+//! A member whose plan does not read is told on the bus at the first checkpoint that finds it, once for each text of the
+//! plan; a solo task is told nothing before it says DONE. The member's work is a script of the stand-in CLI that writes
+//! plans and commits as the test says, one step at a time.
+
+use agent_core::history::{CheckpointCause, CheckpointJob, HistoryEvent, Record};
+use agent_core::ids::TeamId;
+use agent_core::log::{LogEntry, LogEvent};
+use agent_core::state::MergeMode;
+use agent_runtime::history::Reader;
+
+use super::rig::{ONE, Rig, investigator, normal};
+
+/// A plan whose check names an absolute path: it does not read.
+const UNREADABLE: &str = "Do the item.\n\n1. Work\n[ ] 1.1 Write it\n    For: R1\n    Check: exists /tmp/x\n";
+
+/// The same plan with another absolute path: another text that does not read.
+const UNREADABLE_OTHER: &str = "Do the item.\n\n1. Work\n[ ] 1.1 Write it\n    For: R1\n    Check: exists /tmp/y\n";
+
+/// A plan that reads.
+const READABLE: &str = "Do the item.\n\n1. Work\n[ ] 1.1 Write it\n    For: R1\n    Check: exists docs/guide.md\n";
+
+/// What the message of the harness starts with, whatever the error of the parser was.
+const TOLD: &str = "does not read:";
+
+/// A reviewer that approves.
+const APPROVING: &str = "verify:VERDICT: APPROVE\\nSUMMARY: fine";
+
+/// The stand-in CLI of `claude-1`: the script `plan`, which writes the plans of the tests and commits after each, and
+/// waits for the file `go<n>` before its step `n`. Returns the directory of the files it waits for and writes.
+fn plan_script(rig: &Rig) -> std::path::PathBuf {
+    let signals = rig.home.root().join("signals");
+    std::fs::create_dir_all(&signals).unwrap();
+    let scripts = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    let step = |number: u32, plan: Option<&str>| {
+        let write = plan.map_or_else(String::new, |plan| {
+            format!("mkdir -p .agent\ncat > .agent/plan.md <<'PLAN'\n{plan}PLAN\n")
+        });
+        format!("wait_for go{number}\n{write}g commit -q --allow-empty -m step{number}\ntouch \"$sig/step{number}\"\n")
+    };
+    let text = format!(
+        "set -eu\n\
+         sig='{}'\n\
+         g() {{ git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false \"$@\"; }}\n\
+         wait_for() {{ while [ ! -e \"$sig/$1\" ]; do sleep 0.05; done; }}\n\
+         {}{}{}{}{}wait_for finish\n",
+        signals.display(),
+        step(1, Some(UNREADABLE)),
+        step(2, None),
+        step(3, Some(UNREADABLE_OTHER)),
+        step(4, Some(READABLE)),
+        step(5, Some(UNREADABLE)),
+    );
+    std::fs::write(scripts.join("plan.sh"), text).unwrap();
+    signals
+}
+
+/// A rig with the lead `inv-lead`, which sleeps, and the member `claude-1`, whose work is the script `plan`.
+async fn team_rig() -> Rig {
+    Rig::new(
+        &[
+            investigator("inv-lead", "sleep"),
+            normal("claude-1", "script:plan"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        true,
+    )
+    .await
+}
+
+/// The commits that have a checkpoint of their own in the history of `team`: the checkpoints are written after the
+/// content is read, so the message for a plan is on the bus when its commit is listed here.
+fn checkpointed(rig: &Rig, team: &TeamId) -> usize {
+    let reader = Reader::open(&rig.home.history_file()).unwrap();
+    reader
+        .team_records(team)
+        .unwrap()
+        .into_iter()
+        .filter(|stored| {
+            matches!(
+                &stored.record,
+                Record::Event(event) if matches!(
+                    &event.event,
+                    HistoryEvent::Checkpoint { job: CheckpointJob::Item, cause: CheckpointCause::Commit, .. }
+                )
+            )
+        })
+        .count()
+}
+
+/// The messages of the harness about an unreadable plan that the bus holds, a line each.
+fn told(rig: &Rig) -> Vec<String> {
+    std::fs::read_to_string(rig.home.root().join("bus/messages.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains(TOLD))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The records of the daemon's log of the event `event`.
+fn records(rig: &Rig, event: LogEvent) -> Vec<LogEntry> {
+    Reader::open(&rig.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.event() == event)
+        .collect()
+}
+
+/// Lets the script do its step `number` and waits until the history has the checkpoint of its commit: the `n`th.
+async fn step(rig: &Rig, team: &TeamId, signals: &std::path::Path, number: usize) {
+    std::fs::write(signals.join(format!("go{number}")), "").unwrap();
+    rig.wait_for(&format!("the checkpoint of step {number}"), || {
+        checkpointed(rig, team) >= number
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_member_is_told_once_for_each_text_of_its_plan_that_does_not_read() {
+    let mut rig = team_rig().await;
+    let signals = plan_script(&rig);
+    rig.start().await;
+    let (team, _tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+
+    step(&rig, &team, &signals, 1).await;
+    let first = told(&rig);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].contains("invalid path in Check: exists"), "{}", first[0]);
+    assert!(first[0].contains("claude-1"), "{}", first[0]);
+    let first_records = records(&rig, LogEvent::PlanUnreadableTold);
+    assert_eq!(first_records.len(), 1, "{first_records:?}");
+    assert_eq!(first_records[0].team(), None);
+    assert!(first_records[0].task().is_some());
+    assert!(first_records[0].fields().contains_key("error"));
+
+    // The same text at the next checkpoint: nothing more.
+    step(&rig, &team, &signals, 2).await;
+    assert_eq!(told(&rig).len(), 1);
+
+    // Another text that does not read: told again.
+    step(&rig, &team, &signals, 3).await;
+    assert_eq!(told(&rig).len(), 2);
+
+    // A text that reads: nothing, and the record is dropped.
+    step(&rig, &team, &signals, 4).await;
+    assert_eq!(told(&rig).len(), 2);
+
+    // The first text again, after a plan that read: told again.
+    step(&rig, &team, &signals, 5).await;
+    assert_eq!(told(&rig).len(), 3);
+    assert_eq!(records(&rig, LogEvent::PlanUnreadableTold).len(), 3);
+
+    std::fs::write(signals.join("finish"), "").unwrap();
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_solo_task_with_a_plan_that_does_not_read_is_told_nothing_on_the_bus() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "script:plan"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        true,
+    )
+    .await;
+    let signals = plan_script(&rig);
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+
+    step(&rig, &team, &signals, 1).await;
+    std::fs::write(signals.join("finish"), "").unwrap();
+    rig.stop().await.unwrap();
+
+    assert_eq!(told(&rig), Vec::<String>::new());
+    assert_eq!(records(&rig, LogEvent::PlanUnreadableTold).len(), 0);
+    assert_ne!(records(&rig, LogEvent::CheckpointFailed).len(), 0);
+}
