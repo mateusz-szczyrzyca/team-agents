@@ -8,6 +8,7 @@ mod clock;
 mod closed;
 mod current_actions;
 mod current_teams;
+mod daemon_logs;
 mod html;
 mod rounds;
 pub mod server;
