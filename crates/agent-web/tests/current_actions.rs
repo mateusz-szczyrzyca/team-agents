@@ -1,6 +1,7 @@
 //! The current model actions block on `/` and its independently requested fragment.
 
 use agent_core::config::AbsolutePath;
+use agent_core::state::{Crew, Member, MergeMode, Participant, State, TaskListText, Team};
 use agent_runtime::store::Home;
 use agent_web::server::router_with_home;
 
@@ -63,5 +64,37 @@ async fn an_empty_state_reads_no_history_and_creates_no_sidecar_files() -> Resul
     assert!(!home.history_file().exists());
     assert!(!home.root().join("history.db-wal").exists());
     assert!(!home.root().join("history.db-shm").exists());
+    Ok(())
+}
+
+/// A team of one open item, so that the block reads the history of its runs.
+fn open_team() -> Result<Team, Box<dyn std::error::Error>> {
+    let member = Member::new(
+        "task-20261111-193000-c3d4".parse()?,
+        Participant::Normal("claude-1".parse()?),
+    );
+    let list = TaskListText::new("Short desc: Work\n\nWork.\n\n1. Work\n[ ] 1.1 Finish\n".to_owned())?;
+    Ok(Team::new(
+        "team-20261111-193000-a1b2".parse()?,
+        "example".parse()?,
+        "2026-11-11T19:00:00Z".parse()?,
+        MergeMode::NoMerge,
+        list,
+        Crew::solo(member)?,
+    ))
+}
+
+#[tokio::test]
+async fn an_unreadable_history_answers_ok_with_the_line_after_the_closed_list() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (_directory, home) = empty_home()?;
+    let mut state = State::new();
+    state.insert_team(open_team()?)?;
+    std::fs::write(home.state_file(), state.to_json()?)?;
+    std::fs::write(home.history_file(), "this is not a SQLite database")?;
+    let (status, html) = body(&home, "/fragment/current-actions").await?;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert!(html.contains("</ul><p>history unavailable</p><p data-reason>"));
+    assert!(html.ends_with("</p></section>"));
     Ok(())
 }
