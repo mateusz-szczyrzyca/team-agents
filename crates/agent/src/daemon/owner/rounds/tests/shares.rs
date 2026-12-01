@@ -7,10 +7,12 @@ use std::sync::Arc;
 
 use agent_core::config::Secrets;
 use agent_core::history::MaxTextBytes;
-use agent_core::ids::ItemId;
+use agent_core::ids::{ItemId, TaskId};
 use agent_core::log::{LogEvent, LogLevel};
-use agent_core::state::{Crew, ItemPhase, MergeMode, ReturnReason, ShareState, State, TaskListText, Team, TeamMembers};
-use agent_core::status::TaskStatus;
+use agent_core::state::{
+    Crew, ItemPhase, MergeMode, ReturnReason, RunEnd, ShareState, State, TaskListText, Team, TeamMembers,
+};
+use agent_core::status::{RunOutcome, TaskStatus};
 use agent_core::task_list::ShareId;
 use agent_runtime::clock::SharedClock;
 use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Problem, Reader, Reporter, Setup};
@@ -649,4 +651,155 @@ pub(super) async fn record_share_events(observed: &mut BTreeSet<LogEvent>) {
         assert_eq!(found.level(), level, "{event}");
         observed.insert(event);
     }
+}
+
+/// Gives share `1.1#1` of item 1.1, which `claude-1` holds, to `claude-2` in its task, as the look does.
+fn given_1_1_1_to_claude_2(state: &mut State) {
+    let mut team = state.team_mut(&team_id(0)).unwrap();
+    team.open_shares("1.1".parse::<ItemId>().unwrap(), at(0)).unwrap();
+    team.give_share("1.1#1".parse().unwrap(), "claude-2".parse().unwrap(), task(3), at(0))
+        .unwrap();
+}
+
+/// Writes `name` in the task directory of `task`, as the member writes its answer of a share.
+fn write_answer(owner: &Owner, task: &TaskId, name: &str, text: &str) {
+    let dir = owner.parts.store.home().task_dir(task);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(name), text).unwrap();
+}
+
+/// The run of `task` ends with `message`: the daemon settles it as it does after a run.
+fn member_run_ends(owner: &mut Owner, task: &TaskId, message: &str) {
+    let located = owner.locate(task).expect("the task is located");
+    owner
+        .after_run(
+            task,
+            &located,
+            &RunEnd::Reported {
+                outcome: RunOutcome::Sleeping,
+            },
+            Some(message),
+        )
+        .expect("the run is settled");
+}
+
+#[tokio::test]
+async fn a_shares_answer_is_passed_to_the_holder_with_its_text() {
+    let mut state = team_state();
+    work_on(&mut state, "1.1", "claude-1");
+    given_1_1_1_to_claude_2(&mut state);
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    write_answer(&owner, &task(3), "share-1.1-1.md", "Every claim holds.\n");
+
+    member_run_ends(&mut owner, &task(3), "Answered.\nSHARE: 1.1#1\nSTATUS: SLEEPING");
+    owner.flush_outbox().await.unwrap();
+
+    let told: Vec<_> = chats(&daemon).into_iter().filter(|(to, _)| to == "claude-1").collect();
+    assert_eq!(told.len(), 1, "the holder is told the answer once: {told:?}");
+    assert!(
+        told[0].1.contains("Every claim holds.") && told[0].1.contains("share-1.1-1.md"),
+        "the answer comes with its text and its file: {told:?}"
+    );
+    assert!(
+        matches!(share(&owner, "1.1#1"), Some(ShareState::Answered { by, .. }) if by.as_str() == "claude-2"),
+        "the answer is recorded as given by the member"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_line_without_its_file_is_told_to_the_member_once() {
+    let mut state = team_state();
+    work_on(&mut state, "1.1", "claude-1");
+    given_1_1_1_to_claude_2(&mut state);
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+
+    member_run_ends(&mut owner, &task(3), "SHARE: 1.1#1\nSTATUS: SLEEPING");
+    owner.flush_outbox().await.unwrap();
+    member_run_ends(&mut owner, &task(3), "SHARE: 1.1#1\nSTATUS: SLEEPING");
+    owner.flush_outbox().await.unwrap();
+
+    let told: Vec<_> = chats(&daemon)
+        .into_iter()
+        .filter(|(to, text)| to == "claude-2" && text.contains("share-1.1-1.md"))
+        .collect();
+    assert_eq!(told.len(), 1, "the member is asked for the file once: {told:?}");
+    assert!(
+        matches!(share(&owner, "1.1#1"), Some(ShareState::Given { .. })),
+        "the share stays given until its file has text"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_after_the_item_went_to_review_still_reaches_the_holder() {
+    let mut state = team_state();
+    work_on(&mut state, "1.1", "claude-1");
+    given_1_1_1_to_claude_2(&mut state);
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .advance_item(
+            "1.1".parse::<ItemId>().unwrap(),
+            ItemPhase::InReview {
+                pr: pr(1),
+                reviews: vec![],
+            },
+        )
+        .unwrap();
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    write_answer(&owner, &task(3), "share-1.1-1.md", "Late, but here.\n");
+
+    member_run_ends(&mut owner, &task(3), "SHARE: 1.1#1\nSTATUS: SLEEPING");
+    owner.flush_outbox().await.unwrap();
+
+    let told: Vec<_> = chats(&daemon).into_iter().filter(|(to, _)| to == "inv-1").collect();
+    assert_eq!(
+        told.len(),
+        1,
+        "the coordinator takes the answer when no member holds the item: {told:?}"
+    );
+    assert!(told[0].1.contains("Late, but here."), "{told:?}");
+    assert!(
+        matches!(share(&owner, "1.1#1"), Some(ShareState::Answered { .. })),
+        "the answer is recorded"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_for_a_share_given_to_another_member_is_ignored() {
+    let mut state = team_state();
+    work_on(&mut state, "1.1", "claude-1");
+    given_1_1_1_to_claude_2(&mut state);
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    write_answer(&owner, &task(2), "share-1.1-1.md", "Not mine to answer.\n");
+
+    member_run_ends(&mut owner, &task(2), "SHARE: 1.1#1\nSTATUS: SLEEPING");
+    owner.flush_outbox().await.unwrap();
+
+    assert!(
+        chats(&daemon)
+            .iter()
+            .all(|(_, text)| !text.contains("Not mine to answer.")),
+        "the holder's answer for another member's share is passed to nobody"
+    );
+    assert!(
+        matches!(share(&owner, "1.1#1"), Some(ShareState::Given { to, .. }) if to.as_str() == "claude-2"),
+        "the share stays given to its member"
+    );
+    write_answer(&owner, &task(3), "share-1.1-1.md", "The member's own answer.\n");
+    member_run_ends(&mut owner, &task(3), "SHARE: 1.1#1\nSTATUS: SLEEPING");
+    owner.flush_outbox().await.unwrap();
+    assert!(
+        chats(&daemon)
+            .iter()
+            .any(|(to, text)| to == "claude-1" && text.contains("The member's own answer.")),
+        "the member's answer still reaches the holder after the ignored one"
+    );
 }
