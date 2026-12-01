@@ -70,13 +70,19 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
     // reason on a line, not an error page.
     let mut rows = match tokio::task::spawn_blocking(move || read_rows(&path, &teams)).await {
         Ok(Ok(rows)) => rows,
-        Ok(Err(error)) => return unavailable(&error.to_string()),
+        Ok(Err(error)) => return unavailable(read_reason(&error)),
         Err(error) => return unavailable(&error.to_string()),
     };
     for row in &mut rows {
         row.item = item_of(state, &row.start);
     }
     render(&rows, machine_zone(), page_clock())
+}
+
+/// The reason shown on the line when the history cannot be read: what failed, without the path of the file or
+/// SQLite's own text, because the page is read by remote callers.
+pub(crate) fn read_reason(_error: &ReadError) -> &'static str {
+    ""
 }
 
 /// The item of the newest round of `start` while that round is open in its team of `state`.

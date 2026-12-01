@@ -1,19 +1,20 @@
 use super::*;
 use std::error::Error;
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use agent_core::cli::ActivityEvent;
 use agent_core::config::AbsolutePath;
 use agent_core::history::AgentIdentity;
 use agent_core::history::{MaxTextBytes, Record, RunEndRecord, RunWhy, Step};
-use agent_core::ids::{BranchName, RunId, TaskId};
+use agent_core::ids::{AgentName, BranchName, RunId, TaskId};
 use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::local_time::Zone;
 use agent_core::state::RunEnd;
 use agent_core::state::{Crew, Member, MergeMode, Participant, TaskListText, Team};
 use agent_core::status::TaskStatus;
-use agent_runtime::history::{HistoryDb, Store};
+use agent_runtime::history::{HistoryDb, Store, ValueProblem};
 
 const TEAM: &str = "team-20261111-193000-a1b2";
 
@@ -393,5 +394,64 @@ async fn a_closed_team_has_no_rows() -> Result<(), Box<dyn Error>> {
     let html = block(&home, &state).await.into_string();
     assert!(html.contains(&format!("data-run=\"{open_run}\"")));
     assert!(!html.contains(&format!("data-run=\"{closed_run}\"")));
+    Ok(())
+}
+
+/// The reason of a history that holds no run yet names no path.
+#[test]
+fn a_history_with_no_run_yet_gives_a_reason_without_its_path() {
+    let error = ReadError::Empty {
+        path: PathBuf::from("/srv/agents/history.db"),
+    };
+    assert_eq!(read_reason(&error), "the history file holds no run yet");
+}
+
+/// The reason of a history written by a newer build names no path.
+#[test]
+fn a_history_of_a_newer_version_gives_a_reason_without_its_path() {
+    let error = ReadError::Newer {
+        path: PathBuf::from("/srv/agents/history.db"),
+        found: 9,
+        supported: 4,
+    };
+    assert_eq!(read_reason(&error), "the history file was written by a newer version");
+}
+
+/// The reason of a stored value that is not valid names the table and column, not the value's file.
+#[test]
+fn a_stored_value_that_is_not_valid_gives_a_reason_without_its_path() -> Result<(), Box<dyn Error>> {
+    let Err(source) = "".parse::<AgentName>() else {
+        return Err("the empty name was accepted".into());
+    };
+    let error = ReadError::Value {
+        table: "runs",
+        column: "agent",
+        key: String::from("run-1"),
+        source: ValueProblem::from(source),
+    };
+    assert_eq!(read_reason(&error), "a stored value of the history file is not valid");
+    Ok(())
+}
+
+/// A history that cannot be opened shows the line and its reason, and the page does not name the file.
+#[tokio::test]
+async fn an_unreadable_history_shows_its_reason_without_the_path_of_the_file() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir
+        .path()
+        .to_str()
+        .ok_or("non-UTF-8 temp path")?
+        .parse::<AbsolutePath>()?;
+    let home = Home::new(&root);
+    std::fs::create_dir(home.history_file())?;
+    let mut state = State::new();
+    state.insert_team(open_team()?)?;
+    let html = block(&home, &state).await.into_string();
+    let path = home.history_file().display().to_string();
+    assert!(!html.contains(&path), "the page names the history file: {html}");
+    assert!(
+        html.contains("<p data-reason>the history file cannot be opened</p>"),
+        "the line has another reason: {html}"
+    );
     Ok(())
 }
