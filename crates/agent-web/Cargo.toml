@@ -12,6 +12,7 @@ agent-core.workspace = true
 agent-runtime.workspace = true
 axum.workspace = true
 clap.workspace = true
+rustix.workspace = true
 thiserror.workspace = true
 time = { workspace = true, features = ["local-offset"] }
 tokio = { workspace = true, features = ["fs", "io-util", "net", "rt"] }

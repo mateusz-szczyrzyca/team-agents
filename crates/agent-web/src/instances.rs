@@ -2,14 +2,15 @@
 //! size of `AGENTS_HOME`. The page is built from a list of hosts that holds one entry today, so that more hosts can
 //! come later. Read-only: the readings come from `/proc` and `statvfs`, and nothing is written.
 
-use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use agent_runtime::disk::gibibytes_text;
+use agent_runtime::store::Home;
 
 use crate::html::{Html, Markup};
-use crate::worktrees::Outcome;
+use crate::worktrees::{Outcome, SizeCache, measure_size, refresh_with};
 
 /// How far apart two readings of `/proc/stat` must be before the later one replaces the earlier as the end of the
 /// CPU interval.
@@ -42,6 +43,32 @@ pub(crate) enum ParseError {
         #[source]
         source: std::num::ParseFloatError,
     },
+}
+
+/// Why the host cannot be read. The messages name the file, never its content.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ReadError {
+    /// A file of `/proc` cannot be read.
+    #[error("cannot read {path}")]
+    Read {
+        /// The file.
+        path: &'static str,
+        /// The operating system's reason.
+        #[source]
+        source: std::io::Error,
+    },
+    /// A file of `/proc` holds something else than the reading.
+    #[error("cannot understand {path}")]
+    Parse {
+        /// The file.
+        path: &'static str,
+        /// What is wrong with it.
+        #[source]
+        source: ParseError,
+    },
+    /// The blocking task that reads the host stopped without an answer.
+    #[error("the reading of the host stopped")]
+    Task(#[source] tokio::task::JoinError),
 }
 
 /// The CPU time counters of `/proc/stat`, in the kernel's ticks.
@@ -286,15 +313,12 @@ fn unescape(field: &str) -> String {
             .get(..3)
             .and_then(|digits| u8::from_str_radix(digits, 8).ok())
             .map(char::from);
-        match decoded {
-            Some(character) => {
-                out.push(character);
-                rest = tail.get(3..).unwrap_or_default();
-            }
-            None => {
-                out.push('\\');
-                rest = tail;
-            }
+        if let Some(character) = decoded {
+            out.push(character);
+            rest = tail.get(3..).unwrap_or_default();
+        } else {
+            out.push('\\');
+            rest = tail;
         }
     }
     out.push_str(rest);
@@ -325,12 +349,12 @@ pub(crate) fn parse_mounts(text: &str) -> Vec<Mount> {
 #[derive(Debug, Default)]
 pub(crate) struct CpuSampler {
     /// The readings; the lock guards only them.
-    readings: Mutex<Readings>,
+    interval: Mutex<Interval>,
 }
 
 /// The two readings that bound the CPU interval.
 #[derive(Debug, Default)]
-struct Readings {
+struct Interval {
     /// The start of the interval.
     previous: Option<(Instant, CpuTimes)>,
     /// The end of the interval.
@@ -343,7 +367,7 @@ impl CpuSampler {
     /// answer is the last full interval's.
     pub(crate) fn observe(&self, now: Instant, times: CpuTimes) -> Option<Tenths> {
         // The lock guards plain copies, so a poisoned one is still consistent.
-        let mut readings = self.readings.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut readings = self.interval.lock().unwrap_or_else(PoisonError::into_inner);
         match readings.latest {
             None => readings.latest = Some((now, times)),
             Some((at, _)) if now.saturating_duration_since(at) >= CPU_INTERVAL => {
@@ -381,13 +405,14 @@ fn metric(html: &mut Html, metric: &'static str, label: &'static str, data: &[(&
         .raw("</td></tr>");
 }
 
-/// The HTML of the page: one section for each host.
+/// The HTML of the page: one section for each host, in a block that reloads on every tick.
 pub(crate) fn markup(hosts: &[Host]) -> Markup {
     let mut html = Html::new();
-    html.raw("<h1>Instances</h1>");
+    html.raw("<div id=\"host-list\" hx-get=\"/fragment/instances\" hx-trigger=\"sse:tick\" hx-swap=\"outerHTML\"><h1>Instances</h1>");
     for host in hosts {
         write_host(&mut html, host);
     }
+    html.raw("</div>");
     html.finish()
 }
 
@@ -506,6 +531,88 @@ fn write_disk(html: &mut Html, disk: &Disk) {
             .raw("</td>");
     }
     html.raw("</tr>");
+}
+
+/// The text of the file `path` of `/proc`.
+fn proc_text(path: &'static str) -> Result<String, ReadError> {
+    std::fs::read_to_string(path).map_err(|source| ReadError::Read { path, source })
+}
+
+/// Reads and parses the file `path` of `/proc` with `parse`.
+fn proc_reading<T>(path: &'static str, parse: fn(&str) -> Result<T, ParseError>) -> Result<T, ReadError> {
+    parse(&proc_text(path)?).map_err(|source| ReadError::Parse { path, source })
+}
+
+/// The CPU counters now.
+fn read_cpu() -> Result<CpuTimes, ReadError> {
+    proc_reading("/proc/stat", parse_cpu_stat)
+}
+
+/// The size and free space of the file system at `mount`.
+fn usage(mount: &Mount) -> Usage {
+    match rustix::fs::statvfs(&mount.point) {
+        Ok(stat) => Usage::Known {
+            total: stat.f_blocks.saturating_mul(stat.f_frsize),
+            free: stat.f_bavail.saturating_mul(stat.f_frsize),
+        },
+        Err(_unreadable) => Usage::Unreadable,
+    }
+}
+
+/// Reads this host, with `cpu` as its CPU use and `home` as the cached size of `AGENTS_HOME`.
+fn read_host(cpu: Option<Tenths>, home: Option<Outcome>) -> Result<Host, ReadError> {
+    let name = proc_text("/proc/sys/kernel/hostname")?.trim().to_owned();
+    let disks = parse_mounts(&proc_text("/proc/self/mounts")?)
+        .into_iter()
+        .map(|mount| Disk {
+            usage: usage(&mount),
+            mount,
+        })
+        .collect();
+    Ok(Host {
+        name,
+        uptime: proc_reading("/proc/uptime", parse_uptime)?,
+        load: proc_reading("/proc/loadavg", parse_loadavg)?,
+        cpu,
+        memory: proc_reading("/proc/meminfo", parse_meminfo)?,
+        disks,
+        home,
+    })
+}
+
+/// Runs the blocking `read` off the async workers.
+async fn blocking<T: Send + 'static>(
+    read: impl FnOnce() -> Result<T, ReadError> + Send + 'static,
+) -> Result<T, ReadError> {
+    tokio::task::spawn_blocking(read).await.map_err(ReadError::Task)?
+}
+
+/// What the page keeps between two requests: the CPU readings and the size of `AGENTS_HOME`.
+#[derive(Debug, Default)]
+pub(crate) struct Readings {
+    /// The CPU readings.
+    sampler: CpuSampler,
+    /// The cached size of `AGENTS_HOME`, measured in the background.
+    sizes: Arc<SizeCache>,
+}
+
+/// The page's block: this host, read now. The CPU use comes from two readings [`CPU_INTERVAL`] apart: the sampler
+/// has them from earlier requests, and a first request takes the second itself.
+///
+/// # Errors
+/// [`ReadError`] when a file of `/proc` cannot be read or understood.
+pub(crate) async fn block(home: &Home, readings: &Readings) -> Result<Markup, ReadError> {
+    let (sampler, sizes) = (&readings.sampler, &readings.sizes);
+    let mut cpu = sampler.observe(Instant::now(), blocking(read_cpu).await?);
+    if cpu.is_none() {
+        tokio::time::sleep(CPU_INTERVAL).await;
+        cpu = sampler.observe(Instant::now(), blocking(read_cpu).await?);
+    }
+    let root: PathBuf = home.root().to_owned();
+    refresh_with(sizes, std::slice::from_ref(&root), Instant::now(), measure_size);
+    let outcome = sizes.outcome(Path::new(&root));
+    let host = blocking(move || read_host(cpu, outcome)).await?;
+    Ok(markup(&[host]))
 }
 
 #[cfg(test)]

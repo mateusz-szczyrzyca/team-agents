@@ -100,6 +100,8 @@ const ICONS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" hidden>
 /// Builds the dashboard routes that read the state of `home`; nothing is written to it.
 pub fn router_with_home(home: Home) -> Router {
     let worktree_sizes = Arc::new(crate::worktrees::SizeCache::default());
+    let host = Arc::new(crate::instances::Readings::default());
+    let host_fragment = Arc::clone(&host);
     Router::new()
         .route("/", get(current_teams_page))
         .route("/fragment/current-teams", get(current_teams_fragment))
@@ -115,8 +117,27 @@ pub fn router_with_home(home: Home) -> Router {
             "/worktrees",
             get(move |State(home): State<Home>| worktrees_route(home, Arc::clone(&worktree_sizes))),
         )
+        .route(
+            "/instances",
+            get(move |State(home): State<Home>| instances_route(home, Arc::clone(&host), false)),
+        )
+        .route(
+            "/fragment/instances",
+            get(move |State(home): State<Home>| instances_route(home, Arc::clone(&host_fragment), true)),
+        )
         .fallback(async || not_found())
         .with_state(home)
+}
+
+/// The instances page, or only its block when `fragment` is set. `readings` is shared by the requests.
+async fn instances_route(home: Home, readings: Arc<crate::instances::Readings>, fragment: bool) -> Response {
+    match crate::instances::block(&home, &readings).await {
+        Ok(block) if fragment => ResponseHtml(block.into_string()).into_response(),
+        Ok(block) => page_response(StatusCode::OK, |html| {
+            html.trusted(&block);
+        }),
+        Err(error) => unavailable(&error),
+    }
 }
 
 /// The dashboard and its fragment use the same snapshot projection.
