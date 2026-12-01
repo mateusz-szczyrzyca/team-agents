@@ -32,6 +32,13 @@ impl fmt::Display for CrateVersion {
 }
 
 impl CrateVersion {
+    /// Whether the minor has a next number; at the largest one no version is a valid raise, so the rule must not take
+    /// the unchanged version for one.
+    #[must_use]
+    pub fn can_be_raised(&self) -> bool {
+        self.minor.checked_add(1).is_some()
+    }
+
     /// The version a round that changes the code must give the directory: minor + 1, patch 0.
     #[must_use]
     pub fn raised(&self) -> Self {
@@ -146,7 +153,7 @@ pub fn version_issues(
         .filter_map(|found| {
             let (base, head) = found.base.zip(found.head)?;
             let code_changed = changes_code(rules, files, &found.dir);
-            if code_changed && head != base.raised() {
+            if code_changed && (!base.can_be_raised() || head != base.raised()) {
                 Some(Issue::VersionNotRaised {
                     dir: found.dir.clone(),
                     base,
