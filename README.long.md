@@ -411,6 +411,17 @@ It shows fifty rounds a page; `/rounds?page=2` is the next page. Each row gives 
 member working on the item, its start, its duration, its pull request and its outcome. `/round/<id>` shows the same
 facts with links to the team, and the story of the round as `agent log --round` prints it. A round shows `PR #<n>`
 as a link to the pull request on GitHub, with `(draft)` when it is a draft, and `local only` when no pull request delivers it.
+`/worktrees` lists every worktree: each directory under `AGENTS_HOME/worktrees/` and each worktree the state names. A row gives
+the path, the task (`/task/<id>`), the agent (`/model/<name>`), the team, the branch checked out, the time of the last commit,
+the time of the newest file change, the size on disk, and whether the task is closed. A directory that no task names is
+marked `orphan`; a named worktree with no directory says `not on disk`. Running tasks come first, then the newest activity.
+Sizes and times are measured in the background, one worktree after another, at most every five minutes, and kept in
+memory: the page shows the cached size and how long ago it was measured, `measuring` until the first measurement is
+there, and the kind of failure (`cannot be measured: git took too long`, with no path) when one fails. A file that
+disappears while a tree is measured is not counted. The branch is `detached` for a checked-out commit, `none` for a
+directory that is no checkout and `unreadable: <reason>` when its `HEAD` cannot be read. The page reads the
+directories and their `HEAD` files; the only git commands are two short ones per measurement for the commit time, each
+with a time limit of 30 s, and it never writes in the home.
 The other lists arrive in later items, and so do live views.
 
 Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
