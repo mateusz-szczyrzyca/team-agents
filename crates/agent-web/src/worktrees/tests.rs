@@ -4,13 +4,17 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use agent_core::config::RepoName;
+use agent_core::config::{AbsolutePath, RepoName};
 use agent_core::ids::{AgentName, TaskId, TeamId};
 use agent_core::state::Timestamp;
 use agent_core::status::TaskStatus;
+use agent_runtime::store::Home;
 use time::UtcDateTime;
 
-use super::{MeasureError, Measured, Named, REFRESH_EVERY, Row, SizeCache, measure, order, rows};
+use super::{
+    Branch, Checkout, Failure, MeasureError, Measured, Named, Outcome, Owner, REFRESH_EVERY, Row, SizeCache, listing,
+    measure, order,
+};
 
 /// The moment `secs` seconds after the Unix epoch.
 fn at(secs: i64) -> Timestamp {
@@ -26,7 +30,6 @@ fn named(task: &str, agent: &str, status: TaskStatus) -> Named {
         task: TaskId::from_str(task).expect("a task id"),
         agent: AgentName::from_str(agent).expect("an agent name"),
         status,
-        closed: false,
     }
 }
 
@@ -41,12 +44,26 @@ fn an_unnamed_directory_on_disk_is_an_orphan() {
     let known = worktree(&root, "task-20261111-193000-aaaa");
     let stray = worktree(&root, "task-20261111-000000-zzzz");
 
-    let rows = rows(
+    let home = Home::new(&AbsolutePath::from_str("/home/example").expect("an absolute path"));
+    let checkout = |path: &PathBuf| Checkout {
+        path: path.clone(),
+        branch: Branch::NotACheckout,
+    };
+
+    let listing = listing(
+        &home,
         vec![named("task-20261111-193000-aaaa", "example-1", TaskStatus::Running)],
-        vec![known.clone(), stray.clone()],
+        vec![checkout(&known), checkout(&stray)],
+        &SizeCache::default(),
     );
 
-    let orphan_of = |path: &Path| rows.iter().find(|row| row.path == path).map(|row| row.orphan);
+    let orphan_of = |path: &Path| {
+        listing
+            .rows
+            .iter()
+            .find(|row| row.path == path)
+            .map(|row| matches!(row.owner, Owner::Orphan))
+    };
     assert_eq!(orphan_of(&known), Some(false));
     assert_eq!(orphan_of(&stray), Some(true));
 }
@@ -69,9 +86,9 @@ fn running_tasks_come_first_then_the_newest_activity() {
     .into_iter()
     .map(|(task, status, secs)| Row {
         path: worktree(&root, task),
-        named: Some(named(task, "example-1", status)),
-        orphan: false,
-        measured: Some(measured(secs)),
+        owner: Owner::Task(named(task, "example-1", status)),
+        branch: Branch::NotACheckout,
+        outcome: Some(Outcome::Measured(measured(secs))),
     })
     .collect();
 
@@ -79,7 +96,10 @@ fn running_tasks_come_first_then_the_newest_activity() {
 
     let tasks: Vec<&str> = rows
         .iter()
-        .filter_map(|row| row.named.as_ref().map(|named| named.task.as_str()))
+        .filter_map(|row| match &row.owner {
+            Owner::Task(named) => Some(named.task.as_str()),
+            Owner::Orphan => None,
+        })
         .collect();
     assert_eq!(
         tasks,
@@ -160,11 +180,11 @@ fn the_cache_is_not_measured_again_within_five_minutes() {
     let started = Instant::now();
 
     assert!(
-        cache.needs_measure(&path, started),
+        cache.try_begin(&path, started),
         "a directory never measured is measured"
     );
-    cache.begin(&path, started);
 
-    assert!(!cache.needs_measure(&path, started + Duration::from_secs(299)));
-    assert!(cache.needs_measure(&path, started + REFRESH_EVERY + Duration::from_secs(1)));
+    assert!(!cache.try_begin(&path, started + Duration::from_secs(299)));
+    cache.finish(&path, Outcome::Failed(Failure::Stopped));
+    assert!(cache.try_begin(&path, started + REFRESH_EVERY + Duration::from_secs(1)));
 }

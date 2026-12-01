@@ -179,13 +179,7 @@ impl SizeCache {
                 Some(outcome.clone())
             }
         };
-        slots.insert(
-            path.to_owned(),
-            Slot::Running {
-                started: now,
-                previous,
-            },
-        );
+        slots.insert(path.to_owned(), Slot::Running { started: now, previous });
         true
     }
 
@@ -225,7 +219,11 @@ impl SizeCache {
 /// directories that are gone are dropped. Answers how many measurements it started.
 pub(crate) fn refresh(cache: &Arc<SizeCache>, paths: &[PathBuf], now: Instant) -> usize {
     cache.prune(paths);
-    let due: Vec<PathBuf> = paths.iter().filter(|path| cache.try_begin(path, now)).cloned().collect();
+    let due: Vec<PathBuf> = paths
+        .iter()
+        .filter(|path| cache.try_begin(path, now))
+        .cloned()
+        .collect();
     let started = due.len();
     if due.is_empty() {
         return started;
@@ -358,9 +356,10 @@ fn head_text(path: &Path) -> std::io::Result<Option<String>> {
         Ok(_) => {
             // A linked worktree has a `.git` file holding `gitdir: <directory>`; a relative one is the worktree's.
             let text = std::fs::read_to_string(&dot_git)?;
-            let target = text.trim().strip_prefix("gitdir:").map(str::trim).ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "a .git file without gitdir")
-            })?;
+            let target =
+                text.trim().strip_prefix("gitdir:").map(str::trim).ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "a .git file without gitdir")
+                })?;
             path.join(target)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -383,10 +382,7 @@ pub(crate) struct Listing {
 /// The listing of the directories `disk` against the tasks `named`, with the outcomes the cache holds. A directory
 /// that is the worktree of a named task belongs to it; every other directory is an orphan.
 pub(crate) fn listing(home: &Home, named: Vec<Named>, disk: Vec<Checkout>, cache: &SizeCache) -> Listing {
-    let mut pool: BTreeMap<PathBuf, Named> = named
-        .into_iter()
-        .map(|named| (named.directory(home), named))
-        .collect();
+    let mut pool: BTreeMap<PathBuf, Named> = named.into_iter().map(|named| (named.directory(home), named)).collect();
     let mut rows: Vec<Row> = disk
         .into_iter()
         .map(|checkout| Row {
@@ -650,9 +646,7 @@ fn git(path: &Path, arguments: &[&str], timeout: Duration) -> Result<GitOutput, 
         if Instant::now() >= deadline {
             child.kill().map_err(io_error)?;
             child.wait().map_err(io_error)?;
-            return Err(MeasureError::GitTimeout {
-                path: path.to_owned(),
-            });
+            return Err(MeasureError::GitTimeout { path: path.to_owned() });
         }
         std::thread::sleep(GIT_POLL);
     }
@@ -680,7 +674,11 @@ pub(crate) fn markup(listing: &Listing, zone: Zone, now: Option<Timestamp>, cloc
 
 /// Writes a cell of the column `label` with `text`.
 fn cell(html: &mut Html, label: &'static str, text: &str) {
-    html.raw("<td data-label=\"").raw(label).raw("\">").text(text).raw("</td>");
+    html.raw("<td data-label=\"")
+        .raw(label)
+        .raw("\">")
+        .text(text)
+        .raw("</td>");
 }
 
 /// Writes the opening of a row: its data attributes for the test and the scripts.
