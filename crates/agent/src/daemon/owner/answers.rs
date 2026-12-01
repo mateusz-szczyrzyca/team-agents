@@ -20,6 +20,7 @@ use agent_runtime::process::error_chain;
 use agent_runtime::text_file::replace_text_file;
 
 use super::{Located, Owner, OwnerError};
+use crate::daemon::notice::Notice;
 use crate::daemon::questions::watch::{Report, Saved};
 use crate::daemon::questions::{self, Judgement, Loaded};
 
@@ -314,6 +315,19 @@ impl Owner {
         };
         match questions::judge(&loaded.file) {
             Judgement::NotYet => Ok(()),
+            Judgement::MarkerWithoutStars => {
+                {
+                    let span = tracing::error_span!("task", team = %open.located.team, task = %saved.task);
+                    let _entered = span.enter();
+                    tracing::warn!(
+                        event = LogEvent::QuestionsFileInvalid.as_str(),
+                        task = %saved.task,
+                        "the saved questions file ends with ANSWERED without its stars"
+                    );
+                }
+                self.tell_about_save(&saved.task, &open, &SaveProblem::MarkerWithoutStars);
+                Ok(())
+            }
             Judgement::Answered => self
                 .record_answer(&saved.task, &open, AnsweredVia::SavedFile, &loaded.file)
                 .await
@@ -330,15 +344,16 @@ impl Owner {
                         "the saved questions file is incomplete"
                     );
                 }
-                self.tell_incomplete(&saved.task, &open, text);
+                self.tell_about_save(&saved.task, &open, &SaveProblem::Incomplete(text));
                 Ok(())
             }
         }
     }
 
-    /// Tells the human that the answers saved for `task` are not complete, unless the last save said the same.
-    fn tell_incomplete(&mut self, task: &TaskId, open: &WaitingQuestions, problems: String) {
-        if self.incomplete.get(task) == Some(&problems) {
+    /// Tells the human what keeps the answers saved for `task` from being taken, unless the last save said the same.
+    fn tell_about_save(&mut self, task: &TaskId, open: &WaitingQuestions, problem: &SaveProblem) {
+        let told = problem.told();
+        if self.incomplete.get(task) == Some(&told) {
             return;
         }
         let now = match Timestamp::now(&self.parts.clock) {
@@ -360,21 +375,31 @@ impl Owner {
                     event = LogEvent::NotificationFailed.as_str(),
                     task = %task,
                     %error,
-                    "an incomplete notification has no task context"
+                    "a notification about saved answers has no task context"
                 );
                 return;
             }
         };
-        let made = questions::incomplete_notification(&self.parts.question_texts, &context, &open.path, &problems);
-        self.incomplete.insert(task.clone(), problems);
+        let made = match problem {
+            SaveProblem::Incomplete(problems) => {
+                questions::incomplete_notification(&self.parts.question_texts, &context, &open.path, problems)
+                    .map_err(|error| error_chain(&error))
+            }
+            SaveProblem::MarkerWithoutStars => Notice::Unstarred {
+                file: open.path.clone(),
+            }
+            .render(&self.parts.texts, &context)
+            .map_err(|error| error_chain(&error)),
+        };
+        self.incomplete.insert(task.clone(), told);
         match made {
             Ok(notification) => self.notify(now, &open.located, task, notification),
             Err(error) => {
                 tracing::error!(
                     event = LogEvent::NotificationFailed.as_str(),
                     task = %task,
-                    error = %error_chain(&error),
-                    "the notification of incomplete answers cannot be made"
+                    %error,
+                    "the notification about saved answers cannot be made"
                 );
             }
         }
@@ -474,3 +499,23 @@ impl Owner {
 
 #[cfg(test)]
 mod tests;
+
+/// What keeps the answers that the human saved from being taken.
+#[derive(Debug)]
+enum SaveProblem {
+    /// The file is marked answered, but some questions cannot be answered: the list of [`questions::describe`].
+    Incomplete(String),
+    /// The last line is the marker's word without its stars, so the file is not marked answered.
+    MarkerWithoutStars,
+}
+
+impl SaveProblem {
+    /// What the human is told about, to compare with the last save: a list of problems always starts with `- `, so it
+    /// never equals the words for a marker without stars.
+    fn told(&self) -> String {
+        match self {
+            Self::Incomplete(problems) => problems.clone(),
+            Self::MarkerWithoutStars => "the marker without its stars".to_owned(),
+        }
+    }
+}
