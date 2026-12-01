@@ -1202,6 +1202,16 @@ in `agents.toml`, for example:
 min_first_full_reviews = 3
 ```
 
+A task list without items (plain text, or a list in which no line is an item) is one round for the whole work of the team's
+lead, and it has no pull request: nothing publishes the work, and the team's end abandons the round. When such a team
+closes and the lead's branch has commits that the base branch does not, the daemon tells you once — a notification
+"Work of a list without items is not published" that names the team, the task, the branch and the number of commits — and
+logs `itemless_work_unpublished` at `warn` with `team`, `task`, `branch` and `commits` (`an unknown number of` when git
+cannot count; the failure is logged as `git_call_failed`). The branch and the lead's worktree are kept: open a pull request
+from the branch yourself, or run a list with items. A lead without commits is not told. History schema 43 admits the event
+while preserving existing logs, links, search entries and cursors; older daemons refuse the upgraded history, so keep a backup
+if you need to downgrade.
+
 An explicit value must be at least two and no greater than the configured investigator roster. Team creation also
 requires that many investigators outside the team. Files without the key retain the default of two and remain readable.
 The first pass consists of independent full reviews: reviewers have no bus and must not read or discuss peer reports.
