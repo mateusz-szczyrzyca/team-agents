@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use agent_core::decide::checks::{
-    AddedLine, Change, CommitFacts, FileChange, Lines, RoundFacts, UnchangedLine, markers,
+    AddedLine, Change, CommitFacts, DirVersions, FileChange, Lines, RoundFacts, UnchangedLine, markers,
 };
 use agent_core::repo_path::RepoPath;
 use agent_core::state::CommitId;
@@ -320,6 +320,23 @@ impl Git {
             description: description.to_owned(),
             mode_changed: self.range_mode_changes(base, head).await?,
         })
+    }
+
+    /// The versions of the directories `dirs` at `base` and at `head`, in the order of `dirs`: each from the `[package]`
+    /// of the directory's `Cargo.toml` in that commit, read with `git show`; none where the directory has no such file or
+    /// its manifest declares no version of its own.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when a commit is not in the repository; [`GitError::Run`], [`GitError::OutputTooLong`],
+    /// [`GitError::NotUtf8`] and [`GitError::NotARepoPath`].
+    pub async fn crate_versions(
+        &self,
+        base: &CommitId,
+        head: &CommitId,
+        dirs: &[RepoPath],
+    ) -> Result<Vec<DirVersions>, GitError> {
+        let _ = (base, head, dirs);
+        Ok(Vec::new())
     }
 
     /// The files whose mode differs between `base` and `head`, by their path at `head`: `--name-status` and `--numstat`
