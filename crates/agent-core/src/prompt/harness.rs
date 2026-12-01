@@ -165,6 +165,8 @@ pub enum HarnessPrompt {
     NoticeLowDisk,
     /// The removal of a team, its backup and released bytes.
     NoticeTeamRemoved,
+    /// A team on a list without items closed with commits on its lead's branch, which nothing publishes.
+    NoticeItemlessWorkUnpublished,
     /// An idle team could not safely be removed.
     NoticeIdleRefused,
     /// The notification that open rounds wait for disk space.
@@ -279,6 +281,7 @@ impl HarnessPrompt {
         Self::NoticeAccountHeld,
         Self::NoticeLowDisk,
         Self::NoticeTeamRemoved,
+        Self::NoticeItemlessWorkUnpublished,
         Self::NoticeIdleRefused,
         Self::NoticeDiskWait,
         Self::Plan,
@@ -555,6 +558,11 @@ impl HarnessPrompt {
                 "harness/run/notice-removed.md",
                 Audience::Human,
                 &["team", "reason", "bundle", "bytes"],
+            ),
+            Self::NoticeItemlessWorkUnpublished => PromptSpec::new(
+                "harness/run/notice-itemless-work.md",
+                Audience::Human,
+                &["team", "task", "branch", "commits"],
             ),
             Self::NoticeLowDisk => PromptSpec::new(
                 "harness/run/notice-low-disk.md",
