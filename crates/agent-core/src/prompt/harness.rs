@@ -173,6 +173,8 @@ pub enum HarnessPrompt {
     NoticeSoloSplit,
     /// The notification that open rounds wait for disk space.
     NoticeDiskWait,
+    /// The notification of a message an agent sent to the human on the bus: its sender, its team and its text.
+    NoticeMessageToHuman,
     /// How a solo agent, a member or a coordinator keeps the plan of its task in `.agent/plan.md`, and its form.
     Plan,
     /// What a run sent back because it ended done without a plan is told.
@@ -289,6 +291,7 @@ impl HarnessPrompt {
         Self::NoticeIdleRefused,
         Self::NoticeSoloSplit,
         Self::NoticeDiskWait,
+        Self::NoticeMessageToHuman,
         Self::Plan,
         Self::PlanMissing,
         Self::PlanUnreadable,
@@ -581,6 +584,11 @@ impl HarnessPrompt {
             Self::NoticeDiskWait => {
                 PromptSpec::new("harness/run/notice-disk-wait.md", Audience::Human, &["free", "min"])
             }
+            Self::NoticeMessageToHuman => PromptSpec::new(
+                "harness/run/notice-message-to-human.md",
+                Audience::Human,
+                &["from", "team", "text"],
+            ),
             Self::Plan => PromptSpec::new("harness/run/plan.md", Audience::Model, &[]),
             Self::PlanMissing => PromptSpec::new("harness/run/plan-missing.md", Audience::Model, &[]),
             Self::PlanUnreadable => PromptSpec::new("harness/run/plan-unreadable.md", Audience::Model, &["error"]),

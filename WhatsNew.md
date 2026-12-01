@@ -9,6 +9,16 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.195.0 · agent-core 0.187.0 · agent-runtime 0.154.0 — 01.12.2026 — PR #480
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A message an agent sends to `human` on the bus now reaches you: each one is a notification, `Message from <agent> (<team>)` and its text (cut to 2000 characters), sent once, also across a restart of the daemon. Before, such a message stayed in the bus's log and nobody read it (#192). The team in the title is the only open team of the sender. A notification that cannot be written is sent at the next look, not lost. Messages written before this version are not sent.
+
+## agent-core 0.186.0 — 01.12.2026 — PR #478
+
+### Configuration
+- [agent-core] new: `[limits] share_answer_minutes` (default `60`) — minutes a member has to answer a share of its item's work; `0` gives no deadline. Nothing reads it yet: the harness starts giving shares out in a later release.
+
 ## agent 0.194.0 · agent-core 0.185.0 · agent-runtime 0.153.0 — 01.12.2026 — PR #476
 
 ### Bug fixes

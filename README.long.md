@@ -246,6 +246,8 @@ repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
 [`docs/configuration.md`](docs/configuration.md); the template is
 [`config/agents.example.toml`](config/agents.example.toml). A key the reference does not know is an error.
 
+`[limits] share_answer_minutes` (default `60`; `0` gives no deadline) is accepted and documented, but nothing reads it yet: the daemon does not give out shares of an item in this release.
+
 **Accounts.** `[accounts.NAME]` of `agents.toml` (an `owner`, optional `env`), `[account_env.NAME]` of `secrets.toml` and
 `account = "NAME"` of an agent or an investigator describe more than one subscription or key. A run of an agent with an account gets
 the account's variables in its environment, over `[agent_env]` (the daemon's environment, `[agent_env]`, the account's
@@ -326,6 +328,14 @@ below the threshold does not end it before the reset, and it survives a restart 
 `decision_taken` record with `decision` `account_held` when a hold begins and `account_released` when it ends.
 
 [`examples/notify/`](examples/notify/) has scripts for `notifications.command`.
+
+A message an agent sends to `human` with the bus's `send` tool is a notification: the daemon reads the bus's message
+log at every look, and each message to `human` becomes one notification, `Message from <agent> (<team>)` and its text,
+cut to 2000 characters with `…` at the end when it is longer. The daemon keeps how far it has read in `state.json`
+(`human_messages_cursor`), so a restart does not send a message again, and messages written before the daemon
+knew the cursor are not sent. The bus writes no team for a message to `human`, so `<team>` is the only open team the
+sender is in (empty when it is in none or in several). A notification the notification directory refuses (for instance
+more than 100 in one second) is sent at the next look, in order, and the ones before it are not sent again.
 
 ## Usage
 

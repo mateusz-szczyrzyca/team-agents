@@ -108,6 +108,8 @@ const DEFAULT_RUNS_PER_WORKER: u32 = 1;
 /// Minutes a round may go on without its pull request in review before its task is handed over, by default: `0`, no
 /// limit, so that an installation that does not name the key keeps its behaviour. The example configuration gives `120`.
 const DEFAULT_ROUND_MINUTES: u32 = 0;
+/// The minutes a member has to answer a share: one period, then the reminder; the return follows after two.
+const DEFAULT_SHARE_ANSWER_MINUTES: u32 = 60;
 
 /// Lines of a run's error output read to recognise limits, by default.
 const DEFAULT_TAIL_LINES: NonZeroU32 = NonZeroU32::new(30).unwrap();
@@ -549,6 +551,9 @@ pub struct Limits {
     /// How many runs a task may be woken for the same unread message before the harness stops waking it for that
     /// message; 0 never wakes a task for a message.
     pub wake_ups_per_message: u32,
+    /// How many minutes a member has to answer a share it was given: after one period it is reminded, after two it is
+    /// returned to the holder of its item; 0 gives no deadline.
+    pub share_answer_minutes: u32,
     /// How many runs an agent that is a normal agent or an investigator may have going at once, over all teams and
     /// solo tasks; 0 is no limit.
     pub runs_per_agent: u32,
@@ -584,6 +589,7 @@ impl Default for Limits {
             rate_limit_pause_minutes: Minutes::literal(DEFAULT_RATE_LIMIT_PAUSE_MINUTES),
             tail_lines: DEFAULT_TAIL_LINES,
             wake_ups_per_message: DEFAULT_WAKE_UPS_PER_MESSAGE,
+            share_answer_minutes: DEFAULT_SHARE_ANSWER_MINUTES,
             runs_per_agent: DEFAULT_RUNS_PER_AGENT,
             runs_per_worker: DEFAULT_RUNS_PER_WORKER,
             round_minutes: DEFAULT_ROUND_MINUTES,
@@ -2423,6 +2429,28 @@ workers = ["qwen", "qwen"]"#,
         let text = "[agents.claude-1]\ncli = \"claude\"\n\n[tiers]\nnormal = [\"claude-1\"]\n\n[publish]\ntries = 5\n";
         let config = Config::from_toml_str(text).unwrap();
         assert_eq!(config.publish().tries, 5);
+    }
+
+    #[test]
+    fn share_answer_minutes_defaults_to_sixty() {
+        assert_eq!(config("").limits().share_answer_minutes, 60);
+        assert_eq!(config("[limits]\ntail_lines = 5\n").limits().share_answer_minutes, 60);
+    }
+
+    #[test]
+    fn share_answer_minutes_zero_means_no_deadline() {
+        assert_eq!(
+            config("[limits]\nshare_answer_minutes = 0\n")
+                .limits()
+                .share_answer_minutes,
+            0
+        );
+        assert_eq!(
+            config("[limits]\nshare_answer_minutes = 15\n")
+                .limits()
+                .share_answer_minutes,
+            15
+        );
     }
 
     #[test]
