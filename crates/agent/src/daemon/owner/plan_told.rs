@@ -39,12 +39,12 @@ pub(super) struct PlanTold {
 
 impl PlanTold {
     /// Whether `task` was last told about the text with this `digest`.
-    pub(super) fn is_told(&self, task: &TaskId, digest: PlanTextDigest) -> bool {
+    fn is_told(&self, task: &TaskId, digest: PlanTextDigest) -> bool {
         self.last.get(task) == Some(&digest)
     }
 
     /// Notes that `task` was told about the text with this `digest`.
-    pub(super) fn remember(&mut self, task: &TaskId, digest: PlanTextDigest) {
+    fn remember(&mut self, task: &TaskId, digest: PlanTextDigest) {
         self.last.insert(task.clone(), digest);
     }
 
