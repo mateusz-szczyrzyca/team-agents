@@ -578,6 +578,15 @@ fn deserialize_lead_shift_minutes<'de, D: serde::Deserializer<'de>>(deserializer
     Ok(minutes)
 }
 
+impl Limits {
+    /// The share answer period: the minutes a member has to answer a share, or `None` when `share_answer_minutes` is 0
+    /// and shares have no deadline.
+    #[must_use]
+    pub fn share_answer_period(&self) -> Option<Minutes> {
+        NonZeroU32::new(self.share_answer_minutes).map(Minutes::literal)
+    }
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Self {

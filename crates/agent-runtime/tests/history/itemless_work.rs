@@ -34,7 +34,7 @@ fn version_42_history_keeps_logs_and_accepts_itemless_work_unpublished_after_upg
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 46);
+    assert_eq!(version, 47);
     let inserted = connection.execute(
         "INSERT INTO daemon_logs VALUES (2, '2026-04-13T09:00:01Z', '2026-04-13T09:00:01Z', 'warn', 'agent::daemon', \
          'itemless_work_unpublished', NULL, NULL, NULL, 'work is not published', '{}', 1, '');",
