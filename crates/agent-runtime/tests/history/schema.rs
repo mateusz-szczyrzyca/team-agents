@@ -263,7 +263,7 @@ fn a_database_of_a_newer_version_is_refused_and_left_byte_for_byte_as_it_was() {
 
     let latest = MIGRATIONS.last().unwrap().version;
     assert!(
-        matches!(error, OpenError::Newer { found: 47, supported, .. } if supported == latest),
+        matches!(error, OpenError::Newer { found: 48, supported, .. } if supported == latest),
         "{error:?}"
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -296,7 +296,7 @@ fn a_reader_refuses_a_newer_database_and_one_no_daemon_has_written_to() {
     let refused_empty = Reader::open(&empty).unwrap_err();
 
     assert!(
-        matches!(refused_newer, ReadError::Newer { found: 47, .. }),
+        matches!(refused_newer, ReadError::Newer { found: 48, .. }),
         "{refused_newer:?}"
     );
     assert!(matches!(refused_empty, ReadError::Empty { .. }), "{refused_empty:?}");
