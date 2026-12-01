@@ -253,3 +253,55 @@ async fn each_prompt_is_folded_in_a_details_element_and_escaped() -> Result<(), 
     );
     Ok(())
 }
+
+/// Writes the plan `text` into the worktree of the running task of the fixture.
+fn write_running_plan(directory: &Path, text: &str) -> Result<(), Box<dyn Error>> {
+    let state = agent_core::state::State::from_json(FIXTURE)?;
+    let team = state.team(&TeamId::from_str(TEAM)?).ok_or("fixture team missing")?;
+    let root = AbsolutePath::from_str(directory.to_str().ok_or("temporary path is not UTF-8")?)?;
+    let plan = Home::new(&root)
+        .worktree_dir(team.repo(), &TaskId::from_str(RUNNING)?)
+        .join(agent_core::plan::PLAN_FILE);
+    std::fs::create_dir_all(plan.parent().ok_or("plan parent missing")?)?;
+    std::fs::write(plan, text)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_task_page_has_every_plan_step_with_its_state_and_marks_the_current_one() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    write_running_plan(
+        directory.path(),
+        "1. Draft\n[x] 1.1 Outline\n[ ] 1.2 Write the first chapter\n[ ] 1.3 Check the examples\n",
+    )?;
+
+    let (status, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains("<li data-step=\"1.1\" data-state=\"done\">"),
+        "the finished step is shown as done, without the current mark"
+    );
+    assert!(
+        body.contains("<li data-step=\"1.2\" data-state=\"todo\" aria-current=\"step\">"),
+        "the first unfinished step is the current one"
+    );
+    assert!(
+        body.contains("<li data-step=\"1.3\" data-state=\"todo\">"),
+        "a later unfinished step is shown after the current one"
+    );
+    assert_eq!(values(&body, "aria-current"), vec!["step"], "only one step is the current one");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_malformed_before_cursor_is_400_and_a_valid_one_is_200() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    for query in ["before=abc", "before=", "before=-1", "before=1.5"] {
+        let (status, _) = get_in(directory.path(), &format!("/task/{RUNNING}?{query}")).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query} is not a sequence");
+    }
+    let (status, _) = get_in(directory.path(), &format!("/task/{RUNNING}?before=5")).await?;
+    assert_eq!(status, StatusCode::OK, "a sequence is a valid cursor");
+    Ok(())
+}
