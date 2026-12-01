@@ -262,6 +262,34 @@ async fn a_share_not_answered_is_reminded_once_and_then_returned_to_the_holder()
 }
 
 #[tokio::test]
+async fn the_member_of_a_returned_share_is_told_it_is_no_longer_needed() {
+    let mut state = team_state();
+    work_on(&mut state, "1.1", "claude-1");
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    look(&mut owner).await;
+    look(&mut owner).await;
+    daemon.clock.advance(time::Duration::minutes(61));
+    look(&mut owner).await;
+    daemon.clock.advance(time::Duration::minutes(60));
+    look(&mut owner).await;
+
+    let told = chats(&daemon);
+    assert!(
+        told.iter()
+            .any(|(to, text)| to == "claude-2" && text.contains("1.1#1") && text.contains("no longer needed")),
+        "the member is told its share is no longer needed: {told:?}"
+    );
+    assert!(
+        !told
+            .iter()
+            .any(|(to, text)| to == "claude-2" && text.contains("comes back to you")),
+        "the member is not told the share comes back to it: {told:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_member_given_an_item_takes_no_share_at_the_same_look() {
     // The team look gives out items before shares, so a member that holds an item is not free for a share; this look
     // sees the member already holding item 1.2, as the item assignment leaves it.

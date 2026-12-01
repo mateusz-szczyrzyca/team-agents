@@ -225,12 +225,8 @@ impl Owner {
                     team,
                     &task,
                     id,
-                    TeamPrompt::ShareReturned,
-                    &[
-                        ("share", &share),
-                        ("text", &details.text),
-                        ("why", "it is no longer needed"),
-                    ],
+                    TeamPrompt::ShareReturnedMember,
+                    &[("share", &share), ("why", reason_text(why))],
                 )
                 .await;
             if !told {
