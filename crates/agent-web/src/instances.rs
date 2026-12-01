@@ -381,6 +381,45 @@ impl CpuSampler {
     }
 }
 
+impl CpuSampler {
+    /// The CPU use of the last full interval at `now`; `None` when there is none or its end is older than
+    /// [`STALE_AFTER`].
+    pub(crate) fn current(&self, _now: Instant) -> Option<Tenths> {
+        Some(Tenths(0))
+    }
+
+    /// Drops the readings: the next reading starts a new interval.
+    pub(crate) fn forget(&self) {}
+}
+
+impl Readings {
+    /// Starts the background task that reads `/proc/stat` every [`CPU_INTERVAL`], once; answers whether the task
+    /// runs. It cannot start outside a tokio runtime.
+    pub(crate) fn ensure_sampler(&self) -> bool {
+        true
+    }
+
+    /// The CPU use of the last full interval, now.
+    pub(crate) fn cpu_now(&self) -> Option<Tenths> {
+        None
+    }
+}
+
+/// The age after which the end of an interval no longer describes the present.
+pub(crate) const STALE_AFTER: Duration = Duration::from_secs(5);
+
+/// The listed disks of `mounts`: those with no blocks (kernel pseudo file systems that the kind list misses) are left
+/// out, as `df` does; an unreadable one is kept.
+pub(crate) fn read_disks(mounts: Vec<Mount>) -> Vec<Disk> {
+    mounts
+        .into_iter()
+        .map(|mount| Disk {
+            usage: usage(&mount),
+            mount,
+        })
+        .collect()
+}
+
 /// The text of a duration as days, hours and minutes.
 fn uptime_text(uptime: Duration) -> String {
     let minutes = uptime.as_secs() / 60;

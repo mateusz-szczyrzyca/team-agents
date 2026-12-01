@@ -254,3 +254,147 @@ fn the_markup_has_a_section_for_each_of_two_hosts() {
         "{html}"
     );
 }
+
+use std::sync::Arc;
+
+use super::{Readings, STALE_AFTER, read_disks, usage};
+use crate::worktrees::{Failure, Outcome};
+
+/// How long a test waits for the background sampler to have an interval.
+const SAMPLER_WAIT: Duration = Duration::from_secs(10);
+
+/// `/proc/self/mounts` lines of pseudo file systems that are mounted on a desktop and are not storage.
+const PSEUDO_MOUNTS: &str = "portal /run/user/1000/doc fuse.portal rw 0 0\nportal /run/user/1000/doc fuse.portal rw 0 0\ngvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0\nselinuxfs /sys/fs/selinux selinuxfs rw 0 0\n/dev/nvme0n1p2 / ext4 rw 0 0\n";
+
+/// A mount of `fs_type` at `point`, with a source that is not a device.
+fn mount_at(point: &std::path::Path, fs_type: &str) -> Mount {
+    Mount {
+        source: "test".to_owned(),
+        point: point.to_owned(),
+        fs_type: fs_type.to_owned(),
+    }
+}
+
+#[test]
+fn mounts_leave_out_the_fuse_pseudo_file_systems_and_selinuxfs() {
+    let points: Vec<_> = parse_mounts(PSEUDO_MOUNTS)
+        .into_iter()
+        .map(|mount| mount.point)
+        .collect();
+    assert_eq!(points, vec![PathBuf::from("/")]);
+}
+
+#[test]
+fn a_second_mount_of_a_device_with_an_escaped_name_is_left_out() {
+    let text = "/dev/disk/by-label/my\\040disk /a ext4 rw 0 0\n/dev/disk/by-label/my\\040disk /b ext4 rw 0 0\n";
+    let points: Vec<_> = parse_mounts(text).into_iter().map(|mount| mount.point).collect();
+    assert_eq!(points, vec![PathBuf::from("/a")]);
+}
+
+#[test]
+fn mounts_that_share_a_name_that_is_not_a_device_are_both_kept() {
+    let text = "none /a ext4 rw 0 0\nnone /b ext4 rw 0 0\n";
+    let points: Vec<_> = parse_mounts(text).into_iter().map(|mount| mount.point).collect();
+    assert_eq!(points, vec![PathBuf::from("/a"), PathBuf::from("/b")]);
+}
+
+#[test]
+fn the_usage_of_a_mounted_directory_has_a_size_and_no_more_free_space_than_that() -> Result<(), std::io::Error> {
+    let directory = tempfile::tempdir()?;
+    let Usage::Known { total, free } = usage(&mount_at(directory.path(), "ext4")) else {
+        panic!("a temporary directory must be readable");
+    };
+    assert!(total > 0, "{total}");
+    assert!(free <= total, "{free} > {total}");
+    Ok(())
+}
+
+#[test]
+fn the_usage_of_a_path_that_does_not_exist_is_unreadable() -> Result<(), std::io::Error> {
+    let directory = tempfile::tempdir()?;
+    let missing = directory.path().join("gone");
+    assert_eq!(usage(&mount_at(&missing, "ext4")), Usage::Unreadable);
+    Ok(())
+}
+
+#[test]
+fn a_file_system_with_no_blocks_is_not_listed_and_an_unreadable_one_is() -> Result<(), std::io::Error> {
+    let directory = tempfile::tempdir()?;
+    let missing = directory.path().join("gone");
+    let mounts = vec![
+        mount_at(std::path::Path::new("/proc"), "ext4"),
+        mount_at(directory.path(), "ext4"),
+        mount_at(&missing, "ext4"),
+    ];
+    let listed: Vec<_> = read_disks(mounts).into_iter().map(|disk| disk.mount.point).collect();
+    assert_eq!(listed, vec![directory.path().to_owned(), missing]);
+    Ok(())
+}
+
+#[test]
+fn the_sampler_starts_a_new_interval_when_the_last_reading_is_long_past() {
+    let sampler = CpuSampler::default();
+    let start = Instant::now();
+    sampler.observe(start, CpuTimes { total: 1000, idle: 800 });
+    let hour = start + Duration::from_secs(3600);
+    assert_eq!(sampler.observe(hour, CpuTimes { total: 5000, idle: 900 }), None);
+    assert_eq!(
+        sampler.observe(hour + CPU_SECOND, CpuTimes { total: 5100, idle: 950 }),
+        Some(Tenths(500))
+    );
+}
+
+/// One second: the distance of two readings that make an interval.
+const CPU_SECOND: Duration = Duration::from_secs(1);
+
+#[test]
+fn the_sampler_answers_the_last_interval_until_it_is_stale() {
+    let sampler = CpuSampler::default();
+    let start = Instant::now();
+    sampler.observe(start, CpuTimes { total: 1000, idle: 800 });
+    sampler.observe(start + CPU_SECOND, CpuTimes { total: 1100, idle: 850 });
+    assert_eq!(sampler.current(start + CPU_SECOND + CPU_SECOND), Some(Tenths(500)));
+    assert_eq!(sampler.current(start + CPU_SECOND + STALE_AFTER + CPU_SECOND), None);
+}
+
+#[test]
+fn a_forgotten_sampler_has_no_use() {
+    let sampler = CpuSampler::default();
+    let start = Instant::now();
+    sampler.observe(start, CpuTimes { total: 1000, idle: 800 });
+    sampler.observe(start + CPU_SECOND, CpuTimes { total: 1100, idle: 850 });
+    sampler.forget();
+    assert_eq!(sampler.current(start + CPU_SECOND), None);
+}
+
+#[tokio::test]
+async fn the_background_sampler_has_the_cpu_use_without_a_request() -> Result<(), Box<dyn std::error::Error>> {
+    let readings = Arc::new(Readings::default());
+    assert!(readings.ensure_sampler(), "a runtime is running");
+    let deadline = tokio::time::Instant::now() + SAMPLER_WAIT;
+    while readings.cpu_now().is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the sampler gave no interval in time"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(())
+}
+
+#[test]
+fn the_sampler_cannot_start_outside_a_runtime() {
+    assert!(!Readings::default().ensure_sampler());
+}
+
+#[test]
+fn the_markup_says_why_the_home_cannot_be_measured() {
+    let mut failed = host("box");
+    failed.home = Some(Outcome::Failed(Failure::Unreadable));
+    let html = markup(&[failed]).into_string();
+    assert!(
+        html.contains("data-metric=\"home-size\" data-state=\"failed\""),
+        "{html}"
+    );
+    assert!(html.contains("cannot be measured: a file cannot be read"), "{html}");
+}

@@ -115,3 +115,70 @@ async fn the_page_is_in_the_layout_with_the_menu_entry() -> Result<(), Box<dyn s
     assert_eq!(body.matches("id=\"host-list\"").count(), 1, "{body}");
     Ok(())
 }
+
+/// The page of the server at `base` once the size of its home is measured or has failed: the value of the attribute
+/// `data-state` and the page.
+async fn page_when_measured(base: &str) -> Result<(String, String), Box<dyn std::error::Error>> {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let body = reqwest::get(format!("{base}/instances")).await?.text().await?;
+        if let Some(state) = attribute(&body, "data-metric=\"home-size\"", "data-state") {
+            if state != "measuring" {
+                return Ok((state, body));
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the home was not measured: {body}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_page_lists_a_real_file_system_with_a_size() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = home()?;
+    let (base, server) = serve(&directory).await?;
+    let body = reqwest::get(format!("{base}/instances")).await?.text().await?;
+    server.abort();
+    let total = attribute(&body, "data-mount=\"", "data-total").ok_or("no file system is listed")?;
+    let total: u64 = total.parse()?;
+    assert!(total > 0, "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_home_that_is_a_symbolic_link_is_measured_as_the_directory_it_names() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = home()?;
+    let links = tempfile::tempdir()?;
+    let link = links.path().join("home-link");
+    std::os::unix::fs::symlink(directory.path(), &link)?;
+    let root = AbsolutePath::from_str(link.to_str().ok_or("temp path is not UTF-8")?)?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, router_with_home(Home::new(&root))).await });
+    let (state, body) = page_when_measured(&base).await?;
+    server.abort();
+    assert_eq!(state, "measured", "{body}");
+    let bytes: usize = attribute(&body, "data-metric=\"home-size\"", "data-bytes")
+        .ok_or("no bytes")?
+        .parse()?;
+    assert!(bytes >= FILE_BYTES, "{bytes}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_home_that_is_gone_gives_a_page_that_says_it_cannot_be_measured() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = home()?;
+    let missing = directory.path().join("gone");
+    let root = AbsolutePath::from_str(missing.to_str().ok_or("temp path is not UTF-8")?)?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, router_with_home(Home::new(&root))).await });
+    let (state, body) = page_when_measured(&base).await?;
+    server.abort();
+    assert_eq!(state, "failed", "{body}");
+    assert!(body.contains("cannot be measured: "), "{body}");
+    Ok(())
+}
