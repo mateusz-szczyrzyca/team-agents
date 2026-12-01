@@ -92,6 +92,22 @@ async fn closed(rig: &Rig, team: &TeamId, task: &TaskId) {
     .await;
 }
 
+/// Produces the event through the real close of a team on a list without items, with its level and scope ids checked,
+/// and records it in `observed` for the log-coverage tests.
+pub(super) async fn record_itemless_work_unpublished(observed: &mut std::collections::BTreeSet<LogEvent>) {
+    let mut rig = rig_with(&commits(1)).await;
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], NO_ITEMS, MergeMode::Autopilot, None).await;
+    closed(&rig, &team, &tasks[0]).await;
+    rig.stop().await.unwrap();
+    let records = records(&rig);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].level(), LogEvent::ItemlessWorkUnpublished.level());
+    assert_eq!(records[0].team(), Some(&team));
+    assert_eq!(records[0].task(), Some(&tasks[0]));
+    observed.insert(LogEvent::ItemlessWorkUnpublished);
+}
+
 #[tokio::test]
 async fn a_lead_that_is_done_with_commits_on_a_list_without_items_tells_the_human_and_keeps_the_branch() {
     let mut rig = rig_with(&commits(2)).await;
