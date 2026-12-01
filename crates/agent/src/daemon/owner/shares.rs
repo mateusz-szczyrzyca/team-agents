@@ -93,6 +93,12 @@ impl Owner {
             }
             ShareStep::Drop { id } => {
                 self.change_share(team, |found| found.drop_share(id, now), look)?;
+                tracing::info!(
+                    event = LogEvent::ShareDropped.as_str(),
+                    team = %team,
+                    share = %id,
+                    "a waiting share was dropped: its item left the phases that take shares"
+                );
             }
         }
         Ok(())
@@ -144,7 +150,18 @@ impl Owner {
                 return Ok(());
             }
         }
-        self.change_share(team, |found| found.give_share(id, to, task, now), look)
+        let (member, given_task) = (to.clone(), task.clone());
+        self.change_share(team, |found| found.give_share(id, to, task, now), look)?;
+        tracing::info!(
+            event = LogEvent::ShareGiven.as_str(),
+            team = %team,
+            share = %id,
+            item = %id.item(),
+            member = %member,
+            task = %given_task,
+            "a share of an item was given to a free member, who is told to answer it in its share file"
+        );
+        Ok(())
     }
 
     /// Reminds the member that holds the given share `id`, once, to answer it.
@@ -166,7 +183,15 @@ impl Owner {
         if !told {
             return Ok(());
         }
-        self.change_share(team, |found| found.remind_share(id), look)
+        self.change_share(team, |found| found.remind_share(id), look)?;
+        tracing::info!(
+            event = LogEvent::ShareReminded.as_str(),
+            team = %team,
+            share = %id,
+            task = %task,
+            "a member that holds a share was reminded once to answer it"
+        );
+        Ok(())
     }
 
     /// Returns share `id` to the holder of its item, for `why`; a member that holds it is told it is no longer needed.
@@ -212,7 +237,15 @@ impl Owner {
                 return Ok(());
             }
         }
-        self.change_share(team, |found| found.return_share(id, why, now), look)
+        self.change_share(team, |found| found.return_share(id, why, now), look)?;
+        tracing::warn!(
+            event = LogEvent::ShareReturned.as_str(),
+            team = %team,
+            share = %id,
+            why = reason_text(why),
+            "a share went back to the holder of its item"
+        );
+        Ok(())
     }
 
     /// Applies one change of the state to the shares of `team` and records that the state changed.
