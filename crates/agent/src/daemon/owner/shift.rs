@@ -1,7 +1,7 @@
 //! Lead task shifts on minute ticks: rotates coordinator and solo tasks to the next free agent.
 
 use agent_core::decide::ladder::Trouble;
-use agent_core::decide::shift::{ShiftCheck, ShiftLimits, shift_target};
+use agent_core::decide::shift::{ShiftCheck, ShiftLimits, shift_target_except};
 use agent_core::history::CheckpointCause;
 use agent_core::ids::{AgentName, ItemId, TaskId, TeamId};
 use agent_core::kinds::Role;
@@ -41,6 +41,8 @@ impl Owner {
         }
         let now = Timestamp::now(&self.parts.clock)?;
         let replacement_agents = self.parts.settings.config.replacement().agents().to_vec();
+        // An agent of a paused or held account takes nothing new, so a shift never hands a task to it (#490).
+        let unavailable = self.unavailable_agents_at(now);
 
         let candidates: Vec<(TeamId, TaskId, Role, AgentName)> = self
             .parts
@@ -72,7 +74,7 @@ impl Owner {
                 now,
                 replacement_agents: &replacement_agents,
             };
-            let check = shift_target(&task, team, &self.parts.state, &limits);
+            let check = shift_target_except(&task, team, &self.parts.state, &limits, &unavailable);
             match check {
                 ShiftCheck::NotDue => {
                     self.shift_tracking.shift_no_free_logged.remove(&task);
