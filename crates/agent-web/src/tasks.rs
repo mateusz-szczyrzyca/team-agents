@@ -9,6 +9,7 @@ use agent_core::ids::{TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
 use agent_core::state::{Member, State, TaskRef, Team, Timestamp};
+use agent_runtime::history::{ReadError, Reader};
 use agent_runtime::store::Home;
 
 use crate::closed::is_closed;
@@ -64,7 +65,7 @@ fn listed(state: &State) -> Vec<ListedTask<'_>> {
     tasks.sort_by_key(|listed| {
         (
             rank(listed.member.status()),
-            Reverse(listed.member.runs().last().map(|run| run.started_at())),
+            Reverse(listed.member.runs().last().map(agent_core::state::Run::started_at)),
         )
     });
     tasks
@@ -130,7 +131,7 @@ pub(crate) fn task_markup(
     zone: Zone,
     now: Option<Timestamp>,
     records: &[SequencedRecord],
-    _before: Option<u64>,
+    before: Option<u64>,
     plan: Option<&str>,
 ) -> Option<Markup> {
     let found = state.find_task(task)?;
@@ -141,6 +142,7 @@ pub(crate) fn task_markup(
         html.raw("<p id=\"task-plan\">Current step: ").text(step).raw("</p>");
     }
     questions(&mut html, found.member, zone, now);
+    actions(&mut html, records, task, before, zone, now);
     Some(html.finish())
 }
 
@@ -257,7 +259,83 @@ fn questions(html: &mut Html, member: &Member, zone: Zone, now: Option<Timestamp
     html.raw("</ol></section>");
 }
 
-/// The records of the history of `team`, in the order they were written; stub that reads nothing yet.
-pub(crate) async fn history_of_team(_home: &Home, _team: &TeamId) -> Result<Vec<SequencedRecord>, HistoryReadError> {
-    Ok(Vec::new())
+/// Writes the run records of `task`, newest first, a page of [`ACTIONS_PAGE`] from the record `before` (or from the
+/// newest one), each with its prompt folded. The link to the next page names the oldest record of this one.
+fn actions(
+    html: &mut Html,
+    records: &[SequencedRecord],
+    task: &TaskId,
+    before: Option<u64>,
+    zone: Zone,
+    now: Option<Timestamp>,
+) {
+    let mut runs: Vec<(u64, &RunStart)> = records
+        .iter()
+        .filter_map(|record| match &record.record {
+            Record::Run(run) if run.task == *task => Some((record.sequence, run.as_ref())),
+            Record::Team(_)
+            | Record::Round(_)
+            | Record::Run(_)
+            | Record::Launch(_)
+            | Record::Step(_)
+            | Record::RunEnd(_)
+            | Record::Changes(_)
+            | Record::Snapshot(_)
+            | Record::Session(_)
+            | Record::Event(_) => None,
+        })
+        .filter(|(sequence, _)| before.is_none_or(|before| *sequence < before))
+        .collect();
+    runs.sort_by_key(|(sequence, _)| Reverse(*sequence));
+    html.raw("<section id=\"actions\"><ol>");
+    for (_, run) in runs.iter().take(ACTIONS_PAGE) {
+        html.raw("<li data-run=\"")
+            .attr(run.run.as_str())
+            .raw("\"><span>")
+            .text(&shown(zone, run.at, now))
+            .raw("</span> <span>")
+            .text(run.agent.name.as_str())
+            .raw("</span><details><summary>Prompt</summary><pre>")
+            .text(&run.prompt)
+            .raw("</pre></details></li>");
+    }
+    html.raw("</ol>");
+    if runs.len() > ACTIONS_PAGE {
+        let oldest_shown = runs.get(ACTIONS_PAGE - 1).map(|(sequence, _)| *sequence);
+        if let Some(sequence) = oldest_shown {
+            html.raw("<p><a href=\"/task/")
+                .attr(task.as_str())
+                .raw("?before=")
+                .text(&sequence.to_string())
+                .raw("\">older runs</a></p>");
+        }
+    }
+    html.raw("</section>");
+}
+
+/// The records of the history of `team`, in the order they were written; empty when no history exists yet. The
+/// history is read on a blocking thread, as SQLite may wait for the daemon's writes.
+pub(crate) async fn history_of_team(home: &Home, team: &TeamId) -> Result<Vec<SequencedRecord>, HistoryReadError> {
+    let path = home.history_file();
+    let team = team.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        // The history is only read, so a file that is not there is the specified start of a home.
+        if !path.is_file() {
+            return Ok(Vec::new());
+        }
+        let reader = match Reader::open(&path) {
+            Ok(reader) => reader,
+            // A history no daemon has written to yet has no record of the team.
+            Err(ReadError::Empty { .. }) => return Ok(Vec::new()),
+            Err(source) => return Err(HistoryReadError::Read { source }),
+        };
+        reader
+            .team_records(&team)
+            .map_err(|source| HistoryReadError::Read { source })
+    })
+    .await;
+    match read {
+        Ok(result) => result,
+        Err(source) => Err(HistoryReadError::Task { source }),
+    }
 }
