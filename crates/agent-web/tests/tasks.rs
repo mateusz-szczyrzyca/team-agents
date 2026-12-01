@@ -498,3 +498,118 @@ async fn the_facts_of_a_task_show_the_worktree_of_its_newest_run() -> Result<(),
     );
     Ok(())
 }
+
+/// Writes one run of `task` like [`write_run`], on the worktree `worktree` and the branch `branch`.
+fn write_run_on(
+    db: &mut HistoryDb,
+    index: u32,
+    task: &str,
+    worktree: &str,
+    branch: &str,
+) -> Result<(), Box<dyn Error>> {
+    let minutes = index / 60;
+    let seconds = index % 60;
+    db.write(&[Record::Run(Box::new(RunStart {
+        run: RunId::from_str(&format!("run-20261111-19{minutes:02}{seconds:02}-{index:04}"))?,
+        team: TeamId::from_str(TEAM)?,
+        task: TaskId::from_str(task)?,
+        at: format!("2026-11-11T19:{minutes:02}:{seconds:02}Z").parse()?,
+        agent: AgentIdentity {
+            name: "codex-1".to_owned(),
+            tier: Tier::Normal,
+            cli: CliKind::Codex,
+            model: None,
+        },
+        role: Role::Member,
+        rounds: vec![agent_core::ids::RoundId::from_str(ROUND)?],
+        why: RunWhy::Item {
+            item: ItemId::from_str("1.2")?,
+        },
+        prompt: "a prompt".to_owned(),
+        worktree: AbsolutePath::from_str(worktree)?,
+        branch: BranchName::from_str(branch)?,
+        session: None,
+    }))])?;
+    Ok(())
+}
+
+/// The text of the fact `name` of a task page, between its `<dt>` and the end of its `<dd>`.
+fn fact<'a>(body: &'a str, name: &str) -> Option<&'a str> {
+    let (_, after) = body.split_once(&format!("<dt>{name}</dt><dd>"))?;
+    after.split_once("</dd>").map(|(text, _)| text)
+}
+
+#[tokio::test]
+async fn the_facts_of_a_task_show_its_branch_its_account_and_its_shift() -> Result<(), Box<dyn Error>> {
+    let mut state = agent_core::state::State::from_json(FIXTURE)?;
+    state.record_session_account(&TaskId::from_str(RUNNING)?, Some("comp-claude".parse()?));
+    let directory = home_with(&state.to_json()?)?;
+    {
+        let mut db = history(directory.path())?;
+        write_run(&mut db, 1, RUNNING, "a prompt")?;
+    }
+
+    let (status, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fact(&body, "Branch"), Some("agents/codex-1/item-1-2"));
+    assert_eq!(fact(&body, "Account"), Some("comp-claude"));
+    // The member's run began on 2026-11-11 and is still running, so its shift is some whole days long on any clock.
+    let shift = fact(&body, "Shift").ok_or("the page has no shift fact")?;
+    let hours: u64 = shift
+        .split_once("h ")
+        .ok_or("the shift is not written as hours and minutes")?
+        .0
+        .parse()?;
+    assert!(
+        hours >= 24,
+        "the shift of a run that began on 2026-11-11 is at least a day: {shift}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_older_page_shows_the_facts_of_the_newest_run_not_of_its_own_records() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    {
+        let mut db = history(directory.path())?;
+        // 101 runs: the first page holds the newest 100, so the one run left for the older page is index 0.
+        for index in 0..=100 {
+            if index == 100 {
+                write_run_on(
+                    &mut db,
+                    index,
+                    RUNNING,
+                    "/home/dev/agents-test/worktrees/newest",
+                    "agents/codex-1/newest",
+                )?;
+            } else {
+                write_run_on(
+                    &mut db,
+                    index,
+                    RUNNING,
+                    "/home/dev/agents-test/worktrees/older",
+                    "agents/codex-1/older",
+                )?;
+            }
+        }
+    }
+    let (_, first) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
+    let next = first
+        .split("before=")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .ok_or("the page has no link to the older runs")?;
+
+    let (status, second) = get_in(directory.path(), &format!("/task/{RUNNING}?before={next}")).await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(values(&second, "data-run"), ["run-20261111-190000-0000"]);
+    assert_eq!(fact(&first, "Branch"), Some("agents/codex-1/newest"));
+    assert_eq!(fact(&second, "Branch"), Some("agents/codex-1/newest"));
+    assert_eq!(
+        fact(&second, "Worktree"),
+        Some("/home/dev/agents-test/worktrees/newest")
+    );
+    Ok(())
+}
