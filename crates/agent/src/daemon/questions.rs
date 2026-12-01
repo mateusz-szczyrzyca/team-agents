@@ -163,6 +163,9 @@ impl Refusal {
 pub(super) enum Judgement {
     /// The file is not marked answered: the human is still at it.
     NotYet,
+    /// The file is not marked answered, but its last line is the marker's word without its stars: the human most likely
+    /// meant the marker and is told its form.
+    MarkerWithoutStars,
     /// The file is marked answered and every question can be answered from its verdict.
     Answered,
     /// The file is marked answered, but some questions cannot be answered from their verdicts.
@@ -174,6 +177,9 @@ pub(super) enum Judgement {
 
 /// What the file `file`, as the human saved it, says.
 pub(super) fn judge(file: &QuestionsFile) -> Judgement {
+    if file.has_unstarred_marker() {
+        return Judgement::MarkerWithoutStars;
+    }
     if !file.is_answered() {
         return Judgement::NotYet;
     }

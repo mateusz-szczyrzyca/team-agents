@@ -231,6 +231,11 @@ pub(super) enum Notice {
         /// What is wrong with it.
         reason: String,
     },
+    /// The human saved the questions file with the word of its marker but without the stars, so it is not read.
+    Unstarred {
+        /// The questions file.
+        file: PathBuf,
+    },
     /// The task was marked failed after the watchdog's last strike.
     Hung {
         /// The watchdog's limit, in minutes.
@@ -395,6 +400,11 @@ impl Notice {
                     .with("file", file.display().to_string())?
                     .with("reason", reason)?,
                 NoticeKind::QuestionsMissing,
+            ),
+            Self::Unstarred { file } => (
+                HarnessPrompt::NoticeUnstarred,
+                common.with("file", file.display().to_string())?,
+                NoticeKind::Incomplete,
             ),
             Self::Hung { minutes, strikes } => (
                 HarnessPrompt::NoticeHung,

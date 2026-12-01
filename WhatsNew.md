@@ -14,6 +14,11 @@ code it changes, and only those, and the heading names them (`## agent-web 0.115
 ## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.202.0 · agent-core 0.192.0 — 01.12.2026 — PR #499
+
+### Bug fixes
+- [agent] [agent-core] A questions file saved with `ANSWERED` on its last line, without the stars of `**ANSWERED**`, no longer waits in silence: the daemon still does not read the answers, but tells you in a notification which file it is and how to write the marker.
+
 ## agent 0.201.0 · agent-core 0.191.0 · agent-runtime 0.159.0 — 01.12.2026 — PR #492
 
 ### Bug fixes
