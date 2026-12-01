@@ -136,25 +136,27 @@ fn row(html: &mut Html, entry: &Listed<'_>, zone: Zone, now: Option<Timestamp>, 
     let round = entry.round;
     html.raw("<tr data-round=\"")
         .attr(round.id().as_str())
-        .raw("\"><td><a href=\"/round/")
+        .raw("\"><td data-label=\"Round\"><a href=\"/round/")
         .attr(round.id().as_str())
         .raw("\">")
         .text(round.id().as_str())
-        .raw("</a></td><td>")
+        .raw("</a></td><td data-label=\"Item\">")
         .text(&item_text(round))
-        .raw("</td><td><a href=\"/team/")
+        .raw("</td><td data-label=\"Team\"><a href=\"/team/")
         .attr(entry.team.id().as_str())
         .raw("\">")
         .text(entry.team.id().as_str())
-        .raw("</a></td><td>")
+        .raw("</a></td><td data-label=\"Holder\">")
         .text(holder(entry.team, round))
-        .raw("</td><td>")
+        .raw("</td><td data-label=\"Start\">")
         .text(&zone.stamp(round.opened_at()))
-        .raw("</td><td>")
+        .raw("</td><td data-label=\"Duration\">")
         .text(&duration_text(round, now))
-        .raw("</td><td>");
+        .raw("</td><td data-label=\"PR\">");
     pull_request_html(html, pull_request(round), links.get(round.id()));
-    html.raw("</td><td>").text(outcome_text(round)).raw("</td></tr>");
+    html.raw("</td><td data-label=\"Outcome\">")
+        .text(outcome_text(round))
+        .raw("</td></tr>");
 }
 
 /// The page of `round` with the pull-request link of the round, when it has one.
