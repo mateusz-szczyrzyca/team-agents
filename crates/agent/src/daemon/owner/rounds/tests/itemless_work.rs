@@ -164,8 +164,15 @@ async fn a_daemon_that_restarts_after_the_team_closed_does_not_tell_the_human_ag
 
     rig.start().await;
     rig.wake_sleeping_teams();
-    rig.state_where("the daemon to have looked at the team again", |state| {
-        state.team(&team).is_some()
+    rig.wait_for("the second daemon to record its start", || {
+        Reader::open(&rig.home.history_file())
+            .unwrap()
+            .daemon_logs()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.event() == LogEvent::DaemonStarted)
+            .count()
+            == 2
     })
     .await;
     rig.stop().await.unwrap();
