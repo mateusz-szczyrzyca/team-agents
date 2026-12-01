@@ -1,6 +1,7 @@
 //! The page `/worktrees`: every worktree of the harness on disk and in the state, with its task, branch, times and
 //! size. Read-only: nothing here writes into `AGENTS_HOME`.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -98,13 +99,43 @@ pub(crate) fn on_disk(home: &Home) -> std::io::Result<Vec<PathBuf>> {
 /// One row per directory on disk, with the named task of the directory when the state has one; a directory no task
 /// names is an orphan.
 pub(crate) fn rows(named: Vec<Named>, disk: Vec<PathBuf>) -> Vec<Row> {
-    let _ = (named, disk);
-    Vec::new()
+    disk.into_iter()
+        .map(|path| {
+            let named = named.iter().find(|named| names(named, &path)).cloned();
+            Row {
+                orphan: named.is_none(),
+                path,
+                named,
+                measured: None,
+            }
+        })
+        .collect()
 }
 
-/// Sorts the rows of the page: rows of running tasks first, then by the newest activity, newest first.
+/// Whether the directory `path` is the worktree of `named`: the directory `<repo>/<task>` of the worktrees.
+fn names(named: &Named, path: &Path) -> bool {
+    let task = path.file_name().and_then(|name| name.to_str());
+    let repo = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str());
+    task == Some(named.task.as_str()) && repo == Some(named.repo.as_str())
+}
+
+/// Sorts the rows of the page: rows of running tasks first, then by the newest activity, newest first. A row without
+/// a measurement has no activity and comes last in its group.
 pub(crate) fn order(rows: &mut [Row]) {
-    let _ = rows;
+    rows.sort_by_key(|row| {
+        let running = row.named.as_ref().is_some_and(|named| named.status == TaskStatus::Running);
+        (!running, Reverse(activity(row)))
+    });
+}
+
+/// The newest moment the tree of `row` changed or was committed, from its measurement.
+fn activity(row: &Row) -> Option<Timestamp> {
+    row.measured
+        .as_ref()
+        .and_then(|measured| [measured.last_change, measured.last_commit].into_iter().flatten().max())
 }
 
 /// Why a worktree could not be measured. Messages name the path, never the content of its files.
