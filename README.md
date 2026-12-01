@@ -1,5 +1,43 @@
 # team-agents
 
+\<NotAI\>
+
+This is an agent orchestrator software for managing and coordinating many AI agents within a system. Currently it works on Linux machine, but macOS and multi machine support is in progress. It's design to support various types of agentic AI work. Especially programming and researching, but it's not limited to. You can provide your own rules to manage AI agents work to you.
+
+Let many AI agents from different vendors work for you solo or as a team. Combine many paid subscriptions to save your tokens and finish work faster. Don't trust one inteligent agent does job fine - let others to review it as well. All this job is autonomous and may work for you 24/7/365 without breaks.
+
+For non tech users: team agents is a kind of car self repair shop. You bring your car with problems (task) and your own paid technicians. You don't bother how many technicians work on it. You don't bother who is specialist at wheel, who at an engine, who at body. That's the shop responsibility to judge this. You only want to have working car back. You believe the shop provide quality control and organise job of these technicians. If requirements are opaque or non clear - the shop will ask you before action with recommendation. Or decide by itself if you prefer.
+
+This orchestrator use many techniques to manage agents:
+- create teams with different agents from different vendors to finish job faster. More members, more work to spread.
+- agents communicate with themselves and share some parts of tasks, findings. Other models don't repeat same job losing time and your tokens.
+- agents "less inteligent" used for simple, mechanise work which consumes a lot of tokens
+- agents "more inteligent" used to prepare plans and investigate tasks from high picture
+- agents "most inteligent" used for tasks reviews, divide complex tasks, research, etc.
+- agents receive part of tasks or are load balanced
+- agents are replaced in flight if they work too long or don't make progress on a task
+
+The orchestrator keeps eye on progress, load balancing, time spent and other stuff. Replaces models in flight if necessary and keeps their work at bay to some degree if possible. Autonomous work is a priority. Does it by it's own rules or rules provided by user.
+
+Currently supported vendors: OpenAI, Anthropic, Google, OpenRouter, DeepInfra. Many licenses supported. You may use same models from different licenses of a same vendor (eg. Anthropic) and they are load balanced as well. Hit the quota or provider is under high load? No problem, the orchestrator replaces models and waits till quota is reset.
+
+Orchestrator part is being written in Rust, which is a kind of "harness" language itself for LLM models. This repo is self maintained by this project and this is v2 of this project. First version  based on bash. Agentbus is written in Go. Models also open issues. Even such "simple" orchestrator has many issues despite multi models work.
+
+To run this you need a Linux machine, separate limited account for agents (check Security note). No sudo. 
+Additionally install git, github, claude, opencode, codex cli. 
+Rust and Go techstack.
+Dashboard does not support any authorization yet. Now it's supposed to work within a tailscale network.
+
+What's in the roadmap:
+- docker support and much simpler installation
+- web dashboard (authorization later)
+- live terminal interfaces like ncurses, etc
+- better security hardening (landlock, dockerize some stuff)
+- multi instances support (spreading agents across many machines) within tailscale
+- macOS support
+
+\<\/NotAI\>
+
 **Run a team of AI coding agents on your own Linux machine. Mix models from Anthropic, OpenAI, Google and open-model
 providers, let them check each other's work, and get pull requests that pass your tests.**
 
