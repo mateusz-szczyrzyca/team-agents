@@ -417,7 +417,7 @@ ones, newest first. Each file shows its task (a link to `/task/<id>`), its team,
 and its status; its text is shown as preformatted text, open for an unanswered file and closed for an answered one.
 A file is answered when its last line is the `**ANSWERED**` marker the daemon reads; a file that cannot be read or
 is over the size limit is shown as unreadable, and the state decides its status. The Questions entry of the menu
-has a red badge with the number of unanswered files; it is hidden at zero and reloads on each state change.
+has a red badge with the number of unanswered files; it is hidden at zero and is read when a page loads; it will reload on each state change when the live stream of a later item exists.
 The other lists arrive in later items, and so do live views.
 
 Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
