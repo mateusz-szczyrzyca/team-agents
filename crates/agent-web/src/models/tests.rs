@@ -36,7 +36,7 @@ fn the_limits_line_shows_both_windows_five_hour_first() {
 
     assert_eq!(
         limits_line(&readings, at(now), Zone::Utc),
-        "5h 62% (resets 15:30, read 3 min ago), 7d 10% (resets 2026-12-03 00:00, read 3 min ago)"
+        "5h 62% (resets 2026-11-30T15:30:00Z, read 3 min ago), 7d 10% (resets 2026-12-03T00:00:00Z, read 3 min ago)"
     );
 }
 
@@ -51,7 +51,7 @@ fn the_limits_line_has_a_dash_for_a_window_without_a_live_reading() {
 
     assert_eq!(
         limits_line(&readings, at(now), Zone::Utc),
-        "5h 50% (resets 15:30, read just now), 7d —"
+        "5h 50% (resets 2026-11-30T15:30:00Z, read just now), 7d —"
     );
 }
 

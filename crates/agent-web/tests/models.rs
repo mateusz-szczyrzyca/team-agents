@@ -259,10 +259,10 @@ async fn the_model_page_shows_the_account_its_limits_and_any_hold_or_pause() -> 
     assert!(account.contains("<dd data-field=\"hold_at\">90%</dd>"), "{account}");
     assert!(account.contains("5h 62%") && account.contains("7d 10%"), "{account}");
     assert!(
-        account.contains("paused until 2099-01-01 10:00 (rate limit)"),
+        account.contains("paused until 2099-01-01T10:00:00Z (rate limit)"),
         "{account}"
     );
-    assert!(account.contains("held until 2099-01-01 06:00"), "{account}");
+    assert!(account.contains("held until 2099-01-01T06:00:00Z"), "{account}");
     Ok(())
 }
 
@@ -284,7 +284,7 @@ async fn the_model_page_shows_the_shift_worked_and_the_refusal_of_the_provider()
     let (_, body) = page("/model/ann-claude-1").await?;
 
     assert!(section(&body, "model-shifts")?.contains("1h30m"));
-    assert!(section(&body, "model-refusals")?.contains("refused by its provider until 2099-01-02 08:30"));
+    assert!(section(&body, "model-refusals")?.contains("refused by its provider until 2099-01-02T08:30:00Z"));
     let (_, other) = page("/model/ann-inv-opus").await?;
     assert!(section(&other, "model-refusals")?.contains("not refused"));
     Ok(())
