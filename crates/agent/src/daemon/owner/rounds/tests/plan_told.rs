@@ -209,3 +209,65 @@ async fn a_solo_task_with_a_plan_that_does_not_read_is_told_nothing_on_the_bus()
     assert_eq!(records(&rig, LogEvent::PlanUnreadableTold).len(), 0);
     assert_ne!(records(&rig, LogEvent::CheckpointFailed).len(), 0);
 }
+
+/// The script `forget` of `claude-1`: the plan that does not read, a plan that reads, and the first text again, one
+/// commit each, every step after the file `go<n>`.
+fn forget_script(rig: &Rig) -> std::path::PathBuf {
+    let signals = rig.home.root().join("signals");
+    std::fs::create_dir_all(&signals).unwrap();
+    let scripts = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    let step = |number: u32, plan: &str| {
+        format!(
+            "wait_for go{number}\nmkdir -p .agent\ncat > .agent/plan.md <<'PLAN'\n{plan}PLAN\n\
+             g commit -q --allow-empty -m step{number}\ntouch \"$sig/step{number}\"\n"
+        )
+    };
+    let text = format!(
+        "set -eu\n\
+         sig='{}'\n\
+         g() {{ git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false \"$@\"; }}\n\
+         wait_for() {{ while [ ! -e \"$sig/$1\" ]; do sleep 0.05; done; }}\n\
+         {}{}{}wait_for finish\n",
+        signals.display(),
+        step(1, UNREADABLE),
+        step(2, READABLE),
+        step(3, UNREADABLE),
+    );
+    std::fs::write(scripts.join("forget.sh"), text).unwrap();
+    signals
+}
+
+#[tokio::test]
+async fn a_text_that_was_told_is_told_again_after_a_plan_that_reads() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep"),
+            normal("claude-1", "script:forget"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        true,
+    )
+    .await;
+    let signals = forget_script(&rig);
+    rig.start().await;
+    let (team, _tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+
+    step(&rig, &team, &signals, 1).await;
+    assert_eq!(told(&rig).len(), 1);
+
+    // A plan that reads drops the record of the task.
+    step(&rig, &team, &signals, 2).await;
+    assert_eq!(told(&rig).len(), 1);
+
+    // The very text that was told last, after the plan that read: told again, because its record is gone.
+    step(&rig, &team, &signals, 3).await;
+    assert_eq!(told(&rig).len(), 2);
+
+    std::fs::write(signals.join("finish"), "").unwrap();
+    rig.stop().await.unwrap();
+}
