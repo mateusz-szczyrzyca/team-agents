@@ -185,3 +185,18 @@ async fn the_header_names_the_columns_in_the_order_of_the_cells() -> Result<(), 
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_task_that_is_over_says_closed_in_its_row() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = home()?;
+    let (_, body) = get(&directory, "/worktrees").await?;
+    // The fixture's stopped member of the closed team: its task is over.
+    let row = row_of(&body, "task-20261111-193031-k3x9");
+    assert!(
+        row.contains("stopped (closed)"),
+        "a stopped task is over and says so in its row"
+    );
+    let running = row_of(&body, "task-20261111-193002-k3x9");
+    assert!(!running.contains("(closed)"), "a task that is not over does not say so");
+    Ok(())
+}
