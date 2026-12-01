@@ -62,7 +62,13 @@ impl Owner {
             return Ok(());
         }
         self.parts.state.set_human_messages_cursor(next);
-        self.save().await
+        // Lines for other readers move the cursor too, and the bus writes them all the time: the state is rewritten for
+        // the first cursor and for the messages that were sent, and the lines in between travel with the next save.
+        // A restart that loses them only reads those lines again.
+        if cursor.is_none() || !messages.is_empty() {
+            self.save().await?;
+        }
+        Ok(())
     }
 
     /// Sends the notification of one message to the human; a notice that cannot be made or sent is logged, and the
