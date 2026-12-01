@@ -458,21 +458,25 @@ async fn the_tasks_of_a_closed_team_are_not_listed() -> Result<(), Box<dyn Error
         .first()
         .map(|(_, member)| member.task().clone())
         .ok_or("no open task")?;
-    let closed_task = closed
+    let closed_tasks: Vec<TaskId> = closed
         .crew()
         .roster()
-        .first()
+        .into_iter()
         .map(|(_, member)| member.task().clone())
-        .ok_or("no closed task")?;
+        .chain(closed.reviewers().iter().map(|member| member.task().clone()))
+        .collect();
+    assert!(!closed_tasks.is_empty(), "the closed team has tasks to check");
 
     let (status, body) = get_in(directory.path(), "/tasks").await?;
 
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains(open_task.as_str()), "a task of an open team is listed");
-    assert!(
-        !body.contains(closed_task.as_str()),
-        "a task of a closed team is not listed"
-    );
+    for closed_task in &closed_tasks {
+        assert!(
+            !body.contains(closed_task.as_str()),
+            "every task of a closed team is not listed: {closed_task}"
+        );
+    }
     Ok(())
 }
 
