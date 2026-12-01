@@ -1019,6 +1019,9 @@ mod history_deadline_tests;
 mod daemon_log_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/human_messages.rs"]
+mod human_messages_tests;
+#[cfg(test)]
 #[path = "rounds/tests/itemless_work.rs"]
 mod itemless_work_tests;
 #[cfg(test)]

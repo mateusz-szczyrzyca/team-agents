@@ -30,6 +30,7 @@ mod history;
 #[cfg(test)]
 mod hold_tests;
 mod holds;
+mod human_messages;
 mod idle;
 mod investigation_delivery;
 #[cfg(test)]
@@ -675,6 +676,9 @@ pub(super) struct Owner {
     wake_counts: HashMap<TaskId, wakes::WakeCount>,
     /// What the log line of the run of a task that was woken says of the wake-up; read when the run starts.
     wake_notes: HashMap<TaskId, wakes::WakeNote>,
+    /// Whether the last look at the bus log for the messages to the human could not read it, so that a fault that lasts
+    /// is told once and not at every look.
+    human_log_unreadable: bool,
     /// The solo tasks the harness put a message on the bus for and has not woken for it yet. A solo team is not on the
     /// bus, so the bus cannot wake its task; the next look of the team wakes such a task when it waits and the bus still
     /// has unread messages for it. Kept in memory only: a message sent before a restart of the daemon does not wake a
@@ -910,6 +914,7 @@ impl Owner {
             request_checks: JoinSet::new(),
             request_checking: HashMap::new(),
             unreadable_requests: HashSet::new(),
+            human_log_unreadable: false,
             answered_requests: HashSet::new(),
             again: HashMap::new(),
             aborted_checks: HashSet::new(),

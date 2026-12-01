@@ -64,6 +64,7 @@ pub(super) fn from_v1(text: &str) -> Result<State, StateError> {
         escalations: super::Escalations::default(),
         pending_team_replaces: std::collections::BTreeSet::new(),
         pending_investigation_deliveries: std::collections::BTreeSet::new(),
+        human_messages_cursor: None,
     })?)
 }
 
