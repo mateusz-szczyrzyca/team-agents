@@ -711,6 +711,16 @@ impl Owner {
                 };
                 bus.send(&from, &to, &message).await.map(drop)
             }
+            BusJob::Chat { to, text } => {
+                let from: AgentName = BUS_SENDER.parse()?;
+                let to = Recipient::Member {
+                    agent: to.clone(),
+                    team: outbound.team.clone(),
+                };
+                bus.send(&from, &to, &Outgoing::Chat { text: text.clone() })
+                    .await
+                    .map(drop)
+            }
             BusJob::BusyHandOver { task, item } => {
                 let text = self.busy_handover_text(task, *item)?;
                 let from: AgentName = BUS_SENDER.parse()?;
@@ -2193,6 +2203,7 @@ impl Owner {
         end: &RunEnd,
         message: Option<&str>,
     ) -> Result<(), OwnerError> {
+        self.settle_share_answers(task, located, message)?;
         if let Some(found) = self.parts.state.find_task(task)
             && found.team.crew().coordinator().is_some()
         {

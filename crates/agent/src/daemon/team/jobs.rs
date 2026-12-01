@@ -22,6 +22,14 @@ pub(in crate::daemon) enum BusJob {
         /// What it is told.
         notice: BusNotice,
     },
+    /// Put a chat of the harness on the bus for a member of the team. The text is rendered when the job is made, so the
+    /// job is the same when it is tried again.
+    Chat {
+        /// The member that gets the chat.
+        to: AgentName,
+        /// The text of the chat.
+        text: String,
+    },
     /// Tell the whole team who holds an item after a busy hand-over.
     BusyHandOver {
         /// The task whose holder changed; its obligation is kept in the state until delivered.

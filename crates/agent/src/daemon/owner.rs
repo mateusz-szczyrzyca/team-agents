@@ -99,6 +99,7 @@ use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::local_time::Zone;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
+use agent_core::task_list::ShareId;
 
 use agent_core::protocol::{
     Client, Command, Event, EventKind, Failure, FailureKind, PlanStepSummary, Reply, RoundDetail, RoundTask, Target,
@@ -695,6 +696,12 @@ pub(super) struct Owner {
     solo_messages: BTreeSet<TaskId>,
     /// What is still to be done on the bus, oldest first: it is tried again at every look until it is done.
     outbox: VecDeque<Outbound>,
+    /// The shares whose member was asked for its answer file, which had no text: each share is asked once. In memory, so a
+    /// restart of the daemon asks again.
+    share_files_asked: Vec<ShareId>,
+    /// The shares whose answer a run's end recorded in the state and that no look has saved yet: the next look of the team
+    /// saves them.
+    share_answers_unsaved: Vec<ShareId>,
     /// The requests for workers that are being served, by the task of the worker.
     serving: HashMap<TaskId, Served>,
     /// Startup reconciliation fences worker dispatch while its bus operations wait to be retried.
@@ -882,6 +889,8 @@ impl Owner {
             wake_notes: HashMap::new(),
             solo_messages: BTreeSet::new(),
             outbox: VecDeque::new(),
+            share_files_asked: Vec::new(),
+            share_answers_unsaved: Vec::new(),
             serving: HashMap::new(),
             request_recovery: owned_request::RequestRecovery::Ready,
             pool_dispatch: Box::default(),
