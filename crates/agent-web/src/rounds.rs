@@ -266,13 +266,15 @@ pub(crate) async fn pull_links(home: &Home, state: &State, only: Option<&RoundId
 }
 
 /// Writes the pull request of a round: `PR #n`, a link to GitHub when `link` names its repository, with `(draft)`
-/// while it is a draft; `local only` when there is no pull request.
+/// while it is a draft, all in one `<span>` so that a phone card keeps the link and its mark in one value;
+/// `local only` when there is no pull request.
 fn pull_request_html(html: &mut Html, pr: Option<&PullRequest>, link: Option<&PullLink>) {
     let Some(pr) = pr else {
         html.raw("local only");
         return;
     };
     let label = format!("PR #{}", pr.number);
+    html.raw("<span>");
     match link.and_then(|link| link.repo.as_ref()) {
         Some(repo) => {
             let url = format!("https://github.com/{repo}/pull/{}", pr.number);
@@ -283,8 +285,9 @@ fn pull_request_html(html: &mut Html, pr: Option<&PullRequest>, link: Option<&Pu
         }
     }
     if matches!(link.map(|link| link.draft), Some(DraftPull::Open)) {
-        html.text(" (draft)");
+        html.raw(" (draft)");
     }
+    html.raw("</span>");
 }
 
 /// The pull request that delivers `round`: the one of the whole round, else the one of its split part.
