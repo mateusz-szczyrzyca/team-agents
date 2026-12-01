@@ -131,6 +131,8 @@ pub enum LogEvent {
     GithubCallFailed,
     /// A gate command cannot start or be recorded.
     GateCannotStart,
+    /// A gate finds a plan that cannot be read or parsed; a parser failure refuses the gate.
+    GatePlanUnreadable,
     /// A gate command exceeds its timeout and is killed.
     GateTimedOut,
     /// A gate runs on or leaves a dirty worktree or moves `HEAD`.
@@ -323,6 +325,7 @@ impl LogEvent {
             | Self::GithubCallFailed
             | Self::GithubStepWaiting
             | Self::GateCannotStart
+            | Self::GatePlanUnreadable
             | Self::GateTimedOut
             | Self::GateDirtyTree
             | Self::QuestionsFileInvalid

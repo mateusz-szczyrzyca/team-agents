@@ -34,6 +34,8 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+use super::owner::{GatePlanFileError as PlanFileError, try_read_plan};
+
 /// How many gates may wait for their turn; a gate asked for beyond that is refused.
 pub(super) const QUEUE: usize = 16;
 
@@ -252,7 +254,22 @@ impl GateError {
         };
         Failure {
             kind,
-            message: error_chain(self),
+            message: match self {
+                // The refusal already includes the parser text in the required repair instruction.
+                Self::PlanUnreadable { .. } => self.to_string(),
+                Self::Cancelled
+                | Self::Git { .. }
+                | Self::Start { .. }
+                | Self::Log { .. }
+                | Self::LogNumbers { .. }
+                | Self::Path { .. }
+                | Self::AgentPath { .. }
+                | Self::EnvName { .. }
+                | Self::GitAfter { .. }
+                | Self::Supervise { .. }
+                | Self::Clock(_)
+                | Self::Record { .. } => error_chain(self),
+            },
         }
     }
 }
@@ -380,6 +397,13 @@ impl Service {
                         error = %error_chain(&error),
                         "a gate was not run or not recorded"
                     );
+                } else if let GateError::PlanUnreadable { error } = &error {
+                    tracing::warn!(
+                        event = LogEvent::GatePlanUnreadable.as_str(),
+                        task = %task,
+                        error = %error,
+                        "a gate was refused because its plan does not parse"
+                    );
                 } else {
                     tracing::error!(
                         event = LogEvent::GateCannotStart.as_str(),
@@ -405,6 +429,22 @@ impl Service {
     async fn execute(&mut self, job: &GateJob) -> Result<GateRecord, GateError> {
         if job.cancel.is_cancelled() {
             return Err(GateError::Cancelled);
+        }
+        match try_read_plan(&job.worktree).await {
+            Ok(None | Some(_)) => {}
+            Err(PlanFileError::Parse { source, .. }) => {
+                return Err(GateError::PlanUnreadable { error: source });
+            }
+            Err(error @ PlanFileError::Read(_)) => {
+                // Only a parser failure refuses a gate; an I/O failure leaves the existing gate behavior intact.
+                tracing::warn!(
+                    event = LogEvent::GatePlanUnreadable.as_str(),
+                    task = %job.task,
+                    error = %error_chain(&error),
+                    path = %job.worktree.as_path().join(".agent/plan.md").display(),
+                    "the plan could not be read; the gate will run"
+                );
+            }
         }
         let started_at = Timestamp::now(&self.parts.clock);
         let before = inspect(&job.worktree)

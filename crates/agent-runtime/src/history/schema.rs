@@ -534,4 +534,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 45,
         sql: include_str!("045-split-refused-solo.sql"),
     },
+    Migration {
+        version: 46,
+        sql: include_str!("046-gate-plan-unreadable.sql"),
+    },
 ];
