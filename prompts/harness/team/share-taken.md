@@ -1,0 +1,1 @@
+Share {{share}} of your item was given to {{member}}, which answers it in its own task directory. Nothing is asked of you: go on with your item. The answer of {{member}} is passed to you when it is in.
