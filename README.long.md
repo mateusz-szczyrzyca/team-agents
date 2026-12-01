@@ -433,6 +433,8 @@ when the next step is not an error, and `pending` when nothing followed. A run w
 The agent name links to `/model/<name>` and the time to `/task/<task>#actions`. The block is also at
 `/fragment/current-actions`, and it is refreshed when the event stream is added. A home with no open team is not
 read from the history, so the page creates no `history.db-wal` or `history.db-shm` file.
+If the history cannot be read (a missing, damaged or newer `history.db`, or a stopped read), the block shows
+the line `history unavailable` with the reason of the failure under it, and the rest of the page still loads.
 
 `/teams` lists every team of the state: whether it is open or closed and the status of its busiest member, the counts of
 its items by status, its newest open round, its members and when it was created. A team is `closed` when all its items are done and every member is done, stopped or failed; a
