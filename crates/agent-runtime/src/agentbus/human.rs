@@ -3,6 +3,7 @@
 //! The log is read the way [`super::latest`] reads it: without a lock, changing nothing. The caller keeps the cursor,
 //! the byte after the last complete line it has read, and passes it back at the next look.
 
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 
 /// The file of the bus that holds the messages, one JSON object a line.
@@ -51,11 +52,100 @@ pub enum HumanMessagesError {
 ///
 /// # Errors
 /// [`HumanMessagesError::Read`] when the log cannot be opened, measured or read.
-pub fn messages_to_human(_bus_dir: &Path, _cursor: u64) -> Result<HumanMessages, HumanMessagesError> {
+pub fn messages_to_human(bus_dir: &Path, cursor: u64) -> Result<HumanMessages, HumanMessagesError> {
+    let path = bus_dir.join(LOG_FILE);
+    let read = |source| HumanMessagesError::Read {
+        path: path.clone(),
+        source,
+    };
+    let mut file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(HumanMessages {
+                messages: Vec::new(),
+                cursor,
+            });
+        }
+        Err(source) => return Err(read(source)),
+    };
+    let len = file.metadata().map_err(read)?.len();
+    if cursor > len {
+        // The log was cut or replaced after the last look: the messages it holds now were not read before, and the
+        // cursor follows the log from its end, so that the next look reads what is written after this one.
+        tracing::warn!(
+            path = ?path,
+            cursor,
+            len,
+            "the bus log is shorter than the cursor of the messages for the human"
+        );
+        return Ok(HumanMessages {
+            messages: Vec::new(),
+            cursor: len,
+        });
+    }
+    file.seek(std::io::SeekFrom::Start(cursor)).map_err(read)?;
+    let mut bytes = Vec::new();
+    file.take(len.saturating_sub(cursor))
+        .read_to_end(&mut bytes)
+        .map_err(read)?;
+    let mut messages = Vec::new();
+    let mut consumed: u64 = 0;
+    // A piece without its line break is the last line, being written: it is not read, and the cursor stays before it.
+    for piece in bytes.split_inclusive(|byte| *byte == b'\n') {
+        let Some(body) = piece.strip_suffix(b"\n") else {
+            break;
+        };
+        let line_at = cursor.saturating_add(consumed);
+        consumed = consumed.saturating_add(piece_len(piece));
+        if body.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        match serde_json::from_slice::<Line>(body) {
+            Ok(line) if line.to == HUMAN => messages.push(HumanMessage {
+                from: line.from,
+                team: line.team,
+                text: line.text,
+                at: line.ts,
+            }),
+            Ok(_) => {}
+            Err(source) => tracing::warn!(
+                path = ?path,
+                offset = line_at,
+                error = %source,
+                "a line of the bus log is not a message: it is skipped"
+            ),
+        }
+    }
     Ok(HumanMessages {
-        messages: Vec::new(),
-        cursor: 0,
+        messages,
+        cursor: cursor.saturating_add(consumed),
     })
+}
+
+/// The recipient the bus writes for the human.
+const HUMAN: &str = "human";
+
+/// A line of the log, as far as the messages for the human need it: the rest of the message is not read.
+#[derive(serde::Deserialize)]
+struct Line {
+    /// The sender.
+    from: String,
+    /// The recipient.
+    to: String,
+    /// The team the message is bound to; absent in the messages that are not bound to one.
+    #[serde(default)]
+    team: String,
+    /// The text of the message.
+    text: String,
+    /// The local time the bus recorded.
+    #[serde(default)]
+    ts: String,
+}
+
+/// The length of a piece of the log as a cursor counts it. A length in memory is never above `u64::MAX` on the
+/// targets the daemon runs on, so the saturation only keeps the arithmetic total.
+fn piece_len(piece: &[u8]) -> u64 {
+    u64::try_from(piece.len()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
