@@ -66,11 +66,12 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
         .map(|team| team.id().clone())
         .collect();
     let path = home.history_file();
-    // SQLite is read off the async runtime. The history is optional: a failed read or worker shows a line, not an error page.
-    let Ok(Ok(mut rows)) = tokio::task::spawn_blocking(move || read_rows(&path, &teams)).await else {
-        let mut html = open();
-        html.raw("<p>history unavailable</p></section>");
-        return html.finish();
+    // SQLite is read off the async runtime. The history is optional: a failed read or a stopped worker shows its
+    // reason on a line, not an error page.
+    let mut rows = match tokio::task::spawn_blocking(move || read_rows(&path, &teams)).await {
+        Ok(Ok(rows)) => rows,
+        Ok(Err(error)) => return unavailable(&error.to_string()),
+        Err(error) => return unavailable(&error.to_string()),
     };
     for row in &mut rows {
         row.item = item_of(state, &row.start);
@@ -180,6 +181,16 @@ fn open() -> Html {
     let mut html = Html::new();
     html.raw("<section id=\"current-actions\" hx-get=\"/fragment/current-actions\" hx-trigger=\"sse:tick\" hx-swap=\"outerHTML\"><h2>Current model actions</h2><ul>");
     html
+}
+
+/// The section when the history cannot be read: the list opened by [`open`] is closed before the line, and the line
+/// carries the reason of the failure as text.
+fn unavailable(reason: &str) -> Markup {
+    let mut html = open();
+    html.raw("</ul><p>history unavailable</p><p data-reason>")
+        .text(reason)
+        .raw("</p></section>");
+    html.finish()
 }
 
 /// A link whose text and address are escaped.
