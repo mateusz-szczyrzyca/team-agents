@@ -14,12 +14,28 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### New features
 - [agent-web] The dashboard has a Bus logs page (`/bus-logs`): the bus messages of the teams that are not closed and the agentbus log records, newest first, 200 a page; `?team=<id>` keeps one team. Times are shown in the machine's zone, teams link to their page and members to their model page, long messages wrap, and only the last 8 MiB of each file is read. A bus file that cannot be read is one error line above the lists.
 
+## agent-core 0.194.0 — 01.12.2026 — PR #503
+
+### Bug fixes
+- [agent-core] A coordinator told that a member reported DONE now merges the member's branch into its own: the team rules no longer read as forbidding it, so the member's item is published instead of the coordinator being sent back with "the branch has no commit of its own".
+
+## agent 0.203.0 · agent-core 0.193.0 · agent-runtime 0.160.0 — 01.12.2026 — PR #487
+
+### New features
+- [agent] [agent-core] A team's item can have shares: an indented `Share:` line under the item in the task list is a part of the item's work that a free member does. The daemon gives each share to a free member of the team, tells the member the share, the item and the file `share-<item>-<n>.md` it writes its answer to, and tells the holder of the item who does it. A member is reminded once after one period without an answer; a share that is not answered after two periods, or that no free member takes in one period, goes back to the holder. The answers themselves are not read yet. See [Shares of an item](README.long.md#shares-of-an-item).
+
+- [agent] [agent-runtime] **Action:** the history database moves to version 47 by itself, and an older version of the daemon refuses a database of version 47: do not start an older version on this `AGENTS_HOME`. The daemon's log records the share steps: `share_given`, `share_reminded` and `share_dropped` at `info`, `share_returned` at `warn`, keeping the log IDs.
+
+### Configuration
+- [agent-core] changed: `[limits] share_answer_minutes` (default `60`, `0` gives no deadline) is read by the daemon now: the minutes a member has to answer a share, after which the share is reminded (one period) and returned to the holder (two periods).
+
 ## agent-web 0.115.0 — 01.12.2026 — PR #483
 
 ### New features
 - [agent-web] The dashboard has a Models page (`/models`) listing every configured agent and investigator, the ones running now first, with CLI, model, tier, account, the task each works on now and its account's limits line. `/model/<name>` shows one agent's configuration without its arguments or any environment value, its account, its shifts and its last 20 tasks. An unknown name is a 404.
 - [agent-web] The questions page `/questions` lists the questions files of the teams: unanswered ones first, newest first, then the answered ones. A file shows its task, team, number, time and status, and its text, open when it is unanswered.
-- [agent-web] The Questions entry of the menu has a red badge with the number of unanswered questions files; it is hidden at zero and is read when a page loads; it will update on its own when the live stream of a later item arrives.
+- [agent-web] The Questions entry of the menu has a red badge with the number of unanswered questions files; it is hidden at zero and is read when a page loads (it does not update on an open page).
+
 ## agent 0.202.0 · agent-core 0.192.0 — 01.12.2026 — PR #499
 
 ### Bug fixes

@@ -538,4 +538,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 46,
         sql: include_str!("046-gate-plan-unreadable.sql"),
     },
+    Migration {
+        version: 47,
+        sql: include_str!("047-share-events.sql"),
+    },
 ];

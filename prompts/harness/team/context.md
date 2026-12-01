@@ -10,6 +10,8 @@ You work in the team `{{team}}`.
 - One exception to the two rules above: a message of the harness that begins `# WORK OF A MEMBER THAT IS GONE` or
   `# A FAILED MEMBER HAS WORK YOUR BRANCH LACKS` gives you the work of a member whose task is stopped or failed. The
   worktree and the branch it names are then yours to use too: you may commit there, as the message says.
+- Reading the branch of another task is not changing it: when you are told that a member reported DONE, merge the
+  branch it names into yours, as told.
 - You talk to the others through the `agentbus` tools of your CLI (`team_status`, `read_messages`, `send_message`,
   `board_list`, `delegate`, ...). Call them as tools, never as shell commands. If you cannot call them, do not work alone:
   end your turn with `STATUS: FAILED` and say that the agentbus tools were not available.

@@ -837,6 +837,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
 
         // warn (15)
         for variant in [
+            LogEvent::ShareReturned,
             LogEvent::RunNoToolFailed,
             LogEvent::CliOutputUnreadable,
             LogEvent::RunEndedWithoutStatus,
@@ -877,6 +878,9 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::ShiftNoFreeAgent,
             LogEvent::TeamChanged,
             LogEvent::MembersTraded,
+            LogEvent::ShareGiven,
+            LogEvent::ShareReminded,
+            LogEvent::ShareDropped,
             LogEvent::SplitRefusedSolo,
             LogEvent::PlanUnreadableTold,
             LogEvent::ItemlessWorkUnpublished,
@@ -1528,6 +1532,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     super::serena_reminder_tests::record_serena_reminded(&mut observed).await;
     crate::daemon::owner::commit_reminder::tests::record_commit_events(&mut observed).await;
     crate::daemon::owner::context_reminder::tests::record_context_reminded(&mut observed).await;
+    super::shares_tests::record_share_events(&mut observed).await;
     crate::daemon::owner::commit_reminder::tests::record_commit_cut(&mut observed).await;
     crate::daemon::owner::teams::tests::worker_wait::record_worker_wait_returned(&mut observed).await;
     crate::daemon::owner::worker_result::tests::record_worker_request_ended(&mut observed).await;
@@ -1538,6 +1543,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     super::investigations_tests::record_investigation_events(&mut observed).await;
     super::investigations_tests::record_investigation_failure_events(&mut observed).await;
     super::merge_conflict_tests::record_merge_conflict_investigated(&mut observed).await;
+    super::shares_tests::record_share_events(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(
