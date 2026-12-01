@@ -585,13 +585,18 @@ fn read_cpu() -> Result<CpuTimes, ReadError> {
     proc_reading("/proc/stat", parse_cpu_stat)
 }
 
+/// The size and the space a user can still write (`f_bavail`, not the root's `f_bfree`) that `stat` reports.
+fn usage_of(stat: &rustix::fs::StatVfs) -> Usage {
+    Usage::Known {
+        total: stat.f_blocks.saturating_mul(stat.f_frsize),
+        free: stat.f_bavail.saturating_mul(stat.f_frsize),
+    }
+}
+
 /// The size and free space of the file system at `mount`.
 fn usage(mount: &Mount) -> Usage {
     match rustix::fs::statvfs(&mount.point) {
-        Ok(stat) => Usage::Known {
-            total: stat.f_blocks.saturating_mul(stat.f_frsize),
-            free: stat.f_bavail.saturating_mul(stat.f_frsize),
-        },
+        Ok(stat) => usage_of(&stat),
         // A mount the dashboard may not read is shown as `unreadable`; that is the page's answer, not a lost error.
         Err(_unreadable) => Usage::Unreadable,
     }

@@ -398,3 +398,27 @@ fn the_markup_says_why_the_home_cannot_be_measured() {
     );
     assert!(html.contains("cannot be measured: a file cannot be read"), "{html}");
 }
+
+#[test]
+fn the_free_space_is_what_a_user_can_write_in_fragment_size_units() {
+    let stat = rustix::fs::StatVfs {
+        f_bsize: 4096,
+        f_frsize: 1024,
+        f_blocks: 1000,
+        f_bfree: 300,
+        f_bavail: 200,
+        f_files: 0,
+        f_ffree: 0,
+        f_favail: 0,
+        f_fsid: 0,
+        f_flag: rustix::fs::StatVfsMountFlags::empty(),
+        f_namemax: 255,
+    };
+    assert_eq!(
+        super::usage_of(&stat),
+        Usage::Known {
+            total: 1_024_000,
+            free: 204_800
+        }
+    );
+}
