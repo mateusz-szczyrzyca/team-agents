@@ -120,6 +120,25 @@ async fn step(rig: &Rig, team: &TeamId, signals: &std::path::Path, number: usize
     .await;
 }
 
+/// Produces the event through the real checkpoint of a member whose plan does not read, with its level and ids checked,
+/// and records it in `observed` for the log-coverage tests.
+pub(super) async fn record_plan_unreadable_told(observed: &mut std::collections::BTreeSet<LogEvent>) {
+    let mut rig = team_rig().await;
+    let signals = plan_script(&rig);
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+    step(&rig, &team, &signals, 1).await;
+    std::fs::write(signals.join("finish"), "").unwrap();
+    rig.stop().await.unwrap();
+    let records = records(&rig, LogEvent::PlanUnreadableTold);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].level(), LogEvent::PlanUnreadableTold.level());
+    assert_eq!(records[0].task(), Some(&tasks[1]));
+    observed.insert(LogEvent::PlanUnreadableTold);
+}
+
 #[tokio::test]
 async fn a_member_is_told_once_for_each_text_of_its_plan_that_does_not_read() {
     let mut rig = team_rig().await;
