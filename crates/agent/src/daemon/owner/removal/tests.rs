@@ -911,6 +911,36 @@ async fn removal_discards_task_caches_and_preserves_the_other_teams_entries() {
 }
 
 #[tokio::test]
+async fn removal_drops_what_was_told_about_the_split_of_its_solo_tasks_only() {
+    let state = two_teams();
+    let daemon = Daemon::new(&state, None);
+    let checkout = checkout();
+    make_team_files(&daemon, checkout.path(), &state, 1);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let item: agent_core::ids::ItemId = "1.1".parse().unwrap();
+    for number in 1..=4 {
+        assert!(owner.solo_splits.note(&task(number), item));
+    }
+
+    owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    let told: Vec<bool> = (1..=4)
+        .map(|number| owner.solo_splits.is_told(&task(number), item))
+        .collect();
+    assert_eq!(told, vec![false, false, true, true]);
+}
+
+#[tokio::test]
 async fn mixed_git_and_plain_worktrees_are_removed() {
     let state = pair_state();
     let daemon = Daemon::new(&state, None);
