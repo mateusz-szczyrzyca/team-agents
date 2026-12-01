@@ -34,6 +34,9 @@ use crate::state::CommitId;
 
 pub mod commits;
 pub mod markers;
+pub mod versions;
+
+pub use versions::{CrateVersion, DirVersions};
 
 /// What a subject starts with when its commit is the first half of a test-first cycle.
 pub(crate) const RED_PREFIX: &str = "RED:";
@@ -207,6 +210,20 @@ pub enum Issue {
         /// How many lines of the file have one.
         count: u32,
     },
+    /// The round changes the code of a versioned directory and does not raise its version by one minor.
+    VersionNotRaised {
+        /// The directory.
+        dir: RepoPath,
+        /// Its version at the merge base.
+        base: CrateVersion,
+        /// Its version at the head.
+        head: CrateVersion,
+    },
+    /// The round changes a version of a directory and nothing else in it but tests.
+    VersionRaisedWithoutChange {
+        /// The directory.
+        dir: RepoPath,
+    },
 }
 
 /// What was done to an existing test file.
@@ -302,6 +319,10 @@ pub enum IssueKind {
     NoTests,
     /// Each marker kind has its own question.
     Marker(markers::Marker),
+    /// A version that code changes did not raise.
+    VersionNotRaised,
+    /// A version raised with no change to raise it for.
+    VersionRaisedWithoutChange,
 }
 
 impl Issue {
@@ -315,7 +336,10 @@ impl Issue {
             Self::TestChanged { path, .. } | Self::ProtectedChanged { path, .. } | Self::RedTestEdited { path, .. } => {
                 path
             }
-            Self::NoTests | Self::Marker { .. } => return None,
+            Self::NoTests
+            | Self::Marker { .. }
+            | Self::VersionNotRaised { .. }
+            | Self::VersionRaisedWithoutChange { .. } => return None,
         };
         allowances.iter().find(|allowance| allowance.matches(path))
     }
@@ -329,6 +353,8 @@ impl Issue {
             Self::RedTestEdited { .. } => IssueKind::RedTestEdited,
             Self::NoTests => IssueKind::NoTests,
             Self::Marker { marker, .. } => IssueKind::Marker(*marker),
+            Self::VersionNotRaised { .. } => IssueKind::VersionNotRaised,
+            Self::VersionRaisedWithoutChange { .. } => IssueKind::VersionRaisedWithoutChange,
         }
     }
 
@@ -337,7 +363,11 @@ impl Issue {
     pub const fn judge(&self) -> Judge {
         match self {
             Self::TestChanged { .. } | Self::ProtectedChanged { .. } => Judge::Human,
-            Self::RedTestEdited { .. } | Self::NoTests | Self::Marker { .. } => Judge::Team,
+            Self::RedTestEdited { .. }
+            | Self::NoTests
+            | Self::Marker { .. }
+            | Self::VersionNotRaised { .. }
+            | Self::VersionRaisedWithoutChange { .. } => Judge::Team,
         }
     }
 
@@ -349,6 +379,7 @@ impl Issue {
             | Self::ProtectedChanged { path, .. }
             | Self::RedTestEdited { path, .. }
             | Self::Marker { path, .. } => Subject::Path(path.clone()),
+            Self::VersionNotRaised { dir, .. } | Self::VersionRaisedWithoutChange { dir } => Subject::Path(dir.clone()),
             Self::NoTests => Subject::NoTests,
         }
     }

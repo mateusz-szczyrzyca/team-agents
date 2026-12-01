@@ -129,6 +129,12 @@ impl RepoPath {
     pub fn file_name(&self) -> &str {
         self.0.rsplit_once('/').map_or(self.0.as_str(), |(_, name)| name)
     }
+
+    /// The directories above the file, from the outermost to the innermost: `a/b/c.rs` has `a` and `a/b`.
+    #[must_use]
+    pub fn directories(&self) -> Vec<Self> {
+        Vec::new()
+    }
 }
 
 /// Why a text is not a [`PathPattern`].

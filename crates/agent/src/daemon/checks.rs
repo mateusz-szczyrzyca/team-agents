@@ -103,7 +103,9 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
                 .with("red", short(red))?
                 .with("edit", short(edit))?,
         ),
-        Issue::NoTests => (ChecksPrompt::IssueNoTests, Variables::new()),
+        Issue::NoTests | Issue::VersionNotRaised { .. } | Issue::VersionRaisedWithoutChange { .. } => {
+            (ChecksPrompt::IssueNoTests, Variables::new())
+        }
         Issue::Marker {
             path,
             marker,

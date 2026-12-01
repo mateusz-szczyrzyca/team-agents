@@ -337,6 +337,9 @@ pub struct RepoConfig {
     /// Whether the early refusal of a commit that changes a frozen test is on for this repository: the key
     /// `commit_guard` of `[repos.NAME.checks]`, on by default.
     pub commit_guard: CommitGuard,
+    /// The directories whose version a round that changes their code must raise by one minor: the key `versioned_dirs`
+    /// of `[repos.NAME.checks]`, a list of glob patterns; empty (the default) switches the rule off.
+    pub versioned_dirs: PathPatterns,
 }
 
 /// What `[repos.NAME]` says in the file: [`RepoConfig`] before the switch of the table `checks` is told apart from its
@@ -368,6 +371,8 @@ struct RawChecks {
     protected_paths: PathPatterns,
     /// See [`RepoConfig::commit_guard`].
     commit_guard: CommitGuard,
+    /// See [`RepoConfig::versioned_dirs`].
+    versioned_dirs: PathPatterns,
 }
 
 impl Default for RawChecks {
@@ -382,6 +387,7 @@ impl Default for RawChecks {
             code_paths,
             protected_paths,
             commit_guard: CommitGuard::default(),
+            versioned_dirs: PathPatterns::default(),
         }
     }
 }
@@ -392,6 +398,10 @@ impl From<RawRepoConfig> for RepoConfig {
             .checks
             .as_ref()
             .map_or_else(CommitGuard::default, |checks| checks.commit_guard);
+        let versioned_dirs = raw
+            .checks
+            .as_ref()
+            .map_or_else(PathPatterns::default, |checks| checks.versioned_dirs.clone());
         Self {
             base_branch: raw.base_branch,
             gate: raw.gate,
@@ -402,6 +412,7 @@ impl From<RawRepoConfig> for RepoConfig {
                 protected_paths: checks.protected_paths,
             }),
             commit_guard,
+            versioned_dirs,
         }
     }
 }
