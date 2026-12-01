@@ -296,24 +296,37 @@ impl SizeCache {
     /// Whether the measurement of `path` must be started at `now`: no slot yet, or the slot started
     /// [`REFRESH_EVERY`] or more ago.
     pub(crate) fn needs_measure(&self, path: &Path, now: Instant) -> bool {
-        let _ = (path, now);
-        true
+        let slots = self.slots();
+        match slots.get(path) {
+            None => true,
+            Some(slot) => now.saturating_duration_since(slot.started) >= REFRESH_EVERY,
+        }
     }
 
-    /// Records that the measurement of `path` started at `now`.
+    /// Records that the measurement of `path` started at `now`; the slot keeps its last outcome until the new one
+    /// is stored.
     pub(crate) fn begin(&self, path: &Path, now: Instant) {
-        let _ = (path, now);
+        let mut slots = self.slots();
+        let measured = slots.get(path).and_then(|slot| slot.measured.clone());
+        slots.insert(path.to_owned(), Slot { started: now, measured });
     }
 
     /// Stores the outcome of the measurement of `path`; `None` when it failed.
     pub(crate) fn finish(&self, path: &Path, measured: Option<Measured>) {
-        let _ = (path, measured);
+        let mut slots = self.slots();
+        let started = slots.get(path).map_or_else(Instant::now, |slot| slot.started);
+        slots.insert(path.to_owned(), Slot { started, measured });
     }
 
     /// The last outcome stored for `path`, if any.
     pub(crate) fn get(&self, path: &Path) -> Option<Measured> {
-        let _ = path;
-        None
+        self.slots().get(path).and_then(|slot| slot.measured.clone())
+    }
+
+    /// The map of slots. A poisoned lock is recovered: the map holds only finished copies of values, so a panic
+    /// elsewhere cannot leave it half-written.
+    fn slots(&self) -> std::sync::MutexGuard<'_, BTreeMap<PathBuf, Slot>> {
+        self.slots.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
