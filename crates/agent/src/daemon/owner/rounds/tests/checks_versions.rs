@@ -127,3 +127,37 @@ async fn a_round_that_raises_a_version_and_changes_only_tests_goes_back_to_the_t
     assert!(back.contains("`crates/a`"), "{back}");
     assert!(back.contains("nothing else in it but tests"), "{back}");
 }
+
+#[tokio::test]
+async fn a_round_behind_a_main_that_raised_the_version_is_told_the_version_after_mains() {
+    let mut rig = versioned_rig("script:main-raises,script:raise-again").await;
+    // While the round runs, another pull request raises the crate on `main` to 0.6.0; the round raises its merge base's
+    // 0.5.3 to the same 0.6.0, a version `main` already has.
+    script(
+        &rig,
+        "main-raises",
+        "tmp=$(mktemp -d)\ngit clone -q \"$(git remote get-url origin)\" \"$tmp/main\"\n\
+         (cd \"$tmp/main\" && sed -i 's/0.5.3/0.6.0/' crates/a/Cargo.toml && git add -A && commit -m 'Main raises' \
+         && git push -q origin main)\n\
+         mkdir -p crates/a/src crates/a/tests\necho 'fn a() {}' > crates/a/src/lib.txt\necho case > crates/a/tests/t.txt\n\
+         sed -i 's/0.5.3/0.6.0/' crates/a/Cargo.toml\ngit add crates/a\ncommit -m 'Add code, its test and the version'\n",
+    );
+    script(
+        &rig,
+        "raise-again",
+        "sed -i 's/0.6.0/0.7.0/' crates/a/Cargo.toml\ngit add crates/a/Cargo.toml\ncommit -m 'Raise above main'\n",
+    );
+    rig.start().await;
+
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let back = rig.prompt(&tasks[0], 2).await;
+    reviews_asked(&rig).await;
+    rig.stop().await.unwrap();
+
+    assert!(
+        back.contains("THE ROUND IS NOT READY FOR ITS REVIEW (pull request #1, check 1)"),
+        "{back}"
+    );
+    assert!(back.contains("`crates/a`"), "{back}");
+    assert!(back.contains("0.7.0"), "{back}");
+}

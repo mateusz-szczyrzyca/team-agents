@@ -13,7 +13,7 @@ use agent_core::protocol::TeamSummary;
 use agent_core::state::{Activity, ActivityEnd, ActivityOutcome, RoundLife};
 
 use super::clock_of;
-use super::reviewer::{Place, ordinal, ordinal_text, placed, stopped};
+use super::reviewer::{Place, idle, ordinal, ordinal_text, placed, stopped};
 
 /// How many activities of an investigator the view shows.
 const SHOWN: usize = 2;
@@ -74,9 +74,19 @@ impl<'a> Shown<'a> {
         )
     }
 
-    /// What the activity did or does: what it is doing, when it was done and what, or when it stopped without its
+    /// What the activity did or does: the status of its task when that task does not run although the activity goes on,
+    /// what it is doing, when it was done and what, or when it stopped without its
     /// report and why, in the words of a reviewer's line.
     fn state(&self, zone: Zone) -> String {
+        let idle_task = self
+            .team
+            .members
+            .iter()
+            .find(|member| member.task == *self.activity.task())
+            .and_then(|member| idle(member.status));
+        if let (ActivityOutcome::Working, Some(word)) = (self.activity.outcome(), idle_task) {
+            return word.to_owned();
+        }
         match self.activity.outcome() {
             ActivityOutcome::Working => match self.activity.request().kind() {
                 ActivityKind::Reviewer => format!("working, {} review", self.review()),

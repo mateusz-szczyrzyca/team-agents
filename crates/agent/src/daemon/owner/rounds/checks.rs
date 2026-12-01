@@ -14,7 +14,8 @@ use std::collections::BTreeMap;
 use agent_core::decide::checks::commits::{self, CommitFinding, Said, Settled};
 use agent_core::decide::checks::versions;
 use agent_core::decide::checks::{
-    DirVersions, FileChange, Issue, Judge, RoundFacts, Subject, UnchangedLine, allowance_holds, assess_near, markers,
+    DirVersions, FileChange, Issue, Judge, RoundFacts, Subject, TargetVersion, UnchangedLine, allowance_holds,
+    assess_near, markers,
 };
 use agent_core::decide::disclosure::{test_fix_section, with_section};
 use agent_core::decide::round::{AskReason, Checking, ChecksPolicy, ChecksStep, CommitsLeft};
@@ -456,7 +457,7 @@ impl Owner {
         let base = self.base_branch(&lead.repo)?;
         git.fetch(&base).await?;
         let merge_base = git
-            .merge_base(&Revision::RemoteBranch(base), &Revision::Commit(tip.clone()))
+            .merge_base(&Revision::RemoteBranch(base.clone()), &Revision::Commit(tip.clone()))
             .await?;
         let mut facts = git.round_facts(&merge_base, tip, description).await?;
         // The harness lists the `TEST-FIX:` commits in the description itself (see `disclosed`): the round is judged with
@@ -483,11 +484,13 @@ impl Owner {
             })?;
         let candidates = versions::version_candidates(&versioned, &facts.files);
         let versions = git.crate_versions(&merge_base, tip, &candidates).await?;
+        let target = git.target_versions(&Revision::RemoteBranch(base), &candidates).await?;
         Ok(Gathered {
             facts,
             unchanged,
             versioned,
             versions,
+            target,
         })
     }
 
@@ -671,6 +674,8 @@ struct Gathered {
     versioned: PathPatterns,
     /// The versions that the directories of the round had at the merge base and have at its head.
     versions: Vec<DirVersions>,
+    /// The versions that the same directories have at the tip of the target branch, which may have raised them since.
+    target: Vec<TargetVersion>,
 }
 
 /// What the checks find in a round, told apart by whom they wait for.
@@ -705,11 +710,12 @@ fn judge(
     allowances: &[agent_core::task_allowance::TaskAllowance],
 ) -> Assessed {
     let mut found = commits::split(assess_near(rules, &gathered.facts, &gathered.unchanged, &[]));
-    found.rest.extend(versions::version_issues(
+    found.rest.extend(versions::version_issues_against_target(
         &gathered.versioned,
         rules,
         &gathered.facts.files,
         &gathered.versions,
+        &gathered.target,
     ));
     let human_only = record.human_only_of(items);
     let allowed_for_all: Vec<Subject> = record

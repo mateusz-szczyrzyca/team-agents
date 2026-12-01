@@ -9,11 +9,35 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.198.0 · agent-core 0.190.0 · agent-runtime 0.158.0 — 01.12.2026 — PR #492
+## agent 0.201.0 · agent-core 0.191.0 · agent-runtime 0.159.0 — 01.12.2026 — PR #492
 
 ### Bug fixes
 - [agent] [agent-core] `agent gate` now refuses a task whose `.agent/plan.md` cannot parse, including a solo task, and gives the parser's line and reason. Fix the plan and run the gate again; the previous gate result is kept.
 - [agent-runtime] History version 46 records `gate_plan_unreadable` warnings while preserving existing history. Older daemons refuse the upgraded history.
+
+## agent 0.200.0 — 01.12.2026 — PR #497
+
+### Bug fixes
+- [agent] `agent status` no longer says `working` for a reviewer whose task is paused (for example by a quota), failed or stopped: its line, and its line in `agent status --investigators`, now say `paused`, `failed` or `stopped`.
+- [agent] A queued task whose account is held at its `hold_at` no longer says `queued` (or `working` for a reviewer): it says `paused due to second-openai's 5h hold until 18:56`.
+
+## agent-web 0.114.0 — 01.12.2026 — PR #493
+
+### New features
+- [agent-web] The dashboard has a page `/worktrees`: every worktree under the worktrees directory and every worktree the state names, with its task, agent, team, branch, last commit, last change, size on disk and whether the task is closed. A directory no task names is marked `orphan`. Running tasks come first.
+- [agent-web] Sizes and times on `/worktrees` are measured in the background, one directory after another and at most every five minutes, and cached; the page shows the cached size and its age, `measuring` until the first measurement is there, and the kind of failure when a measurement fails. A file that disappears during a measurement is not counted, and git has a time limit of 30 s.
+
+## agent 0.199.0 — 01.12.2026 — PR #496
+
+### Bug fixes
+- [agent] A daemon start no longer logs a false `bus_down` warning for every open solo team.
+
+## agent 0.198.0 · agent-core 0.190.0 · agent-runtime 0.158.0 — 01.12.2026 — PR #495
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A round whose branch is behind a `main` that already raised a crate's version is no
+  longer told to use a version `main` has: the version is raised from the newer of the branch's starting point and
+  `main`'s tip (`main` at `0.6.0` → the round needs `0.7.0`).
 
 ## agent-runtime 0.157.0 · agent-web 0.113.0 — 01.12.2026 — PR #486
 

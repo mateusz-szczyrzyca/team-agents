@@ -19,7 +19,8 @@ pub(super) fn is_trade(team: &Team, from: &AgentName, to: &AgentName) -> bool {
 }
 
 impl Owner {
-    /// Trades only exact crossed pairs, leaving all other bus differences alone.
+    /// Trades only exact crossed pairs, leaving all other bus differences alone. A solo team is never on the bus, so it
+    /// has nothing to trade and the bus is not asked about it.
     ///
     /// # Errors
     /// Returns the bus error when reading a team or trading one of its pairs fails.
@@ -30,6 +31,9 @@ impl Owner {
         let Some(team) = self.parts.state.team(team_id) else {
             return Ok(());
         };
+        if team.crew().coordinator().is_none() {
+            return Ok(());
+        }
         let on_bus = self.parts.bus.team_get(team_id).await?;
         let daemon = team
             .crew()
