@@ -334,3 +334,18 @@ fn socket_and_hand_saved_checks_reject_invalid_verdicts_without_applying_them() 
         );
     }
 }
+
+#[test]
+fn a_file_that_ends_with_the_marker_word_without_its_stars_is_told_not_awaited() {
+    let written = format!(
+        "{}\nANSWERED\n",
+        ASKED
+            .replacen("**Verdict:**\n", "**Verdict:** ok\n", 1)
+            .replacen("**Verdict:**\n", "**Verdict:** disk\n", 1)
+    );
+
+    assert_eq!(
+        judge(&QuestionsFile::parse(&written).unwrap()),
+        Judgement::MarkerWithoutStars
+    );
+}
