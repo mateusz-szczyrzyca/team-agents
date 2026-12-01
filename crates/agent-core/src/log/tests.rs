@@ -144,6 +144,11 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (HistoryRecordIncomplete, "history_record_incomplete", LogLevel::Warn),
         (LogEvent::TeamChanged, "team_changed", LogLevel::Info),
         (LogEvent::MembersTraded, "members_traded", LogLevel::Info),
+        (
+            LogEvent::ItemlessWorkUnpublished,
+            "itemless_work_unpublished",
+            LogLevel::Warn,
+        ),
         (LogEvent::TeamRemoved, "team_removed", LogLevel::Info),
         (LogEvent::RoundChanged, "round_changed", LogLevel::Info),
         (LogEvent::DeliveryClosed, "delivery_closed", LogLevel::Warn),
