@@ -37,9 +37,10 @@ enum MessageError {
 struct Details {
     /// The text of the share, as the task list has it.
     text: String,
-    /// The member that holds the item the share belongs to.
-    holder: AgentName,
-    /// The task of the holder; `None` when the team has no member of that name, which the messages then leave out.
+    /// The member that works on the item the share belongs to; `None` once the item has left progress, when nobody
+    /// holds it and the messages to the holder are left out.
+    holder: Option<AgentName>,
+    /// The task of the holder; `None` when there is no holder, or the team has no member of that name.
     holder_task: Option<TaskId>,
 }
 
@@ -116,6 +117,10 @@ impl Owner {
         look: &mut Look,
     ) -> Result<(), OwnerError> {
         let details = self.share_details(team, id)?;
+        // A waiting share of an item with no holder is left as it is: the decision drops it at the next look.
+        let Some(holder) = details.holder.as_ref() else {
+            return Ok(());
+        };
         let (share, item) = (id.to_string(), id.item().to_string());
         let file = self.share_file(&task, id).display().to_string();
         let told = self
@@ -128,7 +133,7 @@ impl Owner {
                     ("share", &share),
                     ("item", &item),
                     ("text", &details.text),
-                    ("holder", details.holder.as_str()),
+                    ("holder", holder.as_str()),
                     ("file", &file),
                 ],
             )
@@ -280,11 +285,12 @@ impl Owner {
             })
     }
 
-    /// The text, the holder and the holder's task of share `id` of `team`.
+    /// The text, the holder and the holder's task of share `id` of `team`. The holder is `None` when no member works on
+    /// the item of the share: its share is then returned without a message to a holder.
     ///
     /// # Errors
     /// [`OwnerError::LostTeam`] when the team is gone; [`OwnerError::Share`] when the task list has no text for the
-    /// share; [`OwnerError::LostItem`] when no member works on the item of the share.
+    /// share.
     fn share_details(&self, team: &TeamId, id: ShareId) -> Result<Details, OwnerError> {
         let found = self
             .parts
@@ -299,16 +305,15 @@ impl Owner {
                 team: team.clone(),
                 source: ShareError::Unknown { id },
             })?;
-        let holder = working_member(found, id.item()).ok_or_else(|| OwnerError::LostItem {
-            team: team.clone(),
-            item: id.item(),
-        })?;
-        let holder_task = found
-            .crew()
-            .roster()
-            .into_iter()
-            .find(|(_, member)| member.agent().name() == holder.as_str())
-            .map(|(_, member)| member.task().clone());
+        let holder = working_member(found, id.item());
+        let holder_task = holder.as_ref().and_then(|holder| {
+            found
+                .crew()
+                .roster()
+                .into_iter()
+                .find(|(_, member)| member.agent().name() == holder.as_str())
+                .map(|(_, member)| member.task().clone())
+        });
         Ok(Details {
             text,
             holder,
