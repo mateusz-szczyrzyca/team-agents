@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.196.0 · agent-core 0.188.0 · agent-runtime 0.155.0 — 01.12.2026 — PR #481
+## agent 0.196.0 · agent-core 0.188.0 · agent-runtime 0.155.0 — 01.12.2026 — PR #482
 
 ### New features
 - [agent] [agent-core] [agent-runtime] The checks before a review can hold a round to the version rule: with `versioned_dirs` set, a round that changes the code of a crate without raising its `version` by one minor (`0.5.3` to `0.6.0`), or raises a version and changes nothing else in the crate but tests, goes back to the team with the crate, the version it had and the version expected. The rule is off by default.

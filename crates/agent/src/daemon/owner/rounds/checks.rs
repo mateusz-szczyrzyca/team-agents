@@ -478,7 +478,9 @@ impl Owner {
             .config
             .repo(&lead.repo)
             .map(|repo| repo.versioned_dirs.clone())
-            .unwrap_or_default();
+            .ok_or_else(|| PublishError::RepoGone {
+                repo: lead.repo.clone(),
+            })?;
         let candidates = versions::version_candidates(&versioned, &facts.files);
         let versions = git.crate_versions(&merge_base, tip, &candidates).await?;
         Ok(Gathered {
