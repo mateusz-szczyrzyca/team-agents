@@ -34,10 +34,12 @@ use serde_json::json;
 use tracing::Instrument;
 
 mod findings;
+mod human;
 mod investigations;
 mod latest;
 mod unread;
 
+pub use human::{HumanMessage, HumanMessages, HumanMessagesError, messages_to_human};
 pub use investigations::{InvTransition, Investigation, InvestigationKind, InvestigationStatus};
 pub use latest::{LatestMessageError, MessageNote};
 pub use unread::{
