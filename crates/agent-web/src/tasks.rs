@@ -3,11 +3,12 @@
 
 use std::cmp::Reverse;
 
-use agent_core::history::SequencedRecord;
+use agent_core::decide::shift::worked_secs;
+use agent_core::history::{Record, RunStart, SequencedRecord};
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
-use agent_core::state::{Member, State, Team, Timestamp};
+use agent_core::state::{Member, State, TaskRef, Team, Timestamp};
 use agent_runtime::store::Home;
 
 use crate::closed::is_closed;
@@ -121,16 +122,139 @@ fn task_row(html: &mut Html, listed: &ListedTask<'_>, zone: Zone, now: Option<Ti
         .raw("</a></td></tr>");
 }
 
-/// The page of one task, or `None` when the state has no task with that ID; stub that answers nothing yet.
+/// The page of one task, or `None` when the state has no task with that ID. `records` is the history of the task's
+/// team, `plan` the first unfinished step of the task's plan when there is one.
 pub(crate) fn task_markup(
-    _state: &State,
-    _task: &TaskId,
-    _zone: Zone,
-    _now: Option<Timestamp>,
-    _records: &[SequencedRecord],
+    state: &State,
+    task: &TaskId,
+    zone: Zone,
+    now: Option<Timestamp>,
+    records: &[SequencedRecord],
     _before: Option<u64>,
+    plan: Option<&str>,
 ) -> Option<Markup> {
-    None
+    let found = state.find_task(task)?;
+    let mut html = Html::new();
+    html.raw("<h1>Task ").text(task.as_str()).raw("</h1>");
+    facts(&mut html, state, &found, records, now);
+    if let Some(step) = plan {
+        html.raw("<p id=\"task-plan\">Current step: ").text(step).raw("</p>");
+    }
+    questions(&mut html, found.member, zone, now);
+    Some(html.finish())
+}
+
+/// The newest run that the history records for `task`, if any.
+fn newest_start<'a>(records: &'a [SequencedRecord], task: &TaskId) -> Option<&'a RunStart> {
+    records.iter().rev().find_map(|record| match &record.record {
+        Record::Run(run) if run.task == *task => Some(run.as_ref()),
+        Record::Team(_)
+        | Record::Round(_)
+        | Record::Run(_)
+        | Record::Launch(_)
+        | Record::Step(_)
+        | Record::RunEnd(_)
+        | Record::Changes(_)
+        | Record::Snapshot(_)
+        | Record::Session(_)
+        | Record::Event(_) => None,
+    })
+}
+
+/// Writes the facts of a task: its agent, account, team, round, worktree, branch, shift and session.
+fn facts(html: &mut Html, state: &State, found: &TaskRef<'_>, records: &[SequencedRecord], now: Option<Timestamp>) {
+    let member = found.member;
+    let task = member.task();
+    let newest = newest_start(records, task);
+    html.raw("<section id=\"task-facts\"><dl><dt>Agent</dt><dd><a href=\"/model/")
+        .attr(member.agent().name())
+        .raw("\">")
+        .text(member.agent().name())
+        .raw("</a></dd><dt>Role</dt><dd>")
+        .text(found.role.as_str())
+        .raw("</dd><dt>State</dt><dd>")
+        .text(member.status().as_str())
+        .raw("</dd><dt>Account</dt><dd>");
+    match state.session_account(task) {
+        Some(account) => {
+            html.text(account.as_str());
+        }
+        None => {
+            html.raw("none");
+        }
+    }
+    html.raw("</dd><dt>Team</dt><dd><a href=\"/team/")
+        .attr(found.team.id().as_str())
+        .raw("\">")
+        .text(found.team.id().as_str())
+        .raw("</a></dd><dt>Round</dt><dd>");
+    match member.runs().last().and_then(|run| run.rounds().last()) {
+        Some(round) => {
+            html.raw("<a href=\"/round/")
+                .attr(round.as_str())
+                .raw("\">")
+                .text(round.as_str())
+                .raw("</a>");
+        }
+        None => {
+            html.raw("none");
+        }
+    }
+    html.raw("</dd><dt>Worktree</dt><dd>");
+    match newest {
+        Some(run) => {
+            html.text(&run.worktree.as_path().display().to_string());
+        }
+        None => {
+            html.raw("none");
+        }
+    }
+    html.raw("</dd><dt>Branch</dt><dd>");
+    match newest {
+        Some(run) => {
+            html.text(run.branch.as_str());
+        }
+        None => {
+            html.raw("none");
+        }
+    }
+    html.raw("</dd><dt>Shift</dt><dd>");
+    match now {
+        Some(now) => {
+            let minutes = worked_secs(member, now) / 60;
+            html.text(&format!("{}h {:02}m", minutes / 60, minutes % 60));
+        }
+        None => {
+            html.raw("unknown");
+        }
+    }
+    html.raw("</dd><dt>Session</dt><dd>");
+    match member.last_session() {
+        Some(session) => {
+            html.text(&session.to_string());
+        }
+        None => {
+            html.raw("none");
+        }
+    }
+    html.raw("</dd></dl></section>");
+}
+
+/// Writes the questions files of a task, oldest first, each with its number, its time and whether it is answered.
+fn questions(html: &mut Html, member: &Member, zone: Zone, now: Option<Timestamp>) {
+    html.raw("<section id=\"task-questions\"><ol>");
+    for question in member.questions() {
+        html.raw("<li data-question=\"")
+            .text(&question.number().to_string())
+            .raw("\" data-state=\"")
+            .raw(if question.is_open() { "open" } else { "answered" })
+            .raw("\">Questions ")
+            .text(&question.number().to_string())
+            .raw(", asked ")
+            .text(&shown(zone, question.asked_at(), now))
+            .raw("</li>");
+    }
+    html.raw("</ol></section>");
 }
 
 /// The records of the history of `team`, in the order they were written; stub that reads nothing yet.

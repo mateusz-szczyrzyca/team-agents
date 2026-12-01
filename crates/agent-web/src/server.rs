@@ -193,7 +193,16 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
         Err(error) => return unavailable(&error),
     };
     let before = before_sequence(query.as_deref());
-    match tasks::task_markup(&state, &id, machine_zone(), page_clock(), &records, before) {
+    let plan = crate::current_teams::task_plan_step(&home, found.team, &id).await;
+    match tasks::task_markup(
+        &state,
+        &id,
+        machine_zone(),
+        page_clock(),
+        &records,
+        before,
+        plan.as_deref(),
+    ) {
         Some(body) => page_response(StatusCode::OK, |html| {
             html.trusted(&body);
         }),
