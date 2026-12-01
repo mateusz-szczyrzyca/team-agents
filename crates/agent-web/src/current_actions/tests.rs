@@ -5,13 +5,13 @@ use std::str::FromStr;
 
 use agent_core::cli::ActivityEvent;
 use agent_core::config::AbsolutePath;
+use agent_core::history::AgentIdentity;
 use agent_core::history::{MaxTextBytes, Record, RunEndRecord, RunWhy, Step};
 use agent_core::ids::{BranchName, RunId, TaskId};
 use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::local_time::Zone;
 use agent_core::state::RunEnd;
 use agent_runtime::history::{HistoryDb, Store};
-use agent_core::history::AgentIdentity;
 
 const TEAM: &str = "team-20261111-193000-a1b2";
 
@@ -91,12 +91,25 @@ fn the_last_action_is_the_newest_tool_call_not_the_first() -> Result<(), Box<dyn
         dir.path(),
         &[
             Record::Run(Box::new(start(run, "2026-11-11T19:30:00Z")?)),
-            step(run, 1, "2026-11-11T19:30:10Z", ActivityEvent::Command("first".to_owned()))?,
-            step(run, 2, "2026-11-11T19:30:20Z", ActivityEvent::Command("second".to_owned()))?,
+            step(
+                run,
+                1,
+                "2026-11-11T19:30:10Z",
+                ActivityEvent::Command("first".to_owned()),
+            )?,
+            step(
+                run,
+                2,
+                "2026-11-11T19:30:20Z",
+                ActivityEvent::Command("second".to_owned()),
+            )?,
         ],
     )?;
     let rows = read_rows(&dir.path().join("history.db"), &[team()?])?;
-    let last = rows.first().and_then(|row| row.last.as_ref()).map(|last| last.text.as_str());
+    let last = rows
+        .first()
+        .and_then(|row| row.last.as_ref())
+        .map(|last| last.text.as_str());
     assert_eq!(last, Some("command: second"));
     Ok(())
 }
@@ -114,7 +127,10 @@ fn a_long_command_is_cut_to_120_characters() -> Result<(), Box<dyn Error>> {
         ],
     )?;
     let rows = read_rows(&dir.path().join("history.db"), &[team()?])?;
-    let last = rows.first().and_then(|row| row.last.as_ref()).map(|last| last.text.clone());
+    let last = rows
+        .first()
+        .and_then(|row| row.last.as_ref())
+        .map(|last| last.text.clone());
     assert_eq!(last, Some(format!("command: {}…", "x".repeat(120))));
     Ok(())
 }
@@ -123,7 +139,10 @@ fn a_long_command_is_cut_to_120_characters() -> Result<(), Box<dyn Error>> {
 fn a_run_with_no_tool_call_yet_shows_starting() -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let run = "run-20261111-193000-0005";
-    history(dir.path(), &[Record::Run(Box::new(start(run, "2026-11-11T19:30:00Z")?))])?;
+    history(
+        dir.path(),
+        &[Record::Run(Box::new(start(run, "2026-11-11T19:30:00Z")?))],
+    )?;
     let rows = read_rows(&dir.path().join("history.db"), &[team()?])?;
     let page = render(&rows, Zone::Utc, None);
     assert!(rows.first().is_some_and(|row| row.last.is_none()));
