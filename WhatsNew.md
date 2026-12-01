@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.112.0 — 01.12.2026 — dashboard item 7.1
+
+### New features
+- [agent-web] The dashboard has a page `/worktrees`: every worktree under the worktrees directory and every worktree the state names, with its task, agent, team, branch, last commit, last change, size on disk and whether the task is closed. A directory no task names is marked `orphan`. Running tasks come first.
+- [agent-web] Sizes and times on `/worktrees` are measured in the background at most every five minutes and cached; the page shows the cached size and its age, and says `cannot be measured` when a measurement fails.
+
 ## agent 0.196.0 · agent-core 0.188.0 · agent-runtime 0.155.0 — 01.12.2026 — PR #482
 
 ### New features
