@@ -165,6 +165,8 @@ pub enum LogEvent {
     MembersTraded,
     /// A member or coordinator whose plan does not read was told so on the bus, once for each text of the plan.
     PlanUnreadableTold,
+    /// A team on a list without items closed with commits on its lead's branch: nothing publishes them, so the human is told.
+    ItemlessWorkUnpublished,
     /// A team was removed, with its preserved bundle and released bytes.
     TeamRemoved,
     /// A round is opened or closed.
@@ -333,6 +335,7 @@ impl LogEvent {
             | Self::InvestigationUndelivered
             | Self::InvestigationKindUnknown
             | Self::PlanUnreadableTold
+            | Self::ItemlessWorkUnpublished
             | Self::CheckpointFailed
             | Self::FindingsUnavailable
             | Self::HistoryRecordIncomplete => LogLevel::Warn,

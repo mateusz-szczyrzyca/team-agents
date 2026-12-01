@@ -1021,6 +1021,8 @@ mod daemon_log_tests;
 #[cfg(test)]
 #[path = "rounds/tests/plan_told.rs"]
 mod plan_told_tests;
+#[path = "rounds/tests/itemless_work.rs"]
+mod itemless_work_tests;
 
 #[cfg(test)]
 #[path = "rounds/tests/daemon_log_causes.rs"]
