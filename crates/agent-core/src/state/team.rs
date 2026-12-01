@@ -829,7 +829,7 @@ impl Team {
     }
 
     /// Adds a reviewer.
-    pub(crate) fn add_reviewer(&mut self, member: Member) -> Result<(), ReviewerProblem> {
+    pub(super) fn add_reviewer(&mut self, member: Member) -> Result<(), ReviewerProblem> {
         check_reviewer(&self.crew, &self.reviewers, &member)?;
         self.reviewers.push(member);
         Ok(())

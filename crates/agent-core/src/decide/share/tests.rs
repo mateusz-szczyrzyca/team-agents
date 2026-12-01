@@ -2,8 +2,9 @@ use std::num::NonZeroU32;
 
 use super::*;
 use crate::config::Minutes;
-use crate::state::fixtures::{agent, at, branch, item, member, normal, pr, task, team_id, worker};
-use crate::state::{Crew, ItemPhase, MergeMode, ReturnReason, TaskListText, Team, TeamMembers};
+use crate::state::fixtures::{agent, at, branch, item, member, normal, pr, review, task, team_id, worker};
+use crate::state::{Crew, ItemPhase, MergeMode, ReturnReason, ReviewOutcome, State, TaskListText, Team, TeamMembers};
+use crate::status::ReviewVerdict;
 use crate::status::TaskStatus;
 use crate::task_list::ShareId;
 
@@ -41,6 +42,30 @@ fn test_team(members: Vec<crate::state::Member>, workers: Vec<crate::state::Memb
         TaskListText::new(LIST_WITH_SHARES.to_owned()).unwrap(),
         crew,
     )
+}
+
+/// Moves item 1.1 of `team` from in progress to fixing, through a review that asked for changes.
+fn to_fixing(team: &mut Team) {
+    let reviews = vec![review(
+        "inv-codex",
+        21,
+        ReviewOutcome::Submitted {
+            verdict: ReviewVerdict::RequestChanges,
+            at: at(0),
+        },
+    )];
+    team.item_mut(item("1.1"))
+        .unwrap()
+        .advance(ItemPhase::InReview { pr: pr(1), reviews })
+        .unwrap();
+    team.item_mut(item("1.1"))
+        .unwrap()
+        .advance(ItemPhase::Fixing {
+            assignee: agent("holder"),
+            branch: branch("agents/holder/1-1"),
+            pr: pr(1),
+        })
+        .unwrap();
 }
 
 fn make_in_progress(team: &mut Team, holder: &str) {
@@ -173,9 +198,13 @@ fn rows_availability(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow
     // 7: a coordinator, a worker and a reviewer -> never given
     let mut team = test_team(vec![member(2, normal("holder"))], vec![member(3, worker("worker-1"))]);
     make_in_progress(&mut team, "holder");
-    team.add_reviewer(member(4, crate::state::fixtures::inv("reviewer-1")))
-        .unwrap();
     team.open_shares(item("1.1"), now).unwrap();
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+        .add_reviewer(&team_id(1), member(4, crate::state::fixtures::inv("reviewer-1")))
+        .unwrap();
+    let team = state.team(&team_id(1)).unwrap().clone();
     rows.push((
         "a coordinator, a worker and a reviewer -> never given",
         team,
@@ -319,6 +348,209 @@ fn rows_lifecycle(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow> {
     rows
 }
 
+/// Rows that pin the rules' conditions and the period boundaries (exactly one period, two periods, one minute less).
+fn rows_edges(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow> {
+    let mut rows = Vec::new();
+
+    // 14: in progress, item without Share lines -> nothing
+    let list = "Coordinator: lead\n\nBuild the thing.\n\n1. First feature\n[ ] 1.2 Item without shares\n";
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, normal("lead")),
+        members: vec![member(2, normal("holder"))],
+        workers: vec![],
+    })
+    .unwrap();
+    let mut team = Team::new(
+        team_id(1),
+        "team-agents".parse().unwrap(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(list.to_owned()).unwrap(),
+        crew,
+    );
+    team.item_mut(item("1.2"))
+        .unwrap()
+        .advance(ItemPhase::InProgress {
+            assignee: agent("holder"),
+            branch: branch("agents/holder/1-2"),
+        })
+        .unwrap();
+    rows.push((
+        "in progress, item without Share lines -> nothing",
+        team,
+        vec![],
+        period_60,
+        now,
+        vec![],
+    ));
+
+    // 15: fixing, no records -> Open
+    let mut team = test_team(vec![member(2, normal("holder"))], vec![]);
+    make_in_progress(&mut team, "holder");
+    to_fixing(&mut team);
+    rows.push((
+        "fixing, no records -> Open",
+        team,
+        vec![],
+        period_60,
+        now,
+        vec![ShareStep::Open { item: item("1.1") }],
+    ));
+
+    // 16: fixing, waiting share, free member -> Give
+    let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
+    make_in_progress(&mut team, "holder");
+    team.open_shares(item("1.1"), now).unwrap();
+    to_fixing(&mut team);
+    rows.push((
+        "fixing, waiting share, free member -> Give",
+        team,
+        vec![],
+        period_60,
+        now,
+        vec![ShareStep::Give {
+            id: share_id("1.1#1"),
+            to: agent("member-1"),
+            task: task(3),
+        }],
+    ));
+
+    // 17: given 61 minutes ago and already reminded -> nothing
+    let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
+    make_in_progress(&mut team, "holder");
+    team.open_shares(item("1.1"), now).unwrap();
+    team.give_share(share_id("1.1#1"), agent("member-1"), task(3), mins_ago(now, 61))
+        .unwrap();
+    team.remind_share(share_id("1.1#1")).unwrap();
+    rows.push((
+        "given 61 minutes ago and already reminded -> nothing",
+        team,
+        vec![],
+        period_60,
+        now,
+        vec![],
+    ));
+
+    // 18: given to a stopped member -> Requeue
+    let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
+    make_in_progress(&mut team, "holder");
+    team.open_shares(item("1.1"), now).unwrap();
+    team.give_share(share_id("1.1#1"), agent("member-1"), task(3), now)
+        .unwrap();
+    team.find_mut(&task(3))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Stopped)
+        .unwrap();
+    rows.push((
+        "given to a stopped member -> Requeue",
+        team,
+        vec![],
+        period_60,
+        now,
+        vec![ShareStep::Requeue { id: share_id("1.1#1") }],
+    ));
+
+    // 19: waiting exactly 60 minutes -> Return { NoFreeMember }; 59 minutes -> nothing
+    let mut team = test_team(vec![member(2, normal("holder"))], vec![]);
+    make_in_progress(&mut team, "holder");
+    team.open_shares(item("1.1"), mins_ago(now, 60)).unwrap();
+    rows.push((
+        "waiting exactly 60 minutes -> Return { NoFreeMember }",
+        team,
+        vec![],
+        period_60,
+        now,
+        vec![
+            ShareStep::Return {
+                id: share_id("1.1#1"),
+                why: ReturnReason::NoFreeMember,
+            },
+            ShareStep::Return {
+                id: share_id("1.1#2"),
+                why: ReturnReason::NoFreeMember,
+            },
+        ],
+    ));
+
+    let mut team = test_team(vec![member(2, normal("holder"))], vec![]);
+    make_in_progress(&mut team, "holder");
+    team.open_shares(item("1.1"), mins_ago(now, 59)).unwrap();
+    rows.push((
+        "waiting 59 minutes -> nothing",
+        team,
+        vec![],
+        period_60,
+        now,
+        vec![],
+    ));
+
+    // 20: given exactly 60 minutes ago, not reminded -> Remind; 59 minutes -> nothing
+    let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
+    make_in_progress(&mut team, "holder");
+    team.open_shares(item("1.1"), now).unwrap();
+    team.give_share(share_id("1.1#1"), agent("member-1"), task(3), mins_ago(now, 60))
+        .unwrap();
+    rows.push((
+        "given exactly 60 minutes ago, not reminded -> Remind",
+        team,
+        vec![],
+        period_60,
+        now,
+        vec![ShareStep::Remind { id: share_id("1.1#1") }],
+    ));
+
+    let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
+    make_in_progress(&mut team, "holder");
+    team.open_shares(item("1.1"), now).unwrap();
+    team.give_share(share_id("1.1#1"), agent("member-1"), task(3), mins_ago(now, 59))
+        .unwrap();
+    rows.push((
+        "given 59 minutes ago, not reminded -> nothing",
+        team,
+        vec![],
+        period_60,
+        now,
+        vec![],
+    ));
+
+    // 21: given 119 minutes ago and reminded -> nothing; exactly 120 minutes and reminded -> Return { NotAnswered }
+    let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
+    make_in_progress(&mut team, "holder");
+    team.open_shares(item("1.1"), now).unwrap();
+    team.give_share(share_id("1.1#1"), agent("member-1"), task(3), mins_ago(now, 119))
+        .unwrap();
+    team.remind_share(share_id("1.1#1")).unwrap();
+    rows.push((
+        "given 119 minutes ago and reminded -> nothing",
+        team,
+        vec![],
+        period_60,
+        now,
+        vec![],
+    ));
+
+    let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
+    make_in_progress(&mut team, "holder");
+    team.open_shares(item("1.1"), now).unwrap();
+    team.give_share(share_id("1.1#1"), agent("member-1"), task(3), mins_ago(now, 120))
+        .unwrap();
+    team.remind_share(share_id("1.1#1")).unwrap();
+    rows.push((
+        "given exactly 120 minutes ago and reminded -> Return { NotAnswered }",
+        team,
+        vec![],
+        period_60,
+        now,
+        vec![ShareStep::Return {
+            id: share_id("1.1#1"),
+            why: ReturnReason::NotAnswered,
+        }],
+    ));
+
+    rows
+}
+
 #[test]
 fn share_steps_table() {
     let now = at(86400); // 24 hours in
@@ -328,6 +560,7 @@ fn share_steps_table() {
     rows.extend(rows_availability(now, period_60));
     rows.extend(rows_deadlines(now, period_60));
     rows.extend(rows_lifecycle(now, period_60));
+    rows.extend(rows_edges(now, period_60));
 
     for (name, team, refused, period, at_time, expected) in rows {
         let actual = share_steps(&team, &refused, period, at_time);
