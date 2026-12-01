@@ -15,7 +15,8 @@ use crate::repo_path::{PathPatterns, RepoPath};
 pub const MANIFEST: &str = "Cargo.toml";
 
 /// A version `major.minor.patch` of a versioned directory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Versions compare by major, then minor, then patch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CrateVersion {
     /// The first number: a round never changes it.
     pub major: u64,
@@ -107,6 +108,16 @@ pub struct DirVersions {
     pub head: Option<CrateVersion>,
 }
 
+/// The version of one directory at the tip of the target branch: when the target branch raised it after the round left
+/// it, the round raises it from there, so that its version is not one the target branch already has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetVersion {
+    /// The directory.
+    pub dir: RepoPath,
+    /// Its version at the tip of the target branch; none when it is not a versioned crate there.
+    pub version: Option<CrateVersion>,
+}
+
 /// The directories of `versioned` that contain a file `files` changes (where a file moved from too): the ones whose
 /// versions are to be read.
 #[must_use]
@@ -147,16 +158,34 @@ pub fn version_issues(
     files: &[FileChange],
     versions: &[DirVersions],
 ) -> Vec<Issue> {
+    version_issues_against_target(versioned, rules, files, versions, &[])
+}
+
+/// [`version_issues`], with the versions the directories have at the tip of the target branch in `target`: a round whose
+/// merge base is behind a raise on the target branch raises from the target branch's version, the newer of the two.
+#[must_use]
+pub fn version_issues_against_target(
+    versioned: &PathPatterns,
+    rules: &Checks,
+    files: &[FileChange],
+    versions: &[DirVersions],
+    target: &[TargetVersion],
+) -> Vec<Issue> {
     versions
         .iter()
         .filter(|found| versioned.matches(&found.dir))
         .filter_map(|found| {
             let (base, head) = found.base.zip(found.head)?;
             let code_changed = changes_code(rules, files, &found.dir);
-            if code_changed && (!base.can_be_raised() || head != base.raised()) {
+            let from = target
+                .iter()
+                .find(|tip| tip.dir == found.dir)
+                .and_then(|tip| tip.version)
+                .map_or(base, |tip| tip.max(base));
+            if code_changed && (!from.can_be_raised() || head != from.raised()) {
                 Some(Issue::VersionNotRaised {
                     dir: found.dir.clone(),
-                    base,
+                    base: from,
                     head,
                 })
             } else if !code_changed && head != base {
