@@ -402,9 +402,9 @@ impl Notice {
                 NoticeKind::QuestionsMissing,
             ),
             Self::Unstarred { file } => (
-                HarnessPrompt::NoticeRunFailed,
-                common.with("reason", file.display().to_string())?,
-                NoticeKind::RunFailed,
+                HarnessPrompt::NoticeUnstarred,
+                common.with("file", file.display().to_string())?,
+                NoticeKind::Incomplete,
             ),
             Self::Hung { minutes, strikes } => (
                 HarnessPrompt::NoticeHung,

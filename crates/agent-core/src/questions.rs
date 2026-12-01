@@ -652,7 +652,14 @@ impl QuestionsFile {
     /// its form instead of waiting for an answer that is never read (bug #196).
     #[must_use]
     pub fn has_unstarred_marker(&self) -> bool {
-        false
+        // The rendered text keeps such a line where the human wrote it: at the end of the last question's last part.
+        !self.answered
+            && self
+                .render()
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .is_some_and(is_unstarred_marker)
     }
 
     /// Puts `text` under the title as the instructions, in place of any there are; a blank text removes them. Doing
@@ -944,6 +951,11 @@ fn is_marker(line: &str) -> bool {
         .and_then(|rest| rest.trim_start().strip_prefix(ANSWERED_WORD))
         .and_then(|rest| rest.trim_start().strip_prefix(BOLD))
         .is_some_and(str::is_empty)
+}
+
+/// Whether the line is the marker's word alone, in any case, with stars missing on one or both sides: not the marker.
+fn is_unstarred_marker(line: &str) -> bool {
+    !is_marker(line) && line.trim().trim_matches('*').trim().eq_ignore_ascii_case(ANSWERED_WORD)
 }
 
 /// Whether the parser would read the line as the start of a question, a label or the marker.
