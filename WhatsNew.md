@@ -12,7 +12,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ## agent-web 0.116.0 — 01.12.2026 — PR #507
 
 ### New features
-- [agent-web] The dashboard has a page `/instances`: this host's name, uptime, load, CPU use (from two readings one second apart), memory and swap, the size of `AGENTS_HOME` and every mounted file system that is not virtual, with its size, use and free space. The size of `AGENTS_HOME` is measured in the background and cached for five minutes; the page says `measuring` until the first measurement is there.
+- [agent-web] The dashboard has a page `/instances`: this host's name, uptime, load, CPU use (from two readings one second apart, taken by a background task), memory and swap, the size of `AGENTS_HOME` and every mounted file system that is not virtual (the desktop's `fuse.portal` and file systems with no blocks are left out), with its size, use and free space. The size of `AGENTS_HOME` is measured in the background and cached for five minutes; the page says `measuring` until the first measurement is there.
 
 ## agent-core 0.194.0 — 01.12.2026 — PR #503
 
