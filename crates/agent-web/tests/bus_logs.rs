@@ -179,3 +179,187 @@ async fn an_unreadable_bus_file_is_an_error_line_on_a_200_page() -> Result<(), B
     assert!(body.contains("log_still_read"));
     Ok(())
 }
+
+/// The line of a message that the bus bound to a team by `to: team:<id>` alone: it leaves the `team` field out.
+fn team_addressed_message(id: u64, team: &str, text: &str) -> String {
+    format!(
+        "{{\"id\":{id},\"ts\":\"2026-11-20 10:00:00\",\"from\":\"agentbus\",\"to\":\"team:{team}\",\"kind\":\"team_created\",\"text\":\"{text}\"}}"
+    )
+}
+
+/// The line of a log record with no team.
+fn unteamed_record(event: &str) -> String {
+    format!("{{\"ts\":\"2026-11-20T10:00:00Z\",\"level\":\"info\",\"event\":\"{event}\",\"component\":\"agentbus\"}}")
+}
+
+#[tokio::test]
+async fn a_message_addressed_to_a_team_without_a_team_field_belongs_to_that_team() -> Result<(), Box<dyn Error>> {
+    let messages = [team_addressed_message(1, OPEN, "addressed to the open team")];
+    let directory = home_with(&messages, &[])?;
+
+    let (_, all) = get_in(directory.path(), "/bus-logs").await?;
+    let (_, filtered) = get_in(directory.path(), &format!("/bus-logs?team={OPEN}")).await?;
+    let (_, other) = get_in(directory.path(), &format!("/bus-logs?team={OTHER_OPEN}")).await?;
+
+    assert!(all.contains(&format!("data-team=\"{OPEN}\"")));
+    assert!(filtered.contains("addressed to the open team"));
+    assert!(!other.contains("addressed to the open team"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_line_that_cannot_be_decoded_is_an_error_line_and_the_rest_is_shown() -> Result<(), Box<dyn Error>> {
+    let messages = [message(1, OPEN, "readable message"), "this is not json".to_owned()];
+    let log = [log_record("log_readable", OPEN), "{\"ts\":\"yesterday\"}".to_owned()];
+    let directory = home_with(&messages, &log)?;
+
+    let (status, body) = get_in(directory.path(), "/bus-logs").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("id=\"bus-error\""));
+    assert!(body.contains("1 line(s) of the bus messages cannot be decoded"));
+    assert!(body.contains("1 line(s) of the agentbus log cannot be decoded"));
+    assert!(body.contains("readable message"));
+    assert!(body.contains("log_readable"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_files_are_empty_logs_without_an_error_line() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(&[], &[])?;
+    std::fs::remove_file(directory.path().join("bus").join("messages.jsonl"))?;
+    std::fs::remove_file(directory.path().join("logs").join("agentbus.jsonl"))?;
+
+    let (status, body) = get_in(directory.path(), "/bus-logs").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains("id=\"bus-error\""));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_record_of_no_team_is_shown_only_without_a_filter() -> Result<(), Box<dyn Error>> {
+    let log = [unteamed_record("log_of_no_team"), log_record("log_of_a_team", OPEN)];
+    let directory = home_with(&[], &log)?;
+
+    let (_, all) = get_in(directory.path(), "/bus-logs").await?;
+    let (_, filtered) = get_in(directory.path(), &format!("/bus-logs?team={OPEN}")).await?;
+
+    assert!(all.contains("log_of_no_team"));
+    assert!(filtered.contains("log_of_a_team"));
+    assert!(!filtered.contains("log_of_no_team"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_records_of_a_closed_team_are_not_listed() -> Result<(), Box<dyn Error>> {
+    let log = [log_record("log_of_open", OPEN), log_record("log_of_closed", CLOSED)];
+    let directory = home_with(&[], &log)?;
+
+    let (_, body) = get_in(directory.path(), "/bus-logs").await?;
+
+    assert!(body.contains("log_of_open"));
+    assert!(!body.contains("log_of_closed"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_log_records_are_paged_too() -> Result<(), Box<dyn Error>> {
+    let log: Vec<String> = (1..=250)
+        .map(|number| log_record(&format!("log_number_{number:03}"), OPEN))
+        .collect();
+    let directory = home_with(&[], &log)?;
+
+    let (_, first) = get_in(directory.path(), "/bus-logs").await?;
+    let (_, second) = get_in(directory.path(), "/bus-logs?page=2").await?;
+
+    assert_eq!(first.matches("class=\"bus-record\"").count(), 200);
+    assert!(first.contains("log_number_250"));
+    assert!(!first.contains("log_number_050"));
+    assert_eq!(second.matches("class=\"bus-record\"").count(), 50);
+    assert!(second.contains("log_number_050"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_older_link_appears_when_only_the_records_overflow_and_keeps_the_filter() -> Result<(), Box<dyn Error>> {
+    let log: Vec<String> = (1..=201)
+        .map(|number| log_record(&format!("log_{number}"), OPEN))
+        .collect();
+    let directory = home_with(&[message(1, OPEN, "one message")], &log)?;
+
+    let (_, first) = get_in(directory.path(), &format!("/bus-logs?team={OPEN}")).await?;
+    let (_, second) = get_in(directory.path(), &format!("/bus-logs?team={OPEN}&page=2")).await?;
+
+    assert!(first.contains(&format!("href=\"/bus-logs?page=2&amp;team={OPEN}\"")));
+    assert!(!first.contains("Newer"));
+    assert!(second.contains(&format!("href=\"/bus-logs?page=1&amp;team={OPEN}\"")));
+    assert!(!second.contains("Older"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_team_and_the_members_are_links_and_other_names_are_text() -> Result<(), Box<dyn Error>> {
+    let line = format!(
+        "{{\"id\":1,\"ts\":\"2026-11-20 10:00:00\",\"from\":\"codex-1\",\"to\":\"somebody-else\",\"team\":\"{OPEN}\",\"kind\":\"chat\",\"text\":\"hello\"}}"
+    );
+    let directory = home_with(&[line], &[log_record("log_linked", OPEN)])?;
+
+    let (_, body) = get_in(directory.path(), "/bus-logs").await?;
+
+    assert!(body.contains("href=\"/model/codex-1\""));
+    assert!(!body.contains("href=\"/model/somebody-else\""));
+    assert_eq!(body.matches(&format!("href=\"/team/{OPEN}\"")).count(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_times_are_shown_in_the_machine_zone_not_as_stored() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(&[message(1, OPEN, "timed")], &[log_record("log_timed", OPEN)])?;
+
+    let (_, body) = get_in(directory.path(), "/bus-logs").await?;
+
+    // The message time is stored in the machine's zone, so it is shown as it is; the record's UTC form never is.
+    assert!(body.contains("2026-11-20 10:00:00"));
+    assert!(!body.contains("2026-11-20T10:00:00Z"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_the_end_of_a_very_large_log_is_read() -> Result<(), Box<dyn Error>> {
+    let padding = "x".repeat(100_000);
+    let mut messages = vec![message(1, OPEN, "the oldest message")];
+    messages.extend((2..=100).map(|id| message(id, OPEN, &padding)));
+    messages.push(message(101, OPEN, "the newest message"));
+    let directory = home_with(&messages, &[])?;
+
+    let (status, body) = get_in(directory.path(), "/bus-logs").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("the newest message"));
+    assert!(!body.contains("the oldest message"));
+    assert!(!body.contains("id=\"bus-error\""));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_filter_and_the_closed_team_are_visible_in_the_data_team_attributes() -> Result<(), Box<dyn Error>> {
+    let messages = [
+        message(1, OPEN, "m open"),
+        message(2, OTHER_OPEN, "m other"),
+        message(3, CLOSED, "m closed"),
+    ];
+    let directory = home_with(&messages, &[])?;
+
+    let (_, all) = get_in(directory.path(), "/bus-logs").await?;
+    let (_, filtered) = get_in(directory.path(), &format!("/bus-logs?team={OTHER_OPEN}")).await?;
+
+    assert!(all.contains(&format!("data-team=\"{OPEN}\"")));
+    assert!(all.contains(&format!("data-team=\"{OTHER_OPEN}\"")));
+    assert!(!all.contains(&format!("data-team=\"{CLOSED}\"")));
+    assert!(filtered.contains(&format!("data-team=\"{OTHER_OPEN}\"")));
+    assert!(!filtered.contains(&format!("data-team=\"{OPEN}\"")));
+    assert!(filtered.contains("data-id=\"2\""));
+    assert!(!filtered.contains("data-id=\"1\""));
+    Ok(())
+}
