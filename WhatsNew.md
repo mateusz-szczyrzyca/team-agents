@@ -9,10 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.192.0 · agent-core 0.182.0 · agent-runtime 0.151.0 — 01.12.2026 — PR #473
+## agent 0.192.0 · agent-core 0.183.0 · agent-runtime 0.151.0 — 01.12.2026 — PR #474
 
 ### Bug fixes
 - [agent] [agent-core] [agent-runtime] A member or coordinator whose plan `.agent/plan.md` does not read (for instance `Check: exists /abs/path`) is told on the bus at the first checkpoint that finds it, with the parser's message and line, and no longer only when it says DONE (#460). It is told once for each text of the plan: the same text is not told again, a changed text that still does not read is, and the first unreadable checkpoint after a restart of the daemon tells once more. The log has a `plan_unreadable_told` record for each. A solo task is told at DONE as before.
+
+## agent-core 0.182.0 — 01.12.2026 — PR #468
+
+### Enhancements
+- [agent-core] Groundwork for shares: the decision of what to do with each share at one look of a team (open, give, remind, return, requeue, drop) is in place. Nothing changes for the daemon yet; the harness starts giving shares out in a later release.
 
 ## agent 0.191.0 · agent-core 0.181.0 — 01.12.2026 — PR #469
 
