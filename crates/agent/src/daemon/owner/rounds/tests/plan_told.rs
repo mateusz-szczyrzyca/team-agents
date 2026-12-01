@@ -144,7 +144,7 @@ async fn a_member_is_told_once_for_each_text_of_its_plan_that_does_not_read() {
     let mut rig = team_rig().await;
     let signals = plan_script(&rig);
     rig.start().await;
-    let (team, _tasks) = rig
+    let (team, tasks) = rig
         .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
         .await;
 
@@ -156,8 +156,11 @@ async fn a_member_is_told_once_for_each_text_of_its_plan_that_does_not_read() {
     let first_records = records(&rig, LogEvent::PlanUnreadableTold);
     assert_eq!(first_records.len(), 1, "{first_records:?}");
     assert_eq!(first_records[0].team(), None);
-    assert!(first_records[0].task().is_some());
-    assert!(first_records[0].fields().contains_key("error"));
+    assert_eq!(first_records[0].task(), Some(&tasks[1]));
+    assert_eq!(
+        serde_json::Value::Object(first_records[0].fields().clone().into_iter().collect()),
+        serde_json::json!({"error": "line 6: invalid path in Check: exists"})
+    );
 
     // The same text at the next checkpoint: nothing more.
     step(&rig, &team, &signals, 2).await;
