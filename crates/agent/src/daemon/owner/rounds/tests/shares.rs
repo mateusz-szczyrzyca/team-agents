@@ -136,6 +136,14 @@ async fn look(owner: &mut Owner) {
         .expect("the look at the shares is decided");
 }
 
+/// Runs the team's own look, as the daemon does: the items are assigned first, then the shares are looked at.
+async fn team_look(owner: &mut Owner) {
+    owner
+        .look_after(&team_id(0))
+        .await
+        .expect("the team look is decided");
+}
+
 /// The state the owner holds for share `id`, such as `1.1#1`; `None` when the team records no such share.
 fn share(owner: &Owner, id: &str) -> Option<ShareState> {
     let id: ShareId = id.parse().unwrap();
@@ -364,8 +372,10 @@ async fn every_step_of_the_look_marks_the_state_as_changed() {
 
 #[tokio::test]
 async fn a_member_given_an_item_takes_no_share_at_the_same_look() {
-    // The team look gives out items before shares, so a member that holds an item is not free for a share; this look
-    // sees the member already holding item 1.2, as the item assignment leaves it.
+    // The team look gives out items before shares, so a member that holds an item is not free for a share. The looks
+    // are the team's own look (`look_after`), which runs the item assignment before the share step. Items are given
+    // by that assignment only to agents outside the team (`split_replacements`), so no member of the team gets an item
+    // during a look: the order itself is not observable through a team member.
     let mut state = team_state();
     work_on(&mut state, "1.1", "claude-1");
     work_on(&mut state, "1.2", "claude-2");
@@ -373,8 +383,8 @@ async fn a_member_given_an_item_takes_no_share_at_the_same_look() {
     let (mut owner, _sinks) = daemon.bare_owner().await;
     create_bus(&owner).await;
 
-    look(&mut owner).await;
-    look(&mut owner).await;
+    team_look(&mut owner).await;
+    team_look(&mut owner).await;
 
     assert!(
         matches!(share(&owner, "1.1#1"), Some(ShareState::Waiting { .. })),
