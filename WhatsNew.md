@@ -13,6 +13,8 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### New features
 - [agent-web] The start page shows the current model actions below the teams: one row per running run, with its team, round, item, agent, role, time, newest tool call and that call's result, newest first. The rows are also at `/fragment/current-actions`.
+- [agent-web] The questions page `/questions` lists the questions files of the teams: unanswered ones first, newest first, then the answered ones. A file shows its task, team, number, time and status, and its text; closed teams show only the files asked in the last seven days.
+- [agent-web] The Questions entry of the menu has a red badge with the number of unanswered questions files; it is hidden at zero and updates when the state changes.
 
 ## agent 0.196.0 · agent-core 0.188.0 · agent-runtime 0.155.0 — 01.12.2026 — PR #482
 
