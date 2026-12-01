@@ -9,15 +9,7 @@ use agent_core::config::AbsolutePath;
 use agent_runtime::store::Home;
 
 /// Placeholder routes are removed from this list as their pages are implemented.
-const LATER: [&str; 7] = [
-    "/tasks",
-    "/models",
-    "/questions",
-    "/instances",
-    "/demon-logs",
-    "/bus-logs",
-    "/info",
-];
+const LATER: [&str; 5] = ["/tasks", "/instances", "/demon-logs", "/bus-logs", "/info"];
 
 /// Extracts quoted attributes while keeping whitespace inside values.
 fn attributes(mut text: &str) -> Result<Vec<(&str, &str)>, String> {
@@ -128,7 +120,7 @@ async fn every_reachable_page_has_valid_markup_and_working_links() -> Result<(),
     )?;
     std::fs::write(
         directory.path().join("agents.toml"),
-        "[web]\nlisten = \"127.0.0.1:8787\"\n",
+        "[web]\nlisten = \"127.0.0.1:8787\"\n\n[agents.claude-1]\ncli = \"claude\"\n\n[agents.codex-1]\ncli = \"codex\"\n\n[agents.worker-1]\ncli = \"codex\"\n\n[investigators.inv-opus]\ncli = \"claude\"\n\n[investigators.inv-codex]\ncli = \"codex\"\n\n[investigators.inv-gemini]\ncli = \"gemini\"\n\n[tiers]\nnormal = [\"claude-1\", \"codex-1\"]\nworkers = [\"worker-1\"]\n",
     )?;
     let database = agent_runtime::history::HistoryDb::open(
         &directory.path().join("history.db"),
@@ -152,8 +144,7 @@ async fn every_reachable_page_has_valid_markup_and_working_links() -> Result<(),
         let mut visited = BTreeSet::new();
         while let Some(path) = pending.pop_front() {
             // A link into a page built by a later item is not followed until that page exists.
-            let later =
-                LATER.contains(&path.as_str()) || ["/task/", "/model/"].iter().any(|prefix| path.starts_with(prefix));
+            let later = LATER.contains(&path.as_str()) || path.starts_with("/task/");
             if later || !visited.insert(path.clone()) {
                 continue;
             }
