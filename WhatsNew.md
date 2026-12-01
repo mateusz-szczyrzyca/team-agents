@@ -13,7 +13,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### New features
 - [agent-web] The dashboard has a page `/worktrees`: every worktree under the worktrees directory and every worktree the state names, with its task, agent, team, branch, last commit, last change, size on disk and whether the task is closed. A directory no task names is marked `orphan`. Running tasks come first.
-- [agent-web] Sizes and times on `/worktrees` are measured in the background, one directory after another and at most every five minutes, and cached; the page shows the cached size and its age, `measuring` until the first measurement is there, and the kind of failure when a measurement fails.
+- [agent-web] Sizes and times on `/worktrees` are measured in the background, one directory after another and at most every five minutes, and cached; the page shows the cached size and its age, `measuring` until the first measurement is there, and the kind of failure when a measurement fails. A file that disappears during a measurement is not counted, and git has a time limit of 30 s.
 
 ## agent-runtime 0.157.0 · agent-web 0.113.0 — 01.12.2026 — PR #486
 
