@@ -128,8 +128,12 @@ pub fn messages_to_human(bus_dir: &Path, cursor: u64) -> Result<HumanMessages, H
 /// # Errors
 /// [`HumanMessagesError::Read`] when the log cannot be measured.
 pub fn log_end(bus_dir: &Path) -> Result<u64, HumanMessagesError> {
-    let _ = bus_dir;
-    Ok(u64::MAX)
+    let path = bus_dir.join(LOG_FILE);
+    match std::fs::metadata(&path) {
+        Ok(meta) => Ok(meta.len()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(source) => Err(HumanMessagesError::Read { path, source }),
+    }
 }
 
 /// The recipient the bus writes for the human.
