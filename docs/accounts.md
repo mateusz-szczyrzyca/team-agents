@@ -32,6 +32,31 @@ examples; use your own.
 | `std-openai` | `std` | `~/.codex` (default) | `std-codex`, `std-inv-codex` |
 | `extra-openai` | `extra` | `~/.codex-extra` | `extra-codex`, `extra-inv-codex` |
 
+## What changes per subscription
+
+Every subscription you add repeats the same pattern. For the third, fourth and later ones, pick a new owner and a new
+directory, and change only these:
+
+| What | Per subscription | Example for a third OpenAI subscription |
+|---|---|---|
+| Login directory | its own, with its own login (step 1) | `~/.codex-third` |
+| Account | a new `[accounts.NAME]` with its own name and `owner` | `[accounts.third-openai]`, `owner = "third"` |
+| Login variable | `env` pointing to the directory, or a token in `[account_env.NAME]` of `secrets.toml` | `CODEX_HOME = "/home/you/.codex-third"` |
+| Limits | `max_runs` and `hold_at` of the account, if you use them | `max_runs = 2`, `hold_at = 0.98` |
+| Agents and investigators | new entries named `<owner>-…`, with `account` set to the new account | `[agents.third-codex]`, `[investigators.third-inv-codex]` |
+| Lists of agents | add the new names to `[tiers] normal` or `workers` and to `[replacement] agents` | `normal = ["std-codex", "extra-codex", "third-codex", ...]` |
+
+These stay the same as for the first subscription: `cli`, `model`, the arguments and effort of each agent, and every
+other key of `agents.toml`. The first subscription at the default directory (`~/.claude`, `~/.codex`) needs no `env`.
+
+**Owners.** The owner is what the agents' names start with, and `agent status --accounts` shows each account by its
+name. One owner per subscription keeps the names clear: owner `extra` for the second Anthropic and the second OpenAI
+subscription, `third` for the third of each. Two accounts of one owner are allowed (`std-claude` and `std-openai`
+above), but then their agents' names must differ after the prefix.
+
+**Limits.** Each subscription has its own windows and readings, and a pause or a hold of one account never touches
+another. `max_runs` and `hold_at` are set per account: a subscription with a smaller plan can get a lower `max_runs`.
+
 ## Step 1 — log the new subscription in, in its own directory
 
 Run these as the user the daemon runs as. Each login opens a browser link or prints a code. On a headless host, open it
