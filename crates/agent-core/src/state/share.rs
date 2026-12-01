@@ -144,7 +144,8 @@ pub enum ReturnReason {
     NoFreeMember,
     /// The member did not answer after its second period.
     NotAnswered,
-    /// The member's task failed or stopped while it held the share.
+    /// The member's task failed or stopped while it held the share. The daemon does not produce this reason: such a
+    /// share goes back to waiting instead, with no event. The variant stays so that a state written with it still loads.
     MemberGone,
 }
 

@@ -157,6 +157,8 @@ pub enum TeamPrompt {
     ShareRemind,
     /// The message to the holder of an item that a share it had given out comes back to it.
     ShareReturned,
+    /// The message to a member that held a share which is taken back: the share is no longer needed.
+    ShareReturnedMember,
 }
 
 impl TeamPrompt {
@@ -233,6 +235,7 @@ impl TeamPrompt {
         Self::ShareTaken,
         Self::ShareRemind,
         Self::ShareReturned,
+        Self::ShareReturnedMember,
     ];
 
     /// Where the text is, who reads it and which variables it uses.
@@ -455,6 +458,11 @@ impl TeamPrompt {
                 "harness/team/share-returned.md",
                 Audience::Model,
                 &["share", "text", "why"],
+            ),
+            Self::ShareReturnedMember => PromptSpec::new(
+                "harness/team/share-returned-member.md",
+                Audience::Model,
+                &["share", "why"],
             ),
         }
     }
