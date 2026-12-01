@@ -4241,3 +4241,31 @@ fn queue_legacy_team_replaces(state: &mut agent_core::state::State) {
         }
     }
 }
+
+/// A plan read failure exposed to the gate without the checkpoint notification digest.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum GatePlanFileError {
+    /// The plan file cannot be read; the gate may continue.
+    #[error("cannot read .agent/plan.md")]
+    Read(#[source] agent_runtime::text_file::TextFileError),
+    /// The plan text must be repaired before gating.
+    #[error("the plan file is not a plan")]
+    Parse {
+        /// The parser's line and reason.
+        #[source]
+        source: agent_core::plan::PlanError,
+    },
+}
+
+/// Reads the same plan as checkpoints, without exposing their private notification digest.
+///
+/// # Errors
+/// [`GatePlanFileError`] if reading or parsing the plan fails.
+pub(super) async fn try_read_plan(
+    worktree: &AbsolutePath,
+) -> Result<Option<agent_core::plan::Plan>, GatePlanFileError> {
+    briefing::try_read_plan(worktree).await.map_err(|error| match error {
+        briefing::PlanFileError::Read(source) => GatePlanFileError::Read(source),
+        briefing::PlanFileError::Parse { source, .. } => GatePlanFileError::Parse { source },
+    })
+}

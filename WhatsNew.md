@@ -15,6 +15,16 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent-web] The dashboard has a Models page (`/models`) listing every configured agent and investigator, the ones running now first, with CLI, model, tier, account, the task each works on now and its account's limits line. `/model/<name>` shows one agent's configuration without its arguments or any environment value, its account, its shifts and its last 20 tasks. An unknown name is a 404.
 - [agent-web] The questions page `/questions` lists the questions files of the teams: unanswered ones first, newest first, then the answered ones. A file shows its task, team, number, time and status, and its text, open when it is unanswered.
 - [agent-web] The Questions entry of the menu has a red badge with the number of unanswered questions files; it is hidden at zero and is read when a page loads; it will update on its own when the live stream of a later item arrives.
+## agent 0.202.0 · agent-core 0.192.0 — 01.12.2026 — PR #499
+
+### Bug fixes
+- [agent] [agent-core] A questions file saved with `ANSWERED` on its last line, without the stars of `**ANSWERED**`, no longer waits in silence: the daemon still does not read the answers, but tells you in a notification which file it is and how to write the marker.
+
+## agent 0.201.0 · agent-core 0.191.0 · agent-runtime 0.159.0 — 01.12.2026 — PR #492
+
+### Bug fixes
+- [agent] [agent-core] `agent gate` now refuses a task whose `.agent/plan.md` cannot parse, including a solo task, and gives the parser's line and reason. Fix the plan and run the gate again; the previous gate result is kept.
+- [agent-runtime] History version 46 records `gate_plan_unreadable` warnings while preserving existing history. Older daemons refuse the upgraded history.
 
 ## agent 0.200.0 — 01.12.2026 — PR #497
 

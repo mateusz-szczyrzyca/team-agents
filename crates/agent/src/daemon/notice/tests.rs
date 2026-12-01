@@ -1083,3 +1083,37 @@ async fn refusal_notifications_begin_with_a_summary_in_the_note_header() {
         assert!(!body.contains("agent: \""), "{body}");
     }
 }
+
+#[tokio::test]
+async fn the_notice_of_a_marker_without_stars_names_the_file_and_the_form_of_the_marker() {
+    let task_id = task(1);
+    let context = NoticeContext {
+        repo: "team-agents",
+        agent: "claude-1",
+        cli: Some(CliKind::Claude),
+        model: None,
+        time: at(0),
+        offset: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
+        task: &task_id,
+        team: None,
+        pr: None,
+        words: sample::words(),
+    };
+    let notice = Notice::Unstarred {
+        file: PathBuf::from("/h/tasks/t/questions-1.md"),
+    };
+
+    assert_notice_renders(
+        &notice,
+        &texts().await,
+        &context,
+        "❓ team-agents",
+        "Status: ❓ waiting for answers",
+        &format!("Note: claude-1: the answers are not marked as answered ({task_id})"),
+    );
+    let body = notice.render(&texts().await, &context).unwrap().body().to_owned();
+    assert!(body.contains("/h/tasks/t/questions-1.md"), "{body}");
+    assert!(body.contains("without both pairs of its stars"), "{body}");
+    assert!(body.contains("Write the last line as **ANSWERED**"), "{body}");
+    assert!(body.contains(&format!("agent answer {task_id}")), "{body}");
+}
