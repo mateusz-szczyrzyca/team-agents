@@ -93,6 +93,7 @@ pub fn messages_to_human(bus_dir: &Path, cursor: u64) -> Result<HumanMessages, H
         .read_to_end(&mut bytes)
         .map_err(read)?;
     let mut messages = Vec::new();
+    let mut ends = Vec::new();
     let mut consumed: u64 = 0;
     // A piece without its line break is the last line, being written: it is not read, and the cursor stays before it.
     for piece in bytes.split_inclusive(|byte| *byte == b'\n') {
@@ -105,12 +106,15 @@ pub fn messages_to_human(bus_dir: &Path, cursor: u64) -> Result<HumanMessages, H
             continue;
         }
         match serde_json::from_slice::<Line>(body) {
-            Ok(line) if line.to == HUMAN => messages.push(HumanMessage {
-                from: line.from,
-                team: line.team,
-                text: line.text,
-                at: line.ts,
-            }),
+            Ok(line) if line.to == HUMAN => {
+                messages.push(HumanMessage {
+                    from: line.from,
+                    team: line.team,
+                    text: line.text,
+                    at: line.ts,
+                });
+                ends.push(cursor.saturating_add(consumed));
+            }
             Ok(_) => {}
             Err(source) => tracing::warn!(
                 path = ?path,
@@ -122,7 +126,7 @@ pub fn messages_to_human(bus_dir: &Path, cursor: u64) -> Result<HumanMessages, H
     }
     Ok(HumanMessages {
         messages,
-        ends: Vec::new(),
+        ends,
         cursor: cursor.saturating_add(consumed),
     })
 }
