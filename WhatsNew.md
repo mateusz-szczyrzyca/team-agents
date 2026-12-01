@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.182.0 — 01.12.2026 — PR #468
+
+### Enhancements
+- [agent-core] Groundwork for shares: the decision of what to do with each share at one look of a team (open, give, remind, return, requeue, drop) is in place. Nothing changes for the daemon yet; the harness starts giving shares out in a later release.
+
 ## agent 0.191.0 · agent-core 0.181.0 — 01.12.2026 — PR #469
 
 ### Bug fixes

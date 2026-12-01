@@ -26,7 +26,7 @@ dependencies = [
 
 [[package]]
 name = "agent-core"
-version = "0.181.0"
+version = "0.182.0"
 dependencies = [
  "rand",
  "serde",
