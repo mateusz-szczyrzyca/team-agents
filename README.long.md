@@ -1139,6 +1139,10 @@ that no free member takes within one period goes back to the holder the same way
 gives its share back: the share waits again for a free member. `0` gives no deadline: shares are given out, and no
 reminder or return is sent for lack of an answer.
 
+**Log.** The daemon logs each step: `share_given`, `share_reminded` and `share_dropped` at `info`, `share_returned` at
+`warn`, with the team and the share's ID (`docs/log.md`). History schema 46 admits the four events; its migration keeps
+the existing log IDs.
+
 **What a bus failure does.** When the bus does not take a chat about a share, the daemon logs a `bus_down` warning
 naming the team, the task and the share, and changes nothing for that step: the next look tries it again.
 
