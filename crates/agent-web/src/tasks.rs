@@ -8,6 +8,7 @@ use agent_core::history::{Record, RunStart, SequencedRecord};
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
+use agent_core::plan::{Plan, StepState};
 use agent_core::state::{Member, State, TaskRef, Team, Timestamp};
 use agent_runtime::history::{ReadError, Reader};
 use agent_runtime::store::Home;
@@ -124,7 +125,7 @@ fn task_row(html: &mut Html, listed: &ListedTask<'_>, zone: Zone, now: Option<Ti
 }
 
 /// The page of one task, or `None` when the state has no task with that ID. `records` is the history of the task's
-/// team, `plan` the first unfinished step of the task's plan when there is one.
+/// team; `plan` is the task's plan when its file can be read.
 pub(crate) fn task_markup(
     state: &State,
     task: &TaskId,
@@ -132,18 +133,47 @@ pub(crate) fn task_markup(
     now: Option<Timestamp>,
     records: &[SequencedRecord],
     before: Option<u64>,
-    plan: Option<&str>,
+    plan: Option<&Plan>,
 ) -> Option<Markup> {
     let found = state.find_task(task)?;
     let mut html = Html::new();
     html.raw("<h1>Task ").text(task.as_str()).raw("</h1>");
     facts(&mut html, state, &found, records, now);
-    if let Some(step) = plan {
-        html.raw("<p id=\"task-plan\">Current step: ").text(step).raw("</p>");
+    if let Some(plan) = plan {
+        plan_steps(&mut html, plan);
     }
     questions(&mut html, found.member, zone, now);
     actions(&mut html, records, task, before, zone, now);
     Some(html.finish())
+}
+
+/// The text of the state of a plan step, as the page's `data-state` names it.
+const fn step_state_name(state: StepState) -> &'static str {
+    match state {
+        StepState::Todo => "todo",
+        StepState::InHand => "in-hand",
+        StepState::Done => "done",
+        StepState::GivenUp => "given-up",
+    }
+}
+
+/// Writes every step of the plan in its order, each with its state; the first step that is not done yet is the current
+/// one and carries `aria-current`.
+fn plan_steps(html: &mut Html, plan: &Plan) {
+    html.raw("<section id=\"task-plan\"><ol>");
+    let mut current_written = false;
+    for step in plan.steps() {
+        let current = !current_written && matches!(step.state(), StepState::Todo | StepState::InHand);
+        current_written |= current;
+        html.raw("<li data-step=\"")
+            .attr(&step.id().to_string())
+            .raw("\" data-state=\"")
+            .raw(step_state_name(step.state()))
+            .raw(if current { "\" aria-current=\"step\">" } else { "\">" })
+            .text(&format!("{} {}", step.id(), step.title()))
+            .raw("</li>");
+    }
+    html.raw("</ol></section>");
 }
 
 /// The newest run that the history records for `task`, if any.

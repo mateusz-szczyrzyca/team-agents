@@ -181,6 +181,14 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
     let Ok(id) = TaskId::from_str(&id) else {
         return not_found();
     };
+    let before = match before_sequence(query.as_deref()) {
+        Ok(before) => before,
+        Err(error) => {
+            return page_response(StatusCode::BAD_REQUEST, |html| {
+                html.raw("<p>").text(&error.to_string()).raw("</p>");
+            });
+        }
+    };
     let state = match read_state(&home).await {
         Ok(state) => state,
         Err(error) => return unavailable(&error),
@@ -192,8 +200,7 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
         Ok(records) => records,
         Err(error) => return unavailable(&error),
     };
-    let before = before_sequence(query.as_deref());
-    let plan = crate::current_teams::task_plan_step(&home, found.team, &id).await;
+    let plan = crate::current_teams::task_plan(&home, found.team, &id).await;
     match tasks::task_markup(
         &state,
         &id,
@@ -201,7 +208,7 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
         page_clock(),
         &records,
         before,
-        plan.as_deref(),
+        plan.as_ref(),
     ) {
         Some(body) => page_response(StatusCode::OK, |html| {
             html.trusted(&body);
@@ -210,14 +217,31 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
     }
 }
 
+/// Why a query string of a task page is refused.
+#[derive(Debug, thiserror::Error)]
+enum QueryError {
+    /// The `before=` cursor is present but is not a sequence number, so no page can be told from it.
+    #[error("the cursor before= of the page is not a sequence number")]
+    BadCursor {
+        /// Why the value is not a number.
+        source: std::num::ParseIntError,
+    },
+}
+
 /// The sequence of the newest record a page of actions shows, from the query string `before=<seq>`; `None` when the
-/// first page is asked for.
-fn before_sequence(query: Option<&str>) -> Option<u64> {
-    query
+/// first page is asked for, and an error when `before=` is given with a value that is not a sequence number.
+fn before_sequence(query: Option<&str>) -> Result<Option<u64>, QueryError> {
+    let Some(value) = query
         .unwrap_or_default()
         .split('&')
         .find_map(|pair| pair.strip_prefix("before="))
-        .and_then(|number| number.parse::<u64>().ok())
+    else {
+        return Ok(None);
+    };
+    value
+        .parse::<u64>()
+        .map(Some)
+        .map_err(|source| QueryError::BadCursor { source })
 }
 
 /// A page of the dashboard in the layout, answered with `status`.
