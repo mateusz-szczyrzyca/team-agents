@@ -1,0 +1,256 @@
+//! The task pages through the router of a home: the list of the tasks of the open teams, one task with its facts, its
+//! plan, its questions and its run records, newest first and paged by 100.
+
+use std::error::Error;
+use std::path::Path;
+use std::str::FromStr;
+
+use agent_core::config::AbsolutePath;
+use agent_core::history::{AgentIdentity, MaxTextBytes, Record, RunStart, RunWhy};
+use agent_core::ids::{BranchName, ItemId, RunId, TaskId, TeamId};
+use agent_core::kinds::{CliKind, Role, Tier};
+use agent_runtime::history::{HistoryDb, Store};
+use agent_runtime::store::Home;
+use axum::http::StatusCode;
+
+/// The state of the team pages: an open team with a coordinator, a running member, a queued worker and reviewers.
+const FIXTURE: &str = include_str!("fixtures/state-teams.json");
+
+const TEAM: &str = "team-20261111-193000-a1b2";
+const COORDINATOR: &str = "task-20261111-193001-k3x9";
+const RUNNING: &str = "task-20261111-193002-k3x9";
+const QUEUED: &str = "task-20261111-193003-k3x9";
+const ROUND: &str = "round-20261111-193900-p7w3";
+
+/// A new home in a temporary directory, with the state file `state`.
+fn home_with(state: &str) -> Result<tempfile::TempDir, Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    std::fs::write(directory.path().join("state.json"), state)?;
+    Ok(directory)
+}
+
+/// Serves the router of the home in `directory`, requests `path` from it and returns the status and the body of the
+/// answer.
+async fn get_in(directory: &Path, path: &str) -> Result<(StatusCode, String), Box<dyn Error>> {
+    let root = AbsolutePath::from_str(directory.to_str().ok_or("temporary path is not UTF-8")?)?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, agent_web::server::router_with_home(Home::new(&root)))
+            .with_graceful_shutdown(async {
+                // The test sends the shutdown; a dropped sender ends the server too.
+                stopped.await.unwrap_or(());
+            })
+            .await
+    });
+    let answer = async {
+        let response = reqwest::get(format!("http://{address}{path}")).await?;
+        let status = response.status();
+        let body = response.text().await?;
+        Ok::<_, Box<dyn Error>>((status, body))
+    }
+    .await;
+    stop.send(()).map_err(|()| "the server stopped before the test ended")?;
+    server.await??;
+    answer
+}
+
+/// The values of `attribute` on the elements of a page, in the order of the page.
+fn values<'a>(body: &'a str, attribute: &str) -> Vec<&'a str> {
+    let marker = format!("{attribute}=\"");
+    body.split(marker.as_str())
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect()
+}
+
+/// Writes one run of `task` in the team of the fixture into the history in `directory`. The run starts `index` seconds
+/// after 19:00:00 on 2026-11-11, so a larger index is a newer run.
+fn write_run(db: &mut HistoryDb, index: u32, task: &str, prompt: &str) -> Result<(), Box<dyn Error>> {
+    let minutes = index / 60;
+    let seconds = index % 60;
+    let run = RunId::from_str(&format!("run-20261111-19{minutes:02}{seconds:02}-{index:04}"))?;
+    db.write(&[Record::Run(Box::new(RunStart {
+        run,
+        team: TeamId::from_str(TEAM)?,
+        task: TaskId::from_str(task)?,
+        at: format!("2026-11-11T19:{minutes:02}:{seconds:02}Z").parse()?,
+        agent: AgentIdentity {
+            name: "codex-1".to_owned(),
+            tier: Tier::Normal,
+            cli: CliKind::Codex,
+            model: None,
+        },
+        role: Role::Member,
+        rounds: vec![agent_core::ids::RoundId::from_str(ROUND)?],
+        why: RunWhy::Item {
+            item: ItemId::from_str("1.2")?,
+        },
+        prompt: prompt.to_owned(),
+        worktree: AbsolutePath::from_str("/home/dev/agents-test/worktrees/codex-1")?,
+        branch: BranchName::from_str("agents/codex-1/item-1-2")?,
+        session: None,
+    }))])?;
+    Ok(())
+}
+
+/// Opens the history of `directory` for writing.
+fn history(directory: &Path) -> Result<HistoryDb, Box<dyn Error>> {
+    Ok(HistoryDb::open(&directory.join("history.db"), MaxTextBytes::default())?)
+}
+
+#[tokio::test]
+async fn the_list_shows_the_tasks_of_open_teams_with_the_running_one_first() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    let (status, body) = get_in(directory.path(), "/tasks").await?;
+    assert_eq!(status, StatusCode::OK);
+    let listed = values(&body, "data-task");
+    let position = |task: &str| listed.iter().position(|found| *found == task);
+    assert!(position(RUNNING).is_some(), "the running task is listed");
+    assert!(position(COORDINATOR).is_some(), "the coordinator is listed");
+    assert!(position(QUEUED).is_some(), "the queued worker is listed");
+    assert!(position(RUNNING) < position(COORDINATOR));
+    assert!(position(COORDINATOR) < position(QUEUED));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_page_has_its_facts_its_questions_and_its_plan_step() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    let store = Home::new(&AbsolutePath::from_str(directory.path().to_str().ok_or("temp path")?)?);
+    let state = agent_core::state::State::from_json(FIXTURE)?;
+    let team = state.team(&TeamId::from_str(TEAM)?).ok_or("fixture team missing")?;
+    let plan = store
+        .worktree_dir(team.repo(), &TaskId::from_str(RUNNING)?)
+        .join(agent_core::plan::PLAN_FILE);
+    std::fs::create_dir_all(plan.parent().ok_or("plan parent missing")?)?;
+    std::fs::write(plan, "1. Draft\n[x] 1.1 Outline\n[ ] 1.2 Write the first chapter\n")?;
+
+    let (status, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("id=\"task-facts\""), "the facts block is there");
+    assert!(
+        body.contains("href=\"/model/codex-1\""),
+        "the agent links to its model page"
+    );
+    assert!(
+        body.contains(&format!("href=\"/team/{TEAM}\"")),
+        "the team links to its page"
+    );
+    assert!(
+        body.contains(&format!("href=\"/round/{ROUND}\"")),
+        "the round links to its page"
+    );
+    assert!(body.contains("ses_3c1f9a2b0ffe"), "the session of the task is shown");
+    assert!(body.contains("data-question=\"1\""), "the questions file is listed");
+    assert!(
+        body.contains("Write the first chapter"),
+        "the first unfinished plan step is shown"
+    );
+    assert!(!body.contains("Outline"), "a finished plan step is not shown");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unknown_task_is_404() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    let (known, _) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
+    assert_eq!(known, StatusCode::OK, "a task of the state has a page");
+    let (status, _) = get_in(directory.path(), "/task/task-20261111-000000-zzzz").await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_actions_are_the_runs_of_the_task_newest_first() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    {
+        let mut db = history(directory.path())?;
+        write_run(&mut db, 1, RUNNING, "first")?;
+        write_run(&mut db, 2, COORDINATOR, "someone else")?;
+        write_run(&mut db, 3, RUNNING, "second")?;
+        write_run(&mut db, 4, RUNNING, "third")?;
+    }
+
+    let (status, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        values(&body, "data-run"),
+        [
+            "run-20261111-190004-0004",
+            "run-20261111-190003-0003",
+            "run-20261111-190001-0001"
+        ],
+        "the runs of the task only, the newest first"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_actions_come_100_a_page_and_the_older_ones_follow_before_their_sequence() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    {
+        let mut db = history(directory.path())?;
+        // 101 runs, indices 0 to 100: the first page shows 100 of them, the oldest one is left for the next page.
+        for index in 0..=100 {
+            write_run(&mut db, index, RUNNING, "a prompt")?;
+        }
+    }
+
+    let (status, first) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
+
+    assert_eq!(status, StatusCode::OK);
+    let shown = values(&first, "data-run");
+    assert_eq!(shown.len(), 100, "one page holds 100 runs");
+    assert_eq!(
+        shown.first().copied(),
+        Some("run-20261111-190140-0100"),
+        "the newest run is first"
+    );
+    assert_eq!(
+        shown.last().copied(),
+        Some("run-20261111-190001-0001"),
+        "the page ends with index 1"
+    );
+    let next = first
+        .split("before=")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .ok_or("the page has no link to the older runs")?;
+
+    let (status, second) = get_in(directory.path(), &format!("/task/{RUNNING}?before={next}")).await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        values(&second, "data-run"),
+        ["run-20261111-190000-0000"],
+        "the next page has the oldest run"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn each_prompt_is_folded_in_a_details_element_and_escaped() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    {
+        let mut db = history(directory.path())?;
+        write_run(&mut db, 1, RUNNING, "Do the <item> & more")?;
+    }
+
+    let (status, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
+
+    assert_eq!(status, StatusCode::OK);
+    let start = body.find("<details").ok_or("no details element")?;
+    let end = body[start..]
+        .find("</details>")
+        .ok_or("the details element is not closed")?;
+    let folded = &body[start..start + end];
+    assert!(
+        folded.contains("Do the &lt;item&gt; &amp; more"),
+        "the prompt is inside the details, escaped"
+    );
+    Ok(())
+}

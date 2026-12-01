@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::str::FromStr;
 
-use agent_core::ids::{RoundId, TeamId};
+use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
 use axum::Router;
@@ -17,6 +17,7 @@ use crate::html::{Html, Markup};
 use crate::rounds::story::{StoryError, story_of};
 use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_page_linked};
 use crate::state_view::read_state;
+use crate::tasks;
 use crate::teams;
 
 /// Why the dashboard could not start or continue serving.
@@ -105,6 +106,8 @@ pub fn router_with_home(home: Home) -> Router {
         .route("/team/{id}", get(team_route))
         .route("/rounds", get(rounds_route))
         .route("/round/{id}", get(round_route))
+        .route("/tasks", get(tasks_route))
+        .route("/task/{id}", get(task_route))
         .fallback(async || not_found())
         .with_state(home)
 }
@@ -161,6 +164,51 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
         }
         Err(error) => unavailable(&error),
     }
+}
+
+/// The list of the tasks of the teams that are not closed, in the state of `home`.
+async fn tasks_route(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => page_response(StatusCode::OK, |html| {
+            html.trusted(&tasks::tasks_markup(&state, machine_zone(), page_clock()));
+        }),
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// One task of the state of `home` with its run records from the page `?before=<seq>`; 404 for an unknown task.
+async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(query): RawQuery) -> Response {
+    let Ok(id) = TaskId::from_str(&id) else {
+        return not_found();
+    };
+    let state = match read_state(&home).await {
+        Ok(state) => state,
+        Err(error) => return unavailable(&error),
+    };
+    let Some(found) = state.find_task(&id) else {
+        return not_found();
+    };
+    let records = match tasks::history_of_team(&home, found.team.id()).await {
+        Ok(records) => records,
+        Err(error) => return unavailable(&error),
+    };
+    let before = before_sequence(query.as_deref());
+    match tasks::task_markup(&state, &id, machine_zone(), page_clock(), &records, before) {
+        Some(body) => page_response(StatusCode::OK, |html| {
+            html.trusted(&body);
+        }),
+        None => not_found(),
+    }
+}
+
+/// The sequence of the newest record a page of actions shows, from the query string `before=<seq>`; `None` when the
+/// first page is asked for.
+fn before_sequence(query: Option<&str>) -> Option<u64> {
+    query
+        .unwrap_or_default()
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("before="))
+        .and_then(|number| number.parse::<u64>().ok())
 }
 
 /// A page of the dashboard in the layout, answered with `status`.
