@@ -114,7 +114,7 @@ account = "comp-claude"
 | `owner` | lowercase letters and digits, starting with a letter, up to 32 bytes | required | whose account it is, such as `mateusz` or `comp`. An empty or missing owner, `Comp X` and `comp-x` are refused, naming the account |
 | `env` | table of variable names to texts | empty | variables of the environment that are not secret, such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`; a value is 1 to 4096 bytes without control characters |
 | `max_runs` | whole number above 0 | no limit | the most runs the agents of the account have going at once, over all teams. `0` is refused, naming the account; leave the key out for no limit |
-| `hold_at` | number from 0 to 1 | no hold | from this share of a rate-limit window (`0.9` is 90%) no new run of the account starts until that window resets. A value outside 0 to 1 is refused, naming the account. Needs the readings the daemon keeps (Claude Code today); an account with no reading is never held |
+| `hold_at` | number from 0 to 1 | no hold | from this share of a rate-limit window (`0.9` is 90%) no new run of the account starts until that window resets. A value outside 0 to 1 is refused, naming the account. Needs the readings the daemon keeps (Claude Code and Codex); an account with no reading is never held |
 
 The account's name is 1 to 64 bytes of `a-z`, `0-9` and `-`, starting with a letter, not ending with `-`.
 
@@ -143,6 +143,8 @@ The account's name is 1 to 64 bytes of `a-z`, `0-9` and `-`, starting with a let
 - `agent status` writes the account in brackets after an agent that has one, and `agent debug` lists each account with
   its owner, its agents and the names — never the values — of its `env` and secret variables.
 - The values of `[account_env.NAME]` are cut from `agent debug` bundles and from the history, like every secret.
+
+[`accounts.md`](accounts.md) walks through attaching another Anthropic or OpenAI subscription step by step.
 
 The harness knows no provider: it only sets variables. Each provider reads its login from a place you can point it
 to; examples, each to be checked against the provider's terms before you use more than one subscription:
