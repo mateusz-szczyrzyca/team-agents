@@ -188,19 +188,29 @@ pub(crate) async fn task_plan_step(
     team: &Team,
     task: &agent_core::ids::TaskId,
 ) -> Option<String> {
-    use agent_core::plan::{PLAN_FILE, StepState, parse_plan};
+    use agent_core::plan::StepState;
+    let plan = task_plan(home, team, task).await?;
+    plan.steps()
+        .find(|step| matches!(step.state(), StepState::Todo | StepState::InHand))
+        .map(|step| format!("{} {}", step.id(), step.title()))
+}
+
+/// The plan of `task` in its worktree, every step in its order; `None` when the plan is missing, unreadable or does not
+/// parse, and then the plan is omitted from the page.
+pub(crate) async fn task_plan(
+    home: &agent_runtime::store::Home,
+    team: &Team,
+    task: &agent_core::ids::TaskId,
+) -> Option<agent_core::plan::Plan> {
+    use agent_core::plan::{PLAN_FILE, parse_plan};
     let path = home.worktree_dir(team.repo(), task).join(PLAN_FILE);
     let text = match agent_runtime::text_file::read_text_file(&path, agent_core::task_list::MAX_TASK_LIST_BYTES).await {
         Ok(Some(file)) => file.text,
         // Missing and unreadable plans both have the specified omitted-step presentation.
         Ok(None) | Err(_) => return None,
     };
-    let Ok(plan) = parse_plan(&text) else {
-        return None;
-    };
-    plan.steps()
-        .find(|step| matches!(step.state(), StepState::Todo | StepState::InHand))
-        .map(|step| format!("{} {}", step.id(), step.title()))
+    // A plan that does not parse is omitted, as a missing one is.
+    parse_plan(&text).ok()
 }
 
 /// Local-only Git configuration lookup; any unavailable or unusable origin keeps the plain PR label.

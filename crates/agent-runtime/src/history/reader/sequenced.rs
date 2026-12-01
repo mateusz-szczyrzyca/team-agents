@@ -5,10 +5,11 @@
 //! it would read the file after the migration, and the file is not changed.
 
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::str::FromStr;
 
 use agent_core::history::{Cut, EventKind, EventRecord, HistoryEvent, Record, RunSession, RunStart, SequencedRecord};
-use agent_core::ids::{RoundId, RunId, TeamId};
+use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::UnknownKeyword;
 use agent_core::state::{SessionId, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -109,6 +110,35 @@ const SELECT: &str = "SELECT h.sequence, h.kind, h.key, h.at, h.team, h.payload,
 pub(super) fn team_records(snapshot: &Transaction<'_>, team: &TeamId) -> Result<Vec<SequencedRecord>, ReadError> {
     let sql = format!("{SELECT} WHERE h.team = ?1 ORDER BY h.sequence, r.position");
     decode_all(snapshot, &sql, params![team.as_str()])
+}
+
+/// The run records of `task`, newest first: at most `limit` of those whose sequence is below `before`, or of all of
+/// them when `before` is `None`. Only the records asked for are decoded: the keys of the runs select them in the ledger.
+///
+/// # Errors
+/// [`ReadError`]: a query fails, or a row is not what the ledger says it is.
+pub(super) fn task_run_records(
+    snapshot: &Transaction<'_>,
+    task: &TaskId,
+    before: Option<u64>,
+    limit: NonZeroUsize,
+) -> Result<Vec<SequencedRecord>, ReadError> {
+    // A sequence the ledger stores as an integer; a cursor past its largest value is past every record, so it asks for
+    // all of them.
+    let before = before.map_or(i64::MAX, |sequence| i64::try_from(sequence).unwrap_or(i64::MAX));
+    let sql = format!(
+        "{SELECT} WHERE h.sequence IN (SELECT hk.sequence FROM history_records AS hk \
+         JOIN runs ON runs.run = hk.key \
+         WHERE hk.kind = ?1 AND runs.task = ?2 AND hk.sequence < ?3 \
+         ORDER BY hk.sequence DESC LIMIT {limit}) \
+         ORDER BY h.sequence DESC, r.position",
+        limit = limit.get(),
+    );
+    decode_all(
+        snapshot,
+        &sql,
+        params![RecordKind::Run.to_string(), task.as_str(), before],
+    )
 }
 
 /// Every record of `round` and the start of its team, in the order they were written; none when no record is linked to

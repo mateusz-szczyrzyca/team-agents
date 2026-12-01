@@ -418,13 +418,6 @@ and its status; its text is shown as preformatted text, open for an unanswered f
 A file is answered when its last line is the `**ANSWERED**` marker the daemon reads; a file that cannot be read or
 is over the size limit is shown as unreadable, and the state decides its status. The Questions entry of the menu
 has a red badge with the number of unanswered files; it is hidden at zero and reloads on each state change.
-`/worktrees` lists every worktree: each directory under `AGENTS_HOME/worktrees/` and each worktree the state names. A row gives
-the path, the task (`/task/<id>`), the agent (`/model/<name>`), the team, the branch checked out, the time of the last commit,
-the time of the newest file change, the size on disk, and whether the task is closed. A directory that no task names is
-marked `orphan`; a named worktree with no directory says `not on disk`. Running tasks come first, then the newest activity.
-Sizes and times are measured in the background at most every five minutes and kept in memory: the page shows the
-cached size and how long ago it was measured, and a measurement that fails says `cannot be measured`. The page reads the
-worktrees and their `HEAD` files only; it starts no git process except for the commit times, and it never writes in the home.
 The other lists arrive in later items, and so do live views.
 
 Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
@@ -468,6 +461,16 @@ their state and their pull request: the one that delivers the round, or the one 
 the lead's worktree is a GitHub repository (otherwise it is plain text), and `(draft)` follows it when the history says
 it was opened as a draft. An unknown team ID is 404. The pages only read `state.json`, the origin of the worktree,
 `history.db` and task plans; they never lock them.
+`/tasks` lists every task of every team that is not closed, with its agent, role, state and last activity. The last
+activity is the time the output of the task's runs last changed, read from their output files; `none` is a task whose
+runs wrote no output yet, and `unknown` one whose output cannot be read (the page then names no path). Active
+tasks come first (running, asking, waiting, paused), then the rest; inside each group the newest activity comes first.
+`/task/<id>` shows one task: its agent, account, team, round, worktree, branch, shift and session, its whole plan with
+the state of each step (the first unfinished one is marked `aria-current`), its questions files and its run records
+(`id="actions"`), newest first, one hundred a page. The older runs are on the next page, `/task/<id>?before=<seq>`;
+a `before` that is not a sequence number is answered with 400. Each prompt is folded in a details element. An unknown
+task ID is 404. The pages read `state.json`, the worktree plan and `history.db` (the task's own run records only); they
+never lock them.
 On screens at least 1024 pixels wide the menu stays open. Its fold button leaves an icon rail,
 and the browser remembers that choice. On smaller screens, use the hamburger in the top bar;
 a menu link, a tap on the backdrop or Escape closes it. Rotation reflows the layout without a reload.
