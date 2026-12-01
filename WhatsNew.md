@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.112.0 — 01.12.2026 — PR #TBD
+
+### New features
+- [agent-web] The start page shows the current model actions below the teams: one row per running run, with its team, round, item, agent, role, time, newest tool call and that call's result, newest first. The rows are also at `/fragment/current-actions`.
+
 ## agent 0.196.0 · agent-core 0.188.0 · agent-runtime 0.155.0 — 01.12.2026 — PR #482
 
 ### New features
