@@ -55,7 +55,7 @@ impl PlanTold {
 
     /// Drops the records of `tasks`, which leave the state with their team.
     pub(super) fn forget_tasks(&mut self, tasks: &[TaskId]) {
-        let _ = tasks;
+        self.last.retain(|task, _| !tasks.contains(task));
     }
 }
 
@@ -101,7 +101,7 @@ impl Owner {
             tracing::warn!(
                 event = LogEvent::CheckpointFailed.as_str(),
                 task = %task,
-                cause = "plan_unreadable_now",
+                step = "plan_unreadable_now",
                 error = %error_chain(&cause),
                 "the agent could not be told that its plan does not read: the next checkpoint tries again"
             );
