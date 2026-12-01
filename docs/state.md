@@ -188,6 +188,8 @@ omitted on save; schema version 15 is unchanged. The pre-change fixture
 checks compatibility. Older binaries reject this field: finish deliveries with the newer daemon before downgrading,
 and remove the empty field from a saved backup if present.
 
+The optional top-level `human_messages_cursor` number is the byte after the last complete line of the bus's message log that the daemon read for the messages addressed to `human`. A state without it (written before the key existed, or a new installation) has no cursor: the first look sets it to the length of the log, so messages written before are not notified. The daemon writes it after it has notified the messages it read; a message whose notification could not be written keeps the cursor before it, so the next look sends it, and a log shorter than the cursor (cut or replaced) moves the saved cursor back to its length.
+
 The optional top-level `wake_deliveries` map (added in 0.17.0, schema version unchanged) keeps the wake-up budget of each
 task that the bus woke for an unread message, by task ID. Each value is `{"state": "pending", "message": 12, "count": 1}` (the
 number of wake-ups spent for the newest unread message, with its number on the bus; `message` is null when no message
@@ -1010,7 +1012,8 @@ These choices are in the model and are expensive to change once state files exis
     different: it ends that claim permanently and permits a fresh round for the same item or split part. The old
     round stays abandoned with its delivery and closure timestamp.
 18. **The round of a list without items ends `abandoned`.** Nothing merges it and nothing approves it; `abandoned` is the only
-    ending that fits it, and it is what the team's end says.
+    ending that fits it, and it is what the team's end says. The work is not published as a pull request; when the lead's branch
+    has commits the human is told.
 19. **The migration of version 1 is by one rule and opens its rounds when the team was started.** Version 1 did not record when
     an item was given out; the derived ID and the time of the team's start make reading the same file twice give the same state.
 20. **The item's own move does not know rounds; the team's does.** `ItemMut::advance` is unchanged; `Team::advance_item` refuses to

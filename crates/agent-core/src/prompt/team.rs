@@ -149,6 +149,14 @@ pub enum TeamPrompt {
     NoticeTeamDone,
     /// The message telling the original solo agent that its task now coordinates a team.
     SoloBecameTeam,
+    /// The message to a member that it is given a share of an item's work to answer, in a file it writes.
+    ShareGiven,
+    /// The message to the holder of an item that a member does one of its shares.
+    ShareTaken,
+    /// The reminder to a member that holds a share and has not answered it after one period.
+    ShareRemind,
+    /// The message to the holder of an item that a share it had given out comes back to it.
+    ShareReturned,
 }
 
 impl TeamPrompt {
@@ -221,6 +229,10 @@ impl TeamPrompt {
         Self::WorkerWaitReturned,
         Self::NoticeTeamDone,
         Self::SoloBecameTeam,
+        Self::ShareGiven,
+        Self::ShareTaken,
+        Self::ShareRemind,
+        Self::ShareReturned,
     ];
 
     /// Where the text is, who reads it and which variables it uses.
@@ -431,6 +443,18 @@ impl TeamPrompt {
                 "harness/team/bus-solo-became-team.md",
                 Audience::Model,
                 &["agent", "tier", "task", "member_task"],
+            ),
+            Self::ShareGiven => PromptSpec::new(
+                "harness/team/share-given.md",
+                Audience::Model,
+                &["share", "item", "text", "holder", "file"],
+            ),
+            Self::ShareTaken => PromptSpec::new("harness/team/share-taken.md", Audience::Model, &["share", "member"]),
+            Self::ShareRemind => PromptSpec::new("harness/team/share-remind.md", Audience::Model, &["share", "file"]),
+            Self::ShareReturned => PromptSpec::new(
+                "harness/team/share-returned.md",
+                Audience::Model,
+                &["share", "text", "why"],
             ),
         }
     }

@@ -517,6 +517,7 @@ impl Owner {
         self.queue_busy_handover_notices().await?;
         self.flush_outbox().await?;
         self.deliver_due_reminders().await;
+        self.tell_human_messages().await?;
         self.drop_closed_waits();
         let looks = std::mem::take(&mut self.looks);
         for team in looks {
@@ -543,7 +544,7 @@ impl Owner {
             self.ask_tier_waits(team).await?;
             self.settle_worker_results(team).await?;
             self.serve_requests(team, &mut look).await?;
-            self.close_if_finished(team, &mut look)?;
+            self.close_if_finished(team, &mut look).await?;
             self.observe_round_waits(team);
             for task in self.tasks_with_a_run(team) {
                 self.look_for_commits(&task).await;
@@ -2267,7 +2268,7 @@ impl Owner {
     // ---- the end of a team ----------------------------------------------------------------------------------
 
     /// Closes `team` when its work is over: its waiting tasks end, the bus is told, and so is the human, once.
-    fn close_if_finished(&mut self, team_id: &TeamId, look: &mut Look) -> Result<(), OwnerError> {
+    async fn close_if_finished(&mut self, team_id: &TeamId, look: &mut Look) -> Result<(), OwnerError> {
         let Some(team) = self.parts.state.team(team_id) else {
             return Ok(());
         };
@@ -2289,6 +2290,8 @@ impl Owner {
             self.move_to(&task, team_id, status, &mut look.events)?;
             look.changed = true;
         }
+        // The work of a list without items is not published: the human is told before its round ends.
+        self.tell_of_unpublished_work(team_id).await;
         // The round of the whole work of a list without items, which nothing merges, ends with the team.
         let now = Timestamp::now(&self.parts.clock)?;
         self.abandon_open_rounds(team_id, now, look)?;

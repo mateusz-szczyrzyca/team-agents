@@ -12,15 +12,16 @@ use std::path::PathBuf;
 use std::collections::BTreeMap;
 
 use agent_core::decide::checks::commits::{self, CommitFinding, Said, Settled};
+use agent_core::decide::checks::versions;
 use agent_core::decide::checks::{
-    FileChange, Issue, Judge, RoundFacts, Subject, UnchangedLine, allowance_holds, assess_near, markers,
+    DirVersions, FileChange, Issue, Judge, RoundFacts, Subject, UnchangedLine, allowance_holds, assess_near, markers,
 };
 use agent_core::decide::disclosure::{test_fix_section, with_section};
 use agent_core::decide::round::{AskReason, Checking, ChecksPolicy, ChecksStep, CommitsLeft};
 use agent_core::history::{CheckOutcome, HistoryEvent};
 use agent_core::ids::{ItemId, TaskId, TeamId};
 use agent_core::prompt::Variables;
-use agent_core::repo_path::RepoPath;
+use agent_core::repo_path::{PathPatterns, RepoPath};
 use agent_core::state::{Asked, Basis, ChecksRecord, CommitId, Covers, PrNumber, Sent, Timestamp};
 use agent_runtime::git::{Git, Revision};
 use agent_runtime::history::log_decision;
@@ -471,7 +472,23 @@ impl Owner {
             .collect();
         edited.dedup();
         let unchanged = git.range_unchanged_lines(&merge_base, tip, &edited).await?;
-        Ok(Gathered { facts, unchanged })
+        let versioned = self
+            .parts
+            .settings
+            .config
+            .repo(&lead.repo)
+            .map(|repo| repo.versioned_dirs.clone())
+            .ok_or_else(|| PublishError::RepoGone {
+                repo: lead.repo.clone(),
+            })?;
+        let candidates = versions::version_candidates(&versioned, &facts.files);
+        let versions = git.crate_versions(&merge_base, tip, &candidates).await?;
+        Ok(Gathered {
+            facts,
+            unchanged,
+            versioned,
+            versions,
+        })
     }
 
     /// Takes back the allowances for files that the round changed after the human allowed them: the checks ask about them
@@ -650,6 +667,10 @@ struct Gathered {
     facts: RoundFacts,
     /// The lines near the added ones that the round left as they were.
     unchanged: Vec<UnchangedLine>,
+    /// The directories the repository's `versioned_dirs` names.
+    versioned: PathPatterns,
+    /// The versions that the directories of the round had at the merge base and have at its head.
+    versions: Vec<DirVersions>,
 }
 
 /// What the checks find in a round, told apart by whom they wait for.
@@ -683,7 +704,13 @@ fn judge(
     items: &[ItemId],
     allowances: &[agent_core::task_allowance::TaskAllowance],
 ) -> Assessed {
-    let found = commits::split(assess_near(rules, &gathered.facts, &gathered.unchanged, &[]));
+    let mut found = commits::split(assess_near(rules, &gathered.facts, &gathered.unchanged, &[]));
+    found.rest.extend(versions::version_issues(
+        &gathered.versioned,
+        rules,
+        &gathered.facts.files,
+        &gathered.versions,
+    ));
     let human_only = record.human_only_of(items);
     let allowed_for_all: Vec<Subject> = record
         .allowed_of(items)

@@ -1,0 +1,1 @@
+The round raises the version of `{{dir}}` and changes nothing else in it but tests. A version rises only with a change of the code: put `version` in `{{dir}}/Cargo.toml` back to what it is at the merge base with the target branch, and the lock file with it.

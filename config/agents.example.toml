@@ -140,6 +140,9 @@ quota_pause_minutes = 30
 rate_limit_pause_minutes = 5
 tail_lines = 30
 wake_ups_per_message = 2
+# Minutes a member has to answer a share of its item's work: it is reminded after one period and the share goes back
+# to the holder after two; 0 gives no deadline. Nothing reads this key yet: shares are given out by a later release.
+share_answer_minutes = 60
 # An agent has one run at a time over all its teams and solo tasks: a task queued for it waits until its run in the
 # other team ends. 0 lets an agent run as many tasks at once as are queued (the behaviour before this key).
 runs_per_agent = 1
@@ -406,6 +409,11 @@ gate_timeout_minutes = 30
 #   commit_guard     true (the default): the git of every agent's run refuses, while it can still be undone, a commit that
 #                    takes lines out of a test a RED: commit froze unless it is a TEST-FIX: commit of test files only;
 #                    false: every commit is made and only the checks before a review look at it
+#   versioned_dirs   (default [], the rule is off) the directories, as patterns, that are versioned crates: one with a
+#                    Cargo.toml whose [package] has a `version = "X.Y.Z"` line. A round that changes anything in such a
+#                    directory but its tests (test_paths) and its Cargo.toml has to raise its version by one minor
+#                    (0.5.3 becomes 0.6.0), and a round that raises it has to change something else there; the round
+#                    goes back to the team otherwise. Example: ["crates/*"]
 
 [repos.team-agents.checks]
 test_paths = ["**/tests/", "**/tests.rs", "*_test.go", "*.bats"]

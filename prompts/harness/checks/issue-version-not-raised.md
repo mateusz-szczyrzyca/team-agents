@@ -1,0 +1,1 @@
+The round changes the code of `{{dir}}` and its version is not the next one. At the merge base with the target branch it is {{base}}; the round has {{head}}. Set `version` in `{{dir}}/Cargo.toml` to {{expected}} (minor + 1, patch 0, major unchanged), and bring the lock file along if the repository keeps one.

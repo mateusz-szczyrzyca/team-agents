@@ -114,7 +114,7 @@ account = "comp-claude"
 | `owner` | lowercase letters and digits, starting with a letter, up to 32 bytes | required | whose account it is, such as `mateusz` or `comp`. An empty or missing owner, `Comp X` and `comp-x` are refused, naming the account |
 | `env` | table of variable names to texts | empty | variables of the environment that are not secret, such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`; a value is 1 to 4096 bytes without control characters |
 | `max_runs` | whole number above 0 | no limit | the most runs the agents of the account have going at once, over all teams. `0` is refused, naming the account; leave the key out for no limit |
-| `hold_at` | number from 0 to 1 | no hold | from this share of a rate-limit window (`0.9` is 90%) no new run of the account starts until that window resets. A value outside 0 to 1 is refused, naming the account. Needs the readings the daemon keeps (Claude Code today); an account with no reading is never held |
+| `hold_at` | number from 0 to 1 | no hold | from this share of a rate-limit window (`0.9` is 90%) no new run of the account starts until that window resets. A value outside 0 to 1 is refused, naming the account. Needs the readings the daemon keeps (Claude Code and Codex); an account with no reading is never held |
 
 The account's name is 1 to 64 bytes of `a-z`, `0-9` and `-`, starting with a letter, not ending with `-`.
 
@@ -143,6 +143,8 @@ The account's name is 1 to 64 bytes of `a-z`, `0-9` and `-`, starting with a let
 - `agent status` writes the account in brackets after an agent that has one, and `agent debug` lists each account with
   its owner, its agents and the names — never the values — of its `env` and secret variables.
 - The values of `[account_env.NAME]` are cut from `agent debug` bundles and from the history, like every secret.
+
+[`accounts.md`](accounts.md) walks through attaching another Anthropic or OpenAI subscription step by step.
 
 The harness knows no provider: it only sets variables. Each provider reads its login from a place you can point it
 to; examples, each to be checked against the provider's terms before you use more than one subscription:
@@ -258,6 +260,7 @@ was reminded and how many calls of Serena it made after.
 | `limits.idle_team_restarts` | `1` | reserved replacement budget; unused in this removal-only release |
 | `limits.tail_lines` | `30` | how many of a run's last lines of error output are read to recognise a limit |
 | `limits.wake_ups_per_message` | `2` | runs a task is woken for one unread message; after that many that end without the message read, the task is not woken for it again, a `bus_down` warning names the task, the message and the count, and the message waits for the task's next run; `0` never wakes a task for a message |
+| `limits.share_answer_minutes` | `60` | minutes a member has to answer a share it was given: it would be reminded after one period and the share would go back to the holder of its item after two; `0` would give no deadline. Not read yet: this release does not give shares out, so the key has no effect until a later release starts doing so |
 | `limits.runs_per_agent` | `1` | runs an agent may have going at once over all its teams and solo tasks, for normal agents and investigators; a task queued for an agent at its limit waits, queued, until the run that holds the agent ends (`agent status` says whom it waits for and where); `0` is no limit, as before this key |
 | `limits.runs_per_worker` | `1` | the same for the agents of `[tiers] workers`; `0` is no limit |
 | `limits.round_minutes` | `0` | minutes a solo agent, a member or a coordinator may work on an item without its pull request in review; then the daemon stops its run and hands the task over through `[replacement]` (another agent, the lead, or nobody: the task fails and you are notified). The clock starts at the latest of the round's opening, the hand-over to the agent that holds the task and the first run after a stopped run; time waiting for your answer is excluded; `0` turns it off; the example configuration gives `120` |
@@ -534,13 +537,14 @@ naming it.
 What the checks before a review need to know about a repository. Without the table a round goes straight to review; with
 it, the daemon checks the round's own diff — from the merge base with `base_branch` to the head — and its commits through
 git, with no model, before the head goes to the reviewers: the first time and after every fix pass. Nothing in the harness
-names a repository or its layout: these three lists are all it has.
+names a repository or its layout: these lists are all it has.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `test_paths` | `[]` | the test files. A round may add lines to one; changing one that exists other than by added lines (its mode too), removing it or renaming it is for the human to allow |
 | `code_paths` | `[]` | the production code. A round that changes it has to add a line to a test file (or say in a commit `Test-First: not possible — <reason>`) |
 | `protected_paths` | `[]` | the files that judge a round: the gate's scripts, lint and CI configuration, the repository's rules. Changing one is for the human to allow |
+| `versioned_dirs` | `[]` | the directories that are versioned crates, as path patterns (`["crates/*"]`); `[]` switches the version rule off. A directory with a `Cargo.toml` whose `[package]` has a line `version = "X.Y.Z"` is a versioned crate. A round that changes a file of it other than a test (`test_paths`) and its `Cargo.toml` has to leave its version at the merge base's with the minor + 1 and the patch 0 (major unchanged); a round that changes its version and nothing else in it but tests is sent back too. Both go back to the team, never to the human as a question, like a lint suppression. The versions are read with `git show` at the merge base and at the head; a directory with no `Cargo.toml`, or one that inherits its version, is left alone |
 | `commit_guard` | `true` | `false` turns off the early refusal of a commit that changes a frozen test (below); the checks before a review stay on |
 
 Each list is an array of at most 256 path patterns. A **path pattern** is a glob over paths relative to the root of the

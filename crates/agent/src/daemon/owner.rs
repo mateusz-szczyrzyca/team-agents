@@ -30,6 +30,7 @@ mod history;
 #[cfg(test)]
 mod hold_tests;
 mod holds;
+mod human_messages;
 mod idle;
 mod investigation_delivery;
 #[cfg(test)]
@@ -38,12 +39,14 @@ mod investigation_delivery_tests;
 mod investigation_failure_tests;
 mod investigations;
 mod item_branch;
+mod itemless_work;
 mod job_checkpoint;
 mod last_step;
 #[cfg(test)]
 mod launch_tests;
 mod owned_request;
 mod plan;
+mod plan_told;
 mod pool_wait;
 #[cfg(test)]
 mod reading_tests;
@@ -62,6 +65,7 @@ mod shift;
 #[cfg(test)]
 mod shutdown_tests;
 mod snapshots;
+mod solo_split;
 mod split;
 mod start;
 mod swap;
@@ -672,6 +676,9 @@ pub(super) struct Owner {
     wake_counts: HashMap<TaskId, wakes::WakeCount>,
     /// What the log line of the run of a task that was woken says of the wake-up; read when the run starts.
     wake_notes: HashMap<TaskId, wakes::WakeNote>,
+    /// Whether the last look at the bus log for the messages to the human could not read it, so that a fault that lasts
+    /// is told once and not at every look.
+    human_log_unreadable: bool,
     /// The solo tasks the harness put a message on the bus for and has not woken for it yet. A solo team is not on the
     /// bus, so the bus cannot wake its task; the next look of the team wakes such a task when it waits and the bus still
     /// has unread messages for it. Kept in memory only: a message sent before a restart of the daemon does not wake a
@@ -754,6 +761,8 @@ pub(super) struct Owner {
     disk_jobs: JoinSet<disk::DiskJob>,
     /// Build directories of tasks whose run was going when their round closed; removed when the run ends.
     deferred_targets: BTreeMap<TaskId, PathBuf>,
+    /// The proposals of solo tasks to split an item that the human was told about, once for each task and item.
+    solo_splits: solo_split::SoloSplitsTold,
     /// Build directory removals not yet ended; a task with one is not started.
     pending_removals: disk::PendingRemovals,
     /// Whether free space was below min threshold on last check.
@@ -896,6 +905,7 @@ impl Owner {
             was_low_space: false,
             disk_jobs: JoinSet::new(),
             deferred_targets: BTreeMap::new(),
+            solo_splits: solo_split::SoloSplitsTold::default(),
             pending_removals: disk::PendingRemovals::default(),
             was_min_space: false,
             task_plans: HashMap::new(),
@@ -904,6 +914,7 @@ impl Owner {
             request_checks: JoinSet::new(),
             request_checking: HashMap::new(),
             unreadable_requests: HashSet::new(),
+            human_log_unreadable: false,
             answered_requests: HashSet::new(),
             again: HashMap::new(),
             aborted_checks: HashSet::new(),

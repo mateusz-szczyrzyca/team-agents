@@ -830,6 +830,9 @@ pub(super) use self::prompts::{Addition, SectionError, sections_for_in};
 #[path = "rounds/tests/checks.rs"]
 mod checks_tests;
 #[cfg(test)]
+#[path = "rounds/tests/checks_versions.rs"]
+mod checks_versions_tests;
+#[cfg(test)]
 #[path = "rounds/tests/continuation_rounds.rs"]
 mod continuation_rounds_tests;
 #[cfg(test)]
@@ -1017,6 +1020,16 @@ mod history_deadline_tests;
 #[cfg(test)]
 #[path = "rounds/tests/daemon_log.rs"]
 mod daemon_log_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/human_messages.rs"]
+mod human_messages_tests;
+#[cfg(test)]
+#[path = "rounds/tests/itemless_work.rs"]
+mod itemless_work_tests;
+#[cfg(test)]
+#[path = "rounds/tests/plan_told.rs"]
+mod plan_told_tests;
 
 #[cfg(test)]
 #[path = "rounds/tests/daemon_log_causes.rs"]
@@ -1215,3 +1228,7 @@ mod stop_resume_tests;
 #[cfg(test)]
 #[path = "rounds/tests/stuck_member.rs"]
 mod stuck_member_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/solo_split.rs"]
+mod solo_split_tests;

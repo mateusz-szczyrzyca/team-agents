@@ -246,6 +246,8 @@ repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
 [`docs/configuration.md`](docs/configuration.md); the template is
 [`config/agents.example.toml`](config/agents.example.toml). A key the reference does not know is an error.
 
+`[limits] share_answer_minutes` (default `60`; `0` gives no deadline) is accepted and documented, but nothing reads it yet: the daemon does not give out shares of an item in this release.
+
 **Accounts.** `[accounts.NAME]` of `agents.toml` (an `owner`, optional `env`), `[account_env.NAME]` of `secrets.toml` and
 `account = "NAME"` of an agent or an investigator describe more than one subscription or key. A run of an agent with an account gets
 the account's variables in its environment, over `[agent_env]` (the daemon's environment, `[agent_env]`, the account's
@@ -253,7 +255,8 @@ the account's variables in its environment, over `[agent_env]` (the daemon's env
 agent that names a missing account, a name without its owner, a variable set in both `env` and `[account_env.NAME]`
 and an `[account_env.NAME]` without an account are refused when the home is loaded, naming the
 account and never a value; the values of `[account_env.NAME]` are cut from `agent debug` bundles and the history.
-Files without accounts load as before. See [`docs/configuration.md`](docs/configuration.md), `[accounts.NAME]`.
+Files without accounts load as before. See [`docs/configuration.md`](docs/configuration.md), `[accounts.NAME]`. To attach
+another Anthropic or OpenAI subscription step by step, see [`docs/accounts.md`](docs/accounts.md).
 
 **The pause of an account.** When the provider refuses a run of an agent that has an account — an exhausted quota or a rate
 limit — the daemon pauses the account: every queued task of every agent of the account that a team's own agent works on, and the
@@ -325,6 +328,14 @@ below the threshold does not end it before the reset, and it survives a restart 
 `decision_taken` record with `decision` `account_held` when a hold begins and `account_released` when it ends.
 
 [`examples/notify/`](examples/notify/) has scripts for `notifications.command`.
+
+A message an agent sends to `human` with the bus's `send` tool is a notification: the daemon reads the bus's message
+log at every look, and each message to `human` becomes one notification, `Message from <agent> (<team>)` and its text,
+cut to 2000 characters with `…` at the end when it is longer. The daemon keeps how far it has read in `state.json`
+(`human_messages_cursor`), so a restart does not send a message again, and messages written before the daemon
+knew the cursor are not sent. The bus writes no team for a message to `human`, so `<team>` is the only open team the
+sender is in (empty when it is in none or in several). A notification the notification directory refuses (for instance
+more than 100 in one second) is sent at the next look, in order, and the ones before it are not sent again.
 
 ## Usage
 
@@ -617,6 +628,14 @@ next run is told once in its prompt that the gate is never a step's check. Tasks
 sent back. The plan is kept out of git and out of the pull request: a plan an agent commits by mistake is taken out of
 its branch by a commit "Keep the plan out of the delivery". See [configuration](docs/configuration.md#plan).
 
+A member or coordinator whose plan does not read is not left to learn it when it says DONE: the checkpoint that finds the
+file unreadable (for instance a `Check: exists /abs/path`, which must be a path from the repository's root) puts the
+parser's message, with its line, on the bus for that agent, once for each text of the plan. The same text is not told
+again; a text that changes and still does not read is told again; a text that reads clears the record, so a later fault is
+told anew. The record is kept in the daemon's memory only, so the first unreadable checkpoint after a restart tells once
+more. Each message is logged as `plan_unreadable_told` (fields `task`, `error`). A solo task has no bus team and is told
+only at DONE, as before; its unreadable plan is still logged as `checkpoint_failed`.
+
 At every run's end, the daemon also judges done steps, for every role and outcome. `exists PATH` confirms a file or
 folder inside the worktree; an absent path or a symlink outside it is a mismatch. A command check runs in the
 background in the task's worktree, one at a time per task without blocking the daemon, with the agent's environment
@@ -829,7 +848,7 @@ Decisions appear in history as `split_decision` and, at debug log level, as `dec
 is answered, not dropped: it is recorded in the log and in the history as a correction with its reason, the coordinator is
 sent a text of the catalog on the bus that says what was refused, why and what to do instead (deliver the part of its round;
 what does not fit is described for a task of its own), and it is woken for it, with no question to you. The status the run ended with is acted on as before, and a coordinator that repeats the
-line is told as many times as a proposal is corrected (`[split] corrections`, and at least once); after that only its own status counts. The count survives a restart of the daemon. Every refusal is in the log (`request_refused`) and the history. Only `SPLIT:` and an
+line is told as many times as a proposal is corrected (`[split] corrections`, and at least once); after that only its own status counts. The count survives a restart of the daemon. Every refusal is in the log (`request_refused`) and the history. A solo task cannot split: its `SPLIT: <item>` has no bus team to be answered on, so the daemon logs `split_refused_solo` (fields `task`, `item`) and notifies you once for each task and item, also across a restart of the daemon (the history holds the record, which the daemon reads back); the run's end is handled as before, and the proposal file stays in its worktree. To split the item, run the list as a team. Only `SPLIT:` and an
 item number is a submission. Requested tiers are retained;
 items and parts are assigned only to agents meeting their minimum tier. When none fits, the harness writes one
 questions file for the lead and keeps the item waiting. An answer goes to the lead without permitting a lower-tier
@@ -1221,6 +1240,16 @@ VS Code server discovery skips plain files beside builds (such as `cli/servers/l
 
 ### Pull requests, reviews and merges
 
+A task list without items (plain text, or a list in which no line is an item) is one round for the whole work of the team's
+lead, and it has no pull request: nothing publishes the work, and the team's end abandons the round. When such a team
+closes and the lead's branch has commits that the base branch does not, the daemon tells you once — a notification
+"Work of a list without items is not published" that names the team, the task, the branch and the number of commits — and
+logs `itemless_work_unpublished` at `warn` with `team`, `task`, `branch` and `commits` (`an unknown number of` when git
+cannot count; a git failure is logged as `git_call_failed`, a repository missing from the configuration as `configuration_name_missing`). The branch and the lead's worktree are kept: open a pull request
+from the branch yourself, or run a list with items. A lead without commits is not told. History schema 43 admits the event
+while preserving existing logs, links, search entries and cursors; older daemons refuse the upgraded history, so keep a backup
+if you need to downgrade.
+
 With a `github_token` in `secrets.toml` the daemon runs the autopilot: when an item's branch has a green gate it opens the pull
 request, `[review] min_first_full_reviews` investigators from outside the team review it (default `2`). The harness publishes
 the passing gated commit directly to the pull request branch without switching worktree branches; agents do not switch
@@ -1563,6 +1592,12 @@ in each pull request; it omits the heading when none changed. See [the task-list
 A merge is checked against its first parent, on paths the round itself changes against the base. Merging the base branch
 brings no edit of a frozen test of its own; `git merge -s ours` changes nothing. An edit made inside a merge, including a
 conflict resolution that removes a frozen test line, still counts.
+
+With `versioned_dirs = ["crates/*"]` under `[repos.NAME.checks]` the checks also hold the round to the version rule: a round that
+changes the code of a versioned crate (any file of its directory that is no test and not its `Cargo.toml`) has to raise its
+`version` by one minor — `0.5.3` becomes `0.6.0` — and a round that raises a version changes something else in the crate. The
+round goes back to the team with the directory, the version at the merge base and the version expected, like any other issue
+the team can fix. The key is empty by default and the rule is then off.
 
 A round that changes code without adding tests, or adds a skipped test, a lint suppression or code that asks whether it
 runs under test goes back to the team with the reasons, `[review] check_passes` times (2), and then you are asked. If a check also finds changes that only you may allow, you are asked about those
