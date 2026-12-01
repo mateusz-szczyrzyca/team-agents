@@ -81,8 +81,14 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
 
 /// The reason shown on the line when the history cannot be read: what failed, without the path of the file or
 /// SQLite's own text, because the page is read by remote callers.
-pub(crate) fn read_reason(_error: &ReadError) -> &'static str {
-    ""
+pub(crate) fn read_reason(error: &ReadError) -> &'static str {
+    match error {
+        ReadError::Open { .. } => "the history file cannot be opened",
+        ReadError::Empty { .. } => "the history file holds no run yet",
+        ReadError::Newer { .. } => "the history file was written by a newer version",
+        ReadError::Query { .. } => "a query of the history file failed",
+        ReadError::Value { .. } => "a stored value of the history file is not valid",
+    }
 }
 
 /// The item of the newest round of `start` while that round is open in its team of `state`.
