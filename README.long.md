@@ -246,7 +246,7 @@ repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
 [`docs/configuration.md`](docs/configuration.md); the template is
 [`config/agents.example.toml`](config/agents.example.toml). A key the reference does not know is an error.
 
-`[limits] share_answer_minutes` (default `60`; `0` gives no deadline) is accepted and documented, but nothing reads it yet: the daemon does not give out shares of an item in this release.
+`[limits] share_answer_minutes` (default `60`; `0` gives no deadline) is the time a member has to answer a share of an item; see [Shares of an item](#shares-of-an-item).
 
 **Accounts.** `[accounts.NAME]` of `agents.toml` (an `owner`, optional `env`), `[account_env.NAME]` of `secrets.toml` and
 `account = "NAME"` of an agent or an investigator describe more than one subscription or key. A run of an agent with an account gets
@@ -1165,6 +1165,53 @@ run that was going on.
 Success exits with status `0`; a refusal exits with status `1` and prints its reason to standard error.
 An older daemon cannot read protocol 10; the CLI prints `the daemon does not know swap; restart it with this version`
 and exits with status `1`. Restart the daemon after you install a new binary, and replace the CLI together with it; see [Compatibility and upgrades](#compatibility-and-upgrades).
+
+### Shares of an item
+
+A share is a part of an item's work that a free member of the team does for the member that holds the item. The
+holder writes it in the task list as an indented line of the item that starts with `Share:`:
+
+```text
+[ ] 2.1 Rewrite the merge step
+    Expected result: about 300 lines.
+    Share: check every file:line claim of this item against main and list the wrong ones
+    Share: write the three rig tests named below as RED tests, in a file of their own
+```
+
+The line stays in the item's description, so the holder reads it too. The shares of an item are numbered in the order
+written: `2.1#1` is the first `Share:` line of item 2.1, `2.1#2` the second. A `Share:` line with no text is not a share.
+
+**Who takes a share.** Only a member takes one: a coordinator, a solo task, a worker or a reviewer does not. The member
+must be free: its task is queued or waiting, it holds no item in progress or being fixed, its provider has not refused
+it, and it has no other open share. The shares of an item are given out only while the item is in progress or being
+fixed; a share that has not been given yet is dropped when the item leaves those phases. In each look of the team the
+items are given out first, so a member that takes an item takes no share in the same look. When several shares wait,
+they go in the order of the task list, to the free members in the order of the roster; a member added later comes last.
+
+**What the member and the holder are told.** The member gets a chat from the harness with the share, the text of the
+share, the item and its holder, and the file it writes its answer to: `share-<item>-<n>.md` in its task directory. It
+writes the answer there and ends its final message with a line `SHARE: 2.1#1`. The holder is told in a chat that the
+member does the share. The harness does not read the answer files yet: this release gives shares out, reminds members
+and returns shares; the answers are not passed to the holder.
+
+**Deadlines.** `[limits] share_answer_minutes` (default `60`) is the period. A given share is reminded once after one
+period without an answer. After two periods it goes back to the holder, who is told to do it itself. A waiting share
+that no free member takes within one period goes back to the holder the same way. A member whose task fails or stops
+gives its share back: the share waits again for a free member. `0` gives no deadline: shares are given out, and no
+reminder or return is sent for lack of an answer.
+
+**Log.** The daemon logs each step: `share_given`, `share_reminded` and `share_dropped` at `info`, `share_returned` at
+`warn`, with the team and the share's ID (`docs/log.md`). History schema 46 admits the four events; its migration keeps
+the existing log IDs.
+
+**What a bus failure does.** When the bus does not take a chat about a share, the daemon logs a `bus_down` warning
+naming the team, the task and the share, and changes nothing for that step: the next look tries it again.
+
+**Compatibility.** The shares of a team are kept in `state.json` with the team (see [`docs/state.md`](docs/state.md)).
+A daemon of an older release refuses such a state, so restart it only after you install the new binary.
+
+**Not in this release:** more than one open share per member, shares of a solo task, answers by commits, and a bus
+tool for shares.
 
 ### Adding an agent to a team
 
