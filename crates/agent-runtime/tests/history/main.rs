@@ -38,6 +38,9 @@ mod notes;
 mod newest_runs;
 
 #[cfg(test)]
+mod running_runs;
+
+#[cfg(test)]
 mod redaction;
 
 #[cfg(test)]

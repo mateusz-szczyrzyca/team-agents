@@ -566,3 +566,48 @@ fn stopped_agent_elsewhere_and_all_others_live_is_none_free() {
         .unwrap();
     assert_eq!(check(&state, 1, 120, 7200), ShiftCheck::NoneFree);
 }
+
+/// Evaluate one task at 120 worked minutes with `unavailable` agents that take nothing new.
+fn check_except(state: &State, number: u32, unavailable: &[AgentName]) -> ShiftCheck {
+    let replacements = [agent("codex-1"), agent("claude-1"), agent("gemini-1")];
+    shift_target_except(
+        &task(number),
+        state.team(&team_id(1)).unwrap(),
+        state,
+        &ShiftLimits {
+            lead_shift_minutes: 120,
+            now: at(7200),
+            replacement_agents: &replacements,
+        },
+        unavailable,
+    )
+}
+
+// #490: a solo lead's shift skips an agent whose account is paused and takes the next replacement.
+#[test]
+fn solo_shift_skips_an_unavailable_replacement() {
+    let state = setup(true, true);
+    assert_eq!(check_except(&state, 1, &[]), ShiftCheck::To(agent("claude-1")));
+    assert_eq!(
+        check_except(&state, 1, &[agent("claude-1")]),
+        ShiftCheck::To(agent("gemini-1"))
+    );
+}
+
+// #490: a coordinator's shift skips a member whose account is paused.
+#[test]
+fn coordinator_shift_skips_an_unavailable_member() {
+    let state = setup(false, true);
+    assert_eq!(
+        check_except(&state, 1, &[agent("claude-1")]),
+        ShiftCheck::To(agent("gemini-1"))
+    );
+}
+
+// #490: when every other agent is unavailable, nobody is free and the holder keeps the task.
+#[test]
+fn every_candidate_unavailable_is_none_free() {
+    let unavailable = [agent("claude-1"), agent("gemini-1")];
+    assert_eq!(check_except(&setup(true, true), 1, &unavailable), ShiftCheck::NoneFree);
+    assert_eq!(check_except(&setup(false, true), 1, &unavailable), ShiftCheck::NoneFree);
+}
