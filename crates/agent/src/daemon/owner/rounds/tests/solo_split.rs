@@ -91,3 +91,18 @@ async fn a_solo_task_that_ends_without_split_is_told_nothing_new() {
     assert_eq!(told(&rig), Vec::<String>::new());
     assert_eq!(records(&rig, LogEvent::SplitRefusedSolo), Vec::new());
 }
+
+/// Runs a solo task that ends with `SPLIT: 1.1`, checks the record of the refusal and records the event in `observed`
+/// for the log-coverage tests.
+pub(super) async fn record_split_refused_solo(observed: &mut std::collections::BTreeSet<LogEvent>) {
+    let mut rig = solo_rig("done:SPLIT: 1.1").await;
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.notification_with("A solo task proposed a split").await;
+    rig.stop().await.unwrap();
+    let found = records(&rig, LogEvent::SplitRefusedSolo);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].level(), LogEvent::SplitRefusedSolo.level());
+    assert_eq!(found[0].task(), Some(&tasks[0]));
+    observed.insert(LogEvent::SplitRefusedSolo);
+}
