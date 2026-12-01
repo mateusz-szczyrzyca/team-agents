@@ -67,19 +67,15 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
         .collect();
     let path = home.history_file();
     // SQLite is read off the async runtime. The history is optional: a failed read or worker shows a line, not an error page.
-    match tokio::task::spawn_blocking(move || read_rows(&path, &teams)).await {
-        Ok(Ok(mut rows)) => {
-            for row in &mut rows {
-                row.item = item_of(state, &row.start);
-            }
-            render(&rows, machine_zone(), page_clock())
-        }
-        Ok(Err(_)) | Err(_) => {
-            let mut html = open();
-            html.raw("<p>history unavailable</p></section>");
-            html.finish()
-        }
+    let Ok(Ok(mut rows)) = tokio::task::spawn_blocking(move || read_rows(&path, &teams)).await else {
+        let mut html = open();
+        html.raw("<p>history unavailable</p></section>");
+        return html.finish();
+    };
+    for row in &mut rows {
+        row.item = item_of(state, &row.start);
     }
+    render(&rows, machine_zone(), page_clock())
 }
 
 /// The item of the newest round of `start` while that round is open in its team of `state`.
@@ -196,7 +192,8 @@ fn render_row(html: &mut Html, row: &ActionRow, zone: Zone, now: Option<Timestam
     link(html, &format!("/team/{team}"), &team);
     if let Some(round) = start.rounds.last() {
         html.text(", ");
-        link(html, &format!("/round/{round}"), &round.to_string());
+        let round = round.to_string();
+        link(html, &format!("/round/{round}"), &round);
     }
     if let Some(item) = &row.item {
         html.text(&format!(", item {item}"));

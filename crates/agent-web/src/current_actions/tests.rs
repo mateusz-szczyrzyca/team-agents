@@ -49,9 +49,9 @@ fn step(run: &str, number: u32, at: &str, event: ActivityEvent) -> Result<Record
 }
 
 /// The history of a home with the runs of the team: `ended` finished, `running` still going.
-fn history(dir: &Path, records: Vec<Record>) -> Result<(), Box<dyn Error>> {
+fn history(dir: &Path, records: &[Record]) -> Result<(), Box<dyn Error>> {
     let mut db = HistoryDb::open(&dir.join("history.db"), MaxTextBytes::default())?;
-    db.write(&records)?;
+    db.write(records)?;
     Ok(())
 }
 
@@ -66,7 +66,7 @@ fn only_the_running_run_has_a_row() -> Result<(), Box<dyn Error>> {
     let running = "run-20261111-193000-0002";
     history(
         dir.path(),
-        vec![
+        &[
             Record::Run(Box::new(start(ended, "2026-11-11T19:30:00Z")?)),
             Record::RunEnd(Box::new(RunEndRecord {
                 run: RunId::from_str(ended)?,
@@ -89,7 +89,7 @@ fn the_last_action_is_the_newest_tool_call_not_the_first() -> Result<(), Box<dyn
     let run = "run-20261111-193000-0003";
     history(
         dir.path(),
-        vec![
+        &[
             Record::Run(Box::new(start(run, "2026-11-11T19:30:00Z")?)),
             step(run, 1, "2026-11-11T19:30:10Z", ActivityEvent::Command("first".to_owned()))?,
             step(run, 2, "2026-11-11T19:30:20Z", ActivityEvent::Command("second".to_owned()))?,
@@ -108,7 +108,7 @@ fn a_long_command_is_cut_to_120_characters() -> Result<(), Box<dyn Error>> {
     let long = "x".repeat(200);
     history(
         dir.path(),
-        vec![
+        &[
             Record::Run(Box::new(start(run, "2026-11-11T19:30:00Z")?)),
             step(run, 1, "2026-11-11T19:30:10Z", ActivityEvent::Command(long))?,
         ],
@@ -123,7 +123,7 @@ fn a_long_command_is_cut_to_120_characters() -> Result<(), Box<dyn Error>> {
 fn a_run_with_no_tool_call_yet_shows_starting() -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let run = "run-20261111-193000-0005";
-    history(dir.path(), vec![Record::Run(Box::new(start(run, "2026-11-11T19:30:00Z")?))])?;
+    history(dir.path(), &[Record::Run(Box::new(start(run, "2026-11-11T19:30:00Z")?))])?;
     let rows = read_rows(&dir.path().join("history.db"), &[team()?])?;
     let page = render(&rows, Zone::Utc, None);
     assert!(rows.first().is_some_and(|row| row.last.is_none()));
@@ -138,7 +138,7 @@ fn the_rows_are_sorted_newest_first() -> Result<(), Box<dyn Error>> {
     let newer = "run-20261111-193000-0007";
     history(
         dir.path(),
-        vec![
+        &[
             Record::Run(Box::new(start(older, "2026-11-11T19:30:00Z")?)),
             Record::Run(Box::new(start(newer, "2026-11-11T19:40:00Z")?)),
         ],
