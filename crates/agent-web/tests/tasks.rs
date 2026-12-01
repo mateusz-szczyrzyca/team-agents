@@ -149,7 +149,10 @@ async fn a_task_page_has_its_facts_its_questions_and_its_plan_step() -> Result<(
         body.contains("Write the first chapter"),
         "the first unfinished plan step is shown"
     );
-    assert!(body.contains("Outline"), "the whole plan is shown, the finished step too");
+    assert!(
+        body.contains("Outline"),
+        "the whole plan is shown, the finished step too"
+    );
     Ok(())
 }
 
@@ -290,7 +293,11 @@ async fn the_task_page_has_every_plan_step_with_its_state_and_marks_the_current_
         body.contains("<li data-step=\"1.3\" data-state=\"todo\">"),
         "a later unfinished step is shown after the current one"
     );
-    assert_eq!(values(&body, "aria-current"), vec!["step"], "only one step is the current one");
+    assert_eq!(
+        values(&body, "aria-current"),
+        vec!["step"],
+        "only one step is the current one"
+    );
     Ok(())
 }
 
