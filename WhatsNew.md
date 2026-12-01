@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-web 0.111.0 — 30.11.2026 — PR #458
+## agent-web 0.111.0 — 01.12.2026 — PR #458
 
 ### New features
 - [agent-web] `/teams` lists every team with whether it is open or closed, the counts of its items by status, its newest open round, its members and its creation time: a moment of today as its clock, any other in full. A team is closed when its work is over: its items are done and its members are done, stopped or failed (an itemless team also needs its lead to have said `DONE`). Open teams come first and closed teams last.
