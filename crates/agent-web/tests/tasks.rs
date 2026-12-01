@@ -243,11 +243,10 @@ async fn each_prompt_is_folded_in_a_details_element_and_escaped() -> Result<(), 
     let (status, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
 
     assert_eq!(status, StatusCode::OK);
-    let start = body.find("<details").ok_or("no details element")?;
-    let end = body[start..]
-        .find("</details>")
+    let (_, after_open) = body.split_once("<details").ok_or("no details element")?;
+    let (folded, _) = after_open
+        .split_once("</details>")
         .ok_or("the details element is not closed")?;
-    let folded = &body[start..start + end];
     assert!(
         folded.contains("Do the &lt;item&gt; &amp; more"),
         "the prompt is inside the details, escaped"
