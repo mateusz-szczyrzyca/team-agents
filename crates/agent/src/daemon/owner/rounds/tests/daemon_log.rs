@@ -1708,3 +1708,99 @@ async fn record_shift_no_free_agent(observed: &mut BTreeSet<LogEvent>) {
     assert_eq!(row.fields().get("worked_minutes"), Some(&json!(120)));
     observed.insert(LogEvent::ShiftNoFreeAgent);
 }
+
+#[tokio::test]
+async fn an_unreadable_gate_plan_records_one_scoped_warning_with_the_parser_error() {
+    let daemon = Daemon::new(&solo_state(), None);
+    let db = HistoryDb::open(&daemon.home.history_file(), MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    let store = Arc::new(
+        agent_runtime::store::StateStore::open(daemon.home.clone())
+            .await
+            .unwrap(),
+    );
+    let tree = daemon.home.worktree_dir(&crate::fixtures::repo(), &task(1));
+    std::fs::create_dir_all(tree.join(".agent")).unwrap();
+    std::fs::write(
+        tree.join(".agent/plan.md"),
+        "1. Work\n[>] 1.1 Fix\n    Files: /abs/path\n",
+    )
+    .unwrap();
+    // There is no git repository: the plan refusal must happen before git inspection.
+    let abs = |path: &Path| {
+        path.to_str()
+            .unwrap()
+            .parse::<agent_core::config::AbsolutePath>()
+            .unwrap()
+    };
+    let (events, _receiver) = tokio::sync::broadcast::channel(16);
+    let (queue, waiting) = crate::daemon::gate::GateQueue::new();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let parts = crate::daemon::gate::GateParts {
+        store,
+        clock: SharedClock::new(daemon.clock.clone()),
+        events,
+        agent_binary_dir: abs(Path::new("/opt/bin")),
+        agent_path: vec![abs(Path::new("/usr/bin")), abs(Path::new("/bin"))],
+        stop_grace: Duration::from_secs(1),
+    };
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    queue
+        .enqueue(crate::daemon::gate::GateJob {
+            task: task(1),
+            team: team_id(0),
+            worktree: abs(&tree),
+            command: agent_core::config::CommandLine::try_from(vec!["true".to_owned()]).unwrap(),
+            timeout: Duration::from_secs(5),
+            answered_at: None,
+            cancel: tokio_util::sync::CancellationToken::new(),
+            hold: None,
+            reply,
+        })
+        .unwrap();
+    let service = tokio::spawn(
+        crate::daemon::gate::run_recorded(waiting, parts, started.history.clone(), shutdown.clone())
+            .with_subscriber(dispatch),
+    );
+    let failure = answer.await.unwrap().unwrap_err();
+    shutdown.cancel();
+    service.await.unwrap();
+    started.writer.close().unwrap();
+    assert_eq!(failure.kind, agent_core::protocol::FailureKind::Refused);
+    let logs = Reader::open(&daemon.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
+    let warnings: Vec<_> = logs
+        .iter()
+        .filter(|row| row.event().as_str() == "gate_plan_unreadable")
+        .collect();
+    assert_eq!(warnings.len(), 1, "{logs:?}");
+    let row = warnings[0];
+    assert_eq!(row.level(), LogLevel::Warn);
+    assert_eq!(row.task(), Some(&task(1)));
+    assert_eq!(row.team(), Some(&team_id(0)));
+    assert!(
+        row.fields()
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap()
+            .contains("line 3")
+    );
+    assert!(!logs.iter().any(|row| row.event() == LogEvent::GateCannotStart));
+    assert!(!daemon.home.gate_record_file(&task(1)).exists());
+}

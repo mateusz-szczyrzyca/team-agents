@@ -140,6 +140,15 @@ const TEST_LOCK_WAIT_VARIABLE: &str = "TEST_LOCK_WAIT";
 /// Why a gate could not be run or recorded.
 #[derive(Debug, thiserror::Error)]
 enum GateError {
+    /// The worktree plan cannot be parsed, so the agent must repair it before gating.
+    #[error(
+        "the gate is refused: .agent/plan.md does not read — {error}. Fix the plan so it parses, then run agent gate again."
+    )]
+    PlanUnreadable {
+        /// The parser's line and reason for refusing the plan.
+        #[source]
+        error: agent_core::plan::PlanError,
+    },
     /// The task was stopped, or the daemon is shutting down, before the gate was over.
     #[error("the gate was cancelled: its task was stopped or the daemon is shutting down")]
     Cancelled,
@@ -230,7 +239,7 @@ impl GateError {
     fn failure(&self) -> Failure {
         let kind = match self {
             Self::Cancelled => FailureKind::Conflict,
-            Self::Git { .. } | Self::Start { .. } => FailureKind::Refused,
+            Self::PlanUnreadable { .. } | Self::Git { .. } | Self::Start { .. } => FailureKind::Refused,
             Self::Log { .. }
             | Self::LogNumbers { .. }
             | Self::Path { .. }
