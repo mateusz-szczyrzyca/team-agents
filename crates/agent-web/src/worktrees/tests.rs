@@ -383,7 +383,7 @@ async fn a_failed_measurement_keeps_its_reason_and_a_removed_worktree_is_dropped
     refresh(&cache, &[present.clone(), missing.clone()], first);
     wait_for_outcomes(&cache, &[present.clone(), missing.clone()]).await;
     let failure = cache.outcome(&missing);
-    refresh(&cache, &[present.clone()], first + Duration::from_secs(1));
+    refresh(&cache, std::slice::from_ref(&present), first + Duration::from_secs(1));
 
     assert!(matches!(failure, Some(Outcome::Failed(Failure::Unreadable))));
     assert!(
