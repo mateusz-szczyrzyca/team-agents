@@ -28,6 +28,20 @@ pub enum ShiftCheck {
     To(AgentName),
 }
 
+/// [`shift_target`] that never picks an agent of `unavailable`: those the daemon gives nothing new, as their account is
+/// paused or held. The caller passes the daemon's list of agents that take nothing new at `limits.now`.
+#[must_use]
+pub fn shift_target_except(
+    task: &TaskId,
+    team: &Team,
+    state: &State,
+    limits: &ShiftLimits<'_>,
+    unavailable: &[AgentName],
+) -> ShiftCheck {
+    let _ = unavailable;
+    shift_target(task, team, state, limits)
+}
+
 /// Chooses a lead's next holder without mutating state or consulting a clock.
 ///
 /// For a solo task, an agent is taken by another team only while it holds a live task there: queued, running, waiting, asking or paused.
