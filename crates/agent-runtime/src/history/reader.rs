@@ -513,9 +513,8 @@ impl Reader {
         before: Option<u64>,
         limit: NonZeroUsize,
     ) -> Result<Vec<SequencedRecord>, ReadError> {
-        let _ = self;
-        let (_task, _before, _limit) = (task, before, limit);
-        Ok(Vec::new())
+        let snapshot = self.snapshot("history_records")?;
+        sequenced::task_run_records(&snapshot, task, before, limit)
     }
 
     /// The runs of `agent`, in every team, oldest first.
