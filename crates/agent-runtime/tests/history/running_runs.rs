@@ -52,7 +52,7 @@ fn the_running_runs_of_a_team_are_the_runs_without_an_end_oldest_first() {
 
     let running = reader.running_runs_of_team(&team).unwrap();
 
-    assert!(!expected.is_empty());
+    assert_ne!(expected, Vec::new());
     assert_eq!(running, expected);
 }
 
@@ -75,7 +75,7 @@ fn the_running_runs_leave_out_the_runs_of_other_teams() {
     let own = reader.running_runs_of_team(&team).unwrap();
     let elsewhere = reader.running_runs_of_team(&other).unwrap();
 
-    assert!(!own.is_empty());
+    assert_ne!(own, Vec::new());
     assert_eq!(elsewhere, Vec::new());
 }
 
