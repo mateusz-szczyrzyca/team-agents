@@ -2,8 +2,9 @@
 //! harness says so in the open: one log record and one notification to the human for each task and item, and the run's
 //! end is handled as it was.
 //!
-//! What was told is kept in memory: after a restart of the daemon a solo task that repeats the line is told about again,
-//! once.
+//! What was told is kept in memory for the run of the daemon, and read back from the history after a restart: a record of
+//! the notice for the task and item is the proof that the human was told, so a solo task that repeats the line after a
+//! restart is not told about again.
 
 use std::collections::BTreeSet;
 
@@ -12,6 +13,7 @@ use agent_core::ids::{ItemId, TaskId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{HarnessPrompt, Variables, VariablesError};
 use agent_runtime::harness_prompts::RenderTextError;
+use agent_runtime::history::{ReadError, Reader};
 use agent_runtime::process::error_chain;
 
 use super::{Located, Owner, OwnerError};
@@ -81,7 +83,7 @@ impl Owner {
         let Submission::Taken(item) = judge_submission(&items, &BTreeSet::new(), message) else {
             return Ok(());
         };
-        if !self.solo_splits.note(task, item) {
+        if !self.solo_splits.note(task, item) || self.told_before_restart(task, item).await {
             return Ok(());
         }
         tracing::warn!(
@@ -105,6 +107,43 @@ impl Owner {
             }
         }
         Ok(())
+    }
+
+    /// Whether the history holds the record of an earlier notice about `task` proposing to split `item`, made by a run of the
+    /// daemon before this one. A history that cannot be read is logged and counts as not told, so the human may be told
+    /// once more after a restart rather than miss the proposal.
+    async fn told_before_restart(&self, task: &TaskId, item: ItemId) -> bool {
+        let path = self.parts.store.home().history_file();
+        let read_task = task.clone();
+        let read = move || -> Result<bool, ReadError> {
+            let entries = Reader::open(&path)?.daemon_logs_for_task(&read_task)?;
+            let item = item.to_string();
+            Ok(entries.iter().any(|entry| {
+                entry.event() == LogEvent::SplitRefusedSolo
+                    && entry.fields().get("item").and_then(serde_json::Value::as_str) == Some(item.as_str())
+            }))
+        };
+        match tokio::task::spawn_blocking(read).await {
+            Ok(Ok(found)) => found,
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    event = LogEvent::HistoryRecordIncomplete.as_str(),
+                    task = %task,
+                    error = %error_chain(&error),
+                    "the history cannot be read to tell whether the human was told of a solo task's split: the human is told"
+                );
+                false
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::HistoryRecordIncomplete.as_str(),
+                    task = %task,
+                    error = %error_chain(&error),
+                    "the read of the history for a solo task's split failed: the human is told"
+                );
+                false
+            }
+        }
     }
 
     /// The text of the notification that `task` proposed to split `item`.
