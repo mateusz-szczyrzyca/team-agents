@@ -312,7 +312,10 @@ fn a_closed_team_lists_only_the_questions_of_the_last_week() {
 
     let listed = candidates(&state, Some(at("2026-11-22T00:00:00Z")));
 
-    let numbers: Vec<u32> = listed.iter().map(|candidate| candidate.question.number().get()).collect();
+    let numbers: Vec<u32> = listed
+        .iter()
+        .map(|candidate| candidate.question.number().get())
+        .collect();
     assert_eq!(numbers, vec![2]);
 }
 
@@ -322,6 +325,9 @@ fn a_question_of_a_closed_team_asked_exactly_a_week_ago_is_still_listed() {
 
     let listed = candidates(&state, Some(at("2026-11-22T00:00:00Z")));
 
-    let numbers: Vec<u32> = listed.iter().map(|candidate| candidate.question.number().get()).collect();
+    let numbers: Vec<u32> = listed
+        .iter()
+        .map(|candidate| candidate.question.number().get())
+        .collect();
     assert_eq!(numbers, vec![2]);
 }

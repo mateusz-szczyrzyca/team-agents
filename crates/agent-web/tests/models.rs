@@ -323,3 +323,158 @@ async fn every_link_of_the_models_page_that_leads_to_a_model_answers() -> Result
     task.await??;
     Ok(())
 }
+
+/// A task of the reviewer `agent`, which works for some time but is no lead, in a team of a solo task of `solo_agent`.
+fn team_with_reviewer(n: u32, solo_agent: &str, reviewer: &str, worked: u64) -> String {
+    let started = "2026-11-29T10:00:00Z";
+    let team = solo(n, solo_agent, "done", started, 0);
+    let reviewer_task = format!(
+        r#""reviewers":[{{"task":"task-20261129-1000{n:02}-r3v1","agent":{{"tier":"investigator","name":"{reviewer}"}},
+"status":"done","lead_worked_secs":{worked},"runs":[{{"id":"run-20261129-1000{n:02}-r3v1","started_at":"{started}",
+"state":{{"status":"ended","at":"{started}","end":{{"kind":"reported","outcome":"DONE"}}}}}}],"questions":[]}}]"#
+    );
+    team.replacen(r#""reviewers":[]"#, &reviewer_task, 1)
+}
+
+/// The home of a dashboard whose state is `teams`, after `edit` changed it.
+fn home_built(
+    teams: &[String],
+    edit: impl FnOnce(&mut State) -> Result<(), Box<dyn Error>>,
+) -> Result<tempfile::TempDir, Box<dyn Error>> {
+    let text = format!(r#"{{"schema_version":12,"teams":[{}]}}"#, teams.join(","));
+    let mut state = State::from_json(&text)?;
+    edit(&mut state)?;
+    let directory = tempfile::tempdir()?;
+    std::fs::write(directory.path().join("agents.toml"), CONFIG)?;
+    std::fs::write(directory.path().join("state.json"), state.to_json()?)?;
+    Ok(directory)
+}
+
+/// The status and body of `path` on the dashboard of `directory`.
+async fn page_of(directory: &std::path::Path, path: &str) -> Result<(StatusCode, String), Box<dyn Error>> {
+    let (address, stop, task) = serve(directory).await?;
+    let response = reqwest::get(format!("http://{address}{path}")).await?;
+    let status = response.status();
+    let body = response.text().await?;
+    stop.send(()).map_err(|()| "the server stopped early")?;
+    task.await??;
+    Ok((status, body))
+}
+
+#[tokio::test]
+async fn a_pause_a_hold_and_a_refusal_that_are_over_are_not_shown() -> Result<(), Box<dyn Error>> {
+    let teams = [solo(1, "ann-claude-1", "done", "2026-11-29T10:00:00Z", 0)];
+    let directory = home_built(&teams, |state| {
+        state.record_account_pause(
+            "work".parse()?,
+            Some(AccountPause {
+                until: at("2000-01-01T10:00:00Z")?,
+                reason: Limit::RateLimit,
+            }),
+        );
+        state.record_account_hold("work".parse()?, Some(at("2000-01-01T06:00:00Z")?));
+        state.record_refused_until("ann-claude-1".parse()?, Some(at("2000-01-02T08:30:00Z")?));
+        Ok(())
+    })?;
+
+    let (status, body) = page_of(directory.path(), "/model/ann-claude-1").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains("data-field=\"pause\""), "{body}");
+    assert!(!body.contains("data-field=\"hold\""), "{body}");
+    assert!(section(&body, "model-refusals")?.contains("not refused"), "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_task_of_a_reviewer_is_listed_but_its_time_is_no_shift() -> Result<(), Box<dyn Error>> {
+    let teams = [team_with_reviewer(1, "ann-claude-1", "ann-inv-opus", 7200)];
+    let directory = home_built(&teams, |_| Ok(()))?;
+
+    let (status, body) = page_of(directory.path(), "/model/ann-inv-opus").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    let task = "task-20261129-100001-r3v1";
+    assert!(
+        section(&body, "model-tasks")?.contains(task),
+        "the reviewer's task is the model's"
+    );
+    assert!(
+        !section(&body, "model-shifts")?.contains(task),
+        "a reviewer works no shift"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_time_of_the_next_day_is_shown_with_its_date_and_seconds() -> Result<(), Box<dyn Error>> {
+    let now = time::UtcDateTime::now();
+    let stamp = |hours: i64| -> Result<(Timestamp, String), Box<dyn Error>> {
+        let moment = Timestamp::from_utc(now + time::Duration::hours(hours))?;
+        Ok((moment, Zone::Utc.stamp(moment)))
+    };
+    let (pause, pause_text) = stamp(30)?;
+    let (hold, hold_text) = stamp(36)?;
+    let (refusal, refusal_text) = stamp(40)?;
+    let teams = [solo(1, "ann-claude-1", "done", "2026-11-29T10:00:00Z", 0)];
+    let directory = home_built(&teams, |state| {
+        state.record_account_pause(
+            "work".parse()?,
+            Some(AccountPause {
+                until: pause,
+                reason: Limit::RateLimit,
+            }),
+        );
+        state.record_account_hold("work".parse()?, Some(hold));
+        state.record_refused_until("ann-claude-1".parse()?, Some(refusal));
+        Ok(())
+    })?;
+
+    let (_, body) = page_of(directory.path(), "/model/ann-claude-1").await?;
+
+    assert!(
+        body.contains(&format!("paused until {pause_text} (rate limit)")),
+        "{body}"
+    );
+    assert!(body.contains(&format!("held until {hold_text}")), "{body}");
+    assert!(
+        body.contains(&format!("refused by its provider until {refusal_text}")),
+        "{body}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_with_no_capabilities_says_none() -> Result<(), Box<dyn Error>> {
+    let (_, body) = page("/model/codex-1").await?;
+
+    assert!(
+        section(&body, "model-config")?.contains("<dd data-field=\"capabilities\">none</dd>"),
+        "{body}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_state_that_cannot_be_read_gives_a_503_that_names_no_path() -> Result<(), Box<dyn Error>> {
+    for broken in ["unreadable", "malformed"] {
+        let directory = home()?;
+        let state_file = directory.path().join("state.json");
+        std::fs::remove_file(&state_file)?;
+        if broken == "unreadable" {
+            std::fs::create_dir(&state_file)?;
+        } else {
+            std::fs::write(&state_file, "{ this is not a state")?;
+        }
+        let home_path = directory.path().to_str().ok_or("home is not UTF-8")?;
+
+        for path in ["/models", "/model/ann-claude-1"] {
+            let (status, body) = page_of(directory.path(), path).await?;
+
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{broken} {path}");
+            assert!(!body.contains(home_path), "{broken} {path}: {body}");
+            assert!(!body.contains("state.json"), "{broken} {path}: {body}");
+        }
+    }
+    Ok(())
+}
