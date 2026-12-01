@@ -149,7 +149,7 @@ async fn a_task_page_has_its_facts_its_questions_and_its_plan_step() -> Result<(
         body.contains("Write the first chapter"),
         "the first unfinished plan step is shown"
     );
-    assert!(!body.contains("Outline"), "a finished plan step is not shown");
+    assert!(body.contains("Outline"), "the whole plan is shown, the finished step too");
     Ok(())
 }
 
