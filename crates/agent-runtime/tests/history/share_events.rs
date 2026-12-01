@@ -34,7 +34,7 @@ fn version_45_history_keeps_logs_and_accepts_share_events_after_upgrade() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 46);
+    assert_eq!(version, 47);
     for (id, level, event) in [
         (2, "info", "share_given"),
         (3, "info", "share_reminded"),
