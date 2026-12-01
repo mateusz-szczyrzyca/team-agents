@@ -415,6 +415,13 @@ fn rows_edges(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow> {
         }],
     ));
 
+    rows
+}
+
+/// Table rows 17 and 18: a share already reminded, and a share given to a stopped member.
+fn rows_reminded_and_stopped(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow> {
+    let mut rows = Vec::new();
+
     // 17: given 61 minutes ago and already reminded -> nothing
     let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
     make_in_progress(&mut team, "holder");
@@ -450,6 +457,13 @@ fn rows_edges(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow> {
         now,
         vec![ShareStep::Requeue { id: share_id("1.1#1") }],
     ));
+
+    rows
+}
+
+/// Table rows 19 to 21: the exact boundaries of the one- and two-period comparisons.
+fn rows_boundaries(now: Timestamp, period_60: Option<Minutes>) -> Vec<TableRow> {
+    let mut rows = Vec::new();
 
     // 19: waiting exactly 60 minutes -> Return { NoFreeMember }; 59 minutes -> nothing
     let mut team = test_team(vec![member(2, normal("holder"))], vec![]);
@@ -554,6 +568,8 @@ fn share_steps_table() {
     rows.extend(rows_deadlines(now, period_60));
     rows.extend(rows_lifecycle(now, period_60));
     rows.extend(rows_edges(now, period_60));
+    rows.extend(rows_reminded_and_stopped(now, period_60));
+    rows.extend(rows_boundaries(now, period_60));
 
     for (name, team, refused, period, at_time, expected) in rows {
         let actual = share_steps(&team, &refused, period, at_time);
