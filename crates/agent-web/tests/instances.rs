@@ -22,15 +22,13 @@ fn home() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
 }
 
 /// A dashboard on `home` behind a loopback listener; the server stops when the returned guard is dropped.
-async fn serve(home: &tempfile::TempDir) -> Result<(String, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
+async fn serve(
+    home: &tempfile::TempDir,
+) -> Result<(String, tokio::task::JoinHandle<std::io::Result<()>>), Box<dyn std::error::Error>> {
     let root = AbsolutePath::from_str(home.path().to_str().ok_or("temp path is not UTF-8")?)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
-    let server = tokio::spawn(async move {
-        if let Err(error) = axum::serve(listener, router_with_home(Home::new(&root))).await {
-            panic!("the test server failed: {error}");
-        }
-    });
+    let server = tokio::spawn(async move { axum::serve(listener, router_with_home(Home::new(&root))).await });
     Ok((format!("http://{address}"), server))
 }
 

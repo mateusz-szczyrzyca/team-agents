@@ -21,7 +21,7 @@ const MOUNTS: &str = "sysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n/dev/sda1
 fn host(name: &str) -> Host {
     Host {
         name: name.to_owned(),
-        uptime: Duration::from_secs(3 * 86_400 + 4 * 3_600 + 5 * 60),
+        uptime: Duration::from_mins(3 * 1440 + 4 * 60 + 5),
         load: Load {
             one: 0.5,
             five: 0.25,
