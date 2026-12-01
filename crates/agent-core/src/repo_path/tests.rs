@@ -205,3 +205,10 @@ fn a_path_matches_a_list_when_one_pattern_matches_it() {
     assert!(!matches_any(&list, &path("src/a.rs")));
     assert!(!matches_any(&[], &path("src/a.rs")));
 }
+
+#[test]
+fn the_directories_above_a_file_run_from_the_outermost_to_the_innermost() {
+    assert_eq!(path("a/b/c.rs").directories(), [path("a"), path("a/b")]);
+    assert_eq!(path("a/c.rs").directories(), [path("a")]);
+    assert_eq!(path("c.rs").directories(), []);
+}

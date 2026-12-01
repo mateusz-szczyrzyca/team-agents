@@ -1033,6 +1033,7 @@ fn the_issues_come_in_the_order_of_the_rules() {
             Issue::RedTestEdited { .. } => "red edited",
             Issue::NoTests => "no tests",
             Issue::Marker { .. } => "marker",
+            Issue::VersionNotRaised { .. } | Issue::VersionRaisedWithoutChange { .. } => "version",
         })
         .collect();
 
@@ -1471,4 +1472,292 @@ fn an_allowance_holds_only_while_the_file_gains_lines() {
     for (case, change, added, holds) in cases {
         assert_eq!(allowance_holds(&change, added), holds, "{case}");
     }
+}
+
+// The version rule: a round that changes the code of a versioned directory raises its version by one minor.
+
+use super::versions::{package_version, version_candidates, version_issues};
+
+fn version(text: &str) -> CrateVersion {
+    package_version(&format!("[package]\nversion = \"{text}\"\n")).expect("a version")
+}
+
+/// Crates live in `crates/NAME`; their tests are under `tests/` and in `tests.rs`.
+fn crate_rules() -> Checks {
+    Checks {
+        test_paths: patterns(&["crates/*/tests/", "crates/*/src/tests.rs"]),
+        code_paths: patterns(&["crates/"]),
+        protected_paths: patterns(&[]),
+    }
+}
+
+/// The versions of `crates/a` that git read: `base` and `head`.
+fn crate_a(base: Option<&str>, head: Option<&str>) -> DirVersions {
+    DirVersions {
+        dir: path("crates/a"),
+        base: base.map(version),
+        head: head.map(version),
+    }
+}
+
+/// The files a round changes and the versions git read for its directories.
+struct VersionedRound {
+    files: Vec<FileChange>,
+    versions: Vec<DirVersions>,
+}
+
+fn versioned_round(files: Vec<FileChange>, versions: Vec<DirVersions>) -> VersionedRound {
+    VersionedRound { files, versions }
+}
+
+fn version_issues_of(versioned: &PathPatterns, round: &VersionedRound) -> Vec<Issue> {
+    version_issues(versioned, &crate_rules(), &round.files, &round.versions)
+}
+
+fn not_raised(base: &str, head: &str) -> Issue {
+    Issue::VersionNotRaised {
+        dir: path("crates/a"),
+        base: version(base),
+        head: version(head),
+    }
+}
+
+#[test]
+fn version_rule_table() {
+    let code = || modified("crates/a/src/lib.rs", 3, 1);
+    let test = || modified("crates/a/tests/it.rs", 3, 0);
+    let manifest = || modified("crates/a/Cargo.toml", 1, 1);
+    let elsewhere = || modified("docs/a.md", 3, 0);
+    let without_change = Issue::VersionRaisedWithoutChange { dir: path("crates/a") };
+    let cases: Vec<(&str, Vec<FileChange>, Option<&str>, Option<&str>, Vec<Issue>)> = vec![
+        (
+            "code changed, minor + 1 and patch 0",
+            vec![code(), manifest()],
+            Some("0.5.3"),
+            Some("0.6.0"),
+            vec![],
+        ),
+        (
+            "code changed, version unchanged",
+            vec![code()],
+            Some("0.5.3"),
+            Some("0.5.3"),
+            vec![not_raised("0.5.3", "0.5.3")],
+        ),
+        (
+            "code changed, raised by a patch",
+            vec![code(), manifest()],
+            Some("0.5.3"),
+            Some("0.5.4"),
+            vec![not_raised("0.5.3", "0.5.4")],
+        ),
+        (
+            "code changed, raised by 0.2.0",
+            vec![code(), manifest()],
+            Some("0.5.3"),
+            Some("0.7.0"),
+            vec![not_raised("0.5.3", "0.7.0")],
+        ),
+        (
+            "code changed, minor + 1 but patch not 0",
+            vec![code(), manifest()],
+            Some("0.5.3"),
+            Some("0.6.1"),
+            vec![not_raised("0.5.3", "0.6.1")],
+        ),
+        (
+            "code changed, major changed",
+            vec![code(), manifest()],
+            Some("0.5.3"),
+            Some("1.6.0"),
+            vec![not_raised("0.5.3", "1.6.0")],
+        ),
+        (
+            "code changed, version lowered",
+            vec![code(), manifest()],
+            Some("0.5.3"),
+            Some("0.4.0"),
+            vec![not_raised("0.5.3", "0.4.0")],
+        ),
+        (
+            "a code file renamed",
+            vec![file(
+                "crates/a/src/new.rs",
+                Change::Renamed {
+                    from: path("crates/a/src/old.rs"),
+                },
+                text(0, 0),
+            )],
+            Some("0.5.3"),
+            Some("0.5.3"),
+            vec![not_raised("0.5.3", "0.5.3")],
+        ),
+        (
+            "only tests changed, version unchanged",
+            vec![test()],
+            Some("0.5.3"),
+            Some("0.5.3"),
+            vec![],
+        ),
+        (
+            "only tests changed, version raised",
+            vec![test(), manifest()],
+            Some("0.5.3"),
+            Some("0.6.0"),
+            vec![without_change.clone()],
+        ),
+        (
+            "only the manifest changed, version raised",
+            vec![manifest()],
+            Some("0.5.3"),
+            Some("0.6.0"),
+            vec![without_change],
+        ),
+        (
+            "only the manifest changed, version unchanged",
+            vec![manifest()],
+            Some("0.5.3"),
+            Some("0.5.3"),
+            vec![],
+        ),
+        (
+            "nothing changed in the directory, version unchanged",
+            vec![elsewhere()],
+            Some("0.5.3"),
+            Some("0.5.3"),
+            vec![],
+        ),
+        ("a directory without a Cargo.toml", vec![code()], None, None, vec![]),
+        (
+            "a new crate has no version to raise",
+            vec![code(), added("crates/a/Cargo.toml", 5)],
+            None,
+            Some("0.1.0"),
+            vec![],
+        ),
+        (
+            "a crate that is gone has no version to raise",
+            vec![file("crates/a/src/lib.rs", Change::Deleted, text(0, 9))],
+            Some("0.5.3"),
+            None,
+            vec![],
+        ),
+    ];
+
+    for (name, files, base, head, expected) in cases {
+        let facts = versioned_round(files, vec![crate_a(base, head)]);
+
+        assert_eq!(version_issues_of(&patterns(&["crates/*"]), &facts), expected, "{name}");
+        assert_eq!(
+            version_issues_of(&patterns(&[]), &facts),
+            [],
+            "{name}: with the key empty"
+        );
+    }
+}
+
+#[test]
+fn the_version_rule_leaves_a_directory_that_the_key_does_not_name() {
+    let facts = versioned_round(
+        vec![modified("crates/a/src/lib.rs", 3, 1)],
+        vec![crate_a(Some("0.5.3"), Some("0.5.3"))],
+    );
+
+    assert_eq!(version_issues_of(&patterns(&["tools/*"]), &facts), []);
+}
+
+#[test]
+fn the_version_rule_judges_each_directory_on_its_own() {
+    let facts = versioned_round(
+        vec![
+            modified("crates/a/src/lib.rs", 3, 1),
+            modified("crates/b/src/lib.rs", 3, 1),
+        ],
+        vec![
+            crate_a(Some("0.5.3"), Some("0.5.3")),
+            DirVersions {
+                dir: path("crates/b"),
+                base: Some(version("1.2.0")),
+                head: Some(version("1.3.0")),
+            },
+        ],
+    );
+
+    assert_eq!(
+        version_issues_of(&patterns(&["crates/*"]), &facts),
+        [not_raised("0.5.3", "0.5.3")]
+    );
+}
+
+#[test]
+fn a_version_issue_is_the_teams_to_fix_and_is_about_its_directory() {
+    let issues = [
+        not_raised("0.5.3", "0.5.3"),
+        Issue::VersionRaisedWithoutChange { dir: path("crates/a") },
+    ];
+
+    for issue in issues {
+        assert_eq!(issue.judge(), Judge::Team, "{issue:?}");
+        assert_eq!(issue.subject(), Subject::Path(path("crates/a")), "{issue:?}");
+    }
+}
+
+#[test]
+fn package_version_reads_the_version_line_of_the_package_table() {
+    let cases = [
+        (
+            "[package]\nname = \"a\"\nversion = \"0.185.0\"\nedition = \"2024\"\n",
+            Some((0, 185, 0)),
+        ),
+        ("[package]\nversion=\"1.2.3\"\n", Some((1, 2, 3))),
+        ("[package]\n  version  =  \"1.2.3\"  # the last\n", Some((1, 2, 3))),
+        (
+            "[dependencies]\nserde = { version = \"1.0.0\" }\n[package]\nversion = \"2.0.1\"\n",
+            Some((2, 0, 1)),
+        ),
+        ("[package]\nversion.workspace = true\n", None),
+        ("[package]\nname = \"a\"\n[dependencies.x]\nversion = \"9.9.9\"\n", None),
+        ("[workspace]\nversion = \"1.0.0\"\n", None),
+        ("[package]\nversion = \"1.0.0-beta\"\n", None),
+        ("[package]\nversion = \"1.0\"\n", None),
+        ("[package]\nversion = \"1.x.0\"\n", None),
+        ("", None),
+    ];
+
+    for (manifest, expected) in cases {
+        assert_eq!(
+            package_version(manifest).map(|found| (found.major, found.minor, found.patch)),
+            expected,
+            "{manifest:?}"
+        );
+    }
+}
+
+#[test]
+fn a_raised_version_is_the_next_minor_with_patch_zero() {
+    assert_eq!(version("0.185.7").raised(), version("0.186.0"));
+    assert_eq!(version("3.0.0").raised().to_string(), "3.1.0");
+}
+
+#[test]
+fn version_candidates_are_the_named_directories_that_hold_a_changed_file() {
+    let files = vec![
+        modified("crates/a/src/deep/x.rs", 1, 0),
+        modified("crates/a/Cargo.toml", 1, 1),
+        added("crates/b/src/y.rs", 3),
+        modified("docs/z.md", 1, 0),
+        file(
+            "docs/moved.rs",
+            Change::Renamed {
+                from: path("crates/c/src/old.rs"),
+            },
+            text(0, 0),
+        ),
+    ];
+
+    assert_eq!(
+        version_candidates(&patterns(&["crates/*"]), &files),
+        [path("crates/a"), path("crates/b"), path("crates/c")]
+    );
+    assert_eq!(version_candidates(&patterns(&[]), &files), []);
 }
