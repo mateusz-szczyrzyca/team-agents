@@ -113,3 +113,20 @@ fn a_bus_without_a_log_has_no_messages_and_keeps_the_cursor() {
     assert_eq!(read.messages, Vec::new());
     assert_eq!(read.cursor, 7);
 }
+
+#[test]
+fn the_end_of_the_log_is_its_length() {
+    let dir = bus_with(&[
+        line(1, "claude-1", "human", "first"),
+        line(2, "claude-1", "claude-2", "other"),
+    ]);
+
+    assert_eq!(log_end(dir.path()).expect("the log is measured"), log_len(&dir));
+}
+
+#[test]
+fn the_end_of_a_log_that_does_not_exist_is_zero() {
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    assert_eq!(log_end(dir.path()).expect("a missing log is empty"), 0);
+}

@@ -122,6 +122,16 @@ pub fn messages_to_human(bus_dir: &Path, cursor: u64) -> Result<HumanMessages, H
     })
 }
 
+/// The length of the log of the bus in `bus_dir`: the cursor that skips every message written so far. A log that does
+/// not exist yet has length 0.
+///
+/// # Errors
+/// [`HumanMessagesError::Read`] when the log cannot be measured.
+pub fn log_end(bus_dir: &Path) -> Result<u64, HumanMessagesError> {
+    let _ = bus_dir;
+    Ok(u64::MAX)
+}
+
 /// The recipient the bus writes for the human.
 const HUMAN: &str = "human";
 
