@@ -1,0 +1,1 @@
+stub {{from}} {{team}} {{text}}
