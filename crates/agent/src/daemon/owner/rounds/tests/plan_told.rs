@@ -155,7 +155,12 @@ async fn a_member_is_told_once_for_each_text_of_its_plan_that_does_not_read() {
     // The first text again, after a plan that read: told again.
     step(&rig, &team, &signals, 5).await;
     assert_eq!(told(&rig).len(), 3);
-    assert_eq!(records(&rig, LogEvent::PlanUnreadableTold).len(), 3);
+    // The history coalesces equal warnings into one row with a count: the three records have the same fields.
+    let recorded: u64 = records(&rig, LogEvent::PlanUnreadableTold)
+        .iter()
+        .map(|entry| entry.count().get())
+        .sum();
+    assert_eq!(recorded, 3);
 
     std::fs::write(signals.join("finish"), "").unwrap();
     rig.stop().await.unwrap();
