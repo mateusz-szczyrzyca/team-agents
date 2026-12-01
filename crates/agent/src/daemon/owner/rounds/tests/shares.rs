@@ -10,6 +10,7 @@ use agent_core::history::MaxTextBytes;
 use agent_core::ids::ItemId;
 use agent_core::log::{LogEvent, LogLevel};
 use agent_core::state::{Crew, ItemPhase, MergeMode, ReturnReason, ShareState, State, TaskListText, Team, TeamMembers};
+use agent_core::status::TaskStatus;
 use agent_core::task_list::ShareId;
 use agent_runtime::clock::SharedClock;
 use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Problem, Reader, Reporter, Setup};
@@ -84,7 +85,12 @@ fn work_on(state: &mut State, item: &str, assignee: &str) {
 /// Opens the team on the bus, as the daemon does when it creates a team: the coordinator and the two members, each in
 /// its own task.
 async fn create_bus(owner: &Owner) {
-    let members = [("inv-1", 1), ("claude-1", 2), ("claude-2", 3)];
+    create_bus_with(owner, &[("inv-1", 1), ("claude-1", 2), ("claude-2", 3)]).await;
+}
+
+/// Opens the team on the bus with the agents `members`, each in the task of its number; an agent left out of the bus
+/// cannot be sent a message.
+async fn create_bus_with(owner: &Owner, members: &[(&str, u32)]) {
     owner
         .parts
         .bus
@@ -93,8 +99,8 @@ async fn create_bus(owner: &Owner) {
             repo: repo(),
             lead: Some("inv-1".parse().unwrap()),
             members: members
-                .into_iter()
-                .map(|(name, n)| {
+                .iter()
+                .map(|&(name, n)| {
                     (
                         name.parse().unwrap(),
                         NewMember {
@@ -286,6 +292,73 @@ async fn the_member_of_a_returned_share_is_told_it_is_no_longer_needed() {
             .iter()
             .any(|(to, text)| to == "claude-2" && text.contains("comes back to you")),
         "the member is not told the share comes back to it: {told:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_chat_leaves_the_share_waiting_for_the_next_look() {
+    // The bus does not know the free member, so its chat is refused: the share is not given, and the holder is not told
+    // that it was.
+    let mut state = team_state();
+    work_on(&mut state, "1.1", "claude-1");
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus_with(&owner, &[("inv-1", 1), ("claude-1", 2)]).await;
+
+    look(&mut owner).await;
+    look(&mut owner).await;
+    look(&mut owner).await;
+
+    assert!(
+        matches!(share(&owner, "1.1#1"), Some(ShareState::Waiting { .. })),
+        "a share whose chat is refused stays waiting"
+    );
+    assert!(
+        !chats(&daemon)
+            .iter()
+            .any(|(to, text)| to == "claude-1" && text.contains("1.1#1")),
+        "the holder is not told of a share that was not given"
+    );
+}
+
+#[tokio::test]
+async fn a_share_given_to_a_failed_member_goes_back_to_waiting() {
+    let mut state = team_state();
+    work_on(&mut state, "1.1", "claude-1");
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    look(&mut owner).await;
+    look(&mut owner).await;
+    let (_role, mut found) = owner.parts.state.find_task_mut(&task(3)).unwrap();
+    found.transition(TaskStatus::Running).unwrap();
+    found.transition(TaskStatus::Failed).unwrap();
+
+    look(&mut owner).await;
+
+    assert!(
+        matches!(share(&owner, "1.1#1"), Some(ShareState::Waiting { .. })),
+        "the share of a failed member waits again"
+    );
+}
+
+#[tokio::test]
+async fn every_step_of_the_look_marks_the_state_as_changed() {
+    let mut state = team_state();
+    work_on(&mut state, "1.1", "claude-1");
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    let mut look = Look::default();
+
+    owner
+        .look_at_shares(&team_id(0), &mut look)
+        .await
+        .expect("the look at the shares is decided");
+
+    assert!(
+        look.changed,
+        "opening the shares changes the state, and the look must save it"
     );
 }
 
