@@ -1513,6 +1513,18 @@ JSON array in which each team has its `short_desc`. A notification about an item
 about (a notice about a pull request or a failed member, for instance, names that item), and the notification that a whole
 team is done names none. `--short-desc` takes one line only.
 
+`agent run` refuses a task list with a line that looks like an item but is not one: an item written as a heading
+(`## [ ] 1.1 Title`) or as a bullet (`- [ ] 1.1 Title`, `* [ ] 1.1 Title`) is read as text, so the work it names would
+never start. Nothing is created, and the command exits with status 1 and prints every such line:
+
+```text
+the task list has lines that look like items but are not items:
+  line 12: ## [ ] 1.1 Server and menu
+An item is `[ ] N.M Title` at column 0 under a feature `N. Title`. Write it so, or indent the line to keep it as text.
+```
+
+An indented line is kept as text and is never refused. A team that was started before this check keeps running.
+
 A task list can allow required path changes beforehand. Put `Allow: Cargo.toml` or, for example,
 `Allow: tests/**/*.golden` before its brief (after `Coordinator:` if present). The paths are relative to the repository
 root, with only `*`, `**` and `?` as glob operators. Invalid or overly broad patterns and patterns reaching `AGENTS.md`,
