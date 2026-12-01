@@ -5,9 +5,11 @@
 use std::fmt;
 use std::str::FromStr;
 
-use agent_core::ids::{AgentName, BranchName, TaskId, TeamId};
+use agent_core::config::RepoName;
+use agent_core::ids::{AgentName, BranchName, InvalidName, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{HarnessPrompt, Variables};
+use agent_core::state::Member;
 use agent_runtime::git::{Git, GitError, Revision};
 use agent_runtime::process::error_chain;
 
@@ -47,25 +49,23 @@ struct Unpublished {
 /// Why the commits of the lead's branch could not be counted.
 #[derive(Debug, thiserror::Error)]
 enum CountError {
-    /// The lead's task is not in the state.
-    #[error("the lead's task {task} is not in the state")]
-    LostTask {
-        /// The task.
-        task: TaskId,
-    },
     /// The repository of the team is not in the configuration, so its base branch is not known.
-    #[error("the repository of team {team} is not in the configuration")]
-    LostRepo {
+    #[error("the base branch of the repository of team {team} is not known")]
+    Base {
         /// The team.
         team: TeamId,
+        /// Why the base branch is not known.
+        #[source]
+        source: Box<PublishError>,
     },
-    /// The agent name or the branch name of the lead's task is not valid.
-    #[error("the lead's task {task} has no valid agent or branch name")]
-    Names {
+    /// The agent name of the lead's task is not valid, so its worktree cannot be found.
+    #[error("the lead's task {task} has no valid agent name")]
+    AgentName {
         /// The task.
         task: TaskId,
         /// What is wrong with the name.
-        detail: String,
+        #[source]
+        source: InvalidName,
     },
     /// Git cannot be run in the lead's worktree.
     #[error("git cannot be run in the worktree of task {task}")]
@@ -87,6 +87,36 @@ enum CountError {
     },
 }
 
+/// Who the commits are counted for.
+#[derive(Debug, Clone, Copy)]
+struct Lead<'a> {
+    /// The team.
+    team: &'a TeamId,
+    /// The repository of the team.
+    repo: &'a RepoName,
+    /// The lead's task.
+    task: &'a TaskId,
+    /// The name of the agent the lead's task was first given to, as the state keeps it.
+    agent: &'a str,
+}
+
+/// The branch of the lead's task, named after the agent its task was first given to. Without it the human cannot be
+/// told where the work is, so the failure is logged and no notice is made.
+fn lead_branch(lead: &Member) -> Option<BranchName> {
+    match member_task_branch(lead) {
+        Ok(branch) => Some(branch),
+        Err(error) => {
+            tracing::error!(
+                event = LogEvent::NotificationFailed.as_str(),
+                task = %lead.task(),
+                error = %error_chain(&error),
+                "the lead's branch has no valid name: the human cannot be told of its unpublished work"
+            );
+            None
+        }
+    }
+}
+
 impl Owner {
     /// Tells the human of the commits on the lead's branch of `team` when its list has no items and the lead's branch has
     /// commits past the base: one log record and one notification. A branch without commits is not worth a notice, and a
@@ -102,83 +132,82 @@ impl Owner {
             return;
         };
         let task = lead.task().clone();
-        let counted = self.count_lead_commits(team, &task).await;
-        let (branch, commits) = match counted {
-            Ok((branch, 0)) => {
+        let agent = lead.agent().name().to_owned();
+        let repo = found.repo().clone();
+        let Some(branch) = lead_branch(lead) else {
+            return;
+        };
+        let commits = match self
+            .count_lead_commits(
+                Lead {
+                    team,
+                    repo: &repo,
+                    task: &task,
+                    agent: &agent,
+                },
+                &branch,
+            )
+            .await
+        {
+            Ok(0) => {
                 tracing::debug!(team = %team, task = %task, branch = %branch, "the lead's branch has no commits past the base");
                 return;
             }
-            Ok((branch, count)) => (branch, Commits::Counted(count)),
+            Ok(count) => Commits::Counted(count),
             Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
-                    team = %team,
-                    task = %task,
-                    error = %error_chain(&error),
-                    "the commits of the lead's branch cannot be counted: the human is told of an unknown number"
-                );
-                let Some(branch) = self.lead_branch(&task) else {
-                    return;
-                };
-                (branch, Commits::Unknown)
+                Self::log_count_failed(team, &task, &error);
+                Commits::Unknown
             }
         };
         self.announce_unpublished(team, Unpublished { task, branch, commits })
             .await;
     }
 
-    /// The branch of the lead's task, named after the agent its task was first given to.
-    fn lead_branch(&self, task: &TaskId) -> Option<BranchName> {
-        let found = self.parts.state.find_task(task)?;
-        match member_task_branch(found.member) {
-            Ok(branch) => Some(branch),
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::NotificationFailed.as_str(),
-                    task = %task,
-                    error = %error_chain(&error),
-                    "the lead's branch has no valid name: the human cannot be told of its unpublished work"
-                );
-                None
-            }
+    /// Logs that the commits could not be counted, with the event that fits what failed: the base branch comes from the
+    /// configuration, everything else stands between the daemon and the git call.
+    fn log_count_failed(team: &TeamId, task: &TaskId, error: &CountError) {
+        let chain = error_chain(error);
+        let message = "the commits of the lead's branch cannot be counted: the human is told of an unknown number";
+        match error {
+            CountError::Base { .. } => tracing::error!(
+                event = LogEvent::ConfigurationNameMissing.as_str(),
+                team = %team,
+                task = %task,
+                error = %chain,
+                "{message}"
+            ),
+            CountError::AgentName { .. } | CountError::Worktree { .. } | CountError::Git { .. } => tracing::warn!(
+                event = LogEvent::GitCallFailed.as_str(),
+                team = %team,
+                task = %task,
+                error = %chain,
+                "{message}"
+            ),
         }
     }
 
-    /// Counts the commits the branch of `task` has past the base branch of `team`'s repository.
-    async fn count_lead_commits(&self, team: &TeamId, task: &TaskId) -> Result<(BranchName, u64), CountError> {
-        let found = self
-            .parts
-            .state
-            .find_task(task)
-            .ok_or_else(|| CountError::LostTask { task: task.clone() })?;
-        let repo = found.team.repo().clone();
-        let names = |detail: String| CountError::Names {
-            task: task.clone(),
-            detail,
-        };
-        let agent = AgentName::from_str(found.member.agent().name()).map_err(|error| names(error_chain(&error)))?;
-        let branch = member_task_branch(found.member).map_err(|error| names(error_chain(&error)))?;
-        let base = self
-            .parts
-            .settings
-            .config
-            .repo(&repo)
-            .map(|config| config.base_branch.clone())
-            .ok_or_else(|| CountError::LostRepo { team: team.clone() })?;
+    /// Counts the commits `branch`, the branch of the lead's task, has past the base branch of the team's repository.
+    async fn count_lead_commits(&self, lead: Lead<'_>, branch: &BranchName) -> Result<u64, CountError> {
+        let base = self.base_branch(lead.repo).map_err(|source| CountError::Base {
+            team: lead.team.clone(),
+            source: Box::new(source),
+        })?;
+        let agent = AgentName::from_str(lead.agent).map_err(|source| CountError::AgentName {
+            task: lead.task.clone(),
+            source,
+        })?;
         let git: Git = self
-            .worktree_git(&repo, task, &agent)
+            .worktree_git(lead.repo, lead.task, &agent)
             .map_err(|source| CountError::Worktree {
-                task: task.clone(),
+                task: lead.task.clone(),
                 source: Box::new(source),
             })?;
-        let count = git
-            .commits_ahead(&Revision::Branch(base), &Revision::Branch(branch.clone()))
+        git.commits_ahead(&Revision::Branch(base), &Revision::Branch(branch.clone()))
             .await
             .map_err(|source| CountError::Git {
                 branch: branch.clone(),
                 source,
-            })?;
-        Ok((branch, count))
+            })
     }
 
     /// Writes the log record of unpublished work and sends the notification of the human.
