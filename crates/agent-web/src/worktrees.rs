@@ -165,11 +165,10 @@ pub(crate) fn branch(path: &Path) -> std::io::Result<Option<String>> {
         Ok(_) => {
             // A linked worktree has a `.git` file holding `gitdir: <directory>`, relative to the worktree.
             let text = std::fs::read_to_string(&dot_git)?;
-            let target = text
-                .trim()
-                .strip_prefix("gitdir:")
-                .map(str::trim)
-                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "a .git file without gitdir"))?;
+            let target =
+                text.trim().strip_prefix("gitdir:").map(str::trim).ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "a .git file without gitdir")
+                })?;
             path.join(target)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -238,10 +237,7 @@ pub(crate) fn rows(named: Vec<Named>, disk: Vec<PathBuf>) -> Vec<Row> {
 /// Whether the directory `path` is the worktree of `named`: the directory `<repo>/<task>` of the worktrees.
 fn names(named: &Named, path: &Path) -> bool {
     let task = path.file_name().and_then(|name| name.to_str());
-    let repo = path
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str());
+    let repo = path.parent().and_then(Path::file_name).and_then(|name| name.to_str());
     task == Some(named.task.as_str()) && repo == Some(named.repo.as_str())
 }
 
@@ -249,7 +245,10 @@ fn names(named: &Named, path: &Path) -> bool {
 /// a measurement has no activity and comes last in its group.
 pub(crate) fn order(rows: &mut [Row]) {
     rows.sort_by_key(|row| {
-        let running = row.named.as_ref().is_some_and(|named| named.status == TaskStatus::Running);
+        let running = row
+            .named
+            .as_ref()
+            .is_some_and(|named| named.status == TaskStatus::Running);
         (!running, Reverse(activity(row)))
     });
 }
@@ -404,13 +403,10 @@ fn last_commit(path: &Path) -> Result<Option<Timestamp>, MeasureError> {
         path: path.to_owned(),
         source,
     })?;
-    let seconds: i64 = text
-        .trim()
-        .parse()
-        .map_err(|source| MeasureError::CommitNumber {
-            path: path.to_owned(),
-            source,
-        })?;
+    let seconds: i64 = text.trim().parse().map_err(|source| MeasureError::CommitNumber {
+        path: path.to_owned(),
+        source,
+    })?;
     let time = UtcDateTime::from_unix_timestamp(seconds).map_err(|source| MeasureError::CommitTime {
         path: path.to_owned(),
         source,
@@ -448,7 +444,14 @@ impl SizeCache {
         let (measured, failed) = slots
             .get(path)
             .map_or((None, false), |slot| (slot.measured.clone(), slot.failed));
-        slots.insert(path.to_owned(), Slot { started: now, measured, failed });
+        slots.insert(
+            path.to_owned(),
+            Slot {
+                started: now,
+                measured,
+                failed,
+            },
+        );
     }
 
     /// Stores the outcome of the measurement of `path`; `None` when it failed.
@@ -457,7 +460,14 @@ impl SizeCache {
         // A measurement finished without a `begin` (no caller does that today) is taken to have started now.
         let started = slots.get(path).map_or_else(Instant::now, |slot| slot.started);
         let failed = measured.is_none();
-        slots.insert(path.to_owned(), Slot { started, measured, failed });
+        slots.insert(
+            path.to_owned(),
+            Slot {
+                started,
+                measured,
+                failed,
+            },
+        );
     }
 
     /// Whether the last measurement of `path` failed.
@@ -517,7 +527,10 @@ pub(crate) fn markup(listing: &Listing, zone: Zone, now: Option<Timestamp>, cloc
 fn write_row(html: &mut Html, row: &Row, listing: &Listing, zone: Zone, now: Option<Timestamp>, clock: Instant) {
     let name = row.path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     let state = row.named.as_ref().map_or("none", |named| named.status.as_str());
-    let bytes = row.measured.as_ref().map_or_else(|| "none".to_owned(), |measured| measured.bytes.to_string());
+    let bytes = row
+        .measured
+        .as_ref()
+        .map_or_else(|| "none".to_owned(), |measured| measured.bytes.to_string());
     html.raw("<tr data-worktree=\"")
         .attr(name)
         .raw("\" data-orphan=\"")
@@ -527,7 +540,12 @@ fn write_row(html: &mut Html, row: &Row, listing: &Listing, zone: Zone, now: Opt
         .raw("\" data-bytes=\"")
         .attr(&bytes)
         .raw("\">");
-    let relative = row.path.strip_prefix(&listing.root).unwrap_or(&row.path).display().to_string();
+    let relative = row
+        .path
+        .strip_prefix(&listing.root)
+        .unwrap_or(&row.path)
+        .display()
+        .to_string();
     html.raw("<td data-label=\"Path\">").text(&relative).raw("</td>");
     write_named_cells(html, row.named.as_ref());
     let branch = listing.branches.get(&row.path).map_or("unknown", String::as_str);
@@ -535,8 +553,12 @@ fn write_row(html: &mut Html, row: &Row, listing: &Listing, zone: Zone, now: Opt
     let failed = listing.failed.contains(&row.path);
     let (commit, change, size) = if let Some(measured) = &row.measured {
         (
-            measured.last_commit.map_or_else(|| "no commit".to_owned(), |at| shown(zone, at, now)),
-            measured.last_change.map_or_else(|| "no file".to_owned(), |at| shown(zone, at, now)),
+            measured
+                .last_commit
+                .map_or_else(|| "no commit".to_owned(), |at| shown(zone, at, now)),
+            measured
+                .last_change
+                .map_or_else(|| "no file".to_owned(), |at| shown(zone, at, now)),
             format!("{} bytes, measured {}", measured.bytes, age(measured.at, clock)),
         )
     } else {
@@ -560,9 +582,7 @@ fn write_absent(html: &mut Html, named: &Named) {
     write_named_cells(html, Some(named));
     html.raw("<td data-label=\"Branch\">none</td>");
     for label in ["Last commit", "Last change", "Size"] {
-        html.raw("<td data-label=\"")
-            .raw(label)
-            .raw("\">none</td>");
+        html.raw("<td data-label=\"").raw(label).raw("\">none</td>");
     }
     html.raw("</tr>");
 }
