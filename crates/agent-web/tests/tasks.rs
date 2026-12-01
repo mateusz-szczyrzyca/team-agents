@@ -356,11 +356,15 @@ fn write_output(root: &Path, task: &str, seconds: u64) -> Result<(), Box<dyn Err
     Ok(())
 }
 
-/// The row of `task` in the list: from its `data-task` attribute to the end of its row.
+/// The row of `task` in the list: from its `data-task` attribute to the end of its row; empty when the list has no row
+/// for it.
 fn row_of<'a>(body: &'a str, task: &str) -> &'a str {
-    let start = body.find(&format!("data-task=\"{task}\"")).unwrap_or(body.len());
-    let end = body[start..].find("</tr>").map_or(body.len(), |offset| start + offset);
-    &body[start..end]
+    let Some(start) = body.find(&format!("data-task=\"{task}\"")) else {
+        return "";
+    };
+    let rest = body.get(start..).unwrap_or_default();
+    let end = rest.find("</tr>").unwrap_or(rest.len());
+    rest.get(..end).unwrap_or_default()
 }
 
 #[tokio::test]
