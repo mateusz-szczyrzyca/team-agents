@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.192.0 · agent-core 0.183.0 · agent-runtime 0.151.0 — 01.12.2026 — PR #476
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A solo task that ends with `SPLIT: 1.1` is no longer dropped without a word: a solo task cannot split, so the daemon now logs `split_refused_solo` and sends you one notification for each task and item, saying to run the list as a team or answer the task. The run's end is handled as before.
+
+### Enhancements
+- [agent-core] A solo task is told in its prompt that it cannot split an item and should say in a questions file that an item is too big for one pull request.
+
 ## agent-core 0.182.0 — 01.12.2026 — PR #468
 
 ### Enhancements

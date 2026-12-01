@@ -253,7 +253,7 @@ The one-open-team-per-agent rule remains unchanged.
 
 The coordinator writes `split-proposal-<item>.json` in its task directory under `AGENTS_HOME`, then ends its run
 with a standalone `SPLIT: <item>` before the final `STATUS: SLEEPING`. Only the coordinator submits a proposal for
-approval. A member using this file and marker protocol sends its request to the coordinator through the bus;
+approval. A solo task's proposal is refused and the human is told. A member using this file and marker protocol sends its request to the coordinator through the bus;
 no human question is created for that request. Members may also send their complete proposal directly to the
 coordinator. All paths use one proposal and one decision, rather than separate member and coordinator questions.
 

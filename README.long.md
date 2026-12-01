@@ -793,7 +793,7 @@ Decisions appear in history as `split_decision` and, at debug log level, as `dec
 is answered, not dropped: it is recorded in the log and in the history as a correction with its reason, the coordinator is
 sent a text of the catalog on the bus that says what was refused, why and what to do instead (deliver the part of its round;
 what does not fit is described for a task of its own), and it is woken for it, with no question to you. The status the run ended with is acted on as before, and a coordinator that repeats the
-line is told as many times as a proposal is corrected (`[split] corrections`, and at least once); after that only its own status counts. The count survives a restart of the daemon. Every refusal is in the log (`request_refused`) and the history. Only `SPLIT:` and an
+line is told as many times as a proposal is corrected (`[split] corrections`, and at least once); after that only its own status counts. The count survives a restart of the daemon. Every refusal is in the log (`request_refused`) and the history. A solo task cannot split: its `SPLIT: <item>` has no bus team to be answered on, so the daemon logs `split_refused_solo` (fields `task`, `item`) and notifies you once for each task and item (once more after a restart of the daemon, if the task repeats the line); the run's end is handled as before, and the proposal file stays in its worktree. To split the item, run the list as a team. Only `SPLIT:` and an
 item number is a submission. Requested tiers are retained;
 items and parts are assigned only to agents meeting their minimum tier. When none fits, the harness writes one
 questions file for the lead and keeps the item waiting. An answer goes to the lead without permitting a lower-tier
