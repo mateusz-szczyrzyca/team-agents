@@ -28,7 +28,7 @@ pub(crate) enum FactsError {
     #[error("cannot load the settings")]
     Settings(#[source] Box<SettingsError>),
     /// The state file cannot be read.
-    #[error("cannot read the state file {path:?}")]
+    #[error("cannot read the state file")]
     Read {
         /// The state file.
         path: PathBuf,
@@ -36,7 +36,7 @@ pub(crate) enum FactsError {
         source: TextFileError,
     },
     /// The state file is not a valid state.
-    #[error("the state file {path:?} is not a valid state")]
+    #[error("the state file is not a valid state")]
     Invalid {
         /// The state file.
         path: PathBuf,

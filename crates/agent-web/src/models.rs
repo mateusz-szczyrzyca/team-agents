@@ -12,11 +12,12 @@ use agent_core::status::TaskStatus;
 
 use crate::facts::Facts;
 use crate::html::Html;
+use crate::when::shown;
 
 /// How many finished tasks the page of a model lists after its current ones.
 const FINISHED_TASKS: usize = 20;
 
-/// A moment further away than this is shown with its date: a time of day alone would not say which day it is.
+/// How long a reading counts its age in hours; older ones are counted in days.
 const SAME_DAY: time::Duration = time::Duration::hours(24);
 
 /// One agent or investigator of the configuration, as the pages show it.
@@ -133,15 +134,6 @@ fn running<'a>(works: &[Work<'a>]) -> Option<&'a Member> {
         .find(|member| member.status() == TaskStatus::Running)
 }
 
-/// `at` as the pages show a moment: the time of day when it is within a day of `now`, the date and the time otherwise.
-fn moment(at: Timestamp, now: Timestamp, zone: Zone) -> String {
-    if (at.as_utc() - now.as_utc()).abs() < SAME_DAY {
-        zone.clock_minute(at)
-    } else {
-        zone.local_minute(at)
-    }
-}
-
 /// The readings of the windows of `agent` that have not reset: those of its account, or its own without one.
 fn kept_of(facts: &Facts, agent: &AgentName, account: Option<&AccountName>) -> Vec<KeptReading> {
     let owner = account.map_or_else(
@@ -179,7 +171,7 @@ fn age_text(read_at: Timestamp, now: Timestamp) -> String {
     }
 }
 
-/// The limits line of an account: both windows, `5h` first, each as `5h 62% (resets 15:30, read 3 min ago)` or as the
+/// The limits line of an account: both windows, `5h` first, each as `5h 62% (resets 15:30:00, read 3 min ago)` or as the
 /// label and a dash when no live reading has the window.
 pub(crate) fn limits_line(kept: &[KeptReading], now: Timestamp, zone: Zone) -> String {
     [LimitWindow::FiveHour, LimitWindow::SevenDay]
@@ -192,7 +184,7 @@ pub(crate) fn limits_line(kept: &[KeptReading], now: Timestamp, zone: Zone) -> S
                         "{} {:.0}% (resets {}, read {})",
                         window_label(window),
                         reading.used() * 100.0,
-                        moment(reading.resets_at(), now, zone),
+                        shown(zone, reading.resets_at(), Some(now)),
                         age_text(kept.read_at(), now)
                     )
                 },
@@ -354,13 +346,13 @@ fn account(html: &mut Html, facts: &Facts, model: &Entry<'_>) {
             html.raw("<p data-field=\"pause\">")
                 .text(&format!(
                     "paused until {} ({reason})",
-                    moment(pause.until, facts.now, facts.zone)
+                    shown(facts.zone, pause.until, Some(facts.now))
                 ))
                 .raw("</p>");
         }
         if let Some(until) = facts.state.account_hold_until(name).filter(|until| facts.now < *until) {
             html.raw("<p data-field=\"hold\">")
-                .text(&format!("held until {}", moment(until, facts.now, facts.zone)))
+                .text(&format!("held until {}", shown(facts.zone, until, Some(facts.now))))
                 .raw("</p>");
         }
     }
@@ -433,7 +425,7 @@ fn refusals(html: &mut Html, facts: &Facts, model: &Entry<'_>) {
     {
         Some(until) => html.text(&format!(
             "refused by its provider until {}",
-            moment(until, facts.now, facts.zone)
+            shown(facts.zone, until, Some(facts.now))
         )),
         None => html.raw("not refused"),
     };
