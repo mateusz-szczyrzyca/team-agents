@@ -226,10 +226,9 @@ impl Owner {
 
     /// Sends a notification, logging a failure: a notice that cannot be sent must not stop the owner.
     pub(super) async fn deliver(&mut self, title: &str, body: &str, what: &str) {
-        match self.try_deliver(title, body, what).await {
-            Ok(()) => {}
-            // The cause is logged where it happened; the callers of `deliver` do not send the notice again.
-            Err(NotDelivered) => {}
+        if let Err(error) = self.try_deliver(title, body, what).await {
+            // The cause was logged where it happened; the callers of `deliver` do not send the notice again.
+            tracing::debug!(error = %error, "the {what} is not sent again");
         }
     }
 
