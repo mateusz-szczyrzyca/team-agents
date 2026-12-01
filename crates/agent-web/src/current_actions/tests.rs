@@ -12,6 +12,7 @@ use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::local_time::Zone;
 use agent_core::state::RunEnd;
 use agent_core::state::{Crew, Member, MergeMode, Participant, TaskListText, Team};
+use agent_core::status::TaskStatus;
 use agent_runtime::history::{HistoryDb, Store};
 
 const TEAM: &str = "team-20261111-193000-a1b2";
@@ -207,5 +208,190 @@ async fn an_unreadable_history_closes_the_list_and_shows_the_line() -> Result<()
     assert_eq!(html.matches("</ul>").count(), 1);
     assert!(html.contains("<p data-reason>"));
     assert!(html.ends_with("</section>"));
+    Ok(())
+}
+
+/// The id of a team that is over: its one item is done and its one member is done.
+const CLOSED_TEAM: &str = "team-20261111-193000-c105";
+
+/// A closed team, which the block must not show.
+fn closed_team() -> Result<Team, Box<dyn Error>> {
+    let mut member = Member::new(
+        TaskId::from_str("task-20261111-193000-c4d4")?,
+        Participant::Normal("claude-2".parse()?),
+    );
+    member.transition(TaskStatus::Running)?;
+    member.transition(TaskStatus::Done)?;
+    let list = TaskListText::new("Short desc: Over\n\nDone.\n\n1. Work\n[x] 1.1 Finish\n".to_owned())?;
+    Ok(Team::new(
+        TeamId::from_str(CLOSED_TEAM)?,
+        "example".parse()?,
+        "2026-11-11T18:00:00Z".parse()?,
+        MergeMode::NoMerge,
+        list,
+        Crew::solo(member)?,
+    ))
+}
+
+#[test]
+fn an_error_right_after_the_last_call_is_its_result_cut_to_120_characters() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let run = "run-20261111-193000-000a";
+    history(
+        dir.path(),
+        &[
+            Record::Run(Box::new(start(run, "2026-11-11T19:30:00Z")?)),
+            step(
+                run,
+                1,
+                "2026-11-11T19:30:10Z",
+                ActivityEvent::Command("cargo test".to_owned()),
+            )?,
+            step(run, 2, "2026-11-11T19:30:20Z", ActivityEvent::Error("e".repeat(200)))?,
+        ],
+    )?;
+    let rows = read_rows(&dir.path().join("history.db"), &[team()?])?;
+    let result = rows
+        .first()
+        .and_then(|row| row.last.as_ref())
+        .map(|last| last.result.clone());
+    assert_eq!(result, Some(format!("error: {}…", "e".repeat(120))));
+    Ok(())
+}
+
+#[test]
+fn a_step_after_the_last_call_that_is_not_an_error_is_no_error() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let run = "run-20261111-193000-000c";
+    history(
+        dir.path(),
+        &[
+            Record::Run(Box::new(start(run, "2026-11-11T19:30:00Z")?)),
+            step(
+                run,
+                1,
+                "2026-11-11T19:30:10Z",
+                ActivityEvent::Command("cargo test".to_owned()),
+            )?,
+            step(run, 2, "2026-11-11T19:30:20Z", ActivityEvent::Text("done".to_owned()))?,
+        ],
+    )?;
+    let rows = read_rows(&dir.path().join("history.db"), &[team()?])?;
+    let result = rows
+        .first()
+        .and_then(|row| row.last.as_ref())
+        .map(|last| last.result.clone());
+    assert_eq!(result, Some("no error".to_owned()));
+    Ok(())
+}
+
+#[test]
+fn a_last_call_with_nothing_after_it_is_pending() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let run = "run-20261111-193000-000d";
+    history(
+        dir.path(),
+        &[
+            Record::Run(Box::new(start(run, "2026-11-11T19:30:00Z")?)),
+            step(
+                run,
+                1,
+                "2026-11-11T19:30:10Z",
+                ActivityEvent::Command("cargo test".to_owned()),
+            )?,
+        ],
+    )?;
+    let rows = read_rows(&dir.path().join("history.db"), &[team()?])?;
+    let result = rows
+        .first()
+        .and_then(|row| row.last.as_ref())
+        .map(|last| last.result.clone());
+    assert_eq!(result, Some("pending".to_owned()));
+    Ok(())
+}
+
+#[test]
+fn a_row_links_its_team_round_agent_and_task_and_shows_role_and_item() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let run = "run-20261111-193000-000b";
+    history(
+        dir.path(),
+        &[
+            Record::Run(Box::new(start(run, "2026-11-11T19:30:00Z")?)),
+            step(run, 1, "2026-11-11T19:30:10Z", ActivityEvent::Command("ls".to_owned()))?,
+        ],
+    )?;
+    let mut rows = read_rows(&dir.path().join("history.db"), &[team()?])?;
+    for row in &mut rows {
+        row.item = Some("1.1".to_owned());
+    }
+    let page = render(&rows, Zone::Utc, None);
+    let html = page.as_str();
+    assert!(html.contains("<a href=\"/team/team-20261111-193000-a1b2\">team-20261111-193000-a1b2</a>"));
+    assert!(html.contains("<a href=\"/round/round-20261111-193000-e5f6\">round-20261111-193000-e5f6</a>"));
+    assert!(html.contains(", item 1.1, <a href=\"/model/claude-1\">claude-1</a>, coordinator, "));
+    let at: Timestamp = "2026-11-11T19:30:10Z".parse()?;
+    let time = Zone::Utc.stamp(at);
+    assert!(html.contains(&format!(
+        "<a href=\"/task/task-20261111-193000-c3d4#actions\">{time}</a>"
+    )));
+    assert!(html.contains("<span data-last>command: ls</span>, <span data-result>pending</span>"));
+    Ok(())
+}
+
+#[test]
+fn the_rows_follow_the_time_of_their_last_call() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let older = "run-20261111-193000-000e";
+    let newer = "run-20261111-193000-000f";
+    history(
+        dir.path(),
+        &[
+            Record::Run(Box::new(start(older, "2026-11-11T19:30:00Z")?)),
+            step(
+                older,
+                1,
+                "2026-11-11T19:50:00Z",
+                ActivityEvent::Command("late".to_owned()),
+            )?,
+            Record::Run(Box::new(start(newer, "2026-11-11T19:40:00Z")?)),
+        ],
+    )?;
+    let rows = read_rows(&dir.path().join("history.db"), &[team()?])?;
+    let page = render(&rows, Zone::Utc, None);
+    let older_at = page.as_str().find(&format!("data-run=\"{older}\""));
+    let newer_at = page.as_str().find(&format!("data-run=\"{newer}\""));
+    assert!(matches!((older_at, newer_at), (Some(old), Some(new)) if old < new));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_closed_team_has_no_rows() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir
+        .path()
+        .to_str()
+        .ok_or("non-UTF-8 temp path")?
+        .parse::<AbsolutePath>()?;
+    let home = Home::new(&root);
+    let open_run = "run-20261111-193000-0010";
+    let closed_run = "run-20261111-193000-0011";
+    let mut closed = start(closed_run, "2026-11-11T19:30:00Z")?;
+    closed.team = TeamId::from_str(CLOSED_TEAM)?;
+    // The round of the helper belongs to the other team, which the history does not accept.
+    closed.rounds.clear();
+    history(
+        dir.path(),
+        &[
+            Record::Run(Box::new(start(open_run, "2026-11-11T19:30:00Z")?)),
+            Record::Run(Box::new(closed)),
+        ],
+    )?;
+    let mut state = State::new();
+    state.insert_team(open_team()?)?;
+    state.insert_team(closed_team()?)?;
+    let html = block(&home, &state).await.into_string();
+    assert!(html.contains(&format!("data-run=\"{open_run}\"")));
+    assert!(!html.contains(&format!("data-run=\"{closed_run}\"")));
     Ok(())
 }
