@@ -9,13 +9,6 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.198.0 · agent-core 0.190.0 · agent-runtime 0.158.0 — 01.12.2026 — PR #495
-
-### Bug fixes
-- [agent] [agent-core] [agent-runtime] A round whose branch is behind a `main` that already raised a crate's version is no
-  longer told to use a version `main` has: the version is raised from the newer of the branch's starting point and
-  `main`'s tip (`main` at `0.6.0` → the round needs `0.7.0`).
-
 ## agent-web 0.114.0 — 01.12.2026 — PR #483
 
 ### New features
@@ -23,6 +16,14 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent-web] The questions page `/questions` lists the questions files of the teams: unanswered ones first, newest first, then the answered ones. A file shows its task, team, number, time and status, and its text, open when it is unanswered.
 - [agent-web] The Questions entry of the menu has a red badge with the number of unanswered questions files; it is hidden at zero and is read when a page loads; it will update on its own when the live stream of a later item arrives.
 - [agent-web] `/demon-logs` shows the daemon's log records, newest first, 200 a page; `?level=warn` or `?level=info` keeps that level and up, `?q=<text>` keeps the records whose message, event, module, team or task contain the text, ignoring case. Each level has its colour, and the first page refreshes on every tick.
+
+## agent 0.198.0 · agent-core 0.190.0 · agent-runtime 0.158.0 — 01.12.2026 — PR #495
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A round whose branch is behind a `main` that already raised a crate's version is no
+  longer told to use a version `main` has: the version is raised from the newer of the branch's starting point and
+  `main`'s tip (`main` at `0.6.0` → the round needs `0.7.0`).
+
 
 ## agent-runtime 0.157.0 · agent-web 0.113.0 — 01.12.2026 — PR #486
 
