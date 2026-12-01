@@ -9,10 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-web 0.116.0 — 01.12.2026 — PR #507
+## agent-web 0.117.0 — 01.12.2026 — PR #507
 
 ### New features
 - [agent-web] The dashboard has a page `/instances`: this host's name, uptime, load, CPU use (from two readings one second apart, taken by a background task), memory and swap, the size of `AGENTS_HOME` and every mounted file system that is not virtual (the desktop's `fuse.portal` and file systems with no blocks are left out), with its size, use and free space. The size of `AGENTS_HOME` is measured in the background and cached for five minutes; the page says `measuring` until the first measurement is there.
+
+## agent-web 0.116.0 — 01.12.2026 — PR #502
+
+### New features
+- [agent-web] The dashboard has a Bus logs page (`/bus-logs`): the bus messages of the teams that are not closed and the agentbus log records, newest first, 200 a page; `?team=<id>` keeps one team. Times are shown in the machine's zone, teams link to their page and members to their model page, long messages wrap, and only the last 8 MiB of each file is read. A bus file that cannot be read is one error line above the lists.
 
 ## agent-core 0.194.0 — 01.12.2026 — PR #503
 
