@@ -13,6 +13,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Bug fixes
 - [agent] `agent status` no longer says `working` for a reviewer whose task is paused (for example by a quota), failed or stopped: its line, and its line in `agent status --investigators`, now say `paused`, `failed` or `stopped`.
+- [agent] A queued task whose account is held at its `hold_at` no longer says `queued` (or `working` for a reviewer): it says `paused due to second-openai's 5h hold until 18:56`.
 
 ## agent 0.199.0 — 01.12.2026 — PR #496
 
