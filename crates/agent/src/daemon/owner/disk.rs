@@ -11,7 +11,7 @@ use agent_runtime::disk::{
     BuildDirError, DirectorySizeError, FreeSpace, GIBIBYTE, WorktreeUsage, gibibytes_text, largest_worktrees,
     remove_build_directory,
 };
-use agent_runtime::notify::Notification;
+use agent_runtime::notify::{Notification, NotifyError};
 use agent_runtime::process::error_chain;
 use tokio::task::{Id, JoinError};
 
@@ -226,25 +226,52 @@ impl Owner {
 
     /// Sends a notification, logging a failure: a notice that cannot be sent must not stop the owner.
     pub(super) async fn deliver(&mut self, title: &str, body: &str, what: &str) {
+        match self.try_deliver(title, body, what).await {
+            Ok(()) => {}
+            // The cause is logged where it happened; the callers of `deliver` do not send the notice again.
+            Err(NotDelivered) => {}
+        }
+    }
+
+    /// Sends a notification and says whether it can be sent again: the failure is logged, and a notice that no file
+    /// of the notification directory holds is [`NotDelivered`]. A notice that cannot be built is dropped (the same
+    /// text would fail again), and one whose file is written but whose command failed counts as delivered (sending it
+    /// again would put a second file in the directory).
+    pub(super) async fn try_deliver(&mut self, title: &str, body: &str, what: &str) -> Result<(), NotDelivered> {
         let notification = match Notification::new(title, body) {
             Ok(notification) => notification,
             Err(error) => {
                 tracing::warn!(event = LogEvent::NotificationFailed.as_str(), error = %error_chain(&error), "cannot build the {what}");
-                return;
+                return Ok(());
             }
         };
         let now = match agent_core::state::Timestamp::now(&self.parts.clock) {
             Ok(now) => now,
             Err(error) => {
                 tracing::warn!(event = LogEvent::NotificationFailed.as_str(), error = %error_chain(&error), "cannot time the {what}");
-                return;
+                return Err(NotDelivered);
             }
         };
-        if let Err(error) = self.parts.notifier.notify(now, &notification).await {
-            tracing::warn!(event = LogEvent::NotificationFailed.as_str(), error = %error_chain(&error), "cannot deliver the {what}");
+        let Err(error) = self.parts.notifier.notify(now, &notification).await else {
+            return Ok(());
+        };
+        tracing::warn!(event = LogEvent::NotificationFailed.as_str(), error = %error_chain(&error), "cannot deliver the {what}");
+        match error {
+            NotifyError::Command { .. } | NotifyError::CommandFailed { .. } => Ok(()),
+            NotifyError::CreateDir { .. }
+            | NotifyError::Write { .. }
+            | NotifyError::TooManyInOneSecond { .. }
+            | NotifyError::Worker { .. }
+            | NotifyError::EmergencyCommand { .. }
+            | NotifyError::EmergencyFailed { .. } => Err(NotDelivered),
         }
     }
 }
+
+/// A notification that no file holds: it can be sent again. What went wrong is in the log.
+#[derive(Debug, thiserror::Error)]
+#[error("the notification was not delivered; the log says why")]
+pub(super) struct NotDelivered;
 
 /// Logs one removal of a build directory: released bytes at `info`, a kept directory at `warn`.
 fn log_removal(task: &TaskId, outcome: BuildDirOutcome) {
