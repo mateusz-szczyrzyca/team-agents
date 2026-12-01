@@ -877,6 +877,8 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::TeamChanged,
             LogEvent::MembersTraded,
             LogEvent::SplitRefusedSolo,
+            LogEvent::PlanUnreadableTold,
+            LogEvent::ItemlessWorkUnpublished,
             LogEvent::RoundChanged,
             LogEvent::ItemPhaseChanged,
             LogEvent::TaskStatusChanged,
@@ -1517,6 +1519,8 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_worker_request_recovery(&mut observed).await;
     record_shift_no_free_agent(&mut observed).await;
     super::solo_split_tests::record_split_refused_solo(&mut observed).await;
+    super::plan_told_tests::record_plan_unreadable_told(&mut observed).await;
+    super::itemless_work_tests::record_itemless_work_unpublished(&mut observed).await;
     crate::daemon::owner::shift::bus_tests::record_members_traded(&mut observed).await;
     super::removal_tests::record_team_removed(&mut observed).await;
     super::serena_reminder_tests::record_serena_reminded(&mut observed).await;

@@ -38,12 +38,14 @@ mod investigation_delivery_tests;
 mod investigation_failure_tests;
 mod investigations;
 mod item_branch;
+mod itemless_work;
 mod job_checkpoint;
 mod last_step;
 #[cfg(test)]
 mod launch_tests;
 mod owned_request;
 mod plan;
+mod plan_told;
 mod pool_wait;
 #[cfg(test)]
 mod reading_tests;

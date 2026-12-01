@@ -111,3 +111,6 @@ mod task_agent_changed;
 
 #[cfg(test)]
 mod split_refused_solo;
+mod itemless_work;
+#[cfg(test)]
+mod plan_unreadable;

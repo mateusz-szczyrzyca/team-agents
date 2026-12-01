@@ -617,6 +617,14 @@ next run is told once in its prompt that the gate is never a step's check. Tasks
 sent back. The plan is kept out of git and out of the pull request: a plan an agent commits by mistake is taken out of
 its branch by a commit "Keep the plan out of the delivery". See [configuration](docs/configuration.md#plan).
 
+A member or coordinator whose plan does not read is not left to learn it when it says DONE: the checkpoint that finds the
+file unreadable (for instance a `Check: exists /abs/path`, which must be a path from the repository's root) puts the
+parser's message, with its line, on the bus for that agent, once for each text of the plan. The same text is not told
+again; a text that changes and still does not read is told again; a text that reads clears the record, so a later fault is
+told anew. The record is kept in the daemon's memory only, so the first unreadable checkpoint after a restart tells once
+more. Each message is logged as `plan_unreadable_told` (fields `task`, `error`). A solo task has no bus team and is told
+only at DONE, as before; its unreadable plan is still logged as `checkpoint_failed`.
+
 At every run's end, the daemon also judges done steps, for every role and outcome. `exists PATH` confirms a file or
 folder inside the worktree; an absent path or a symlink outside it is a mismatch. A command check runs in the
 background in the task's worktree, one at a time per task without blocking the daemon, with the agent's environment
@@ -1220,6 +1228,16 @@ VS Code server discovery skips plain files beside builds (such as `cli/servers/l
 `remote-cli` directory in either server layout. Directory symlinks are followed; other listing errors are reported.
 
 ### Pull requests, reviews and merges
+
+A task list without items (plain text, or a list in which no line is an item) is one round for the whole work of the team's
+lead, and it has no pull request: nothing publishes the work, and the team's end abandons the round. When such a team
+closes and the lead's branch has commits that the base branch does not, the daemon tells you once — a notification
+"Work of a list without items is not published" that names the team, the task, the branch and the number of commits — and
+logs `itemless_work_unpublished` at `warn` with `team`, `task`, `branch` and `commits` (`an unknown number of` when git
+cannot count; a git failure is logged as `git_call_failed`, a repository missing from the configuration as `configuration_name_missing`). The branch and the lead's worktree are kept: open a pull request
+from the branch yourself, or run a list with items. A lead without commits is not told. History schema 43 admits the event
+while preserving existing logs, links, search entries and cursors; older daemons refuse the upgraded history, so keep a backup
+if you need to downgrade.
 
 With a `github_token` in `secrets.toml` the daemon runs the autopilot: when an item's branch has a green gate it opens the pull
 request, `[review] min_first_full_reviews` investigators from outside the team review it (default `2`). The harness publishes

@@ -9,13 +9,24 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.192.0 · agent-core 0.183.0 · agent-runtime 0.151.0 — 01.12.2026 — PR #476
+## agent 0.194.0 · agent-core 0.185.0 · agent-runtime 0.153.0 — 01.12.2026 — PR #476
 
 ### Bug fixes
 - [agent] [agent-core] [agent-runtime] A solo task that ends with `SPLIT: 1.1` is no longer dropped without a word: a solo task cannot split, so the daemon now logs `split_refused_solo` and sends you one notification for each task and item, saying to run the list as a team or answer the task. The run's end is handled as before.
 
 ### Enhancements
 - [agent-core] A solo task is told in its prompt that it cannot split an item and should say in a questions file that an item is too big for one pull request.
+
+## agent 0.193.0 · agent-core 0.184.0 · agent-runtime 0.152.0 — 01.12.2026 — PR #474
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A member or coordinator whose plan `.agent/plan.md` does not read (for instance `Check: exists /abs/path`) is told on the bus at the first checkpoint that finds it, with the parser's message and line, and no longer only when it says DONE (#460). It is told once for each text of the plan: the same text is not told again, a changed text that still does not read is, and the first unreadable checkpoint after a restart of the daemon tells once more. The log has a `plan_unreadable_told` record for each. A solo task is told at DONE as before.
+
+## agent 0.192.0 · agent-core 0.183.0 · agent-runtime 0.151.0 — 01.12.2026 — PR #472
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A team on a task list without items that says DONE with commits on its lead's branch no longer closes in silence: the human gets a notification naming the branch and the number of commits, and the log has an `itemless_work_unpublished` record. The branch and the lead's worktree are kept; such work is still not published as a pull request.
+- [agent] When git cannot count the commits, the notification says "an unknown number of" commits and the failure is logged as `git_call_failed`.
 
 ## agent-web 0.111.0 — 01.12.2026 — PR #458
 

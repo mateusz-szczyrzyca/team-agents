@@ -165,6 +165,8 @@ pub enum HarnessPrompt {
     NoticeLowDisk,
     /// The removal of a team, its backup and released bytes.
     NoticeTeamRemoved,
+    /// A team on a list without items closed with commits on its lead's branch, which nothing publishes.
+    NoticeItemlessWorkUnpublished,
     /// An idle team could not safely be removed.
     NoticeIdleRefused,
     /// The notification that a solo task proposed to split an item, which a solo task cannot do.
@@ -177,6 +179,8 @@ pub enum HarnessPrompt {
     PlanMissing,
     /// What a run sent back because its plan does not parse is told.
     PlanUnreadable,
+    /// What a member or coordinator is told on the bus at a checkpoint that finds its plan unreadable.
+    PlanUnreadableNow,
     /// What a run sent back because steps of its plan are still to do or in hand is told.
     PlanUnfinished,
     /// What a run sent back because its plan lost a step of the version before is told.
@@ -281,12 +285,14 @@ impl HarnessPrompt {
         Self::NoticeAccountHeld,
         Self::NoticeLowDisk,
         Self::NoticeTeamRemoved,
+        Self::NoticeItemlessWorkUnpublished,
         Self::NoticeIdleRefused,
         Self::NoticeSoloSplit,
         Self::NoticeDiskWait,
         Self::Plan,
         Self::PlanMissing,
         Self::PlanUnreadable,
+        Self::PlanUnreadableNow,
         Self::PlanUnfinished,
         Self::PlanLostStep,
         Self::PlanNoRequirement,
@@ -562,6 +568,11 @@ impl HarnessPrompt {
                 Audience::Human,
                 &["team", "reason", "bundle", "bytes"],
             ),
+            Self::NoticeItemlessWorkUnpublished => PromptSpec::new(
+                "harness/run/notice-itemless-work.md",
+                Audience::Human,
+                &["team", "task", "branch", "commits"],
+            ),
             Self::NoticeLowDisk => PromptSpec::new(
                 "harness/run/notice-low-disk.md",
                 Audience::Human,
@@ -573,6 +584,9 @@ impl HarnessPrompt {
             Self::Plan => PromptSpec::new("harness/run/plan.md", Audience::Model, &[]),
             Self::PlanMissing => PromptSpec::new("harness/run/plan-missing.md", Audience::Model, &[]),
             Self::PlanUnreadable => PromptSpec::new("harness/run/plan-unreadable.md", Audience::Model, &["error"]),
+            Self::PlanUnreadableNow => {
+                PromptSpec::new("harness/run/plan-unreadable-now.md", Audience::Model, &["error"])
+            }
             Self::PlanUnfinished => PromptSpec::new("harness/run/plan-unfinished.md", Audience::Model, &["steps"]),
             Self::PlanLostStep => PromptSpec::new("harness/run/plan-lost-step.md", Audience::Model, &["steps"]),
             Self::PlanNoRequirement => PromptSpec::new(
