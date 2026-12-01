@@ -21,6 +21,8 @@ mod gate;
 mod holding;
 #[cfg(test)]
 mod holding_tests;
+#[cfg(test)]
+mod human_messages_tests;
 mod item;
 #[cfg(test)]
 mod item_parts_tests;
@@ -260,6 +262,10 @@ pub struct State {
     /// The notices of investigations the bus refused: the daemon delivers them to the agents that asked for the
     /// investigations, now or after a restart. A state written before them loads without this field.
     pending_investigation_deliveries: BTreeSet<PendingInvestigationDelivery>,
+    /// The byte after the last complete line of the bus log that the daemon read for the messages to the human; none
+    /// before the first look, which sets it to the length of the log so that older messages are not sent. A state
+    /// written before it loads without this field.
+    human_messages_cursor: Option<u64>,
 }
 
 /// How a [`State`] is written as JSON: `queued` is omitted whenever it matches the natural team-creation order.
@@ -314,6 +320,9 @@ struct StateOut<'a> {
     /// See [`State`]; omitted when no notice of an investigation waits for its delivery.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pending_investigation_deliveries: &'a BTreeSet<PendingInvestigationDelivery>,
+    /// See [`State`]; omitted before the first look at the bus log for the messages to the human.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    human_messages_cursor: Option<u64>,
 }
 
 impl Serialize for State {
@@ -342,6 +351,7 @@ impl Serialize for State {
             escalations: &self.escalations,
             pending_team_replaces: &self.pending_team_replaces,
             pending_investigation_deliveries: &self.pending_investigation_deliveries,
+            human_messages_cursor: self.human_messages_cursor,
         }
         .serialize(serializer)
     }
@@ -365,6 +375,7 @@ impl PartialEq for State {
             && self.escalations == other.escalations
             && self.pending_team_replaces == other.pending_team_replaces
             && self.pending_investigation_deliveries == other.pending_investigation_deliveries
+            && self.human_messages_cursor == other.human_messages_cursor
             && self.effective_queued() == other.effective_queued()
     }
 }
@@ -422,6 +433,9 @@ struct StateWire {
     /// Optional in state written before the notices of investigations were persisted.
     #[serde(default)]
     pending_investigation_deliveries: BTreeSet<PendingInvestigationDelivery>,
+    /// Optional in a state written before the cursor of the messages for the human; a missing cursor is none.
+    #[serde(default)]
+    human_messages_cursor: Option<u64>,
 }
 
 /// Only the schema version of a state file, read before the rest.
@@ -792,6 +806,7 @@ impl State {
             escalations: Escalations::default(),
             pending_team_replaces: BTreeSet::new(),
             pending_investigation_deliveries: BTreeSet::new(),
+            human_messages_cursor: None,
         }
     }
 
@@ -910,6 +925,17 @@ impl State {
             from: from.clone(),
             to: to.clone(),
         })
+    }
+
+    /// The cursor of the messages the bus holds for the human, or none before the first look.
+    #[must_use]
+    pub fn human_messages_cursor(&self) -> Option<u64> {
+        self.human_messages_cursor
+    }
+
+    /// Sets the cursor of the messages the bus holds for the human: the byte after the last complete line read.
+    pub fn set_human_messages_cursor(&mut self, cursor: u64) {
+        self.human_messages_cursor = Some(cursor);
     }
 
     /// The notices of investigations the daemon has not yet delivered to the agents that asked for them.
@@ -1608,6 +1634,7 @@ impl TryFrom<StateWire> for State {
             escalations: wire.escalations,
             pending_team_replaces: wire.pending_team_replaces,
             pending_investigation_deliveries: wire.pending_investigation_deliveries,
+            human_messages_cursor: wire.human_messages_cursor,
         };
         state.sync_queued();
         Ok(state)

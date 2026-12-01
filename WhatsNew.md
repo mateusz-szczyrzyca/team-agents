@@ -9,13 +9,18 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.195.0 · agent-core 0.187.0 — 01.12.2026 — PR #(to be numbered when opened)
+## agent 0.196.0 · agent-core 0.188.0 — 01.12.2026 — PR #(to be numbered when opened)
 
 ### New features
 - [agent] [agent-core] A team's item can have shares: an indented `Share:` line under the item in the task list is a part of the item's work that a free member does. The daemon gives each share to a free member of the team, tells the member the share, the item and the file `share-<item>-<n>.md` it writes its answer to, and tells the holder of the item who does it. A member is reminded once after one period without an answer; a share that is not answered after two periods, or that no free member takes in one period, goes back to the holder. The answers themselves are not read yet. See [Shares of an item](README.long.md#shares-of-an-item).
 
 ### Configuration
 - [agent-core] changed: `[limits] share_answer_minutes` (default `60`, `0` gives no deadline) is read by the daemon now: the minutes a member has to answer a share, after which the share is reminded (one period) and returned to the holder (two periods).
+
+## agent 0.195.0 · agent-core 0.187.0 · agent-runtime 0.154.0 — 01.12.2026 — PR #480
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A message an agent sends to `human` on the bus now reaches you: each one is a notification, `Message from <agent> (<team>)` and its text (cut to 2000 characters), sent once, also across a restart of the daemon. Before, such a message stayed in the bus's log and nobody read it (#192). The team in the title is the only open team of the sender. A notification that cannot be written is sent at the next look, not lost. Messages written before this version are not sent.
 
 ## agent-core 0.186.0 — 01.12.2026 — PR #478
 
