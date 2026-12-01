@@ -345,6 +345,52 @@ async fn a_waiting_share_is_dropped_when_its_item_goes_to_review() {
     );
 }
 
+#[tokio::test]
+async fn a_share_of_an_item_that_left_progress_is_returned_without_an_error() {
+    // The item goes to review while its share is given and unanswered: the share is returned to nobody, and the team
+    // look goes on, at this look and at the next ones.
+    let mut state = team_state();
+    work_on(&mut state, "1.1", "claude-1");
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    look(&mut owner).await;
+    look(&mut owner).await;
+    owner
+        .parts
+        .state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .advance_item(
+            "1.1".parse::<ItemId>().unwrap(),
+            ItemPhase::InReview {
+                pr: pr(1),
+                reviews: vec![],
+            },
+        )
+        .unwrap();
+
+    daemon.clock.advance(time::Duration::minutes(61));
+    look(&mut owner).await;
+    daemon.clock.advance(time::Duration::minutes(60));
+    look(&mut owner).await;
+
+    assert!(
+        matches!(
+            share(&owner, "1.1#1"),
+            Some(ShareState::Returned {
+                why: ReturnReason::NotAnswered,
+                ..
+            })
+        ),
+        "the given share is returned after two periods, though its item has no holder"
+    );
+    assert!(
+        matches!(share(&owner, "1.1#2"), Some(ShareState::Dropped { .. })),
+        "the waiting share of the item in review is dropped"
+    );
+}
+
 /// Reporter for the history of the helper below: a problem of the history is not part of what it checks.
 #[derive(Debug)]
 struct QuietReporter;
