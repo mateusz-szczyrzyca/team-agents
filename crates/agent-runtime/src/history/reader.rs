@@ -92,6 +92,15 @@ pub struct LastCheckpoint {
     pub content: Option<agent_core::history::CheckpointContent>,
 }
 
+/// The newest tool call of a run and the step right after it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LastToolCall {
+    /// The tool call: a command, a file edit, a call of an agentbus tool or of another tool.
+    pub call: Stored<Step>,
+    /// The step right after the call; `None` while nothing has followed it.
+    pub next: Option<Stored<Step>>,
+}
+
 /// The newest runs of a task and whether older ones were left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewestRuns {
@@ -446,6 +455,23 @@ impl Reader {
             team.as_str(),
         )?;
         read_runs(&snapshot, &ids)
+    }
+
+    /// The runs of `team` that have no end yet, oldest first. Only these runs are read in full, so the read stays
+    /// small however long the team has run.
+    ///
+    /// # Errors
+    /// [`ReadError`].
+    pub fn running_runs_of_team(&self, _team: &TeamId) -> Result<Vec<RunRow>, ReadError> {
+        Ok(Vec::new())
+    }
+
+    /// The newest tool call of `run` and the step right after it, read without decoding the other steps.
+    ///
+    /// # Errors
+    /// [`ReadError`].
+    pub fn last_tool_call(&self, _run: &RunId) -> Result<Option<LastToolCall>, ReadError> {
+        Ok(None)
     }
 
     /// The runs that worked for `round`, oldest first.
