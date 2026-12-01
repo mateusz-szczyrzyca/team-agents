@@ -10,7 +10,7 @@ use agent_core::state::Timestamp;
 use agent_core::status::TaskStatus;
 use time::UtcDateTime;
 
-use super::{measure, order, rows, Measured, Named, Row, SizeCache, REFRESH_EVERY};
+use super::{measure, order, rows, MeasureError, Measured, Named, Row, SizeCache, REFRESH_EVERY};
 
 /// The moment `secs` seconds after the Unix epoch.
 fn at(secs: i64) -> Timestamp {
@@ -143,7 +143,7 @@ fn the_last_commit_of_a_repository_is_read_from_git() -> Result<(), Box<dyn std:
 #[test]
 fn a_directory_that_does_not_exist_cannot_be_measured() {
     let missing = PathBuf::from("/nonexistent/agent-web/worktree");
-    assert!(measure(&missing).is_err());
+    assert!(matches!(measure(&missing), Err(MeasureError::Read { .. })));
 }
 
 #[test]
@@ -155,6 +155,6 @@ fn the_cache_is_not_measured_again_within_five_minutes() {
     assert!(cache.needs_measure(&path, started), "a directory never measured is measured");
     cache.begin(&path, started);
 
-    assert!(!cache.needs_measure(&path, started + REFRESH_EVERY - Duration::from_secs(1)));
+    assert!(!cache.needs_measure(&path, started + Duration::from_secs(299)));
     assert!(cache.needs_measure(&path, started + REFRESH_EVERY + Duration::from_secs(1)));
 }
