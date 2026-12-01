@@ -279,3 +279,49 @@ async fn load_reads_the_files_the_state_names_and_puts_the_unanswered_first() ->
     );
     Ok(())
 }
+
+/// A state with one closed solo team: its lead said `DONE`, and it asked a question on each of the two given days.
+fn closed_team_asked_on(recent: &str, old: &str) -> State {
+    let json = format!(
+        r#"{{"schema_version": 12, "teams": [{{
+            "id": "team-20261101-100000-c1d2", "repo": "toy-repo", "created_at": "2026-11-01T10:00:00Z",
+            "merge": "autopilot", "task_list": "Tidy the notes directory.\n", "items": [], "rounds": [],
+            "crew": {{"kind": "solo", "member": {{
+                "task": "task-20261101-100001-k3x9", "agent": {{"tier": "normal", "name": "codex-1"}},
+                "status": "done",
+                "runs": [{{"id": "run-20261101-100001-r7q2", "started_at": "2026-11-01T10:00:05Z", "rounds": [],
+                    "state": {{"status": "ended", "at": "2026-11-20T11:00:00Z",
+                        "end": {{"kind": "reported", "outcome": "DONE"}}}}}}],
+                "questions": [
+                    {{"number": 1, "file": "/tmp/questions-1.md", "asked_at": "{old}",
+                        "state": {{"status": "answered", "at": "{old}", "via": "saved_file"}}}},
+                    {{"number": 2, "file": "/tmp/questions-2.md", "asked_at": "{recent}", "state": {{"status": "open"}}}}
+                ]}}}},
+            "reviewers": []}}]}}"#
+    );
+    State::from_json(&json).expect("the closed team is a valid state")
+}
+
+#[test]
+fn a_closed_team_lists_only_the_questions_of_the_last_week() {
+    let state = closed_team_asked_on("2026-11-20T10:00:00Z", "2026-11-05T10:00:00Z");
+    assert!(
+        state.teams().iter().all(is_closed),
+        "the fixture's only team must be closed"
+    );
+
+    let listed = candidates(&state, Some(at("2026-11-22T00:00:00Z")));
+
+    let numbers: Vec<u32> = listed.iter().map(|candidate| candidate.question.number().get()).collect();
+    assert_eq!(numbers, vec![2]);
+}
+
+#[test]
+fn a_question_of_a_closed_team_asked_exactly_a_week_ago_is_still_listed() {
+    let state = closed_team_asked_on("2026-11-15T00:00:00Z", "2026-11-05T10:00:00Z");
+
+    let listed = candidates(&state, Some(at("2026-11-22T00:00:00Z")));
+
+    let numbers: Vec<u32> = listed.iter().map(|candidate| candidate.question.number().get()).collect();
+    assert_eq!(numbers, vec![2]);
+}
