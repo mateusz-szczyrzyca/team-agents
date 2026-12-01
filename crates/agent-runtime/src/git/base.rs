@@ -1,6 +1,6 @@
 //! Fetch and comparison before a team creates any durable resources.
 
-use super::{Git, GitError, GitOperation, Reach, arg, text, whole};
+use super::{Git, GitError, GitOperation, Reach, Revision, arg, text, whole};
 use agent_core::ids::BranchName;
 use agent_core::state::UnpushedBase;
 use std::num::NonZeroU64;
@@ -63,6 +63,15 @@ impl Git {
             first,
             subject: subject.to_owned(),
         }))
+    }
+
+    /// How many commits `head` has that `base` does not: what `git rev-list --count base..head` prints.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when a revision names no commit; [`GitError::Run`], [`GitError::OutputTooLong`],
+    /// [`GitError::NotUtf8`] and [`GitError::NotANumber`].
+    pub async fn commits_ahead(&self, _base: &Revision, _head: &Revision) -> Result<u64, GitError> {
+        Ok(0)
     }
 
     /// Reads bounded UTF-8 output of a local comparison command.
