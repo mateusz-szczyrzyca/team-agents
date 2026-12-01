@@ -956,5 +956,7 @@ links, search entries and cursors while allowing the daemon to record repaired b
 History version 42 adds the table `run_exits` (above) and changes no existing row or table.
 
 History version 43 admits `itemless_work_unpublished` (warn). Its forward-only migration preserves log IDs, round
+
+History version 44 admits `plan_unreadable_told` (warn). Its forward-only migration preserves log IDs, round
 links, search entries and cursors. Older daemons refuse the upgraded history; keep a backup before upgrading if
 you need to return to an older daemon.

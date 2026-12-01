@@ -526,4 +526,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 43,
         sql: include_str!("043-itemless-work-unpublished.sql"),
     },
+    Migration {
+        version: 44,
+        sql: include_str!("044-plan-unreadable-told.sql"),
+    },
 ];

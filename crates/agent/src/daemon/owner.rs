@@ -45,6 +45,7 @@ mod last_step;
 mod launch_tests;
 mod owned_request;
 mod plan;
+mod plan_told;
 mod pool_wait;
 #[cfg(test)]
 mod reading_tests;

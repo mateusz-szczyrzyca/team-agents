@@ -617,6 +617,14 @@ next run is told once in its prompt that the gate is never a step's check. Tasks
 sent back. The plan is kept out of git and out of the pull request: a plan an agent commits by mistake is taken out of
 its branch by a commit "Keep the plan out of the delivery". See [configuration](docs/configuration.md#plan).
 
+A member or coordinator whose plan does not read is not left to learn it when it says DONE: the checkpoint that finds the
+file unreadable (for instance a `Check: exists /abs/path`, which must be a path from the repository's root) puts the
+parser's message, with its line, on the bus for that agent, once for each text of the plan. The same text is not told
+again; a text that changes and still does not read is told again; a text that reads clears the record, so a later fault is
+told anew. The record is kept in the daemon's memory only, so the first unreadable checkpoint after a restart tells once
+more. Each message is logged as `plan_unreadable_told` (fields `task`, `error`). A solo task has no bus team and is told
+only at DONE, as before; its unreadable plan is still logged as `checkpoint_failed`.
+
 At every run's end, the daemon also judges done steps, for every role and outcome. `exists PATH` confirms a file or
 folder inside the worktree; an absent path or a symlink outside it is a mismatch. A command check runs in the
 background in the task's worktree, one at a time per task without blocking the daemon, with the agent's environment
