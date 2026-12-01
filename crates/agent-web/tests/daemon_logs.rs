@@ -189,3 +189,14 @@ async fn unreadable_history_answers_503() -> Result<(), Box<dyn Error>> {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_history_that_is_a_directory_answers_503() -> Result<(), Box<dyn Error>> {
+    let directory = home()?;
+    std::fs::create_dir(directory.path().join("history.db"))?;
+
+    let (status, _) = get_in(directory.path(), "/demon-logs").await?;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    Ok(())
+}
