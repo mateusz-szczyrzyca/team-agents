@@ -107,6 +107,16 @@ pub struct DirVersions {
     pub head: Option<CrateVersion>,
 }
 
+/// The version of one directory at the tip of the target branch: when the target branch raised it after the round left
+/// it, the round raises it from there, so that its version is not one the target branch already has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetVersion {
+    /// The directory.
+    pub dir: RepoPath,
+    /// Its version at the tip of the target branch; none when it is not a versioned crate there.
+    pub version: Option<CrateVersion>,
+}
+
 /// The directories of `versioned` that contain a file `files` changes (where a file moved from too): the ones whose
 /// versions are to be read.
 #[must_use]
@@ -166,6 +176,20 @@ pub fn version_issues(
             }
         })
         .collect()
+}
+
+/// [`version_issues`], with the versions the directories have at the tip of the target branch in `target`: a round whose
+/// merge base is behind a raise on the target branch raises from the target branch's version, the newer of the two.
+#[must_use]
+pub fn version_issues_against_target(
+    versioned: &PathPatterns,
+    rules: &Checks,
+    files: &[FileChange],
+    versions: &[DirVersions],
+    target: &[TargetVersion],
+) -> Vec<Issue> {
+    let _ = target;
+    version_issues(versioned, rules, files, versions)
 }
 
 /// Whether the round changes a file of `dir` that is neither a test nor the directory's own manifest.

@@ -36,7 +36,7 @@ pub mod commits;
 pub mod markers;
 pub mod versions;
 
-pub use versions::{CrateVersion, DirVersions};
+pub use versions::{CrateVersion, DirVersions, TargetVersion};
 
 /// What a subject starts with when its commit is the first half of a test-first cycle.
 pub(crate) const RED_PREFIX: &str = "RED:";

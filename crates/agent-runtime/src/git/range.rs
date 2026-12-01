@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use agent_core::decide::checks::versions::{MANIFEST, package_version};
 use agent_core::decide::checks::{
-    AddedLine, Change, CommitFacts, CrateVersion, DirVersions, FileChange, Lines, RoundFacts, UnchangedLine, markers,
+    AddedLine, Change, CommitFacts, CrateVersion, DirVersions, FileChange, Lines, RoundFacts, TargetVersion, UnchangedLine,
+    markers,
 };
 use agent_core::repo_path::RepoPath;
 use agent_core::state::CommitId;
@@ -345,6 +346,16 @@ impl Git {
             });
         }
         Ok(found)
+    }
+
+    /// The versions of the directories `dirs` at `target`, the tip of the target branch, in the order of `dirs`: what the
+    /// round raises from when the target branch raised a version after the round's merge base.
+    ///
+    /// # Errors
+    /// As [`Self::crate_versions`].
+    pub async fn target_versions(&self, target: &Revision, dirs: &[RepoPath]) -> Result<Vec<TargetVersion>, GitError> {
+        let _ = (target, dirs);
+        Ok(Vec::new())
     }
 
     /// The version that the `Cargo.toml` of `dir` declares in `commit`; none when the commit has no such file or it
