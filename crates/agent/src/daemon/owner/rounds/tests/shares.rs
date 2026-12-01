@@ -9,7 +9,8 @@ use agent_core::task_list::ShareId;
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::{Daemon, agentbus_binary};
 use crate::daemon::owner::teams::Look;
-use crate::fixtures::{at, investigator, member, normal, pr, repo, team_id};
+use crate::fixtures::{at, investigator, member, normal, pr, repo, task, team_id};
+use agent_runtime::agentbus::{BusTier, MemberState, NewMember, NewTeam};
 
 /// The task list of the team: item 1.1 has two shares, item 1.2 none.
 const LIST: &str = "\
@@ -70,6 +71,46 @@ fn work_on(state: &mut State, item: &str, assignee: &str) {
     .unwrap();
 }
 
+/// Opens the team on the bus, as the daemon does when it creates a team: the coordinator and the two members, each in
+/// its own task.
+async fn create_bus(owner: &Owner) {
+    let members = [("inv-1", 1), ("claude-1", 2), ("claude-2", 3)];
+    owner
+        .parts
+        .bus
+        .team_create(&NewTeam {
+            id: team_id(0),
+            repo: repo(),
+            lead: Some("inv-1".parse().unwrap()),
+            members: members
+                .into_iter()
+                .map(|(name, n)| {
+                    (
+                        name.parse().unwrap(),
+                        NewMember {
+                            task: task(n),
+                            branch: format!("agents/{name}/task-{n}").parse().unwrap(),
+                            worktree: owner
+                                .parts
+                                .store
+                                .home()
+                                .worktree_dir(&repo(), &task(n))
+                                .to_str()
+                                .unwrap()
+                                .parse()
+                                .unwrap(),
+                            tier: BusTier::Normal,
+                            state: MemberState::Active,
+                            provider: None,
+                        },
+                    )
+                })
+                .collect(),
+        })
+        .await
+        .unwrap();
+}
+
 /// One look of the team at its shares, as the team look makes it.
 async fn look(owner: &mut Owner) {
     let mut look = Look::default();
@@ -115,6 +156,7 @@ async fn a_share_is_given_to_the_free_member_and_the_holder_is_told() {
     work_on(&mut state, "1.1", "claude-1");
     let daemon = Daemon::new(&state, Some(agentbus_binary()));
     let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
 
     look(&mut owner).await;
     look(&mut owner).await;
@@ -142,6 +184,7 @@ async fn the_second_share_waits_while_the_only_free_member_has_one() {
     work_on(&mut state, "1.1", "claude-1");
     let daemon = Daemon::new(&state, Some(agentbus_binary()));
     let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
 
     look(&mut owner).await;
     look(&mut owner).await;
@@ -159,6 +202,7 @@ async fn a_share_not_answered_is_reminded_once_and_then_returned_to_the_holder()
     work_on(&mut state, "1.1", "claude-1");
     let daemon = Daemon::new(&state, Some(agentbus_binary()));
     let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
     look(&mut owner).await;
     look(&mut owner).await;
 
@@ -216,6 +260,7 @@ async fn a_member_given_an_item_takes_no_share_at_the_same_look() {
     work_on(&mut state, "1.2", "claude-2");
     let daemon = Daemon::new(&state, Some(agentbus_binary()));
     let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
 
     look(&mut owner).await;
     look(&mut owner).await;
@@ -248,6 +293,7 @@ async fn a_waiting_share_is_dropped_when_its_item_goes_to_review() {
         .unwrap();
     let daemon = Daemon::new(&state, Some(agentbus_binary()));
     let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
 
     look(&mut owner).await;
 
