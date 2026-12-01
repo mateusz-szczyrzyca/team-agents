@@ -138,10 +138,7 @@ async fn look(owner: &mut Owner) {
 
 /// Runs the team's own look, as the daemon does: the items are assigned first, then the shares are looked at.
 async fn team_look(owner: &mut Owner) {
-    owner
-        .look_after(&team_id(0))
-        .await
-        .expect("the team look is decided");
+    owner.look_after(&team_id(0)).await.expect("the team look is decided");
 }
 
 /// The state the owner holds for share `id`, such as `1.1#1`; `None` when the team records no such share.
