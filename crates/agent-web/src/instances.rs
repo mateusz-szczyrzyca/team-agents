@@ -3,7 +3,7 @@
 //! come later. Read-only: the readings come from `/proc` and `statvfs`, and nothing is written.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use agent_runtime::disk::gibibytes_text;
@@ -161,8 +161,10 @@ pub(crate) struct Host {
     pub(crate) home: Option<Outcome>,
 }
 
-/// The kinds of file system that are not storage: the kernel's own, memory-backed and container layers.
-const VIRTUAL_TYPES: [&str; 24] = [
+/// The kinds of file system that are not storage: the kernel's own, memory-backed and container layers, and the
+/// FUSE views of the desktop (`fuse.portal`, `fuse.gvfsd-fuse`). A kind that is missing here is still left out by
+/// [`read_disks`] when it has no blocks.
+const VIRTUAL_TYPES: [&str; 27] = [
     "autofs",
     "binfmt_misc",
     "bpf",
@@ -173,6 +175,8 @@ const VIRTUAL_TYPES: [&str; 24] = [
     "devpts",
     "devtmpfs",
     "efivarfs",
+    "fuse.gvfsd-fuse",
+    "fuse.portal",
     "fusectl",
     "hugetlbfs",
     "mqueue",
@@ -182,6 +186,7 @@ const VIRTUAL_TYPES: [&str; 24] = [
     "pstore",
     "ramfs",
     "securityfs",
+    "selinuxfs",
     "squashfs",
     "sysfs",
     "tmpfs",
@@ -325,7 +330,8 @@ fn unescape(field: &str) -> String {
     out
 }
 
-/// The real file systems of `/proc/self/mounts`: virtual kinds and a second mount of a device are left out.
+/// The real file systems of `/proc/self/mounts`: virtual kinds and a second mount of a device are left out. Only a
+/// source that is a path names a device; `none`, `fuse` and the like are shared by different file systems.
 pub(crate) fn parse_mounts(text: &str) -> Vec<Mount> {
     let mut mounts: Vec<Mount> = Vec::new();
     for line in text.lines() {
@@ -333,11 +339,13 @@ pub(crate) fn parse_mounts(text: &str) -> Vec<Mount> {
         let (Some(source), Some(point), Some(fs_type)) = (fields.next(), fields.next(), fields.next()) else {
             continue;
         };
-        if VIRTUAL_TYPES.contains(&fs_type) || mounts.iter().any(|mount| mount.source == source) {
+        let source = unescape(source);
+        let second_mount = source.starts_with('/') && mounts.iter().any(|mount| mount.source == source);
+        if VIRTUAL_TYPES.contains(&fs_type) || second_mount {
             continue;
         }
         mounts.push(Mount {
-            source: unescape(source),
+            source,
             point: PathBuf::from(unescape(point)),
             fs_type: fs_type.to_owned(),
         });
@@ -345,7 +353,7 @@ pub(crate) fn parse_mounts(text: &str) -> Vec<Mount> {
     mounts
 }
 
-/// The CPU readings the page keeps between two requests.
+/// The CPU readings the background task keeps.
 #[derive(Debug, Default)]
 pub(crate) struct CpuSampler {
     /// The readings; the lock guards only them.
@@ -364,12 +372,16 @@ struct Interval {
 impl CpuSampler {
     /// Records a reading taken at `now` and answers the CPU use of the interval it ends; `None` while only one
     /// reading exists. A reading less than [`CPU_INTERVAL`] after the last one does not move the interval: the
-    /// answer is the last full interval's.
+    /// answer is the last full interval's. A reading [`STALE_AFTER`] or more after the last one starts a new
+    /// interval: an average over minutes is not the use now.
     pub(crate) fn observe(&self, now: Instant, times: CpuTimes) -> Option<Tenths> {
-        // The lock guards plain copies, so a poisoned one is still consistent.
-        let mut readings = self.interval.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut readings = self.readings();
         match readings.latest {
             None => readings.latest = Some((now, times)),
+            Some((at, _)) if now.saturating_duration_since(at) >= STALE_AFTER => {
+                readings.previous = None;
+                readings.latest = Some((now, times));
+            }
             Some((at, _)) if now.saturating_duration_since(at) >= CPU_INTERVAL => {
                 readings.previous = readings.latest;
                 readings.latest = Some((now, times));
@@ -379,46 +391,32 @@ impl CpuSampler {
         let ((_, before), (_, after)) = (readings.previous?, readings.latest?);
         cpu_use(before, after)
     }
-}
 
-impl CpuSampler {
     /// The CPU use of the last full interval at `now`; `None` when there is none or its end is older than
     /// [`STALE_AFTER`].
-    pub(crate) fn current(&self, _now: Instant) -> Option<Tenths> {
-        Some(Tenths(0))
+    pub(crate) fn current(&self, now: Instant) -> Option<Tenths> {
+        let readings = self.readings();
+        let ((_, before), (end, after)) = (readings.previous?, readings.latest?);
+        if now.saturating_duration_since(end) >= STALE_AFTER {
+            return None;
+        }
+        cpu_use(before, after)
     }
 
     /// Drops the readings: the next reading starts a new interval.
-    pub(crate) fn forget(&self) {}
-}
-
-impl Readings {
-    /// Starts the background task that reads `/proc/stat` every [`CPU_INTERVAL`], once; answers whether the task
-    /// runs. It cannot start outside a tokio runtime.
-    pub(crate) fn ensure_sampler(&self) -> bool {
-        true
+    pub(crate) fn forget(&self) {
+        *self.readings() = Interval::default();
     }
 
-    /// The CPU use of the last full interval, now.
-    pub(crate) fn cpu_now(&self) -> Option<Tenths> {
-        None
+    /// The readings. The lock guards plain copies, so a poisoned one is still consistent.
+    fn readings(&self) -> MutexGuard<'_, Interval> {
+        self.interval.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// The age after which the end of an interval no longer describes the present.
+/// The age after which the end of an interval no longer describes the present: the background task reads every
+/// [`CPU_INTERVAL`], so a reading this old means it is not running.
 pub(crate) const STALE_AFTER: Duration = Duration::from_secs(5);
-
-/// The listed disks of `mounts`: those with no blocks (kernel pseudo file systems that the kind list misses) are left
-/// out, as `df` does; an unreadable one is kept.
-pub(crate) fn read_disks(mounts: Vec<Mount>) -> Vec<Disk> {
-    mounts
-        .into_iter()
-        .map(|mount| Disk {
-            usage: usage(&mount),
-            mount,
-        })
-        .collect()
-}
 
 /// The text of a duration as days, hours and minutes.
 fn uptime_text(uptime: Duration) -> String {
@@ -599,23 +597,29 @@ fn usage(mount: &Mount) -> Usage {
     }
 }
 
-/// Reads this host, with `cpu` as its CPU use and `home` as the cached size of `AGENTS_HOME`.
-fn read_host(cpu: Option<Tenths>, home: Option<Outcome>) -> Result<Host, ReadError> {
-    let name = proc_text("/proc/sys/kernel/hostname")?.trim().to_owned();
-    let disks = parse_mounts(&proc_text("/proc/self/mounts")?)
+/// The listed disks of `mounts`: one with no blocks is a kernel pseudo file system that the kind list misses and is
+/// left out, as `df` does; one that cannot be read is kept and shown as such.
+pub(crate) fn read_disks(mounts: Vec<Mount>) -> Vec<Disk> {
+    mounts
         .into_iter()
         .map(|mount| Disk {
             usage: usage(&mount),
             mount,
         })
-        .collect();
+        .filter(|disk| disk.usage != Usage::Known { total: 0, free: 0 })
+        .collect()
+}
+
+/// Reads this host, with `cpu` as its CPU use and `home` as the cached size of `AGENTS_HOME`.
+fn read_host(cpu: Option<Tenths>, home: Option<Outcome>) -> Result<Host, ReadError> {
+    let name = proc_text("/proc/sys/kernel/hostname")?.trim().to_owned();
     Ok(Host {
         name,
         uptime: proc_reading("/proc/uptime", parse_uptime)?,
         load: proc_reading("/proc/loadavg", parse_loadavg)?,
         cpu,
         memory: proc_reading("/proc/meminfo", parse_meminfo)?,
-        disks,
+        disks: read_disks(parse_mounts(&proc_text("/proc/self/mounts")?)),
         home,
     })
 }
@@ -627,28 +631,83 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(read).await.map_err(ReadError::Task)?
 }
 
-/// What the page keeps between two requests: the CPU readings and the size of `AGENTS_HOME`.
+/// What the page keeps between two requests: the CPU readings, the task that takes them and the size of
+/// `AGENTS_HOME`.
 #[derive(Debug, Default)]
 pub(crate) struct Readings {
-    /// The CPU readings.
-    sampler: CpuSampler,
+    /// The CPU readings, shared with the background task.
+    sampler: Arc<CpuSampler>,
+    /// The background task that reads `/proc/stat`; set once, stopped when the readings are dropped.
+    task: OnceLock<tokio::task::JoinHandle<()>>,
     /// The cached size of `AGENTS_HOME`, measured in the background.
     sizes: Arc<SizeCache>,
 }
 
-/// The page's block: this host, read now. The CPU use comes from two readings [`CPU_INTERVAL`] apart: the sampler
-/// has them from earlier requests, and a first request takes the second itself.
+impl Readings {
+    /// Starts the background task that reads `/proc/stat` every [`CPU_INTERVAL`], once; answers whether the task
+    /// runs. Outside a tokio runtime it cannot start and answers `false`: the first request inside one starts it.
+    pub(crate) fn ensure_sampler(&self) -> bool {
+        if self.task.get().is_some() {
+            return true;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return false;
+        };
+        let sampler = Arc::clone(&self.sampler);
+        // A caller that loses the race stops its own task: the winner's is already sampling the same readings.
+        if let Err(loser) = self.task.set(runtime.spawn(sample_forever(sampler))) {
+            loser.abort();
+        }
+        true
+    }
+
+    /// The CPU use of the last full interval, now.
+    pub(crate) fn cpu_now(&self) -> Option<Tenths> {
+        self.sampler.current(Instant::now())
+    }
+}
+
+impl Drop for Readings {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.get() {
+            task.abort();
+        }
+    }
+}
+
+/// Reads `/proc/stat` into `sampler` every [`CPU_INTERVAL`], for as long as the task lives. A reading that fails
+/// drops the readings: the page then reads for itself and shows the error, so nothing is lost silently.
+async fn sample_forever(sampler: Arc<CpuSampler>) {
+    loop {
+        match blocking(read_cpu).await {
+            Ok(times) => {
+                sampler.observe(Instant::now(), times);
+            }
+            Err(_unreadable) => sampler.forget(),
+        }
+        tokio::time::sleep(CPU_INTERVAL).await;
+    }
+}
+
+/// The page's block: this host, read now. The CPU use is the last interval of the background sampler; before it has
+/// one (the first request after the start) the request takes the two readings itself, [`CPU_INTERVAL`] apart.
 ///
 /// # Errors
 /// [`ReadError`] when a file of `/proc` cannot be read or understood.
 pub(crate) async fn block(home: &Home, readings: &Readings) -> Result<Markup, ReadError> {
+    readings.ensure_sampler();
     let (sampler, sizes) = (&readings.sampler, &readings.sizes);
-    let mut cpu = sampler.observe(Instant::now(), blocking(read_cpu).await?);
+    let mut cpu = readings.cpu_now();
     if cpu.is_none() {
+        sampler.observe(Instant::now(), blocking(read_cpu).await?);
         tokio::time::sleep(CPU_INTERVAL).await;
         cpu = sampler.observe(Instant::now(), blocking(read_cpu).await?);
     }
-    let root: PathBuf = home.root().to_owned();
+    // A home that is a symbolic link is measured as the directory it names. One that cannot be resolved is measured
+    // as given: the measurement then fails and the page says so.
+    let root: PathBuf = tokio::fs::canonicalize(home.root())
+        .await
+        .unwrap_or_else(|_unresolved| home.root().to_owned());
     refresh_with(sizes, std::slice::from_ref(&root), Instant::now(), measure_size);
     let outcome = sizes.outcome(Path::new(&root));
     let host = blocking(move || read_host(cpu, outcome)).await?;
