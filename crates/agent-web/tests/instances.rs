@@ -122,10 +122,10 @@ async fn page_when_measured(base: &str) -> Result<(String, String), Box<dyn std:
     let deadline = tokio::time::Instant::now() + WAIT;
     loop {
         let body = reqwest::get(format!("{base}/instances")).await?.text().await?;
-        if let Some(state) = attribute(&body, "data-metric=\"home-size\"", "data-state") {
-            if state != "measuring" {
-                return Ok((state, body));
-            }
+        if let Some(state) = attribute(&body, "data-metric=\"home-size\"", "data-state")
+            && state != "measuring"
+        {
+            return Ok((state, body));
         }
         assert!(
             tokio::time::Instant::now() < deadline,
