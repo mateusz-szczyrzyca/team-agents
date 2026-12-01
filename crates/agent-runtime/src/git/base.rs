@@ -70,8 +70,16 @@ impl Git {
     /// # Errors
     /// [`GitError::Failed`] when a revision names no commit; [`GitError::Run`], [`GitError::OutputTooLong`],
     /// [`GitError::NotUtf8`] and [`GitError::NotANumber`].
-    pub async fn commits_ahead(&self, _base: &Revision, _head: &Revision) -> Result<u64, GitError> {
-        Ok(0)
+    pub async fn commits_ahead(&self, base: &Revision, head: &Revision) -> Result<u64, GitError> {
+        let range = format!("{base}..{head}");
+        let count_text = self
+            .base_output(GitOperation::Log, &["rev-list", "--count", &range, "--"])
+            .await?;
+        count_text.trim().parse().map_err(|source| GitError::NotANumber {
+            operation: GitOperation::Log,
+            text: count_text,
+            source,
+        })
     }
 
     /// Reads bounded UTF-8 output of a local comparison command.
