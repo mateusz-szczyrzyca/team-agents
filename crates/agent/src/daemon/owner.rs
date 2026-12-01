@@ -498,6 +498,14 @@ pub(crate) enum OwnerError {
         /// What the bus said.
         source: AgentBusError,
     },
+    /// The state refused a change of a share that the team look had decided.
+    #[error("cannot change a share of team {team}")]
+    Share {
+        /// The team.
+        team: TeamId,
+        /// Why the state refused the change.
+        source: agent_core::state::ShareError,
+    },
 }
 
 /// What the owner is made of.
