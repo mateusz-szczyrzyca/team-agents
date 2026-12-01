@@ -163,6 +163,8 @@ pub enum LogEvent {
     TeamChanged,
     /// The daemon repaired the crossed task bindings of two team members.
     MembersTraded,
+    /// A solo task ended with `SPLIT: <item>`: a solo task cannot split, and the human was told.
+    SplitRefusedSolo,
     /// A team was removed, with its preserved bundle and released bytes.
     TeamRemoved,
     /// A round is opened or closed.
@@ -330,6 +332,7 @@ impl LogEvent {
             | Self::PublishOffBranch
             | Self::InvestigationUndelivered
             | Self::InvestigationKindUnknown
+            | Self::SplitRefusedSolo
             | Self::CheckpointFailed
             | Self::FindingsUnavailable
             | Self::HistoryRecordIncomplete => LogLevel::Warn,

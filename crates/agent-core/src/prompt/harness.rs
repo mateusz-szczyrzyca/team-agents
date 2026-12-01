@@ -167,6 +167,8 @@ pub enum HarnessPrompt {
     NoticeTeamRemoved,
     /// An idle team could not safely be removed.
     NoticeIdleRefused,
+    /// The notification that a solo task proposed to split an item, which a solo task cannot do.
+    NoticeSoloSplit,
     /// The notification that open rounds wait for disk space.
     NoticeDiskWait,
     /// How a solo agent, a member or a coordinator keeps the plan of its task in `.agent/plan.md`, and its form.
@@ -280,6 +282,7 @@ impl HarnessPrompt {
         Self::NoticeLowDisk,
         Self::NoticeTeamRemoved,
         Self::NoticeIdleRefused,
+        Self::NoticeSoloSplit,
         Self::NoticeDiskWait,
         Self::Plan,
         Self::PlanMissing,
@@ -551,6 +554,9 @@ impl HarnessPrompt {
                 Audience::Human,
                 &["team", "reason"],
             ),
+            Self::NoticeSoloSplit => {
+                PromptSpec::new("harness/run/notice-solo-split.md", Audience::Human, &["task", "item"])
+            }
             Self::NoticeTeamRemoved => PromptSpec::new(
                 "harness/run/notice-removed.md",
                 Audience::Human,
