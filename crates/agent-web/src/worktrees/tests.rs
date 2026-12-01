@@ -10,7 +10,7 @@ use agent_core::state::Timestamp;
 use agent_core::status::TaskStatus;
 use time::UtcDateTime;
 
-use super::{measure, order, rows, MeasureError, Measured, Named, Row, SizeCache, REFRESH_EVERY};
+use super::{MeasureError, Measured, Named, REFRESH_EVERY, Row, SizeCache, measure, order, rows};
 
 /// The moment `secs` seconds after the Unix epoch.
 fn at(secs: i64) -> Timestamp {
@@ -100,7 +100,11 @@ fn the_size_of_a_known_tree_counts_its_files() -> Result<(), Box<dyn std::error:
 
     let measured = measure(directory.path())?;
 
-    assert!(measured.bytes >= 10 * 1024, "the tree holds 10 KiB of files, got {} bytes", measured.bytes);
+    assert!(
+        measured.bytes >= 10 * 1024,
+        "the tree holds 10 KiB of files, got {} bytes",
+        measured.bytes
+    );
     assert!(measured.last_change.is_some());
     Ok(())
 }
@@ -136,7 +140,10 @@ fn the_last_commit_of_a_repository_is_read_from_git() -> Result<(), Box<dyn std:
 
     let measured = measure(directory.path())?;
 
-    assert!(measured.last_commit.is_some(), "the commit at HEAD gives the last commit time");
+    assert!(
+        measured.last_commit.is_some(),
+        "the commit at HEAD gives the last commit time"
+    );
     Ok(())
 }
 
@@ -152,7 +159,10 @@ fn the_cache_is_not_measured_again_within_five_minutes() {
     let path = PathBuf::from("/home/example/worktrees/example/task-20261111-193000-aaaa");
     let started = Instant::now();
 
-    assert!(cache.needs_measure(&path, started), "a directory never measured is measured");
+    assert!(
+        cache.needs_measure(&path, started),
+        "a directory never measured is measured"
+    );
     cache.begin(&path, started);
 
     assert!(!cache.needs_measure(&path, started + Duration::from_secs(299)));
