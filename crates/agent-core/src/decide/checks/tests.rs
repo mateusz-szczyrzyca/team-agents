@@ -1523,6 +1523,8 @@ fn not_raised(base: &str, head: &str) -> Issue {
 }
 
 #[test]
+#[expect(clippy::type_complexity, reason = "table test tuple of input and expected issues")]
+#[expect(clippy::too_many_lines, reason = "table test of every row of the version rule")]
 fn version_rule_table() {
     let code = || modified("crates/a/src/lib.rs", 3, 1);
     let test = || modified("crates/a/tests/it.rs", 3, 0);

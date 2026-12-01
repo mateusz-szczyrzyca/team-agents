@@ -55,6 +55,6 @@ mod config_versioned_dirs {
     fn a_pattern_that_is_not_valid_is_refused() {
         let text = config_with_checks("versioned_dirs = [\"a/../b\"]\n");
 
-        assert!(Config::from_toml_str(&text).is_err());
+        Config::from_toml_str(&text).unwrap_err();
     }
 }
