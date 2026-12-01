@@ -1,4 +1,4 @@
-PRAGMA user_version = 42;
+PRAGMA user_version = 43;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -339,6 +339,13 @@ END,'') AS body
 FROM history_records h WHERE sequence=new.sequence;
 END;
 
+CREATE TABLE run_exits (
+    run TEXT NOT NULL PRIMARY KEY REFERENCES runs (run),
+    code INTEGER,
+    signal INTEGER,
+    CHECK ((code IS NULL) <> (signal IS NULL))
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE daemon_logs (
     id INTEGER PRIMARY KEY,
     first_at TEXT NOT NULL,
@@ -356,7 +363,7 @@ CREATE TABLE daemon_logs (
         'notification_sent', 'questions_file_opened', 'build_directory_removed', 'decision_taken',
         'outside_call_completed', 'peer_gone', 'github_step_waiting', 'github_step_resumed', 'snapshot_failed', 'snapshot_large', 'delivery_closed',
         'task_handed_over', 'task_waits_for_agent', 'worker_request_damaged', 'run_no_tool_retry',
-        'commit_reminded', 'commit_followed', 'context_reminded', 'commit_cut', 'worker_request_returned', 'worker_request_requeued', 'worker_wait_returned', 'worker_request_ended', 'task_agent_changed', 'task_wait_for_free_agent', 'worktree_switched', 'worktree_switch_refused', 'publish_off_branch', 'checkpoint_failed', 'investigation_started', 'investigation_answered', 'investigation_requeued', 'investigation_failed', 'merge_conflict_investigated', 'investigation_kind_unknown', 'findings_shown', 'findings_unavailable', 'investigation_undelivered', 'shift_no_free_agent', 'publish_skipped', 'members_traded'
+        'commit_reminded', 'commit_followed', 'context_reminded', 'commit_cut', 'worker_request_returned', 'worker_request_requeued', 'worker_wait_returned', 'worker_request_ended', 'task_agent_changed', 'task_wait_for_free_agent', 'worktree_switched', 'worktree_switch_refused', 'publish_off_branch', 'checkpoint_failed', 'investigation_started', 'investigation_answered', 'investigation_requeued', 'investigation_failed', 'merge_conflict_investigated', 'investigation_kind_unknown', 'findings_shown', 'findings_unavailable', 'investigation_undelivered', 'shift_no_free_agent', 'publish_skipped', 'members_traded', 'split_refused_solo'
     )),
     team TEXT,
     task TEXT,
@@ -377,7 +384,7 @@ CREATE TABLE daemon_logs (
             'bus_down', 'git_call_failed', 'github_call_failed', 'gate_cannot_start', 'gate_timed_out',
             'gate_dirty_tree', 'questions_file_invalid', 'restart_corrected', 'request_refused',
             'history_record_incomplete', 'github_step_waiting', 'snapshot_failed', 'snapshot_large', 'delivery_closed',
-            'worker_request_damaged', 'worktree_switch_refused', 'publish_off_branch', 'checkpoint_failed', 'investigation_kind_unknown', 'findings_unavailable', 'investigation_undelivered'
+            'worker_request_damaged', 'worktree_switch_refused', 'publish_off_branch', 'checkpoint_failed', 'investigation_kind_unknown', 'findings_unavailable', 'investigation_undelivered', 'split_refused_solo'
         ))
         OR (level = 'info' AND event IN (
             'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed', 'run_started', 'run_ended',
@@ -422,9 +429,3 @@ CREATE TRIGGER daemon_logs_cursor AFTER INSERT ON daemon_logs BEGIN
  UPDATE history_cursors SET value = max(value, new.id) WHERE name = 'daemon_logs';
 END;
 
-CREATE TABLE run_exits (
-    run TEXT NOT NULL PRIMARY KEY REFERENCES runs (run),
-    code INTEGER,
-    signal INTEGER,
-    CHECK ((code IS NULL) <> (signal IS NULL))
-) STRICT, WITHOUT ROWID;

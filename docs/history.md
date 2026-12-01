@@ -323,7 +323,7 @@ Exactly one of `code` and `signal` is set: a row with both or neither is refused
 
 `run_exits`: `WITHOUT ROWID`.
 
-**Downgrade.** An older daemon refuses a history of version 42, as it refuses any history of a newer schema (`OpenError::Newer`,
+**Downgrade.** An older daemon refuses a history of version 43, as it refuses any history of a newer schema (`OpenError::Newer`,
 `ReadError::Newer`). Keep a backup of `history.db` before upgrading if you may return to an older daemon.
 
 ### `run_changes`, `commits` and `changed_files`
@@ -954,3 +954,7 @@ History version 41 admits `members_traded` (info). Its forward-only migration pr
 links, search entries and cursors while allowing the daemon to record repaired bus task bindings.
 
 History version 42 adds the table `run_exits` (above) and changes no existing row or table.
+
+History version 43 admits `split_refused_solo` (warn). Its forward-only migration preserves log IDs, round
+links, search entries and cursors. Older daemons refuse the upgraded history; keep a backup before upgrading if
+you need to return to an older daemon.

@@ -3,6 +3,8 @@
 You are the only agent of this task: do all of it, from the first change to the last check. Commit your work
 on your branch in small steps.
 
+You cannot split an item: if an item is too big for one pull request, say so in a questions file.
+
 Use `request_investigation` to ask an investigator a question when you see a benefit: you are the only agent of
 this task, and an investigator is the colleague you can ask. Commit first: the investigator starts from your branch
 tip. The answer arrives as a message; after the request is accepted, end your turn with `STATUS: SLEEPING`.
