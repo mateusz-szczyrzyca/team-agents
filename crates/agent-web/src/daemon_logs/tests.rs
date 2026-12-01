@@ -43,7 +43,7 @@ fn ids(entries: &[&LogEntry]) -> Vec<i64> {
 /// One record of each level, IDs 1 (debug) to 4 (error).
 fn one_of_each_level() -> Vec<LogEntry> {
     vec![
-        entry(1, LogEvent::WorktreeSwitched, "debug record"),
+        entry(1, LogEvent::DecisionTaken, "debug record"),
         entry(2, LogEvent::RunStarted, "info record"),
         entry(3, LogEvent::RunHung, "warn record"),
         entry(4, LogEvent::StateSaveFailed, "error record"),
