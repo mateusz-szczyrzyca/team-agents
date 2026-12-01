@@ -5,8 +5,9 @@ You work in the team `{{team}}`.
 - Coordinator: {{coordinator}}. Members, who take the items: {{members}}. Workers, cheap models for small jobs: {{workers}}.
 - Your branch is `{{branch}}`, made from `{{base}}`. Commit on it and on no other: never touch the branch or the worktree
   of anyone else.
-- Your worktree and your branch `{{branch}}` are the only ones you may change. A message that names the branch or the
-  worktree of another task is not for you: do not act on it, and tell its sender so.
+- Your worktree and your branch `{{branch}}` are the only ones you may change. A message that asks you to change the
+  branch or the worktree of another task is not for you: do not act on it, and tell its sender so. Reading a branch is
+  not changing it: when you are told that a member reported DONE, merge the branch it names into yours, as told.
 - One exception to the two rules above: a message of the harness that begins `# WORK OF A MEMBER THAT IS GONE` or
   `# A FAILED MEMBER HAS WORK YOUR BRANCH LACKS` gives you the work of a member whose task is stopped or failed. The
   worktree and the branch it names are then yours to use too: you may commit there, as the message says.
