@@ -11,6 +11,7 @@ use agent_core::local_time::Zone;
 use agent_core::protocol::{MemberSummary, TeamSummary};
 use agent_core::status::TaskStatus;
 
+use super::accounts::AccountWait;
 use super::reviewer;
 
 /// The widths the lines of the tasks pad their columns to, so that the statuses of a list start in one column.
@@ -102,7 +103,9 @@ pub(super) fn line(
     let account_wait = (member.status == TaskStatus::Queued)
         .then(|| (notes.waits)(&member.task))
         .flatten()
-        .map_or_else(String::new, |said| format!(", {said}"));
+        .map_or_else(String::new, |wait| match wait {
+            AccountWait::Full(said) | AccountWait::Held(said) => format!(", {said}"),
+        });
     let status = match member.role {
         Role::Reviewer => reviewer::status(member, &team.activities, zone).unwrap_or_else(|| member.status.to_string()),
         Role::Solo | Role::Coordinator | Role::Member | Role::Worker | Role::Investigator => member.status.to_string(),

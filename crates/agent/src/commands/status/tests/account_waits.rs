@@ -160,3 +160,110 @@ async fn the_status_reads_the_accounts_that_hold_a_task() {
         "{text}"
     );
 }
+
+// ---- a queued task of a held account (#479) ---------------------------------------------------------------------------
+
+use agent_core::limit_reading::{LimitReading, LimitWindow};
+use agent_core::state::{ReadingOwner, Timestamp};
+
+use super::accounts::{AccountWait, holds};
+use super::{Extras, Notes, render_with_notes};
+
+/// The moment the status is read: 2026-12-01 16:56 UTC.
+fn read_now() -> Timestamp {
+    "2026-12-01T16:56:00Z".parse().unwrap()
+}
+
+/// [`one_running`] with a kept reading of the account `inv-shared`: its 5h window used to `used`, resetting at 18:56.
+fn read_at(used: f64) -> State {
+    let mut state = one_running();
+    let reading = LimitReading::new(LimitWindow::FiveHour, used, "2026-12-01T18:56:00Z".parse().unwrap()).unwrap();
+    state.keep_limit_readings(
+        &ReadingOwner::Account("inv-shared".parse().unwrap()),
+        &[reading],
+        "2026-12-01T16:00:00Z".parse().unwrap(),
+        read_now(),
+    );
+    state
+}
+
+// Rule: a queued task whose account a reading holds at its `hold_at` says that it is paused by that hold, with the
+// window and its reset; a task that runs and an account below its `hold_at` say nothing.
+#[test]
+fn a_queued_task_of_a_held_account_is_paused_by_the_hold() {
+    let config = Config::from_toml_str(&config_text("hold_at = 0.98")).unwrap();
+    let zone = Zone::Fixed(UtcOffset::UTC);
+
+    let held = read_at(1.0);
+    assert_eq!(
+        holds(&config, &held, read_now(), zone, &summaries(&held)),
+        BTreeMap::from([(task(4), "paused due to inv-shared's 5h hold until 18:56".to_owned())])
+    );
+
+    let below = read_at(0.5);
+    assert_eq!(
+        holds(&config, &below, read_now(), zone, &summaries(&below)),
+        BTreeMap::new()
+    );
+}
+
+// Rule: a hold the daemon recorded holds the task until its end, also when no reading says which window it is.
+#[test]
+fn a_recorded_hold_pauses_a_queued_task_until_its_end() {
+    let config = Config::from_toml_str(&config_text("hold_at = 0.98")).unwrap();
+    let mut state = one_running();
+    state.record_account_hold(
+        "inv-shared".parse().unwrap(),
+        Some("2026-12-01T18:56:00Z".parse().unwrap()),
+    );
+
+    assert_eq!(
+        holds(
+            &config,
+            &state,
+            read_now(),
+            Zone::Fixed(UtcOffset::UTC),
+            &summaries(&state)
+        ),
+        BTreeMap::from([(task(4), "paused due to inv-shared's hold until 18:56".to_owned())])
+    );
+}
+
+// Rule: the line of a task paused by its account's hold says so in place of its status, for a reviewer too, whose review
+// would otherwise say `working`.
+#[test]
+fn the_line_of_a_held_task_says_it_is_paused_by_the_hold() {
+    let state = one_running();
+    let teams = summaries(&state);
+    let notes = Notes {
+        extras: Extras {
+            under: Under {
+                requests: &|_| Vec::new(),
+                workers: &|_| Vec::new(),
+            },
+            accounts: &BTreeMap::new(),
+        },
+        waits: &|task| {
+            (*task == crate::fixtures::task(4))
+                .then(|| AccountWait::Held("paused due to inv-shared's 5h hold until 18:56".to_owned()))
+        },
+        shifts: &|_| None,
+    };
+
+    let text = render_with_notes(
+        &teams,
+        View::Full,
+        Detail::Tasks,
+        &|_| None,
+        &|_| String::new(),
+        notes,
+        Zone::Fixed(UtcOffset::UTC),
+    );
+
+    assert!(
+        text.contains(
+            "  task-20261111-153004-k3x9  reviewer     inv-codex  paused due to inv-shared's 5h hold until 18:56\n"
+        ),
+        "{text}"
+    );
+}

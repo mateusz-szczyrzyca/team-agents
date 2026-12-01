@@ -158,6 +158,30 @@ fn age_text(read_at: Timestamp, now: Timestamp) -> String {
     }
 }
 
+/// What a queued task says of its account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AccountWait {
+    /// The account has its `max_runs` going: the note after its status, such as
+    /// `waiting for account comp-claude (1/1 runs)`.
+    Full(String),
+    /// The account is held at its `hold_at`: the text in place of its status, such as
+    /// `paused due to second-openai's 5h hold until 18:56`.
+    Held(String),
+}
+
+/// What each queued task of `teams` whose account is held at `now` says in place of its status, by task, with the reset
+/// in the local time `zone` gives.
+#[must_use]
+pub(crate) fn holds(
+    _config: &Config,
+    _state: &State,
+    _now: Timestamp,
+    _zone: Zone,
+    _teams: &[TeamSummary],
+) -> BTreeMap<TaskId, String> {
+    BTreeMap::new()
+}
+
 /// What each queued task of `teams` whose account has its `max_runs` going says of it, by task, as the runs of `state`
 /// are counted over every team of the daemon, also those that `teams` does not list.
 #[must_use]
