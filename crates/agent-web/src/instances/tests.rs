@@ -257,7 +257,7 @@ fn the_markup_has_a_section_for_each_of_two_hosts() {
 
 use std::sync::Arc;
 
-use super::{Readings, STALE_AFTER, read_disks, usage};
+use super::{Readings, STALE_AFTER, SamplerError, join_sampler, read_disks, usage};
 use crate::worktrees::{Failure, Outcome};
 
 /// How long a test waits for the background sampler to have an interval.
@@ -421,4 +421,37 @@ fn the_free_space_is_what_a_user_can_write_in_fragment_size_units() {
             free: 204_800
         }
     );
+}
+
+#[tokio::test]
+async fn stopping_the_sampler_ends_its_task_and_joins_it() -> Result<(), Box<dyn std::error::Error>> {
+    let readings = Readings::default();
+    assert!(readings.ensure_sampler(), "a runtime is running");
+    assert!(readings.sampler_running());
+
+    readings.stop().await?;
+
+    assert!(!readings.sampler_running());
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopping_a_sampler_that_never_started_is_not_an_error() -> Result<(), Box<dyn std::error::Error>> {
+    Readings::default().stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_panicked_sampler_task_is_reported_when_it_is_joined() {
+    let task = tokio::spawn(async { panic!("the sampler broke") });
+    let result = join_sampler(task).await;
+    assert!(matches!(result, Err(SamplerError::Panicked(source)) if source.is_panic()));
+}
+
+#[tokio::test]
+async fn an_aborted_sampler_task_is_joined_without_an_error() -> Result<(), Box<dyn std::error::Error>> {
+    let task = tokio::spawn(std::future::pending());
+    task.abort();
+    join_sampler(task).await?;
+    Ok(())
 }

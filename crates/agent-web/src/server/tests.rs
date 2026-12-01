@@ -176,3 +176,19 @@ async fn responsive_menu_script_is_embedded_and_versioned() {
     assert_eq!(headers["cache-control"], "max-age=86400");
     assert_ne!(script, "");
 }
+
+#[tokio::test]
+async fn building_the_router_starts_the_cpu_sampler_before_any_request() {
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::store::Home;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root: AbsolutePath = directory.path().to_str().unwrap().parse().unwrap();
+    let readings = Arc::new(crate::instances::Readings::default());
+    assert!(!readings.sampler_running());
+
+    let _router = router_with_readings(Home::new(&root), machine_zone(), Arc::clone(&readings));
+
+    assert!(readings.sampler_running());
+    readings.stop().await.unwrap();
+}

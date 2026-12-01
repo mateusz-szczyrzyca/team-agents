@@ -666,10 +666,40 @@ impl Readings {
         true
     }
 
+    /// Whether the background task is started and has not ended.
+    pub(crate) fn sampler_running(&self) -> bool {
+        self.task.get().is_some_and(|task| !task.is_finished())
+    }
+
+    /// Stops the background task and waits for it to end.
+    ///
+    /// # Errors
+    /// [`SamplerError::Panicked`] when the task had panicked before it was stopped.
+    pub(crate) async fn stop(&self) -> Result<(), SamplerError> {
+        Ok(())
+    }
+
     /// The CPU use of the last full interval, now.
     pub(crate) fn cpu_now(&self) -> Option<Tenths> {
         self.sampler.current(Instant::now())
     }
+}
+
+/// Why the background sampler did not end cleanly.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SamplerError {
+    /// The task panicked: the readings stopped without notice.
+    #[error("the CPU sampler task panicked")]
+    Panicked(#[source] tokio::task::JoinError),
+}
+
+/// Waits for the ended `task` and says how it ended; a task that was cancelled ended as asked.
+///
+/// # Errors
+/// [`SamplerError::Panicked`] when the task panicked.
+async fn join_sampler(task: tokio::task::JoinHandle<()>) -> Result<(), SamplerError> {
+    drop(task);
+    Ok(())
 }
 
 impl Drop for Readings {

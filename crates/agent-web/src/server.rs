@@ -109,12 +109,13 @@ pub fn router_with_home(home: Home) -> Router {
 /// Builds the dashboard routes that read the state of `home` and show the models' times in `zone`; nothing is written
 /// to it.
 pub fn router_for(home: Home, zone: Zone) -> Router {
+    router_with_readings(home, zone, Arc::new(crate::instances::Readings::default()))
+}
+
+/// The routes of [`router_for`], with the readings of the instances page given by the caller.
+pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::instances::Readings>) -> Router {
     let worktree_sizes = Arc::new(worktrees::SizeCache::default());
-    let host = Arc::new(crate::instances::Readings::default());
     let host_fragment = Arc::clone(&host);
-    // The CPU sampler starts with the router when a runtime is running; otherwise the first request to the page
-    // starts it.
-    host.ensure_sampler();
     Router::new()
         .route("/", get(current_teams_page))
         .route("/fragment/current-teams", get(current_teams_fragment))
