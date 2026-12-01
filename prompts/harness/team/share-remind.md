@@ -1,0 +1,1 @@
+You were given share {{share}} one period ago and have no answer yet. Write your answer to the file {{file}} now, and end your final message with one line `SHARE: {{share}}`. If you cannot write the file, say so in your final message without that line: the share then goes back to the holder of its item.

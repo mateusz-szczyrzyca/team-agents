@@ -73,6 +73,10 @@ impl Owner {
         message: Option<&str>,
         own: &Settled,
     ) -> Result<Option<Settled>, OwnerError> {
+        if located.role == Role::Solo {
+            self.solo_split_at_end(task, located, message).await?;
+            return Ok(None);
+        }
         if located.role != Role::Coordinator {
             return Ok(None);
         }

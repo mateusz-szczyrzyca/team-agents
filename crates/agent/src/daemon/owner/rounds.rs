@@ -1225,3 +1225,7 @@ mod stop_resume_tests;
 #[cfg(test)]
 #[path = "rounds/tests/stuck_member.rs"]
 mod stuck_member_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/solo_split.rs"]
+mod solo_split_tests;
