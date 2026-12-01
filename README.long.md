@@ -1216,6 +1216,7 @@ its status (a reviewer that waits between its reviews said only `waiting`):
 | Says | Means |
 |---|---|
 | `working`, with `last activity YYYY-MM-DD HH:MM:SS` while its run writes | a review goes, or one is queued for it |
+| `paused`, `failed` or `stopped` | a review goes, but the reviewer's task is paused (by the human or a quota: the account's pause is on its own line), failed or stopped, so no run works on it |
 | `done, 1st review finished 2026-11-19 12:08:17` | it gave the report the harness asked for; the ordinal counts the reviews it gave for the round (the first review, the verifications and the second opinions alike; a review that ended without its report is not counted) |
 | `stopped at 2026-11-19 12:10:00, reason: the run showed no activity for too long` | the task was stopped or failed; the reason is the one the daemon knows (`the human stopped it`, `the run ended without a status`, and so on) |
 
@@ -1226,7 +1227,7 @@ members and the workers do not change.
 their names, with the last two of its activities in the teams that are not closed, the newest first: the task, the kind of
 the activity (`team-member`, `reviewer`, `investigator`, `task-allocator`), the investigator, the team, and what it did:
 `done at 2026-11-19 12:15:15, 1st review finished`, `working, 2nd review`, `done at 2026-11-19 12:00:00, tasks allocated`, or, for one that
-ended without its report, `stopped at 2026-11-19 12:10:00, reason: …` as on a reviewer's line. A team counts as open while it has a
+ended without its report, `stopped at 2026-11-19 12:10:00, reason: …` as on a reviewer's line. A review whose reviewer's task is paused, failed or stopped says that word instead of `working`. A team counts as open while it has a
 round that goes on. An investigator with no activity in an open team is listed as `free, no activity in an open team`:
 
 ```text
