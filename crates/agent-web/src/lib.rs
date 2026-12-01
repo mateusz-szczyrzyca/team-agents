@@ -9,7 +9,6 @@ mod closed;
 mod current_actions;
 mod current_teams;
 mod html;
-mod questions;
 mod rounds;
 pub mod server;
 mod state_view;

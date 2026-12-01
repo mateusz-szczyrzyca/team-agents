@@ -9,9 +9,10 @@ use agent_core::config::AbsolutePath;
 use agent_runtime::store::Home;
 
 /// Placeholder routes are removed from this list as their pages are implemented.
-const LATER: [&str; 7] = [
+const LATER: [&str; 8] = [
     "/tasks",
     "/models",
+    "/questions",
     "/worktrees",
     "/instances",
     "/demon-logs",

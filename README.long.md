@@ -404,20 +404,13 @@ and `AGENTS_HOME`, then enable it with `systemctl --user enable --now agent-web`
 for a later version and does not restrict access. Only expose it to people who may read the dashboard.
 
 The start page shows current teams and the menu: Dashboard, Teams, Tasks, Rounds, Models,
-Questions, Worktrees, Instances, Daemon logs, Bus logs and Info.
+Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
 Pages not built yet return 404 with the menu and `This page comes in a later item`.
 The Rounds page (`/rounds`) lists every round of every team: open rounds first, then closed ones, newest first.
 It shows fifty rounds a page; `/rounds?page=2` is the next page. Each row gives the round, its item, its team, the
 member working on the item, its start, its duration, its pull request and its outcome. `/round/<id>` shows the same
 facts with links to the team, and the story of the round as `agent log --round` prints it. A round shows `PR #<n>`
 as a link to the pull request on GitHub, with `(draft)` when it is a draft, and `local only` when no pull request delivers it.
-The Questions page (`/questions`) lists the questions files of every task of every team that is not closed, and of
-the closed teams' files asked in the last seven days. Unanswered files come first, newest first, then the answered
-ones, newest first. Each file shows its task (a link to `/task/<id>`), its team, its number, the time it was asked
-and its status; its text is shown as preformatted text, open for an unanswered file and closed for an answered one.
-A file is answered when its last line is the `**ANSWERED**` marker the daemon reads; a file that cannot be read or
-is over the size limit is shown as unreadable, and the state decides its status. The Questions entry of the menu
-has a red badge with the number of unanswered files; it is hidden at zero and reloads on each state change.
 The other lists arrive in later items, and so do live views.
 
 Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
