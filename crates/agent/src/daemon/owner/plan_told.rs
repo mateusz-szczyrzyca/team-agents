@@ -142,3 +142,6 @@ impl Owner {
             .map_err(|source| TellError::Bus { source })
     }
 }
+
+#[cfg(test)]
+mod tests;
