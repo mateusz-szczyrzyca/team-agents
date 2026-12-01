@@ -141,10 +141,11 @@ impl Owner {
     fn aim(&self, target: &Target, reach: Reach) -> Result<Vec<Aimed>, Failure> {
         match target {
             Target::Task(task) => {
-                let found = self.parts.state.find_task(task).ok_or_else(|| Failure {
-                    kind: FailureKind::NotFound,
-                    message: format!("there is no task {task}"),
-                })?;
+                let found = self
+                    .parts
+                    .state
+                    .find_task(task)
+                    .ok_or_else(|| self.no_such_task(task))?;
                 Ok(vec![Aimed {
                     task: task.clone(),
                     team: found.team.id().clone(),

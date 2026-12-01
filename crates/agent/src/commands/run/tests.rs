@@ -394,6 +394,41 @@ async fn a_task_that_is_not_a_task_list_is_refused_with_its_line_and_the_daemon_
 }
 
 #[tokio::test]
+async fn a_task_list_with_an_item_written_as_a_heading_is_refused_with_its_line_and_the_daemon_is_not_asked() {
+    let (error, requests) = refused_before_asking(
+        Some("https://example.com/org/team-agents.git"),
+        input(
+            &["claude-1", "Brief.\n\n## [ ] 1.1 Server and menu\n- [x] 1.3 Third\n"],
+            None,
+        ),
+        true,
+    )
+    .await;
+
+    let RunError::SuspectItems(lines) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        lines,
+        &[
+            SuspectLine {
+                line: 3,
+                text: "## [ ] 1.1 Server and menu".to_owned()
+            },
+            SuspectLine {
+                line: 4,
+                text: "- [x] 1.3 Third".to_owned()
+            },
+        ]
+    );
+    assert_eq!(
+        error.to_string(),
+        "the task list has lines that look like items but are not items:\n  line 3: ## [ ] 1.1 Server and menu\n  line 4: - [x] 1.3 Third\nAn item is `[ ] N.M Title` at column 0 under a feature `N. Title`. Write it so, or indent the line to keep it as text."
+    );
+    assert_eq!(requests, []);
+}
+
+#[tokio::test]
 async fn a_directory_that_is_in_no_repository_is_refused_and_the_daemon_is_not_asked() {
     let (error, requests) = refused_before_asking(None, input(&["claude-1", "Do it."], None), false).await;
 

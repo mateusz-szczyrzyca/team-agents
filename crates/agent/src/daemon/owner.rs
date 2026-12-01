@@ -801,6 +801,19 @@ pub(super) struct RefusalHandled {
 }
 
 impl Owner {
+    /// The refusal for a task that is not in the state: a pool worker's task, which only `self.serving` knows, is
+    /// named as one, so that the human is sent to `agent status --running` instead of being told it does not exist.
+    pub(super) fn no_such_task(&self, task: &TaskId) -> Failure {
+        match self.serving.get(task) {
+            Some(served) => not_found(format!(
+                "{task} is a worker's task (request H{} of {}): see `agent status --running`",
+                served.request.number(),
+                served.requester
+            )),
+            None => not_found(format!("there is no task {task}")),
+        }
+    }
+
     /// The summary of `team` as `agent status` shows it: with the limit of returns `[replacement] rejections` sets.
     fn described(&self, team: &agent_core::state::Team) -> TeamSummary {
         let mut summary = TeamSummary::described(team)
@@ -3557,7 +3570,7 @@ impl Owner {
                     .state
                     .find_task(task)
                     .map(|found| self.described(found.team))
-                    .ok_or_else(|| not_found(format!("there is no task {task}")))?;
+                    .ok_or_else(|| self.no_such_task(task))?;
                 let steps = self.task_plan_summary(task);
                 if !steps.is_empty() {
                     found.task_plans.insert(task.clone(), steps);
@@ -3608,7 +3621,7 @@ impl Owner {
                     role: found.role,
                     member: Box::new(found.member.clone()),
                 })
-                .ok_or_else(|| not_found(format!("there is no task {task}"))),
+                .ok_or_else(|| self.no_such_task(task)),
             Target::Round(round) => {
                 let (team, found) = self
                     .parts
