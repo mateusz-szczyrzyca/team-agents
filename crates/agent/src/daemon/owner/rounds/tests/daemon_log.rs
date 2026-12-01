@@ -847,6 +847,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::GitCallFailed,
             LogEvent::GithubCallFailed,
             LogEvent::GateCannotStart,
+            LogEvent::GatePlanUnreadable,
             LogEvent::GateTimedOut,
             LogEvent::GateDirtyTree,
             LogEvent::QuestionsFileInvalid,
