@@ -10,6 +10,7 @@ mod current_teams;
 mod facts;
 mod html;
 mod models;
+mod questions;
 mod rounds;
 pub mod server;
 mod state_view;
