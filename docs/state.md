@@ -178,6 +178,8 @@ loading the previous format. Older binaries reject this field; before downgradin
 with the newer daemon and remove the field from a saved backup if it remains.
 
 The optional top-level `pending_investigation_deliveries` list keeps refused investigation messages across restarts.
+
+The optional top-level `human_messages_cursor` number is the byte after the last complete line of the bus's message log that the daemon read for the messages addressed to `human`. A state without it (written before the key existed, or a new installation) has no cursor: the first look sets it to the length of the log, so messages written before are not notified. The daemon writes it after it has notified each message it read.
 Each entry has `team`, nonzero investigation `id`, requester `from_task` and original `from_agent`, sender
 `investigator`, and `notice`: `{"kind":"answer","file":"/path/to/answer.md"}` or `{"kind":"failed","reason":"…"}`.
 The daemon retries each tick, addressing the task's current holder. Success removes the entry; an ended requester
