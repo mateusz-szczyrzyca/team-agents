@@ -30,6 +30,7 @@ mod history;
 #[cfg(test)]
 mod hold_tests;
 mod holds;
+mod human_messages;
 mod idle;
 mod investigation_delivery;
 #[cfg(test)]
