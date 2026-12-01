@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use agent_core::decide::checks::versions::{MANIFEST, package_version};
 use agent_core::decide::checks::{
-    AddedLine, Change, CommitFacts, CrateVersion, DirVersions, FileChange, Lines, RoundFacts, TargetVersion, UnchangedLine,
-    markers,
+    AddedLine, Change, CommitFacts, CrateVersion, DirVersions, FileChange, Lines, RoundFacts, TargetVersion,
+    UnchangedLine, markers,
 };
 use agent_core::repo_path::RepoPath;
 use agent_core::state::CommitId;
@@ -341,8 +341,8 @@ impl Git {
         for dir in dirs {
             found.push(DirVersions {
                 dir: dir.clone(),
-                base: self.version_at(base, dir).await?,
-                head: self.version_at(head, dir).await?,
+                base: self.version_at(&Revision::Commit(base.clone()), dir).await?,
+                head: self.version_at(&Revision::Commit(head.clone()), dir).await?,
             });
         }
         Ok(found)
@@ -354,20 +354,26 @@ impl Git {
     /// # Errors
     /// As [`Self::crate_versions`].
     pub async fn target_versions(&self, target: &Revision, dirs: &[RepoPath]) -> Result<Vec<TargetVersion>, GitError> {
-        let _ = (target, dirs);
-        Ok(Vec::new())
+        let mut found = Vec::with_capacity(dirs.len());
+        for dir in dirs {
+            found.push(TargetVersion {
+                dir: dir.clone(),
+                version: self.version_at(target, dir).await?,
+            });
+        }
+        Ok(found)
     }
 
-    /// The version that the `Cargo.toml` of `dir` declares in `commit`; none when the commit has no such file or it
+    /// The version that the `Cargo.toml` of `dir` declares at `revision`; none when the revision has no such file or it
     /// declares no version of its own.
-    async fn version_at(&self, commit: &CommitId, dir: &RepoPath) -> Result<Option<CrateVersion>, GitError> {
+    async fn version_at(&self, revision: &Revision, dir: &RepoPath) -> Result<Option<CrateVersion>, GitError> {
         let operation = GitOperation::Show;
         let manifest = RepoPath::try_from(format!("{dir}/{MANIFEST}"))
             .map_err(|source| GitError::NotARepoPath { operation, source })?;
-        if !self.tracks(&Revision::Commit(commit.clone()), &manifest).await? {
+        if !self.tracks(revision, &manifest).await? {
             return Ok(None);
         }
-        let object = format!("{commit}:{manifest}");
+        let object = format!("{revision}:{manifest}");
         let captured = self
             .run_ok(
                 operation,

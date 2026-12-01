@@ -15,7 +15,8 @@ use crate::repo_path::{PathPatterns, RepoPath};
 pub const MANIFEST: &str = "Cargo.toml";
 
 /// A version `major.minor.patch` of a versioned directory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Versions compare by major, then minor, then patch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CrateVersion {
     /// The first number: a round never changes it.
     pub major: u64,
@@ -157,25 +158,7 @@ pub fn version_issues(
     files: &[FileChange],
     versions: &[DirVersions],
 ) -> Vec<Issue> {
-    versions
-        .iter()
-        .filter(|found| versioned.matches(&found.dir))
-        .filter_map(|found| {
-            let (base, head) = found.base.zip(found.head)?;
-            let code_changed = changes_code(rules, files, &found.dir);
-            if code_changed && (!base.can_be_raised() || head != base.raised()) {
-                Some(Issue::VersionNotRaised {
-                    dir: found.dir.clone(),
-                    base,
-                    head,
-                })
-            } else if !code_changed && head != base {
-                Some(Issue::VersionRaisedWithoutChange { dir: found.dir.clone() })
-            } else {
-                None
-            }
-        })
-        .collect()
+    version_issues_against_target(versioned, rules, files, versions, &[])
 }
 
 /// [`version_issues`], with the versions the directories have at the tip of the target branch in `target`: a round whose
@@ -188,8 +171,30 @@ pub fn version_issues_against_target(
     versions: &[DirVersions],
     target: &[TargetVersion],
 ) -> Vec<Issue> {
-    let _ = target;
-    version_issues(versioned, rules, files, versions)
+    versions
+        .iter()
+        .filter(|found| versioned.matches(&found.dir))
+        .filter_map(|found| {
+            let (base, head) = found.base.zip(found.head)?;
+            let code_changed = changes_code(rules, files, &found.dir);
+            let from = target
+                .iter()
+                .find(|tip| tip.dir == found.dir)
+                .and_then(|tip| tip.version)
+                .map_or(base, |tip| tip.max(base));
+            if code_changed && (!from.can_be_raised() || head != from.raised()) {
+                Some(Issue::VersionNotRaised {
+                    dir: found.dir.clone(),
+                    base: from,
+                    head,
+                })
+            } else if !code_changed && head != base {
+                Some(Issue::VersionRaisedWithoutChange { dir: found.dir.clone() })
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// Whether the round changes a file of `dir` that is neither a test nor the directory's own manifest.

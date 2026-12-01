@@ -214,7 +214,7 @@ pub enum Issue {
     VersionNotRaised {
         /// The directory.
         dir: RepoPath,
-        /// Its version at the merge base.
+        /// The version it is raised from: at the merge base, or at the tip of the target branch when that one is newer.
         base: CrateVersion,
         /// Its version at the head.
         head: CrateVersion,
