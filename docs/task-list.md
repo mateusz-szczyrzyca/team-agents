@@ -93,6 +93,17 @@ Both parse with `TaskList::parse`.
 - **An item** — `[ ] N.M Title` or `[x] N.M Title` (`[X]` too) at column 0, in the feature `N`: the mark, a space, an
   item number (`2.3`, as `ItemId`: two numbers without leading zeros), a space, the title. Item numbers are unique.
   `[x]` means the author says it is done; it is only a mark on the item (`Item::mark`).
+  An item written as a heading or a bullet (`## [ ] 1.1 Title`, `- [ ] 1.1 Title`, `* [ ] 1.1 Title`, `## - [ ] 1.1 Title`)
+  is not an item: it is text. `agent run` refuses a list that has such a line at column 0 (a line whose rest, after the
+  mark, is a valid item line), creates nothing and exits with status 1:
+
+  ```text
+  the task list has lines that look like items but are not items:
+    line 12: ## [ ] 1.1 Server and menu
+  An item is `[ ] N.M Title` at column 0 under a feature `N. Title`. Write it so, or indent the line to keep it as text.
+  ```
+
+  An indented line is never refused. Parsing the list does not refuse it, so a stored list loads as before.
 - **`Tier: investigator|normal|worker`** — at column 0 inside an item, at most once. Whitespace around
   the value is removed; keywords are lowercase. Omission means `normal`. Unknown or empty values and repeated
   directives are errors at their line. The directive is not part of the item's description or checks; an indented

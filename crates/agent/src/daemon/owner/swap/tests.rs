@@ -4,6 +4,7 @@ use super::super::fixture::Daemon;
 use super::super::takeover::Takeover;
 use super::*;
 use crate::fixtures::{solo_state, task};
+use agent_core::protocol::FailureKind;
 
 #[tokio::test]
 async fn harness_takeover_follows_a_human_swap() {
@@ -190,5 +191,45 @@ async fn swap_tests_refuses_a_done_task_in_an_open_team() {
     assert_eq!(
         owner.check_swap_refusal(&request),
         Err(SwapRefusal::Done { task: task(1) }.into())
+    );
+}
+
+#[tokio::test]
+async fn swap_tests_names_the_request_of_a_worker_task_that_is_being_served() {
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worker_task = task(4);
+    owner.serving.insert(
+        worker_task.clone(),
+        super::super::teams::Served {
+            request: agent_runtime::agentbus::RequestId::new(std::num::NonZeroU64::new(7).unwrap()),
+            requester: "claude-1".parse().unwrap(),
+            requester_task: task(1),
+            worker: "claude-2".parse().unwrap(),
+            started: crate::fixtures::at(0),
+            base: None,
+        },
+    );
+    let request = SwapRequest {
+        task: worker_task.clone(),
+        agent: "claude-2".parse().unwrap(),
+    };
+    assert_eq!(
+        owner.check_swap_refusal(&request),
+        Err(Failure {
+            kind: FailureKind::NotFound,
+            message: format!("{worker_task} is a worker's task (request H7 of claude-1): see `agent status --running`"),
+        })
+    );
+    let made_up = SwapRequest {
+        task: task(5),
+        agent: "claude-2".parse().unwrap(),
+    };
+    assert_eq!(
+        owner.check_swap_refusal(&made_up),
+        Err(Failure {
+            kind: FailureKind::NotFound,
+            message: format!("there is no task {}", task(5)),
+        })
     );
 }

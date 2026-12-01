@@ -5131,6 +5131,143 @@ git -c user.name=Worker -c user.email=worker@example.com commit -qm 'Complete re
         }
     }
 
+    /// A world whose request 1, delegated by a member to a pool worker, is being served: the worker waits for the file
+    /// `release-worker` in the home. The task of the worker.
+    fn world_with_a_request_being_served() -> (World, String) {
+        let mut world = World::new(&[
+            ("inv-opus", "investigator", "sleep"),
+            ("claude-1", "agent", "sleep"),
+            ("w-1", "worker", "sleep,script:hold"),
+            ("w-2", "worker", "sleep"),
+        ]);
+        world.script(
+            "hold",
+            r#"
+while test ! -f "$AGENTS_HOME/release-worker"; do sleep 0.05; done
+"#,
+        );
+        world.start();
+        let tasks = world.run(&["claude-1", "inv-opus"]);
+        let member = task(&tasks, "claude-1");
+        std::fs::create_dir_all(world.worktree(member).join(".agent")).unwrap();
+        std::fs::write(world.worktree(member).join(".agent/plan.md"), MEMBER_PLAN).unwrap();
+        world.ended(member, 1);
+        let reply = world.delegate_as(member, MEMBER_REQUEST);
+        assert!(!answers(&reply)[0].0, "{reply}");
+        eventually("the worker to serve request 1", || {
+            world
+                .requests()
+                .get("1")
+                .is_some_and(|request| request["status"] == "running" && request["helper_task"].is_string())
+        });
+        let worker = world.requests()["1"]["helper_task"].as_str().unwrap().to_owned();
+        (world, worker)
+    }
+
+    /// The exit code and the error text of `agent` with `args`, which must fail.
+    fn refusal_of(world: &World, args: &[&str]) -> (Option<i32>, String) {
+        let output = world.agent(args);
+        assert!(!output.status.success(), "{args:?} succeeded");
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    }
+
+    #[test]
+    fn status_swap_and_renew_name_the_request_of_a_worker_task_not_a_missing_task() {
+        let (world, worker) = world_with_a_request_being_served();
+        let made_up = "task-20200101-000000-zzzz";
+        let (missing_code, missing_text) = refusal_of(&world, &["status", made_up]);
+        assert!(
+            missing_text.contains(&format!("there is no task {made_up}")),
+            "{missing_text}"
+        );
+        let named = format!("{worker} is a worker's task (request H1 of claude-1): see `agent status --running`");
+
+        let commands: [&[&str]; 3] = [&["status", &worker], &["swap", &worker, "w-2"], &["renew", &worker]];
+        for args in commands {
+            let (code, text) = refusal_of(&world, args);
+            assert_eq!(code, missing_code, "{args:?}: {text}");
+            assert!(text.contains(&named), "{args:?}: {text}");
+        }
+        for args in [["swap", made_up, "w-2"], ["renew", made_up, ""]] {
+            let args: Vec<&str> = args.into_iter().filter(|arg| !arg.is_empty()).collect();
+            let (code, text) = refusal_of(&world, &args);
+            assert_eq!(code, missing_code, "{args:?}: {text}");
+            assert!(
+                text.contains(&format!("there is no task {made_up}")),
+                "{args:?}: {text}"
+            );
+        }
+        std::fs::write(world.home.join("release-worker"), "").unwrap();
+    }
+
+    /// A world whose request 1, delegated by a member to a pool worker, ended `done` and was judged `used`, and the task
+    /// of its worker.
+    fn world_with_a_request_done() -> (World, String) {
+        let mut world = World::new(&[
+            ("inv-opus", "investigator", "sleep"),
+            ("claude-1", "agent", "sleep"),
+            ("w-1", "worker", "sleep,script:guide"),
+        ]);
+        world.script("guide", &commit_script("the walkthrough", &[]));
+        world.start();
+        let tasks = world.run(&["claude-1", "inv-opus"]);
+        let member = task(&tasks, "claude-1");
+        std::fs::create_dir_all(world.worktree(member).join(".agent")).unwrap();
+        std::fs::write(world.worktree(member).join(".agent/plan.md"), MEMBER_PLAN).unwrap();
+        world.ended(member, 1);
+        let reply = world.delegate_as(member, MEMBER_REQUEST);
+        assert!(!answers(&reply)[0].0, "{reply}");
+        world.request_is("1", "done");
+        let worker = world.requests()["1"]["helper_task"].as_str().unwrap().to_owned();
+        world.feedback_as(member, 1, "used");
+        (world, worker)
+    }
+
+    #[test]
+    fn a_request_that_ends_done_leaves_a_run_ended_checkpoint_of_its_worker_task() {
+        let (world, worker) = world_with_a_request_done();
+
+        eventually("a run_ended checkpoint closes the job of the worker", || {
+            world
+                .job_checkpoints()
+                .iter()
+                .rev()
+                .find(|(_, task)| *task == worker)
+                .is_some_and(|(cause, _)| *cause == agent_core::history::CheckpointCause::RunEnded)
+        });
+    }
+
+    #[test]
+    fn a_job_of_a_request_that_ended_done_is_not_taken_up_again_by_a_restart_of_the_daemon() {
+        let (mut world, worker) = world_with_a_request_done();
+        eventually("the workspace of the worker is released", || {
+            !world.worktree(&worker).exists()
+        });
+        world.stop();
+
+        world.start();
+        world.stop();
+
+        let taken = world.job_checkpoints();
+        assert!(
+            !taken.iter().any(|(cause, task)| {
+                *task == worker && *cause == agent_core::history::CheckpointCause::DaemonStarted
+            }),
+            "{taken:?}"
+        );
+        let failed: Vec<_> = agent_runtime::history::Reader::open(&world.home.join("history.db"))
+            .unwrap()
+            .daemon_logs()
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.event() == agent_core::log::LogEvent::CheckpointFailed)
+            .collect();
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
     #[test]
     fn a_daemon_killed_with_a_request_going_goes_on_with_it_from_the_checkpoint_the_start_took() {
         let mut world = World::new(&[

@@ -362,6 +362,38 @@ team=$(grep -o 'team-[0-9]\\{8\\}-[0-9]\\{6\\}-[a-z0-9]\\{4\\}' .fake-prompt-1 |
     }
 
     #[test]
+    fn a_list_with_an_item_written_as_a_heading_is_refused_and_nothing_is_created() {
+        let mut world = World::new(&agents_with(&[("claude-1", "agent", "sleep")]));
+        world.start();
+        let list = world.repo.join("list.md");
+        std::fs::write(&list, "Build.\n\n## [ ] 1.1 Server and menu\n    Do one.\n").unwrap();
+
+        let output = world.agent(&["run", "claude-1", "-f", list.to_str().unwrap()]);
+
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert_eq!(
+            stderr(&output),
+            "agent: the task list has lines that look like items but are not items:\n  line 3: ## [ ] 1.1 Server and menu\nAn item is `[ ] N.M Title` at column 0 under a feature `N. Title`. Write it so, or indent the line to keep it as text.\n"
+        );
+        let (version, core, runtime, web) = (
+            env!("CARGO_PKG_VERSION"),
+            agent_core::VERSION,
+            agent_runtime::VERSION,
+            agent_web::VERSION,
+        );
+        assert_eq!(
+            world.status(),
+            format!("agent {version} · agent-core {core} · agent-runtime {runtime} · agent-web {web}\nno teams\n")
+        );
+        let branches = Command::new("git")
+            .args(["branch", "--format=%(refname:short)"])
+            .current_dir(&world.repo)
+            .output()
+            .unwrap();
+        assert_eq!(stdout(&branches), "main\n");
+    }
+
+    #[test]
     fn a_member_that_is_done_wakes_the_coordinator_which_agent_status_shows() {
         let mut world = World::new(&agents_with(&[
             ("claude-1", "agent", "slowdone"),

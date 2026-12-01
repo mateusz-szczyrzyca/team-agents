@@ -536,6 +536,12 @@ pub struct ShareId {
 }
 
 impl ShareId {
+    /// The share numbered `number` of item `item`: `2.1#2` for item `2.1` and number 2.
+    #[must_use]
+    pub const fn new(item: ItemId, number: NonZeroU16) -> Self {
+        Self { item, number }
+    }
+
     /// The item the share belongs to: `2.1` in `2.1#2`.
     #[must_use]
     pub const fn item(self) -> ItemId {
@@ -706,6 +712,53 @@ fn parse_item_line(line: &str) -> Result<ItemLine, ItemProblem> {
         id,
         title: title.to_owned(),
     })
+}
+
+/// A line of a task list that looks like an item but is not one: `## [ ] 1.1 Title` or `- [ ] 1.1 Title`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuspectLine {
+    /// The line's number in the text, from 1.
+    pub line: usize,
+    /// The line, as written.
+    pub text: String,
+}
+
+/// The lines of `text` that look like items but are not read as items: an item written as a heading or as a bullet.
+///
+/// [`TaskList::parse`] does not call it: a list stored before it existed keeps loading.
+#[must_use]
+pub fn suspect_item_lines(text: &str) -> Vec<SuspectLine> {
+    text.lines()
+        .zip(1_usize..)
+        .filter(|(line, _)| is_suspect_item_line(line))
+        .map(|(line, number)| SuspectLine {
+            line: number,
+            text: line.to_owned(),
+        })
+        .collect()
+}
+
+/// Whether `line` is an item line behind a heading mark, a bullet or both, at column 0.
+fn is_suspect_item_line(line: &str) -> bool {
+    if line.starts_with([' ', '\t']) {
+        return false;
+    }
+    let skip_spaces = |text: &str| text.trim_start_matches([' ', '\t']).to_owned();
+    let without_hashes = line.trim_start_matches('#');
+    let rest = if without_hashes.len() == line.len() {
+        // No heading mark: only a bullet can hide the item.
+        match line.strip_prefix(['-', '*']) {
+            Some(after_bullet) => skip_spaces(after_bullet),
+            None => return false,
+        }
+    } else {
+        let after_hashes = skip_spaces(without_hashes);
+        match after_hashes.strip_prefix(['-', '*']) {
+            Some(after_bullet) => skip_spaces(after_bullet),
+            None => after_hashes,
+        }
+    };
+    parse_item_line(&rest).is_ok()
 }
 
 /// The number of leading spaces and tabs of `line`.
@@ -1826,3 +1879,6 @@ mod tier_tests;
 
 #[cfg(test)]
 mod share_tests;
+
+#[cfg(test)]
+mod suspect_tests;

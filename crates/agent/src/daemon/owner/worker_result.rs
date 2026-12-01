@@ -465,7 +465,13 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when the clock or the state fails.
     async fn release_workspace(&mut self, team: &TeamId, record: &RequestWorkspace) -> Result<(), OwnerError> {
-        self.checkpoints.jobs.remove(&record.record().worker_task);
+        // The job's last checkpoint must be an end, or a restart of the daemon takes the job up again with a worktree that
+        // is about to be gone.
+        self.job_ended(
+            &record.record().worker_task,
+            agent_core::history::CheckpointCause::RunEnded,
+        )
+        .await;
         let Some(git) = self.git_of(team, &record.record().requester_task, &record.record().requester) else {
             if self
                 .unreadable_requests

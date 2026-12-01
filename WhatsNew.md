@@ -20,6 +20,31 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Enhancements
 - [agent-web] A state or history that cannot be read now gives the same `503` page on every dashboard page, with the reason and no path. Before, `/teams`, `/team/<id>` and the dashboard answered `500` and the rounds pages `503`.
+## agent-core 0.182.0 — 01.12.2026 — PR #468
+
+### Enhancements
+- [agent-core] Groundwork for shares: the decision of what to do with each share at one look of a team (open, give, remind, return, requeue, drop) is in place. Nothing changes for the daemon yet; the harness starts giving shares out in a later release.
+
+## agent 0.191.0 · agent-core 0.181.0 — 01.12.2026 — PR #469
+
+### Bug fixes
+- [agent] [agent-core] `agent run` refuses a task list with an item written as a heading (`## [ ] 1.1 Title`) or a bullet (`- [ ] 1.1 Title`), which was read as text and started a team with no work; it names every such line and creates nothing.
+
+## agent 0.190.0 — 30.11.2026 — PR #465
+
+### Bug fixes
+- [agent] `agent status <task>`, `agent swap <task> <agent>`, `agent renew|stop|pause|say|resume <task>` no longer call a pool worker's task non-existent while its request is served. The answer is now "<task> is a worker's task (request H1 of claude-1): see `agent status --running`"; the exit code is the same.
+
+## agent-core 0.180.0 — 30.11.2026 — PR #461
+
+### Enhancements
+- [agent-core] A team's state records each share of its items' `Share:` lines as waiting, given, answered, returned or dropped, and moves it only along the allowed transitions. Nothing is handed to members yet.
+- [agent-core] **Action:** a state with shares cannot be read by an older version of `agent`; keep a backup of the state file before a downgrade. A state without shares reads as before.
+
+## agent 0.189.0 — 30.11.2026 — PR #464
+
+### Bug fixes
+- [agent] A worker's request that ended `done` no longer leaves its job to be looked at for ever. Before, after a restart of the daemon the finished job came back and, with its worktree gone, logged a `git_call_failed` (`checkpoint_look`) warning every minute. Now the job ends with a `run_ended` checkpoint when the workspace is released, and a job whose worktree is gone is dropped at its next look with one `checkpoint_failed` warning.
 
 ## agent 0.188.0 — 30.11.2026 — PR #463
 
