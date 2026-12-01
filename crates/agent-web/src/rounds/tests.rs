@@ -181,3 +181,35 @@ fn a_pull_request_links_to_its_repository_and_a_draft_is_marked() -> Result<(), 
     assert_eq!(html.finish(), "local only");
     Ok(())
 }
+
+#[test]
+fn a_pull_request_and_its_draft_mark_are_one_wrapped_value() -> Result<(), Box<dyn Error>> {
+    let pr = pull_request(80)?;
+    let repo = RepoSlug::from_remote_url("git@github.com:example/agents.git")?;
+
+    let mut html = Html::new();
+    pull_request_html(
+        &mut html,
+        Some(&pr),
+        Some(&PullLink {
+            repo: Some(repo),
+            draft: DraftPull::Open,
+        }),
+    );
+    assert_eq!(
+        html.finish(),
+        "<span><a href=\"https://github.com/example/agents/pull/80\">PR #80</a> (draft)</span>"
+    );
+
+    let mut html = Html::new();
+    pull_request_html(
+        &mut html,
+        Some(&pr),
+        Some(&PullLink {
+            repo: None,
+            draft: DraftPull::Open,
+        }),
+    );
+    assert_eq!(html.finish(), "<span>PR #80 (draft)</span>");
+    Ok(())
+}
