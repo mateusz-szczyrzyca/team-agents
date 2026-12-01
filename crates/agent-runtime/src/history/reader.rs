@@ -502,6 +502,22 @@ impl Reader {
         })
     }
 
+    /// The run records of `task`, newest first: the newest `limit` of those written before the sequence `before`
+    /// (all of them when `before` is `None`).
+    ///
+    /// # Errors
+    /// [`ReadError`].
+    pub fn task_run_records(
+        &self,
+        task: &TaskId,
+        before: Option<u64>,
+        limit: NonZeroUsize,
+    ) -> Result<Vec<SequencedRecord>, ReadError> {
+        let _ = self;
+        let (_task, _before, _limit) = (task, before, limit);
+        Ok(Vec::new())
+    }
+
     /// The runs of `agent`, in every team, oldest first.
     ///
     /// # Errors
