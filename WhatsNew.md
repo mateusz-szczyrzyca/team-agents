@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.197.0 · agent-core 0.189.0 — 01.12.2026 — PR #491
+
+### Bug fixes
+- [agent] [agent-core] A lead shift no longer hands a coordinator or solo task to an agent whose account is paused or held; it takes the next free agent, or the holder keeps the task when nobody is free. Before, the task could wait `queued` until the pause ended.
+
 ## agent-runtime 0.156.0 · agent-web 0.112.0 — 01.12.2026 — PR #485
 
 ### New features
