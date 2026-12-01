@@ -219,6 +219,50 @@ mod gate_process {
     }
 
     #[test]
+    fn a_solo_gate_refuses_a_broken_plan_then_records_the_repaired_plan_commit() {
+        let mut world = World::new();
+        let log = std::fs::File::create(world.home.join("daemon.log")).unwrap();
+        world.daemon = Some(
+            agent()
+                .args(["daemon", "--prompts-dir"])
+                .arg(prompts())
+                .env("AGENTS_HOME", &world.home)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::from(log))
+                .spawn()
+                .unwrap(),
+        );
+        eventually("the socket", || world.home.join("agent.sock").exists());
+        let (task, tree) = world.solo("claude-1");
+        std::fs::create_dir_all(tree.join(".agent")).unwrap();
+        let plan = tree.join(".agent/plan.md");
+        std::fs::write(&plan, "1. Work\n[>] 1.1 Fix\n    Files: /abs/path\n").unwrap();
+        let refused = world.agent_in(&tree, &["gate"]).output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
+        let error = stderr(&refused);
+        assert!(error.contains(".agent/plan.md") && error.contains("line 3"), "{error}");
+        assert!(!world.order.exists());
+        let record_file = world.home.join("tasks").join(&task).join("gate.json");
+        assert!(!record_file.exists());
+        let log = std::fs::read_to_string(world.home.join("daemon.log")).unwrap();
+        assert_eq!(log.matches("gate_plan_unreadable").count(), 1, "{log}");
+        assert!(!log.contains("gate_cannot_start"), "{log}");
+        std::fs::write(&plan, "1. Work\n[x] 1.1 Fix\n    Files: README.md\n").unwrap();
+        git(&tree, &["add", "-f", ".agent/plan.md"]);
+        git(&tree, &["commit", "-qm", "Repair plan"]);
+        let passed = world.agent_in(&tree, &["gate"]).output().unwrap();
+        assert!(passed.status.success(), "{}", stderr(&passed));
+        let record: serde_json::Value = serde_json::from_slice(&std::fs::read(record_file).unwrap()).unwrap();
+        assert_eq!(
+            record["result"]["head"],
+            serde_json::json!(git(&tree, &["rev-parse", "HEAD"]))
+        );
+        assert_eq!(record["result"]["outcome"], serde_json::json!({"kind": "passed"}));
+        assert_eq!(record["tree"], serde_json::json!("clean"));
+    }
+
+    #[test]
     fn two_agent_gate_calls_at_once_run_one_after_the_other_and_both_are_recorded_with_their_commit() {
         let mut world = World::new();
         world.start();

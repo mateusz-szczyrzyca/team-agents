@@ -669,7 +669,13 @@ parser's message, with its line, on the bus for that agent, once for each text o
 again; a text that changes and still does not read is told again; a text that reads clears the record, so a later fault is
 told anew. The record is kept in the daemon's memory only, so the first unreadable checkpoint after a restart tells once
 more. Each message is logged as `plan_unreadable_told` (fields `task`, `error`). A solo task has no bus team and is told
-only at DONE, as before; its unreadable plan is still logged as `checkpoint_failed`.
+at DONE, as before; its unreadable plan is still logged as `checkpoint_failed`.
+
+For every task, including a solo task, `agent gate` also reads the plan before checking git, reusing a result or
+running the command. A parser error refuses the gate with the line and reason and tells the agent to fix the plan
+and run `agent gate` again. The command does not run, no gate result or gate output log is written, and the previous
+result is kept. A missing or readable plan allows the gate to proceed. A file-read failure logs a warning and
+also allows the gate to proceed; only a parser failure refuses it.
 
 At every run's end, the daemon also judges done steps, for every role and outcome. `exists PATH` confirms a file or
 folder inside the worktree; an absent path or a symlink outside it is a mismatch. A command check runs in the
@@ -1695,6 +1701,12 @@ A gate is run with `agent gate`, by an agent in its worktree (the human can run 
 | Command | What it does |
 |---|---|
 | `agent gate [task]` | runs the repository's gate command (`[repos.NAME] gate`) in the task's worktree and says what it said; the task is the one named, or the task of the worktree the command runs in (also from a subdirectory) — outside a worktree, with no task named, it fails at once |
+
+Before checking git or reusing an earlier result, the daemon reads `.agent/plan.md` in the worktree. If it does not
+parse, the gate is refused with the parser's line and reason: fix the plan, then run `agent gate` again. The command
+does not run, no gate result or gate output log is written, and the previous gate result is kept. The daemon logs
+`gate_plan_unreadable` (`warn`, fields `task`, `error`). This applies to every task, including a solo task. A missing
+or readable plan allows the gate to proceed. A failure to read the file also warns and proceeds.
 
 The gates of all the tasks wait in one queue in the daemon and run one at a time on the machine, in the order they were
 asked; the command waits for its turn and then for the gate (at most 16 wait; the next is refused). The command is stopped,

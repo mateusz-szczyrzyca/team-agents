@@ -342,6 +342,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `git_call_failed` | `warn` | A `git` call, worktree operation or branch operation fails or is retried; also a run that starts without the hook that refuses a commit of a frozen test outside a `TEST-FIX:` commit, because its checkout cannot be given hooks (the checks before the review look at its commits instead). |
 | `github_call_failed` | `warn` | A GitHub API call, a publication or a merge fails or is retried, or the home has no GitHub token. |
 | `gate_cannot_start` | `warn` | A gate command cannot start or be recorded. |
+| `gate_plan_unreadable` | `warn` | The worktree plan cannot parse, so the gate is refused before running or recording anything (`task`, `error`); a file-read failure warns and allows the gate to proceed. |
 | `gate_timed_out` | `warn` | A gate command exceeds its timeout and is killed. |
 | `gate_dirty_tree` | `warn` | A gate runs on or leaves a dirty worktree or moves `HEAD`. |
 | `state_save_failed` | `error` | The daemon's state file cannot be saved. |

@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.201.0 · agent-core 0.191.0 · agent-runtime 0.159.0 — 01.12.2026 — PR #492
+
+### Bug fixes
+- [agent] [agent-core] `agent gate` now refuses a task whose `.agent/plan.md` cannot parse, including a solo task, and gives the parser's line and reason. Fix the plan and run the gate again; the previous gate result is kept.
+- [agent-runtime] History version 46 records `gate_plan_unreadable` warnings while preserving existing history. Older daemons refuse the upgraded history.
+
 ## agent 0.200.0 — 01.12.2026 — PR #497
 
 ### Bug fixes

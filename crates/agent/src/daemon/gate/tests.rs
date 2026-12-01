@@ -1777,3 +1777,154 @@ async fn a_failure_after_an_answer_counts_from_one_again() {
     let note = told.lines().last().unwrap();
     assert!(note.ends_with("once the human answers, the next gate runs."), "{told}");
 }
+
+#[tokio::test]
+async fn an_unreadable_plan_refuses_the_gate_without_running_recording_or_forgetting_the_last_gate() {
+    let rig = Rig::new().await;
+    let tree = rig.worktree(1);
+    // Plans are working notes, outside the commit whose gate may be reused.
+    std::fs::write(tree.join(".git/info/exclude"), ".agent/\n").unwrap();
+    let mut service = Service::new(rig.parts());
+    let (passed_job, _answer) = rig.job(1, "true", LONG);
+    let passed = service.execute(&passed_job).await.unwrap();
+    let saved = std::fs::read(rig.record_file(1)).unwrap();
+    let last = service.last.get(&task(1)).unwrap();
+    let last_before = (
+        last.head.clone(),
+        last.command.clone(),
+        last.record.clone(),
+        last.failures,
+    );
+    let next_log = service.next_log.clone();
+    std::fs::create_dir(tree.join(".agent")).unwrap();
+    std::fs::write(
+        tree.join(".agent/plan.md"),
+        "1. Work\n[>] 1.1 Fix\n    Files: /abs/path\n",
+    )
+    .unwrap();
+    // The identical job must be refused even before a passed gate could be reused.
+    let error = service
+        .execute(&passed_job)
+        .await
+        .expect_err("an invalid plan must refuse reuse");
+    let GateError::PlanUnreadable { error: ref parser } = error else {
+        panic!("expected a plan refusal: {error:?}");
+    };
+    assert!(matches!(parser, agent_core::plan::PlanError::BadFile { line, .. } if line.get() == 3));
+    assert_eq!(
+        error.failure().message,
+        format!(
+            "the gate is refused: .agent/plan.md does not read — {parser}. Fix the plan so it parses, then run agent gate again."
+        )
+    );
+    assert_eq!(service.next_log, next_log);
+    assert_eq!(std::fs::read(rig.record_file(1)).unwrap(), saved);
+    let last = service.last.get(&task(1)).unwrap();
+    assert_eq!(
+        (
+            last.head.clone(),
+            last.command.clone(),
+            last.record.clone(),
+            last.failures
+        ),
+        last_before
+    );
+    assert_eq!(passed, rig.saved_record(1));
+
+    let marker = rig.home.root().join("ran");
+    let (job, _answer) = rig.job(1, &format!("touch {marker:?}"), LONG);
+    std::fs::remove_file(rig.record_file(1)).unwrap();
+    let error = service
+        .execute(&job)
+        .await
+        .expect_err("an invalid plan must refuse a new command");
+    assert!(matches!(error, GateError::PlanUnreadable { .. }));
+    assert_eq!(error.failure().kind, FailureKind::Refused);
+    assert!(error.to_string().contains("line 3"), "{error}");
+    assert!(!marker.exists());
+    assert!(!rig.record_file(1).exists());
+    assert_eq!(service.next_log, next_log);
+}
+
+#[tokio::test]
+async fn removing_or_repairing_an_unreadable_plan_allows_the_gate_to_run_and_be_recorded() {
+    for replacement in [None, Some("1. Work\n[x] 1.1 Fix\n    Files: README.md\n")] {
+        let rig = Rig::new().await;
+        let tree = rig.worktree(1);
+        std::fs::write(tree.join(".git/info/exclude"), ".agent/\n").unwrap();
+        std::fs::create_dir(tree.join(".agent")).unwrap();
+        let plan = tree.join(".agent/plan.md");
+        std::fs::write(&plan, "1. Work\n[>] 1.1 Fix\n    Files: /abs/path\n").unwrap();
+        let marker = rig.home.root().join("ran");
+        let mut service = Service::new(rig.parts());
+        let (job, _answer) = rig.job(1, &format!("touch {marker:?}"), LONG);
+        let error = service
+            .execute(&job)
+            .await
+            .expect_err("the broken plan refuses the first gate");
+        assert!(matches!(error, GateError::PlanUnreadable { .. }));
+        match replacement {
+            None => std::fs::remove_file(&plan).unwrap(),
+            Some(text) => std::fs::write(&plan, text).unwrap(),
+        }
+        let record = service.execute(&job).await.unwrap();
+        assert!(marker.exists());
+        assert_eq!(record.result.outcome, GateOutcome::Passed);
+        assert_eq!(record.tree, GateTree::Clean);
+        assert_eq!(rig.saved_record(1), record);
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_plan_file_warns_but_the_gate_still_runs_and_is_recorded() {
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::LogLevel;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let rig = Rig::new().await;
+    let tree = rig.worktree(1);
+    std::fs::write(tree.join(".git/info/exclude"), ".agent/\n").unwrap();
+    // A directory at the plan's path makes reading fail independently of permissions.
+    std::fs::create_dir_all(tree.join(".agent/plan.md")).unwrap();
+    let marker = rig.home.root().join("ran");
+    let (job, answer) = rig.job(1, &format!("touch {marker:?}"), LONG);
+    let db = HistoryDb::open(&rig.home.history_file(), MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(rig.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    let mut service = Service::new(rig.parts()).with_history(started.history.clone());
+
+    tracing::instrument::WithSubscriber::with_subscriber(service.serve(job), dispatch).await;
+    let record = recorded(answer).await;
+    started.writer.close().unwrap();
+
+    assert!(marker.exists());
+    assert_eq!(record.result.outcome, GateOutcome::Passed);
+    assert_eq!(rig.saved_record(1), record);
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let warnings: Vec<_> = logs.iter().filter(|row| row.level() == LogLevel::Warn).collect();
+    assert_eq!(warnings.len(), 1, "{logs:?}");
+    assert_eq!(warnings[0].task(), Some(&task(1)));
+    assert!(
+        warnings[0]
+            .fields()
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap()
+            .contains("plan.md")
+    );
+}
