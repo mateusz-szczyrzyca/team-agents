@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.197.0 · agent-core 0.189.0 · agent-runtime 0.157.0 — 01.12.2026 — PR #492
+## agent 0.198.0 · agent-core 0.190.0 · agent-runtime 0.158.0 — 01.12.2026 — PR #492
 
 ### Bug fixes
 - [agent] [agent-core] `agent gate` now refuses a task whose `.agent/plan.md` cannot parse, including a solo task, and gives the parser's line and reason. Fix the plan and run the gate again; the previous gate result is kept.
