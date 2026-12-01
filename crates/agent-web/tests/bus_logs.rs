@@ -47,7 +47,11 @@ fn home_with(messages: &[String], log: &[String]) -> Result<tempfile::TempDir, B
 
 /// The lines joined with a line break at the end of each.
 fn lines(lines: &[String]) -> String {
-    lines.iter().map(|line| format!("{line}\n")).collect()
+    lines.iter().fold(String::new(), |mut text, line| {
+        text.push_str(line);
+        text.push('\n');
+        text
+    })
 }
 
 /// Serves the router of the home in `directory`, requests `path` from it and returns the status and the body of the
