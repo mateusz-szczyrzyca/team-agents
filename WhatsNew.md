@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.194.0 — 01.12.2026 — PR #503
+
+### Bug fixes
+- [agent-core] A coordinator told that a member reported DONE now merges the member's branch into its own: the team rules no longer read as forbidding it, so the member's item is published instead of the coordinator being sent back with "the branch has no commit of its own".
+
 ## agent 0.203.0 · agent-core 0.193.0 · agent-runtime 0.160.0 — 01.12.2026 — PR #487
 
 ### New features
@@ -18,6 +23,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Configuration
 - [agent-core] changed: `[limits] share_answer_minutes` (default `60`, `0` gives no deadline) is read by the daemon now: the minutes a member has to answer a share, after which the share is reminded (one period) and returned to the holder (two periods).
+
 ## agent-web 0.115.0 — 01.12.2026 — PR #483
 
 ### New features
