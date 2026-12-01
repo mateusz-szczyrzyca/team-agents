@@ -432,6 +432,8 @@ directories and their `HEAD` files; the only git commands are two short ones per
 with a time limit of 30 s, and it never writes in the home.
 The other lists arrive in later items, and so do live views.
 
+The bus logs page (`/bus-logs`) lists the messages of the bus of every team that is not closed, and the agentbus log records (`logs/agentbus.jsonl`), newest first, 200 a page with `?page=<n>` for the older ones. A message is listed under its team; a team filter (`?team=<id>`) keeps only one team, and a log record of no team is listed only without a filter. The page reads `bus/messages.jsonl` and the log copy-read, without the bus lock and without writing. A file that cannot be read, or a line that cannot be decoded, is one error line above the lists; the page itself still answers 200.
+
 Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
 come first inside each group. Closed teams are omitted: every item must be done and every crew task done,
 stopped or failed; an itemless team also needs a reported DONE from its lead. Waiting teams remain visible.
