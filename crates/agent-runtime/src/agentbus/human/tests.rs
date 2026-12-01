@@ -130,3 +130,30 @@ fn the_end_of_a_log_that_does_not_exist_is_zero() {
 
     assert_eq!(log_end(dir.path()).expect("a missing log is empty"), 0);
 }
+
+#[test]
+fn each_message_carries_the_cursor_after_its_own_line() {
+    let first = line(1, "claude-1", "human", "first");
+    let second = line(2, "claude-1", "claude-2", "for an agent");
+    let third = line(3, "claude-2", "human", "third");
+    let dir = bus_with(&[first.clone(), second.clone(), third.clone()]);
+    let after_first = u64::try_from(first.len() + 1).expect("a short line");
+    let after_third = after_first + u64::try_from(second.len() + 1 + third.len() + 1).expect("short lines");
+
+    let read = messages_to_human(dir.path(), 0).expect("the log reads");
+
+    assert_eq!(read.ends, vec![after_first, after_third]);
+}
+
+#[test]
+fn a_log_that_cannot_be_read_is_a_read_error_naming_the_log() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // A directory opens, and reading it fails: the log is there and cannot be read.
+    std::fs::create_dir(dir.path().join(LOG_FILE)).expect("a directory in place of the log");
+
+    let error = messages_to_human(dir.path(), 0).expect_err("a directory is not a log");
+
+    let HumanMessagesError::Read { path, source } = error;
+    assert_eq!(path, dir.path().join(LOG_FILE));
+    assert_eq!(source.kind(), std::io::ErrorKind::IsADirectory);
+}

@@ -27,6 +27,8 @@ pub struct HumanMessage {
 pub struct HumanMessages {
     /// The messages to the human written after the cursor, in the order of the log.
     pub messages: Vec<HumanMessage>,
+    /// For each of the `messages`, the byte after its line: the cursor that keeps it and the ones before it as read.
+    pub ends: Vec<u64>,
     /// The byte after the last complete line read: the cursor of the next look.
     pub cursor: u64,
 }
@@ -63,6 +65,7 @@ pub fn messages_to_human(bus_dir: &Path, cursor: u64) -> Result<HumanMessages, H
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
             return Ok(HumanMessages {
                 messages: Vec::new(),
+                ends: Vec::new(),
                 cursor,
             });
         }
@@ -80,6 +83,7 @@ pub fn messages_to_human(bus_dir: &Path, cursor: u64) -> Result<HumanMessages, H
         );
         return Ok(HumanMessages {
             messages: Vec::new(),
+            ends: Vec::new(),
             cursor: len,
         });
     }
@@ -118,6 +122,7 @@ pub fn messages_to_human(bus_dir: &Path, cursor: u64) -> Result<HumanMessages, H
     }
     Ok(HumanMessages {
         messages,
+        ends: Vec::new(),
         cursor: cursor.saturating_add(consumed),
     })
 }
