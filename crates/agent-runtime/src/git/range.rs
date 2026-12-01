@@ -8,8 +8,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use agent_core::decide::checks::versions::{MANIFEST, package_version};
 use agent_core::decide::checks::{
-    AddedLine, Change, CommitFacts, FileChange, Lines, RoundFacts, UnchangedLine, markers,
+    AddedLine, Change, CommitFacts, CrateVersion, DirVersions, FileChange, Lines, RoundFacts, UnchangedLine, markers,
 };
 use agent_core::repo_path::RepoPath;
 use agent_core::state::CommitId;
@@ -320,6 +321,51 @@ impl Git {
             description: description.to_owned(),
             mode_changed: self.range_mode_changes(base, head).await?,
         })
+    }
+
+    /// The versions of the directories `dirs` at `base` and at `head`, in the order of `dirs`: each from the `[package]`
+    /// of the directory's `Cargo.toml` in that commit, read with `git show`; none where the directory has no such file or
+    /// its manifest declares no version of its own.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when a commit is not in the repository; [`GitError::Run`], [`GitError::OutputTooLong`],
+    /// [`GitError::NotUtf8`] and [`GitError::NotARepoPath`].
+    pub async fn crate_versions(
+        &self,
+        base: &CommitId,
+        head: &CommitId,
+        dirs: &[RepoPath],
+    ) -> Result<Vec<DirVersions>, GitError> {
+        let mut found = Vec::with_capacity(dirs.len());
+        for dir in dirs {
+            found.push(DirVersions {
+                dir: dir.clone(),
+                base: self.version_at(base, dir).await?,
+                head: self.version_at(head, dir).await?,
+            });
+        }
+        Ok(found)
+    }
+
+    /// The version that the `Cargo.toml` of `dir` declares in `commit`; none when the commit has no such file or it
+    /// declares no version of its own.
+    async fn version_at(&self, commit: &CommitId, dir: &RepoPath) -> Result<Option<CrateVersion>, GitError> {
+        let operation = GitOperation::Show;
+        let manifest = RepoPath::try_from(format!("{dir}/{MANIFEST}"))
+            .map_err(|source| GitError::NotARepoPath { operation, source })?;
+        if !self.tracks(&Revision::Commit(commit.clone()), &manifest).await? {
+            return Ok(None);
+        }
+        let object = format!("{commit}:{manifest}");
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[arg("show"), arg("--end-of-options"), arg(&object)],
+            )
+            .await?;
+        let manifest_text = utf8(operation, whole(operation, &captured.stdout, self.limits)?)?;
+        Ok(package_version(&manifest_text))
     }
 
     /// The files whose mode differs between `base` and `head`, by their path at `head`: `--name-status` and `--numstat`

@@ -104,6 +104,18 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
                 .with("edit", short(edit))?,
         ),
         Issue::NoTests => (ChecksPrompt::IssueNoTests, Variables::new()),
+        Issue::VersionNotRaised { dir, base, head } => (
+            ChecksPrompt::IssueVersionNotRaised,
+            Variables::new()
+                .with("dir", dir.as_str())?
+                .with("base", base.to_string())?
+                .with("head", head.to_string())?
+                .with("expected", base.raised().to_string())?,
+        ),
+        Issue::VersionRaisedWithoutChange { dir } => (
+            ChecksPrompt::IssueVersionRaisedWithoutChange,
+            Variables::new().with("dir", dir.as_str())?,
+        ),
         Issue::Marker {
             path,
             marker,

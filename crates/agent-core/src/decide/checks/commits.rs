@@ -58,7 +58,9 @@ pub fn split(issues: Vec<Issue>) -> Findings {
             other @ (Issue::TestChanged { .. }
             | Issue::ProtectedChanged { .. }
             | Issue::NoTests
-            | Issue::Marker { .. }) => found.rest.push(other),
+            | Issue::Marker { .. }
+            | Issue::VersionNotRaised { .. }
+            | Issue::VersionRaisedWithoutChange { .. }) => found.rest.push(other),
         }
     }
     found

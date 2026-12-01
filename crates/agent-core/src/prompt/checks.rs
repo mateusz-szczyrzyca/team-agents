@@ -29,6 +29,10 @@ pub enum ChecksPrompt {
     IssueRedEdited,
     /// The reason: production code changed and no test line was added.
     IssueNoTests,
+    /// The reason: code of a versioned directory changed and its version was not raised by one minor.
+    IssueVersionNotRaised,
+    /// The reason: the version of a directory was raised and nothing but tests changed in it.
+    IssueVersionRaisedWithoutChange,
     /// The reason: added lines skip a test.
     IssueSkipsTest,
     /// The reason: added lines suppress a lint.
@@ -88,6 +92,8 @@ impl ChecksPrompt {
         Self::IssueProtected,
         Self::IssueRedEdited,
         Self::IssueNoTests,
+        Self::IssueVersionNotRaised,
+        Self::IssueVersionRaisedWithoutChange,
         Self::IssueSkipsTest,
         Self::IssueSuppressesLint,
         Self::IssueChecksUnderTest,
@@ -141,6 +147,16 @@ impl ChecksPrompt {
                 &["path", "red", "edit"],
             ),
             Self::IssueNoTests => PromptSpec::new("harness/checks/issue-no-tests.md", Audience::Model, &[]),
+            Self::IssueVersionNotRaised => PromptSpec::new(
+                "harness/checks/issue-version-not-raised.md",
+                Audience::Model,
+                &["dir", "base", "head", "expected"],
+            ),
+            Self::IssueVersionRaisedWithoutChange => PromptSpec::new(
+                "harness/checks/issue-version-raised-without-change.md",
+                Audience::Model,
+                &["dir"],
+            ),
             Self::IssueSkipsTest => PromptSpec::new(
                 "harness/checks/issue-skips-test.md",
                 Audience::Model,
@@ -250,6 +266,8 @@ impl ChecksPrompt {
             | Self::IssueProtected
             | Self::IssueRedEdited
             | Self::IssueNoTests
+            | Self::IssueVersionNotRaised
+            | Self::IssueVersionRaisedWithoutChange
             | Self::IssueSkipsTest
             | Self::IssueSuppressesLint
             | Self::IssueChecksUnderTest

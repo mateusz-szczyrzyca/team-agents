@@ -1593,6 +1593,12 @@ A merge is checked against its first parent, on paths the round itself changes a
 brings no edit of a frozen test of its own; `git merge -s ours` changes nothing. An edit made inside a merge, including a
 conflict resolution that removes a frozen test line, still counts.
 
+With `versioned_dirs = ["crates/*"]` under `[repos.NAME.checks]` the checks also hold the round to the version rule: a round that
+changes the code of a versioned crate (any file of its directory that is no test and not its `Cargo.toml`) has to raise its
+`version` by one minor — `0.5.3` becomes `0.6.0` — and a round that raises a version changes something else in the crate. The
+round goes back to the team with the directory, the version at the merge base and the version expected, like any other issue
+the team can fix. The key is empty by default and the rule is then off.
+
 A round that changes code without adding tests, or adds a skipped test, a lint suppression or code that asks whether it
 runs under test goes back to the team with the reasons, `[review] check_passes` times (2), and then you are asked. If a check also finds changes that only you may allow, you are asked about those
 changes first, before the team starts its next pass. After your answer, the remaining findings go back to the team;
