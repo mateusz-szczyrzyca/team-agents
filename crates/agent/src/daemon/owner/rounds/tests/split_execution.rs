@@ -1493,7 +1493,7 @@ async fn split_part_with_handed_over_prior_member_opens_for_lead() {
             .owe_lead(
                 &tasks[1],
                 agent_core::decide::ladder::Trouble::NoStatus,
-                "2026-12-01T00:00:00Z".parse().unwrap(),
+                agent_core::state::Timestamp::now(rig.clock_of()).unwrap(),
             )
             .unwrap();
         std::fs::write(rig.home.state_file(), serde_json::to_string_pretty(&state).unwrap()).unwrap();
