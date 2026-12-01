@@ -450,3 +450,7 @@ that were shown to the agent. These events are recorded in both the daemon's std
 | Event | Level | Meaning |
 |---|---|---|
 | `shift_no_free_agent` | `info` | A lead task reached its shift boundary but no eligible replacement agent was free; logged once per shift with `task`, `holder` and `worked_minutes`. |
+| `share_given` | `info` | A free member of a team was given a share of an item (`<item>#<n>`, a part of the item's work): it answers in its share file, and the holder is told. Fields: `team`, `share`, `item`, `member`, `task`. |
+| `share_reminded` | `info` | A member that holds a share was reminded once to answer it, one share answer period after the hand-out. Fields: `team`, `share`, `task`. |
+| `share_returned` | `warn` | A share went back to the holder of its item, for one of three reasons given in `why`: no member was free within one share answer period, its member did not answer within two, or its member failed or stopped. Fields: `team`, `share`, `why`. |
+| `share_dropped` | `info` | A waiting share was dropped because its item left the phases that take shares (it went to review or was done). Fields: `team`, `share`. |

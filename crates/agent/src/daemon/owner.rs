@@ -61,6 +61,7 @@ mod round_limit;
 mod round_state;
 mod rounds;
 mod session_account;
+mod shares;
 mod shift;
 #[cfg(test)]
 mod shutdown_tests;
@@ -497,6 +498,14 @@ pub(crate) enum OwnerError {
     Bus {
         /// What the bus said.
         source: AgentBusError,
+    },
+    /// The state refused a change of a share that the team look had decided.
+    #[error("cannot change a share of team {team}")]
+    Share {
+        /// The team.
+        team: TeamId,
+        /// Why the state refused the change.
+        source: agent_core::state::ShareError,
     },
 }
 
