@@ -19,6 +19,7 @@ use agent_core::state::{Crew, Member, MergeMode, State, TaskListText, TaskRef, T
 use agent_core::status::TaskStatus;
 
 use super::super::fixture::{Daemon, pair_state};
+use super::super::plan_told::PlanTextDigest;
 use super::super::start::work_branch;
 use crate::fixtures::{at, member, normal, repo, task, team_id};
 
@@ -908,6 +909,36 @@ async fn removal_discards_task_caches_and_preserves_the_other_teams_entries() {
         owner.deferred_targets.keys().cloned().collect::<BTreeSet<_>>(),
         retained
     );
+}
+
+#[tokio::test]
+async fn removal_drops_what_was_told_about_the_unreadable_plans_of_its_tasks_only() {
+    let state = two_teams();
+    let daemon = Daemon::new(&state, None);
+    let checkout = checkout();
+    make_team_files(&daemon, checkout.path(), &state, 1);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let digest = PlanTextDigest::of("a plan that does not read");
+    for number in 1..=4 {
+        owner.checkpoints.plan_told.remember(&task(number), digest);
+    }
+
+    owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    let told: Vec<bool> = (1..=4)
+        .map(|number| owner.checkpoints.plan_told.is_told(&task(number), digest))
+        .collect();
+    assert_eq!(told, vec![false, false, true, true]);
 }
 
 #[tokio::test]

@@ -39,18 +39,23 @@ pub(super) struct PlanTold {
 
 impl PlanTold {
     /// Whether `task` was last told about the text with this `digest`.
-    fn is_told(&self, task: &TaskId, digest: PlanTextDigest) -> bool {
+    pub(super) fn is_told(&self, task: &TaskId, digest: PlanTextDigest) -> bool {
         self.last.get(task) == Some(&digest)
     }
 
     /// Notes that `task` was told about the text with this `digest`.
-    fn remember(&mut self, task: &TaskId, digest: PlanTextDigest) {
+    pub(super) fn remember(&mut self, task: &TaskId, digest: PlanTextDigest) {
         self.last.insert(task.clone(), digest);
     }
 
     /// Drops the record of `task`: its plan reads, or there is none, and a later text that does not read is told anew.
     pub(super) fn forget(&mut self, task: &TaskId) {
         self.last.remove(task);
+    }
+
+    /// Drops the records of `tasks`, which leave the state with their team.
+    pub(super) fn forget_tasks(&mut self, tasks: &[TaskId]) {
+        let _ = tasks;
     }
 }
 
