@@ -9,13 +9,18 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-web 0.114.0 — 01.12.2026 — PR #483
+## agent-web 0.115.0 — 01.12.2026 — PR #483
 
 ### New features
 - [agent-web] The dashboard has a Models page (`/models`) listing every configured agent and investigator, the ones running now first, with CLI, model, tier, account, the task each works on now and its account's limits line. `/model/<name>` shows one agent's configuration without its arguments or any environment value, its account, its shifts and its last 20 tasks. An unknown name is a 404.
 - [agent-web] The questions page `/questions` lists the questions files of the teams: unanswered ones first, newest first, then the answered ones. A file shows its task, team, number, time and status, and its text, open when it is unanswered.
 - [agent-web] The Questions entry of the menu has a red badge with the number of unanswered questions files; it is hidden at zero and is read when a page loads; it will update on its own when the live stream of a later item arrives.
 - [agent-web] `/demon-logs` shows the daemon's log records, newest first, 200 a page; `?level=warn` or `?level=info` keeps that level and up, `?q=<text>` keeps the records whose message, event, module, team or task contain the text, ignoring case. Each level has its colour, and the first page refreshes on every tick.
+
+## agent 0.199.0 — 01.12.2026 — PR #496
+
+### Bug fixes
+- [agent] A daemon start no longer logs a false `bus_down` warning for every open solo team.
 
 ## agent 0.198.0 · agent-core 0.190.0 · agent-runtime 0.158.0 — 01.12.2026 — PR #495
 
@@ -24,6 +29,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
   longer told to use a version `main` has: the version is raised from the newer of the branch's starting point and
   `main`'s tip (`main` at `0.6.0` → the round needs `0.7.0`).
 
+## agent-web 0.114.0 — 01.12.2026 — PR #493
+
+### New features
+- [agent-web] The dashboard has a page `/worktrees`: every worktree under the worktrees directory and every worktree the state names, with its task, agent, team, branch, last commit, last change, size on disk and whether the task is closed. A directory no task names is marked `orphan`. Running tasks come first.
+- [agent-web] Sizes and times on `/worktrees` are measured in the background, one directory after another and at most every five minutes, and cached; the page shows the cached size and its age, `measuring` until the first measurement is there, and the kind of failure when a measurement fails. A file that disappears during a measurement is not counted, and git has a time limit of 30 s.
 
 ## agent-runtime 0.157.0 · agent-web 0.113.0 — 01.12.2026 — PR #486
 

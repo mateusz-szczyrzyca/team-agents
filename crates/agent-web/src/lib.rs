@@ -19,3 +19,4 @@ mod state_view;
 mod tasks;
 mod teams;
 mod when;
+mod worktrees;

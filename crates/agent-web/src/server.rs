@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_runtime::settings::{Settings, SettingsError};
@@ -22,6 +23,7 @@ use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_p
 use crate::state_view::read_state;
 use crate::tasks;
 use crate::teams;
+use crate::worktrees;
 use agent_core::local_time::Zone;
 
 /// Why the dashboard could not start or continue serving.
@@ -108,6 +110,7 @@ pub fn router_with_home(home: Home) -> Router {
 /// Builds the dashboard routes that read the state of `home` and show the models' times in `zone`; nothing is written
 /// to it.
 pub fn router_for(home: Home, zone: Zone) -> Router {
+    let worktree_sizes = Arc::new(worktrees::SizeCache::default());
     Router::new()
         .route("/", get(current_teams_page))
         .route("/fragment/current-teams", get(current_teams_fragment))
@@ -123,6 +126,10 @@ pub fn router_for(home: Home, zone: Zone) -> Router {
         .route("/task/{id}", get(task_route))
         .route("/demon-logs", get(daemon_logs_route))
         .route("/fragment/daemon-logs", get(daemon_logs_fragment))
+        .route(
+            "/worktrees",
+            get(move |State(home): State<Home>| worktrees_route(home, Arc::clone(&worktree_sizes))),
+        )
         .with_state(home.clone())
         .merge(models_routes(Dashboard { home, zone }))
         .fallback(async || not_found())
@@ -280,6 +287,29 @@ fn before_sequence(query: Option<&str>) -> Result<Option<u64>, QueryError> {
         .parse::<u64>()
         .map(Some)
         .map_err(|source| QueryError::BadCursor { source })
+}
+
+/// The worktrees page: the directories under the worktrees directory and the worktrees the state names. The sizes
+/// and times come from the cache, which measures the due directories in the background.
+async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Response {
+    let state = match read_state(&home).await {
+        Ok(state) => state,
+        Err(error) => return unavailable(&error),
+    };
+    let scan_home = home.clone();
+    // The directories are read off the async runtime, with the branch of each read from its `HEAD` file.
+    let disk = match tokio::task::spawn_blocking(move || worktrees::on_disk(&scan_home)).await {
+        Ok(Ok(disk)) => disk,
+        Ok(Err(error)) => return unavailable(&error),
+        Err(error) => return unavailable(&error),
+    };
+    let now = std::time::Instant::now();
+    let paths: Vec<_> = disk.iter().map(|checkout| checkout.path.clone()).collect();
+    worktrees::refresh(&sizes, &paths, now);
+    let listing = worktrees::listing(&home, worktrees::named(&state), disk, &sizes);
+    page_response(StatusCode::OK, |html| {
+        html.trusted(&worktrees::markup(&listing, machine_zone(), page_clock(), now));
+    })
 }
 
 /// A page of the dashboard in the layout, answered with `status`.

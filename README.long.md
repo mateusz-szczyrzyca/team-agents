@@ -418,6 +418,17 @@ and its status; its text is shown as preformatted text, open for an unanswered f
 A file is answered when its last line is the `**ANSWERED**` marker the daemon reads; a file that cannot be read or
 is over the size limit is shown as unreadable, and the state decides its status. The Questions entry of the menu
 has a red badge with the number of unanswered files; it is hidden at zero and is read when a page loads; it will reload on each state change when the live stream of a later item exists.
+`/worktrees` lists every worktree: each directory under `AGENTS_HOME/worktrees/` and each worktree the state names. A row gives
+the path, the task (`/task/<id>`), the agent (`/model/<name>`), the team, the branch checked out, the time of the last commit,
+the time of the newest file change, the size on disk, and whether the task is closed. A directory that no task names is
+marked `orphan`; a named worktree with no directory says `not on disk`. Running tasks come first, then the newest activity.
+Sizes and times are measured in the background, one worktree after another, at most every five minutes, and kept in
+memory: the page shows the cached size and how long ago it was measured, `measuring` until the first measurement is
+there, and the kind of failure (`cannot be measured: git took too long`, with no path) when one fails. A file that
+disappears while a tree is measured is not counted. The branch is `detached` for a checked-out commit, `none` for a
+directory that is no checkout and `unreadable: <reason>` when its `HEAD` cannot be read. The page reads the
+directories and their `HEAD` files; the only git commands are two short ones per measurement for the commit time, each
+with a time limit of 30 s, and it never writes in the home.
 The other lists arrive in later items, and so do live views.
 
 Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
