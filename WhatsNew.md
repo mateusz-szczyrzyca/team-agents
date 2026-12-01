@@ -170,14 +170,6 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Bug fixes
 - [agent-core] An agent's plan prompt now says that `Check: exists PATH` takes a path from the repository's root. Agents wrote absolute paths there, and the daemon could not read their plan for the rest of the round.
 
-## agent-web 0.111.0 — 30.11.2026 — PR #464
-
-### New features
-- [agent-web] The dashboard has a Models page (`/models`) listing every configured agent and investigator, the ones running now first, with CLI, model, tier, account, the task each works on now and its account's limits line (both windows). Each name opens `/model/<name>`: its configuration (the names of its account's variables, never their values and never its `args`), its account with `max_runs`, `hold_at`, the live readings, any hold or pause, its shifts worked, its current and last 20 tasks and any refusal by its provider.
-
-### Enhancements
-- [agent-web] The dashboard shows its times in the machine's time zone.
-
 ## agent-web 0.110.0 — 30.11.2026 — PR #451
 
 ### Enhancements
