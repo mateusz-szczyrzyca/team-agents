@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use agent_core::config::{AccountName, Config};
+use agent_core::decide::account_hold::{Hold, held_accounts, held_until};
 use agent_core::decide::account_slot::{AccountSlot, slot_of};
 use agent_core::decide::limit::Limit;
 use agent_core::decide::slot::runs_going;
@@ -130,17 +131,21 @@ const fn window_label(window: LimitWindow) -> &'static str {
 fn window_text(kept: &KeptReading, now: Timestamp, zone: Zone) -> String {
     let reading = kept.reading();
     let label = window_label(reading.window());
-    let resets = reading.resets_at();
-    let resets = if resets.as_utc() - now.as_utc() < SAME_DAY {
-        zone.clock_minute(resets)
-    } else {
-        zone.stamp_minute(resets)
-    };
+    let resets = reset_text(reading.resets_at(), now, zone);
     let used = reading.used() * 100.0;
     format!(
         "{label} {used:.0}% (resets {resets}, read {})",
         age_text(kept.read_at(), now)
     )
+}
+
+/// When `at` comes, in the local time `zone` gives: the time of day within a day of `now`, the date with it further away.
+fn reset_text(at: Timestamp, now: Timestamp, zone: Zone) -> String {
+    if at.as_utc() - now.as_utc() < SAME_DAY {
+        zone.clock_minute(at)
+    } else {
+        zone.stamp_minute(at)
+    }
 }
 
 /// How long before `now` a reading was read: `just now` under a minute — and for a clock that went back —, then whole
@@ -173,13 +178,36 @@ pub(crate) enum AccountWait {
 /// in the local time `zone` gives.
 #[must_use]
 pub(crate) fn holds(
-    _config: &Config,
-    _state: &State,
-    _now: Timestamp,
-    _zone: Zone,
-    _teams: &[TeamSummary],
+    config: &Config,
+    state: &State,
+    now: Timestamp,
+    zone: Zone,
+    teams: &[TeamSummary],
 ) -> BTreeMap<TaskId, String> {
-    BTreeMap::new()
+    let held = held_until(state, config, now);
+    if held.is_empty() {
+        return BTreeMap::new();
+    }
+    // The window is told when a kept reading holds the account; a hold recorded alone does not say which one it was.
+    let windows = held_accounts(state, config, now);
+    teams
+        .iter()
+        .flat_map(|team| &team.members)
+        .filter(|member| member.status == TaskStatus::Queued)
+        .filter_map(|member| {
+            let account = config.account_of(&member.agent.agent_name())?;
+            let until = *held.get(account)?;
+            let window = match windows.get(account) {
+                Some(Hold::Held { window, .. }) => format!(" {}", window_label(*window)),
+                Some(Hold::Open) | None => String::new(),
+            };
+            let said = format!(
+                "paused due to {account}'s{window} hold until {}",
+                reset_text(until, now, zone)
+            );
+            Some((member.task.clone(), said))
+        })
+        .collect()
 }
 
 /// What each queued task of `teams` whose account has its `max_runs` going says of it, by task, as the runs of `state`
