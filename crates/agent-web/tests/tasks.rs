@@ -4,6 +4,7 @@
 use std::error::Error;
 use std::path::Path;
 use std::str::FromStr;
+use std::time::{Duration, UNIX_EPOCH};
 
 use agent_core::config::AbsolutePath;
 use agent_core::history::{AgentIdentity, MaxTextBytes, Record, RunStart, RunWhy};
@@ -310,5 +311,182 @@ async fn a_malformed_before_cursor_is_400_and_a_valid_one_is_200() -> Result<(),
     }
     let (status, _) = get_in(directory.path(), &format!("/task/{RUNNING}?before=5")).await?;
     assert_eq!(status, StatusCode::OK, "a sequence is a valid cursor");
+    Ok(())
+}
+
+/// The fixture's teams with the reviewer of the open team that is an investigator by its explicit role.
+const INVESTIGATOR_FIXTURE: &str = include_str!("fixtures/state-investigator.json");
+
+/// The state of the closed-team rule: a waiting team, which is open, and a team whose items are all done, which is
+/// closed.
+const CLOSED_FIXTURE: &str = include_str!("../src/closed/fixture.json");
+
+/// The team of [`CLOSED_FIXTURE`] that is waiting for a message, so it is open.
+const WAITING_TEAM: &str = "team-20261120-100000-w001";
+
+/// The team of [`CLOSED_FIXTURE`] whose items are all done and whose members are at rest, so it is closed.
+const CLOSED_TEAM: &str = "team-20261120-100100-d002";
+
+/// The reviewer of the open team that is running, with no explicit role.
+const RUNNING_REVIEWER: &str = "task-20261111-193008-k3x9";
+
+/// The reviewer of the open team with the explicit role investigator in [`INVESTIGATOR_FIXTURE`].
+const INVESTIGATOR_REVIEWER: &str = "task-20261111-193007-k3x9";
+
+/// 2026-11-20T12:00:00Z in seconds since the Unix epoch; noon keeps its day in every zone within 12 hours.
+const NOV_20_NOON: u64 = 1_795_176_000;
+
+/// 2026-11-21T12:00:00Z in seconds since the Unix epoch.
+const NOV_21_NOON: u64 = 1_795_262_400;
+
+/// Writes an output file of a run of `task` in `root` and sets its modification time to `seconds` after the epoch:
+/// the output is what the last activity of a task is read from.
+fn write_output(root: &Path, task: &str, seconds: u64) -> Result<(), Box<dyn Error>> {
+    let home = Home::new(&AbsolutePath::from_str(
+        root.to_str().ok_or("temporary path is not UTF-8")?,
+    )?);
+    let run = home.runs_dir(&TaskId::from_str(task)?).join("run-20261111-193001-r7q2");
+    std::fs::create_dir_all(&run)?;
+    let output = run.join("out.jsonl");
+    std::fs::write(&output, "{}\n")?;
+    std::fs::File::options()
+        .write(true)
+        .open(&output)?
+        .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))?;
+    Ok(())
+}
+
+/// The row of `task` in the list: from its `data-task` attribute to the end of its row.
+fn row_of<'a>(body: &'a str, task: &str) -> &'a str {
+    let start = body.find(&format!("data-task=\"{task}\"")).unwrap_or(body.len());
+    let end = body[start..].find("</tr>").map_or(body.len(), |offset| start + offset);
+    &body[start..end]
+}
+
+#[tokio::test]
+async fn a_task_row_shows_when_its_output_last_changed_not_when_its_run_started() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    write_output(directory.path(), RUNNING, NOV_20_NOON)?;
+
+    let (status, body) = get_in(directory.path(), "/tasks").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    let row = row_of(&body, RUNNING);
+    assert!(
+        row.contains("2026-11-20"),
+        "the last activity is the last output change: {row}"
+    );
+    assert!(
+        !row.contains("2026-11-11"),
+        "the start of the run is not the last activity: {row}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_running_tasks_are_sorted_by_their_last_output_newest_first() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    write_output(directory.path(), RUNNING, NOV_20_NOON)?;
+    write_output(directory.path(), RUNNING_REVIEWER, NOV_21_NOON)?;
+
+    let (_, body) = get_in(directory.path(), "/tasks").await?;
+
+    let listed = values(&body, "data-task");
+    let position = |task: &str| listed.iter().position(|found| *found == task);
+    assert!(
+        position(RUNNING_REVIEWER) < position(RUNNING),
+        "the newer output comes first in its group"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_output_that_cannot_be_read_shows_unknown_and_no_path() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    let home = Home::new(&AbsolutePath::from_str(
+        directory.path().to_str().ok_or("temporary path is not UTF-8")?,
+    )?);
+    // The directory of the runs of the coordinator's task is a file: its output cannot be listed.
+    let runs = home.runs_dir(&TaskId::from_str(COORDINATOR)?);
+    std::fs::create_dir_all(runs.parent().ok_or("task directory missing")?)?;
+    std::fs::write(&runs, "not a directory")?;
+
+    let (status, body) = get_in(directory.path(), "/tasks").await?;
+
+    assert_eq!(status, StatusCode::OK, "an unreadable output does not fail the page");
+    let row = row_of(&body, COORDINATOR);
+    assert!(row.contains(">unknown</td>"), "the last activity is unknown: {row}");
+    let root = directory.path().to_str().ok_or("temporary path is not UTF-8")?;
+    assert!(!body.contains(root), "the page does not name the path of the home");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reviewer_keeps_its_explicit_role_and_a_plain_one_is_a_reviewer() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(INVESTIGATOR_FIXTURE)?;
+
+    let (_, body) = get_in(directory.path(), "/tasks").await?;
+
+    assert!(
+        row_of(&body, INVESTIGATOR_REVIEWER).contains("data-label=\"Role\">investigator</td>"),
+        "a reviewer whose role is investigator is labelled investigator"
+    );
+    assert!(
+        row_of(&body, RUNNING_REVIEWER).contains("data-label=\"Role\">reviewer</td>"),
+        "a reviewer without an explicit role is labelled reviewer"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_tasks_of_a_closed_team_are_not_listed() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(CLOSED_FIXTURE)?;
+    let state = agent_core::state::State::from_json(CLOSED_FIXTURE)?;
+    let waiting = state
+        .team(&TeamId::from_str(WAITING_TEAM)?)
+        .ok_or("waiting team missing")?;
+    let closed = state
+        .team(&TeamId::from_str(CLOSED_TEAM)?)
+        .ok_or("closed team missing")?;
+    let open_task = waiting
+        .crew()
+        .roster()
+        .first()
+        .map(|(_, member)| member.task().clone())
+        .ok_or("no open task")?;
+    let closed_task = closed
+        .crew()
+        .roster()
+        .first()
+        .map(|(_, member)| member.task().clone())
+        .ok_or("no closed task")?;
+
+    let (status, body) = get_in(directory.path(), "/tasks").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(open_task.as_str()), "a task of an open team is listed");
+    assert!(
+        !body.contains(closed_task.as_str()),
+        "a task of a closed team is not listed"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_facts_of_a_task_show_the_worktree_of_its_newest_run() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    {
+        let mut db = history(directory.path())?;
+        write_run(&mut db, 60, RUNNING, "the first run")?;
+        write_run(&mut db, 120, RUNNING, "the newest run")?;
+    }
+
+    let (status, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains("<dt>Worktree</dt><dd>/home/dev/agents-test/worktrees/codex-1</dd>"),
+        "the worktree of the task is shown as a fact"
+    );
     Ok(())
 }
