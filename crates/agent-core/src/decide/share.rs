@@ -82,12 +82,8 @@ pub fn share_steps(team: &Team, refused: &[AgentName], period: Option<Minutes>, 
                     continue;
                 }
 
-                let elapsed = now.as_utc() - since.as_utc();
-                let elapsed_secs = elapsed.whole_seconds();
-                let timed_out = period.is_some_and(|p| {
-                    let period_secs = i64::try_from(p.as_duration().as_secs()).unwrap_or(i64::MAX);
-                    elapsed_secs >= period_secs
-                });
+                let elapsed_secs = (now.as_utc() - since.as_utc()).whole_seconds();
+                let timed_out = period.is_some_and(|p| elapsed_secs >= period_seconds(p));
 
                 // 5. Waiting for at least one period -> Return { NoFreeMember }.
                 if timed_out {
@@ -126,19 +122,17 @@ pub fn share_steps(team: &Team, refused: &[AgentName], period: Option<Minutes>, 
                     continue;
                 }
 
-                let elapsed = now.as_utc() - at.as_utc();
-                let elapsed_secs = elapsed.whole_seconds();
                 if let Some(p) = period {
-                    let period_secs = i64::try_from(p.as_duration().as_secs()).unwrap_or(i64::MAX);
-                    let two_periods = period_secs.saturating_mul(2);
+                    let elapsed_secs = (now.as_utc() - at.as_utc()).whole_seconds();
+                    let one_period = period_seconds(p);
 
                     // 4. Given for at least two periods -> Return { NotAnswered }; at least one period and not reminded -> Remind.
-                    if elapsed_secs >= two_periods {
+                    if elapsed_secs >= one_period.saturating_mul(2) {
                         steps.push(ShareStep::Return {
                             id: share.id(),
                             why: ReturnReason::NotAnswered,
                         });
-                    } else if elapsed_secs >= period_secs && !reminded {
+                    } else if elapsed_secs >= one_period && !reminded {
                         steps.push(ShareStep::Remind { id: share.id() });
                     }
                 }
@@ -148,6 +142,12 @@ pub fn share_steps(team: &Team, refused: &[AgentName], period: Option<Minutes>, 
     }
 
     steps
+}
+
+/// The length of share answer period `period` in whole seconds. A period of whole minutes cannot overflow `i64`
+/// seconds, so the saturating fallback is never taken in practice; it only keeps the conversion total.
+fn period_seconds(period: Minutes) -> i64 {
+    i64::try_from(period.as_duration().as_secs()).unwrap_or(i64::MAX)
 }
 
 /// Whether `member` is free to take work: its status is [`TaskStatus::Queued`] or [`TaskStatus::Waiting`],
@@ -161,7 +161,7 @@ pub fn is_free_member(member: &Member, team: &Team, refused: &[AgentName]) -> bo
 
 /// Whether an agent with `name` is the assignee of an item in progress or being fixed.
 #[must_use]
-pub fn is_busy_with_item(name: &str, items: &[ItemProgress]) -> bool {
+fn is_busy_with_item(name: &str, items: &[ItemProgress]) -> bool {
     items.iter().any(|item| match item.phase() {
         ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. } => assignee.as_str() == name,
         ItemPhase::Pending | ItemPhase::InReview { .. } | ItemPhase::Approved { .. } | ItemPhase::Done { .. } => false,
@@ -170,7 +170,7 @@ pub fn is_busy_with_item(name: &str, items: &[ItemProgress]) -> bool {
 
 /// Whether member `name` holds an open share (in state [`ShareState::Given`]).
 #[must_use]
-pub fn has_open_share(name: &str, shares: &[ShareRecord]) -> bool {
+fn has_open_share(name: &str, shares: &[ShareRecord]) -> bool {
     shares.iter().any(|share| match share.state() {
         ShareState::Given { to, .. } => to.as_str() == name,
         ShareState::Waiting { .. }
