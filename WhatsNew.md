@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.192.0 · agent-core 0.182.0 · agent-runtime 0.151.0 — 01.12.2026 — PR #470
+## agent 0.192.0 · agent-core 0.182.0 · agent-runtime 0.151.0 — 01.12.2026 — PR #472
 
 ### Bug fixes
 - [agent] [agent-core] [agent-runtime] A team on a task list without items that says DONE with commits on its lead's branch no longer closes in silence: the human gets a notification naming the branch and the number of commits, and the log has an `itemless_work_unpublished` record. The branch and the lead's worktree are kept; such work is still not published as a pull request.
