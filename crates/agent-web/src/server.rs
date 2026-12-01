@@ -13,7 +13,9 @@ use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::get;
 
 use crate::clock::{machine_zone, page_clock};
+use crate::facts::Facts;
 use crate::html::{Html, Markup};
+use crate::models;
 use crate::rounds::story::{StoryError, story_of};
 use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_page_linked};
 use crate::state_view::read_state;
@@ -105,6 +107,8 @@ pub fn router_with_home(home: Home) -> Router {
         .route("/team/{id}", get(team_route))
         .route("/rounds", get(rounds_route))
         .route("/round/{id}", get(round_route))
+        .route("/models", get(models_route))
+        .route("/model/{name}", get(model_route))
         .fallback(async || not_found())
         .with_state(home)
 }
@@ -230,6 +234,25 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
             (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
         }
         None => not_found(),
+    }
+}
+
+/// The models page: every configured agent and investigator, the running ones first.
+async fn models_route(State(home): State<Home>) -> Response {
+    match Facts::load(&home, machine_zone()).await {
+        Ok(facts) => (StatusCode::OK, ResponseHtml(layout_with(&models::models_page(&facts).finish()))).into_response(),
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// One model: its configuration, account and tasks, or the 404 page when the configuration has no agent with the name.
+async fn model_route(State(home): State<Home>, Path(name): Path<String>) -> Response {
+    match Facts::load(&home, machine_zone()).await {
+        Ok(facts) => match models::model_page(&facts, &name) {
+            Some(page) => (StatusCode::OK, ResponseHtml(layout_with(&page.finish()))).into_response(),
+            None => not_found(),
+        },
+        Err(error) => unavailable(&error),
     }
 }
 

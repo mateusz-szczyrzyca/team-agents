@@ -84,7 +84,10 @@ main {
     overflow-wrap: anywhere;
 }
 table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: .65rem; border-bottom: 1px solid var(--border); }
+th, td { text-align: left; padding: .65rem; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: .35rem .75rem; }
+dt { font-weight: 650; }
+dd { margin: 0; overflow-wrap: anywhere; }
 @media (min-width: 1024px) {
     body { display: grid; grid-template-columns: var(--menu-width) minmax(0, 1fr); }
     #top-bar, #menu-toggle { display: none; }
