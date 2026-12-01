@@ -539,6 +539,7 @@ impl Owner {
             self.requeue_underqualified(team, &mut look)?;
             self.pull_requests(team, &mut look).await?;
             self.assign_items(team, &mut look).await?;
+            self.look_at_shares(team, &mut look).await?;
             self.refresh_tier_waits(team, &mut look)?;
             self.ask_tier_waits(team).await?;
             self.settle_worker_results(team).await?;

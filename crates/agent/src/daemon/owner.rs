@@ -60,6 +60,7 @@ mod round_limit;
 mod round_state;
 mod rounds;
 mod session_account;
+mod shares;
 mod shift;
 #[cfg(test)]
 mod shutdown_tests;
