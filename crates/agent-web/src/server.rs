@@ -2,9 +2,8 @@
 
 use std::net::SocketAddr;
 use std::str::FromStr;
-use std::sync::Arc;
 
-use agent_core::ids::{RoundId, TeamId};
+use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
 use axum::Router;
@@ -18,6 +17,7 @@ use crate::html::{Html, Markup};
 use crate::rounds::story::{StoryError, story_of};
 use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_page_linked};
 use crate::state_view::read_state;
+use crate::tasks;
 use crate::teams;
 
 /// Why the dashboard could not start or continue serving.
@@ -98,19 +98,17 @@ const ICONS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" hidden>
 
 /// Builds the dashboard routes that read the state of `home`; nothing is written to it.
 pub fn router_with_home(home: Home) -> Router {
-    let worktree_sizes = Arc::new(crate::worktrees::SizeCache::default());
     Router::new()
         .route("/", get(current_teams_page))
         .route("/fragment/current-teams", get(current_teams_fragment))
+        .route("/fragment/current-actions", get(current_actions_fragment))
         .route("/static/{file}", get(async |path| static_file(path)))
         .route("/teams", get(teams_route))
         .route("/team/{id}", get(team_route))
         .route("/rounds", get(rounds_route))
         .route("/round/{id}", get(round_route))
-        .route(
-            "/worktrees",
-            get(move |State(home): State<Home>| worktrees_route(home, Arc::clone(&worktree_sizes))),
-        )
+        .route("/tasks", get(tasks_route))
+        .route("/task/{id}", get(task_route))
         .fallback(async || not_found())
         .with_state(home)
 }
@@ -120,8 +118,10 @@ async fn current_teams_page(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => {
             let block = crate::current_teams::block(&home, &state).await;
+            let actions = crate::current_actions::block(&home, &state).await;
             page_response(StatusCode::OK, |html| {
                 html.trusted(&block);
+                html.trusted(&actions);
             })
         }
         Err(error) => unavailable(&error),
@@ -132,6 +132,14 @@ async fn current_teams_page(State(home): State<Home>) -> Response {
 async fn current_teams_fragment(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => ResponseHtml(crate::current_teams::block(&home, &state).await.into_string()).into_response(),
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// Only the actions block is returned to htmx, retaining its refresh attributes after replacement.
+async fn current_actions_fragment(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => ResponseHtml(crate::current_actions::block(&home, &state).await.into_string()).into_response(),
         Err(error) => unavailable(&error),
     }
 }
@@ -169,47 +177,77 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
     }
 }
 
-/// The worktrees page: the directories under the worktrees directory and the worktrees the state names. The sizes
-/// and times come from the cache, which measures the due directories in the background.
-async fn worktrees_route(home: Home, sizes: Arc<crate::worktrees::SizeCache>) -> Response {
+/// The list of the tasks of the teams that are not closed, in the state of `home`.
+async fn tasks_route(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => {
+            let activity = tasks::task_activity(&home, &state).await;
+            page_response(StatusCode::OK, |html| {
+                html.trusted(&tasks::tasks_markup(&state, machine_zone(), page_clock(), &activity));
+            })
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// One task of the state of `home` with its run records from the page `?before=<seq>`; 404 for an unknown task.
+async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(query): RawQuery) -> Response {
+    let Ok(id) = TaskId::from_str(&id) else {
+        return not_found();
+    };
+    let before = match before_sequence(query.as_deref()) {
+        Ok(before) => before,
+        Err(error) => {
+            return page_response(StatusCode::BAD_REQUEST, |html| {
+                html.raw("<p>").text(&error.to_string()).raw("</p>");
+            });
+        }
+    };
     let state = match read_state(&home).await {
         Ok(state) => state,
         Err(error) => return unavailable(&error),
     };
-    let named = crate::worktrees::named(&state);
-    let scan_home = home.clone();
-    // The directory is read off the async runtime, with the branch of each directory read from its `HEAD` file.
-    let scan = tokio::task::spawn_blocking(move || {
-        let disk = crate::worktrees::on_disk(&scan_home)?;
-        let branches = disk
-            .iter()
-            .map(|path| (path.clone(), crate::worktrees::branch_text(path)))
-            .collect();
-        Ok::<_, std::io::Error>((disk, branches))
-    })
-    .await;
-    let (disk, branches) = match scan {
-        Ok(Ok(scan)) => scan,
-        Ok(Err(error)) => return unavailable(&error),
+    let Some(found) = state.find_task(&id) else {
+        return not_found();
+    };
+    let history = match tasks::task_history(&home, &id, before).await {
+        Ok(history) => history,
         Err(error) => return unavailable(&error),
     };
-    let now = std::time::Instant::now();
-    crate::worktrees::refresh(&sizes, &disk, now);
-    let mut rows = crate::worktrees::rows(named.clone(), disk.clone());
-    for row in &mut rows {
-        row.measured = sizes.get(&row.path);
+    let plan = crate::current_teams::task_plan(&home, found.team, &id).await;
+    match tasks::task_markup(&state, &id, machine_zone(), page_clock(), &history, plan.as_ref()) {
+        Some(body) => page_response(StatusCode::OK, |html| {
+            html.trusted(&body);
+        }),
+        None => not_found(),
     }
-    crate::worktrees::order(&mut rows);
-    let listing = crate::worktrees::Listing {
-        absent: crate::worktrees::absent(&named, &disk),
-        failed: disk.iter().filter(|path| sizes.failed(path)).cloned().collect(),
-        branches,
-        root: home.worktrees_dir(),
-        rows,
+}
+
+/// Why a query string of a task page is refused.
+#[derive(Debug, thiserror::Error)]
+enum QueryError {
+    /// The `before=` cursor is present but is not a sequence number, so no page can be told from it.
+    #[error("the cursor before= of the page is not a sequence number")]
+    BadCursor {
+        /// Why the value is not a number.
+        source: std::num::ParseIntError,
+    },
+}
+
+/// The sequence of the newest record a page of actions shows, from the query string `before=<seq>`; `None` when the
+/// first page is asked for, and an error when `before=` is given with a value that is not a sequence number.
+fn before_sequence(query: Option<&str>) -> Result<Option<u64>, QueryError> {
+    let Some(value) = query
+        .unwrap_or_default()
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("before="))
+    else {
+        return Ok(None);
     };
-    page_response(StatusCode::OK, |html| {
-        html.trusted(&crate::worktrees::markup(&listing, machine_zone(), page_clock(), now));
-    })
+    value
+        .parse::<u64>()
+        .map(Some)
+        .map_err(|source| QueryError::BadCursor { source })
 }
 
 /// A page of the dashboard in the layout, answered with `status`.

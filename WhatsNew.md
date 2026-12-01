@@ -9,11 +9,31 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-web 0.112.0 — 01.12.2026 — dashboard item 7.1
+## agent-web 0.114.0 — 01.12.2026 — PR #493
 
 ### New features
 - [agent-web] The dashboard has a page `/worktrees`: every worktree under the worktrees directory and every worktree the state names, with its task, agent, team, branch, last commit, last change, size on disk and whether the task is closed. A directory no task names is marked `orphan`. Running tasks come first.
-- [agent-web] Sizes and times on `/worktrees` are measured in the background at most every five minutes and cached; the page shows the cached size and its age, and says `cannot be measured` when a measurement fails.
+- [agent-web] Sizes and times on `/worktrees` are measured in the background, one directory after another and at most every five minutes, and cached; the page shows the cached size and its age, `measuring` until the first measurement is there, and the kind of failure when a measurement fails.
+
+## agent-runtime 0.157.0 · agent-web 0.113.0 — 01.12.2026 — PR #486
+
+### New features
+- [agent-web] `/tasks` lists the tasks of every team that is not closed, with their agent, role, state and last activity: the time the output of the task's runs last changed; active tasks first.
+- [agent-web] `/task/<id>` shows one task: its facts, its whole plan with each step's state and the current step marked, its questions and its run records, newest first, 100 a page with `?before=<seq>`; an unknown task is 404 and a `before` that is not a number is 400.
+
+### Enhancements
+- [agent-runtime] [agent-web] The task page reads only the run records of its own task, a page at a time, instead of the whole history of its team.
+
+## agent 0.197.0 · agent-core 0.189.0 — 01.12.2026 — PR #491
+
+### Bug fixes
+- [agent] [agent-core] A lead shift no longer hands a coordinator or solo task to an agent whose account is paused or held; it takes the next free agent, or the holder keeps the task when nobody is free. Before, the task could wait `queued` until the pause ended.
+
+## agent-runtime 0.156.0 · agent-web 0.112.0 — 01.12.2026 — PR #485
+
+### New features
+- [agent-web] The start page shows the current model actions below the teams: one row per running run, with its team, round, item, agent, role, time, newest tool call and that call's result, newest first. The rows are also at `/fragment/current-actions`.
+- [agent-runtime] [agent-web] The start page reads only the running runs and the newest tool call of each, so its refresh every two seconds no longer reads every run of the open teams with its prompt. When the history cannot be read, the block shows `history unavailable` with the reason, and the rest of the page still loads.
 
 ## agent 0.196.0 · agent-core 0.188.0 · agent-runtime 0.155.0 — 01.12.2026 — PR #482
 
