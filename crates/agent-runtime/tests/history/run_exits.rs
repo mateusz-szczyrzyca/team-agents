@@ -152,7 +152,7 @@ fn a_history_before_version_42_has_no_exits_and_opens() {
     let rows: i64 = raw
         .query_row("SELECT COUNT(*) FROM run_exits", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((version, rows), (43, 0));
+    assert_eq!((version, rows), (44, 0));
     assert!(exit_of(&path, &run).is_none());
 }
 

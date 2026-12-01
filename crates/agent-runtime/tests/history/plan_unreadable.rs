@@ -34,7 +34,7 @@ fn version_42_history_keeps_logs_and_accepts_plan_unreadable_told_after_upgrade(
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 43);
+    assert_eq!(version, 44);
     let inserted = connection.execute(
         "INSERT INTO daemon_logs VALUES (2, '2026-04-13T09:00:01Z', '2026-04-13T09:00:01Z', 'warn', 'agent::daemon', \
          'plan_unreadable_told', NULL, NULL, NULL, 'the plan does not read', '{}', 1, '');",
