@@ -159,6 +159,10 @@ pub enum TeamPrompt {
     ShareReturned,
     /// The message to a member that held a share which is taken back: the share is no longer needed.
     ShareReturnedMember,
+    /// The message to the holder of an item, or to the coordinator when no one holds it, with the answer of a share.
+    ShareAnswer,
+    /// The message to a member whose answer of a share has no file, or an empty one: it is asked to write the file.
+    ShareNoFile,
 }
 
 impl TeamPrompt {
@@ -236,6 +240,8 @@ impl TeamPrompt {
         Self::ShareRemind,
         Self::ShareReturned,
         Self::ShareReturnedMember,
+        Self::ShareAnswer,
+        Self::ShareNoFile,
     ];
 
     /// Where the text is, who reads it and which variables it uses.
@@ -464,6 +470,12 @@ impl TeamPrompt {
                 Audience::Model,
                 &["share", "why"],
             ),
+            Self::ShareAnswer => PromptSpec::new(
+                "harness/team/share-answer.md",
+                Audience::Model,
+                &["share", "member", "path", "answer"],
+            ),
+            Self::ShareNoFile => PromptSpec::new("harness/team/share-no-file.md", Audience::Model, &["share", "file"]),
         }
     }
 }
