@@ -2,9 +2,13 @@
 //! size. Read-only: nothing here writes into `AGENTS_HOME`.
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+
+use time::UtcDateTime;
 
 use agent_core::config::RepoName;
 use agent_core::ids::{AgentName, TaskId, TeamId};
@@ -14,6 +18,9 @@ use agent_runtime::store::Home;
 
 /// How long a measurement of a worktree is kept before the page measures it again.
 pub(crate) const REFRESH_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// The size of one block of the disk, in bytes: what `st_blocks` counts in.
+const BLOCK_BYTES: u64 = 512;
 
 /// A worktree that the state names: the task that works in it and the team it belongs to.
 #[derive(Debug, Clone)]
@@ -100,15 +107,158 @@ pub(crate) fn order(rows: &mut [Row]) {
     let _ = rows;
 }
 
+/// Why a worktree could not be measured. Messages name the path, never the content of its files.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum MeasureError {
+    /// A directory or a file of the tree cannot be read.
+    #[error("cannot read the worktree {path:?}")]
+    Read {
+        /// The directory where the read failed.
+        path: PathBuf,
+        /// The operating system's reason.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The git command for the last commit cannot be started.
+    #[error("cannot start git in the worktree {path:?}")]
+    Spawn {
+        /// The checkout git was started in.
+        path: PathBuf,
+        /// The operating system's reason.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The git command for the last commit ran and failed.
+    #[error("git cannot read the last commit of the worktree {path:?}: {status}")]
+    GitFailed {
+        /// The checkout git was started in.
+        path: PathBuf,
+        /// The exit status git gave.
+        status: std::process::ExitStatus,
+    },
+    /// Git printed a commit time that is not text.
+    #[error("git prints no text for the last commit of the worktree {path:?}")]
+    CommitText {
+        /// The checkout git was started in.
+        path: PathBuf,
+    },
+    /// Git printed a commit time that is not a whole number of seconds.
+    #[error("git prints no number for the last commit of the worktree {path:?}")]
+    CommitNumber {
+        /// The checkout git was started in.
+        path: PathBuf,
+        /// The parser's reason.
+        #[source]
+        source: std::num::ParseIntError,
+    },
+    /// A time is outside the range the state can hold.
+    #[error("a time of the worktree {path:?} is out of range")]
+    Time {
+        /// The tree the time belongs to.
+        path: PathBuf,
+        /// The range check's reason.
+        #[source]
+        source: agent_core::state::InvalidTimestamp,
+    },
+}
+
+/// What [`walk`] adds up over a tree: its size on disk and its newest file change.
+#[derive(Debug, Default)]
+struct Tree {
+    /// The bytes the entries of the tree take on disk.
+    bytes: u64,
+    /// The newest modification time of a file of the tree.
+    newest: Option<SystemTime>,
+}
+
 /// Measures the tree at `path`: its size on disk, the newest file change and the time of its last commit.
-pub(crate) fn measure(path: &Path) -> std::io::Result<Measured> {
-    let _ = path;
+pub(crate) fn measure(path: &Path) -> Result<Measured, MeasureError> {
+    let mut tree = Tree::default();
+    walk(path, &mut tree)?;
+    let last_change = tree
+        .newest
+        .map(|time| stamp(path, UtcDateTime::from(time)))
+        .transpose()?;
     Ok(Measured {
-        bytes: 0,
-        last_change: None,
-        last_commit: None,
+        bytes: tree.bytes,
+        last_change,
+        last_commit: last_commit(path)?,
         at: Instant::now(),
     })
+}
+
+/// Adds the size of `path` and, below it, of every entry to `tree`. Symbolic links count as themselves, never as
+/// their targets, so a link cannot make the walk leave the tree or loop.
+fn walk(path: &Path, tree: &mut Tree) -> Result<(), MeasureError> {
+    let metadata = std::fs::symlink_metadata(path).map_err(read_error(path))?;
+    tree.bytes = tree.bytes.saturating_add(metadata.blocks().saturating_mul(BLOCK_BYTES));
+    if metadata.is_dir() {
+        for entry in std::fs::read_dir(path).map_err(read_error(path))? {
+            let entry = entry.map_err(read_error(path))?;
+            walk(&entry.path(), tree)?;
+        }
+    } else {
+        let modified = metadata.modified().map_err(read_error(path))?;
+        tree.newest = Some(tree.newest.map_or(modified, |newest| newest.max(modified)));
+    }
+    Ok(())
+}
+
+/// The error for a failed read of `path`, for `map_err`.
+fn read_error(path: &Path) -> impl FnOnce(std::io::Error) -> MeasureError + '_ {
+    move |source| MeasureError::Read {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+/// The state's timestamp for `time` of the tree at `path`.
+fn stamp(path: &Path, time: UtcDateTime) -> Result<Timestamp, MeasureError> {
+    Timestamp::from_utc(time).map_err(|source| MeasureError::Time {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// The time of the commit at `HEAD` of the checkout at `path`. A tree without a commit, and a directory that is not
+/// a checkout, have none: `None`, which the page shows as `no commit`. Any other failure of git is an error.
+fn last_commit(path: &Path) -> Result<Option<Timestamp>, MeasureError> {
+    let head = git(path, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    if !head.status.success() {
+        return Ok(None);
+    }
+    let log = git(path, &["log", "-1", "--format=%ct", "HEAD"])?;
+    if !log.status.success() {
+        return Err(MeasureError::GitFailed {
+            path: path.to_owned(),
+            status: log.status,
+        });
+    }
+    let text = String::from_utf8(log.stdout).map_err(|_| MeasureError::CommitText { path: path.to_owned() })?;
+    let seconds: i64 = text
+        .trim()
+        .parse()
+        .map_err(|source| MeasureError::CommitNumber {
+            path: path.to_owned(),
+            source,
+        })?;
+    // A commit time outside the calendar range cannot come from git; the check keeps the conversion total.
+    let time = UtcDateTime::from_unix_timestamp(seconds).map_err(|_| MeasureError::CommitText {
+        path: path.to_owned(),
+    })?;
+    stamp(path, time).map(Some)
+}
+
+/// Runs git with `arguments` in the checkout at `path`, and returns its output.
+fn git(path: &Path, arguments: &[&str]) -> Result<std::process::Output, MeasureError> {
+    Command::new("git")
+        .current_dir(path)
+        .args(arguments)
+        .output()
+        .map_err(|source| MeasureError::Spawn {
+            path: path.to_owned(),
+            source,
+        })
 }
 
 impl SizeCache {
