@@ -6,7 +6,12 @@ change is in: `[agent]`, `[agent-core]`, `[agent-runtime]`, `[agent-web]`, `[age
 0.16.0; what came before is in the merged pull requests.
 
 From PR #271 every crate has a version of its own: a pull request raises by `0.1.0` the version of each crate whose
-code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
+code it changes, and only those, and the heading names them (`## agent-web 0.115.0 — 01.12.2026 — PR #pending
+
+### New features
+- [agent-web] The dashboard has a page `/instances`: this host's name, uptime, load, CPU use (from two readings one second apart), memory and swap, the size of `AGENTS_HOME` and every mounted file system that is not virtual, with its size, use and free space. The size of `AGENTS_HOME` is measured in the background and cached for five minutes; the page says `measuring` until the first measurement is there.
+
+## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
 ## agent 0.201.0 · agent-core 0.191.0 · agent-runtime 0.159.0 — 01.12.2026 — PR #492

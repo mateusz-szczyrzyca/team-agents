@@ -555,6 +555,7 @@ fn usage(mount: &Mount) -> Usage {
             total: stat.f_blocks.saturating_mul(stat.f_frsize),
             free: stat.f_bavail.saturating_mul(stat.f_frsize),
         },
+        // A mount the dashboard may not read is shown as `unreadable`; that is the page's answer, not a lost error.
         Err(_unreadable) => Usage::Unreadable,
     }
 }
