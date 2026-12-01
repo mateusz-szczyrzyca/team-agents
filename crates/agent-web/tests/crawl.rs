@@ -9,7 +9,8 @@ use agent_core::config::AbsolutePath;
 use agent_runtime::store::Home;
 
 /// Placeholder routes are removed from this list as their pages are implemented.
-const LATER: [&str; 7] = [
+const LATER: [&str; 8] = [
+    "/tasks",
     "/models",
     "/questions",
     "/worktrees",
@@ -152,7 +153,8 @@ async fn every_reachable_page_has_valid_markup_and_working_links() -> Result<(),
         let mut visited = BTreeSet::new();
         while let Some(path) = pending.pop_front() {
             // A link into a page built by a later item is not followed until that page exists.
-            let later = LATER.contains(&path.as_str()) || path.starts_with("/model/");
+            let later =
+                LATER.contains(&path.as_str()) || ["/task/", "/model/"].iter().any(|prefix| path.starts_with(prefix));
             if later || !visited.insert(path.clone()) {
                 continue;
             }
