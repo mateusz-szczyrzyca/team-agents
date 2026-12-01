@@ -1631,7 +1631,9 @@ conflict resolution that removes a frozen test line, still counts.
 With `versioned_dirs = ["crates/*"]` under `[repos.NAME.checks]` the checks also hold the round to the version rule: a round that
 changes the code of a versioned crate (any file of its directory that is no test and not its `Cargo.toml`) has to raise its
 `version` by one minor — `0.5.3` becomes `0.6.0` — and a round that raises a version changes something else in the crate. The
-round goes back to the team with the directory, the version at the merge base and the version expected, like any other issue
+version is raised from the one at the merge base, or from the one at the tip of the target branch when that branch raised it
+since: a branch behind a `main` that is already at `0.6.0` raises to `0.7.0`, never to a version `main` has. The
+round goes back to the team with the directory, the version it is raised from and the version expected, like any other issue
 the team can fix. The key is empty by default and the rule is then off.
 
 A round that changes code without adding tests, or adds a skipped test, a lint suppression or code that asks whether it

@@ -1777,3 +1777,69 @@ fn version_candidates_are_the_named_directories_that_hold_a_changed_file() {
     );
     assert_eq!(version_candidates(&patterns(&[]), &files), []);
 }
+
+/// The version of `crates/a` at the tip of the target branch.
+fn target_a(text: Option<&str>) -> TargetVersion {
+    TargetVersion {
+        dir: path("crates/a"),
+        version: text.map(version),
+    }
+}
+
+fn version_issues_against(round: &VersionedRound, target: &[TargetVersion]) -> Vec<Issue> {
+    super::versions::version_issues_against_target(
+        &patterns(&["crates/*"]),
+        &crate_rules(),
+        &round.files,
+        &round.versions,
+        target,
+    )
+}
+
+#[test]
+fn a_branch_behind_a_target_that_raised_the_version_raises_from_the_target() {
+    let code = || modified("crates/a/src/lib.rs", 3, 1);
+    let taken = versioned_round(vec![code()], vec![crate_a(Some("0.5.0"), Some("0.6.0"))]);
+    let next = versioned_round(vec![code()], vec![crate_a(Some("0.5.0"), Some("0.7.0"))]);
+
+    assert_eq!(
+        version_issues_against(&taken, &[target_a(Some("0.6.0"))]),
+        [not_raised("0.6.0", "0.6.0")]
+    );
+    assert_eq!(version_issues_against(&next, &[target_a(Some("0.6.0"))]), []);
+}
+
+#[test]
+fn a_target_at_the_merge_base_version_judges_as_the_merge_base() {
+    let code = || modified("crates/a/src/lib.rs", 3, 1);
+    let raised = versioned_round(vec![code()], vec![crate_a(Some("0.5.0"), Some("0.6.0"))]);
+    let kept = versioned_round(vec![code()], vec![crate_a(Some("0.5.0"), Some("0.5.0"))]);
+
+    assert_eq!(version_issues_against(&raised, &[target_a(Some("0.5.0"))]), []);
+    assert_eq!(
+        version_issues_against(&kept, &[target_a(Some("0.5.0"))]),
+        [not_raised("0.5.0", "0.5.0")]
+    );
+}
+
+#[test]
+fn a_target_without_the_version_or_older_than_the_merge_base_leaves_the_merge_base() {
+    let round = versioned_round(
+        vec![modified("crates/a/src/lib.rs", 3, 1)],
+        vec![crate_a(Some("0.5.0"), Some("0.6.0"))],
+    );
+
+    assert_eq!(version_issues_against(&round, &[]), []);
+    assert_eq!(version_issues_against(&round, &[target_a(None)]), []);
+    assert_eq!(version_issues_against(&round, &[target_a(Some("0.4.0"))]), []);
+}
+
+#[test]
+fn a_round_of_tests_alone_behind_a_raised_target_keeps_its_version() {
+    let round = versioned_round(
+        vec![modified("crates/a/tests/it.rs", 3, 0)],
+        vec![crate_a(Some("0.5.0"), Some("0.5.0"))],
+    );
+
+    assert_eq!(version_issues_against(&round, &[target_a(Some("0.6.0"))]), []);
+}
