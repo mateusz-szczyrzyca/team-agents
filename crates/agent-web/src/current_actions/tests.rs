@@ -11,6 +11,7 @@ use agent_core::ids::{BranchName, RunId, TaskId};
 use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::local_time::Zone;
 use agent_core::state::RunEnd;
+use agent_core::state::{Crew, Member, MergeMode, Participant, TaskListText, Team};
 use agent_runtime::history::{HistoryDb, Store};
 
 const TEAM: &str = "team-20261111-193000-a1b2";
@@ -167,5 +168,44 @@ fn the_rows_are_sorted_newest_first() -> Result<(), Box<dyn Error>> {
     let newer_at = page.as_str().find(&format!("data-run=\"{newer}\""));
     let older_at = page.as_str().find(&format!("data-run=\"{older}\""));
     assert!(matches!((newer_at, older_at), (Some(new), Some(old)) if new < old));
+    Ok(())
+}
+
+/// A team of one open item, so that the block reads the history of its runs.
+fn open_team() -> Result<Team, Box<dyn Error>> {
+    let member = Member::new(
+        TaskId::from_str("task-20261111-193000-c3d4")?,
+        Participant::Normal("claude-1".parse()?),
+    );
+    let list = TaskListText::new("Short desc: Work\n\nWork.\n\n1. Work\n[ ] 1.1 Finish\n".to_owned())?;
+    Ok(Team::new(
+        team()?,
+        "example".parse()?,
+        "2026-11-11T19:00:00Z".parse()?,
+        MergeMode::NoMerge,
+        list,
+        Crew::solo(member)?,
+    ))
+}
+
+#[tokio::test]
+async fn an_unreadable_history_closes_the_list_and_shows_the_line() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir
+        .path()
+        .to_str()
+        .ok_or("non-UTF-8 temp path")?
+        .parse::<AbsolutePath>()?;
+    let home = Home::new(&root);
+    std::fs::write(home.history_file(), "this is not a SQLite database")?;
+    let mut state = State::new();
+    state.insert_team(open_team()?)?;
+    let html = block(&home, &state).await.into_string();
+    let line = html.find("</ul><p>history unavailable</p>");
+    assert!(line.is_some(), "the list is closed before the line: {html}");
+    assert_eq!(html.matches("<ul>").count(), 1);
+    assert_eq!(html.matches("</ul>").count(), 1);
+    assert!(html.contains("<p data-reason>"));
+    assert!(html.ends_with("</section>"));
     Ok(())
 }
