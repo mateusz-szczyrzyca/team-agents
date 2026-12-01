@@ -148,7 +148,7 @@ fn a_pull_request_links_to_its_repository_and_a_draft_is_marked() -> Result<(), 
     );
     assert_eq!(
         html.finish(),
-        "<a href=\"https://github.com/example/agents/pull/80\">PR #80</a> (draft)"
+        "<span><a href=\"https://github.com/example/agents/pull/80\">PR #80</a> (draft)</span>"
     );
 
     let mut html = Html::new();
@@ -162,7 +162,7 @@ fn a_pull_request_links_to_its_repository_and_a_draft_is_marked() -> Result<(), 
     );
     assert_eq!(
         html.finish(),
-        "<a href=\"https://github.com/example/agents/pull/80\">PR #80</a>"
+        "<span><a href=\"https://github.com/example/agents/pull/80\">PR #80</a></span>"
     );
 
     let mut html = Html::new();
@@ -174,7 +174,7 @@ fn a_pull_request_links_to_its_repository_and_a_draft_is_marked() -> Result<(), 
             draft: DraftPull::Open,
         }),
     );
-    assert_eq!(html.finish(), "PR #80 (draft)");
+    assert_eq!(html.finish(), "<span>PR #80 (draft)</span>");
 
     let mut html = Html::new();
     pull_request_html(&mut html, None, None);
