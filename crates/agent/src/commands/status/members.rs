@@ -11,6 +11,7 @@ use agent_core::local_time::Zone;
 use agent_core::protocol::{MemberSummary, TeamSummary};
 use agent_core::status::TaskStatus;
 
+use super::accounts::AccountWait;
 use super::reviewer;
 
 /// The widths the lines of the tasks pad their columns to, so that the statuses of a list start in one column.
@@ -98,14 +99,24 @@ pub(super) fn line(
         .then(|| activity(&member.task))
         .flatten()
         .map_or_else(String::new, |said| format!(", {said}"));
-    // A queued task whose account has its most runs going says so; a task that runs or ended waits for nothing.
-    let account_wait = (member.status == TaskStatus::Queued)
+    // A queued task whose account has its most runs going says so after its status, one whose account is held says so in
+    // place of it; a task that runs or ended waits for nothing.
+    let wait = (member.status == TaskStatus::Queued)
         .then(|| (notes.waits)(&member.task))
-        .flatten()
-        .map_or_else(String::new, |said| format!(", {said}"));
-    let status = match member.role {
-        Role::Reviewer => reviewer::status(member, &team.activities, zone).unwrap_or_else(|| member.status.to_string()),
-        Role::Solo | Role::Coordinator | Role::Member | Role::Worker | Role::Investigator => member.status.to_string(),
+        .flatten();
+    let account_wait = match &wait {
+        Some(AccountWait::Full(said)) => format!(", {said}"),
+        Some(AccountWait::Held(_)) | None => String::new(),
+    };
+    // A task held by its account's hold does not run until the hold ends, whatever its work: the hold replaces its status.
+    let status = match (wait, member.role) {
+        (Some(AccountWait::Held(said)), _) => said,
+        (_, Role::Reviewer) => {
+            reviewer::status(member, &team.activities, zone).unwrap_or_else(|| member.status.to_string())
+        }
+        (_, Role::Solo | Role::Coordinator | Role::Member | Role::Worker | Role::Investigator) => {
+            member.status.to_string()
+        }
     };
     // A queued task whose agent holds its limit of runs says which run it waits for, and in which team.
     let blocked = member.waits_for.as_ref().map_or_else(String::new, |wait| {
