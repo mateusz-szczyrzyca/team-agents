@@ -127,7 +127,7 @@ async fn every_reachable_page_has_valid_markup_and_working_links() -> Result<(),
     )?;
     std::fs::write(
         directory.path().join("agents.toml"),
-        "[web]\nlisten = \"127.0.0.1:8787\"\n\n[agents.ann-claude-1]\ncli = \"claude\"\nmodel = \"sonnet\"\n\n[tiers]\nnormal = [\"ann-claude-1\"]\n",
+        "[web]\nlisten = \"127.0.0.1:8787\"\n\n[agents.claude-1]\ncli = \"claude\"\n\n[agents.codex-1]\ncli = \"codex\"\n\n[agents.worker-1]\ncli = \"codex\"\n\n[investigators.inv-opus]\ncli = \"claude\"\n\n[investigators.inv-codex]\ncli = \"codex\"\n\n[investigators.inv-gemini]\ncli = \"gemini\"\n\n[tiers]\nnormal = [\"claude-1\", \"codex-1\"]\nworkers = [\"worker-1\"]\n",
     )?;
     let database = agent_runtime::history::HistoryDb::open(
         &directory.path().join("history.db"),
