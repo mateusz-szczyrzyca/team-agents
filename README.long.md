@@ -392,16 +392,52 @@ and `AGENTS_HOME`, then enable it with `systemctl --user enable --now agent-web`
 **This first version has no login check.** Every request is answered; `[web] allowed_logins` is reserved
 for a later version and does not restrict access. Only expose it to people who may read the dashboard.
 
-The start page contains an empty dashboard area and the menu: Dashboard, Teams, Tasks, Rounds, Models,
+The start page shows current teams and the menu: Dashboard, Teams, Tasks, Rounds, Models,
 Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
-Pages other than Dashboard return 404 with the menu and `This page comes in a later item`.
-There are no lists or sorting yet; live views arrive in later items.
+Pages not built yet return 404 with the menu and `This page comes in a later item`.
+The Rounds page (`/rounds`) lists every round of every team: open rounds first, then closed ones, newest first.
+It shows fifty rounds a page; `/rounds?page=2` is the next page. Each row gives the round, its item, its team, the
+member working on the item, its start, its duration, its pull request and its outcome. `/round/<id>` shows the same
+facts with links to the team, and the story of the round as `agent log --round` prints it. A round shows `PR #<n>`
+as a link to the pull request on GitHub, with `(draft)` when it is a draft, and `local only` when no pull request delivers it.
+The other lists arrive in later items, and so do live views.
+
+Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
+come first inside each group. Closed teams are omitted: every item must be done and every crew task done,
+stopped or failed; an itemless team also needs a reported DONE from its lead. Waiting teams remain visible.
+Each row links the team and its coordinator task, then shows the newest open round's item and the holder's
+first unfinished plan step when its assignment is unambiguous. With no open round, it says waiting, asking
+or paused. Plans are read directly from the holder's
+worktree `.agent/plan.md`; missing or invalid plans omit the step. Local Git origin configuration supplies
+GitHub PR links without network access; unavailable origins leave plain PR labels. Draft labels come from
+read-only history, and unavailable history omits that label. A round without a PR says `local only`.
+The same block is available at `/fragment/current-teams` and declares `sse:state` refresh; automatic updates
+will start when the event stream is added. No daemon socket or file lock is used.
+
+`/teams` lists every team of the state: whether it is open or closed and the status of its busiest member, the counts of
+its items by status, its newest open round, its members and when it was created. A team is `closed` when all its items are done and every member is done, stopped or failed; a
+team without items is closed when its lead's last run ended with `DONE`. A team that waits for a message stays open.
+Each member links to its model page (`/model/<name>`), the open round to `/round/<id>`. Open teams come first and
+closed teams last; inside each group the team whose busiest member runs, asks, waits or is paused comes first, then
+the newest. The times are in the machine's zone: a moment of today is shown as its clock (`HH:MM:SS`), any other
+moment in full (`YYYY-MM-DD HH:MM:SS`).
+`/team/<id>` shows one team: its coordinator, members and workers with their roles, tasks and states, its
+reviewers, with each person’s first unfinished task plan step when available. Plans are bounded reads of each task’s
+worktree `.agent/plan.md`; missing, unreadable or invalid plans leave that cell empty. The item table shows every item
+of the task list with its status, description and pull request (`PR #<n>`), and its rounds with
+their state and their pull request: the one that delivers the round, or the one its item carries (`PR #<n>`, or
+`local only` when it has none). A pull request links to `https://github.com/<owner>/<repo>/pull/<n>` when the origin of
+the lead's worktree is a GitHub repository (otherwise it is plain text), and `(draft)` follows it when the history says
+it was opened as a draft. An unknown team ID is 404. The pages only read `state.json`, the origin of the worktree,
+`history.db` and task plans; they never lock them.
 On screens at least 1024 pixels wide the menu stays open. Its fold button leaves an icon rail,
 and the browser remembers that choice. On smaller screens, use the hamburger in the top bar;
 a menu link, a tap on the backdrop or Escape closes it. Rotation reflows the layout without a reload.
 The dashboard follows the system's light or dark appearance, respects screen safe areas, and displays
 table rows as cards below 640 pixels. Menu controls work independently of htmx.
 JavaScript is embedded; assets have versioned URLs and a one-day cache lifetime.
+
+A page that reads the state or the history of the home and cannot (a state file that is not JSON, over the size limit or unreadable, a history that is not a database) answers `503` with the layout and the line `The data of the harness cannot be read`, followed by the reason; the reason names no path. Every page that reads them gives the same answer.
 
 For browser checks, run `make web-e2e` with Node 22 or newer and Chromium installed (`node` and `chromium`
 on `PATH`). No npm packages are needed. The runner uses a temporary home and browser profile, holds the
