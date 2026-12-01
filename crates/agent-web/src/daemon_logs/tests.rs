@@ -81,7 +81,7 @@ fn text_filter_matches_message_and_event_name_ignoring_case() {
 
     assert_eq!(ids(&select(&entries, &view("q=ROUND"))), vec![1]);
     assert_eq!(ids(&select(&entries, &view("q=run_hung"))), vec![2]);
-    assert!(select(&entries, &view("q=absent")).is_empty());
+    assert_eq!(ids(&select(&entries, &view("q=absent"))), Vec::<i64>::new());
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn paging_gives_200_records_a_page_newest_first() {
     assert_eq!(page_of(&matching, 2).len(), PAGE_SIZE);
     assert_eq!(page_of(&matching, 2).last().map(|entry| entry.id()), Some(51));
     assert_eq!(ids(&page_of(&matching, 3)), (1..=50).rev().collect::<Vec<i64>>());
-    assert!(page_of(&matching, 4).is_empty());
+    assert_eq!(ids(&page_of(&matching, 4)), Vec::<i64>::new());
 }
 
 #[test]

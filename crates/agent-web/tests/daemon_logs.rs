@@ -174,7 +174,7 @@ async fn a_home_without_history_shows_no_record() -> Result<(), Box<dyn Error>> 
     let (status, body) = get_in(directory.path(), "/demon-logs").await?;
 
     assert_eq!(status, StatusCode::OK);
-    assert!(rows(&body).is_empty());
+    assert_eq!(rows(&body), Vec::<&str>::new());
     assert!(body.contains("0 records"));
     Ok(())
 }
