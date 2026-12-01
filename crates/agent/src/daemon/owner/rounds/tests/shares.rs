@@ -803,3 +803,31 @@ async fn an_answer_for_a_share_given_to_another_member_is_ignored() {
         "the member's answer still reaches the holder after the ignored one"
     );
 }
+
+#[tokio::test]
+async fn an_owed_answer_is_sent_to_the_bus_when_the_owner_queues_it_at_recovery() {
+    let mut state = team_state();
+    work_on(&mut state, "1.1", "claude-1");
+    given_1_1_1_to_claude_2(&mut state);
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .owe_share_answer(
+            "1.1#1".parse().unwrap(),
+            "claude-1".parse().unwrap(),
+            "the owed text".to_owned(),
+        )
+        .unwrap();
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+
+    owner.queue_owed_share_answers().await.unwrap();
+    owner.flush_outbox().await.unwrap();
+
+    let told: Vec<_> = chats(&daemon).into_iter().filter(|(to, _)| to == "claude-1").collect();
+    assert_eq!(told.len(), 1, "the owed answer is sent once: {told:?}");
+    assert!(told[0].1.contains("the owed text"), "{told:?}");
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    assert!(team.owed_share_answers().is_empty(), "the bus took the answer");
+}

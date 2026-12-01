@@ -555,3 +555,10 @@ fn working_member(team: &Team, item: ItemId) -> Option<AgentName> {
             }
         })
 }
+
+impl Owner {
+    /// Queues the answers that are owed to the bus. Not yet: stub of the RED commit.
+    pub(super) async fn queue_owed_share_answers(&mut self) -> Result<(), OwnerError> {
+        Ok(())
+    }
+}
