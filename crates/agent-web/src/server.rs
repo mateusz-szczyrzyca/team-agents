@@ -13,6 +13,7 @@ use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::get;
 
 use crate::clock::{machine_zone, page_clock};
+use crate::daemon_logs::{self, LogsError, View};
 use crate::facts::Facts;
 use crate::html::{Html, Markup};
 use crate::models;
@@ -120,6 +121,8 @@ pub fn router_for(home: Home, zone: Zone) -> Router {
         .route("/fragment/questions-badge", get(questions_badge_fragment))
         .route("/tasks", get(tasks_route))
         .route("/task/{id}", get(task_route))
+        .route("/demon-logs", get(daemon_logs_route))
+        .route("/fragment/daemon-logs", get(daemon_logs_fragment))
         .with_state(home.clone())
         .merge(models_routes(Dashboard { home, zone }))
         .fallback(async || not_found())
@@ -361,6 +364,30 @@ async fn models_route(State(dashboard): State<Dashboard>) -> Response {
     }
 }
 
+/// The daemon log of the history of `home`, shown through `view`: the block of its table and pages.
+async fn daemon_logs_block(home: &Home, view: &View) -> Result<crate::html::Markup, LogsError> {
+    let history = home.history_file();
+    // SQLite blocks while it reads the history: the read runs on a blocking thread, not on the async workers.
+    let entries = match tokio::task::spawn_blocking(move || daemon_logs::entries_of(&history)).await {
+        Ok(entries) => entries?,
+        Err(source) => return Err(LogsError::Task(source)),
+    };
+    Ok(daemon_logs::block(&entries, view, machine_zone(), page_clock()))
+}
+
+/// The daemon log page: its filters, then the table of the records the query asks for.
+async fn daemon_logs_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Response {
+    let view = View::from_query(query.as_deref());
+    match daemon_logs_block(&home, &view).await {
+        Ok(block) => page_response(StatusCode::OK, |html| {
+            html.raw("<h1>").text("Daemon logs").raw("</h1>");
+            html.trusted(&daemon_logs::filter_form(&view));
+            html.trusted(&block);
+        }),
+        Err(error) => unavailable(&error),
+    }
+}
+
 /// One model: its configuration, account and tasks, or the 404 page when the configuration has no agent with the name.
 async fn model_route(State(dashboard): State<Dashboard>, Path(name): Path<String>) -> Response {
     match Facts::load(&dashboard.home, dashboard.zone).await {
@@ -393,6 +420,15 @@ async fn questions_badge_fragment(State(home): State<Home>) -> Response {
             let rows = crate::questions::load(&state, page_clock()).await;
             ResponseHtml(crate::questions::badge_markup(&rows).into_string()).into_response()
         }
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// Only the table of the log is returned to htmx; it keeps its refresh attributes after replacement.
+async fn daemon_logs_fragment(State(home): State<Home>, RawQuery(query): RawQuery) -> Response {
+    let view = View::from_query(query.as_deref());
+    match daemon_logs_block(&home, &view).await {
+        Ok(block) => ResponseHtml(block.into_string()).into_response(),
         Err(error) => unavailable(&error),
     }
 }
