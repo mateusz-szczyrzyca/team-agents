@@ -45,7 +45,7 @@ impl PartialEq<str> for Markup {
 }
 
 /// HTML assembled from escaped values and trusted markup.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Html {
     /// Rendered markup accumulated so far.
     output: String,

@@ -412,6 +412,13 @@ It shows fifty rounds a page; `/rounds?page=2` is the next page. Each row gives 
 member working on the item, its start, its duration, its pull request and its outcome. `/round/<id>` shows the same
 facts with links to the team, and the story of the round as `agent log --round` prints it. A round shows `PR #<n>`
 as a link to the pull request on GitHub, with `(draft)` when it is a draft, and `local only` when no pull request delivers it.
+The Questions page (`/questions`) lists the questions files of every task of every team that is not closed, and of
+the closed teams' files asked in the last seven days. Unanswered files come first, newest first, then the answered
+ones, newest first. Each file shows its task (a link to `/task/<id>`), its team, its number, the time it was asked
+and its status; its text is shown as preformatted text, open for an unanswered file and closed for an answered one.
+A file is answered when its last line is the `**ANSWERED**` marker the daemon reads; a file that cannot be read or
+is over the size limit is shown as unreadable, and the state decides its status. The Questions entry of the menu
+has a red badge with the number of unanswered files; it is hidden at zero and is read when a page loads; it will reload on each state change when the live stream of a later item exists.
 `/worktrees` lists every worktree: each directory under `AGENTS_HOME/worktrees/` and each worktree the state names. A row gives
 the path, the task (`/task/<id>`), the agent (`/model/<name>`), the team, the branch checked out, the time of the last commit,
 the time of the newest file change, the size on disk, and whether the task is closed. A directory that no task names is
@@ -484,6 +491,18 @@ table rows as cards below 640 pixels. Menu controls work independently of htmx.
 JavaScript is embedded; assets have versioned URLs and a one-day cache lifetime.
 
 A page that reads the state or the history of the home and cannot (a state file that is not JSON, over the size limit or unreadable, a history that is not a database) answers `503` with the layout and the line `The data of the harness cannot be read`, followed by the reason; the reason names no path. Every page that reads them gives the same answer.
+
+**Models** (`/models`) lists every configured agent and investigator: CLI, model, tier, account, the task it works
+on now (a link to `/task/<id>`) and its account's limits line, `5h 62% (resets 15:30:00, read 3 min ago), 7d —`, with a
+dash for a window without a live reading. The agents with a run going come first, the others follow in the order of
+their names. Each name links to `/model/<name>` (404 for a name the configuration does not have), which shows the
+configuration, the account (`max_runs`, `hold_at`, both windows, any pause or hold), the shifts worked by its lead
+tasks, its current tasks and its last 20 finished ones, and whether its provider refuses it now. The pages read
+`agents.toml`, `secrets.toml` (loaded and validated with the configuration; none of its values is ever shown) and
+`state.json`, and nothing else, on every request, and show only the names of the variables an account sets — never
+their values and never an agent's `args`. Times are shown as on the other pages, in the machine's time zone:
+`YYYY-MM-DD HH:MM:SS`, and `HH:MM:SS` for today. A name that a team page links to but the configuration does not have
+answers 404.
 
 For browser checks, run `make web-e2e` with Node 22 or newer and Chromium installed (`node` and `chromium`
 on `PATH`). No npm packages are needed. The runner uses a temporary home and browser profile, holds the

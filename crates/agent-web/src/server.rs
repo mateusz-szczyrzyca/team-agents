@@ -14,12 +14,16 @@ use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::get;
 
 use crate::clock::{machine_zone, page_clock};
+use crate::facts::Facts;
 use crate::html::{Html, Markup};
+use crate::models;
 use crate::rounds::story::{StoryError, story_of};
 use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_page_linked};
 use crate::state_view::read_state;
 use crate::tasks;
 use crate::teams;
+use crate::worktrees;
+use agent_core::local_time::Zone;
 
 /// Why the dashboard could not start or continue serving.
 #[derive(Debug, thiserror::Error)]
@@ -99,7 +103,13 @@ const ICONS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" hidden>
 
 /// Builds the dashboard routes that read the state of `home`; nothing is written to it.
 pub fn router_with_home(home: Home) -> Router {
-    let worktree_sizes = Arc::new(crate::worktrees::SizeCache::default());
+    router_for(home, machine_zone())
+}
+
+/// Builds the dashboard routes that read the state of `home` and show the models' times in `zone`; nothing is written
+/// to it.
+pub fn router_for(home: Home, zone: Zone) -> Router {
+    let worktree_sizes = Arc::new(worktrees::SizeCache::default());
     Router::new()
         .route("/", get(current_teams_page))
         .route("/fragment/current-teams", get(current_teams_fragment))
@@ -109,14 +119,34 @@ pub fn router_with_home(home: Home) -> Router {
         .route("/team/{id}", get(team_route))
         .route("/rounds", get(rounds_route))
         .route("/round/{id}", get(round_route))
+        .route("/questions", get(questions_route))
+        .route("/fragment/questions-badge", get(questions_badge_fragment))
         .route("/tasks", get(tasks_route))
         .route("/task/{id}", get(task_route))
         .route(
             "/worktrees",
             get(move |State(home): State<Home>| worktrees_route(home, Arc::clone(&worktree_sizes))),
         )
+        .with_state(home.clone())
+        .merge(models_routes(Dashboard { home, zone }))
         .fallback(async || not_found())
-        .with_state(home)
+}
+
+/// The models pages, which read `dashboard.home` and show their times in `dashboard.zone`.
+fn models_routes(dashboard: Dashboard) -> Router {
+    Router::new()
+        .route("/models", get(models_route))
+        .route("/model/{name}", get(model_route))
+        .with_state(dashboard)
+}
+
+/// What the models pages need: the home they read and the zone their times are shown in.
+#[derive(Clone)]
+struct Dashboard {
+    /// The home the pages read; they never write it.
+    home: Home,
+    /// The zone the times of the pages are shown in.
+    zone: Zone,
 }
 
 /// The dashboard and its fragment use the same snapshot projection.
@@ -258,24 +288,24 @@ fn before_sequence(query: Option<&str>) -> Result<Option<u64>, QueryError> {
 
 /// The worktrees page: the directories under the worktrees directory and the worktrees the state names. The sizes
 /// and times come from the cache, which measures the due directories in the background.
-async fn worktrees_route(home: Home, sizes: Arc<crate::worktrees::SizeCache>) -> Response {
+async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Response {
     let state = match read_state(&home).await {
         Ok(state) => state,
         Err(error) => return unavailable(&error),
     };
     let scan_home = home.clone();
     // The directories are read off the async runtime, with the branch of each read from its `HEAD` file.
-    let disk = match tokio::task::spawn_blocking(move || crate::worktrees::on_disk(&scan_home)).await {
+    let disk = match tokio::task::spawn_blocking(move || worktrees::on_disk(&scan_home)).await {
         Ok(Ok(disk)) => disk,
         Ok(Err(error)) => return unavailable(&error),
         Err(error) => return unavailable(&error),
     };
     let now = std::time::Instant::now();
     let paths: Vec<_> = disk.iter().map(|checkout| checkout.path.clone()).collect();
-    crate::worktrees::refresh(&sizes, &paths, now);
-    let listing = crate::worktrees::listing(&home, crate::worktrees::named(&state), disk, &sizes);
+    worktrees::refresh(&sizes, &paths, now);
+    let listing = worktrees::listing(&home, worktrees::named(&state), disk, &sizes);
     page_response(StatusCode::OK, |html| {
-        html.trusted(&crate::worktrees::markup(&listing, machine_zone(), page_clock(), now));
+        html.trusted(&worktrees::markup(&listing, machine_zone(), page_clock(), now));
     })
 }
 
@@ -346,6 +376,54 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
             (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
         }
         None => not_found(),
+    }
+}
+
+/// The models page: every configured agent and investigator, the running ones first.
+async fn models_route(State(dashboard): State<Dashboard>) -> Response {
+    match Facts::load(&dashboard.home, dashboard.zone).await {
+        Ok(facts) => (
+            StatusCode::OK,
+            ResponseHtml(layout_with(&models::models_page(&facts).finish())),
+        )
+            .into_response(),
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// One model: its configuration, account and tasks, or the 404 page when the configuration has no agent with the name.
+async fn model_route(State(dashboard): State<Dashboard>, Path(name): Path<String>) -> Response {
+    match Facts::load(&dashboard.home, dashboard.zone).await {
+        Ok(facts) => match models::model_page(&facts, &name) {
+            Some(page) => (StatusCode::OK, ResponseHtml(layout_with(&page.finish()))).into_response(),
+            None => not_found(),
+        },
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// The questions page: every questions file of the teams that are open and of the closed ones of the last week.
+async fn questions_route(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => {
+            let now = page_clock();
+            let rows = crate::questions::load(&state, now).await;
+            let mut html = Html::new();
+            html.trusted(&crate::questions::page_markup(&rows, machine_zone(), now));
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// The menu badge with the number of unanswered questions files; htmx swaps it on load and on each state change.
+async fn questions_badge_fragment(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => {
+            let rows = crate::questions::load(&state, page_clock()).await;
+            ResponseHtml(crate::questions::badge_markup(&rows).into_string()).into_response()
+        }
+        Err(error) => unavailable(&error),
     }
 }
 
@@ -435,7 +513,7 @@ fn layout_with(body: &Markup) -> String {
             .raw("\" title=\"").attr(label).raw("\"><svg aria-hidden=\"true\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"currentColor\"><use href=\"#").attr(icon)
             .raw("\"></use></svg><span class=\"menu-label\">").text(label).raw("</span>");
         if path == "/questions" {
-            html.raw("<span id=\"questions-badge\"></span>");
+            html.trusted(&crate::questions::badge_markup(&[]));
         }
         html.raw("</a>");
     }
