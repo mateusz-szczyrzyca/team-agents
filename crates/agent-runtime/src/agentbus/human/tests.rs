@@ -67,7 +67,7 @@ fn a_last_line_without_its_line_break_is_not_read_and_the_cursor_stays_before_it
     let complete = line(1, "claude-1", "human", "complete");
     let dir = tempfile::tempdir().expect("temp dir");
     let partial = line(2, "claude-1", "human", "partial");
-    let half = &partial[..partial.len() / 2];
+    let half = partial.get(..partial.len() / 2).expect("a line to cut in half");
     std::fs::write(dir.path().join(LOG_FILE), format!("{complete}\n{half}")).expect("write the log");
     let before_half = u64::try_from(complete.len() + 1).expect("a short line");
 
