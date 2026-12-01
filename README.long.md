@@ -253,7 +253,8 @@ the account's variables in its environment, over `[agent_env]` (the daemon's env
 agent that names a missing account, a name without its owner, a variable set in both `env` and `[account_env.NAME]`
 and an `[account_env.NAME]` without an account are refused when the home is loaded, naming the
 account and never a value; the values of `[account_env.NAME]` are cut from `agent debug` bundles and the history.
-Files without accounts load as before. See [`docs/configuration.md`](docs/configuration.md), `[accounts.NAME]`.
+Files without accounts load as before. See [`docs/configuration.md`](docs/configuration.md), `[accounts.NAME]`. To attach
+another Anthropic or OpenAI subscription step by step, see [`docs/accounts.md`](docs/accounts.md).
 
 **The pause of an account.** When the provider refuses a run of an agent that has an account — an exhausted quota or a rate
 limit — the daemon pauses the account: every queued task of every agent of the account that a team's own agent works on, and the
