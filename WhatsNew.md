@@ -15,6 +15,20 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent] [agent-core] `agent gate` now refuses a task whose `.agent/plan.md` cannot parse, including a solo task, and gives the parser's line and reason. Fix the plan and run the gate again; the previous gate result is kept.
 - [agent-runtime] History version 46 records `gate_plan_unreadable` warnings while preserving existing history. Older daemons refuse the upgraded history.
 
+## agent-runtime 0.157.0 · agent-web 0.113.0 — 01.12.2026 — PR #486
+
+### New features
+- [agent-web] `/tasks` lists the tasks of every team that is not closed, with their agent, role, state and last activity: the time the output of the task's runs last changed; active tasks first.
+- [agent-web] `/task/<id>` shows one task: its facts, its whole plan with each step's state and the current step marked, its questions and its run records, newest first, 100 a page with `?before=<seq>`; an unknown task is 404 and a `before` that is not a number is 400.
+
+### Enhancements
+- [agent-runtime] [agent-web] The task page reads only the run records of its own task, a page at a time, instead of the whole history of its team.
+
+## agent 0.197.0 · agent-core 0.189.0 — 01.12.2026 — PR #491
+
+### Bug fixes
+- [agent] [agent-core] A lead shift no longer hands a coordinator or solo task to an agent whose account is paused or held; it takes the next free agent, or the holder keeps the task when nobody is free. Before, the task could wait `queued` until the pause ended.
+
 ## agent-runtime 0.156.0 · agent-web 0.112.0 — 01.12.2026 — PR #485
 
 ### New features

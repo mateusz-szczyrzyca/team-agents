@@ -12,5 +12,6 @@ mod html;
 mod rounds;
 pub mod server;
 mod state_view;
+mod tasks;
 mod teams;
 mod when;

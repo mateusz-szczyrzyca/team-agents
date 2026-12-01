@@ -568,3 +568,70 @@ async fn paused_b_is_skipped_and_c_takes_the_running_lead() {
     assert!(rig.prompt(&tasks[0], 4).await.contains("`shift`:"));
     rig.stop().await.unwrap();
 }
+
+/// Makes `agent` of the account `paused`, whose owner is the first word of the agent's name, written into the configuration of `rig`, and pauses that account in the state
+/// of its home until a moment no test reaches; before the daemon starts.
+fn pause_the_account_of(rig: &Rig, agent: &str, paused: &str) {
+    use agent_core::config::AccountName;
+    use agent_core::decide::limit::Limit;
+    use agent_core::state::AccountPause;
+
+    let path = rig.home.config_file();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let header = format!("[agents.{agent}]\ncli = \"claude\"\n");
+    assert!(text.contains(&header), "{text}");
+    let text = text.replace(&header, &format!("{header}account = \"{paused}\"\n"));
+    let owner = agent.split('-').next().unwrap();
+    std::fs::write(&path, format!("{text}\n[accounts.{paused}]\nowner = \"{owner}\"\n")).unwrap();
+    let mut state = State::default();
+    let account: AccountName = paused.parse().unwrap();
+    state.record_account_pause(
+        account,
+        Some(AccountPause {
+            until: "2100-01-01T00:00:00Z".parse().unwrap(),
+            reason: Limit::Quota { reset_in: None },
+        }),
+    );
+    std::fs::write(rig.home.state_file(), state.to_json().unwrap()).unwrap();
+}
+
+// Rule (#490): a solo lead's shift skips the next replacement when its account is paused: claude-1's task goes to
+// claude-3, never to gemini-1 of the paused account.
+#[tokio::test]
+async fn solo_shift_skips_a_replacement_of_a_paused_account() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,hold"),
+            normal("gemini-1", "hold"),
+            normal("claude-3", "hold"),
+            investigator("inv-r1", CHANGES_ONCE),
+            investigator("inv-r2", APPROVE),
+        ],
+        5,
+        true,
+    )
+    .await;
+    configure(
+        &rig,
+        "[replacement]\nagents = [\"claude-1\", \"gemini-1\", \"claude-3\"]\n[limits]\nidle_team_minutes = 0\nlead_shift_minutes = 120\n",
+    );
+    pause_the_account_of(&rig, "gemini-1", "gemini-paused");
+    rig.wake_sleeping_teams();
+    rig.start().await;
+
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    rig.item_where("1.1", "pull request open in fix pass", |phase| {
+        matches!(phase, ItemPhase::Fixing { .. })
+    })
+    .await;
+    rig.prompt(&tasks[0], 2).await;
+    rig.advance_history_days(1);
+
+    let state = rig
+        .state_where("handed over at the shift", |state| {
+            holder(state, &tasks[0]) != "claude-1"
+        })
+        .await;
+    assert_eq!(holder(&state, &tasks[0]), "claude-3");
+    rig.stop().await.unwrap();
+}
