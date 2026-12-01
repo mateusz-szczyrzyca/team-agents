@@ -209,3 +209,39 @@ impl CheckedMut<'_, Team> {
         self.value.drop_share(id, now)
     }
 }
+
+impl Team {
+    /// Records that the member of `id` was asked for the answer file of the share, which had no text: returns `true` the
+    /// first time and `false` after it. The mark is kept in the team, so a share of another team is asked for on its own.
+    ///
+    /// # Errors
+    /// [`ShareError::Unknown`] when the team records no share `id`.
+    pub fn mark_share_file_asked(&mut self, _id: ShareId) -> Result<bool, ShareError> {
+        Ok(false)
+    }
+
+    /// Whether the member of `id` was already asked for the answer file of the share.
+    #[must_use]
+    pub fn share_file_asked(&self, _id: ShareId) -> bool {
+        false
+    }
+
+    /// Keeps the answer `text` of share `id` for `to` until the bus takes its chat.
+    ///
+    /// # Errors
+    /// [`ShareError::Unknown`] when the team records no share `id`.
+    pub fn owe_share_answer(&mut self, _id: ShareId, _to: AgentName, _text: String) -> Result<(), ShareError> {
+        Ok(())
+    }
+
+    /// The answers the bus has not taken yet, oldest first; empty for a team without any.
+    #[must_use]
+    pub fn owed_share_answers(&self) -> &[crate::state::share::OwedAnswer] {
+        &[]
+    }
+
+    /// Drops the owed answer of share `id` once the bus has taken its chat; `false` when none is owed.
+    pub fn settle_share_answer(&mut self, _id: ShareId) -> bool {
+        false
+    }
+}

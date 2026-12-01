@@ -446,3 +446,47 @@ fn open_shares_adds_each_share_once() {
             .all(|record| record.state() == &ShareState::Waiting { since: at(1) })
     );
 }
+
+#[test]
+fn a_missing_file_ask_is_kept_per_share_and_survives_a_save() {
+    let mut team = team_with("    Share: one\n    Share: two\n");
+    team.open_shares(item(), at(1)).unwrap();
+    assert_eq!(team.mark_share_file_asked(share(1)), Ok(true));
+    assert_eq!(team.mark_share_file_asked(share(1)), Ok(false));
+    let saved: Team = serde_json::from_str(&serde_json::to_string(&team).unwrap()).unwrap();
+    assert!(saved.share_file_asked(share(1)));
+    assert!(!saved.share_file_asked(share(2)));
+}
+
+#[test]
+fn a_file_ask_for_an_unknown_share_is_refused() {
+    let mut team = team_with("    Share: one\n");
+    assert_eq!(
+        team.mark_share_file_asked(share(2)),
+        Err(ShareError::Unknown { id: share(2) })
+    );
+}
+
+#[test]
+fn an_owed_answer_survives_a_save_until_it_is_settled() {
+    let mut team = team_with("    Share: one\n");
+    team.open_shares(item(), at(1)).unwrap();
+    team.owe_share_answer(share(1), agent("claude-1"), "the answer".to_owned())
+        .unwrap();
+    let mut saved: Team = serde_json::from_str(&serde_json::to_string(&team).unwrap()).unwrap();
+    assert_eq!(saved.owed_share_answers().len(), 1);
+    assert_eq!(saved.owed_share_answers()[0].text(), "the answer");
+    assert!(saved.settle_share_answer(share(1)));
+    assert!(!saved.settle_share_answer(share(1)));
+    let after: Team = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+    assert_eq!(after.owed_share_answers(), &[] as &[OwedAnswer]);
+}
+
+#[test]
+fn an_answer_is_owed_only_for_a_share_the_team_records() {
+    let mut team = team_with("    Share: one\n");
+    assert_eq!(
+        team.owe_share_answer(share(1), agent("claude-1"), "text".to_owned()),
+        Err(ShareError::Unknown { id: share(1) })
+    );
+}
