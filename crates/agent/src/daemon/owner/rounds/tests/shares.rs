@@ -391,10 +391,9 @@ async fn every_step_of_the_look_marks_the_state_as_changed() {
 
 #[tokio::test]
 async fn a_member_given_an_item_takes_no_share_at_the_same_look() {
-    // The team look gives out items before shares, so a member that holds an item is not free for a share. The looks
-    // are the team's own look (`look_after`), which runs the item assignment before the share step. Items are given
-    // by that assignment only to agents outside the team (`split_replacements`), so no member of the team gets an item
-    // during a look: the order itself is not observable through a team member.
+    // A member that holds an item is not free for a share. The looks are the team's own look (`look_after`). This test
+    // gives no member a new item during the look, so it does not observe the order of the item assignment and the share
+    // step: `a_free_member_given_an_item_by_the_look_takes_no_share_at_that_look` pins that order.
     let mut state = team_state();
     work_on(&mut state, "1.1", "claude-1");
     work_on(&mut state, "1.2", "claude-2");
