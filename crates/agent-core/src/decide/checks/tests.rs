@@ -1659,6 +1659,20 @@ fn version_rule_table() {
 }
 
 #[test]
+fn a_version_whose_minor_cannot_be_raised_is_never_accepted_unchanged() {
+    let maximum = format!("0.{}.0", u64::MAX);
+    let facts = versioned_round(
+        vec![modified("crates/a/src/lib.rs", 3, 1)],
+        vec![crate_a(Some(&maximum), Some(&maximum))],
+    );
+
+    assert_eq!(
+        version_issues_of(&patterns(&["crates/*"]), &facts),
+        [not_raised(&maximum, &maximum)]
+    );
+}
+
+#[test]
 fn the_version_rule_leaves_a_directory_that_the_key_does_not_name() {
     let facts = versioned_round(
         vec![modified("crates/a/src/lib.rs", 3, 1)],
