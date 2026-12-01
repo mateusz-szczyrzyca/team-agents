@@ -749,7 +749,8 @@ skipped, so a member's round without a pull request does not hold back the shift
 Team candidates follow the original `agent run` order in a circle, skipping workers, running agents and agents
 whose own team task waits for answers. Solo candidates follow `[replacement] agents`, skipping refused
 providers and agents holding a live task (queued, running, waiting, asking or paused) in another team;
-an agent whose tasks there are only stopped, failed or done is free. If none is free, the holder keeps working; the daemon
+an agent whose tasks there are only stopped, failed or done is free. Neither kind of shift picks an agent whose
+account is paused or held (`[accounts.*]`). If none is free, the holder keeps working; the daemon
 logs `shift_no_free_agent` once for that shift and tries again on later ticks.
 
 A shift ends a running agent's run. An `agent gate` of that task may finish first, for at most 15 minutes.
