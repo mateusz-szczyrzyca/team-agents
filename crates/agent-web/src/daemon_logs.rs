@@ -223,16 +223,22 @@ pub(crate) enum LogsError {
     /// The task that reads the history ended without a result.
     #[error("cannot read the daemon log of the history")]
     Task(#[source] tokio::task::JoinError),
+    /// The history's metadata cannot be read, so it is not known whether the history exists.
+    #[error("cannot read the daemon log of the history")]
+    Stat(#[source] std::io::Error),
 }
 
 /// Every record of `daemon_logs` in the history at `history`, in write order; empty when there is no history yet.
 ///
 /// # Errors
-/// [`LogsError::Read`] when the history file exists but cannot be read.
+/// [`LogsError::Stat`] when the history cannot be looked at, [`LogsError::Read`] when it exists but cannot be read.
 pub(crate) fn entries_of(history: &Path) -> Result<Vec<LogEntry>, LogsError> {
-    // The history is only read, so a file that is not there is the specified start of a home, not a race to handle.
-    if !history.is_file() {
-        return Ok(Vec::new());
+    // A history that is not there is the specified start of a home. Any other failure to look at it means the
+    // history cannot be read: it is not taken for an empty one.
+    match history.try_exists() {
+        Ok(true) => {}
+        Ok(false) => return Ok(Vec::new()),
+        Err(source) => return Err(LogsError::Stat(source)),
     }
     let reader = match Reader::open(history) {
         Ok(reader) => reader,
