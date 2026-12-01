@@ -129,3 +129,59 @@ async fn the_size_of_a_worktree_is_shown_once_it_is_measured() -> Result<(), Box
     assert!(result?, "the size of the worktree reaches the page within 10 s");
     Ok(())
 }
+
+/// The HTML of the row of `task` in a worktrees page: from its `<tr>` to the end of the row.
+fn row_of<'a>(body: &'a str, task: &str) -> &'a str {
+    body.split("<tr data-worktree=\"")
+        .find(|part| part.starts_with(task))
+        .and_then(|part| part.split("</tr>").next())
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn an_orphan_row_says_orphan_in_its_path_cell() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = home()?;
+    let (status, body) = get(&directory, "/worktrees").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        row_of(&body, ORPHAN_TASK).contains("data-mark=\"orphan\""),
+        "the orphan says so on the page"
+    );
+    assert!(
+        !row_of(&body, NAMED_TASK).contains("data-mark=\"orphan\""),
+        "a named worktree does not"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_header_names_the_columns_in_the_order_of_the_cells() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = home()?;
+    let (_, body) = get(&directory, "/worktrees").await?;
+    // The same nine columns, in the same order, in the header and in every row.
+    let header = "<th>Path</th><th>Task</th><th>Agent</th><th>Team</th><th>Task state</th><th>Branch</th><th>Last commit</th><th>Last change</th><th>Size</th>";
+    assert!(
+        body.contains(header),
+        "the header lists the columns in the order of the cells"
+    );
+    let row = row_of(&body, NAMED_TASK);
+    let labels = [
+        "Task",
+        "Agent",
+        "Team",
+        "Task state",
+        "Branch",
+        "Last commit",
+        "Last change",
+        "Size",
+    ];
+    let positions: Vec<usize> = labels
+        .iter()
+        .map(|label| row.find(&format!("data-label=\"{label}\"")).unwrap_or(usize::MAX))
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "the cells follow the header: {positions:?}"
+    );
+    Ok(())
+}
