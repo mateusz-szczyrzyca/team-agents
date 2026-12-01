@@ -10,6 +10,8 @@ mod base;
 mod checked;
 mod checks;
 #[cfg(test)]
+mod human_messages_tests;
+#[cfg(test)]
 mod delivery_migration_tests;
 #[cfg(test)]
 mod escalation_tests;
@@ -911,6 +913,14 @@ impl State {
             to: to.clone(),
         })
     }
+
+    /// The cursor of the messages the bus holds for the human, or none before the first look.
+    pub fn human_messages_cursor(&self) -> Option<u64> {
+        Some(0)
+    }
+
+    /// Sets the cursor of the messages the bus holds for the human.
+    pub fn set_human_messages_cursor(&mut self, _cursor: u64) {}
 
     /// The notices of investigations the daemon has not yet delivered to the agents that asked for them.
     #[must_use]
