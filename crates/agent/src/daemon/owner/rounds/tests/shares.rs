@@ -17,6 +17,7 @@ use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Pr
 use tracing::instrument::WithSubscriber;
 use tracing_subscriber::layer::SubscriberExt;
 
+use super::rig::git;
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::{Daemon, agentbus_binary};
 use crate::daemon::owner::teams::Look;
@@ -58,6 +59,27 @@ fn team_state() -> State {
         at(0),
         MergeMode::Autopilot,
         TaskListText::new(LIST.to_owned()).unwrap(),
+        crew,
+    );
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+}
+
+/// The team of [`team_state`] with the task list `list` instead of [`LIST`].
+fn team_state_with_list(list: &str) -> State {
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, investigator("inv-1")),
+        members: vec![member(2, normal("claude-1")), member(3, normal("claude-2"))],
+        workers: vec![],
+    })
+    .unwrap();
+    let team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(list.to_owned()).unwrap(),
         crew,
     );
     let mut state = State::new();
@@ -386,6 +408,72 @@ async fn a_member_given_an_item_takes_no_share_at_the_same_look() {
     assert!(
         matches!(share(&owner, "1.1#1"), Some(ShareState::Waiting { .. })),
         "the member that holds an item takes no share"
+    );
+}
+
+#[tokio::test]
+async fn a_free_member_given_an_item_by_the_look_takes_no_share_at_that_look() {
+    // Item 2.1 is ready (feature 2 depends on nothing) and claude-2 is free, so the item assignment of the look gives 2.1
+    // to claude-2. The share 1.1#1 waits for a free member: if the share step ran before the assignment, claude-2 would
+    // take it at the same look. Items of one feature run in order, so the ready item is in another feature than 1.1.
+    const LIST_WITH_TWO_FEATURES: &str = "\
+Two features; feature 2 does not wait for feature 1.
+1. Work
+[ ] 1.1 Rewrite the merge step
+    Do it.
+    Expected result:
+    - about 300 lines
+    Checks:
+    - run it
+    Share: check every claim of this item
+    Share: write the rig tests
+2. Other work
+Depends on: none
+[ ] 2.1 Another item
+    Do it.
+    Expected result:
+    - it works
+    Checks:
+    - run it
+";
+    let mut state = team_state_with_list(LIST_WITH_TWO_FEATURES);
+    work_on(&mut state, "1.1", "claude-1");
+    // The shares are open before the look, so they wait for a free member during it.
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .open_shares("1.1".parse::<ItemId>().unwrap(), at(0))
+        .unwrap();
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    // The assignment switches the free member's worktree to the item's branch, so the worktree is a git repository
+    // with the base branch `main`.
+    let worktree = daemon.home.worktree_dir(&repo(), &task(3));
+    std::fs::create_dir_all(&worktree).unwrap();
+    git(&worktree, &["init", "-q", "-b", "main"]);
+    git(&worktree, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+
+    team_look(&mut owner).await;
+
+    let item = owner
+        .parts
+        .state
+        .team(&team_id(0))
+        .unwrap()
+        .item("2.1".parse::<ItemId>().unwrap())
+        .unwrap();
+    assert!(
+        matches!(item.phase(), ItemPhase::InProgress { assignee, .. } if assignee.as_str() == "claude-2"),
+        "the look gives the ready item to the free member"
+    );
+    assert!(
+        matches!(share(&owner, "1.1#1"), Some(ShareState::Waiting { .. })),
+        "the member given an item at this look takes no share at the same look"
+    );
+    assert!(
+        chats(&daemon).iter().all(|(to, _)| to != "claude-2"),
+        "claude-2 is sent no share chat at this look"
     );
 }
 
