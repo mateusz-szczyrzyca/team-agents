@@ -106,3 +106,21 @@ pub(super) async fn record_split_refused_solo(observed: &mut std::collections::B
     assert_eq!(found[0].task(), Some(&tasks[0]));
     observed.insert(LogEvent::SplitRefusedSolo);
 }
+
+#[tokio::test]
+async fn a_restart_of_the_daemon_does_not_tell_the_human_again_of_a_solo_split() {
+    let mut rig = solo_rig("done:SPLIT: 1.1").await;
+    rig.start().await;
+    let (_team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.notification_with("A solo task proposed a split").await;
+    rig.stop().await.unwrap();
+
+    rig.start().await;
+    rig.notification_with(GIVEN_UP).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(told(&rig).len(), 1, "{:?}", rig.notifications());
+    let found = records(&rig, LogEvent::SplitRefusedSolo);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].task(), Some(&tasks[0]));
+}
