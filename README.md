@@ -23,7 +23,7 @@ Currently supported vendors: OpenAI, Anthropic, Google, OpenRouter, DeepInfra. M
 
 Orchestrator part is being written in Rust, which is a kind of "harness" language itself for LLM models. This repo is self maintained by this project and this is v2 of this project. First version  based on bash. Agentbus is written in Go. Models also open issues. Even such "simple" orchestrator has many issues despite multi models work.
 
-To run this you need a Linux machine, separate limited account for agents (check Security note). No sudo. 
+To run this you need a Linux machine, separate limited account for agents (check [Security](https://github.com/mateusz-szczyrzyca/team-agents/blob/main/README.long.md#security) note). No sudo. 
 Additionally install git, github, claude, opencode, codex cli. 
 Rust and Go techstack.
 Dashboard does not support any authorization yet. Now it's supposed to work within a tailscale network.
