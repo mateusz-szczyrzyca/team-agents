@@ -7,11 +7,11 @@ use std::cmp::Reverse;
 use std::path::Path;
 
 use agent_core::cli::ActivityEvent;
-use agent_core::history::RunStart;
+use agent_core::history::{RunStart, StepKind};
 use agent_core::ids::TeamId;
 use agent_core::local_time::Zone;
 use agent_core::state::{State, Timestamp};
-use agent_runtime::history::{ReadError, Reader, Stored};
+use agent_runtime::history::{LastToolCall, ReadError, Reader};
 use agent_runtime::store::Home;
 
 use crate::clock::{machine_zone, page_clock};
@@ -97,13 +97,10 @@ pub(crate) fn read_rows(path: &Path, teams: &[TeamId]) -> Result<Vec<ActionRow>,
     let reader = Reader::open(path)?;
     let mut rows = Vec::new();
     for team in teams {
-        for run in reader.runs_of_team(team)? {
-            if run.end.is_some() {
-                continue;
-            }
-            let steps = reader.steps(&run.start.value.run)?;
+        for run in reader.running_runs_of_team(team)? {
+            let last = reader.last_tool_call(&run.start.value.run)?;
             rows.push(ActionRow {
-                last: last_action(&steps),
+                last: last.as_ref().map(last_action),
                 start: run.start.value,
                 item: None,
             });
@@ -112,40 +109,33 @@ pub(crate) fn read_rows(path: &Path, teams: &[TeamId]) -> Result<Vec<ActionRow>,
     Ok(rows)
 }
 
-/// The newest tool call of a run's steps (oldest first) and its outcome, or `None` when the run has made no call.
-fn last_action(steps: &[Stored<agent_core::history::Step>]) -> Option<LastAction> {
-    let (index, text) = steps
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(index, step)| tool_call_text(&step.value.event).map(|text| (index, text)))?;
-    let call = steps.get(index)?;
-    let next = steps.get(index + 1).map(|step| &step.value.event);
-    let result = if let Some(ActivityEvent::Error(error)) = next {
-        format!("error: {}", cut(error))
-    } else if next.is_some() {
-        "no error".to_owned()
-    } else {
-        "pending".to_owned()
+/// The last action of a run from its newest tool call and the step after it: the outcome is the next step's error,
+/// `no error` for another step, and `pending` when nothing followed.
+fn last_action(found: &LastToolCall) -> LastAction {
+    let result = match found.next.as_ref().map(|step| &step.value.event) {
+        Some(ActivityEvent::Error(error)) => format!("error: {}", cut(error)),
+        Some(_) => "no error".to_owned(),
+        None => "pending".to_owned(),
     };
-    Some(LastAction {
-        at: call.value.at,
-        text,
+    LastAction {
+        at: found.call.value.at,
+        text: tool_call_text(&found.call.value.event),
         result,
-    })
+    }
 }
 
-/// A tool call as `kind: what` with `what` cut; `None` for a message, an error, a note or a control.
-fn tool_call_text(event: &ActivityEvent) -> Option<String> {
+/// A tool call as `kind: what` with `what` cut. The history gives only tool calls here; any other step is shown by
+/// its kind, so that a row never hides what it holds.
+fn tool_call_text(event: &ActivityEvent) -> String {
     match event {
-        ActivityEvent::Command(text) => Some(format!("command: {}", cut(text))),
-        ActivityEvent::FileEdit { path } => Some(format!("file edit: {}", cut(path))),
+        ActivityEvent::Command(text) => format!("command: {}", cut(text)),
+        ActivityEvent::FileEdit { path } => format!("file edit: {}", cut(path)),
         ActivityEvent::BusCall { tool, arguments } => {
-            Some(format!("bus call: {}", cut(&format!("{tool} {arguments}"))))
+            format!("bus call: {}", cut(&format!("{tool} {arguments}")))
         }
-        ActivityEvent::ToolCall { name, summary } => Some(format!("tool call: {}", cut(&format!("{name} {summary}")))),
+        ActivityEvent::ToolCall { name, summary } => format!("tool call: {}", cut(&format!("{name} {summary}"))),
         ActivityEvent::Text(_) | ActivityEvent::Error(_) | ActivityEvent::Info(_) | ActivityEvent::Control { .. } => {
-            None
+            StepKind::of(event).to_string()
         }
     }
 }
