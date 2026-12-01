@@ -117,13 +117,3 @@ dd { margin: 0; overflow-wrap: anywhere; }
 @media (prefers-color-scheme: dark) {
     :root { --background: #101723; --surface: #192334; --text: #e7edf5; --border: #435069; --accent: #94beff; }
 }
-
-/* The daemon log: each row takes the colour of its level. */
-.level-error { color: #b3261e; font-weight: 600; }
-.level-warn { color: #8a5300; }
-.level-debug { color: #6b6b6b; }
-@media (prefers-color-scheme: dark) {
-  .level-error { color: #ff8a80; }
-  .level-warn { color: #ffcc80; }
-  .level-debug { color: #9e9e9e; }
-}

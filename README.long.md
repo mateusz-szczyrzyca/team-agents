@@ -483,7 +483,6 @@ the state of each step (the first unfinished one is marked `aria-current`), its 
 a `before` that is not a sequence number is answered with 400. Each prompt is folded in a details element. An unknown
 task ID is 404. The pages read `state.json`, the worktree plan and `history.db` (the task's own run records only); they
 never lock them.
-`/demon-logs` shows the daemon log records of `history.db`, newest first, two hundred a page (`?page=<n>`). The filter form sets the lowest level (`all`, `info` and up, or `warn` and up) and a text that the message, the event, the module, the team or the task must contain, ignoring case; both are query values `level` and `q`. Each row takes the colour of its level. The first page refreshes on every tick and new records appear at its top; an older page does not refresh. A history that cannot be read is answered with 503; a home with no history shows no record. The page reads `history.db` only and never writes it.
 On screens at least 1024 pixels wide the menu stays open. Its fold button leaves an icon rail,
 and the browser remembers that choice. On smaller screens, use the hamburger in the top bar;
 a menu link, a tap on the backdrop or Escape closes it. Rotation reflows the layout without a reload.
