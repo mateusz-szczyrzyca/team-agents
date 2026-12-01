@@ -36,7 +36,7 @@ pub mod commits;
 pub mod markers;
 pub mod versions;
 
-pub use versions::{CrateVersion, DirVersions};
+pub use versions::{CrateVersion, DirVersions, TargetVersion};
 
 /// What a subject starts with when its commit is the first half of a test-first cycle.
 pub(crate) const RED_PREFIX: &str = "RED:";
@@ -214,7 +214,7 @@ pub enum Issue {
     VersionNotRaised {
         /// The directory.
         dir: RepoPath,
-        /// Its version at the merge base.
+        /// The version it is raised from: at the merge base, or at the tip of the target branch when that one is newer.
         base: CrateVersion,
         /// Its version at the head.
         head: CrateVersion,

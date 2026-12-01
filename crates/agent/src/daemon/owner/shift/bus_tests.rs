@@ -421,3 +421,29 @@ async fn startup_continues_and_warns_when_a_trade_is_refused() {
         "{records}"
     );
 }
+
+/// A solo team never has a team on the bus, so the startup repair has nothing to trade for it and must not take the
+/// bus's "no team" for a failure (#452).
+#[tokio::test]
+async fn startup_does_not_warn_about_the_bus_records_of_a_solo_team() {
+    use tracing::instrument::WithSubscriber;
+    let daemon = Daemon::new(&crate::fixtures::solo_state(), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let logs = Logs::default();
+    let output = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || output.clone())
+        .finish();
+    owner.recover().with_subscriber(subscriber).await.unwrap();
+    let records = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        records
+            .lines()
+            .filter(|line| line.contains("event=\"bus_down\"") && line.contains("operation=\"team_trade\""))
+            .count(),
+        0,
+        "{records}"
+    );
+}

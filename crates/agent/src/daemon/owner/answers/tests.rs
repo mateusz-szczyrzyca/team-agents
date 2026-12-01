@@ -707,3 +707,29 @@ async fn answers_through_the_command_for_a_task_that_is_running_are_refused_with
     daemon.status_is(1, TaskStatus::Done).await;
     daemon.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_saved_file_that_ends_with_answered_without_its_stars_is_told_and_waits_for_the_marker() {
+    let (mut daemon, worktree) = asking_while_running().await;
+    let path = daemon.questions_file(1, 1);
+    let_the_run_end(&daemon, &worktree);
+    daemon.status_is(1, TaskStatus::Questions).await;
+    daemon.notification_with("questions-1.md").await;
+    let file = written(&path).await;
+    let mut unmarked = answered_with(file.clone(), "ok");
+    unmarked.unmark_answered();
+
+    std::fs::write(&path, format!("{}\nANSWERED\n", unmarked.render())).unwrap();
+
+    let note = daemon.notification_with("without both pairs of its stars").await;
+    assert!(note.contains("**ANSWERED**"), "{note}");
+    assert!(note.contains(&format!("agent answer {}", task(1))), "{note}");
+    assert_eq!(
+        daemon.state().find_task(&task(1)).unwrap().member.status(),
+        TaskStatus::Questions
+    );
+    std::fs::write(&path, answered_with(file, "ok").render()).unwrap();
+    let state = daemon.status_is(1, TaskStatus::Done).await;
+    assert_eq!(answered_via(&state), AnsweredVia::SavedFile);
+    daemon.stop().await.unwrap();
+}

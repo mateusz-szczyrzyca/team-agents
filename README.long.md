@@ -322,7 +322,8 @@ wait is a `decision_taken` record with `decision` `account_slot` and `result` `w
 `hold_at` in `[accounts.NAME]` (a number from 0 to 1, optional) stops the account before its limit is reached: when the newest
 reading of a window of the account (`agent status` shows them) is at or above it, no new run of any agent of the account
 starts until that window resets. The runs going finish, queued tasks wait and start by themselves at the reset, nothing fails,
-and no agent of the account is picked as a replacement, an investigator or a worker meanwhile. You get one notification when
+and `agent status` says such a task's state as `paused due to comp-claude's 5h hold until 15:30` (without the window when
+only the recorded hold is known), and no agent of the account is picked as a replacement, an investigator or a worker meanwhile. You get one notification when
 the hold begins (`Account comp-claude is held until 15:30`). The daemon records the hold in `state.json` when it begins, so a later reading
 below the threshold does not end it before the reset, and it survives a restart of the daemon without a second notification. A value outside 0 to 1 is refused when the configuration is loaded. The log has a
 `decision_taken` record with `decision` `account_held` when a hold begins and `account_released` when it ends.
@@ -411,6 +412,17 @@ It shows fifty rounds a page; `/rounds?page=2` is the next page. Each row gives 
 member working on the item, its start, its duration, its pull request and its outcome. `/round/<id>` shows the same
 facts with links to the team, and the story of the round as `agent log --round` prints it. A round shows `PR #<n>`
 as a link to the pull request on GitHub, with `(draft)` when it is a draft, and `local only` when no pull request delivers it.
+`/worktrees` lists every worktree: each directory under `AGENTS_HOME/worktrees/` and each worktree the state names. A row gives
+the path, the task (`/task/<id>`), the agent (`/model/<name>`), the team, the branch checked out, the time of the last commit,
+the time of the newest file change, the size on disk, and whether the task is closed. A directory that no task names is
+marked `orphan`; a named worktree with no directory says `not on disk`. Running tasks come first, then the newest activity.
+Sizes and times are measured in the background, one worktree after another, at most every five minutes, and kept in
+memory: the page shows the cached size and how long ago it was measured, `measuring` until the first measurement is
+there, and the kind of failure (`cannot be measured: git took too long`, with no path) when one fails. A file that
+disappears while a tree is measured is not counted. The branch is `detached` for a checked-out commit, `none` for a
+directory that is no checkout and `unreadable: <reason>` when its `HEAD` cannot be read. The page reads the
+directories and their `HEAD` files; the only git commands are two short ones per measurement for the commit time, each
+with a time limit of 30 s, and it never writes in the home.
 The other lists arrive in later items, and so do live views.
 
 Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
@@ -424,6 +436,19 @@ GitHub PR links without network access; unavailable origins leave plain PR label
 read-only history, and unavailable history omits that label. A round without a PR says `local only`.
 The same block is available at `/fragment/current-teams` and declares `sse:state` refresh; automatic updates
 will start when the event stream is added. No daemon socket or file lock is used.
+
+Below the teams, the start page lists the current model actions: one row per running run, with its team, round,
+item, agent, role, the time and its newest tool call (`command`, `file edit`, `bus call` or `tool call`), and that
+call's result. Rows are newest first by that call's time, or by the run's start when it has made no call yet. The
+text of the call is cut to 120 characters with `…`. The result is the next step's error as `error: <text>`, `no error`
+when the next step is not an error, and `pending` when nothing followed. A run with no call yet shows `starting`.
+The agent name links to `/model/<name>` and the time to `/task/<task>#actions`. The block is also at
+`/fragment/current-actions`, and it is refreshed when the event stream is added. A home with no open team is not
+read from the history, so the page creates no `history.db-wal` or `history.db-shm` file.
+If the history cannot be read (a missing, damaged or newer `history.db`, or a stopped read), the block shows
+the line `history unavailable` with the reason of the failure under it, and the rest of the page still loads. The
+reason names what failed (the file cannot be opened, holds no run yet, was written by a newer version, or a query or
+a stored value failed), never the path of the file.
 
 `/teams` lists every team of the state: whether it is open or closed and the status of its busiest member, the counts of
 its items by status, its newest open round, its members and when it was created. A team is `closed` when all its items are done and every member is done, stopped or failed; a
@@ -441,6 +466,16 @@ their state and their pull request: the one that delivers the round, or the one 
 the lead's worktree is a GitHub repository (otherwise it is plain text), and `(draft)` follows it when the history says
 it was opened as a draft. An unknown team ID is 404. The pages only read `state.json`, the origin of the worktree,
 `history.db` and task plans; they never lock them.
+`/tasks` lists every task of every team that is not closed, with its agent, role, state and last activity. The last
+activity is the time the output of the task's runs last changed, read from their output files; `none` is a task whose
+runs wrote no output yet, and `unknown` one whose output cannot be read (the page then names no path). Active
+tasks come first (running, asking, waiting, paused), then the rest; inside each group the newest activity comes first.
+`/task/<id>` shows one task: its agent, account, team, round, worktree, branch, shift and session, its whole plan with
+the state of each step (the first unfinished one is marked `aria-current`), its questions files and its run records
+(`id="actions"`), newest first, one hundred a page. The older runs are on the next page, `/task/<id>?before=<seq>`;
+a `before` that is not a sequence number is answered with 400. Each prompt is folded in a details element. An unknown
+task ID is 404. The pages read `state.json`, the worktree plan and `history.db` (the task's own run records only); they
+never lock them.
 On screens at least 1024 pixels wide the menu stays open. Its fold button leaves an icon rail,
 and the browser remembers that choice. On smaller screens, use the hamburger in the top bar;
 a menu link, a tap on the backdrop or Escape closes it. Rotation reflows the layout without a reload.
@@ -634,7 +669,13 @@ parser's message, with its line, on the bus for that agent, once for each text o
 again; a text that changes and still does not read is told again; a text that reads clears the record, so a later fault is
 told anew. The record is kept in the daemon's memory only, so the first unreadable checkpoint after a restart tells once
 more. Each message is logged as `plan_unreadable_told` (fields `task`, `error`). A solo task has no bus team and is told
-only at DONE, as before; its unreadable plan is still logged as `checkpoint_failed`.
+at DONE, as before; its unreadable plan is still logged as `checkpoint_failed`.
+
+For every task, including a solo task, `agent gate` also reads the plan before checking git, reusing a result or
+running the command. A parser error refuses the gate with the line and reason and tells the agent to fix the plan
+and run `agent gate` again. The command does not run, no gate result or gate output log is written, and the previous
+result is kept. A missing or readable plan allows the gate to proceed. A file-read failure logs a warning and
+also allows the gate to proceed; only a parser failure refuses it.
 
 At every run's end, the daemon also judges done steps, for every role and outcome. `exists PATH` confirms a file or
 folder inside the worktree; an absent path or a symlink outside it is a mismatch. A command check runs in the
@@ -736,7 +777,8 @@ skipped, so a member's round without a pull request does not hold back the shift
 Team candidates follow the original `agent run` order in a circle, skipping workers, running agents and agents
 whose own team task waits for answers. Solo candidates follow `[replacement] agents`, skipping refused
 providers and agents holding a live task (queued, running, waiting, asking or paused) in another team;
-an agent whose tasks there are only stopped, failed or done is free. If none is free, the holder keeps working; the daemon
+an agent whose tasks there are only stopped, failed or done is free. Neither kind of shift picks an agent whose
+account is paused or held (`[accounts.*]`). If none is free, the holder keeps working; the daemon
 logs `shift_no_free_agent` once for that shift and tries again on later ticks.
 
 A shift ends a running agent's run. An `agent gate` of that task may finish first, for at most 15 minutes.
@@ -1239,6 +1281,7 @@ its status (a reviewer that waits between its reviews said only `waiting`):
 | Says | Means |
 |---|---|
 | `working`, with `last activity YYYY-MM-DD HH:MM:SS` while its run writes | a review goes, or one is queued for it |
+| `paused`, `failed` or `stopped` | a review goes, but the reviewer's task is paused (by the human or a quota: the account's pause is on its own line), failed or stopped, so no run works on it |
 | `done, 1st review finished 2026-11-19 12:08:17` | it gave the report the harness asked for; the ordinal counts the reviews it gave for the round (the first review, the verifications and the second opinions alike; a review that ended without its report is not counted) |
 | `stopped at 2026-11-19 12:10:00, reason: the run showed no activity for too long` | the task was stopped or failed; the reason is the one the daemon knows (`the human stopped it`, `the run ended without a status`, and so on) |
 
@@ -1249,7 +1292,7 @@ members and the workers do not change.
 their names, with the last two of its activities in the teams that are not closed, the newest first: the task, the kind of
 the activity (`team-member`, `reviewer`, `investigator`, `task-allocator`), the investigator, the team, and what it did:
 `done at 2026-11-19 12:15:15, 1st review finished`, `working, 2nd review`, `done at 2026-11-19 12:00:00, tasks allocated`, or, for one that
-ended without its report, `stopped at 2026-11-19 12:10:00, reason: …` as on a reviewer's line. A team counts as open while it has a
+ended without its report, `stopped at 2026-11-19 12:10:00, reason: …` as on a reviewer's line. A review whose reviewer's task is paused, failed or stopped says that word instead of `working`. A team counts as open while it has a
 round that goes on. An investigator with no activity in an open team is listed as `free, no activity in an open team`:
 
 ```text
@@ -1277,7 +1320,9 @@ turned off, or its file is missing — such a round says `only local or PR draft
 A run that ends with questions leaves `questions-<n>.md` in the task's directory and a notification file; with
 `[questions] open = "vscode"` the file is also opened in the VS Code window connected to the host. Saving that file with the
 `**ANSWERED**` marker on its last line sends the answers as well (the daemon watches the file; a file saved while it was
-down is found when it starts). Answers saved in the file while the run that asked is still going — the file is there from the
+down is found when it starts). Only `**ANSWERED**` with both pairs of stars is the marker: a file whose last line is the
+word without them (`ANSWERED`, `*ANSWERED*`) stays unanswered, and the daemon sends a notification that names the file and
+the right form, once for each saved version. Answers saved in the file while the run that asked is still going — the file is there from the
 moment the agent wrote it — are taken up when that run ends with its questions; `agent answer` refuses a task that is still
 running and says so. A task that waits for answers is not stopped, paused or resumed: answer it first. Every
 control is written to the activity log of each task it reached, with who did it, and `agent status` shows the new status.
@@ -1643,7 +1688,9 @@ conflict resolution that removes a frozen test line, still counts.
 With `versioned_dirs = ["crates/*"]` under `[repos.NAME.checks]` the checks also hold the round to the version rule: a round that
 changes the code of a versioned crate (any file of its directory that is no test and not its `Cargo.toml`) has to raise its
 `version` by one minor — `0.5.3` becomes `0.6.0` — and a round that raises a version changes something else in the crate. The
-round goes back to the team with the directory, the version at the merge base and the version expected, like any other issue
+version is raised from the one at the merge base, or from the one at the tip of the target branch when that branch raised it
+since: a branch behind a `main` that is already at `0.6.0` raises to `0.7.0`, never to a version `main` has. The
+round goes back to the team with the directory, the version it is raised from and the version expected, like any other issue
 the team can fix. The key is empty by default and the rule is then off.
 
 A round that changes code without adding tests, or adds a skipped test, a lint suppression or code that asks whether it
@@ -1703,6 +1750,12 @@ A gate is run with `agent gate`, by an agent in its worktree (the human can run 
 | Command | What it does |
 |---|---|
 | `agent gate [task]` | runs the repository's gate command (`[repos.NAME] gate`) in the task's worktree and says what it said; the task is the one named, or the task of the worktree the command runs in (also from a subdirectory) — outside a worktree, with no task named, it fails at once |
+
+Before checking git or reusing an earlier result, the daemon reads `.agent/plan.md` in the worktree. If it does not
+parse, the gate is refused with the parser's line and reason: fix the plan, then run `agent gate` again. The command
+does not run, no gate result or gate output log is written, and the previous gate result is kept. The daemon logs
+`gate_plan_unreadable` (`warn`, fields `task`, `error`). This applies to every task, including a solo task. A missing
+or readable plan allows the gate to proceed. A failure to read the file also warns and proceeds.
 
 The gates of all the tasks wait in one queue in the daemon and run one at a time on the machine, in the order they were
 asked; the command waits for its turn and then for the gate (at most 16 wait; the next is refused). The command is stopped,

@@ -152,6 +152,9 @@ pub enum HarnessPrompt {
     NoticeStartFailed,
     /// The notification that a run that started could not be carried out to its end.
     NoticeRunFailed,
+    /// The notification that a saved questions file ends with the word of its marker without the stars, so its answers
+    /// are not read.
+    NoticeUnstarred,
     /// The notification that a task was handed to another agent after its original agent's provider refused it.
     NoticeAgentChanged,
     /// The notification that no agent is free to take over a task after its agent's provider refused it.
@@ -281,6 +284,7 @@ impl HarnessPrompt {
         Self::NoticeNoStatusSignal,
         Self::NoticeStartFailed,
         Self::NoticeRunFailed,
+        Self::NoticeUnstarred,
         Self::NoticeAgentChanged,
         Self::NoticeNoFreeAgent,
         Self::NoticeAccountPaused,
@@ -530,6 +534,11 @@ impl HarnessPrompt {
                 "harness/run/notice-run-failed.md",
                 Audience::Human,
                 &["agent", "task", "reason"],
+            ),
+            Self::NoticeUnstarred => PromptSpec::new(
+                "harness/run/notice-unstarred.md",
+                Audience::Human,
+                &["agent", "task", "file"],
             ),
             Self::NoticeAgentChanged => PromptSpec::new(
                 "harness/run/notice-agent-changed.md",

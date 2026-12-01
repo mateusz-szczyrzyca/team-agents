@@ -5,6 +5,7 @@ use agent_core::kinds::ActivityKind;
 use agent_core::local_time::Zone;
 use agent_core::protocol::MemberSummary;
 use agent_core::state::{Activity, ActivityEnd, ActivityOutcome, ActivityRequest, OpinionFailure, RunEnd, Timestamp};
+use agent_core::status::TaskStatus;
 
 use super::clock_of;
 
@@ -13,7 +14,7 @@ use super::clock_of;
 pub(crate) fn status(member: &MemberSummary, activities: &[Activity], zone: Zone) -> Option<String> {
     let (place, newest) = newest(member, activities)?;
     Some(match newest.outcome() {
-        ActivityOutcome::Working => "working".to_owned(),
+        ActivityOutcome::Working => idle(member.status).map_or_else(|| "working".to_owned(), str::to_owned),
         ActivityOutcome::Finished {
             at,
             end: ActivityEnd::Reported,
@@ -24,6 +25,12 @@ pub(crate) fn status(member: &MemberSummary, activities: &[Activity], zone: Zone
         ),
         ActivityOutcome::Finished { at, end } => stopped(*at, end, zone),
     })
+}
+
+/// The word of `status` when a reviewer's task in it has no process that works on its review: a paused, failed or
+/// stopped task, whose review the activity record still has as going (#479); `None` while the task runs or waits to run.
+pub(super) fn idle(status: TaskStatus) -> Option<&'static str> {
+    matches!(status, TaskStatus::Paused | TaskStatus::Failed | TaskStatus::Stopped).then(|| status.into())
 }
 
 /// What an activity that ended at `at` without its report says: when, and why in the words the human reads.

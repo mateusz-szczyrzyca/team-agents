@@ -965,6 +965,6 @@ History version 45 admits `split_refused_solo` (warn). Its forward-only migratio
 links, search entries and cursors. Older daemons refuse the upgraded history; keep a backup before upgrading if
 you need to return to an older daemon.
 
-History version 46 admits `share_given` and `share_reminded` (info), `share_returned` (warn) and `share_dropped` (info), the events of the shares of an item. Its forward-only migration preserves log IDs, round
-links, search entries and cursors. Older daemons refuse the upgraded history; keep a backup before upgrading if
-you need to return to an older daemon.
+History version 46 admits `gate_plan_unreadable` (warn). Its forward-only migration preserves log IDs, round links, search entries and cursors. Older daemons refuse the upgraded history; keep a backup before upgrading if you need to return to an older daemon.
+
+History version 47 admits `share_given` and `share_reminded` (info), `share_returned` (warn) and `share_dropped` (info), the events of the shares of an item. Its forward-only migration preserves log IDs, round links, search entries and cursors. Older daemons refuse the upgraded history; keep a backup before upgrading if you need to return to an older daemon.

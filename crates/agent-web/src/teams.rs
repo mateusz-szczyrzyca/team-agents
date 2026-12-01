@@ -30,7 +30,7 @@ const ITEM_STATUSES: [ItemStatus; 5] = [
 
 /// The rank that puts a team first in the list: the lower, the more it needs attention. Teams with a member that runs,
 /// asks, waits or is paused come before the others, as the dashboard sorts every list.
-fn rank(status: TaskStatus) -> u8 {
+pub(crate) fn rank(status: TaskStatus) -> u8 {
     match status {
         TaskStatus::Running => 0,
         TaskStatus::Questions => 1,

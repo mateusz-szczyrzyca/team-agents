@@ -9,15 +9,69 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.201.0 · agent-core 0.191.0 · agent-runtime 0.159.0 — 01.12.2026 — PR #487
+## agent 0.203.0 · agent-core 0.193.0 · agent-runtime 0.160.0 — 01.12.2026 — PR #487
 
 ### New features
 - [agent] [agent-core] A team's item can have shares: an indented `Share:` line under the item in the task list is a part of the item's work that a free member does. The daemon gives each share to a free member of the team, tells the member the share, the item and the file `share-<item>-<n>.md` it writes its answer to, and tells the holder of the item who does it. A member is reminded once after one period without an answer; a share that is not answered after two periods, or that no free member takes in one period, goes back to the holder. The answers themselves are not read yet. See [Shares of an item](README.long.md#shares-of-an-item).
 
-- [agent] [agent-runtime] **Action:** the history database moves to version 46 by itself, and an older version of the daemon refuses a database of version 46: do not start an older version on this `AGENTS_HOME`. The daemon's log records the share steps: `share_given`, `share_reminded` and `share_dropped` at `info`, `share_returned` at `warn`, keeping the log IDs.
+- [agent] [agent-runtime] **Action:** the history database moves to version 47 by itself, and an older version of the daemon refuses a database of version 47: do not start an older version on this `AGENTS_HOME`. The daemon's log records the share steps: `share_given`, `share_reminded` and `share_dropped` at `info`, `share_returned` at `warn`, keeping the log IDs.
 
 ### Configuration
 - [agent-core] changed: `[limits] share_answer_minutes` (default `60`, `0` gives no deadline) is read by the daemon now: the minutes a member has to answer a share, after which the share is reminded (one period) and returned to the holder (two periods).
+## agent 0.202.0 · agent-core 0.192.0 — 01.12.2026 — PR #499
+
+### Bug fixes
+- [agent] [agent-core] A questions file saved with `ANSWERED` on its last line, without the stars of `**ANSWERED**`, no longer waits in silence: the daemon still does not read the answers, but tells you in a notification which file it is and how to write the marker.
+
+## agent 0.201.0 · agent-core 0.191.0 · agent-runtime 0.159.0 — 01.12.2026 — PR #492
+
+### Bug fixes
+- [agent] [agent-core] `agent gate` now refuses a task whose `.agent/plan.md` cannot parse, including a solo task, and gives the parser's line and reason. Fix the plan and run the gate again; the previous gate result is kept.
+- [agent-runtime] History version 46 records `gate_plan_unreadable` warnings while preserving existing history. Older daemons refuse the upgraded history.
+
+## agent 0.200.0 — 01.12.2026 — PR #497
+
+### Bug fixes
+- [agent] `agent status` no longer says `working` for a reviewer whose task is paused (for example by a quota), failed or stopped: its line, and its line in `agent status --investigators`, now say `paused`, `failed` or `stopped`.
+- [agent] A queued task whose account is held at its `hold_at` no longer says `queued` (or `working` for a reviewer): it says `paused due to second-openai's 5h hold until 18:56`.
+
+## agent-web 0.114.0 — 01.12.2026 — PR #493
+
+### New features
+- [agent-web] The dashboard has a page `/worktrees`: every worktree under the worktrees directory and every worktree the state names, with its task, agent, team, branch, last commit, last change, size on disk and whether the task is closed. A directory no task names is marked `orphan`. Running tasks come first.
+- [agent-web] Sizes and times on `/worktrees` are measured in the background, one directory after another and at most every five minutes, and cached; the page shows the cached size and its age, `measuring` until the first measurement is there, and the kind of failure when a measurement fails. A file that disappears during a measurement is not counted, and git has a time limit of 30 s.
+
+## agent 0.199.0 — 01.12.2026 — PR #496
+
+### Bug fixes
+- [agent] A daemon start no longer logs a false `bus_down` warning for every open solo team.
+
+## agent 0.198.0 · agent-core 0.190.0 · agent-runtime 0.158.0 — 01.12.2026 — PR #495
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A round whose branch is behind a `main` that already raised a crate's version is no
+  longer told to use a version `main` has: the version is raised from the newer of the branch's starting point and
+  `main`'s tip (`main` at `0.6.0` → the round needs `0.7.0`).
+
+## agent-runtime 0.157.0 · agent-web 0.113.0 — 01.12.2026 — PR #486
+
+### New features
+- [agent-web] `/tasks` lists the tasks of every team that is not closed, with their agent, role, state and last activity: the time the output of the task's runs last changed; active tasks first.
+- [agent-web] `/task/<id>` shows one task: its facts, its whole plan with each step's state and the current step marked, its questions and its run records, newest first, 100 a page with `?before=<seq>`; an unknown task is 404 and a `before` that is not a number is 400.
+
+### Enhancements
+- [agent-runtime] [agent-web] The task page reads only the run records of its own task, a page at a time, instead of the whole history of its team.
+
+## agent 0.197.0 · agent-core 0.189.0 — 01.12.2026 — PR #491
+
+### Bug fixes
+- [agent] [agent-core] A lead shift no longer hands a coordinator or solo task to an agent whose account is paused or held; it takes the next free agent, or the holder keeps the task when nobody is free. Before, the task could wait `queued` until the pause ended.
+
+## agent-runtime 0.156.0 · agent-web 0.112.0 — 01.12.2026 — PR #485
+
+### New features
+- [agent-web] The start page shows the current model actions below the teams: one row per running run, with its team, round, item, agent, role, time, newest tool call and that call's result, newest first. The rows are also at `/fragment/current-actions`.
+- [agent-runtime] [agent-web] The start page reads only the running runs and the newest tool call of each, so its refresh every two seconds no longer reads every run of the open teams with its prompt. When the history cannot be read, the block shows `history unavailable` with the reason, and the rest of the page still loads.
 
 ## agent 0.196.0 · agent-core 0.188.0 · agent-runtime 0.155.0 — 01.12.2026 — PR #482
 

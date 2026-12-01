@@ -28,11 +28,35 @@ pub enum ShiftCheck {
     To(AgentName),
 }
 
+/// [`shift_target`] that never picks an agent of `unavailable`: those the daemon gives nothing new, as their account is
+/// paused or held. The caller passes the daemon's list of agents that take nothing new at `limits.now`.
+#[must_use]
+pub fn shift_target_except(
+    task: &TaskId,
+    team: &Team,
+    state: &State,
+    limits: &ShiftLimits<'_>,
+    unavailable: &[AgentName],
+) -> ShiftCheck {
+    choose(task, team, state, limits, unavailable)
+}
+
 /// Chooses a lead's next holder without mutating state or consulting a clock.
 ///
 /// For a solo task, an agent is taken by another team only while it holds a live task there: queued, running, waiting, asking or paused.
 #[must_use]
 pub fn shift_target(task: &TaskId, team: &Team, state: &State, limits: &ShiftLimits<'_>) -> ShiftCheck {
+    choose(task, team, state, limits, &[])
+}
+
+/// The choice of [`shift_target`], skipping every agent of `unavailable` as it skips one its provider refused.
+fn choose(
+    task: &TaskId,
+    team: &Team,
+    state: &State,
+    limits: &ShiftLimits<'_>,
+    unavailable: &[AgentName],
+) -> ShiftCheck {
     let Some((role, lead)) = team.find(task) else {
         return ShiftCheck::NotDue;
     };
@@ -58,6 +82,7 @@ pub fn shift_target(task: &TaskId, team: &Team, state: &State, limits: &ShiftLim
     for candidate in order.iter().cycle().skip(start).take(order.len()) {
         if *candidate == holder
             || state.refused_at(candidate, limits.now)
+            || unavailable.contains(candidate)
             || (solo
                 && team
                     .crew()
