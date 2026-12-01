@@ -331,7 +331,9 @@ impl Owner {
     }
 
     /// Puts one message of a share on the bus for `task`; a failure is logged and reported as `false`, so that the step
-    /// stays as it is and the next look tries it again.
+    /// stays as it is and the next look tries it again. A step that fails after one of its messages was sent is repeated
+    /// at the next look: the message already sent is not taken back, so its recipient may get it twice. The bus takes a
+    /// repeated chat as a message of its own, and the decision is the same at both looks.
     async fn tell_or_log(
         &self,
         team: &TeamId,

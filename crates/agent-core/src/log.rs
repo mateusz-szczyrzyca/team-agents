@@ -290,7 +290,8 @@ pub enum LogEvent {
     ShareGiven,
     /// A member that holds a share was reminded once to answer it, after one share answer period.
     ShareReminded,
-    /// A share went back to the holder of its item: no free member took it, or its member did not answer or failed.
+    /// A share went back to the holder of its item: no free member took it within one period, or its member did not answer
+    /// within two.
     ShareReturned,
     /// A waiting share was dropped because its item left the phases that take shares.
     ShareDropped,
