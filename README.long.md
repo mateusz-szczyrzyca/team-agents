@@ -441,6 +441,12 @@ their state and their pull request: the one that delivers the round, or the one 
 the lead's worktree is a GitHub repository (otherwise it is plain text), and `(draft)` follows it when the history says
 it was opened as a draft. An unknown team ID is 404. The pages only read `state.json`, the origin of the worktree,
 `history.db` and task plans; they never lock them.
+`/tasks` lists every task of every team that is not closed, with its agent, role, state and last activity. Active
+tasks come first (running, asking, waiting, paused), then the rest; inside each group the newest activity comes first.
+`/task/<id>` shows one task: its agent, account, team, round, worktree, branch, shift and session, its first
+unfinished plan step, its questions files and its run records (`id="actions"`), newest first, one hundred a page.
+The older runs are on the next page, `/task/<id>?before=<seq>`. Each prompt is folded in a details element. An unknown
+task ID is 404. The pages read `state.json`, the worktree plan and `history.db`; they never lock them.
 On screens at least 1024 pixels wide the menu stays open. Its fold button leaves an icon rail,
 and the browser remembers that choice. On smaller screens, use the hamburger in the top bar;
 a menu link, a tap on the backdrop or Escape closes it. Rotation reflows the layout without a reload.
