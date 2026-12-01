@@ -512,7 +512,7 @@ pub(crate) fn markup(listing: &Listing, zone: Zone, now: Option<Timestamp>, cloc
         html.raw("<p data-empty=\"worktrees\">No worktree yet.</p>");
         return html.finish();
     }
-    html.raw("<table id=\"worktree-list\"><thead><tr><th>Path</th><th>Task</th><th>Agent</th><th>Team</th><th>Branch</th><th>Last commit</th><th>Last change</th><th>Size</th><th>Task state</th></tr></thead><tbody>");
+    html.raw("<table id=\"worktree-list\"><thead><tr><th>Path</th><th>Task</th><th>Agent</th><th>Team</th><th>Task state</th><th>Branch</th><th>Last commit</th><th>Last change</th><th>Size</th></tr></thead><tbody>");
     for row in &listing.rows {
         write_row(&mut html, row, listing, zone, now, clock);
     }
@@ -546,7 +546,11 @@ fn write_row(html: &mut Html, row: &Row, listing: &Listing, zone: Zone, now: Opt
         .unwrap_or(&row.path)
         .display()
         .to_string();
-    html.raw("<td data-label=\"Path\">").text(&relative).raw("</td>");
+    html.raw("<td data-label=\"Path\">").text(&relative);
+    if row.orphan {
+        html.raw(" <span data-mark=\"orphan\">orphan</span>");
+    }
+    html.raw("</td>");
     write_named_cells(html, row.named.as_ref());
     let branch = listing.branches.get(&row.path).map_or("unknown", String::as_str);
     html.raw("<td data-label=\"Branch\">").text(branch).raw("</td>");
@@ -612,6 +616,7 @@ fn write_named_cells(html: &mut Html, named: Option<&Named>) {
         .raw(if named.closed { "yes" } else { "no" })
         .raw("\">")
         .text(named.status.as_str())
+        .raw(if named.closed { " (closed)" } else { "" })
         .raw("</span></td>");
 }
 
