@@ -425,6 +425,19 @@ read-only history, and unavailable history omits that label. A round without a P
 The same block is available at `/fragment/current-teams` and declares `sse:state` refresh; automatic updates
 will start when the event stream is added. No daemon socket or file lock is used.
 
+Below the teams, the start page lists the current model actions: one row per running run, with its team, round,
+item, agent, role, the time and its newest tool call (`command`, `file edit`, `bus call` or `tool call`), and that
+call's result. Rows are newest first by that call's time, or by the run's start when it has made no call yet. The
+text of the call is cut to 120 characters with `…`. The result is the next step's error as `error: <text>`, `no error`
+when the next step is not an error, and `pending` when nothing followed. A run with no call yet shows `starting`.
+The agent name links to `/model/<name>` and the time to `/task/<task>#actions`. The block is also at
+`/fragment/current-actions`, and it is refreshed when the event stream is added. A home with no open team is not
+read from the history, so the page creates no `history.db-wal` or `history.db-shm` file.
+If the history cannot be read (a missing, damaged or newer `history.db`, or a stopped read), the block shows
+the line `history unavailable` with the reason of the failure under it, and the rest of the page still loads. The
+reason names what failed (the file cannot be opened, holds no run yet, was written by a newer version, or a query or
+a stored value failed), never the path of the file.
+
 `/teams` lists every team of the state: whether it is open or closed and the status of its busiest member, the counts of
 its items by status, its newest open round, its members and when it was created. A team is `closed` when all its items are done and every member is done, stopped or failed; a
 team without items is closed when its lead's last run ended with `DONE`. A team that waits for a message stays open.
@@ -746,7 +759,8 @@ skipped, so a member's round without a pull request does not hold back the shift
 Team candidates follow the original `agent run` order in a circle, skipping workers, running agents and agents
 whose own team task waits for answers. Solo candidates follow `[replacement] agents`, skipping refused
 providers and agents holding a live task (queued, running, waiting, asking or paused) in another team;
-an agent whose tasks there are only stopped, failed or done is free. If none is free, the holder keeps working; the daemon
+an agent whose tasks there are only stopped, failed or done is free. Neither kind of shift picks an agent whose
+account is paused or held (`[accounts.*]`). If none is free, the holder keeps working; the daemon
 logs `shift_no_free_agent` once for that shift and tries again on later ticks.
 
 A shift ends a running agent's run. An `agent gate` of that task may finish first, for at most 15 minutes.

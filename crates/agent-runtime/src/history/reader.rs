@@ -92,6 +92,15 @@ pub struct LastCheckpoint {
     pub content: Option<agent_core::history::CheckpointContent>,
 }
 
+/// The newest tool call of a run and the step right after it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LastToolCall {
+    /// The tool call: a command, a file edit, a call of an agentbus tool or of another tool.
+    pub call: Stored<Step>,
+    /// The step right after the call; `None` while nothing has followed it.
+    pub next: Option<Stored<Step>>,
+}
+
 /// The newest runs of a task and whether older ones were left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewestRuns {
@@ -446,6 +455,35 @@ impl Reader {
             team.as_str(),
         )?;
         read_runs(&snapshot, &ids)
+    }
+
+    /// The runs of `team` that have no end yet, oldest first. Only these runs are read in full, so the read stays
+    /// small however long the team has run.
+    ///
+    /// # Errors
+    /// [`ReadError`].
+    pub fn running_runs_of_team(&self, team: &TeamId) -> Result<Vec<RunRow>, ReadError> {
+        let snapshot = self.snapshot("runs")?;
+        let ids = keys(
+            &snapshot,
+            "runs",
+            "SELECT run FROM runs WHERE team = ?1 AND run NOT IN (SELECT run FROM run_ends) ORDER BY at, rowid",
+            team.as_str(),
+        )?;
+        read_runs(&snapshot, &ids)
+    }
+
+    /// The newest tool call of `run` and the step right after it, read without decoding the other steps.
+    ///
+    /// # Errors
+    /// [`ReadError`].
+    pub fn last_tool_call(&self, run: &RunId) -> Result<Option<LastToolCall>, ReadError> {
+        let snapshot = self.snapshot("steps")?;
+        let Some(call) = read_newest_tool_call(&snapshot, run)? else {
+            return Ok(None);
+        };
+        let next = read_step_after(&snapshot, run, call.value.number.get())?;
+        Ok(Some(LastToolCall { call, next }))
     }
 
     /// The runs that worked for `round`, oldest first.
@@ -915,6 +953,46 @@ fn position(row: &Row_, value: i64) -> Result<NonZeroU32, ReadError> {
 }
 
 /// The steps of `run`, in their order.
+/// The newest step of `run` that is a tool call: a command, a file edit, a bus call or another tool call.
+fn read_newest_tool_call(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<Stored<Step>>, ReadError> {
+    let kinds = [
+        StepKind::Command,
+        StepKind::FileEdit,
+        StepKind::BusCall,
+        StepKind::ToolCall,
+    ]
+    .map(|kind| kind.to_string());
+    let mut statement = snapshot
+        .prepare(
+            "SELECT n, at, kind, text, path, tool, detail, action, client, login, cut FROM steps \
+             WHERE run = ?1 AND kind IN (?2, ?3, ?4, ?5) ORDER BY n DESC LIMIT 1",
+        )
+        .map_err(query("steps"))?;
+    let [first, second, third, fourth] = kinds;
+    let mut rows = statement
+        .query(params![run.as_str(), first, second, third, fourth])
+        .map_err(query("steps"))?;
+    match rows.next().map_err(query("steps"))? {
+        Some(row) => decode_step(run, row).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The step of `run` right after step `number`, when there is one.
+fn read_step_after(snapshot: &Transaction<'_>, run: &RunId, number: u32) -> Result<Option<Stored<Step>>, ReadError> {
+    let mut statement = snapshot
+        .prepare(
+            "SELECT n, at, kind, text, path, tool, detail, action, client, login, cut FROM steps \
+             WHERE run = ?1 AND n > ?2 ORDER BY n LIMIT 1",
+        )
+        .map_err(query("steps"))?;
+    let mut rows = statement.query(params![run.as_str(), number]).map_err(query("steps"))?;
+    match rows.next().map_err(query("steps"))? {
+        Some(row) => decode_step(run, row).map(Some),
+        None => Ok(None),
+    }
+}
+
 fn read_steps(snapshot: &Transaction<'_>, run: &RunId) -> Result<Vec<Stored<Step>>, ReadError> {
     let mut statement = snapshot
         .prepare(
