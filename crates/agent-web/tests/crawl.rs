@@ -9,14 +9,7 @@ use agent_core::config::AbsolutePath;
 use agent_runtime::store::Home;
 
 /// Placeholder routes are removed from this list as their pages are implemented.
-const LATER: [&str; 6] = [
-    "/tasks",
-    "/worktrees",
-    "/instances",
-    "/demon-logs",
-    "/bus-logs",
-    "/info",
-];
+const LATER: [&str; 4] = ["/tasks", "/instances", "/bus-logs", "/info"];
 
 /// Extracts quoted attributes while keeping whitespace inside values.
 fn attributes(mut text: &str) -> Result<Vec<(&str, &str)>, String> {
