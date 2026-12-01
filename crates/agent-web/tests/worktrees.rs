@@ -53,12 +53,30 @@ async fn the_page_lists_the_named_worktree_and_marks_the_orphan() -> Result<(), 
     let directory = home()?;
     let (status, body) = get(&directory, "/worktrees").await?;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains(&format!("data-worktree=\"{NAMED_TASK}\"")), "the named worktree has a row");
-    assert!(body.contains(&format!("data-worktree=\"{ORPHAN_TASK}\"")), "the orphan has a row");
-    let named_row = body.split("data-worktree=\"").find(|part| part.starts_with(NAMED_TASK)).unwrap_or_default();
-    assert!(named_row.contains("data-orphan=\"no\""), "a worktree of a named task is not an orphan");
-    let orphan_row = body.split("data-worktree=\"").find(|part| part.starts_with(ORPHAN_TASK)).unwrap_or_default();
-    assert!(orphan_row.contains("data-orphan=\"yes\""), "a worktree no task names is an orphan");
+    assert!(
+        body.contains(&format!("data-worktree=\"{NAMED_TASK}\"")),
+        "the named worktree has a row"
+    );
+    assert!(
+        body.contains(&format!("data-worktree=\"{ORPHAN_TASK}\"")),
+        "the orphan has a row"
+    );
+    let named_row = body
+        .split("data-worktree=\"")
+        .find(|part| part.starts_with(NAMED_TASK))
+        .unwrap_or_default();
+    assert!(
+        named_row.contains("data-orphan=\"no\""),
+        "a worktree of a named task is not an orphan"
+    );
+    let orphan_row = body
+        .split("data-worktree=\"")
+        .find(|part| part.starts_with(ORPHAN_TASK))
+        .unwrap_or_default();
+    assert!(
+        orphan_row.contains("data-orphan=\"yes\""),
+        "a worktree no task names is an orphan"
+    );
     assert!(body.contains("href=\"/model/"), "the agent of a row links to its page");
     Ok(())
 }
@@ -69,7 +87,9 @@ async fn the_size_of_a_worktree_is_shown_once_it_is_measured() -> Result<(), Box
     let root = AbsolutePath::from_str(directory.path().to_str().ok_or("temp path is not UTF-8")?)?;
     let store = Home::new(&root);
     std::fs::write(
-        store.worktree_dir(&"team-agents".parse()?, &NAMED_TASK.parse()?).join("big.txt"),
+        store
+            .worktree_dir(&"team-agents".parse()?, &NAMED_TASK.parse()?)
+            .join("big.txt"),
         vec![b'x'; 10 * 1024],
     )?;
 
