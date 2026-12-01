@@ -16,3 +16,4 @@ pub mod server;
 mod state_view;
 mod teams;
 mod when;
+mod worktrees;

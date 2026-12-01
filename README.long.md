@@ -418,6 +418,13 @@ and its status; its text is shown as preformatted text, open for an unanswered f
 A file is answered when its last line is the `**ANSWERED**` marker the daemon reads; a file that cannot be read or
 is over the size limit is shown as unreadable, and the state decides its status. The Questions entry of the menu
 has a red badge with the number of unanswered files; it is hidden at zero and reloads on each state change.
+`/worktrees` lists every worktree: each directory under `AGENTS_HOME/worktrees/` and each worktree the state names. A row gives
+the path, the task (`/task/<id>`), the agent (`/model/<name>`), the team, the branch checked out, the time of the last commit,
+the time of the newest file change, the size on disk, and whether the task is closed. A directory that no task names is
+marked `orphan`; a named worktree with no directory says `not on disk`. Running tasks come first, then the newest activity.
+Sizes and times are measured in the background at most every five minutes and kept in memory: the page shows the
+cached size and how long ago it was measured, and a measurement that fails says `cannot be measured`. The page reads the
+worktrees and their `HEAD` files only; it starts no git process except for the commit times, and it never writes in the home.
 The other lists arrive in later items, and so do live views.
 
 Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
