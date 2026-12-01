@@ -73,22 +73,39 @@ async fn the_size_of_a_worktree_is_shown_once_it_is_measured() -> Result<(), Box
         vec![b'x'; 10 * 1024],
     )?;
 
-    // The first request starts the measurement in the background; the page shows the size once it is cached.
-    get(&directory, "/worktrees").await?;
-    let mut shown = false;
-    for _ in 0..100 {
-        let (_, body) = get(&directory, "/worktrees").await?;
-        shown = body.split("data-bytes=\"").skip(1).any(|part| {
-            part.split('"')
-                .next()
-                .and_then(|number| number.parse::<u64>().ok())
-                .is_some_and(|bytes| bytes >= 10 * 1024)
-        });
-        if shown {
-            break;
+    // One dashboard serves every request, as the daemon does: its measurements are cached for the whole run.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let stop = std::sync::Arc::new(tokio::sync::Notify::new());
+    let stopped = std::sync::Arc::clone(&stop);
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router_with_home(Home::new(&root)))
+            .with_graceful_shutdown(async move { stopped.notified().await })
+            .await
+    });
+    let url = format!("http://{address}/worktrees");
+    let result = async {
+        // The first request starts the measurement in the background; the page shows the size once it is cached.
+        reqwest::get(&url).await?.text().await?;
+        let mut shown = false;
+        for _ in 0..100 {
+            let body = reqwest::get(&url).await?.text().await?;
+            shown = body.split("data-bytes=\"").skip(1).any(|part| {
+                part.split('"')
+                    .next()
+                    .and_then(|number| number.parse::<u64>().ok())
+                    .is_some_and(|bytes| bytes >= 10 * 1024)
+            });
+            if shown {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        Ok::<bool, Box<dyn std::error::Error>>(shown)
     }
-    assert!(shown, "the size of the worktree reaches the page within 10 s");
+    .await;
+    stop.notify_one();
+    server.await??;
+    assert!(result?, "the size of the worktree reaches the page within 10 s");
     Ok(())
 }
