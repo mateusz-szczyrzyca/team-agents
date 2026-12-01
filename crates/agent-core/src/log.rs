@@ -163,6 +163,8 @@ pub enum LogEvent {
     TeamChanged,
     /// The daemon repaired the crossed task bindings of two team members.
     MembersTraded,
+    /// A team on a list without items closed with commits on its lead's branch: nothing publishes them, so the human is told.
+    ItemlessWorkUnpublished,
     /// A team was removed, with its preserved bundle and released bytes.
     TeamRemoved,
     /// A round is opened or closed.
@@ -330,6 +332,7 @@ impl LogEvent {
             | Self::PublishOffBranch
             | Self::InvestigationUndelivered
             | Self::InvestigationKindUnknown
+            | Self::ItemlessWorkUnpublished
             | Self::CheckpointFailed
             | Self::FindingsUnavailable
             | Self::HistoryRecordIncomplete => LogLevel::Warn,

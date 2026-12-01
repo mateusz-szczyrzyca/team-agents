@@ -1221,6 +1221,16 @@ VS Code server discovery skips plain files beside builds (such as `cli/servers/l
 
 ### Pull requests, reviews and merges
 
+A task list without items (plain text, or a list in which no line is an item) is one round for the whole work of the team's
+lead, and it has no pull request: nothing publishes the work, and the team's end abandons the round. When such a team
+closes and the lead's branch has commits that the base branch does not, the daemon tells you once — a notification
+"Work of a list without items is not published" that names the team, the task, the branch and the number of commits — and
+logs `itemless_work_unpublished` at `warn` with `team`, `task`, `branch` and `commits` (`an unknown number of` when git
+cannot count; a git failure is logged as `git_call_failed`, a repository missing from the configuration as `configuration_name_missing`). The branch and the lead's worktree are kept: open a pull request
+from the branch yourself, or run a list with items. A lead without commits is not told. History schema 43 admits the event
+while preserving existing logs, links, search entries and cursors; older daemons refuse the upgraded history, so keep a backup
+if you need to downgrade.
+
 With a `github_token` in `secrets.toml` the daemon runs the autopilot: when an item's branch has a green gate it opens the pull
 request, `[review] min_first_full_reviews` investigators from outside the team review it (default `2`). The harness publishes
 the passing gated commit directly to the pull request branch without switching worktree branches; agents do not switch
