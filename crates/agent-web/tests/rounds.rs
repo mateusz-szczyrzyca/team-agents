@@ -173,3 +173,31 @@ async fn an_unreadable_history_is_a_503_page_that_names_no_path() -> Result<(), 
     assert!(!body.contains(&home.path().display().to_string()));
     Ok(())
 }
+
+/// The labels the stacked cards of a phone show, which the header of the table gives on a wide screen.
+const ROUND_LABELS: [&str; 8] = ["Round", "Item", "Team", "Holder", "Start", "Duration", "PR", "Outcome"];
+
+#[tokio::test]
+async fn every_cell_of_the_rounds_list_carries_the_label_of_its_column() -> Result<(), Box<dyn Error>> {
+    let home = home_with(Some(FIXTURE))?;
+
+    let (status, body) = get_in(home.path(), "/rounds").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    let rows: Vec<&str> = body.split("<tr data-round=\"").skip(1).collect();
+    assert_eq!(rows.len(), 4);
+    for row in rows {
+        let row = row.split("</tr>").next().ok_or("a row without its end")?;
+        let labels: Vec<&str> = row
+            .split("<td")
+            .skip(1)
+            .map(|cell| {
+                cell.strip_prefix(" data-label=\"")
+                    .and_then(|rest| rest.split('"').next())
+                    .unwrap_or("")
+            })
+            .collect();
+        assert_eq!(labels, ROUND_LABELS);
+    }
+    Ok(())
+}
