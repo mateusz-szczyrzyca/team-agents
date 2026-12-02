@@ -44,8 +44,25 @@ fn in_open_round(team: &Team, task: &TaskId, rounds: &[RoundId]) -> bool {
         })
 }
 
+/// What the rule says of `task` of `team`, which works or would work for `rounds`: the coordinator may run anywhere,
+/// and a team that has never had a round counts as being in an open round, so that a state written before rounds, in
+/// which no task has one to name, goes on as it did.
+fn permit_of(team: &Team, task: &TaskId, rounds: &[RoundId]) -> RunPermit {
+    let role = if team
+        .crew()
+        .roster()
+        .first()
+        .is_some_and(|(_, member)| member.task() == task)
+    {
+        RunRole::Coordinator
+    } else {
+        RunRole::Other
+    };
+    run_permit(role, team.rounds().is_empty() || in_open_round(team, task, rounds))
+}
+
 impl Owner {
-    /// What the rule says of the run of `task`, which works or would work for `rounds`.
+    /// What the rule says of the run of `task`, which works or would work for `rounds`, by the rounds of the task itself.
     ///
     /// # Errors
     /// [`OwnerError::LostTask`] when the task is not in the state.
@@ -55,19 +72,38 @@ impl Owner {
             .state
             .find_task(task)
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
-        let role = if found
-            .team
-            .crew()
-            .roster()
-            .first()
-            .is_some_and(|(_, member)| member.task() == task)
-        {
-            RunRole::Coordinator
-        } else {
-            RunRole::Other
+        Ok(permit_of(found.team, task, rounds))
+    }
+
+    /// What the rule says of the run of `task`, which works or would work for `rounds`. An investigator is in the rounds
+    /// of the task that asked it: its permit is the one of its requester, by the rounds of the requester's last run.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTask`] when the task is not in the state; [`OwnerError::Bus`] when the bus cannot tell who asked
+    /// an investigator.
+    pub(super) async fn run_permit_of(&self, task: &TaskId, rounds: &[RoundId]) -> Result<RunPermit, OwnerError> {
+        let found = self
+            .parts
+            .state
+            .find_task(task)
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        // The record of the investigation the task answers is what makes it an investigator's task.
+        let Some(record) = found.team.investigations().iter().find(|record| &record.task == task) else {
+            return Ok(permit_of(found.team, task, rounds));
         };
-        let had_rounds = !rounds.is_empty() || found.member.runs().last().is_some_and(|run| !run.rounds().is_empty());
-        Ok(run_permit(role, !had_rounds || in_open_round(found.team, task, rounds)))
+        let asker = self
+            .parts
+            .bus
+            .inv_get(record.id)
+            .await
+            .map_err(|source| OwnerError::Bus { source })?
+            .from_task;
+        let asker_rounds: Vec<RoundId> = found
+            .team
+            .find(&asker)
+            .and_then(|(_, member)| member.runs().last().map(|run| run.rounds().to_vec()))
+            .unwrap_or_default();
+        Ok(permit_of(found.team, &asker, &asker_rounds))
     }
 
     /// Stops the run of `task`, or the start of it, because it is in no open round (`rounds` are the ones it was to work
@@ -169,7 +205,7 @@ impl Owner {
                 continue;
             }
             let rounds = round_state::rounds_for(&self.parts.state, task, None)?;
-            if self.run_permitted(task, &rounds)? == RunPermit::OutsideRound {
+            if self.run_permit_of(task, &rounds).await? == RunPermit::OutsideRound {
                 self.stop_outside_round(task, &rounds, When::Start).await?;
                 outside.push(task.clone());
             }
@@ -202,7 +238,7 @@ impl Owner {
             if !self.in_flight.contains(&task) || self.halts.contains_key(&task) {
                 continue;
             }
-            if self.run_permitted(&task, &rounds)? == RunPermit::OutsideRound {
+            if self.run_permit_of(&task, &rounds).await? == RunPermit::OutsideRound {
                 self.stop_outside_round(&task, &rounds, When::Running).await?;
             }
         }

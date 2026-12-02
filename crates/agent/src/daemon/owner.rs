@@ -1554,7 +1554,7 @@ impl Owner {
             }
         };
         let rounds = round_state::rounds_for(&self.parts.state, &task, why.as_ref())?;
-        if self.run_permitted(&task, &rounds)? == RunPermit::OutsideRound {
+        if self.run_permit_of(&task, &rounds).await? == RunPermit::OutsideRound {
             return self
                 .stop_outside_round(&task, &rounds, outside_round::When::Start)
                 .await;
