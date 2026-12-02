@@ -141,7 +141,7 @@ async fn the_minimum_level_hides_the_rows_below_it() -> Result<(), Box<dyn Error
     let (_, warn) = body(&home, "/demon-logs?level=warn").await?;
     let (_, all) = body(&home, "/demon-logs?level=all").await?;
 
-    assert_eq!(shown_ids(&default), [1, 2]);
+    assert_eq!(shown_ids(&default), [2, 1]);
     assert_eq!(shown_ids(&warn), [2]);
     assert_eq!(shown_ids(&all), [3, 2, 1]);
     Ok(())
