@@ -1417,6 +1417,10 @@ commit guard: 4 commit(s) past the guard in the last run: 86a69aa crates/a/tests
 
 A task whose newest run left no note shows neither line, and an older run's note is not shown.
 
+Every call of the run's `commit-msg` hook also leaves a line in `commit-guard-calls` in the run's directory (`guard 86`,
+`skipped other-repo` or `skipped no-agent`). `agent status` does not show it: it is the evidence to read when a commit got
+past the guard and the run left no `commit-guard-off` note.
+
 The line of a reviewer says what it did or does, from the record of the team's investigators, instead of the one word of
 its status (a reviewer that waits between its reviews said only `waiting`):
 

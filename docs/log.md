@@ -339,7 +339,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `run_quota_exhausted` | `warn` | A run stops because its model quota is exhausted. |
 | `run_rate_limited` | `warn` | A run stops because of a rate limit. |
 | `bus_down` | `warn` | An `agentbus` operation fails and what waits for it is retried or dropped; also a member that did not read the message it was woken for `limits.wake_ups_per_message` times is not woken for it again (`task`, `message_id`, `from`, `wake_ups`). |
-| `git_call_failed` | `warn` | A `git` call, worktree operation or branch operation fails or is retried; also a run that starts without the hook that refuses a commit of a frozen test outside a `TEST-FIX:` commit, because its checkout cannot be given hooks (the checks before the review look at its commits instead). |
+| `git_call_failed` | `warn` | A `git` call, worktree operation or branch operation fails or is retried; also a run that starts without the hook that refuses a commit of a frozen test outside a `TEST-FIX:` commit, because its checkout cannot be given hooks (the checks before the review look at its commits instead); also the note `commit-guard-off` or `commit-guard-bypassed` of a run that cannot be written (no `git` call failed: the run goes on without the note). |
 | `github_call_failed` | `warn` | A GitHub API call, a publication or a merge fails or is retried, or the home has no GitHub token. |
 | `gate_cannot_start` | `warn` | A gate command cannot start or be recorded. |
 | `gate_plan_unreadable` | `warn` | The worktree plan cannot parse, so the gate is refused before running or recording anything (`task`, `error`); a file-read failure warns and allows the gate to proceed. |
