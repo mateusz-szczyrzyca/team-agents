@@ -2,7 +2,10 @@
 
 use std::path::Path;
 
-use crate::{history::Step, ids::RunId, state::Timestamp};
+use crate::{cli::ActivityEvent, history::Step, ids::RunId, state::Timestamp};
+
+/// Maximum number of Unicode characters retained as evidence for the human.
+const EVIDENCE_CHARACTERS: usize = 200;
 
 /// A recorded step that may have answered a run's own questions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,11 +24,36 @@ pub struct SelfAnswer {
 /// naming the full path or its last two components counts, including `cat`:
 /// a false refusal only asks the human again, whereas a missed write lets an agent through.
 #[must_use]
-pub fn written_by_a_run(steps: &[Step], _file: &Path, _since: Timestamp) -> Option<SelfAnswer> {
-    steps.first().map(|step| SelfAnswer {
-        run: step.run.clone(),
-        at: step.at,
-        evidence: String::new(),
+pub fn written_by_a_run(steps: &[Step], file: &Path, since: Timestamp) -> Option<SelfAnswer> {
+    let suffix = file
+        .parent()
+        .and_then(Path::file_name)
+        .zip(file.file_name())
+        .map(|(task, name)| Path::new(task).join(name));
+
+    steps.iter().filter(|step| step.at >= since).find_map(|step| {
+        let evidence = match &step.event {
+            ActivityEvent::FileEdit { path } => (Path::new(path) == file
+                || suffix.as_ref().is_some_and(|tail| Path::new(path).ends_with(tail)))
+            .then_some(path.as_str()),
+            ActivityEvent::Command(line) | ActivityEvent::ToolCall { summary: line, .. } => {
+                // Command text is UTF-8, so a non-UTF-8 path cannot appear in it verbatim.
+                let full = file.to_str().filter(|path| !path.is_empty());
+                let tail = suffix.as_ref().and_then(|path| path.to_str());
+                (full.is_some_and(|path| line.contains(path)) || tail.is_some_and(|path| line.contains(path)))
+                    .then_some(line.as_str())
+            }
+            ActivityEvent::Text(_)
+            | ActivityEvent::BusCall { .. }
+            | ActivityEvent::Error(_)
+            | ActivityEvent::Info(_)
+            | ActivityEvent::Control { .. } => None,
+        }?;
+        Some(SelfAnswer {
+            run: step.run.clone(),
+            at: step.at,
+            evidence: evidence.chars().take(EVIDENCE_CHARACTERS).collect(),
+        })
     })
 }
 
