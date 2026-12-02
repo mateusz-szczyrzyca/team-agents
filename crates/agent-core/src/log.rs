@@ -299,6 +299,12 @@ pub enum LogEvent {
     ShareDropped,
     /// A run of a task that is not its team's coordinator was refused or stopped because the task is in no open round.
     RunOutsideRound,
+    /// A run starts without a working commit guard, or the guard was skipped. The `reason` field says why
+    /// (`disabled`, `no_binary` or `no_hooks`); `detail` carries a path or an error chain when there is one.
+    CommitGuardOff,
+    /// A run of a task made a commit or committed a file that would have been refused by the guard had it worked.
+    /// The `commit` field is the commit's hash; `paths` lists the files of the commit that are test files.
+    CommitGuardBypassed,
 }
 
 impl Keyword for LogEvent {
@@ -356,6 +362,8 @@ impl LogEvent {
             | Self::CheckpointFailed
             | Self::FindingsUnavailable
             | Self::HistoryRecordIncomplete
+            | Self::CommitGuardOff
+            | Self::CommitGuardBypassed
             | Self::ShareReturned => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
@@ -767,6 +775,29 @@ pub enum LogView {
     /// Daemon log rows.
     #[strum(serialize = "log")]
     Log,
+}
+
+/// Why the commit guard of a run was not working at the start of the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GuardOff {
+    /// The repository's `commit_guard` configuration is off.
+    Disabled,
+    /// The `agent` binary was not found at the expected path or is not executable.
+    NoBinary,
+    /// The hooks directory of the run could not be created.
+    NoHooks,
+}
+
+impl GuardOff {
+    /// The `snake_case` name of this reason.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::NoBinary => "no_binary",
+            Self::NoHooks => "no_hooks",
+        }
+    }
 }
 
 impl Keyword for LogView {
