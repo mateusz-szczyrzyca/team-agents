@@ -791,7 +791,7 @@ async fn an_answer_line_without_its_file_is_told_to_the_member_once() {
 #[tokio::test]
 async fn an_answer_after_the_item_went_to_review_still_reaches_the_holder() {
     let mut rig = started_team(&[
-        harness::investigator("inv-1", "sleep"),
+        harness::investigator("inv-1", "sleep,integrate"),
         // The holder sleeps until the share is given to the member, which wakes it; then it does the item.
         harness::normal("claude-1", "sleep,work"),
         // The member's run is held until the test releases it, after the item went to review.
