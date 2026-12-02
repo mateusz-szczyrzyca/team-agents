@@ -3,7 +3,7 @@
 //! come later. Read-only: the readings come from `/proc` and `statvfs`, and nothing is written.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use agent_runtime::disk::gibibytes_text;
@@ -642,8 +642,8 @@ async fn blocking<T: Send + 'static>(
 pub(crate) struct Readings {
     /// The CPU readings, shared with the background task.
     sampler: Arc<CpuSampler>,
-    /// The background task that reads `/proc/stat`; set once, stopped when the readings are dropped.
-    task: OnceLock<tokio::task::JoinHandle<()>>,
+    /// The background task that reads `/proc/stat`; empty until it starts and after [`Readings::stop`] took it.
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The cached size of `AGENTS_HOME`, measured in the background.
     sizes: Arc<SizeCache>,
 }
@@ -652,31 +652,40 @@ impl Readings {
     /// Starts the background task that reads `/proc/stat` every [`CPU_INTERVAL`], once; answers whether the task
     /// runs. Outside a tokio runtime it cannot start and answers `false`: the first request inside one starts it.
     pub(crate) fn ensure_sampler(&self) -> bool {
-        if self.task.get().is_some() {
+        let mut slot = self.task_slot();
+        if slot.is_some() {
             return true;
         }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return false;
         };
-        let sampler = Arc::clone(&self.sampler);
-        // A caller that loses the race stops its own task: the winner's is already sampling the same readings.
-        if let Err(loser) = self.task.set(runtime.spawn(sample_forever(sampler))) {
-            loser.abort();
-        }
+        *slot = Some(runtime.spawn(sample_forever(Arc::clone(&self.sampler))));
         true
     }
 
-    /// Whether the background task is started and has not ended.
+    /// Whether the background task is started and has not ended; the tests' way to see that the sampler runs.
+    #[cfg(test)]
     pub(crate) fn sampler_running(&self) -> bool {
-        self.task.get().is_some_and(|task| !task.is_finished())
+        self.task_slot().as_ref().is_some_and(|task| !task.is_finished())
     }
 
-    /// Stops the background task and waits for it to end.
+    /// Stops the background task and waits for it to end, so that a failure of the task is seen.
     ///
     /// # Errors
     /// [`SamplerError::Panicked`] when the task had panicked before it was stopped.
     pub(crate) async fn stop(&self) -> Result<(), SamplerError> {
-        Ok(())
+        // Taken out of the slot first: the guard must not be held across the await.
+        let task = self.task_slot().take();
+        let Some(task) = task else {
+            return Ok(());
+        };
+        task.abort();
+        join_sampler(task).await
+    }
+
+    /// The slot of the task. A holder that panicked leaves only a handle behind, which is still sound to use.
+    fn task_slot(&self) -> MutexGuard<'_, Option<tokio::task::JoinHandle<()>>> {
+        self.task.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The CPU use of the last full interval, now.
@@ -687,7 +696,7 @@ impl Readings {
 
 /// Why the background sampler did not end cleanly.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum SamplerError {
+pub enum SamplerError {
     /// The task panicked: the readings stopped without notice.
     #[error("the CPU sampler task panicked")]
     Panicked(#[source] tokio::task::JoinError),
@@ -698,13 +707,19 @@ pub(crate) enum SamplerError {
 /// # Errors
 /// [`SamplerError::Panicked`] when the task panicked.
 async fn join_sampler(task: tokio::task::JoinHandle<()>) -> Result<(), SamplerError> {
-    drop(task);
-    Ok(())
+    match task.await {
+        Ok(()) => Ok(()),
+        Err(ended) if ended.is_cancelled() => Ok(()),
+        Err(panicked) => Err(SamplerError::Panicked(panicked)),
+    }
 }
 
 impl Drop for Readings {
+    /// Aborts a task that [`Readings::stop`] did not join. A drop cannot await: this is the path of a cancelled
+    /// server, where nobody is left to read a failure.
     fn drop(&mut self) {
-        if let Some(task) = self.task.get() {
+        let slot = self.task.get_mut().unwrap_or_else(PoisonError::into_inner);
+        if let Some(task) = slot.take() {
             task.abort();
         }
     }

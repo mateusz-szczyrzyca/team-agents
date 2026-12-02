@@ -40,6 +40,9 @@ pub enum ServeError {
         /// Operating system failure.
         source: std::io::Error,
     },
+    /// The background CPU sampler of the instances page had failed by the time the server ended.
+    #[error("the instances page's CPU sampler failed")]
+    Sampler(#[source] crate::instances::SamplerError),
     /// The HTTP listener failed.
     #[error("cannot serve dashboard requests at {address}")]
     Serve {
@@ -66,9 +69,14 @@ pub async fn serve(home: &Home) -> Result<(), ServeError> {
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(|source| ServeError::Bind { address, source })?;
-    axum::serve(listener, router_with_home(home.clone()))
-        .await
-        .map_err(|source| ServeError::Serve { address, source })
+    let readings = Arc::new(crate::instances::Readings::default());
+    let router = router_with_readings(home.clone(), machine_zone(), Arc::clone(&readings));
+    let served = axum::serve(listener, router).await;
+    let stopped = readings.stop().await;
+    // The listener failure is what ended the server, so it is the one reported; a sampler failure found while
+    // stopping is reported when the listener ended without one.
+    served.map_err(|source| ServeError::Serve { address, source })?;
+    stopped.map_err(ServeError::Sampler)
 }
 
 /// Navigation order shared by the dashboard and placeholder pages.
@@ -114,6 +122,9 @@ pub fn router_for(home: Home, zone: Zone) -> Router {
 
 /// The routes of [`router_for`], with the readings of the instances page given by the caller.
 pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::instances::Readings>) -> Router {
+    // The CPU sampler starts with the router when a runtime is running; otherwise the first request to the page
+    // starts it.
+    host.ensure_sampler();
     let worktree_sizes = Arc::new(worktrees::SizeCache::default());
     let host_fragment = Arc::clone(&host);
     Router::new()
