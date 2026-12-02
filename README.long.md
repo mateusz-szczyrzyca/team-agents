@@ -401,6 +401,13 @@ It runs independently of the daemon and never writes in the home or uses the dae
 For a user service, copy `config/systemd/agent-web.service` beside the daemon's unit, edit its binary path
 and `AGENTS_HOME`, then enable it with `systemctl --user enable --now agent-web`.
 
+The pages refresh by themselves, without a reload: a change of `state.json` shows within 1–3 s, and the live blocks
+reload at least every 2 s. The dot at the top of each page is green while the live connection (`/events`) is open;
+it is grey and reads `reconnecting` while the connection is down, and the browser reconnects by itself. If the
+watch of `state.json` cannot start, the dashboard writes one warning to its standard error (`journalctl --user -u
+agent-web`), with the system's reason, and the pages refresh on the 2 s ticks only. When the service is stopped,
+it waits at most 5 seconds for open connections, then closes them.
+
 **This first version has no login check.** Every request is answered; `[web] allowed_logins` is reserved
 for a later version and does not restrict access. Only expose it to people who may read the dashboard.
 
@@ -444,6 +451,17 @@ same device (a source that is a path) are left out; a file system that `statvfs`
 of `AGENTS_HOME` (a symbolic link is followed) is measured in the background at most every five minutes, like a
 worktree's, and says `measuring` until the first measurement is there. The block reloads on every `sse:tick`. The page reads `/proc` and never writes in the home.
 The other lists arrive in later items, and so do live views.
+
+The daemon logs page (`/demon-logs`) shows the records of the daemon's own log in `history.db`, newest first, 200 a page. Each
+row gives the time, the level (by its colour), the module, the event, the team (a link to `/team/<id>`), the task (a link to
+`/task/<id>`) and the message; a record that was repeated shows `×N`. The filter above the table has a level
+(`?level=warn` for warnings and errors, `info` for information and above, which is the default, `all` for every level
+including `debug`) and a text (`?q=<text>`) that a record must contain in its message, event, module, team or task, without
+regard to the case of ASCII letters; `%`, `_` and `\` in it stand for themselves, and a text is cut at 200 characters. The
+filter and the page are cut by SQL, so the history is never read as a whole. When a page is full, `Older` links to the next
+one (`?before=<smallest id shown>`, with the same filter). The newest page reloads its table on every `sse:tick`, so new
+records appear at the top; a page of older records is static. `/fragment/demon-logs` is the table alone. A history that
+cannot be read gives one line, `history unavailable: <reason>`, with status 503; a home with no history yet shows no rows.
 
 The bus logs page (`/bus-logs`) lists the messages of the bus of every team that is not closed, and the agentbus log records (`logs/agentbus.jsonl`), newest first, 200 a page with `?page=<n>` for the older ones. A message is listed under its team; a team filter (`?team=<id>`) keeps only one team, and a log record of no team is listed only without a filter. The page reads `bus/messages.jsonl` and the log copy-read, without the bus lock and without writing. Times are shown in the machine's zone; a team links to `/team/<id>` and a member of the team to `/model/<name>`. Only the last 8 MiB of each file is read, so the page stays fast as the files grow; older entries are not reachable. A file that cannot be read, or a line that cannot be decoded, is one error line above the lists; the page itself still answers 200.
 

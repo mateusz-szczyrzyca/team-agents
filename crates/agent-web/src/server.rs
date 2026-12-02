@@ -87,6 +87,21 @@ pub(crate) async fn serve_until(
     home: &Home,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError> {
+    serve_until_within(home, shutdown, SHUTDOWN_GRACE).await
+}
+
+/// How long the graceful shutdown waits for the connections to end before they are dropped.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// [`serve_until`] with the time `grace` the connections have to end after the shutdown came.
+///
+/// # Errors
+/// The errors of [`serve`].
+async fn serve_until_within(
+    home: &Home,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    grace: std::time::Duration,
+) -> Result<(), ServeError> {
     let settings = Settings::load(home)
         .await
         .map_err(|source| ServeError::Settings(Box::new(source)))?;
@@ -95,12 +110,43 @@ pub(crate) async fn serve_until(
         .await
         .map_err(|source| ServeError::Bind { address, source })?;
     let readings = Arc::new(crate::instances::Readings::default());
-    let router = router_with_readings(home.clone(), machine_zone(), Arc::clone(&readings));
-    let served = axum::serve(listener, router).with_graceful_shutdown(shutdown).await;
+    let hub = Arc::new(crate::live::Hub::start(home));
+    let router = router_with_hub(home.clone(), machine_zone(), Arc::clone(&readings), Arc::clone(&hub));
+    // The open event streams never end by themselves: they are stopped before the graceful shutdown waits for them.
+    let streams = Arc::clone(&hub);
+    let shutdown_began = Arc::new(tokio::sync::Notify::new());
+    let stop_streams = {
+        let began = Arc::clone(&shutdown_began);
+        async move {
+            shutdown.await;
+            streams.stop();
+            // `notify_one` keeps the permit when nobody waits yet, so the grace below starts in any order.
+            began.notify_one();
+        }
+    };
+    let listening =
+        std::future::IntoFuture::into_future(axum::serve(listener, router).with_graceful_shutdown(stop_streams));
+    tokio::pin!(listening);
+    // A client that does not read leaves a response half written, and the graceful shutdown waits for it for ever:
+    // after the grace the remaining connections are dropped with the runtime.
+    let ended = tokio::select! {
+        result = &mut listening => result,
+        () = async {
+            shutdown_began.notified().await;
+            tokio::time::sleep(grace).await;
+        } => {
+            tracing::warn!(grace_ms = grace.as_millis().to_string(), "connections still open after the grace; closing them");
+            Ok(())
+        }
+    };
+    // A listener that failed ended the server without the shutdown; the streams are stopped here in any case, and the
+    // tasks that fed them are joined so that none ends unobserved.
+    hub.stop();
+    hub.join_feeds().await;
     let stopped = readings.stop().await;
     // The listener failure is what ended the server, so it is the one reported; a sampler failure found while
     // stopping is reported when the listener ended without one.
-    served.map_err(|source| ServeError::Serve { address, source })?;
+    ended.map_err(|source| ServeError::Serve { address, source })?;
     stopped.map_err(ServeError::Sampler)
 }
 
@@ -147,6 +193,18 @@ pub fn router_for(home: Home, zone: Zone) -> Router {
 
 /// The routes of [`router_for`], with the readings of the instances page given by the caller.
 pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::instances::Readings>) -> Router {
+    let hub = Arc::new(crate::live::Hub::start(&home));
+    router_with_hub(home, zone, host, hub)
+}
+
+/// The routes of [`router_with_readings`], with the hub of the event streams given by the caller, so that the caller
+/// can stop the streams when the server stops.
+fn router_with_hub(
+    home: Home,
+    zone: Zone,
+    host: Arc<crate::instances::Readings>,
+    hub: Arc<crate::live::Hub>,
+) -> Router {
     // The CPU sampler starts with the router when a runtime is running; otherwise the first request to the page
     // starts it.
     host.ensure_sampler();
@@ -155,6 +213,13 @@ pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::inst
     let info_cache = Arc::new(info::Cache::sharing(Arc::clone(&worktree_sizes)));
     Router::new()
         .route("/", get(current_teams_page))
+        .route(
+            "/events",
+            get(move || {
+                let hub = Arc::clone(&hub);
+                async move { crate::live::events_response(&hub) }
+            }),
+        )
         .route("/fragment/current-teams", get(current_teams_fragment))
         .route("/fragment/current-actions", get(current_actions_fragment))
         .route("/static/{file}", get(async |path| static_file(path)))
@@ -165,6 +230,14 @@ pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::inst
         .route("/questions", get(questions_route))
         .route("/fragment/questions-badge", get(questions_badge_fragment))
         .route("/bus-logs", get(bus_logs_route))
+        .route(
+            "/demon-logs",
+            get(|State(home): State<Home>, RawQuery(query): RawQuery| demon_logs_route(home, query, false)),
+        )
+        .route(
+            "/fragment/demon-logs",
+            get(|State(home): State<Home>, RawQuery(query): RawQuery| demon_logs_route(home, query, true)),
+        )
         .route("/tasks", get(tasks_route))
         .route("/task/{id}", get(task_route))
         .route(
@@ -527,6 +600,30 @@ async fn model_route(State(dashboard): State<Dashboard>, Path(name): Path<String
     }
 }
 
+/// The daemon logs page, or with `fragment` its refreshing part: the rows of the history that the query asks for.
+async fn demon_logs_route(home: Home, query: Option<String>, fragment: bool) -> Response {
+    let request = crate::demon_logs::Request::parse(query.as_deref());
+    match crate::demon_logs::load(&home, &request).await {
+        Ok(entries) => {
+            let (zone, now) = (machine_zone(), page_clock());
+            if fragment {
+                ResponseHtml(crate::demon_logs::rows_markup(&request, &entries, zone, now).into_string())
+                    .into_response()
+            } else {
+                page_response(StatusCode::OK, |html| {
+                    html.trusted(&crate::demon_logs::page_markup(&request, &entries, zone, now));
+                })
+            }
+        }
+        Err(error) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
+            html.raw("<p>")
+                .text("history unavailable: ")
+                .text(&error.to_string())
+                .raw("</p>");
+        }),
+    }
+}
+
 /// The questions page: every questions file of the teams that are open and of the closed ones of the last week.
 async fn questions_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
@@ -625,11 +722,11 @@ fn layout_with(body: &Markup) -> String {
         asset_url(&mut html, file);
         html.raw("\"></script>");
     }
-    html.raw("</head><body>")
+    html.raw("</head><body hx-ext=\"sse\" sse-connect=\"/events\">")
         .raw(ICONS)
         .raw("<header id=\"top-bar\"><button id=\"menu-toggle\" type=\"button\" aria-controls=\"menu\" aria-expanded=\"false\" aria-label=\"Open navigation\">")
         .text("☰").raw("</button><span>").text("Agent dashboard")
-        .raw("</span></header><button id=\"menu-backdrop\" type=\"button\" tabindex=\"-1\" aria-label=\"Close navigation\"></button><nav id=\"menu\" aria-label=\"Main navigation\"><div class=\"menu-heading\"><span class=\"menu-label\">")
+        .raw("</span><span id=\"live\" data-live=\"off\" title=\"Live updates\"></span></header><button id=\"menu-backdrop\" type=\"button\" tabindex=\"-1\" aria-label=\"Close navigation\"></button><nav id=\"menu\" aria-label=\"Main navigation\"><div class=\"menu-heading\"><span class=\"menu-label\">")
         .text("Agent dashboard")
         .raw("</span><button id=\"menu-fold\" type=\"button\" aria-controls=\"menu\" aria-expanded=\"true\" aria-label=\"Fold navigation\">").text("«")
         .raw("</button></div>");

@@ -45,4 +45,10 @@
         }
     });
     wide.addEventListener('change', () => setOpen(false));
+    // The live dot: green while the server-sent events stream is open, grey and "reconnecting" otherwise.
+    const live = document.getElementById('live');
+    const setLive = on => { live.dataset.live = on ? 'on' : 'off'; };
+    document.addEventListener('htmx:sseOpen', () => setLive(true));
+    document.addEventListener('htmx:sseError', () => setLive(false));
+    document.addEventListener('htmx:sseClose', () => setLive(false));
 })();
