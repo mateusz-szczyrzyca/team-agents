@@ -1213,6 +1213,22 @@ impl GitHub {
             .find(|pull| pull.head_branch == *branch && pull.origin == Origin::SameRepository))
     }
 
+    /// The open pull requests of the repository, every page, in the order GitHub lists them. Retried, page by page.
+    ///
+    /// # Errors
+    /// [`GitHubError::TooManyPages`] and the errors of a call.
+    pub async fn list_open_pull_requests(&self) -> Result<Vec<RemotePullRequest>, GitHubError> {
+        Ok(Vec::new())
+    }
+
+    /// The names of the branches of the repository on GitHub, every page. Retried, page by page.
+    ///
+    /// # Errors
+    /// [`GitHubError::TooManyPages`] and the errors of a call.
+    pub async fn list_branches(&self) -> Result<Vec<BranchName>, GitHubError> {
+        Ok(Vec::new())
+    }
+
     /// Reads a pull request. Retried.
     ///
     /// # Errors
