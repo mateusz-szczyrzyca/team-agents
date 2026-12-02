@@ -278,7 +278,10 @@ fn current_teams_without_an_open_round_wait_instead_of_showing_idle_crew_status(
             base,
         );
         let html = render(&[row(&waiting), row(&running)]);
-        assert!(html.contains(" waiting at "), "{status:?}");
+        assert!(
+            html.contains(" <span class=\"state\" data-state-word=\"waiting\">waiting</span> at "),
+            "{status:?}"
+        );
         assert!(html.find(running.id().as_str()).unwrap() < html.find(waiting.id().as_str()).unwrap());
         assert_eq!(html.matches("item 1.1").count(), 1);
     }
