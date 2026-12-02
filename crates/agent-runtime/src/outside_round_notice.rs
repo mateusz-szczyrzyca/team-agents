@@ -5,6 +5,11 @@ use std::path::Path;
 use agent_core::ids::RunId;
 use serde::{Deserialize, Serialize};
 
+/// Task-local filename, absent in installations that have never claimed a notice.
+const FILE_NAME: &str = "outside-round-notice.json";
+/// Maximum encoded record size in bytes; two run identifiers fit comfortably.
+const MAX_BYTES: usize = 4096;
+
 /// A notice already claimed, with a possible future run that rearms it once committed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,13 +56,43 @@ pub enum NoticeError {
 }
 
 /// Reads a task's record, with absence meaning no notice has been claimed.
-pub async fn read(_directory: &Path) -> Result<Option<Record>, NoticeError> {
-    Ok(None)
+///
+/// # Errors
+/// Returns [`NoticeError::Read`] for unreadable or oversized records and
+/// [`NoticeError::Parse`] for invalid records.
+pub async fn read(directory: &Path) -> Result<Option<Record>, NoticeError> {
+    let path = directory.join(FILE_NAME);
+    let Some(file) = crate::text_file::read_text_file(&path, MAX_BYTES)
+        .await
+        .map_err(|source| NoticeError::Read {
+            path: path.clone(),
+            source,
+        })?
+    else {
+        return Ok(None);
+    };
+    serde_json::from_str(&file.text)
+        .map(Some)
+        .map_err(|source| NoticeError::Parse { path, source })
 }
 
 /// Atomically retains a claim or a pending rearm before its external effect.
-pub async fn write(_directory: &Path, _record: &Record) -> Result<(), NoticeError> {
-    Ok(())
+///
+/// # Errors
+/// Returns [`NoticeError::Directory`] when the task directory cannot be created,
+/// [`NoticeError::Encode`] when serialization fails, and [`NoticeError::Write`]
+/// when the atomic replacement fails.
+pub async fn write(directory: &Path, record: &Record) -> Result<(), NoticeError> {
+    tokio::fs::create_dir_all(directory)
+        .await
+        .map_err(|source| NoticeError::Directory {
+            path: directory.to_owned(),
+            source,
+        })?;
+    let text = serde_json::to_string(record).map_err(NoticeError::Encode)?;
+    crate::text_file::replace_text_file(&directory.join(FILE_NAME), &text, 0o600)
+        .await
+        .map_err(NoticeError::Write)
 }
 
 #[cfg(test)]
