@@ -540,8 +540,7 @@ async fn info_route(home: Home, cache: Arc<info::Cache>) -> Response {
         Ok((_, Err(error))) => return unavailable(&error),
         Err(error) => return unavailable(&error),
     };
-    let checkouts: Vec<_> = disk.into_iter().map(|checkout| checkout.path).collect();
-    let views = info::views(&home, found, &checkouts, &cache, std::time::Instant::now()).await;
+    let views = info::views(&home, found, &disk, &cache, std::time::Instant::now()).await;
     page_response(StatusCode::OK, |html| {
         html.trusted(&info::markup(&views, machine_zone(), page_clock()));
     })

@@ -253,12 +253,16 @@ pub(crate) struct RepoView {
 }
 
 /// One worktree of a repository as the info page shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct WorktreeView {
     /// The name of its directory: the task it was made for.
     pub(crate) task: String,
     /// The bytes it takes on disk, or why they are not known yet.
     pub(crate) size: GitSize,
+    /// The branch checked out in the worktree.
+    pub(crate) branch: crate::worktrees::Branch,
+    /// The GitHub comparison URL, when origin has the branch.
+    pub(crate) github_link: Option<String>,
 }
 
 /// A size in bytes for a reader: binary units with one decimal, `512 B`, `1.5 KiB`, `12.3 GiB`.
@@ -309,20 +313,30 @@ fn size_of(outcome: Option<Outcome>) -> GitSize {
 }
 
 /// The worktrees among `checkouts` (`worktrees/<repo>/<task>`) of the repository `name`, with their sizes in `sizes`,
-/// in the page's order.
-fn worktrees_of(name: &str, checkouts: &[PathBuf], sizes: &SizeCache) -> Vec<WorktreeView> {
+/// in the page's order. `links` provides GitHub comparison URLs for pushed branches.
+fn worktrees_of(
+    name: &str,
+    checkouts: &[crate::worktrees::Checkout],
+    sizes: &SizeCache,
+    links: &crate::worktrees::Links,
+) -> Vec<WorktreeView> {
     let mut views: Vec<WorktreeView> = checkouts
         .iter()
-        .filter(|path| {
-            path.parent()
+        .filter(|checkout| {
+            checkout
+                .path
+                .parent()
                 .and_then(|repo| repo.file_name())
                 .is_some_and(|repo| repo == name)
         })
-        .map(|path| WorktreeView {
-            task: path
+        .map(|checkout| WorktreeView {
+            task: checkout
+                .path
                 .file_name()
                 .map_or_else(String::new, |task| task.to_string_lossy().into_owned()),
-            size: size_of(sizes.outcome(path)),
+            size: size_of(sizes.outcome(&checkout.path)),
+            branch: checkout.branch.clone(),
+            github_link: links.get(&checkout.path).cloned(),
         })
         .collect();
     order_worktrees(&mut views);
@@ -335,7 +349,7 @@ fn worktrees_of(name: &str, checkouts: &[PathBuf], sizes: &SizeCache) -> Vec<Wor
 pub(crate) async fn views(
     home: &Home,
     found: Vec<disk::Found>,
-    checkouts: &[PathBuf],
+    checkouts: &[crate::worktrees::Checkout],
     cache: &Cache,
     now: Instant,
 ) -> Vec<RepoView> {
@@ -347,8 +361,10 @@ pub(crate) async fn views(
             disk::Found::Unreadable { .. } => None,
         })
         .collect();
+    let checkout_paths: Vec<PathBuf> = checkouts.iter().map(|c| c.path.clone()).collect();
     worktrees::refresh_with(&cache.sizes, &git_dirs, now, worktrees::measure_size);
-    worktrees::refresh(&cache.worktrees, checkouts, now);
+    worktrees::refresh(&cache.worktrees, &checkout_paths, now);
+    let links = worktrees::github_links(checkouts);
     // Every repository is asked at once, so a GitHub that does not answer costs one timeout, not one per repository.
     let mut asking = tokio::task::JoinSet::new();
     let mut indexes = BTreeMap::new();
@@ -383,7 +399,7 @@ pub(crate) async fn views(
         .map(|(entry, remote)| match entry {
             disk::Found::Checkout(repo) => {
                 let git_size = size_of(cache.sizes.outcome(&repo.git_dir));
-                let worktrees = worktrees_of(&repo.name, checkouts, &cache.worktrees);
+                let worktrees = worktrees_of(&repo.name, checkouts, &cache.worktrees, &links);
                 RepoView {
                     name: repo.name,
                     path: repo.path,
@@ -396,7 +412,7 @@ pub(crate) async fn views(
                 }
             }
             disk::Found::Unreadable { name, path, reason } => RepoView {
-                worktrees: worktrees_of(&name, checkouts, &cache.worktrees),
+                worktrees: worktrees_of(&name, checkouts, &cache.worktrees, &links),
                 name,
                 path,
                 branches: LocalBranches::Unavailable { reason: reason.clone() },
@@ -657,9 +673,32 @@ fn write_worktrees(html: &mut Html, worktrees: &[WorktreeView]) {
             .attr(&view.task)
             .raw("\" data-worktree-size=\"")
             .attr(&attr)
-            .raw("\">")
-            .text(&format!("{} — {text}", view.task))
-            .raw("</li>");
+            .raw("\">");
+        // Task name with diff link (for branch checkouts).
+        match &view.branch {
+            crate::worktrees::Branch::On(branch_name) => {
+                html.text(&view.task)
+                    .raw(" — ")
+                    .text(branch_name)
+                    .raw(" — ")
+                    .text(&text)
+                    .raw(" <a href=\"/diff/")
+                    .attr(&view.task)
+                    .raw("\">diff</a>");
+                if let Some(url) = &view.github_link {
+                    html.raw(" <a href=\"")
+                        .attr(url)
+                        .raw("\">GitHub</a>");
+                }
+            }
+            crate::worktrees::Branch::Detached => {
+                html.text(&format!("{} — detached — {text}", view.task));
+            }
+            _ => {
+                html.text(&format!("{} — {text}", view.task));
+            }
+        }
+        html.raw("</li>");
     }
     html.raw("</ul>");
 }
