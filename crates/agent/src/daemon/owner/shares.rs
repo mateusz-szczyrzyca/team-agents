@@ -302,7 +302,7 @@ impl Owner {
             }
             let path = self.share_file(task, share);
             match read_answer(&path).await {
-                Some(answer) => self.pass_answer(&located.team, share, member, &path, &answer)?,
+                Some(answer) => self.pass_answer(&located.team, share, &member, &path, &answer)?,
                 None => self.ask_for_file(&located.team, share, &member, &path)?,
             }
         }
@@ -315,7 +315,7 @@ impl Owner {
         &mut self,
         team: &TeamId,
         share: ShareId,
-        member: AgentName,
+        member: &AgentName,
         path: &Path,
         answer: &str,
     ) -> Result<(), OwnerError> {
