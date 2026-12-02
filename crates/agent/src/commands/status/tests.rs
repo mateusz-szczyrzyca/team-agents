@@ -2081,7 +2081,7 @@ agentbus = "{}"
 team-20261111-153000-t5m8  team-agents  autopilot  2 pending, 0 in progress, 0 in review, 0 approved, 0 done
   no open round
   task-20261111-153001-k3x9  coordinator  inv-opus   running, outside an open round
-  tasks: 1 running, 2 waiting, 1 done
+  tasks: 1 running, 2 queued, 1 done
 ";
     let daemon = FakeDaemon::serve(&socket(&dir), move |request| {
         Answer::Lines(vec![
