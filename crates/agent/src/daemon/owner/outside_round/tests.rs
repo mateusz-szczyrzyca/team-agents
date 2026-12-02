@@ -1,14 +1,16 @@
 //! The run of a task outside an open round is neither started nor kept, the coordinator excepted; the log records it
 //! and the human is told once.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use agent_core::decide::visible::RunPermit;
 use agent_core::ids::RoundId;
+use agent_core::log::{LogEvent, LogLevel};
 use agent_core::protocol::{Command, StatusRequest};
 use agent_core::state::{Crew, ItemPhase, MergeMode, NewRun, RoundEnd, RunEnd, State, TaskListText, Team, TeamMembers};
 use agent_core::status::{RunOutcome, TaskStatus};
+use agent_runtime::history::Reader;
 use tracing_subscriber::layer::SubscriberExt;
 
 use crate::daemon::owner::fixture::{Daemon, pair_state};
@@ -376,4 +378,26 @@ async fn a_daemon_started_with_such_a_task_queued_stops_it_once_and_again_after_
     assert_eq!(state.find_task(&task(2)).unwrap().member.runs().len(), 1);
     assert_eq!(told(&daemon).len(), 1, "{:?}", daemon.notifications());
     daemon.stop().await.unwrap();
+}
+
+/// Runs a daemon that stops a queued task outside an open round and records the event the daemon logged for it, for the
+/// test that every log event has a production cause.
+pub(in crate::daemon::owner) async fn record_run_outside_round(observed: &mut BTreeSet<LogEvent>) {
+    let mut daemon = Daemon::new(&pair_with_round(false), None);
+    daemon.scenario(2, "hold");
+    daemon.start().await;
+    daemon.status_is(2, TaskStatus::Stopped).await;
+    daemon.stop().await.unwrap();
+
+    let logs = Reader::open(&daemon.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
+    let found = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::RunOutsideRound)
+        .expect("the daemon log has no run_outside_round record");
+    assert_eq!(found.level(), LogLevel::Info);
+    assert_eq!(found.team(), Some(&team_id(0)));
+    observed.insert(LogEvent::RunOutsideRound);
 }

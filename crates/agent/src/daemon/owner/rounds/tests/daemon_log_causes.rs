@@ -23,6 +23,7 @@ use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Pr
 use tracing::instrument::WithSubscriber;
 use tracing_subscriber::layer::SubscriberExt;
 
+use super::fake_github::MergeAnswer;
 use super::rig::{ONE, PATIENCE, Rig, git, investigator, normal};
 use crate::daemon::owner::Message;
 use crate::daemon::owner::fixture::{Daemon, answer};
@@ -669,9 +670,10 @@ async fn record_late_report(observed: &mut BTreeSet<LogEvent>) {
         false,
     )
     .await;
+    // The pull request is not merged, so its round stays open and the task of the reviewer that failed can be resumed.
+    rig.github.answer_merges(MergeAnswer::Refuse(405));
     rig.start().await;
-    // The pull request is not merged, so the team goes on and the task of the reviewer that failed can be resumed.
-    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let state = rig
         .item_where("1.1", "approved", |phase| matches!(phase, ItemPhase::Approved { .. }))
         .await;
