@@ -280,3 +280,6 @@ fn percent_encode(value: &str) -> String {
     }
     encoded
 }
+
+#[cfg(test)]
+mod tests;
