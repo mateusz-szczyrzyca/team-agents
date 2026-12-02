@@ -5,11 +5,12 @@
 //! the run the way the human's stop does, and tells the log and the human.
 
 use agent_core::decide::visible::{RunPermit, RunRole, run_permit};
-use agent_core::ids::{RoundId, TaskId, TeamId};
+use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::state::{Round, ShareState, Team, Timestamp};
 use agent_core::status::TaskStatus;
+use agent_runtime::outside_round_notice::{self as notice, Record};
 
 use super::{Owner, OwnerError, round_state};
 use crate::daemon::control::{Steer, Step, decide};
@@ -89,7 +90,7 @@ impl Owner {
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
         // The record of the investigation the task answers is what makes it an investigator's task.
         let Some(record) = found.team.investigations().iter().find(|record| &record.task == task) else {
-            return Ok(permit_of(found.team, task, rounds));
+            return self.run_permitted(task, rounds);
         };
         let asker = self
             .parts
@@ -104,6 +105,58 @@ impl Owner {
             .and_then(|(_, member)| member.runs().last().map(|run| run.rounds().to_vec()))
             .unwrap_or_default();
         Ok(permit_of(found.team, &asker, &asker_rounds))
+    }
+
+    /// A persisted claim remains effective until its pending in-round run appears in the saved task history.
+    async fn outside_round_notice_claimed(&self, task: &TaskId) -> Result<bool, OwnerError> {
+        let Some(record) = notice::read(&self.parts.store.home().task_dir(task)).await? else {
+            return Ok(false);
+        };
+        let found = self
+            .parts
+            .state
+            .find_task(task)
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        Ok(!record
+            .rearmed_by
+            .is_some_and(|run| found.member.runs().iter().any(|entry| entry.id() == &run)))
+    }
+
+    /// Records a pending rearm before committing an actual in-round run; exemptions alone do not rearm notices.
+    pub(super) async fn rearm_outside_round_notice(
+        &self,
+        task: &TaskId,
+        run: &RunId,
+        rounds: &[RoundId],
+    ) -> Result<(), OwnerError> {
+        let directory = self.parts.store.home().task_dir(task);
+        let Some(mut record) = notice::read(&directory).await? else {
+            return Ok(());
+        };
+        let found = self
+            .parts
+            .state
+            .find_task(task)
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        let in_round = if let Some(investigation) = found.team.investigations().iter().find(|entry| &entry.task == task)
+        {
+            let requester = self
+                .parts
+                .bus
+                .inv_get(investigation.id)
+                .await
+                .map_err(|source| OwnerError::Bus { source })?
+                .from_task;
+            let requester_rounds = round_state::rounds_for(&self.parts.state, &requester, None)?;
+            in_open_round(found.team, &requester, &requester_rounds)
+        } else {
+            in_open_round(found.team, task, rounds)
+        };
+        if in_round {
+            record.rearmed_by = Some(run.clone());
+            notice::write(&directory, &record).await?;
+        }
+        Ok(())
     }
 
     /// Stops the run of `task`, or the start of it, because it is in no open round (`rounds` are the ones it was to work
@@ -132,7 +185,15 @@ impl Owner {
                 "a run outside an open round was stopped"
             );
         }
-        if self.outside_round_told.insert(task.clone()) {
+        if !self.outside_round_notice_claimed(task).await? {
+            notice::write(
+                &self.parts.store.home().task_dir(task),
+                &Record {
+                    after: self.last_run_of(task),
+                    rearmed_by: None,
+                },
+            )
+            .await?;
             self.tell_outside_round(task, &located.team, &located.agent, &rounds_text)
                 .await;
         }
@@ -201,7 +262,7 @@ impl Owner {
     pub(super) async fn stop_resumed_outside_rounds(&mut self, resumed: &[TaskId]) -> Result<Vec<TaskId>, OwnerError> {
         let mut outside = Vec::new();
         for task in resumed {
-            if !self.outside_round_told.contains(task) || self.status_of(task)? != TaskStatus::Queued {
+            if self.status_of(task)? != TaskStatus::Queued || !self.outside_round_notice_claimed(task).await? {
                 continue;
             }
             let rounds = round_state::rounds_for(&self.parts.state, task, None)?;

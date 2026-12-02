@@ -201,6 +201,9 @@ struct RunTaskFailed(#[source] JoinError);
 /// Why the owner stopped with an error: something it cannot go on without.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OwnerError {
+    /// The durable outside-round notification claim could not be read or retained.
+    #[error("cannot retain outside-round notice claim")]
+    OutsideRoundNotice(#[from] agent_runtime::outside_round_notice::NoticeError),
     /// Durable worker ownership could not be retained.
     #[error("cannot retain worker request ownership")]
     RequestRecovery(#[from] agent_runtime::worker_request::recovery::StoreError),
@@ -666,9 +669,6 @@ pub(super) struct Owner {
     /// The tasks the human paused with `agent pause`: a task in it is paused for the human whatever its last run ended with
     /// (a refusal by its provider included), until a control moves it again.
     human_pauses: HashSet<TaskId>,
-    /// The tasks the human was told of that their run was stopped outside an open round, until one runs inside an open
-    /// round again: a task is told once, however often its run is stopped.
-    outside_round_told: HashSet<TaskId>,
     /// How many hangs in a row each task has had without progress.
     hangs: HashMap<TaskId, u32>,
     /// Why a queued task of a team starts now; read when its run is made ready.
@@ -881,7 +881,6 @@ impl Owner {
             halts: HashMap::new(),
             wakes: HashMap::new(),
             human_pauses: HashSet::new(),
-            outside_round_told: HashSet::new(),
             hangs: HashMap::new(),
             reasons: HashMap::new(),
             roles_started: HashMap::new(),
@@ -1574,8 +1573,7 @@ impl Owner {
         let located = self.locate(task)?;
         let now = Timestamp::now(&self.parts.clock)?;
         let mut events = Vec::new();
-        // A task that runs inside an open round again is told once more if its run is stopped outside one later.
-        self.outside_round_told.remove(task);
+        self.rearm_outside_round_notice(task, &plan.run, &rounds).await?;
         self.parts
             .state
             .begin_run(
