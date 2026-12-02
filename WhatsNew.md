@@ -9,6 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.119.0 — 02.12.2026 — PR (to be numbered)
+
+### New features
+- [agent-web] The dashboard refreshes by itself: when `state.json` changes, the current teams and the questions show the change within a few seconds, and the live blocks reload every 2 seconds, without a reload of the page.
+- [agent-web] A dot in the top bar shows the live connection: green when the page is connected, grey with `reconnecting` while it is not.
+
+### Enhancements
+- [agent-web] Stopping the dashboard server no longer waits for connected browsers: the open live streams end first.
+
 ## agent 0.206.0 · agent-core 0.196.0 — 02.12.2026 — PR #513
 
 ### New features
