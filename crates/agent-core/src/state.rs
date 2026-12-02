@@ -755,6 +755,16 @@ impl State {
         }
     }
 
+    /// Forgets the refusals of the agents and investigators `known` does not accept, whatever their return time, and
+    /// returns their names in name order: a name the configuration no longer has is never picked again, and its refusal
+    /// would only stay on `agent status` until it expires.
+    pub fn forget_refusals_except(
+        &mut self,
+        _known: impl Fn(&crate::ids::AgentName) -> bool,
+    ) -> Vec<crate::ids::AgentName> {
+        Vec::new()
+    }
+
     /// Keeps an agent refused until `until`, unless it is already refused until a later time: a refusal that
     /// ends sooner never brings back an agent whose longer pause is still running.
     pub fn keep_refused_until(&mut self, agent: crate::ids::AgentName, until: Timestamp) {

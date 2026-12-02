@@ -1173,3 +1173,25 @@ gate = ["true"]
         "claude-1"
     );
 }
+
+#[tokio::test]
+async fn a_restart_forgets_the_refusals_of_names_the_configuration_no_longer_has() {
+    let mut state = solo_state();
+    state.keep_refused_until("claude-2".parse().unwrap(), at(10_000));
+    state.keep_refused_until("inv-1".parse().unwrap(), at(10_000));
+    state.keep_refused_until("codex-1".parse().unwrap(), at(10_000));
+    state.keep_refused_until("inv-astra".parse().unwrap(), at(10_000));
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    owner.recover().await.unwrap();
+
+    let kept: Vec<String> = owner
+        .parts
+        .state
+        .refusals_at(at(0))
+        .into_iter()
+        .map(|(agent, _)| agent.to_string())
+        .collect();
+    assert_eq!(kept, ["claude-2", "inv-1"]);
+}
