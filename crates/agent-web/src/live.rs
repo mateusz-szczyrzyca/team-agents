@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use agent_runtime::process::error_chain;
 use agent_runtime::store::Home;
 use axum::body::Body;
 use axum::http::header;
@@ -101,7 +102,7 @@ impl Hub {
         let watcher = match watch(&home.state_file(), changes.clone()) {
             Ok(watcher) => Some(watcher),
             Err(error) => {
-                tracing::warn!(%error, "state.json changes are not seen; the dashboard refreshes on its ticks only");
+                tracing::warn!(error = %error_chain(&error), "state.json changes are not seen; the dashboard refreshes on its ticks only");
                 None
             }
         };

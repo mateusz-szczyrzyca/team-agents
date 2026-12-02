@@ -100,7 +100,7 @@ const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 async fn serve_until_within(
     home: &Home,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-    _grace: std::time::Duration,
+    grace: std::time::Duration,
 ) -> Result<(), ServeError> {
     let settings = Settings::load(home)
         .await
@@ -114,11 +114,31 @@ async fn serve_until_within(
     let router = router_with_hub(home.clone(), machine_zone(), Arc::clone(&readings), Arc::clone(&hub));
     // The open event streams never end by themselves: they are stopped before the graceful shutdown waits for them.
     let streams = Arc::clone(&hub);
-    let stop_streams = async move {
-        shutdown.await;
-        streams.stop();
+    let stopped = Arc::new(tokio::sync::Notify::new());
+    let stop_streams = {
+        let stopped = Arc::clone(&stopped);
+        async move {
+            shutdown.await;
+            streams.stop();
+            // `notify_one` keeps the permit when nobody waits yet, so the grace below starts in any order.
+            stopped.notify_one();
+        }
     };
-    let served = axum::serve(listener, router).with_graceful_shutdown(stop_streams).await;
+    let server =
+        std::future::IntoFuture::into_future(axum::serve(listener, router).with_graceful_shutdown(stop_streams));
+    tokio::pin!(server);
+    // A client that does not read leaves a response half written, and the graceful shutdown waits for it for ever:
+    // after the grace the remaining connections are dropped with the runtime.
+    let served = tokio::select! {
+        served = &mut server => served,
+        () = async {
+            stopped.notified().await;
+            tokio::time::sleep(grace).await;
+        } => {
+            tracing::warn!(grace_ms = grace.as_millis().to_string(), "connections still open after the grace; closing them");
+            Ok(())
+        }
+    };
     // A listener that failed ended the server without the shutdown; the streams are stopped here in any case, and the
     // tasks that fed them are joined so that none ends unobserved.
     hub.stop();
