@@ -766,7 +766,11 @@ fn write_row(html: &mut Html, row: &Row, root: &Path, zone: Zone, now: Option<Ti
             measured
                 .last_change
                 .map_or_else(|| "no file".to_owned(), |at| shown(zone, at, now)),
-            format!("{} bytes, measured {}", measured.bytes, age(measured.at, clock)),
+            format!(
+                "{}, measured {}",
+                crate::info::human_size(measured.bytes),
+                age(measured.at, clock)
+            ),
         ),
         Some(Outcome::Failed(failure)) => {
             let text = format!("cannot be measured: {}", failure.text());
