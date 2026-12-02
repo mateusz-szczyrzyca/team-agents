@@ -66,6 +66,7 @@ dependencies = [
  "agent-runtime",
  "axum",
  "clap",
+ "notify",
  "reqwest",
  "rustix",
  "serde_json",
@@ -73,6 +74,8 @@ dependencies = [
  "thiserror",
  "time",
  "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

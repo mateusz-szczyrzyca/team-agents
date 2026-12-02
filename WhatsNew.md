@@ -13,6 +13,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### New features
 - [agent-runtime] [agent-web] The daemon logs page (`/demon-logs`) shows the daemon's log records, newest first, 200 a page: `/demon-logs?level=warn&q=bus` keeps warnings and errors that contain `bus`, and `Older` goes to the page before. A repeated record shows `×3`, the level has a colour, the team and the task are links, and the newest page refreshes by itself every 2 s. Until now the page was a placeholder.
+- [agent-web] The dashboard refreshes by itself: when `state.json` changes, the current teams and the questions show the change within a few seconds, and the live blocks reload every 2 seconds, without a reload of the page.
+- [agent-web] A dot in the top bar shows the live connection: green when the page is connected, grey with `reconnecting` while it is not.
+
+### Enhancements
+- [agent-web] Stopping the dashboard server no longer waits for connected browsers: the open live streams end first.
 
 ## agent-web 0.119.0 — 02.12.2026 — PR #514
 

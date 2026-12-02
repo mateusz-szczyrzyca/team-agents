@@ -95,8 +95,14 @@ pub(crate) async fn serve_until(
         .await
         .map_err(|source| ServeError::Bind { address, source })?;
     let readings = Arc::new(crate::instances::Readings::default());
-    let router = router_with_readings(home.clone(), machine_zone(), Arc::clone(&readings));
-    let served = axum::serve(listener, router).with_graceful_shutdown(shutdown).await;
+    let hub = Arc::new(crate::live::Hub::start(home));
+    let router = router_with_hub(home.clone(), machine_zone(), Arc::clone(&readings), Arc::clone(&hub));
+    // The open event streams never end by themselves: they are stopped before the graceful shutdown waits for them.
+    let stop_streams = async move {
+        shutdown.await;
+        hub.stop();
+    };
+    let served = axum::serve(listener, router).with_graceful_shutdown(stop_streams).await;
     let stopped = readings.stop().await;
     // The listener failure is what ended the server, so it is the one reported; a sampler failure found while
     // stopping is reported when the listener ended without one.
@@ -147,6 +153,18 @@ pub fn router_for(home: Home, zone: Zone) -> Router {
 
 /// The routes of [`router_for`], with the readings of the instances page given by the caller.
 pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::instances::Readings>) -> Router {
+    let hub = Arc::new(crate::live::Hub::start(&home));
+    router_with_hub(home, zone, host, hub)
+}
+
+/// The routes of [`router_with_readings`], with the hub of the event streams given by the caller, so that the caller
+/// can stop the streams when the server stops.
+fn router_with_hub(
+    home: Home,
+    zone: Zone,
+    host: Arc<crate::instances::Readings>,
+    hub: Arc<crate::live::Hub>,
+) -> Router {
     // The CPU sampler starts with the router when a runtime is running; otherwise the first request to the page
     // starts it.
     host.ensure_sampler();
@@ -155,6 +173,13 @@ pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::inst
     let info_cache = Arc::new(info::Cache::sharing(Arc::clone(&worktree_sizes)));
     Router::new()
         .route("/", get(current_teams_page))
+        .route(
+            "/events",
+            get(move || {
+                let hub = Arc::clone(&hub);
+                async move { crate::live::events_response(&hub) }
+            }),
+        )
         .route("/fragment/current-teams", get(current_teams_fragment))
         .route("/fragment/current-actions", get(current_actions_fragment))
         .route("/static/{file}", get(async |path| static_file(path)))
@@ -657,11 +682,11 @@ fn layout_with(body: &Markup) -> String {
         asset_url(&mut html, file);
         html.raw("\"></script>");
     }
-    html.raw("</head><body>")
+    html.raw("</head><body hx-ext=\"sse\" sse-connect=\"/events\">")
         .raw(ICONS)
         .raw("<header id=\"top-bar\"><button id=\"menu-toggle\" type=\"button\" aria-controls=\"menu\" aria-expanded=\"false\" aria-label=\"Open navigation\">")
         .text("☰").raw("</button><span>").text("Agent dashboard")
-        .raw("</span></header><button id=\"menu-backdrop\" type=\"button\" tabindex=\"-1\" aria-label=\"Close navigation\"></button><nav id=\"menu\" aria-label=\"Main navigation\"><div class=\"menu-heading\"><span class=\"menu-label\">")
+        .raw("</span><span id=\"live\" data-live=\"off\" title=\"Live updates\"></span></header><button id=\"menu-backdrop\" type=\"button\" tabindex=\"-1\" aria-label=\"Close navigation\"></button><nav id=\"menu\" aria-label=\"Main navigation\"><div class=\"menu-heading\"><span class=\"menu-label\">")
         .text("Agent dashboard")
         .raw("</span><button id=\"menu-fold\" type=\"button\" aria-controls=\"menu\" aria-expanded=\"true\" aria-label=\"Fold navigation\">").text("«")
         .raw("</button></div>");

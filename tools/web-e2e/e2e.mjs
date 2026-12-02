@@ -79,7 +79,7 @@ async function main() {
         insertLog.run(2, '2026-11-20T10:01:00Z', '2026-11-20T10:03:00Z', 'warn', 'bus_down', fixtureTeams[0], null, 'the bus is down', 3);
         insertLog.run(3, '2026-11-20T10:04:00Z', '2026-11-20T10:04:00Z', 'error', 'state_save_failed', null, null, `${'a long message '.repeat(40)}${'unbroken'.repeat(60)}`, 1);
         history.close();
-        const server = start(resolve('target/debug/agent-web'), ['serve'], {
+        let server = start(resolve('target/debug/agent-web'), ['serve'], {
             env: { ...process.env, AGENTS_HOME: directory },
         });
         await until(async () => {
@@ -272,6 +272,22 @@ async function main() {
         await check('phone-tables-become-cards', async () => {
             await evaluate(`document.querySelector('main').innerHTML='<table><thead><tr><th>Name</th></tr></thead><tbody><tr><td data-label="Name">Example</td></tr></tbody></table>'`);
             assert(await evaluate(`getComputedStyle(document.querySelector('tbody tr')).display === 'block' && getComputedStyle(document.querySelector('td'), '::before').content.includes('Name')`), 'table rows or labels are not cards');
+        });
+        // The live checks need the vendored scripts back: the block above ends with this call.
+        await send('Network.setBlockedURLs', { urls: [] });
+        await check('live-dot-green', async () => {
+            await navigate('/');
+            await until(() => evaluate(`document.getElementById('live')?.dataset.live === 'on'`), 5000);
+        });
+        await check('live-reconnects', async () => {
+            // The server stops and starts again on the same port: the dot goes grey, then green again.
+            server.child.kill('SIGTERM');
+            await server.done;
+            await until(() => evaluate(`document.getElementById('live')?.dataset.live === 'off'`), 5000);
+            server = start(resolve('target/debug/agent-web'), ['serve'], {
+                env: { ...process.env, AGENTS_HOME: directory },
+            });
+            await until(() => evaluate(`document.getElementById('live')?.dataset.live === 'on'`), 10000);
         });
         await check('no-browser-exceptions', async () => assert(browserErrors.length === 0, browserErrors.join('; ')));
     } catch (error) {

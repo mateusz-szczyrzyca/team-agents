@@ -27,6 +27,10 @@ button {
     cursor: pointer;
 }
 button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
+#live { display: inline-flex; align-items: center; gap: .4rem; margin-inline-start: auto; font-size: .8rem; }
+#live::before { content: ""; width: .6rem; height: .6rem; border-radius: 50%; background: #8a94a6; }
+#live[data-live="on"]::before { background: #2e8b57; }
+#live[data-live="off"]::after { content: "reconnecting"; color: #8a94a6; }
 #top-bar {
     display: flex;
     align-items: center;
