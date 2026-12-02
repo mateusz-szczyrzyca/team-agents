@@ -240,6 +240,7 @@ impl Connection {
         self.negotiate_formats(
             client,
             &[
+                ReplyFormat::Shares,
                 ReplyFormat::FailedReason,
                 ReplyFormat::Versions,
                 ReplyFormat::Executor,

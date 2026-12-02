@@ -179,6 +179,7 @@ fn encode_split<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     strip_no_tool_metadata(&mut value);
     strip_plan_fields(&mut value);
     strip_executor_fields(&mut value);
+    strip_shares_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(SPLIT_PROTOCOL_VERSION);
     }
@@ -190,6 +191,7 @@ fn encode_plan<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
     strip_no_tool_metadata(&mut value);
     strip_executor_fields(&mut value);
+    strip_shares_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(PLAN_PROTOCOL_VERSION);
     }
@@ -201,6 +203,7 @@ fn encode_executor<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
     strip_no_tool_metadata(&mut value);
     strip_versions_fields(&mut value);
+    strip_shares_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(EXECUTOR_PROTOCOL_VERSION);
     }
@@ -212,6 +215,7 @@ fn encode_versions<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
     strip_no_tool_metadata(&mut value);
     strip_failed_reason_fields(&mut value);
+    strip_shares_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(VERSIONS_PROTOCOL_VERSION);
     }
@@ -221,17 +225,29 @@ fn encode_versions<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 /// Serializes protocol-eight messages carrying the failed reason of a member's task.
 fn encode_failed_reason<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
+    strip_shares_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(FAILED_REASON_PROTOCOL_VERSION);
     }
     encode(&value)
 }
 
-/// Serializes protocol-ten messages carrying the swap command.
+/// Serializes protocol-ten messages carrying the swap command; the shares of a team are removed for clients before
+/// protocol eleven.
 fn encode_swap<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
+    strip_shares_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(SWAP_PROTOCOL_VERSION);
+    }
+    encode(&value)
+}
+
+/// Serializes protocol-eleven messages, which carry the shares of each team.
+fn encode_shares<T: Serialize>(message: &T) -> Result<String, EncodeError> {
+    let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
+    if let Some(protocol) = value.get_mut("protocol") {
+        *protocol = serde_json::Value::from(SHARES_PROTOCOL_VERSION);
     }
     encode(&value)
 }
@@ -336,6 +352,7 @@ fn strip_split_fields(value: &mut serde_json::Value) -> bool {
                 "tier_questions",
                 "task_plans",
                 "failed_reason",
+                "shares",
             ] {
                 changed |= object.remove(key).is_some();
             }
@@ -424,6 +441,27 @@ fn strip_versions_fields(value: &mut serde_json::Value) {
         serde_json::Value::Array(values) => {
             for nested in values {
                 strip_versions_fields(nested);
+            }
+        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
+    }
+}
+
+/// Removes the shares of each team, which only protocol-eleven clients read, from replies to older clients.
+fn strip_shares_fields(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            object.remove("shares");
+            for nested in object.values_mut() {
+                strip_shares_fields(nested);
+            }
+        }
+        serde_json::Value::Array(values) => {
+            for nested in values {
+                strip_shares_fields(nested);
             }
         }
         serde_json::Value::Null
@@ -531,7 +569,7 @@ impl Frame {
             ReplyFormat::Versions => encode_versions(self),
             ReplyFormat::FailedReason => encode_failed_reason(self),
             ReplyFormat::Swap => encode_swap(self),
-            ReplyFormat::Shares => encode_swap(self),
+            ReplyFormat::Shares => encode_shares(self),
         }
     }
 

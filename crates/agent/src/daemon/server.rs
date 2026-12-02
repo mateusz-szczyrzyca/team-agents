@@ -423,10 +423,7 @@ async fn answer(
                 if tells_versions
                     && matches!(
                         format,
-                        ReplyFormat::Versions
-                            | ReplyFormat::FailedReason
-                            | ReplyFormat::Swap
-                            | ReplyFormat::Shares
+                        ReplyFormat::Versions | ReplyFormat::FailedReason | ReplyFormat::Swap | ReplyFormat::Shares
                     )
                 {
                     response.daemon_versions = Some(crate::versions::of_this_build());
