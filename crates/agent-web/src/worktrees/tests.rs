@@ -13,9 +13,10 @@ use agent_runtime::store::Home;
 use time::UtcDateTime;
 
 use super::{
-    Branch, Checkout, Failure, Links, Listing, MeasureError, Measured, Named, Outcome, Owner, REFRESH_EVERY, Row,
-    SizeCache, branch, git, listing, markup, markup_linked, measure, order, refresh, skip_vanished,
+    Branch, Checkout, Failure, Listing, MeasureError, Measured, Named, Outcome, Owner, REFRESH_EVERY, Row, SizeCache,
+    branch, git, listing, markup, measure, order, refresh, skip_vanished,
 };
+use super::{Links, markup_linked};
 
 /// The moment `secs` seconds after the Unix epoch.
 fn at(secs: i64) -> Timestamp {

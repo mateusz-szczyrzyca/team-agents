@@ -197,7 +197,7 @@ fn a_repository_shows_its_worktrees_their_count_and_their_total_size() {
         page.contains("data-worktree=\"task-big\" data-worktree-size=\"3221225472\""),
         "{page}"
     );
-    assert!(page.contains("task-big — main — 3.0 GiB"), "{page}");
+    assert!(page.contains("task-big — 3.0 GiB"), "{page}");
     assert!(page.contains("href=\"/worktrees\""), "{page}");
 }
 
