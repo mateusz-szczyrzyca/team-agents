@@ -888,7 +888,7 @@ async fn approved_idle_admission(itemless: bool) {
         if worker {
             daemon.configure(
                 r#"
-[workers.worker-1]
+[agents.worker-1]
 cli = "claude"
 "#,
             );
