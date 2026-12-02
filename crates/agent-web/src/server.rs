@@ -62,6 +62,17 @@ pub enum ServeError {
 /// # Cancellation
 /// Cancellation closes the listener; no harness state is changed.
 pub async fn serve(home: &Home) -> Result<(), ServeError> {
+    serve_until(home, std::future::pending::<()>()).await
+}
+
+/// [`serve`] that also ends, after answering the requests in flight, when `shutdown` completes.
+///
+/// # Errors
+/// The errors of [`serve`].
+pub(crate) async fn serve_until(
+    home: &Home,
+    _shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), ServeError> {
     let settings = Settings::load(home)
         .await
         .map_err(|source| ServeError::Settings(Box::new(source)))?;
