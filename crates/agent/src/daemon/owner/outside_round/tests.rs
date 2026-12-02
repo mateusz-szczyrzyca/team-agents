@@ -524,6 +524,12 @@ async fn a_member_with_no_run_in_a_team_whose_rounds_are_all_closed_is_stopped_o
 /// [`pair_with_round`] with an investigator, task 3, queued for the request 1 of the bus, which task `asker` filed.
 async fn investigated_by(asker: u32, open: bool) -> (Daemon, crate::daemon::owner::Owner) {
     let mut state = pair_with_round(open);
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Stopped)
+        .unwrap();
     let investigator_task = task(3);
     state
         .add_reviewer(&team_id(0), member(3, investigator("inv-1")))
