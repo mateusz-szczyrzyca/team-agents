@@ -1191,8 +1191,23 @@ they go in the order of the task list, to the free members in the order of the r
 **What the member and the holder are told.** The member gets a chat from the harness with the share, the text of the
 share, the item and its holder, and the file it writes its answer to: `share-<item>-<n>.md` in its task directory. It
 writes the answer there and ends its final message with a line `SHARE: 2.1#1`. The holder is told in a chat that the
-member does the share. The harness does not read the answer files yet: this release gives shares out, reminds members
-and returns shares; the answers are not passed to the holder.
+member does the share.
+
+**Answers.** When the member's final message has the line `SHARE: 2.1#1`, the daemon reads `share-2.1-1.md` from the
+member's task directory (at most 96 KiB, and UTF-8) and passes its text to the holder of the item in a chat that names
+the file. When the item has no holder, the coordinator of the team gets the answer instead. The answer is recorded
+with the share, which becomes `answered`. An answer still reaches the holder after its item went to review. A `SHARE:`
+line for a share that is not given to this member, or given to another task, is refused: the answer is not read, and the
+daemon logs a `request_refused` at `warn`. When the line is there but the file is missing,
+empty or only whitespace, the member is told once, in a chat, to write the file and end its final message again; the
+share stays given until then. The once-only notice is kept per team and per share, and it is kept across a restart of
+the daemon, so a second team's `2.1#1` is asked on its own and a restart does not ask again. An answer that the daemon
+has settled but not yet delivered to the holder is kept in the team's state and sent again after a restart.
+A file of more than 96 KiB (Linux takes a command argument of at most 128 KiB, and the answer is one), a file that is not
+UTF-8 or one that cannot be read is treated as a missing file: the member is asked for it, and the reason is logged as a warning that names the path.
+
+Deadlines and returns are as follows. This release gives shares out, reminds members, returns shares and passes the
+answers to the holders.
 
 **Deadlines.** `[limits] share_answer_minutes` (default `60`) is the period. A given share is reminded once after one
 period without an answer. After two periods it goes back to the holder, who is told to do it itself. A waiting share
@@ -1201,8 +1216,9 @@ gives its share back: the share waits again for a free member. `0` gives no dead
 reminder or return is sent for lack of an answer.
 
 **Log.** The daemon logs each step: `share_given`, `share_reminded` and `share_dropped` at `info`, `share_returned` at
-`warn`, with the team and the share's ID (`docs/log.md`). History schema 46 admits the four events; its migration keeps
-the existing log IDs.
+`warn`, with the team and the share's ID (`docs/log.md`). A refused answer is a `request_refused` at `warn`. A passed
+answer has no event of its own: it is in the share's record and in the chat to the holder. History schema 47 admits its
+four share events; its migration keeps the existing log rows.
 
 **What a bus failure does.** When the bus does not take a chat about a share, the daemon logs a `bus_down` warning
 naming the team, the task and the share, and changes nothing for that step: the next look tries it again.

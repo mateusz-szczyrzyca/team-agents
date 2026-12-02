@@ -994,6 +994,27 @@ async fn an_answer_file_one_byte_over_the_share_limit_is_asked_again_and_the_sha
 }
 
 #[tokio::test]
+async fn an_answer_file_of_exactly_the_share_limit_is_passed_to_the_holder() {
+    let mut text = b"Answer of 1.1#1.\n".to_vec();
+    text.resize(SHARE_ANSWER_LIMIT, b'x');
+    let (mut rig, _) = team_whose_member_answers_with(Some(text)).await;
+    rig.wait_for("the holder to be told the answer", || {
+        !chats_to_with(&rig, "claude-1", "was answered by").is_empty()
+    })
+    .await;
+    let passed = chats_to_with(&rig, "claude-1", "was answered by");
+    let asks = chats_to_with(&rig, "claude-2", "is missing or empty");
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        passed.len(),
+        1,
+        "the holder is told the answer of the limit once: {passed:?}"
+    );
+    assert!(asks.is_empty(), "a file of the limit is not asked again: {asks:?}");
+}
+
+#[tokio::test]
 async fn an_answer_file_that_is_not_utf8_is_asked_again_and_the_share_stays_given() {
     answer_file_is_asked_again(Some(vec![b'o', b'k', 0xff, 0xfe])).await;
 }

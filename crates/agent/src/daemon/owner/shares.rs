@@ -12,7 +12,6 @@ use agent_core::ids::{AgentName, InvalidName, ItemId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
-use agent_core::questions::MAX_QUESTIONS_BYTES;
 use agent_core::state::{ItemPhase, ReturnReason, ShareError, ShareState, Team, TeamMut, Timestamp};
 use agent_core::task_list::ShareId;
 use agent_runtime::agentbus::Outgoing;
@@ -537,11 +536,16 @@ impl Owner {
     }
 }
 
-/// The text of the answer file of a share, read as `owner/split.rs` reads a proposal, at most [`MAX_QUESTIONS_BYTES`].
+/// The longest answer file of a share, in bytes. The answer goes to the bus as one command argument, and Linux refuses an
+/// argument over 128 KiB: a longer answer could never reach its holder, so it is refused here (the human's verdict on
+/// question 2 of the shares task). The text of the answer is well below that limit once the chat's words are added.
+pub(super) const MAX_SHARE_ANSWER_BYTES: usize = 96 * 1024;
+
+/// The text of the answer file of a share, read as `owner/split.rs` reads a proposal, at most [`MAX_SHARE_ANSWER_BYTES`].
 /// `None` when the file is missing or has no text. A file that is too long, is not UTF-8 or cannot be read is logged and
 /// is also `None`: its member is asked for the file, as for a file without text.
 async fn read_answer(path: &Path) -> Option<String> {
-    match read_text_file(path, MAX_QUESTIONS_BYTES).await {
+    match read_text_file(path, MAX_SHARE_ANSWER_BYTES).await {
         Ok(Some(file)) if !file.text.trim().is_empty() => Some(file.text),
         Ok(_) => None,
         Err(error) => {
