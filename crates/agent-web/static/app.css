@@ -133,3 +133,15 @@ dd { margin: 0; overflow-wrap: anywhere; }
     font-size: .92em;
 }
 #current-actions [data-last] { background: var(--background); border-radius: .25rem; padding: 0 .25rem; }
+
+/* The daemon logs: the rows scroll sideways on a narrow screen; each level has its colour in both themes. */
+#demon-logs { overflow-x: auto; }
+#demon-logs table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+#demon-logs th,
+#demon-logs td { border-bottom: 1px solid var(--border); padding: 0.25rem 0.5rem; text-align: left; vertical-align: top; }
+#log-filter { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 0.75rem; }
+tr[data-level="error"] .level { color: #b42318; font-weight: 600; }
+tr[data-level="warn"] .level { color: #b54708; font-weight: 600; }
+tr[data-level="info"] .level { color: var(--accent); }
+tr[data-level="debug"] { opacity: 0.7; }
+#demon-logs .count { font-weight: 600; }

@@ -165,6 +165,8 @@ pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::inst
         .route("/questions", get(questions_route))
         .route("/fragment/questions-badge", get(questions_badge_fragment))
         .route("/bus-logs", get(bus_logs_route))
+        .route("/demon-logs", get(demon_logs_route))
+        .route("/fragment/demon-logs", get(demon_logs_fragment))
         .route("/tasks", get(tasks_route))
         .route("/task/{id}", get(task_route))
         .route(
@@ -288,6 +290,51 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
             }
         }
         Err(error) => unavailable(&error),
+    }
+}
+
+/// The page that says a query string is not a filter of the daemon logs page; the text names no value of it.
+fn bad_filter(error: &dyn std::error::Error) -> Response {
+    page_response(StatusCode::BAD_REQUEST, |html| {
+        html.raw("<p>").text(&error.to_string()).raw("</p>");
+    })
+}
+
+/// The daemon logs page: the rows of the daemon log that the query string's filter asks for, newest first.
+async fn demon_logs_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Response {
+    let filter = match crate::demon_logs::Filter::parse(query.as_deref()) {
+        Ok(filter) => filter,
+        Err(error) => return bad_filter(&error),
+    };
+    match crate::demon_logs::load(&home, &filter).await {
+        Ok(rows) => page_response(StatusCode::OK, |html| {
+            html.trusted(&crate::demon_logs::page_markup(
+                &filter,
+                &rows,
+                machine_zone(),
+                page_clock(),
+            ));
+        }),
+        Err(error) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
+            html.trusted(&crate::demon_logs::unavailable_markup(&error));
+        }),
+    }
+}
+
+/// Only the section of the daemon log rows is returned to htmx, which replaces the newest page on each tick.
+async fn demon_logs_fragment(State(home): State<Home>, RawQuery(query): RawQuery) -> Response {
+    let filter = match crate::demon_logs::Filter::parse(query.as_deref()) {
+        Ok(filter) => filter,
+        Err(error) => return bad_filter(&error),
+    };
+    match crate::demon_logs::load(&home, &filter).await {
+        Ok(rows) => {
+            let section = crate::demon_logs::section(&filter, &rows, machine_zone(), page_clock());
+            ResponseHtml(section.into_string()).into_response()
+        }
+        Err(error) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
+            html.trusted(&crate::demon_logs::unavailable_markup(&error));
+        }),
     }
 }
 
