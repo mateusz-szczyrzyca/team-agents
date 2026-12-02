@@ -150,7 +150,7 @@ fn forgetting_refusals_of_known_names_changes_nothing() {
     let mut state = old_state();
     state.record_refused_until(agent("claude-1"), Some(at("2026-12-03T07:57:00Z")));
 
-    assert!(state.forget_refusals_except(|_| true).is_empty());
+    assert_eq!(state.forget_refusals_except(|_| true), Vec::<AgentName>::new());
     assert_eq!(
         state.refused_until(&agent("claude-1")),
         Some(at("2026-12-03T07:57:00Z"))
