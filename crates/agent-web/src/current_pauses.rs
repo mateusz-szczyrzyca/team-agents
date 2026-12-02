@@ -9,10 +9,10 @@ use agent_core::ids::AgentName;
 use agent_core::local_time::Zone;
 use agent_core::state::{AccountPause, Member, Run, State, Team, Timestamp};
 use agent_core::status::TaskStatus;
-use agent_runtime::settings::Settings;
+use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
 
-use crate::clock::{machine_zone, page_clock};
+use crate::clock::page_clock;
 use crate::closed::is_closed;
 use crate::html::{Html, Markup};
 use crate::when::shown;
@@ -54,18 +54,11 @@ enum Kind<'a> {
 
 /// What keeps a paused task waiting.
 enum Reason<'a> {
-    /// Its account is paused until `until`.
-    Paused {
+    /// Its account is paused or held until `until`: the pause when there is one, else the hold.
+    Account {
         /// The account of the agent.
         account: &'a AccountName,
-        /// The end of the pause.
-        until: Timestamp,
-    },
-    /// Its account is held until `until`, and no pause holds it.
-    Held {
-        /// The account of the agent.
-        account: &'a AccountName,
-        /// The end of the hold.
+        /// The end of the pause or of the hold.
         until: Timestamp,
     },
     /// Neither its account nor its agent holds it: the human paused it.
@@ -74,10 +67,10 @@ enum Reason<'a> {
     Unknown,
 }
 
-/// The section of the start page with the pauses that hold runs now.
+/// The section of the start page with the pauses that hold runs now, its times shown in `zone`.
 /// The clock and the configuration are read here: a clock that cannot be read lists nothing, and a configuration
-/// that cannot be read is said on the page, with the rows that do not need it.
-pub(crate) async fn block(home: &Home, state: &State) -> Markup {
+/// that cannot be read is said on the page, without its path, with the rows that do not need it.
+pub(crate) async fn block(home: &Home, state: &State, zone: Zone) -> Markup {
     let mut html = Html::new();
     html.raw("<section id=\"current-pauses\" hx-get=\"/fragment/current-pauses\" hx-trigger=\"sse:state\" hx-swap=\"outerHTML\"><h2>Current pauses</h2>");
     let Some(now) = page_clock() else {
@@ -88,12 +81,12 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
     };
     let (config, config_error) = match Settings::load(home).await {
         Ok(settings) => (Some(settings.config), None),
-        Err(error) => (None, Some(error.to_string())),
+        Err(error) => (None, Some(settings_reason(&error))),
     };
-    if let Some(error) = &config_error {
+    if let Some(reason) = config_error {
         html.raw("<p data-reason>")
-            .text("The configuration cannot be read, so agents, holds and accounts of tasks are not known: ")
-            .text(error)
+            .text("The configuration cannot be read, so the agents of accounts, the hold limits and the accounts of tasks are not known: ")
+            .text(reason)
             .raw("</p>");
     }
     let mut rows = rows(state, config.as_ref(), now);
@@ -101,7 +94,6 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
     if rows.is_empty() {
         html.raw("<p>Nothing is paused.</p>");
     } else {
-        let zone = machine_zone();
         html.raw("<ul>");
         for row in &rows {
             render_row(&mut html, zone, now, config.as_ref(), row);
@@ -112,8 +104,20 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
     html.finish()
 }
 
-/// Every pause and hold that has not ended at `now`, and every paused task of an open team.
-/// Holds are found through the accounts of the configuration: the state offers no list of them.
+/// Why the configuration could not be read, without the path of the home: the page may be read from another machine.
+fn settings_reason(error: &SettingsError) -> &'static str {
+    match error {
+        SettingsError::MissingConfig { .. } => "there is no agents.toml",
+        SettingsError::Read { .. } => "a configuration file cannot be read",
+        SettingsError::NotUtf8 { .. } => "a configuration file is not UTF-8 text",
+        SettingsError::TooLarge { .. } => "a configuration file is too large",
+        SettingsError::Config { .. } => "agents.toml is not a valid configuration",
+        SettingsError::Secrets { .. } => "secrets.toml cannot be used",
+        SettingsError::AccountSecrets { .. } => "secrets.toml does not fit the accounts of the configuration",
+    }
+}
+
+/// Every pause and hold that has not ended at `now`, and every paused task (member or reviewer) of an open team.
 fn rows<'a>(state: &'a State, config: Option<&'a Config>, now: Timestamp) -> Vec<Row<'a>> {
     let mut rows: Vec<Row<'a>> = state
         .account_pauses()
@@ -123,17 +127,18 @@ fn rows<'a>(state: &'a State, config: Option<&'a Config>, now: Timestamp) -> Vec
             kind: Kind::Account { name, pause },
         })
         .collect();
-    if let Some(config) = config {
-        rows.extend(config.accounts().keys().filter_map(|name| {
-            let until = state.account_hold_until(name).filter(|until| now < *until)?;
-            Some(Row {
+    rows.extend(
+        state
+            .account_holds()
+            .filter(|(_, until)| now < *until)
+            .map(|(name, until)| Row {
                 start: None,
                 kind: Kind::Hold { name, until },
-            })
-        }));
-    }
+            }),
+    );
     for team in state.teams().iter().filter(|team| !is_closed(team)) {
-        for (_, member) in team.crew().roster() {
+        let crew = team.crew().roster().into_iter().map(|(_, member)| member);
+        for member in crew.chain(team.reviewers()) {
             if member.status() != TaskStatus::Paused {
                 continue;
             }
@@ -159,13 +164,13 @@ fn reason<'a>(state: &'a State, config: Option<&'a Config>, agent: &AgentName, n
         return Reason::Human;
     };
     if let Some(pause) = state.account_pause(account).filter(|pause| now < pause.until) {
-        return Reason::Paused {
+        return Reason::Account {
             account,
             until: pause.until,
         };
     }
     match state.account_hold_until(account).filter(|until| now < *until) {
-        Some(until) => Reason::Held { account, until },
+        Some(until) => Reason::Account { account, until },
         None => Reason::Human,
     }
 }
@@ -244,15 +249,9 @@ fn render_row(html: &mut Html, zone: Zone, now: Timestamp, config: Option<&Confi
             link(html, &format!("/team/{}", team.id()), team.id().as_str());
             html.text(") ");
             match reason {
-                Reason::Paused { account, until } => {
+                Reason::Account { account, until } => {
                     html.text(&format!(
                         "paused, account {account} paused until {}",
-                        shown(zone, *until, Some(now))
-                    ));
-                }
-                Reason::Held { account, until } => {
-                    html.text(&format!(
-                        "paused, account {account} held until {}",
                         shown(zone, *until, Some(now))
                     ));
                 }

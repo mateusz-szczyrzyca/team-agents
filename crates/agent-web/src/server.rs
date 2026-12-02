@@ -212,7 +212,7 @@ fn router_with_hub(
     let host_fragment = Arc::clone(&host);
     let info_cache = Arc::new(info::Cache::sharing(Arc::clone(&worktree_sizes)));
     Router::new()
-        .route("/", get(current_teams_page))
+        .route("/", get(move |State(home): State<Home>| current_teams_page(home, zone)))
         .route(
             "/events",
             get(move || {
@@ -222,7 +222,10 @@ fn router_with_hub(
         )
         .route("/fragment/current-teams", get(current_teams_fragment))
         .route("/fragment/current-actions", get(current_actions_fragment))
-        .route("/fragment/current-pauses", get(current_pauses_fragment))
+        .route(
+            "/fragment/current-pauses",
+            get(move |State(home): State<Home>| current_pauses_fragment(home, zone)),
+        )
         .route("/static/{file}", get(async |path| static_file(path)))
         .route("/teams", get(teams_route))
         .route("/team/{id}", get(team_route))
@@ -290,12 +293,12 @@ async fn instances_route(home: Home, readings: Arc<crate::instances::Readings>, 
     }
 }
 
-/// The dashboard and its fragment use the same snapshot projection.
-async fn current_teams_page(State(home): State<Home>) -> Response {
+/// The dashboard and its fragment use the same snapshot projection; the pauses show their times in `zone`.
+async fn current_teams_page(home: Home, zone: Zone) -> Response {
     match read_state(&home).await {
         Ok(state) => {
             let block = crate::current_teams::block(&home, &state).await;
-            let pauses = crate::current_pauses::block(&home, &state).await;
+            let pauses = crate::current_pauses::block(&home, &state, zone).await;
             let actions = crate::current_actions::block(&home, &state).await;
             page_response(StatusCode::OK, |html| {
                 html.trusted(&block);
@@ -315,10 +318,12 @@ async fn current_teams_fragment(State(home): State<Home>) -> Response {
     }
 }
 
-/// Only the pauses block is returned to htmx, retaining its refresh attributes after replacement.
-async fn current_pauses_fragment(State(home): State<Home>) -> Response {
+/// Only the pauses block, its times in `zone`, is returned to htmx, retaining its refresh attributes after replacement.
+async fn current_pauses_fragment(home: Home, zone: Zone) -> Response {
     match read_state(&home).await {
-        Ok(state) => ResponseHtml(crate::current_pauses::block(&home, &state).await.into_string()).into_response(),
+        Ok(state) => {
+            ResponseHtml(crate::current_pauses::block(&home, &state, zone).await.into_string()).into_response()
+        }
         Err(error) => unavailable(&error),
     }
 }
