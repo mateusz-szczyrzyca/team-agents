@@ -8,7 +8,7 @@ use agent_core::ids::TaskId;
 use agent_core::protocol::{Client, Command, GateRequest, Reply};
 use agent_core::state::{GateOutcome, GateTree};
 use agent_runtime::process::error_chain;
-use agent_runtime::store::Home;
+use agent_runtime::store::{Home, worktree_under};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use super::status::kind_of;
@@ -59,10 +59,10 @@ pub(crate) enum GateError {
 /// A worktree is `<home>/worktrees/<repository>/<task>`; the working directory of a process is a resolved path, and
 /// `AGENTS_HOME` may name the home through a link, so the home's own resolved path is tried too.
 pub(crate) async fn worktree_in(home: &Home, directory: &Path) -> Option<(RepoName, TaskId)> {
-    let worktrees = home.worktrees_dir();
-    if let Some(found) = worktree_under(&worktrees, directory) {
+    if let Some(found) = home.worktree_of(directory) {
         return Some(found);
     }
+    let worktrees = home.worktrees_dir();
     match tokio::fs::canonicalize(&worktrees).await {
         Ok(resolved) => worktree_under(&resolved, directory),
         Err(error) => {
@@ -76,30 +76,6 @@ pub(crate) async fn worktree_in(home: &Home, directory: &Path) -> Option<(RepoNa
 /// The task whose worktree `directory` is in or is, if it is one of `home`.
 pub(crate) async fn task_in(home: &Home, directory: &Path) -> Option<TaskId> {
     worktree_in(home, directory).await.map(|(_, task)| task)
-}
-
-/// The repository and the task of `directory` when it is `<repository>/<task>[/...]` under `worktrees`.
-fn worktree_under(worktrees: &Path, directory: &Path) -> Option<(RepoName, TaskId)> {
-    let Ok(inside) = directory.strip_prefix(worktrees) else {
-        // Not under the worktrees: the directory is no task's.
-        return None;
-    };
-    let mut names = inside.components();
-    let repository = names.next()?.as_os_str().to_str()?;
-    let name = names.next()?.as_os_str().to_str()?;
-    let Ok(repository) = repository.parse() else {
-        // A directory not named like a repository holds no task's worktree.
-        tracing::debug!(%repository, "a directory under the worktrees is not named like a repository");
-        return None;
-    };
-    match name.parse() {
-        Ok(task) => Some((repository, task)),
-        // A directory not named like a task is no task's worktree.
-        Err(not_a_task) => {
-            tracing::debug!(%not_a_task, "a directory under the worktrees is not named like a task");
-            None
-        }
-    }
 }
 
 /// Asks the daemon to run the gate of `task`, waits for it, and prints the end of its output and what it said.

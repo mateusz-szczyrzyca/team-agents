@@ -246,6 +246,8 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::ShareReturned, "share_returned", LogLevel::Warn),
         (LogEvent::ShareDropped, "share_dropped", LogLevel::Info),
         (LogEvent::RunOutsideRound, "run_outside_round", LogLevel::Info),
+        (LogEvent::CommitGuardOff, "commit_guard_off", LogLevel::Warn),
+        (LogEvent::CommitGuardBypassed, "commit_guard_bypassed", LogLevel::Warn),
     ];
 
     assert_eq!(LogEvent::ALL.len(), expected.len());

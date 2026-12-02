@@ -2323,3 +2323,43 @@ async fn an_allowed_test_file_that_loses_another_line_is_asked_again() {
     );
     assert_eq!(kept.allowed_of(&["1.1".parse().unwrap()]), []);
 }
+
+/// Publishes code and sibling tests with the supplied optional repository checks table.
+async fn size_publication(checks: Option<&str>) -> String {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "script:size-patterns"),
+            investigator("inv-r1", SILENT),
+            investigator("inv-r2", SILENT),
+        ],
+        5,
+        false,
+    )
+    .await;
+    if let Some(checks) = checks {
+        let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+        std::fs::write(rig.home.config_file(), format!("{config}\n{checks}\n")).unwrap();
+    }
+    script(
+        &rig,
+        "size-patterns",
+        "mkdir -p src\nfor n in $(seq 1 10); do echo code; done > src/a.rs\nfor n in $(seq 1 100); do echo test; done > src/a_tests.rs\ngit add src/a.rs src/a_tests.rs\ncommit -m 'Add code and sibling tests'\n",
+    );
+    rig.start().await;
+    rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    reviews_asked(&rig).await;
+    rig.stop().await.unwrap();
+    rig.github.pulls()[0].body.clone()
+}
+
+#[tokio::test]
+async fn publication_size_excludes_configured_sibling_tests() {
+    let body = size_publication(Some("[repos.example.checks]\ntest_paths = [\"*_tests.rs\"]")).await;
+    assert!(body.contains("\n10 changed lines outside tests (PR-1)."), "{body}");
+}
+
+#[tokio::test]
+async fn publication_size_without_checks_counts_sibling_tests_as_before() {
+    let body = size_publication(None).await;
+    assert!(body.contains("\n110 changed lines outside tests (PR-1)."), "{body}");
+}
