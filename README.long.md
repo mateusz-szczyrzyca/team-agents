@@ -1260,6 +1260,14 @@ notification per task until it runs again inside an open round. The log records 
 `when` (`start` or `running`). A task that never worked for any round — a worker, a reviewer asked for nothing — is not
 stopped by this rule. History schema 48 admits the event; its migration keeps the existing log rows.
 
+`agent resume` of a task the human was told was stopped outside an open round, and that is still in none, stops it again
+at once and prints, after the usual `Resumed <task>` line, `task <task> has no open round: it was stopped again`; it
+gives no second notification and no new exit code. On the socket this is the reply kind `resumed_outside_round`
+(`tasks` and `outside`), sent only in this case: every other resume answers `applied` as before, and a client that
+does not know the new kind reports an unexpected reply for that resume only. A task stopped outside a round that the
+daemon does not remember (after a restart of the daemon) is stopped again by its start, with a notification, and the
+resume answers `applied`.
+
 **What a bus failure does.** When the bus does not take a chat about a share, the daemon logs a `bus_down` warning
 naming the team, the task and the share, and changes nothing for that step: the next look tries it again.
 
