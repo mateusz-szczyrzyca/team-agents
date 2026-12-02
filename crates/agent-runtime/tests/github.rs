@@ -1643,10 +1643,15 @@ mod github_client {
 
         let numbers: Vec<PrNumber> = pulls.iter().map(|pr| pr.number).collect();
         assert_eq!(numbers, vec![number(7), number(8)]);
-        assert_eq!(pulls.first().map(|pr| pr.head_branch.clone()), Some(branch("agents/team/item-1")));
+        assert_eq!(
+            pulls.first().map(|pr| pr.head_branch.clone()),
+            Some(branch("agents/team/item-1"))
+        );
         let requests = server.requests();
         assert_eq!(
-            requests.first().map(|request| (request.method.as_str(), request.target.as_str())),
+            requests
+                .first()
+                .map(|request| (request.method.as_str(), request.target.as_str())),
             Some(("GET", "/repos/octo/widgets/pulls?per_page=100&page=1"))
         );
     }
