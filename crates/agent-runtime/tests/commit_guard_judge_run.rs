@@ -1,6 +1,8 @@
 //! The second look at a run: every commit it made is judged again by the rule of the commit guard, whatever way it was
 //! made, over real repositories in temporary directories.
 
+#![cfg(test)]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::str::FromStr;

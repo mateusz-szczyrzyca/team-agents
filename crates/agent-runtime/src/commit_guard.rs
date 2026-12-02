@@ -192,11 +192,82 @@ pub struct Bypassed {
 /// # Errors
 /// [`GuardError::Git`] for a step git fails.
 pub async fn judge_run(
-    _git: &Git,
-    _rules: &Checks,
-    _base: &BranchName,
-    _from: &CommitId,
-    _to: &CommitId,
+    git: &Git,
+    rules: &Checks,
+    base: &BranchName,
+    from: &CommitId,
+    to: &CommitId,
 ) -> Result<Vec<Bypassed>, GuardError> {
-    Ok(Vec::new())
+    if from == to {
+        return Ok(Vec::new());
+    }
+    let merge_base = git
+        .merge_base(&Revision::RemoteBranch(base.clone()), &Revision::Commit(to.clone()))
+        .await
+        .map_err(at(GuardStep::MergeBase))?;
+    let round = git
+        .range_commits(&merge_base, to)
+        .await
+        .map_err(at(GuardStep::Commits))?;
+    let before_run = ancestors_of(&round, from);
+    let mut found = Vec::new();
+    for commit in &round {
+        if before_run.contains(&commit.id) || commit.parents.len() != 1 {
+            continue;
+        }
+        let behind = ancestors_of(&round, &commit.id);
+        let earlier: Vec<_> = round
+            .iter()
+            .filter(|other| other.id != commit.id && behind.contains(&other.id))
+            .cloned()
+            .collect();
+        let frozen = frozen_tests(rules, &earlier);
+        let pending = PendingCommit {
+            subject: &commit.subject,
+            files: &commit.files,
+        };
+        if let Verdict::Refused(refusals) = judge_commit(rules, &frozen, &pending) {
+            found.push(Bypassed {
+                commit: commit.id.clone(),
+                paths: refused_paths(&refusals),
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// `start` and the commits of `round` it is reached from through parents: the ones that came before it.
+fn ancestors_of(
+    round: &[agent_core::decide::checks::CommitFacts],
+    start: &CommitId,
+) -> std::collections::BTreeSet<CommitId> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut open = vec![start.clone()];
+    while let Some(id) = open.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        if let Some(commit) = round.iter().find(|commit| commit.id == id) {
+            open.extend(commit.parents.iter().cloned());
+        }
+    }
+    seen
+}
+
+/// The paths a verdict names, each once, in the order of the refusals.
+fn refused_paths(refusals: &[agent_core::decide::commit_guard::Refusal]) -> Vec<RepoPath> {
+    use agent_core::decide::commit_guard::Refusal;
+    let mut paths: Vec<RepoPath> = Vec::new();
+    for refusal in refusals {
+        let named: Vec<RepoPath> = match refusal {
+            Refusal::FrozenTestEdited { path, .. } => vec![path.clone()],
+            Refusal::TestFixTouchesOtherFiles { others } => others.clone(),
+        };
+        for path in named {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    paths
 }
