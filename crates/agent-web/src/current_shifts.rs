@@ -14,7 +14,7 @@ use agent_runtime::settings::Settings;
 use agent_runtime::store::Home;
 use time::Duration;
 
-use crate::clock::{machine_zone, page_clock};
+use crate::clock::page_clock;
 use crate::closed::is_closed;
 use crate::html::{Html, Markup};
 use crate::when::shown;
@@ -26,8 +26,8 @@ const SECS_PER_MINUTE: u64 = 60;
 const PLANNING_WINDOW_SECS: u64 = 10 * SECS_PER_MINUTE;
 
 /// The section of the start page with the lead shifts, refreshed on `sse:tick` because the worked time moves with the
-/// clock and not with the state.
-pub(crate) async fn block(home: &Home, state: &State) -> Markup {
+/// clock and not with the state. Planned hand-over times are written in `zone`.
+pub(crate) async fn block(home: &Home, state: &State, zone: Zone) -> Markup {
     let mut html = Html::new();
     html.raw("<section id=\"current-shifts\" hx-get=\"/fragment/current-shifts\" hx-trigger=\"sse:tick\" hx-swap=\"outerHTML\"><h2>Current shifts</h2>");
     match page_clock() {
@@ -37,7 +37,7 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
                 .raw("</p>");
         }
         Some(now) => match Settings::load(home).await {
-            Ok(settings) => body(&mut html, state, &settings.config, now),
+            Ok(settings) => body(&mut html, state, &settings.config, now, zone),
             Err(error) => {
                 html.raw("<p data-reason>")
                     .text("The configuration cannot be read, so the shifts are not known: ")
@@ -51,7 +51,7 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
 }
 
 /// The rows of the lead tasks, or the line saying that shifts are off or that no lead is working.
-fn body(html: &mut Html, state: &State, config: &Config, now: Timestamp) {
+fn body(html: &mut Html, state: &State, config: &Config, now: Timestamp, zone: Zone) {
     let limit = config.limits().lead_shift_minutes;
     if limit == 0 {
         html.raw("<p>")
@@ -88,7 +88,6 @@ fn body(html: &mut Html, state: &State, config: &Config, now: Timestamp) {
         replacement_agents: replacement.agents(),
         unavailable: &unavailable,
     };
-    let zone = machine_zone();
     html.raw("<ul>");
     for (team, lead) in leads {
         render_row(html, zone, state, now, &limits, team, lead);
