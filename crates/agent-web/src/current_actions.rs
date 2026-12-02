@@ -159,7 +159,27 @@ fn last_action(found: &LastToolCall) -> LastAction {
 /// its kind, so that a row never hides what it holds.
 fn tool_call_text(event: &ActivityEvent) -> Markup {
     let mut html = Html::new();
-    html.text("wrong");
+    match event {
+        ActivityEvent::Command(text) => {
+            html.text("command: ");
+            html.raw("<code class=\"command\">").text(&cut(text)).raw("</code>");
+        }
+        ActivityEvent::FileEdit { path } => {
+            html.text(&format!("file edit: {}", cut(path)));
+        }
+        ActivityEvent::BusCall { tool, arguments } => {
+            html.text(&format!("bus call: {}", cut(&format!("{tool} {arguments}"))));
+        }
+        ActivityEvent::ToolCall { name, summary } => {
+            html.text(&format!("tool call: {}", cut(&format!("{name} {summary}"))));
+        }
+        ActivityEvent::Text(_)
+        | ActivityEvent::Error(_)
+        | ActivityEvent::Info(_)
+        | ActivityEvent::Control { .. } => {
+            html.text(&StepKind::of(event).to_string());
+        }
+    }
     html.finish()
 }
 
