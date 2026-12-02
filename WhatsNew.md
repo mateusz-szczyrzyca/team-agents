@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.121.0 — 02.12.2026 — PR #524
+
+### New features
+- [agent-web] The start page has a `Current pauses` section, between the current teams and the current model actions. It lists each account whose pause or hold has not ended, with its reason and the agents of the account, and each paused task with what keeps it waiting: its account's pause or hold, or `paused by the human`. It refreshes with the teams.
+
 ## agent 0.209.0 · agent-core 0.199.0 — 02.12.2026 — PR #523
 
 ### Bug fixes
