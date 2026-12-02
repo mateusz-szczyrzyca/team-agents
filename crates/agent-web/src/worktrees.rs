@@ -1056,9 +1056,8 @@ pub(crate) fn diff_markup(home: &Home, task: &TaskId) -> Result<Markup, DiffErro
         .text(main_commit.trim())
         .raw(" · HEAD ")
         .text(head_commit.trim())
-        .raw("</p><pre id=\"diff-stat\">")
-        .text(&stat)
-        .raw("</pre>");
+        .raw("</p>");
+    write_stat(&mut html, &stat);
     write_patch(&mut html, &patch, files_changed(&stat));
     Ok(html.finish())
 }
@@ -1082,6 +1081,46 @@ fn diff_git(dir: &Path, task: &TaskId, arguments: &[&str]) -> Result<String, Dif
 /// The number of files of the output of `git diff --stat`: one line per file, then a line that sums them up.
 fn files_changed(stat: &str) -> usize {
     stat.lines().count().saturating_sub(1)
+}
+
+/// The output of `git diff --stat` in `<pre id="diff-stat">`, its text unchanged; the name of each file (the part of a
+/// line before its last ` | `) is the text of a `<span class="stat-file">`, so that the page names it as an element.
+fn write_stat(html: &mut Html, stat: &str) {
+    html.raw("<pre id=\"diff-stat\">");
+    for line in stat.split_inclusive('\n') {
+        match stat_file(line) {
+            Some(parts) => {
+                html.text(parts.lead)
+                    .raw("<span class=\"stat-file\">")
+                    .text(parts.file)
+                    .raw("</span>")
+                    .text(parts.rest);
+            }
+            None => {
+                html.text(line);
+            }
+        }
+    }
+    html.raw("</pre>");
+}
+
+/// A line of `git diff --stat` that names a file, cut around the file's name.
+struct StatLine<'a> {
+    /// The blanks before the name.
+    lead: &'a str,
+    /// The name of the file, as git prints it (it may be shortened with `...`).
+    file: &'a str,
+    /// Everything after the name: the padding, ` | ` and the count of changed lines.
+    rest: &'a str,
+}
+
+/// `line` cut around its file name, or `None` for a line without ` | ` (the summary line) or without a name.
+fn stat_file(line: &str) -> Option<StatLine<'_>> {
+    let (name, _) = line.rsplit_once(" | ")?;
+    let start = name.find(|c: char| !c.is_whitespace())?;
+    let (lead, from_name) = line.split_at_checked(start)?;
+    let (file, rest) = from_name.split_at_checked(name.trim().len())?;
+    Some(StatLine { lead, file, rest })
 }
 
 /// `patch` up to [`DIFF_MAX_BYTES`]; a longer one is cut after the last line break before the bound.
