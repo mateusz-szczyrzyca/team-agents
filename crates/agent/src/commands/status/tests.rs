@@ -2077,7 +2077,12 @@ agentbus = "{}"
     team.rounds.clear();
     team.members[0].status = TaskStatus::Running;
     team.members[2].status = TaskStatus::Done;
-    let expected_pool = format!("pool:\n  glm-1  {}\n", team.id);
+    let expected_text = "\
+team-20261111-153000-t5m8  team-agents  autopilot  2 pending, 0 in progress, 0 in review, 0 approved, 0 done
+  no open round
+  task-20261111-153001-k3x9  coordinator  inv-opus   running, outside an open round
+  tasks: 1 running, 2 waiting, 1 done
+";
     let daemon = FakeDaemon::serve(&socket(&dir), move |request| {
         Answer::Lines(vec![
             Frame::Response(Response::ok(
@@ -2096,8 +2101,8 @@ agentbus = "{}"
         .await
         .unwrap();
 
-    assert_eq!(shown.text, NO_OPEN_ROUNDS);
-    assert_eq!(shown.pool, Some(expected_pool));
+    assert_eq!(shown.text, expected_text);
+    assert_eq!(shown.pool, None);
 }
 
 // Rule: `--running` names no free worker; under a team it lists each worker that took a request of one of its
