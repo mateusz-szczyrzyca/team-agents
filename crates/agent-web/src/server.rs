@@ -165,8 +165,14 @@ pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::inst
         .route("/questions", get(questions_route))
         .route("/fragment/questions-badge", get(questions_badge_fragment))
         .route("/bus-logs", get(bus_logs_route))
-        .route("/demon-logs", get(demon_logs_route))
-        .route("/fragment/demon-logs", get(demon_logs_route))
+        .route(
+            "/demon-logs",
+            get(|State(home): State<Home>, RawQuery(query): RawQuery| demon_logs_route(home, query, false)),
+        )
+        .route(
+            "/fragment/demon-logs",
+            get(|State(home): State<Home>, RawQuery(query): RawQuery| demon_logs_route(home, query, true)),
+        )
         .route("/tasks", get(tasks_route))
         .route("/task/{id}", get(task_route))
         .route(
@@ -503,9 +509,28 @@ async fn model_route(State(dashboard): State<Dashboard>, Path(name): Path<String
     }
 }
 
-/// The daemon logs page and its fragment.
-async fn demon_logs_route() -> Response {
-    page_response(StatusCode::OK, |_| {})
+/// The daemon logs page, or with `fragment` its refreshing part: the rows of the history that the query asks for.
+async fn demon_logs_route(home: Home, query: Option<String>, fragment: bool) -> Response {
+    let request = crate::demon_logs::Request::parse(query.as_deref());
+    match crate::demon_logs::load(&home, &request).await {
+        Ok(entries) => {
+            let (zone, now) = (machine_zone(), page_clock());
+            if fragment {
+                ResponseHtml(crate::demon_logs::rows_markup(&request, &entries, zone, now).into_string())
+                    .into_response()
+            } else {
+                page_response(StatusCode::OK, |html| {
+                    html.trusted(&crate::demon_logs::page_markup(&request, &entries, zone, now));
+                })
+            }
+        }
+        Err(error) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
+            html.raw("<p>")
+                .text("history unavailable: ")
+                .text(&error.to_string())
+                .raw("</p>");
+        }),
+    }
 }
 
 /// The questions page: every questions file of the teams that are open and of the closed ones of the last week.

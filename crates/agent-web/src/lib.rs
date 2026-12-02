@@ -9,6 +9,7 @@ mod clock;
 mod closed;
 mod current_actions;
 mod current_teams;
+mod demon_logs;
 mod facts;
 mod html;
 mod info;

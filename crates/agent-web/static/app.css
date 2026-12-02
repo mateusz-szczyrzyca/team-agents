@@ -5,6 +5,9 @@
     --text: #172033;
     --border: #ccd4df;
     --accent: #215bc2;
+    --level-error: #b3261e;
+    --level-warn: #8a5a00;
+    --level-debug: #5d6b82;
     --menu-width: 16rem;
     font: 16px/1.5 system-ui, sans-serif;
     color: var(--text);
@@ -115,7 +118,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
     td:last-child { border-bottom: 0; }
 }
 @media (prefers-color-scheme: dark) {
-    :root { --background: #101723; --surface: #192334; --text: #e7edf5; --border: #435069; --accent: #94beff; }
+    :root { --background: #101723; --surface: #192334; --text: #e7edf5; --border: #435069; --accent: #94beff; --level-error: #ff8a80; --level-warn: #ffc857; --level-debug: #9aa7bd; }
 }
 
 /* A bus message is free text: it wraps instead of widening the page. */
@@ -123,3 +126,11 @@ dd { margin: 0; overflow-wrap: anywhere; }
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
+
+/* The level of a daemon log row is shown by its colour. */
+#log-rows tr[data-level="error"] td:nth-child(2) { color: var(--level-error); font-weight: 650; }
+#log-rows tr[data-level="warn"] td:nth-child(2) { color: var(--level-warn); font-weight: 650; }
+#log-rows tr[data-level="debug"] td:nth-child(2) { color: var(--level-debug); }
+#log-rows .log-count { font-weight: 650; }
+#log-filter { display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: 1rem; }
+#log-filter label { display: flex; align-items: center; gap: .5rem; }
