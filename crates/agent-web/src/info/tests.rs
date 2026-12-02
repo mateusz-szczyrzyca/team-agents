@@ -123,3 +123,102 @@ fn the_version_of_the_agent_crate_is_the_one_in_its_manifest() {
 
     assert_eq!(shown, Some(version));
 }
+
+use std::path::PathBuf;
+
+use agent_core::local_time::Zone;
+
+use super::{GitSize, LocalBranches, RepoView, WorktreeView, human_size, markup, order_worktrees};
+
+/// A worktree view of `task` with `size`.
+fn worktree(task: &str, size: GitSize) -> WorktreeView {
+    WorktreeView {
+        task: String::from(task),
+        size,
+    }
+}
+
+/// A repository `widgets` with `worktrees` and nothing else to show.
+fn repo_with(worktrees: Vec<WorktreeView>) -> RepoView {
+    RepoView {
+        name: String::from("widgets"),
+        path: PathBuf::from("/home/example/worktrees/widgets/task-1"),
+        branches: LocalBranches::Listed(Vec::new()),
+        remote: Remote::Unavailable {
+            reason: String::from("no origin"),
+        },
+        git_size: GitSize::Bytes(10),
+        worktrees,
+    }
+}
+
+#[test]
+fn a_size_is_shown_in_binary_units_with_one_decimal() {
+    assert_eq!(human_size(0), "0 B");
+    assert_eq!(human_size(1023), "1023 B");
+    assert_eq!(human_size(1536), "1.5 KiB");
+    assert_eq!(human_size(5 * 1024 * 1024), "5.0 MiB");
+    assert_eq!(human_size(13_207_024_435), "12.3 GiB");
+    assert_eq!(human_size(2 * 1024 * 1024 * 1024 * 1024), "2.0 TiB");
+}
+
+#[test]
+fn the_largest_worktree_is_listed_first_and_unmeasured_ones_last() {
+    let mut worktrees = vec![
+        worktree("task-small", GitSize::Bytes(10)),
+        worktree("task-new", GitSize::Measuring),
+        worktree("task-big", GitSize::Bytes(900)),
+        worktree("task-broken", GitSize::Failed("the tree cannot be read")),
+        worktree("task-mid", GitSize::Bytes(500)),
+    ];
+
+    order_worktrees(&mut worktrees);
+
+    let tasks: Vec<&str> = worktrees.iter().map(|view| view.task.as_str()).collect();
+    assert_eq!(tasks, ["task-big", "task-mid", "task-small", "task-broken", "task-new"]);
+}
+
+#[test]
+fn a_repository_shows_its_worktrees_their_count_and_their_total_size() {
+    let repo = repo_with(vec![
+        worktree("task-big", GitSize::Bytes(3 * 1024 * 1024 * 1024)),
+        worktree("task-small", GitSize::Bytes(1024 * 1024 * 1024)),
+    ]);
+
+    let page = markup(&[repo], Zone::Utc, None).to_string();
+
+    assert!(page.contains("data-worktrees-count=\"2\""), "{page}");
+    assert!(page.contains("data-worktrees-bytes=\"4294967296\""), "{page}");
+    assert!(page.contains("2 worktrees, 4.0 GiB"), "{page}");
+    assert!(
+        page.contains("data-worktree=\"task-big\" data-worktree-size=\"3221225472\""),
+        "{page}"
+    );
+    assert!(page.contains("task-big — 3.0 GiB"), "{page}");
+    assert!(page.contains("href=\"/worktrees\""), "{page}");
+}
+
+#[test]
+fn a_worktree_not_measured_yet_is_named_and_left_out_of_the_total() {
+    let repo = repo_with(vec![
+        worktree("task-done", GitSize::Bytes(2048)),
+        worktree("task-new", GitSize::Measuring),
+    ]);
+
+    let page = markup(&[repo], Zone::Utc, None).to_string();
+
+    assert!(page.contains("data-worktrees-bytes=\"2048\""), "{page}");
+    assert!(page.contains("1 being measured"), "{page}");
+    assert!(
+        page.contains("data-worktree=\"task-new\" data-worktree-size=\"measuring\""),
+        "{page}"
+    );
+}
+
+#[test]
+fn a_repository_without_worktrees_says_so() {
+    let page = markup(&[repo_with(Vec::new())], Zone::Utc, None).to_string();
+
+    assert!(page.contains("data-worktrees-count=\"0\""), "{page}");
+    assert!(page.contains("no worktree"), "{page}");
+}

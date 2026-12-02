@@ -576,3 +576,52 @@ async fn a_checkout_that_git_cannot_read_is_a_line_and_the_others_are_shown() ->
     );
     Ok(())
 }
+
+/// The value of the attribute `name` of the first element that has it in `body`, or an empty text.
+fn attribute(body: &str, name: &str) -> String {
+    body.split(&format!("{name}=\""))
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn each_worktree_of_a_repository_is_listed_with_its_measured_size() -> TestResult {
+    let home = home_with_repository(None, false)?;
+    std::fs::write(
+        home.path()
+            .join("worktrees")
+            .join("widgets")
+            .join("task-1")
+            .join("notes.txt"),
+        vec![b'x'; 64 * 1024],
+    )?;
+    let (base, server) = serve(&home).await?;
+    let mut body = String::new();
+    // The worktrees are measured in the background: ask again until the page has the size, for at most ten seconds.
+    for _ in 0..200 {
+        body = info_page(&base).await?.1;
+        if attribute(&body, "data-worktree-size") != "measuring" && body.contains("data-worktree-size=\"") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    server.abort();
+    assert_eq!(attribute(&body, "data-worktrees-count"), "1", "{body}");
+    assert_eq!(attribute(&body, "data-worktree"), "task-1", "{body}");
+    let shown = attribute(&body, "data-worktree-size");
+    let bytes: u64 = shown
+        .parse()
+        .map_err(|error| format!("the size {shown:?} is not a number: {error}"))?;
+    assert!(
+        bytes >= 64 * 1024,
+        "the worktree holds a file of 64 KiB, measured {bytes}"
+    );
+    assert_eq!(
+        attribute(&body, "data-worktrees-bytes"),
+        shown,
+        "one worktree: the total is its size"
+    );
+    Ok(())
+}

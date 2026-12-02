@@ -9,6 +9,17 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.119.0 — 02.12.2026 — PR #514
+
+### New features
+- [agent-web] The info page lists each worktree of a repository with its size, largest first, with their count and total.
+- [agent-web] A team's page shows the current model actions of that team.
+- [agent-web] On the worktrees page a branch that is on GitHub links to its comparison with `main`.
+
+### Enhancements
+- [agent-web] Sizes on the worktrees and info pages are shown as `KiB`, `MiB` or `GiB` instead of raw bytes.
+- [agent-web] Smaller text (14 px), table headings on one line, and the model actions in a monospace font.
+
 ## agent 0.206.0 · agent-core 0.196.0 — 02.12.2026 — PR #513
 
 ### New features
