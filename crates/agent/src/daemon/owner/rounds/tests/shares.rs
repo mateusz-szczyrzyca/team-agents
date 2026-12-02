@@ -1182,6 +1182,12 @@ async fn record_answer_events(observed: &mut BTreeSet<LogEvent>) {
         |state| matches!(rig_share(state, "1.1#1"), Some(ShareState::Given { to, .. }) if to.as_str() == "claude-2"),
     )
     .await;
+    // The holder's line names the share while its member is still held, so the share is given to the member: it is
+    // refused as a share given to another task, before the member's answer is written and released.
+    rig.wait_for("the refused share answer to be logged", || {
+        refusal_logged(&rig, "a share answer is refused: the share is given to another task")
+    })
+    .await;
     write_answer_of_1_1_1(&rig, &member, "Logged answer.\n");
     release_second_run(&rig, &member);
     rig.wait_for("the holder to be told the answer", || {
@@ -1190,11 +1196,6 @@ async fn record_answer_events(observed: &mut BTreeSet<LogEvent>) {
     .await;
     rig.prompt(&holder, 2).await;
     rig.status_is(&holder, TaskStatus::Waiting).await;
-    // The refusal is logged after the holder's run has ended: the history is read only once it is there.
-    rig.wait_for("the refused share answer to be logged", || {
-        refusal_logged(&rig, "a share answer is refused: the share is given to another task")
-    })
-    .await;
     rig.stop().await.unwrap();
 
     let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
