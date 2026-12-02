@@ -17,14 +17,18 @@ const COMMITS_SHOWN: usize = 3;
 #[cfg(test)]
 mod tests;
 
-/// The guard lines of the newest run of `task`: empty when that run left no note, or the task has no run. A history that
-/// cannot be read is said on the line.
+/// The guard lines of the newest run of `task`: empty when that run left no note, the task has no run, or the history
+/// cannot be read (the `context:` line says that).
 #[must_use]
 pub(crate) fn lines(home: &Home, task: &TaskId) -> String {
     match newest_run(home, task) {
         Ok(Some(run)) => lines_of_run(home, task, &run),
         Ok(None) => String::new(),
-        Err(error) => format!("commit guard: cannot be read ({})\n", error_chain(&error)),
+        // No note is known when the history cannot be read, and the `context:` line says so already.
+        Err(error) => {
+            tracing::debug!(error = %error_chain(&error), "the history cannot say which run is the newest");
+            String::new()
+        }
     }
 }
 
