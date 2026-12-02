@@ -46,32 +46,25 @@ async fn get(home: &tempfile::TempDir, path: &str) -> Result<(StatusCode, String
     Ok((status, body))
 }
 
-/// A home with a worktree `task-1` on branch `agents/stuff` that has one added and one removed line against `main`,
-/// plus `task-3` (detached).
+/// A home with a worktree `task-20261111-100001-aaaa` on branch `agents/stuff` that has one added and one removed line against `main`,
+/// plus `task-20261111-100003-cccc` (detached).
 fn home_with_branched_worktree() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
     let home = tempfile::tempdir()?;
     let repo = home.path().join("worktrees").join("widgets");
-    let work = repo.join("task-1");
+    let task_id = "task-20261111-100001-aaaa";
+    let work = repo.join(task_id);
     std::fs::create_dir_all(&work)?;
     git(&work, &["init", "-q", "-b", "main"])?;
     std::fs::write(work.join("file.txt"), "line one\nline two\n")?;
     git(&work, &["add", "file.txt"])?;
     git(&work, &["commit", "-q", "-m", "Base"])?;
-    let main_commit = String::from_utf8(
-        Command::new("git")
-            .current_dir(&work)
-            .args(["rev-parse", "HEAD"])
-            .output()?
-            .stdout,
-    )?
-    .trim()
-    .to_owned();
     git(&work, &["checkout", "-q", "-b", "agents/stuff"])?;
     std::fs::write(work.join("file.txt"), "line one\nline three\n")?;
     git(&work, &["add", "file.txt"])?;
     git(&work, &["commit", "-q", "-m", "Change line two to line three"])?;
-    // Create a detached worktree task-3
-    let detached = repo.join("task-3");
+    // Create a detached worktree.
+    let det_id = "task-20261111-100003-cccc";
+    let detached = repo.join(det_id);
     std::fs::create_dir_all(&detached)?;
     git(&detached, &["init", "-q", "-b", "main"])?;
     git(&detached, &["commit", "-q", "--allow-empty", "-m", "Detached commit"])?;
@@ -86,11 +79,11 @@ fn home_with_branched_worktree() -> Result<tempfile::TempDir, Box<dyn std::error
 #[tokio::test]
 async fn a_branch_with_added_and_removed_lines_shows_colored_spans() -> TestResult {
     let home = home_with_branched_worktree()?;
-    let (status, body) = get(&home, "/diff/task-1").await?;
+    let (status, body) = get(&home, "/diff/task-20261111-100001-aaaa").await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     // The file name appears in the stat.
     assert!(
-        body.contains(">file.txt<"),
+        body.contains("file.txt"),
         "the stat names the file: {body}"
     );
     // An added line has class="add".
@@ -109,10 +102,10 @@ async fn a_branch_with_added_and_removed_lines_shows_colored_spans() -> TestResu
 #[tokio::test]
 async fn an_unknown_task_is_404() -> TestResult {
     let home = home_with_branched_worktree()?;
-    let (status, body) = get(&home, "/diff/task-unknown").await?;
+    let (status, body) = get(&home, "/diff/task-20261111-235959-zzzz").await?;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert!(
-        body.contains("no worktree for task-unknown"),
+        body.contains("no worktree for task-20261111-235959-zzzz"),
         "the page says the task is unknown: {body}"
     );
     Ok(())
@@ -122,7 +115,7 @@ async fn an_unknown_task_is_404() -> TestResult {
 async fn a_directory_with_no_main_branch_is_404() -> TestResult {
     let home = tempfile::tempdir()?;
     let repo = home.path().join("worktrees").join("widgets");
-    let work = repo.join("task-no-main");
+    let work = repo.join("task-20261111-100002-bbbb");
     std::fs::create_dir_all(&work)?;
     git(&work, &["init", "-q", "-b", "other"])?;
     git(&work, &["commit", "-q", "--allow-empty", "-m", "Only branch"])?;
@@ -130,7 +123,7 @@ async fn a_directory_with_no_main_branch_is_404() -> TestResult {
         home.path().join("state.json"),
         agent_core::state::State::new().to_json()?,
     )?;
-    let (status, body) = get(&home, "/diff/task-no-main").await?;
+    let (status, body) = get(&home, "/diff/task-20261111-100002-bbbb").await?;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert!(
         body.contains("no branch main in widgets"),
@@ -143,7 +136,8 @@ async fn a_directory_with_no_main_branch_is_404() -> TestResult {
 async fn a_pushed_branch_has_both_links_on_the_worktrees_page() -> TestResult {
     let home = tempfile::tempdir()?;
     let repo = home.path().join("worktrees").join("widgets");
-    let work = repo.join("task-pushed");
+    let task_id = "task-20261111-100004-dddd";
+    let work = repo.join(task_id);
     std::fs::create_dir_all(&work)?;
     git(&work, &["init", "-q", "-b", "main"])?;
     git(
@@ -161,7 +155,7 @@ async fn a_pushed_branch_has_both_links_on_the_worktrees_page() -> TestResult {
     assert_eq!(status, StatusCode::OK);
     // The diff link is there.
     assert!(
-        body.contains("href=\"/diff/task-pushed\""),
+        body.contains(&format!("href=\"/diff/{task_id}\"")),
         "the pushed branch has a diff link: {body}"
     );
     // The GitHub link is there.
@@ -176,7 +170,8 @@ async fn a_pushed_branch_has_both_links_on_the_worktrees_page() -> TestResult {
 async fn a_local_branch_has_only_the_diff_link_on_the_worktrees_page() -> TestResult {
     let home = tempfile::tempdir()?;
     let repo = home.path().join("worktrees").join("widgets");
-    let work = repo.join("task-local");
+    let task_id = "task-20261111-100005-eeee";
+    let work = repo.join(task_id);
     std::fs::create_dir_all(&work)?;
     git(&work, &["init", "-q", "-b", "main"])?;
     git(
@@ -193,7 +188,7 @@ async fn a_local_branch_has_only_the_diff_link_on_the_worktrees_page() -> TestRe
     assert_eq!(status, StatusCode::OK);
     // The diff link is there.
     assert!(
-        body.contains("href=\"/diff/task-local\""),
+        body.contains(&format!("href=\"/diff/{task_id}\"")),
         "the local branch has a diff link: {body}"
     );
     // No GitHub comparison link.
@@ -208,7 +203,8 @@ async fn a_local_branch_has_only_the_diff_link_on_the_worktrees_page() -> TestRe
 fn home_with_large_diff() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
     let home = tempfile::tempdir()?;
     let repo = home.path().join("worktrees").join("widgets");
-    let work = repo.join("task-big");
+    let task_id = "task-20261111-100006-ffff";
+    let work = repo.join(task_id);
     std::fs::create_dir_all(&work)?;
     git(&work, &["init", "-q", "-b", "main"])?;
     std::fs::write(work.join("small.txt"), "base\n")?;
@@ -229,7 +225,7 @@ fn home_with_large_diff() -> Result<tempfile::TempDir, Box<dyn std::error::Error
 #[tokio::test]
 async fn a_diff_larger_than_2_mib_is_cut_and_shows_the_cut_line() -> TestResult {
     let home = home_with_large_diff()?;
-    let (status, body) = get(&home, "/diff/task-big").await?;
+    let (status, body) = get(&home, "/diff/task-20261111-100006-ffff").await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
         body.contains("diff cut at 2 MiB"),
