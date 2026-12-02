@@ -184,15 +184,14 @@ impl Connection {
 
     /// Negotiates a richer resume reply using only status probes, then sends the mutation once.
     async fn request_resume(&mut self, client: Client, command: Command) -> Result<Reply, ClientError> {
-        let format = match self.resume_format {
-            Some(format) => format,
-            None => {
-                // A cached status format does not establish whether the daemon supports resume details.
-                self.format = None;
-                let (format, _) = self.negotiate_formats(&client, &[ReplyFormat::Resume]).await?;
-                self.resume_format = Some(format);
-                format
-            }
+        let format = if let Some(format) = self.resume_format {
+            format
+        } else {
+            // A cached status format does not establish whether the daemon supports resume details.
+            self.format = None;
+            let (format, _) = self.negotiate_formats(&client, &[ReplyFormat::Resume]).await?;
+            self.resume_format = Some(format);
+            format
         };
         self.converse_format(client, command, Some(REQUEST_TIMEOUT), format)
             .await
