@@ -1,6 +1,6 @@
+//! Task-local notification bookkeeping, including old installations and broken files.
 use std::os::unix::fs::PermissionsExt;
 
-//! Task-local notification bookkeeping, including old installations and broken files.
 use super::*;
 
 #[tokio::test]
