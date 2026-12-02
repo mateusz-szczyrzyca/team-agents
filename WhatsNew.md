@@ -9,10 +9,20 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-web 0.121.0 — 02.12.2026
+## agent-web 0.122.0 — 02.12.2026 — PR #527
 
 ### Enhancements
 - [agent-web] Task states and team activity words now share one colour across every dashboard page in both light and dark themes: green for `running`, red for `stopped` and `failed`, orange for `questions` and `asking`, blue for `done`, yellow for `paused`, and the body text colour for `queued` and `waiting`.
+
+## agent 0.210.0 — 02.12.2026 — PR #526
+
+### Bug fixes
+- [agent] A team member that reported its item done and then slept again after a message is no longer taken for stuck: it is not woken, its lead is not told and you get no "stuck" notice while the lead takes its work in. A member whose work the lead sends back is still watched as before.
+
+## agent-web 0.121.0 — 02.12.2026 — PR #524
+
+### New features
+- [agent-web] The start page has a `Current pauses` section, between the current teams and the current model actions. It lists each account whose pause or hold has not ended, with its reason and the agents of the account, and each paused task with what keeps it waiting: its account's pause or hold, or `paused by the human`. It refreshes with the teams.
 
 ## agent 0.209.0 · agent-core 0.199.0 — 02.12.2026 — PR #523
 

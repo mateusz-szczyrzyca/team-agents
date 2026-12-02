@@ -414,6 +414,8 @@ for a later version and does not restrict access. Only expose it to people who m
 The start page shows current teams and the menu: Dashboard, Teams, Tasks, Rounds, Models,
 Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
 Pages not built yet return 404 with the menu and `This page comes in a later item`.
+Every task state and team activity word is coloured the same on every page: running green, stopped and failed red,
+questions and asking orange, done blue, paused yellow, and queued and waiting in the text colour.
 The Rounds page (`/rounds`) lists every round of every team: open rounds first, then closed ones, newest first.
 It shows fifty rounds a page; `/rounds?page=2` is the next page. Each row gives the round, its item, its team, the
 member working on the item, its start, its duration, its pull request and its outcome. `/round/<id>` shows the same
@@ -492,7 +494,20 @@ read-only history, and unavailable history omits that label. A round without a P
 The same block is available at `/fragment/current-teams` and declares `sse:state` refresh; automatic updates
 will start when the event stream is added. No daemon socket or file lock is used.
 
-Below the teams, the start page lists the current model actions: one row per running run, with its team, round,
+Below the teams, the start page lists the current pauses under `Current pauses`: one row per account whose pause
+or hold has not ended, and one row per paused task (a member's or a reviewer's) of a team that is not closed. An
+account pause reads
+`account <name> paused until <time> (quota|rate limit)` and names the agents of the account, each linked to
+`/model/<name>`; a hold reads `account <name> held until <time> (hold_at <N>%)`. A paused task names its agent and
+team, and why it waits: `account <name> paused until <time>` while its account is paused or held, or `paused by the
+human`. The rows of tasks are newest first by
+the start of their last run; the rows of accounts have no start and come after them. With nothing paused the
+section says `Nothing is paused.`. The section refreshes on each state event, like the teams. A configuration that
+cannot be read is said above the rows, with a short reason and without its path; the pauses and holds of the state
+are still listed, without the agents of the accounts and without `hold_at`, and a paused task says that its account
+is not known.
+
+Below the pauses, the start page lists the current model actions: one row per running run, with its team, round,
 item, agent, role, the time and its newest tool call (`command`, `file edit`, `bus call` or `tool call`), and that
 call's result. Rows are newest first by that call's time, or by the run's start when it has made no call yet. The
 text of the call is cut to 120 characters with `…`. The result is the next step's error as `error: <text>`, `no error`
@@ -1532,7 +1547,9 @@ The count survives a restart of the daemon.
 A member that sleeps while the team does not (two members that wait for each other, or one that waits for a teammate who
 failed, while the lead or a third member works) is found too. A member is stuck when its last run ended with
 `STATUS: SLEEPING`, it is the assignee of an item in progress or being fixed, it has no open investigation and no open
-delegation, and `[watchdog] asleep_minutes` passed since its run ended. The daemon then tells it, on the bus, how long it
+delegation, and `[watchdog] asleep_minutes` passed since its run ended. An item the member already reported done
+(`STATUS: DONE` in a run for that item) does not count while it waits for the lead to take it, also when the member was
+woken after that and slept again; a fix pass or a `RETURNED:` of the lead after that run makes it count again. The daemon then tells it, on the bus, how long it
 slept and how every task of the crew stands, so that it stops waiting for someone who is out or asleep. If it sleeps
 again for another `asleep_minutes`, its lead is told, and after one more you are told once, with the tasks and the
 command to answer. When every task of the team sleeps, the watch above acts instead, so nobody is told twice. The steps
