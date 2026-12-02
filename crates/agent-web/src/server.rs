@@ -152,7 +152,7 @@ pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::inst
     host.ensure_sampler();
     let worktree_sizes = Arc::new(worktrees::SizeCache::default());
     let host_fragment = Arc::clone(&host);
-    let info_cache = Arc::new(info::Cache::default());
+    let info_cache = Arc::new(info::Cache::sharing(Arc::clone(&worktree_sizes)));
     Router::new()
         .route("/", get(current_teams_page))
         .route("/fragment/current-teams", get(current_teams_fragment))
@@ -248,11 +248,20 @@ async fn current_teams_fragment(State(home): State<Home>) -> Response {
 }
 
 /// Only the actions block is returned to htmx, retaining its refresh attributes after replacement.
-async fn current_actions_fragment(State(home): State<Home>) -> Response {
-    match read_state(&home).await {
-        Ok(state) => ResponseHtml(crate::current_actions::block(&home, &state).await.into_string()).into_response(),
-        Err(error) => unavailable(&error),
-    }
+/// With `team=<id>` the block holds that team's runs alone; a team the state does not hold is not found.
+async fn current_actions_fragment(State(home): State<Home>, RawQuery(query): RawQuery) -> Response {
+    let state = match read_state(&home).await {
+        Ok(state) => state,
+        Err(error) => return unavailable(&error),
+    };
+    let block = match crate::bus_logs::team_filter(query.as_deref()) {
+        None => crate::current_actions::block(&home, &state).await,
+        Some(team) => match TeamId::from_str(team) {
+            Ok(team) if state.team(&team).is_some() => crate::current_actions::team_block(&home, &state, &team).await,
+            Ok(_) | Err(_) => return not_found(),
+        },
+    };
+    ResponseHtml(block.into_string()).into_response()
 }
 
 /// The list of the teams of the state of `home`.
@@ -277,9 +286,11 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
             };
             let facts = teams::pr_facts(&home, team).await;
             let plans = teams::task_plans(&home, team).await;
+            let actions = crate::current_actions::team_block(&home, &state, &id).await;
             match teams::team_body_with_plans(&state, &id, machine_zone(), crate::clock::page_clock(), &facts, &plans) {
                 Some(body) => page_response(StatusCode::OK, |html| {
                     html.trusted(&body);
+                    html.trusted(&actions);
                 }),
                 None => not_found(),
             }
@@ -387,8 +398,14 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
     };
     let scan_home = home.clone();
     // The directories are read off the async runtime, with the branch of each read from its `HEAD` file.
-    let disk = match tokio::task::spawn_blocking(move || worktrees::on_disk(&scan_home)).await {
-        Ok(Ok(disk)) => disk,
+    let scanned = tokio::task::spawn_blocking(move || {
+        worktrees::on_disk(&scan_home).map(|disk| {
+            let links = worktrees::github_links(&disk);
+            (disk, links)
+        })
+    });
+    let (disk, links) = match scanned.await {
+        Ok(Ok(scanned)) => scanned,
         Ok(Err(error)) => return unavailable(&error),
         Err(error) => return unavailable(&error),
     };
@@ -397,7 +414,13 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
     worktrees::refresh(&sizes, &paths, now);
     let listing = worktrees::listing(&home, worktrees::named(&state), disk, &sizes);
     page_response(StatusCode::OK, |html| {
-        html.trusted(&worktrees::markup(&listing, machine_zone(), page_clock(), now));
+        html.trusted(&worktrees::markup_linked(
+            &listing,
+            machine_zone(),
+            page_clock(),
+            now,
+            &links,
+        ));
     })
 }
 
@@ -405,12 +428,15 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
 /// The disk is read off the async runtime; the answers and the sizes come from the cache of the router.
 async fn info_route(home: Home, cache: Arc<info::Cache>) -> Response {
     let scan_home = home.clone();
-    let found = match tokio::task::spawn_blocking(move || info::repositories(&scan_home)).await {
-        Ok(Ok(found)) => found,
-        Ok(Err(error)) => return unavailable(&error),
+    let scanned = tokio::task::spawn_blocking(move || (info::repositories(&scan_home), worktrees::on_disk(&scan_home)));
+    let (found, disk) = match scanned.await {
+        Ok((Ok(found), Ok(disk))) => (found, disk),
+        Ok((Err(error), _)) => return unavailable(&error),
+        Ok((_, Err(error))) => return unavailable(&error),
         Err(error) => return unavailable(&error),
     };
-    let views = info::views(&home, found, &cache, std::time::Instant::now()).await;
+    let checkouts: Vec<_> = disk.into_iter().map(|checkout| checkout.path).collect();
+    let views = info::views(&home, found, &checkouts, &cache, std::time::Instant::now()).await;
     page_response(StatusCode::OK, |html| {
         html.trusted(&info::markup(&views, machine_zone(), page_clock()));
     })

@@ -487,7 +487,7 @@ fn the_page_shows_branch_times_age_and_the_marks_of_each_state() {
         "the last change is shown: {done}"
     );
     assert!(
-        done.contains("4096 bytes, measured 30 s ago"),
+        done.contains("4.0 KiB, measured 30 s ago"),
         "the size and its age: {done}"
     );
     assert!(row_of(&page, "task-20261111-100002-wait").contains("measuring"));
@@ -503,4 +503,14 @@ fn row_of<'a>(page: &'a str, task: &str) -> &'a str {
     let start = page.find(&format!("data-worktree=\"{task}\"")).unwrap_or_default();
     let rest = page.get(start..).unwrap_or_default();
     rest.split("</tr>").next().unwrap_or_default()
+}
+
+#[test]
+fn the_comparison_of_a_branch_is_the_compare_page_of_its_repository() {
+    let slug: agent_runtime::github::RepoSlug = "octo/widgets".parse().unwrap();
+
+    assert_eq!(
+        super::compare_url(&slug, "agents/claude-1/task-1"),
+        "https://github.com/octo/widgets/compare/main...agents/claude-1/task-1"
+    );
 }
