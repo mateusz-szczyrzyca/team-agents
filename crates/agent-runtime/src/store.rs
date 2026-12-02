@@ -307,16 +307,32 @@ impl Home {
     /// or is not named like a task.
     #[must_use]
     pub fn worktree_of(&self, directory: &Path) -> Option<(RepoName, TaskId)> {
-        let worktrees = self.worktrees_dir();
-        let Ok(inside) = directory.strip_prefix(&worktrees) else {
-            return None;
-        };
-        let mut names = inside.components();
-        let repository = names.next()?.as_os_str().to_str()?;
-        let name = names.next()?.as_os_str().to_str()?;
-        match (repository.parse(), name.parse()) {
-            (Ok(repo), Ok(task)) => Some((repo, task)),
-            _ => None,
+        worktree_under(&self.worktrees_dir(), directory)
+    }
+}
+
+/// The repository and the task of `directory` when it is `<repository>/<task>[/...]` under `worktrees`. It is the
+/// pure part of [`Home::worktree_of`], for a caller that holds the resolved path of the worktrees directory.
+#[must_use]
+pub fn worktree_under(worktrees: &Path, directory: &Path) -> Option<(RepoName, TaskId)> {
+    let Ok(inside) = directory.strip_prefix(worktrees) else {
+        // Not under the worktrees: the directory is no task's.
+        return None;
+    };
+    let mut names = inside.components();
+    let repository = names.next()?.as_os_str().to_str()?;
+    let name = names.next()?.as_os_str().to_str()?;
+    let Ok(repository) = repository.parse() else {
+        // A directory not named like a repository holds no task's worktree.
+        tracing::debug!(%repository, "a directory under the worktrees is not named like a repository");
+        return None;
+    };
+    match name.parse() {
+        Ok(task) => Some((repository, task)),
+        // A directory not named like a task is no task's worktree.
+        Err(not_a_task) => {
+            tracing::debug!(%not_a_task, "a directory under the worktrees is not named like a task");
+            None
         }
     }
 }
