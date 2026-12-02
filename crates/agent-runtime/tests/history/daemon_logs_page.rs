@@ -216,6 +216,6 @@ fn a_history_older_than_the_daemon_log_gives_no_rows() -> Result<(), Box<dyn std
 
     let page = older.daemon_logs_page(&query(MinLevel::All, None, None, 10))?;
 
-    assert!(page.is_empty());
+    assert_eq!(ids(&page), Vec::<i64>::new());
     Ok(())
 }
