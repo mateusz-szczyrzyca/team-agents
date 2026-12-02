@@ -129,12 +129,15 @@ use std::path::PathBuf;
 use agent_core::local_time::Zone;
 
 use super::{GitSize, LocalBranches, RepoView, WorktreeView, human_size, markup, order_worktrees};
+use crate::worktrees::Branch;
 
 /// A worktree view of `task` with `size`.
 fn worktree(task: &str, size: GitSize) -> WorktreeView {
     WorktreeView {
         task: String::from(task),
         size,
+        branch: Branch::On(String::from("main")),
+        github_link: None,
     }
 }
 
@@ -194,7 +197,7 @@ fn a_repository_shows_its_worktrees_their_count_and_their_total_size() {
         page.contains("data-worktree=\"task-big\" data-worktree-size=\"3221225472\""),
         "{page}"
     );
-    assert!(page.contains("task-big — 3.0 GiB"), "{page}");
+    assert!(page.contains("task-big — main — 3.0 GiB"), "{page}");
     assert!(page.contains("href=\"/worktrees\""), "{page}");
 }
 
