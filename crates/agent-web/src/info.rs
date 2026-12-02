@@ -265,6 +265,56 @@ pub(crate) struct WorktreeView {
     pub(crate) github_link: Option<String>,
 }
 
+impl WorktreeView {
+    /// The view of the worktree of `task`, `size` on disk, with `head` checked out.
+    pub(crate) fn new(task: String, size: GitSize, head: WorktreeHead) -> Self {
+        let (branch, github_link) = match head {
+            WorktreeHead::OnBranch { name, compare } => (Branch::On(name), compare),
+            WorktreeHead::Detached => (Branch::Detached, None),
+            WorktreeHead::NotACheckout => (Branch::NotACheckout, None),
+            WorktreeHead::Unreadable(kind) => (Branch::Unreadable(kind), None),
+        };
+        Self {
+            task,
+            size,
+            branch,
+            github_link,
+        }
+    }
+}
+
+/// What a worktree of the info page has checked out, with the links the page gives it: only a branch has a diff and
+/// a GitHub comparison.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WorktreeHead {
+    /// A branch of this name.
+    OnBranch {
+        /// The name of the branch.
+        name: String,
+        /// The GitHub comparison URL of the branch, when origin has it.
+        compare: Option<String>,
+    },
+    /// A commit, no branch.
+    Detached,
+    /// The directory has no `.git`: it is not a checkout.
+    NotACheckout,
+    /// The `HEAD` could not be read, for this reason.
+    Unreadable(std::io::ErrorKind),
+}
+
+impl WorktreeHead {
+    /// The head of a worktree on `branch`; `compare` is the GitHub comparison URL of the branch, and a worktree on no
+    /// branch has none.
+    pub(crate) fn new(branch: Branch, compare: Option<String>) -> Self {
+        match branch {
+            Branch::On(name) => Self::OnBranch { name, compare },
+            Branch::Detached => Self::Detached,
+            Branch::NotACheckout => Self::NotACheckout,
+            Branch::Unreadable(kind) => Self::Unreadable(kind),
+        }
+    }
+}
+
 /// A size in bytes for a reader: binary units with one decimal, `512 B`, `1.5 KiB`, `12.3 GiB`.
 pub(crate) fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
@@ -324,14 +374,15 @@ fn worktrees_of(name: &str, checkouts: &[Checkout], sizes: &SizeCache, links: &L
                 .and_then(|repo| repo.file_name())
                 .is_some_and(|repo| repo == name)
         })
-        .map(|checkout| WorktreeView {
-            task: checkout
-                .path
-                .file_name()
-                .map_or_else(String::new, |task| task.to_string_lossy().into_owned()),
-            size: size_of(sizes.outcome(&checkout.path)),
-            branch: checkout.branch.clone(),
-            github_link: links.get(&checkout.path).cloned(),
+        .map(|checkout| {
+            WorktreeView::new(
+                checkout
+                    .path
+                    .file_name()
+                    .map_or_else(String::new, |task| task.to_string_lossy().into_owned()),
+                size_of(sizes.outcome(&checkout.path)),
+                WorktreeHead::new(checkout.branch.clone(), links.get(&checkout.path).cloned()),
+            )
         })
         .collect();
     order_worktrees(&mut views);
