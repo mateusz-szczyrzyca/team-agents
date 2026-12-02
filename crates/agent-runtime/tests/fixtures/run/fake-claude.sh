@@ -430,6 +430,7 @@ case $scenario in
           'import "testing"' \
           '' \
           'func TestOne(t *testing.T) {}' > x/a_test.go
+        git add x/a_test.go
         attempt_commit "GREEN: cover x/a_test.go"
         ;;
       green-rust)
@@ -457,6 +458,7 @@ case $scenario in
           '        assert_eq!(1, 1);' \
           '    }' \
           '}' > src/delegation/tests.rs
+        git add src/delegation/tests.rs
         attempt_commit "GREEN: cover src/delegation/tests.rs"
         ;;
       reformat)
