@@ -281,23 +281,23 @@ impl Owner {
         for share in answered_shares(message) {
             let Some((member, given)) = self.given_to(&located.team, share) else {
                 tracing::warn!(
-                    event = LogEvent::ShareAnswerIgnored.as_str(),
+                    event = LogEvent::RequestRefused.as_str(),
                     team = %located.team,
                     task = %task,
                     share = %share,
-                    why = "the share is not given to any member",
-                    "a share answer names a share that is not given: the answer is ignored"
+                    reason = "the share is not given to any member",
+                    "a share answer is refused: the share is not given to any member"
                 );
                 continue;
             };
             if given != *task {
                 tracing::warn!(
-                    event = LogEvent::ShareAnswerIgnored.as_str(),
+                    event = LogEvent::RequestRefused.as_str(),
                     team = %located.team,
                     task = %task,
                     share = %share,
-                    why = "the share is given to another task",
-                    "a share answer comes from a task the share was not given to: the answer is ignored"
+                    reason = "the share is given to another task",
+                    "a share answer is refused: the share is given to another task"
                 );
                 continue;
             }
@@ -352,13 +352,6 @@ impl Owner {
             })?;
         self.share_changes_unsaved.push(share);
         // Without a holder and without a coordinator the answer is recorded and nobody is told it: a team has a coordinator.
-        tracing::info!(
-            event = LogEvent::ShareAnswered.as_str(),
-            team = %team,
-            share = %share,
-            member = %member,
-            "the answer of a share was passed on"
-        );
         if let Some(to) = holder {
             // The answer is kept in the state until the bus takes its chat, so that a restart does not lose it.
             self.parts
@@ -544,7 +537,7 @@ impl Owner {
     }
 }
 
-/// The text of the answer file of a share, read as `owner/split.rs` reads a proposal: at most [`MAX_QUESTIONS_BYTES`].
+/// The text of the answer file of a share, read as `owner/split.rs` reads a proposal, at most [`MAX_QUESTIONS_BYTES`].
 /// `None` when the file is missing or has no text. A file that is too long, is not UTF-8 or cannot be read is logged and
 /// is also `None`: its member is asked for the file, as for a file without text.
 async fn read_answer(path: &Path) -> Option<String> {
@@ -555,7 +548,7 @@ async fn read_answer(path: &Path) -> Option<String> {
             tracing::warn!(
                 path = %path.display(),
                 error = %error_chain(&error),
-                "the answer file of a share cannot be read as text: its member is asked for it"
+                "the answer file of a share cannot be passed on (too long, not text or unreadable): its member is asked for it"
             );
             None
         }
