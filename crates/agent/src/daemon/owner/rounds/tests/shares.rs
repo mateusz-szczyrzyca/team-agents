@@ -835,6 +835,8 @@ async fn an_answer_for_a_share_given_to_another_member_is_ignored() {
         harness::normal("claude-1", "sleep,share-answer:1.1#1"),
         // The member's run is held until the test releases it, after the holder's answer was ignored.
         harness::normal("claude-2", "sleep,clean-held-done:SHARE: 1.1#1"),
+        harness::investigator("inv-r1", "sleep"),
+        harness::investigator("inv-r2", "sleep"),
     ])
     .await;
     let (_, tasks) = rig.run(TEAM, LIST, MergeMode::Autopilot, Some("inv-1")).await;
