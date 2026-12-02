@@ -68,10 +68,10 @@ impl Git {
             }
             if header {
                 // The old path remains selected for deletion, whose new path is /dev/null.
-                if let Some(path) = line.strip_prefix("--- a/").or_else(|| line.strip_prefix("+++ b/")) {
-                    let path = RepoPath::try_from(path.strip_suffix('\t').unwrap_or(path).to_owned())
+                if let Some(file) = line.strip_prefix("--- a/").or_else(|| line.strip_prefix("+++ b/")) {
+                    let file = RepoPath::try_from(file.strip_suffix('\t').unwrap_or(file).to_owned())
                         .map_err(|source| GitError::NotARepoPath { operation, source })?;
-                    excluded = tests.matches(&path);
+                    excluded = tests.matches(&file);
                 }
                 if line.starts_with("@@") {
                     header = false;
