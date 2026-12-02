@@ -1,6 +1,7 @@
 //! Making a run ready to start: its request, its files, its process.
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -11,7 +12,7 @@ use agent_core::prompt::{HarnessPrompt, Variables};
 
 use super::{EngineParts, ExcludeCause, MAX_PROMPT_ARGUMENT_BYTES, RunError, RunJob};
 use crate::cli::adapter_for;
-use crate::commit_guard::hooks::install_hooks;
+use crate::commit_guard::hooks::{HooksError, install_hooks};
 use crate::git::{CommitIdentity, Git};
 use crate::process::{ProcessSpec, error_chain};
 use crate::store::HOME_VARIABLE;
@@ -31,6 +32,9 @@ const HOOKS_DIR: &str = "hooks";
 
 /// The program the hook runs: the executable of the harness, which sits in the directory of the agents' `PATH`.
 const AGENT_PROGRAM: &str = "agent";
+
+/// The permission bits that make a file executable by its owner, its group or others.
+const EXECUTE_BITS: u32 = 0o111;
 
 /// The environment variable the agents' programs are looked up through.
 const PATH_VARIABLE: &str = "PATH";
@@ -120,21 +124,19 @@ fn identity_env(identity: &CommitIdentity, hooks: Option<&Path>) -> Result<Vec<(
 
 /// Makes the hooks directory of a run in its `run_dir`, which `core.hooksPath` is to name. A checkout that cannot be
 /// given hooks (it is no repository, or git fails) is run without them and the reason is logged: the checks before the
-/// review look at the commits again.
-async fn guard_hooks(parts: &EngineParts, job: &RunJob, run_dir: &Path) -> Option<PathBuf> {
+/// review look at the commits again. The error is returned too, for the note that tells the run has no guard.
+async fn guard_hooks(parts: &EngineParts, job: &RunJob, run_dir: &Path) -> Result<PathBuf, HooksError> {
     let agent = parts.agent_binary_dir.as_path().join(AGENT_PROGRAM);
-    match install_hooks(&lookup_git(&job.working_dir), &run_dir.join(HOOKS_DIR), &agent).await {
-        Ok(hooks) => Some(hooks),
-        Err(error) => {
-            tracing::warn!(
-                event = LogEvent::GitCallFailed.as_str(),
-                task = %job.task,
-                error = %error_chain(&error),
-                "the git of the run gets no hook that refuses a commit of a frozen test"
-            );
-            None
-        }
+    let installed = install_hooks(&lookup_git(&job.working_dir), &run_dir.join(HOOKS_DIR), &agent).await;
+    if let Err(error) = &installed {
+        tracing::warn!(
+            event = LogEvent::GitCallFailed.as_str(),
+            task = %job.task,
+            error = %error_chain(error),
+            "the git of the run gets no hook that refuses a commit of a frozen test"
+        );
     }
+    installed
 }
 
 /// Writes `content` to `path`, with its directories.
@@ -149,18 +151,25 @@ async fn write_file(path: &Path, content: &str) -> Result<(), RunError> {
     tokio::fs::write(path, content).await.map_err(lay_down)
 }
 
+/// Why the guard of a run is off and what the reason adds: the path of a binary that is missing, or the error that kept
+/// the hooks from being made. The detail is empty when there is none.
+struct GuardOffNote {
+    /// The reason.
+    reason: GuardOff,
+    /// A path or an error chain; empty when the reason has nothing to add.
+    detail: String,
+}
+
 /// Logs `commit_guard_off` once and writes the reason to `<run_dir>/commit-guard-off` when the guard of
-/// this run is not working. A run outside a task worktree logs nothing.
-async fn record_guard_off(parts: &EngineParts, job: &RunJob, no_hooks: bool, _run_dir: &Path) {
+/// this run is not working. A run outside a task worktree logs nothing. `hooks` is what `guard_hooks` made.
+async fn record_guard_off(parts: &EngineParts, job: &RunJob, hooks: &Result<PathBuf, HooksError>) {
     let home = parts.store.home();
     let Some((repo_name, _task)) = home.worktree_of(job.working_dir.as_path()) else {
         return;
     };
-    let reason = guard_off_reason(parts, &repo_name, no_hooks);
-    let Some(reason) = reason else {
+    let Some(GuardOffNote { reason, detail }) = guard_off(parts, &repo_name, hooks.as_ref().err()).await else {
         return;
     };
-    let detail = guard_off_detail(reason, parts, &repo_name);
     tracing::warn!(
         event = LogEvent::CommitGuardOff.as_str(),
         task = %job.task,
@@ -174,8 +183,10 @@ async fn record_guard_off(parts: &EngineParts, job: &RunJob, no_hooks: bool, _ru
     } else {
         format!("{}\n{}\n", reason.as_str(), detail)
     };
-    // The run directory exists at this point: the prompt or the files were already written.
-    if let Err(error) = tokio::fs::write(home.commit_guard_off_file(&job.task, &job.run), &note).await {
+    // The run directory may not exist yet: a CLI that writes no file of its own has none until its process starts.
+    if let Err(error) = write_file(&home.commit_guard_off_file(&job.task, &job.run), &note).await {
+        // The note is a help for `agent status`; the run goes on without it. `git_call_failed` is the warning the
+        // run's preparation has for a file the guard could not leave (docs/log.md).
         tracing::warn!(
             event = LogEvent::GitCallFailed.as_str(),
             task = %job.task,
@@ -187,33 +198,43 @@ async fn record_guard_off(parts: &EngineParts, job: &RunJob, no_hooks: bool, _ru
 }
 
 /// Whether the commit guard of this run is not working, and why. Returns `None` when the guard is
-/// working (the configuration says it should be on, the binary exists and the hooks were installed).
-fn guard_off_reason(parts: &EngineParts, repo_name: &RepoName, no_hooks: bool) -> Option<GuardOff> {
+/// working: the configuration says it is on, the binary is an executable file and the hooks were installed.
+/// `hooks_error` is why the hooks could not be made, if they could not.
+async fn guard_off(
+    parts: &EngineParts,
+    repo_name: &RepoName,
+    hooks_error: Option<&HooksError>,
+) -> Option<GuardOffNote> {
     if let Some(repo) = parts.config.repo(repo_name)
         && repo.commit_guard == CommitGuard::Disabled
     {
-        return Some(GuardOff::Disabled);
+        return Some(GuardOffNote {
+            reason: GuardOff::Disabled,
+            detail: String::new(),
+        });
     }
     let agent = parts.agent_binary_dir.as_path().join(AGENT_PROGRAM);
-    if !agent.is_file() {
-        return Some(GuardOff::NoBinary);
+    if !is_executable_file(&agent).await {
+        return Some(GuardOffNote {
+            reason: GuardOff::NoBinary,
+            detail: agent.display().to_string(),
+        });
     }
-    // The is_file check above catches regular files; an executable check for the execute permission
-    // is done by the hooks themselves at commit time.
-    if no_hooks {
-        return Some(GuardOff::NoHooks);
-    }
-    None
+    hooks_error.map(|error| GuardOffNote {
+        reason: GuardOff::NoHooks,
+        detail: error_chain(error),
+    })
 }
 
-/// A detail for the `commit_guard_off` log: the path of the missing binary for `NoBinary`, or an
-/// empty string.
-fn guard_off_detail(reason: GuardOff, parts: &EngineParts, _repo_name: &RepoName) -> String {
-    match reason {
-        GuardOff::Disabled | GuardOff::NoHooks => String::new(),
-        GuardOff::NoBinary => {
-            let agent = parts.agent_binary_dir.as_path().join(AGENT_PROGRAM);
-            agent.display().to_string()
+/// Whether `path` is a file somebody may execute, as the hooks test it (`[ -x ]`). A path that cannot be looked at
+/// is none: the hook skips the guard for it too.
+async fn is_executable_file(path: &Path) -> bool {
+    match tokio::fs::metadata(path).await {
+        Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & EXECUTE_BITS != 0,
+        Err(error) => {
+            // A binary that is not there, or that cannot be looked at, gives the run no guard: the answer is "no".
+            tracing::debug!(%error, path = %path.display(), "the agent binary of the guard cannot be looked at");
+            false
         }
     }
 }
@@ -258,7 +279,12 @@ pub(super) async fn prepare(
             source,
         })?;
     let hooks = guard_hooks(parts, job, &run_dir).await;
-    record_guard_off(parts, job, hooks.is_none(), &run_dir).await;
+    record_guard_off(parts, job, &hooks).await;
+    // A run without hooks is told by `record_guard_off` above; its error is logged and kept in the note.
+    let hooks_path = match &hooks {
+        Ok(path) => Some(path.as_path()),
+        Err(_not_made) => None,
+    };
     let account = account.map(|name| account_variables(parts, name)).transpose()?;
     let mut env = base_agent_environment(
         &parts.secrets,
@@ -267,7 +293,7 @@ pub(super) async fn prepare(
         &parts.config.binaries().agent_path,
         parts.store.home().root(),
         &job.identity,
-        hooks.as_deref(),
+        hooks_path,
     )?;
     // What the adapter sets is what its CLI needs to work: it wins over a secret of the same name.
     env.extend(spec.env);
