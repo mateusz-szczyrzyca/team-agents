@@ -27,6 +27,8 @@ const CUT_MARK: &str = "…";
 
 /// The last action shown in place of a run with no tool call yet.
 const STARTING: &str = "starting";
+/// The label a command step starts with; the row writer puts what follows it in `<code class="command">`.
+const COMMAND_LABEL: &str = "command: ";
 
 /// A running run, as the row shows it.
 #[derive(Debug)]
@@ -49,7 +51,7 @@ pub(crate) enum LastKind {
 }
 
 /// The newest tool call of a run and what the history says followed it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LastAction {
     /// When the call was seen.
     pub(crate) at: Timestamp,
@@ -172,7 +174,7 @@ fn last_action(found: &LastToolCall) -> LastAction {
 /// The history gives only tool calls here; any other step is shown by its kind, so that a row never hides what it holds.
 fn tool_call_text(event: &ActivityEvent) -> (String, LastKind) {
     match event {
-        ActivityEvent::Command(text) => (format!("command: {}", cut(text)), LastKind::Command),
+        ActivityEvent::Command(text) => (format!("{COMMAND_LABEL}{}", cut(text)), LastKind::Command),
         ActivityEvent::FileEdit { path } => (format!("file edit: {}", cut(path)), LastKind::Other),
         ActivityEvent::BusCall { tool, arguments } => (
             format!("bus call: {}", cut(&format!("{tool} {arguments}"))),
@@ -268,30 +270,24 @@ fn render_row(html: &mut Html, row: &ActionRow, zone: Zone, now: Option<Timestam
     html.text(", ");
     link(html, &format!("/model/{}", start.agent.name), &start.agent.name);
     html.text(", ").text(&start.role.to_string()).text(", ");
-    let starting: Markup;
-    let (at, kind, text, result) = if let Some(last) = &row.last {
-        (last.at, last.kind, last.text.as_str(), Some(last.result.as_str()))
-    } else {
-        let mut s = Html::new();
-        s.text(STARTING);
-        starting = s.finish();
-        (start.at, LastKind::Other, starting.as_str(), None)
+    let (at, kind, text, result) = match &row.last {
+        Some(last) => (last.at, last.kind, last.text.as_str(), Some(last.result.as_str())),
+        None => (start.at, LastKind::Other, STARTING, None),
     };
     link(html, &format!("/task/{task}#actions"), &shown(zone, at, now));
     html.text(" ").raw("<span data-last>");
-    if matches!(kind, LastKind::Command) {
-        // The text is `command: <TEXT>` with TEXT already cut and escaped inside.
-        // Split into label and value, emitting the value inside <code class="command">.
-        if let Some(rest) = text.strip_prefix("command: ") {
-            html.text("command: ")
+    // A command's text is `COMMAND_LABEL` and the cut command (see `tool_call_text`): the label stays outside the
+    // `<code>`, the command is escaped inside it, and the text content of the span stays as it was.
+    match (kind, text.strip_prefix(COMMAND_LABEL)) {
+        (LastKind::Command, Some(command)) => {
+            html.text(COMMAND_LABEL)
                 .raw("<code class=\"command\">")
-                .text(rest)
+                .text(command)
                 .raw("</code>");
-        } else {
+        }
+        _ => {
             html.text(text);
         }
-    } else {
-        html.text(text);
     }
     html.raw("</span>");
     if let Some(result) = result {
