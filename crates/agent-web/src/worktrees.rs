@@ -411,8 +411,65 @@ pub(crate) fn listing(home: &Home, named: Vec<Named>, disk: Vec<Checkout>, cache
 
 /// The page of GitHub that compares `branch` of the repository `slug` with `main`.
 pub(crate) fn compare_url(slug: &agent_runtime::github::RepoSlug, branch: &str) -> String {
-    let _ = (slug, branch);
-    String::new()
+    format!("https://github.com/{slug}/compare/main...{branch}")
+}
+
+/// The GitHub comparison of the branch of each worktree whose branch origin has, by worktree directory.
+pub(crate) type Links = BTreeMap<PathBuf, String>;
+
+/// The [`Links`] of the worktrees `disk`. The worktrees of one repository (`worktrees/<repo>/*`) share its refs, so git
+/// is asked twice per repository, not per worktree: for the origin and for the branches origin has. A repository
+/// whose origin is not on GitHub, or that git cannot read, gets no link: the page shows its branches as text, which is
+/// what it showed before links existed, so the failure is not worth a line of its own.
+pub(crate) fn github_links(disk: &[Checkout]) -> Links {
+    let mut by_repo: BTreeMap<&Path, Vec<&Checkout>> = BTreeMap::new();
+    for checkout in disk {
+        if let Some(repo) = checkout.path.parent() {
+            by_repo.entry(repo).or_default().push(checkout);
+        }
+    }
+    let mut links = Links::new();
+    for checkouts in by_repo.values() {
+        let Some(first) = checkouts.first() else {
+            continue;
+        };
+        let Some((slug, pushed)) = origin_branches(&first.path) else {
+            continue;
+        };
+        for checkout in checkouts {
+            if let Branch::On(name) = &checkout.branch
+                && pushed.contains(name)
+            {
+                links.insert(checkout.path.clone(), compare_url(&slug, name));
+            }
+        }
+    }
+    links
+}
+
+/// The GitHub repository of the origin of the checkout at `path` and the branches origin has, as the checkout last
+/// fetched them; `None` when the origin is not on GitHub or git cannot answer.
+fn origin_branches(path: &Path) -> Option<(agent_runtime::github::RepoSlug, BTreeSet<String>)> {
+    let url = git(path, &["config", "--get", "remote.origin.url"], GIT_TIMEOUT).ok()?;
+    if !url.status.success() {
+        return None;
+    }
+    let slug = agent_runtime::github::RepoSlug::from_remote_url(String::from_utf8_lossy(&url.stdout).trim()).ok()?;
+    let refs = git(
+        path,
+        &["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"],
+        GIT_TIMEOUT,
+    )
+    .ok()?;
+    if !refs.status.success() {
+        return None;
+    }
+    let pushed = String::from_utf8_lossy(&refs.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("refs/remotes/origin/"))
+        .map(str::to_owned)
+        .collect();
+    Some((slug, pushed))
 }
 
 /// Sorts the rows of the page: rows of running tasks first, then by the newest activity, newest first. A row without
@@ -704,6 +761,17 @@ fn joined(reader: std::thread::JoinHandle<std::io::Result<Vec<u8>>>) -> std::io:
 /// The HTML of the worktrees page, with the ages counted from `clock`. The times are shown in `zone`, relative to
 /// `now` as the other pages show them.
 pub(crate) fn markup(listing: &Listing, zone: Zone, now: Option<Timestamp>, clock: Instant) -> Markup {
+    markup_linked(listing, zone, now, clock, &Links::new())
+}
+
+/// [`markup`] with the branches of `links` linked to their comparison on GitHub.
+pub(crate) fn markup_linked(
+    listing: &Listing,
+    zone: Zone,
+    now: Option<Timestamp>,
+    clock: Instant,
+    links: &Links,
+) -> Markup {
     let mut html = Html::new();
     html.raw("<h1>Worktrees</h1>");
     if listing.rows.is_empty() && listing.absent.is_empty() {
@@ -712,7 +780,7 @@ pub(crate) fn markup(listing: &Listing, zone: Zone, now: Option<Timestamp>, cloc
     }
     html.raw("<table id=\"worktree-list\"><thead><tr><th>Path</th><th>Task</th><th>Agent</th><th>Team</th><th>Task state</th><th>Branch</th><th>Last commit</th><th>Last change</th><th>Size</th></tr></thead><tbody>");
     for row in &listing.rows {
-        write_row(&mut html, row, &listing.root, zone, now, clock);
+        write_row(&mut html, row, &listing.root, links.get(&row.path), (zone, now, clock));
     }
     for named in &listing.absent {
         write_absent(&mut html, named);
@@ -744,7 +812,15 @@ fn open_row(html: &mut Html, name: &str, orphan: bool, state: &str, bytes: &str)
 }
 
 /// Writes the row of a directory on disk.
-fn write_row(html: &mut Html, row: &Row, root: &Path, zone: Zone, now: Option<Timestamp>, clock: Instant) {
+/// `link` is the comparison of its branch on GitHub, when origin has the branch; `times` how times and ages are shown.
+fn write_row(
+    html: &mut Html,
+    row: &Row,
+    root: &Path,
+    link: Option<&String>,
+    times: (Zone, Option<Timestamp>, Instant),
+) {
+    let (zone, now, clock) = times;
     let name = row.path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     let (orphan, state) = match &row.owner {
         Owner::Task(named) => (false, named.status.as_str()),
@@ -763,7 +839,16 @@ fn write_row(html: &mut Html, row: &Row, root: &Path, zone: Zone, now: Option<Ti
     }
     html.raw("</td>");
     write_owner_cells(html, &row.owner);
-    cell(html, "Branch", &row.branch.text());
+    match link {
+        Some(url) => {
+            html.raw("<td data-label=\"Branch\"><a href=\"")
+                .attr(url)
+                .raw("\">")
+                .text(&row.branch.text())
+                .raw("</a></td>");
+        }
+        None => cell(html, "Branch", &row.branch.text()),
+    }
     let (commit, change, size) = match &row.outcome {
         Some(Outcome::Measured(measured)) => (
             measured

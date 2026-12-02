@@ -390,8 +390,14 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
     };
     let scan_home = home.clone();
     // The directories are read off the async runtime, with the branch of each read from its `HEAD` file.
-    let disk = match tokio::task::spawn_blocking(move || worktrees::on_disk(&scan_home)).await {
-        Ok(Ok(disk)) => disk,
+    let scanned = tokio::task::spawn_blocking(move || {
+        worktrees::on_disk(&scan_home).map(|disk| {
+            let links = worktrees::github_links(&disk);
+            (disk, links)
+        })
+    });
+    let (disk, links) = match scanned.await {
+        Ok(Ok(scanned)) => scanned,
         Ok(Err(error)) => return unavailable(&error),
         Err(error) => return unavailable(&error),
     };
@@ -400,7 +406,13 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
     worktrees::refresh(&sizes, &paths, now);
     let listing = worktrees::listing(&home, worktrees::named(&state), disk, &sizes);
     page_response(StatusCode::OK, |html| {
-        html.trusted(&worktrees::markup(&listing, machine_zone(), page_clock(), now));
+        html.trusted(&worktrees::markup_linked(
+            &listing,
+            machine_zone(),
+            page_clock(),
+            now,
+            &links,
+        ));
     })
 }
 
