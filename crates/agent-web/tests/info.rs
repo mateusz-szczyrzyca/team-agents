@@ -1,0 +1,232 @@
+//! The `/info` page over HTTP: the versions, a repository of the worktrees directory with its branches, and GitHub's
+//! answer, kept for a minute. The repository and GitHub are local: a temporary git repository and a fake GitHub.
+
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use agent_core::config::AbsolutePath;
+use agent_runtime::store::Home;
+use agent_web::server::router_with_home;
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// The token the tests write to `secrets.toml`; the page must never show it.
+const TOKEN: &str = "ghp_example_token_0123";
+
+/// The commit time of the branch `alpha`, in seconds after the epoch.
+const FIRST: i64 = 1_700_000_000;
+
+/// The commit time of the branch `main`, later than [`FIRST`].
+const SECOND: i64 = 1_700_000_500;
+
+/// The test result: any error stops the test with its message.
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// Runs `git` in `dir` with the given arguments, with the commit dates set to `date` when one is given.
+fn git(dir: &Path, date: Option<i64>, arguments: &[&str]) -> TestResult {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=Example", "-c", "user.email=example@example.com"])
+        .args(arguments);
+    if let Some(seconds) = date {
+        command
+            .env("GIT_AUTHOR_DATE", format!("@{seconds} +0000"))
+            .env("GIT_COMMITTER_DATE", format!("@{seconds} +0000"));
+    }
+    if command.status()?.success() {
+        Ok(())
+    } else {
+        Err(format!("git {arguments:?} failed in {}", dir.display()).into())
+    }
+}
+
+/// Writes `agents.toml` with the API base of GitHub and, when `token` is set, `secrets.toml` with the token.
+fn write_settings(home: &Path, api_base: Option<&str>, token: bool) -> io::Result<()> {
+    let agents = match api_base {
+        Some(base) => format!("[github]\napi_base = \"{base}\"\n"),
+        None => String::new(),
+    };
+    std::fs::write(home.join("agents.toml"), agents)?;
+    if token {
+        let path = home.join("secrets.toml");
+        std::fs::write(&path, format!("github_token = \"{TOKEN}\"\n"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+/// A home whose worktrees directory holds the repository `widgets`, with an origin on GitHub, the branch `alpha` at the
+/// older commit and the branch `main` at the newer one.
+fn home_with_repository(api_base: Option<&str>, token: bool) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    let home = tempfile::tempdir()?;
+    let checkout = home.path().join("worktrees").join("widgets").join("task-1");
+    std::fs::create_dir_all(&checkout)?;
+    git(&checkout, None, &["init", "-q", "-b", "main"])?;
+    git(&checkout, None, &["remote", "add", "origin", "https://github.com/octo/widgets.git"])?;
+    git(&checkout, Some(FIRST), &["commit", "-q", "--allow-empty", "-m", "First commit"])?;
+    git(&checkout, None, &["branch", "alpha"])?;
+    git(&checkout, Some(SECOND), &["commit", "-q", "--allow-empty", "-m", "Second commit"])?;
+    write_settings(home.path(), api_base, token)?;
+    Ok(home)
+}
+
+/// A dashboard on `home` behind a loopback listener; the server stops when the returned handle is aborted.
+async fn serve(
+    home: &tempfile::TempDir,
+) -> Result<(String, tokio::task::JoinHandle<io::Result<()>>), Box<dyn std::error::Error>> {
+    let root = AbsolutePath::from_str(home.path().to_str().ok_or("temp path is not UTF-8")?)?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move { axum::serve(listener, router_with_home(Home::new(&root))).await });
+    Ok((format!("http://{address}"), server))
+}
+
+/// A pull request as GitHub lists it: number 7, from `agents/widgets/item-1` into `main`.
+fn pull_json() -> Value {
+    json!({
+        "number": 7,
+        "html_url": "https://github.com/octo/widgets/pull/7",
+        "node_id": "PR_kwDOexample",
+        "title": "Add the thing",
+        "body": "Does the thing.",
+        "state": "open",
+        "draft": true,
+        "merged": false,
+        "mergeable": null,
+        "user": {"login": "ms-ai-agents"},
+        "head": {"ref": "agents/widgets/item-1", "sha": "0123456789abcdef0123456789abcdef01234567", "repo": {"full_name": "octo/widgets"}},
+        "base": {"ref": "main", "sha": "fedcba9876543210fedcba9876543210fedcba98", "repo": {"full_name": "octo/widgets"}}
+    })
+}
+
+/// A fake GitHub: answers the two list calls of `octo/widgets` and counts how often each one is asked.
+struct FakeGitHub {
+    /// The API base to put in `agents.toml`.
+    base: String,
+    /// How often the open pull requests were asked for.
+    pulls: Arc<AtomicUsize>,
+    /// How often the branches were asked for.
+    branches: Arc<AtomicUsize>,
+    /// The task that accepts the connections; aborted when the fake is dropped with its test.
+    accepting: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FakeGitHub {
+    fn drop(&mut self) {
+        self.accepting.abort();
+    }
+}
+
+/// Starts the fake GitHub on a loopback port.
+async fn fake_github() -> Result<FakeGitHub, Box<dyn std::error::Error>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let pulls = Arc::new(AtomicUsize::new(0));
+    let branches = Arc::new(AtomicUsize::new(0));
+    let (pulls_count, branches_count) = (Arc::clone(&pulls), Arc::clone(&branches));
+    let accepting = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let (pulls, branches) = (Arc::clone(&pulls_count), Arc::clone(&branches_count));
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !request.ends_with(b"\r\n\r\n") {
+                    let Ok(read) = socket.read(&mut chunk).await else { return };
+                    if read == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(chunk.get(..read).unwrap_or_default());
+                }
+                let head = String::from_utf8_lossy(&request);
+                let target = head.split_whitespace().nth(1).unwrap_or_default().to_owned();
+                let body = if target.starts_with("/repos/octo/widgets/pulls") {
+                    pulls.fetch_add(1, Ordering::SeqCst);
+                    json!([pull_json()]).to_string()
+                } else if target.starts_with("/repos/octo/widgets/branches") {
+                    branches.fetch_add(1, Ordering::SeqCst);
+                    json!([{"name": "main", "commit": {"sha": "0123456789abcdef0123456789abcdef01234567"}}]).to_string()
+                } else {
+                    String::from("[]")
+                };
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                if let Err(error) = socket.write_all(reply.as_bytes()).await {
+                    eprintln!("the fake GitHub could not answer: {error}");
+                }
+            });
+        }
+    });
+    Ok(FakeGitHub {
+        base,
+        pulls,
+        branches,
+        accepting,
+    })
+}
+
+/// The page at `/info` of `base`, with its status and its body.
+async fn info_page(base: &str) -> Result<(StatusCode, String), Box<dyn std::error::Error>> {
+    let response = reqwest::get(format!("{base}/info")).await?;
+    let status = response.status();
+    Ok((status, response.text().await?))
+}
+
+#[tokio::test]
+async fn the_page_shows_the_versions_and_the_branches_newest_first() -> TestResult {
+    let home = home_with_repository(None, false)?;
+    let (base, server) = serve(&home).await?;
+    let (status, body) = info_page(&base).await?;
+    server.abort();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains("This page comes in a later item"), "{body}");
+    for name in ["agent-web", "agent-core", "agent-runtime", "agent"] {
+        assert!(body.contains(&format!("data-crate=\"{name}\"")), "{name}: {body}");
+    }
+    assert!(body.contains("data-repo=\"widgets\""), "{body}");
+    assert!(body.contains("data-git-size=\""), "{body}");
+    let main = body.find("data-branch=\"main\"").ok_or("main is not listed")?;
+    let alpha = body.find("data-branch=\"alpha\"").ok_or("alpha is not listed")?;
+    assert!(main < alpha, "the newer branch comes first: {body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_github_that_does_not_answer_is_a_line_and_the_page_still_answers() -> TestResult {
+    // Port 1 on loopback has no listener: the connection is refused at once.
+    let home = home_with_repository(Some("http://127.0.0.1:1"), true)?;
+    let (base, server) = serve(&home).await?;
+    let (status, body) = info_page(&base).await?;
+    server.abort();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("data-remote=\"unavailable\""), "{body}");
+    assert!(!body.contains(TOKEN), "the token must never be shown: {body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn github_is_asked_once_within_a_minute_and_the_answer_is_shown_again() -> TestResult {
+    let github = fake_github().await?;
+    let home = home_with_repository(Some(&github.base), true)?;
+    let (base, server) = serve(&home).await?;
+    let (first_status, first) = info_page(&base).await?;
+    let (second_status, second) = info_page(&base).await?;
+    server.abort();
+    assert_eq!(first_status, StatusCode::OK, "{first}");
+    assert_eq!(second_status, StatusCode::OK, "{second}");
+    assert!(second.contains("data-remote=\"known\""), "{second}");
+    assert!(second.contains("data-remote-branch=\"main\""), "{second}");
+    assert!(second.contains("data-pull=\"7\""), "{second}");
+    assert_eq!(github.pulls.load(Ordering::SeqCst), 1, "the pull requests are asked once");
+    assert_eq!(github.branches.load(Ordering::SeqCst), 1, "the branches are asked once");
+    Ok(())
+}
