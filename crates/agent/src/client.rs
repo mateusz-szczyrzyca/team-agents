@@ -103,6 +103,8 @@ pub(crate) struct Connection {
     socket: PathBuf,
     /// Negotiation result, cached for subsequent split-aware requests.
     format: Option<ReplyFormat>,
+    /// Resume capability, negotiated separately from cached status formats.
+    resume_format: Option<ReplyFormat>,
 }
 
 impl Connection {
@@ -158,6 +160,7 @@ impl Connection {
             daemon_versions: None,
             socket: socket.to_owned(),
             format: None,
+            resume_format: None,
         })
     }
 
@@ -168,6 +171,8 @@ impl Connection {
     pub(crate) async fn request(&mut self, client: Client, command: Command) -> Result<Reply, ClientError> {
         if matches!(command, Command::Status(_) | Command::Show(_)) {
             self.request_plan(client, command).await
+        } else if matches!(command, Command::Resume(_)) {
+            self.request_resume(client, command).await
         } else if matches!(command, Command::Answer(_)) {
             self.request_split(client, command).await
         } else if matches!(command, Command::Swap(_) | Command::Add(_)) {
@@ -175,6 +180,22 @@ impl Connection {
         } else {
             self.converse(client, command, Some(REQUEST_TIMEOUT)).await
         }
+    }
+
+    /// Negotiates a richer resume reply using only status probes, then sends the mutation once.
+    async fn request_resume(&mut self, client: Client, command: Command) -> Result<Reply, ClientError> {
+        let format = match self.resume_format {
+            Some(format) => format,
+            None => {
+                // A cached status format does not establish whether the daemon supports resume details.
+                self.format = None;
+                let (format, _) = self.negotiate_formats(&client, &[ReplyFormat::Resume]).await?;
+                self.resume_format = Some(format);
+                format
+            }
+        };
+        self.converse_format(client, command, Some(REQUEST_TIMEOUT), format)
+            .await
     }
 
     /// Sends `command` like [`Connection::request`] and waits for the answer for as long as the daemon takes.
