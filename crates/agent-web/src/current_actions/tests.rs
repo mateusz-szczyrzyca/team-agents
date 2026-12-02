@@ -133,8 +133,8 @@ fn a_long_command_is_cut_to_120_characters() -> Result<(), Box<dyn Error>> {
     let last = rows
         .first()
         .and_then(|row| row.last.as_ref())
-        .map(|last| last.text.clone());
-    assert_eq!(last, Some(format!("command: {}…", "x".repeat(120))));
+        .map(|last| last.text.as_str().to_owned());
+    assert_eq!(last.as_deref(), Some(format!("command: {}…", "x".repeat(120)).as_str()));
     Ok(())
 }
 
@@ -430,6 +430,60 @@ fn a_stored_value_that_is_not_valid_gives_a_reason_without_its_path() -> Result<
         source: ValueProblem::from(source),
     };
     assert_eq!(read_reason(&error), "a stored value of the history file is not valid");
+    Ok(())
+}
+
+#[test]
+fn a_command_step_shows_code_with_class_command() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let run = "run-20261111-193000-0012";
+    history(
+        dir.path(),
+        &[
+            Record::Run(Box::new(start(run, "2026-11-11T19:30:00Z")?)),
+            step(
+                run,
+                1,
+                "2026-11-11T19:30:10Z",
+                ActivityEvent::Command("ls -la <x>".to_owned()),
+            )?,
+        ],
+    )?;
+    let rows = read_rows(&dir.path().join("history.db"), &[team()?])?;
+    let page = render(&rows, Zone::Utc, None);
+    assert!(
+        page.as_str().contains("<span data-last>command: <code class=\"command\">ls -la &lt;x&gt;</code></span>"),
+        "{}",
+        page.as_str()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_file_edit_step_has_no_command_class() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let run = "run-20261111-193000-0013";
+    history(
+        dir.path(),
+        &[
+            Record::Run(Box::new(start(run, "2026-11-11T19:30:00Z")?)),
+            step(
+                run,
+                1,
+                "2026-11-11T19:30:10Z",
+                ActivityEvent::FileEdit {
+                    path: "src/main.rs".to_owned(),
+                },
+            )?,
+        ],
+    )?;
+    let rows = read_rows(&dir.path().join("history.db"), &[team()?])?;
+    let page = render(&rows, Zone::Utc, None);
+    assert!(
+        !page.as_str().contains("class=\"command\""),
+        "{}",
+        page.as_str()
+    );
     Ok(())
 }
 

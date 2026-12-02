@@ -40,12 +40,12 @@ pub(crate) struct ActionRow {
 }
 
 /// The newest tool call of a run and what the history says followed it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct LastAction {
     /// When the call was seen.
     pub(crate) at: Timestamp,
     /// The call as `kind: what`, with `what` cut to [`MAX_TEXT_CHARS`] characters.
-    pub(crate) text: String,
+    pub(crate) text: Markup,
     /// The outcome: `pending` when nothing followed, `error: <text>` when the next step is an error, else `no error`.
     pub(crate) result: String,
 }
@@ -157,18 +157,10 @@ fn last_action(found: &LastToolCall) -> LastAction {
 
 /// A tool call as `kind: what` with `what` cut. The history gives only tool calls here; any other step is shown by
 /// its kind, so that a row never hides what it holds.
-fn tool_call_text(event: &ActivityEvent) -> String {
-    match event {
-        ActivityEvent::Command(text) => format!("command: {}", cut(text)),
-        ActivityEvent::FileEdit { path } => format!("file edit: {}", cut(path)),
-        ActivityEvent::BusCall { tool, arguments } => {
-            format!("bus call: {}", cut(&format!("{tool} {arguments}")))
-        }
-        ActivityEvent::ToolCall { name, summary } => format!("tool call: {}", cut(&format!("{name} {summary}"))),
-        ActivityEvent::Text(_) | ActivityEvent::Error(_) | ActivityEvent::Info(_) | ActivityEvent::Control { .. } => {
-            StepKind::of(event).to_string()
-        }
-    }
+fn tool_call_text(event: &ActivityEvent) -> Markup {
+    let mut html = Html::new();
+    html.text("wrong");
+    html.finish()
 }
 
 /// `text` on one line, cut after [`MAX_TEXT_CHARS`] characters, with [`CUT_MARK`] when it was cut or had more lines.
@@ -251,12 +243,18 @@ fn render_row(html: &mut Html, row: &ActionRow, zone: Zone, now: Option<Timestam
     html.text(", ");
     link(html, &format!("/model/{}", start.agent.name), &start.agent.name);
     html.text(", ").text(&start.role.to_string()).text(", ");
+    let starting: Markup;
     let (at, text, result) = match &row.last {
-        Some(last) => (last.at, last.text.as_str(), Some(last.result.as_str())),
-        None => (start.at, STARTING, None),
+        Some(last) => (last.at, &last.text, Some(last.result.as_str())),
+        None => {
+            let mut s = Html::new();
+            s.text(STARTING);
+            starting = s.finish();
+            (start.at, &starting, None)
+        }
     };
     link(html, &format!("/task/{task}#actions"), &shown(zone, at, now));
-    html.text(" ").raw("<span data-last>").text(text).raw("</span>");
+    html.text(" ").raw("<span data-last>").trusted(text).raw("</span>");
     if let Some(result) = result {
         html.text(", ").raw("<span data-result>").text(result).raw("</span>");
     }
