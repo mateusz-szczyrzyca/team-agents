@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.204.0 · agent-core 0.195.0 — 01.12.2026 — PR #505
+## agent 0.205.0 · agent-core 0.195.0 — 02.12.2026 — PR #505
 
 ### New features
 - [agent] [agent-core] A member that does a share writes its answer to `share-<item>-<n>.md` in its task directory and ends its final message with `SHARE: <item>#<n>`. The daemon passes the answer to the holder of the item, in a chat that names the file; when no one holds the item (for example while it is in review), the coordinator gets it. If the line is there but the file is missing, empty, not text or longer than 96 KiB, the member is told once and the share stays open. An answer for a share that is not given to its member, or is given to another task, is refused and logged as `request_refused` at `warn`.
