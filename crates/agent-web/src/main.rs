@@ -10,6 +10,7 @@ use std::process::ExitCode;
 use agent_core::config::{AbsolutePath, InvalidValue};
 use agent_runtime::store::{HOME_VARIABLE, Home};
 use clap::{CommandFactory, Parser, Subcommand};
+use tracing_subscriber::filter::LevelFilter;
 
 /// Exit status of a command line that clap refuses: its own convention for usage errors.
 const USAGE_ERROR: u8 = 2;
@@ -45,6 +46,9 @@ enum OutputError {
     /// The async runtime cannot start.
     #[error("cannot start the dashboard runtime")]
     Runtime(#[source] io::Error),
+    /// The log output of the dashboard could not be set up.
+    #[error("cannot set up the log output of agent-web")]
+    Logging(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// Configuration, binding or serving failed.
     #[error(transparent)]
     Serve(#[from] agent_web::server::ServeError),
@@ -76,6 +80,7 @@ where
         Ok(Cli {
             command: Some(Command::Serve),
         }) => {
+            install_logging()?;
             let value = std::env::var(HOME_VARIABLE).map_err(OutputError::HomeEnvironment)?;
             let root: AbsolutePath = value.parse().map_err(OutputError::HomePath)?;
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -100,6 +105,20 @@ where
         }
     };
     Ok(code)
+}
+
+/// Sends the log records of the dashboard, and of the libraries it uses, to standard error, where the service manager
+/// keeps them. Without it a warning such as "state.json changes are not seen" would never be shown.
+///
+/// # Errors
+/// [`OutputError::Logging`] when a logger is already installed in this process.
+fn install_logging() -> Result<(), OutputError> {
+    tracing_subscriber::fmt()
+        .with_max_level(LevelFilter::INFO)
+        .with_ansi(false)
+        .with_writer(io::stderr)
+        .try_init()
+        .map_err(OutputError::Logging)
 }
 
 /// Writes all of `text` to `to` and flushes it.
