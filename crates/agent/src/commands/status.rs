@@ -1280,6 +1280,7 @@ fn render_with_notes(
                         .map(|(_, text)| format!("      {text}")),
                 );
             }
+            lines.extend(shares::lines(team, zone).into_iter().map(|text| format!("    {text}")));
         }
         for (item, tier) in &team.tier_waits {
             if detail == Detail::Tasks && team.splits.iter().any(|plan| plan.parent() == *item) {
@@ -1685,6 +1686,7 @@ pub(crate) mod requests;
 mod returned;
 mod reviewer;
 mod rounds;
+mod shares;
 mod snapshots;
 mod splits;
 pub(crate) mod versions;

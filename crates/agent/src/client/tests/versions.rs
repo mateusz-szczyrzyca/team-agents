@@ -22,6 +22,7 @@ fn summary() -> TeamSummary {
         members: Vec::new(),
         activities: Vec::new(),
         task_plans: std::collections::BTreeMap::new(),
+        shares: Vec::new(),
     }
 }
 
@@ -80,4 +81,32 @@ async fn status_probes_protocol_eight_then_falls_back_to_older_daemons() {
         drop(connection);
         assert_eq!(server.await.unwrap(), expected, "protocol {supported}");
     }
+}
+
+#[tokio::test]
+async fn status_speaks_protocol_eleven_when_the_daemon_does() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = socket(&directory);
+    let listener = UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(serve(listener, 11));
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let reply = connection.request_versions(Client::Cli, status()).await.unwrap();
+    assert_eq!(reply, Reply::Teams { teams: vec![summary()] });
+    assert_eq!(connection.format, Some(ReplyFormat::Shares));
+    drop(connection);
+    assert_eq!(server.await.unwrap(), vec![8, 11]);
+}
+
+#[tokio::test]
+async fn status_keeps_protocol_eight_when_the_daemon_refuses_eleven() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = socket(&directory);
+    let listener = UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(serve(listener, 10));
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let reply = connection.request_versions(Client::Cli, status()).await.unwrap();
+    assert_eq!(reply, Reply::Teams { teams: vec![summary()] });
+    assert_eq!(connection.format, Some(ReplyFormat::FailedReason));
+    drop(connection);
+    server.abort();
 }

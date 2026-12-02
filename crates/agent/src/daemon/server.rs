@@ -420,12 +420,7 @@ async fn answer(
             Ok((reply, split)) => {
                 let mut response = Response::ok(id, reply);
                 response.split = split;
-                if tells_versions
-                    && matches!(
-                        format,
-                        ReplyFormat::Versions | ReplyFormat::FailedReason | ReplyFormat::Swap
-                    )
-                {
+                if tells_versions && carries_versions(format) {
                     response.daemon_versions = Some(crate::versions::of_this_build());
                 }
                 response
@@ -507,6 +502,37 @@ async fn send_for(
         LineError::Write(io::Error::new(io::ErrorKind::InvalidData, error))
     })?;
     write_line(write, &line).await
+}
+
+/// Whether a status answer in `format` carries the daemon's crate versions: the formats of protocol seven and later do,
+/// the older ones do not know the field.
+fn carries_versions(format: ReplyFormat) -> bool {
+    match format {
+        ReplyFormat::Versions | ReplyFormat::FailedReason | ReplyFormat::Swap | ReplyFormat::Shares => true,
+        ReplyFormat::Legacy | ReplyFormat::Split | ReplyFormat::Plan | ReplyFormat::Executor => false,
+    }
+}
+
+#[cfg(test)]
+mod versions_tests {
+    use super::{ReplyFormat, carries_versions};
+
+    #[test]
+    fn the_formats_of_protocol_seven_and_later_carry_the_versions() {
+        let expected = [
+            (ReplyFormat::Legacy, false),
+            (ReplyFormat::Split, false),
+            (ReplyFormat::Plan, false),
+            (ReplyFormat::Executor, false),
+            (ReplyFormat::Versions, true),
+            (ReplyFormat::FailedReason, true),
+            (ReplyFormat::Swap, true),
+            (ReplyFormat::Shares, true),
+        ];
+        for (format, carries) in expected {
+            assert_eq!(carries_versions(format), carries, "{format:?}");
+        }
+    }
 }
 
 #[cfg(test)]

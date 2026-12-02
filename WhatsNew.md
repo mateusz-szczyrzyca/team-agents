@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.206.0 · agent-core 0.196.0 — 02.12.2026 — PR #513
+
+### New features
+- [agent] [agent-core] `agent status --task` lists the shares of each item under its parts, one line per share in the order they were opened, for example `    share 1.1#2  given to claude-haiku 14:10 (reminded)`; the states are waiting, given (with `(reminded)` after the reminder), answered, returned (with the reason in brackets) and dropped.
+- [agent] [agent-core] Status replies carry the shares of each team in protocol 11. A status command asks a daemon that speaks protocol 11 for them after its protocol-8 answer; an older daemon, or an older client, gets the status as before, without the shares.
+
 ## agent 0.205.0 · agent-core 0.195.0 — 02.12.2026 — PR #505
 
 ### New features
