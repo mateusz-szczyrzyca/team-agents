@@ -2343,3 +2343,42 @@ fn a_reviewer_whose_task_is_paused_failed_or_stopped_says_so_rather_than_working
         );
     }
 }
+
+#[tokio::test]
+async fn approved_itemless_round_visibility_covers_members_and_workers_without_named_round_tasks() {
+    use agent_core::kinds::Role;
+
+    for role in [Role::Member, Role::Worker] {
+        let crew = agent_core::state::Crew::team(agent_core::state::TeamMembers {
+            coordinator: crate::fixtures::member(1, crate::fixtures::investigator("inv-1")),
+            members: vec![crate::fixtures::member(2, crate::fixtures::normal("claude-1"))],
+            workers: vec![],
+        })
+        .unwrap();
+        let mut state = State::new();
+        state
+            .insert_team(agent_core::state::Team::new(
+                team_id(0),
+                crate::fixtures::repo(),
+                at(0),
+                agent_core::state::MergeMode::Autopilot,
+                agent_core::state::TaskListText::new("Fix a typo.\n".to_owned()).unwrap(),
+                crew,
+            ))
+            .unwrap();
+        state.open_round(&team_id(0), round_id(2), None, at(20)).unwrap();
+        let source = &state.teams()[0];
+        let round = RoundDetail::new(source, source.round(&round_id(2)).unwrap(), vec![]);
+        let mut team = TeamSummary::from(source);
+        team.members.retain(|member| member.task == task(2));
+        team.members[0].role = role;
+        team.members[0].status = TaskStatus::Running;
+        let text = visibility_text(team, Some(round)).await;
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("  task-20261111-153002"))
+            .unwrap();
+        assert!(!line.ends_with(", outside an open round"), "{role}: {line}");
+        assert!(line.contains("running, last activity 2026-11-11 19:15:21"), "{line}");
+    }
+}

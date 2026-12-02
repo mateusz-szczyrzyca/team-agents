@@ -820,3 +820,166 @@ async fn an_outsider_with_no_worktree_is_stopped_before_run_preparation() {
     assert_eq!(owner.parts.state.find_task(&task(2)).unwrap().member.runs().len(), 1);
     assert_eq!(told(&daemon).len(), 1);
 }
+
+/// An idle member or worker, without an assignment, in an itemless or item round.
+fn idle_admission_state(worker: bool, itemless: bool) -> State {
+    let participant = if worker {
+        crate::fixtures::worker("worker-1")
+    } else {
+        normal("claude-1")
+    };
+    let idle = member(2, participant);
+    let (members, workers) = if worker {
+        (vec![member(3, normal("claude-3"))], vec![idle])
+    } else {
+        (vec![idle], vec![])
+    };
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, investigator("inv-1")),
+        members,
+        workers,
+    })
+    .unwrap();
+    let mut state = State::new();
+    state
+        .insert_team(Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(if itemless { "Fix a typo.\n" } else { LIST }.to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    state
+        .open_round(
+            &team_id(0),
+            round(),
+            if itemless { None } else { Some("1.1".parse().unwrap()) },
+            at(1),
+        )
+        .unwrap();
+    if worker {
+        state
+            .find_task_mut(&task(3))
+            .unwrap()
+            .1
+            .transition(TaskStatus::Stopped)
+            .unwrap();
+    }
+    state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Stopped)
+        .unwrap();
+    state
+}
+
+/// Exercises admission and the subsequent owner checks for one approved exception.
+async fn approved_idle_admission(itemless: bool) {
+    for worker in [false, true] {
+        let mut state = idle_admission_state(worker, itemless);
+        // An itemless round covers later runs as well as a task's first run.
+        if itemless {
+            finished_idle_run(&mut state);
+        }
+        let daemon = Daemon::new(&state, None);
+        daemon.scenario(2, "hold");
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        let events = Events::default();
+        let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+        owner.start_queued().await.unwrap();
+        assert_eq!(
+            status(&owner, 2),
+            TaskStatus::Running,
+            "worker={worker}, itemless={itemless}"
+        );
+        assert_eq!(
+            owner
+                .parts
+                .state
+                .find_task(&task(2))
+                .unwrap()
+                .member
+                .current_run()
+                .unwrap()
+                .rounds(),
+            &[]
+        );
+        owner.look_after(&team_id(0)).await.unwrap();
+        assert_eq!(status(&owner, 2), TaskStatus::Running);
+        assert_eq!(
+            events.named("run_outside_round"),
+            Vec::<BTreeMap<String, String>>::new()
+        );
+
+        owner
+            .parts
+            .state
+            .close_round(&round(), at(10), RoundEnd::Abandoned)
+            .unwrap();
+        owner.look_after(&team_id(0)).await.unwrap();
+        assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+        owner.look_after(&team_id(0)).await.unwrap();
+        let records = events.named("run_outside_round");
+        assert_eq!(records.len(), 1, "worker={worker}, itemless={itemless}: {records:?}");
+        assert_eq!(records[0]["when"], "running");
+        assert_eq!(told(&daemon).len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn approved_itemless_admission_covers_later_runs_until_the_round_closes() {
+    approved_idle_admission(true).await;
+}
+
+#[tokio::test]
+async fn approved_first_run_admission_lasts_until_the_round_closes() {
+    approved_idle_admission(false).await;
+}
+
+#[tokio::test]
+async fn approved_first_run_admission_does_not_cover_later_idle_runs() {
+    for worker in [false, true] {
+        let mut state = idle_admission_state(worker, false);
+        finished_idle_run(&mut state);
+        let daemon = Daemon::new(&state, None);
+        let (owner, _sinks) = daemon.bare_owner().await;
+        assert_eq!(owner.run_permitted(&task(2), &[]).unwrap(), RunPermit::OutsideRound);
+    }
+}
+
+/// Records an earlier idle run without assigning it to a round.
+fn finished_idle_run(state: &mut State) {
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .begin_run(
+            &task(2),
+            NewRun {
+                id: run(2),
+                at: at(2),
+                session: None,
+                rounds: vec![],
+            },
+        )
+        .unwrap();
+    let (_, mut found) = state.find_task_mut(&task(2)).unwrap();
+    found
+        .end_run(
+            at(3),
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    found.transition(TaskStatus::Queued).unwrap();
+}
