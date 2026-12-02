@@ -635,7 +635,9 @@ handed over. Pausing or stopping a queued task ends its busy wait; resuming star
 **A refused agent is kept out.** A run that its provider refuses (a rate limit, an overload or an exhausted quota) pauses
 its task until the time the provider names or the configured pause (`[limits] rate_limit_pause_minutes` or
 `quota_pause_minutes`), and the agent is refused until that same time: it gets no new task, review or takeover before
-then, and comes back to the pool by itself. The task is tried again in the same session `[replacement] limit_retries`
+then, and comes back to the pool by itself. `agent status` names each refused agent with its return time. When the
+daemon starts, it forgets the refusals of names that `agents.toml` no longer has as an agent or investigator (renamed
+or removed), and logs them once as `restart_corrected`. The task is tried again in the same session `[replacement] limit_retries`
 times (default `1`); when the retries are used up, or a quota's reset is later than `[replacement] limit_wait_minutes`
 (default `60`), the rule answers "change the agent", which is logged as a `decision_taken` with `decision` `limit`.
 The daemon hands a solo task or team member's task to the first free agent of another provider from `[replacement]

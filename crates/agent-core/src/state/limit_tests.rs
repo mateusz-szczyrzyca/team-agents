@@ -126,3 +126,33 @@ fn keeping_a_refusal_extends_a_shorter_return_time() {
 
     assert_eq!(state.refused_until(&agent("claude-1")), Some(longer));
 }
+
+#[test]
+fn the_refusals_of_names_the_configuration_no_longer_has_are_forgotten() {
+    let mut state = old_state();
+    state.record_refused_until(agent("claude-1"), Some(at("2026-12-03T07:57:00Z")));
+    state.record_refused_until(agent("codex-1"), Some(at("2026-12-03T07:57:00Z")));
+    state.record_refused_until(agent("inv-astra"), Some(at("2026-12-01T07:57:00Z")));
+
+    let forgotten = state.forget_refusals_except(|name| name.as_str() == "claude-1");
+
+    assert_eq!(forgotten, vec![agent("codex-1"), agent("inv-astra")]);
+    assert_eq!(
+        state.refused_until(&agent("claude-1")),
+        Some(at("2026-12-03T07:57:00Z"))
+    );
+    assert_eq!(state.refused_until(&agent("codex-1")), None);
+    assert_eq!(state.refused_until(&agent("inv-astra")), None);
+}
+
+#[test]
+fn forgetting_refusals_of_known_names_changes_nothing() {
+    let mut state = old_state();
+    state.record_refused_until(agent("claude-1"), Some(at("2026-12-03T07:57:00Z")));
+
+    assert_eq!(state.forget_refusals_except(|_| true), Vec::<AgentName>::new());
+    assert_eq!(
+        state.refused_until(&agent("claude-1")),
+        Some(at("2026-12-03T07:57:00Z"))
+    );
+}

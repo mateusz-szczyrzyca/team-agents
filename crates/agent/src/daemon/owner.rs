@@ -1042,6 +1042,28 @@ impl Owner {
 
     // ---- start and recovery ---------------------------------------------------------------------------------
 
+    /// Forgets the provider refusals of names that are neither an agent nor an investigator of the configuration: a name
+    /// renamed or removed in `agents.toml` would otherwise stay on `agent status` as refused until its return time.
+    async fn forget_unknown_refusals(&mut self) -> Result<(), OwnerError> {
+        let config = &self.parts.settings.config;
+        let forgotten = self.parts.state.forget_refusals_except(|name| {
+            config.agent(name).is_some()
+                || config
+                    .investigators()
+                    .keys()
+                    .any(|known| known.as_str() == name.as_str())
+        });
+        if forgotten.is_empty() {
+            return Ok(());
+        }
+        tracing::warn!(
+            event = LogEvent::RestartCorrected.as_str(),
+            agents = ?forgotten,
+            "provider refusals of names the configuration no longer has were forgotten"
+        );
+        self.save().await
+    }
+
     /// Ends the runs a restart left going and finds the pauses to wake.
     async fn recover(&mut self) -> Result<(), OwnerError> {
         // A command check a dead daemon left running is ended before any run is looked at: nothing runs without its daemon.
@@ -1091,6 +1113,7 @@ impl Owner {
                 .await?;
             self.after_run(task, &located, &RunEnd::NoStatus { exit_code: None }, None)?;
         }
+        self.forget_unknown_refusals().await?;
         let repaired = super::recovery::reconcile_findings(&mut self.parts.state);
         for repair in &repaired {
             tracing::warn!(
