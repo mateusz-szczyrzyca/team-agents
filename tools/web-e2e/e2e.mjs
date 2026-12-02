@@ -68,8 +68,11 @@ async function main() {
             id: index + 1, ts: '2026-11-20 10:00:00', from: 'ann-claude-1', to: `team:${team}`, team, kind: 'chat',
             text: `${'a long message '.repeat(50)}${'unbroken'.repeat(60)}`,
         })).join('\n') + '\n');
-        // An empty SQLite file is a valid empty database; item 1.2 has no history readers.
-        await writeFile(join(directory, 'history.db'), '');
+        // The daemon log rows of the fixture history: /demon-logs must show them at every viewport (demon-logs-rows).
+        const { DatabaseSync } = await import('node:sqlite');
+        const history = new DatabaseSync(join(directory, 'history.db'));
+        history.exec(await readFile(resolve('crates/agent-web/tests/fixtures/history-demon-logs.sql'), 'utf8'));
+        history.close();
         const server = start(resolve('target/debug/agent-web'), ['serve'], {
             env: { ...process.env, AGENTS_HOME: directory },
         });
@@ -225,6 +228,9 @@ async function main() {
             for (const path of pages) {
                 await navigate(path);
                 await check(`no-horizontal-scroll ${name} ${path}`, async () => assert(await evaluate(noScroll), 'horizontal overflow'));
+                if (path === '/demon-logs') {
+                    await check(`demon-logs-rows ${name}`, async () => assert(await evaluate("document.querySelectorAll('#demon-logs tbody tr[data-id]').length > 0"), 'the page shows no row of the fixture history'));
+                }
                 const screenshot = await send('Page.captureScreenshot', { format: 'png' });
                 await writeFile(join(screenshots, `${name}-${path === '/' ? 'dashboard' : path.slice(1).replaceAll('/', '-')}.png`), Buffer.from(screenshot.data, 'base64'));
             }
