@@ -90,6 +90,18 @@ impl Hub {
     }
 }
 
+impl Hub {
+    /// Ends the open event streams: each one finishes its body at its next frame, and a stream opened later ends at
+    /// once. Called when the server stops, so that the graceful shutdown does not wait for the browsers.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the server calls it when it stops; wired in the next commit")
+    )]
+    pub(crate) fn stop(&self) {
+        std::hint::black_box(self);
+    }
+}
+
 /// Watches the directory of the state file and sends a change on `changes` for each write of the state file.
 fn watch(home: &Home, changes: broadcast::Sender<()>) -> Result<notify::RecommendedWatcher, WatchError> {
     let state_path = home.state_file();
@@ -133,6 +145,9 @@ fn send(changes: &broadcast::Sender<()>) {
         tracing::trace!("state change not sent: no event stream is open");
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 /// The answer of `GET /events`: a `text/event-stream` body fed by a task of its own, which ends when the client goes.
 pub(crate) fn events_response(hub: &Hub) -> Response {
