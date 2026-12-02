@@ -16,6 +16,8 @@ use super::{
     Branch, Checkout, Failure, Listing, MeasureError, Measured, Named, Outcome, Owner, REFRESH_EVERY, Row, SizeCache,
     branch, git, listing, markup, measure, order, refresh, skip_vanished,
 };
+use super::{DiffError, GitCommand, diff_markup_with, read_capped};
+use super::{Links, markup_linked};
 
 /// The moment `secs` seconds after the Unix epoch.
 fn at(secs: i64) -> Timestamp {
@@ -513,4 +515,231 @@ fn the_comparison_of_a_branch_is_the_compare_page_of_its_repository() {
         super::compare_url(&slug, "agents/claude-1/task-1"),
         "https://github.com/octo/widgets/compare/main...agents/claude-1/task-1"
     );
+}
+
+/// The HTML of `listing` with links and unknown `now`, with ages counted from `clock`.
+fn page_linked(listing: &Listing, clock: Instant, links: &Links) -> String {
+    markup_linked(listing, Zone::Utc, None, clock, links).to_string()
+}
+
+#[test]
+fn a_branch_on_a_worktree_has_a_diff_link() {
+    let root = PathBuf::from("/home/example/worktrees");
+    let measured_at = Instant::now();
+    let listing = Listing {
+        rows: vec![Row {
+            path: root.join("example").join("task-20261111-100001-done"),
+            owner: Owner::Task(named("task-20261111-100001-done", "example-1", TaskStatus::Done)),
+            branch: Branch::On("agents/x".to_owned()),
+            outcome: Some(Outcome::Measured(Measured {
+                bytes: 0,
+                last_change: None,
+                last_commit: None,
+                at: measured_at,
+            })),
+        }],
+        absent: vec![],
+        root: root.clone(),
+    };
+    let links = Links::new();
+
+    let page = page_linked(&listing, measured_at, &links);
+    let row = row_of(&page, "task-20261111-100001-done");
+
+    assert!(
+        row.contains("href=\"/diff/task-20261111-100001-done\""),
+        "the branch has a diff link: {row}"
+    );
+    assert!(row.contains(">diff<"), "the diff link says diff: {row}");
+}
+
+#[test]
+fn a_branch_that_is_pushed_has_both_diff_and_github_links() {
+    let root = PathBuf::from("/home/example/worktrees");
+    let measured_at = Instant::now();
+    let task = "task-20261111-100002-pshd";
+    let listing = Listing {
+        rows: vec![Row {
+            path: root.join("example").join(task),
+            owner: Owner::Task(named(task, "example-1", TaskStatus::Done)),
+            branch: Branch::On("agents/pushed".to_owned()),
+            outcome: Some(Outcome::Measured(Measured {
+                bytes: 0,
+                last_change: None,
+                last_commit: None,
+                at: measured_at,
+            })),
+        }],
+        absent: vec![],
+        root: root.clone(),
+    };
+    let mut links = Links::new();
+    links.insert(
+        root.join("example").join(task),
+        "https://github.com/octo/widgets/compare/main...agents/pushed".to_owned(),
+    );
+
+    let page = page_linked(&listing, measured_at, &links);
+    let row = row_of(&page, task);
+
+    assert!(
+        row.contains("href=\"/diff/task-20261111-100002-pshd\""),
+        "the branch has a diff link: {row}"
+    );
+    assert!(
+        row.contains("href=\"https://github.com/octo/widgets/compare/main...agents/pushed\""),
+        "the branch has a GitHub link: {row}"
+    );
+    assert!(row.contains(">GitHub<"), "the GitHub link says GitHub: {row}");
+}
+
+#[test]
+fn the_branch_name_is_shown_as_text_not_a_link() {
+    let root = PathBuf::from("/home/example/worktrees");
+    let measured_at = Instant::now();
+    let listing = Listing {
+        rows: vec![Row {
+            path: root.join("example").join("task-20261111-100001-done"),
+            owner: Owner::Task(named("task-20261111-100001-done", "example-1", TaskStatus::Done)),
+            branch: Branch::On("agents/x".to_owned()),
+            outcome: Some(Outcome::Measured(Measured {
+                bytes: 0,
+                last_change: None,
+                last_commit: None,
+                at: measured_at,
+            })),
+        }],
+        absent: vec![],
+        root: root.clone(),
+    };
+    let links = Links::new();
+
+    let page = page_linked(&listing, measured_at, &links);
+    let row = row_of(&page, "task-20261111-100001-done");
+
+    assert!(row.contains(">agents/x<"), "the branch name is shown as text: {row}");
+}
+
+#[test]
+fn a_detached_worktree_has_no_links() {
+    let root = PathBuf::from("/home/example/worktrees");
+    let measured_at = Instant::now();
+    let listing = Listing {
+        rows: vec![Row {
+            path: root.join("example").join("task-20261111-100003-deta"),
+            owner: Owner::Task(named("task-20261111-100003-deta", "example-1", TaskStatus::Done)),
+            branch: Branch::Detached,
+            outcome: None,
+        }],
+        absent: vec![],
+        root: root.clone(),
+    };
+    let links = Links::new();
+
+    let page = page_linked(&listing, measured_at, &links);
+    let row = row_of(&page, "task-20261111-100003-deta");
+
+    assert!(
+        !row.contains("href=\"/diff/\""),
+        "a detached worktree has no diff link: {row}"
+    );
+    assert!(
+        !row.contains(">GitHub<"),
+        "a detached worktree has no GitHub link: {row}"
+    );
+    assert!(row.contains(">detached<"), "a detached worktree shows detached: {row}");
+}
+
+/// A home in a new temporary directory with the empty worktree directory `worktrees/widgets/<task>`.
+fn home_with_worktree(task: &TaskId) -> Result<(tempfile::TempDir, Home), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    std::fs::create_dir_all(directory.path().join("worktrees").join("widgets").join(task.as_str()))?;
+    let root = AbsolutePath::from_str(directory.path().to_str().ok_or("temp path is not UTF-8")?)?;
+    let home = Home::new(&root);
+    Ok((directory, home))
+}
+
+/// The error the diff page of `task` in `home` fails with when it runs `git`.
+fn diff_failure(home: &Home, task: &TaskId, git: &GitCommand) -> Result<DiffError, Box<dyn std::error::Error>> {
+    match diff_markup_with(home, task, git) {
+        Ok(markup) => Err(format!("the diff was shown: {markup}").into()),
+        Err(error) => Ok(error),
+    }
+}
+
+#[test]
+fn a_git_that_cannot_be_run_fails_the_diff_as_git_cannot_be_run() -> Result<(), Box<dyn std::error::Error>> {
+    let task = TaskId::from_str("task-20261111-100012-llll")?;
+    let (directory, home) = home_with_worktree(&task)?;
+    let missing = GitCommand {
+        program: directory.path().join("no-such-git").into_os_string(),
+        timeout: Duration::from_secs(5),
+    };
+
+    let error = diff_failure(&home, &task, &missing)?;
+
+    assert!(
+        matches!(
+            &error,
+            DiffError::GitRun {
+                source: MeasureError::Spawn { .. },
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.failure(), Some(Failure::GitUnavailable));
+    assert_eq!(Failure::GitUnavailable.text(), "git cannot be run");
+    Ok(())
+}
+
+#[test]
+fn a_git_that_takes_too_long_fails_the_diff_as_git_took_too_long() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let task = TaskId::from_str("task-20261111-100013-mmmm")?;
+    let (directory, home) = home_with_worktree(&task)?;
+    let slow = directory.path().join("slow-git");
+    std::fs::write(&slow, "#!/bin/sh\nexec sleep 10\n")?;
+    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755))?;
+    let git = GitCommand {
+        program: slow.into_os_string(),
+        timeout: Duration::from_millis(100),
+    };
+
+    let error = diff_failure(&home, &task, &git)?;
+
+    assert!(
+        matches!(
+            &error,
+            DiffError::GitRun {
+                source: MeasureError::GitTimeout { .. },
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.failure(), Some(Failure::GitTimedOut));
+    assert_eq!(Failure::GitTimedOut.text(), "git took too long");
+    Ok(())
+}
+
+#[test]
+fn a_capped_read_keeps_the_first_bytes_and_reads_the_rest() -> Result<(), Box<dyn std::error::Error>> {
+    let mut output = std::io::Cursor::new(b"0123456789".to_vec());
+
+    let kept = read_capped(&mut output, 4)?;
+
+    assert_eq!(kept, b"0123");
+    assert_eq!(output.position(), 10, "the rest is read, so the writer is not blocked");
+    Ok(())
+}
+
+#[test]
+fn a_capped_read_of_less_than_the_cap_keeps_everything() -> Result<(), Box<dyn std::error::Error>> {
+    let mut output = std::io::Cursor::new(b"0123".to_vec());
+
+    let kept = read_capped(&mut output, 10)?;
+
+    assert_eq!(kept, b"0123");
+    Ok(())
 }

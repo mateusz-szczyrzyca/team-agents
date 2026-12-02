@@ -284,3 +284,50 @@ async fn the_server_ends_within_its_grace_when_a_client_does_not_read_its_respon
         .unwrap();
     assert!(matches!(result, Ok(())));
 }
+
+/// The status and the text of the diff page for `error`.
+async fn diff_page_of(error: worktrees::DiffError) -> (StatusCode, String) {
+    let response = diff_response(Err(error));
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn a_diff_that_git_cannot_give_is_503_with_its_kind_and_no_path() {
+    let task = TaskId::from_str("task-20261111-100014-nnnn").unwrap();
+    let secret = std::path::PathBuf::from("/srv/example-home/worktrees/widgets/task-20261111-100014-nnnn");
+    let cases = [
+        (
+            worktrees::DiffError::GitRun {
+                task: task.clone(),
+                source: worktrees::MeasureError::Spawn {
+                    path: secret.clone(),
+                    source: std::io::Error::new(std::io::ErrorKind::NotFound, "no git in /srv/example-home/bin"),
+                },
+            },
+            "git cannot be run",
+        ),
+        (
+            worktrees::DiffError::GitRun {
+                task: task.clone(),
+                source: worktrees::MeasureError::GitTimeout { path: secret.clone() },
+            },
+            "git took too long",
+        ),
+        (
+            worktrees::DiffError::Unreadable {
+                task: task.clone(),
+                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "/srv/example-home/worktrees"),
+            },
+            "a file cannot be read",
+        ),
+    ];
+    for (error, kind) in cases {
+        let (status, body) = diff_page_of(error).await;
+
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{kind}");
+        assert!(body.contains(&format!("<p>{kind}</p>")), "{kind}: {body}");
+        assert!(!body.contains("/srv/example-home"), "{kind}: {body}");
+    }
+}

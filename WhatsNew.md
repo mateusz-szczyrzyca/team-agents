@@ -24,6 +24,15 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Configuration
 - [agent-runtime] changed: `[repos.NAME.checks] test_paths` (default `[]`, unchanged) — the example now lists `"*_tests.rs"`, and the size count of a round leaves out what the list names. **Action:** add `"*_tests.rs"` to your own `agents.toml`.
 
+## agent-web 0.122.0 — 02.12.2026 — PR #527
+
+### New features
+- [agent-web] A new page `/diff/<task>` shows what the branch of a worktree changed since `main`: the list of files with their counts, then the patch with added lines on green, removed lines on red. A patch over 2 MiB is cut and says so.
+- [agent-web] Each branch on `/worktrees` and in the worktrees of `/info` has a `diff` link to that page and, when the branch is pushed, a `GitHub` link to its comparison with `main`. A detached worktree has no links.
+
+### Enhancements
+- [agent-web] The branch name on `/worktrees` is plain text now: the link to GitHub moved to the `GitHub` link beside it.
+
 ## agent 0.210.0 — 02.12.2026 — PR #526
 
 ### Bug fixes
