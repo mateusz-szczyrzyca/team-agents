@@ -236,8 +236,7 @@ async fn an_opencode_model_without_readings_shows_pay_per_use_on_the_models_page
     let (_, body) = page_of(directory.path(), "/models").await?;
 
     assert!(
-        row(&body, "ann-opencode-1")?
-            .contains("<td data-label=\"Limits\">pay per use, no 5h/7d windows</td>"),
+        row(&body, "ann-opencode-1")?.contains("<td data-label=\"Limits\">pay per use, no 5h/7d windows</td>"),
         "{}",
         body
     );
