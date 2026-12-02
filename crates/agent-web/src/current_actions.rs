@@ -185,12 +185,14 @@ fn cut(text: &str) -> String {
     shown
 }
 
-/// The section with its rows, newest first; `now` decides how the times are shown.
+/// The section with its rows, newest first; `now` decides how the times are shown. The pages build it through
+/// [`block`] and [`team_block`]; the unit tests call it directly.
+#[cfg(test)]
 pub(crate) fn render(rows: &[ActionRow], zone: Zone, now: Option<Timestamp>) -> Markup {
     render_at(rows, zone, now, &fragment_url(None))
 }
 
-/// [`render`] for a section that htmx refreshes from `url`.
+/// The section with its rows, newest first, for a section that htmx refreshes from `url`.
 fn render_at(rows: &[ActionRow], zone: Zone, now: Option<Timestamp>, url: &str) -> Markup {
     let mut ordered: Vec<&ActionRow> = rows.iter().collect();
     ordered.sort_by_key(|row| Reverse(row.time()));

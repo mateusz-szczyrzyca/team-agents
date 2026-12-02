@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-web 0.119.0 — 02.12.2026 — PR #PRNUM
+## agent-web 0.119.0 — 02.12.2026 — PR #514
 
 ### New features
 - [agent-web] The info page lists each worktree of a repository with its size, largest first, with their count and total.

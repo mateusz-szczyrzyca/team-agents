@@ -759,12 +759,14 @@ fn joined(reader: std::thread::JoinHandle<std::io::Result<Vec<u8>>>) -> std::io:
 }
 
 /// The HTML of the worktrees page, with the ages counted from `clock`. The times are shown in `zone`, relative to
-/// `now` as the other pages show them.
+/// `now` as the other pages show them. The page itself links its branches through [`markup_linked`]; the unit tests
+/// call this one.
+#[cfg(test)]
 pub(crate) fn markup(listing: &Listing, zone: Zone, now: Option<Timestamp>, clock: Instant) -> Markup {
     markup_linked(listing, zone, now, clock, &Links::new())
 }
 
-/// [`markup`] with the branches of `links` linked to their comparison on GitHub.
+/// The HTML of the worktrees page, with the branches of `links` linked to their comparison on GitHub.
 pub(crate) fn markup_linked(
     listing: &Listing,
     zone: Zone,

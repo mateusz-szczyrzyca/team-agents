@@ -627,10 +627,14 @@ fn write_worktrees(html: &mut Html, worktrees: &[WorktreeView]) {
         count => format!("{count} worktrees, {}", human_size(total)),
     };
     if measuring > 0 {
-        summary.push_str(&format!(", {measuring} being measured"));
+        summary.push_str(", ");
+        summary.push_str(&measuring.to_string());
+        summary.push_str(" being measured");
     }
     if failed > 0 {
-        summary.push_str(&format!(", {failed} cannot be measured"));
+        summary.push_str(", ");
+        summary.push_str(&failed.to_string());
+        summary.push_str(" cannot be measured");
     }
     html.raw("<h3>Worktrees</h3><p data-worktrees-count=\"")
         .text(&worktrees.len().to_string())
