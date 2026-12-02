@@ -1,0 +1,77 @@
+//! Task-local notification bookkeeping, including old installations and broken files.
+use std::os::unix::fs::PermissionsExt;
+
+use super::*;
+
+#[tokio::test]
+async fn a_claim_without_a_previous_run_is_distinct_from_no_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("task");
+    assert_eq!(read(&path).await.unwrap(), None);
+    let claimed = Record {
+        after: None,
+        rearmed_by: None,
+    };
+    write(&path, &claimed).await.unwrap();
+    assert_eq!(read(&path).await.unwrap(), Some(claimed));
+}
+
+#[tokio::test]
+async fn a_pending_rearm_and_the_previous_claim_survive_an_atomic_replace() {
+    let dir = tempfile::tempdir().unwrap();
+    let claimed = Record {
+        after: Some("run-20261111-153001-q1w2".parse().unwrap()),
+        rearmed_by: None,
+    };
+    write(dir.path(), &claimed).await.unwrap();
+    let rearmed = Record {
+        rearmed_by: Some("run-20261111-153001-a1b2".parse().unwrap()),
+        ..claimed
+    };
+    write(dir.path(), &rearmed).await.unwrap();
+    assert_eq!(read(dir.path()).await.unwrap(), Some(rearmed));
+    assert_eq!(
+        std::fs::metadata(dir.path().join("outside-round-notice.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+}
+
+#[tokio::test]
+async fn invalid_oversized_and_unreadable_records_are_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("outside-round-notice.json");
+    std::fs::write(&path, "{").unwrap();
+    assert!(matches!(read(dir.path()).await, Err(NoticeError::Parse { .. })));
+    std::fs::write(&path, " ".repeat(4097)).unwrap();
+    assert!(matches!(
+        read(dir.path()).await,
+        Err(NoticeError::Read {
+            source: crate::text_file::TextFileError::TooLarge { .. },
+            ..
+        })
+    ));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(matches!(read(dir.path()).await, Err(NoticeError::Read { .. })));
+}
+
+#[tokio::test]
+async fn a_blocked_task_directory_and_failed_replace_are_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    std::fs::write(&path, "file").unwrap();
+    let claimed = Record {
+        after: None,
+        rearmed_by: None,
+    };
+    assert!(matches!(
+        write(&path, &claimed).await,
+        Err(NoticeError::Directory { .. })
+    ));
+    std::fs::create_dir(dir.path().join("outside-round-notice.json")).unwrap();
+    assert!(matches!(write(dir.path(), &claimed).await, Err(NoticeError::Write(_))));
+}

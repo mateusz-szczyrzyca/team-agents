@@ -508,7 +508,11 @@ async fn send_for(
 /// the older ones do not know the field.
 fn carries_versions(format: ReplyFormat) -> bool {
     match format {
-        ReplyFormat::Versions | ReplyFormat::FailedReason | ReplyFormat::Swap | ReplyFormat::Shares => true,
+        ReplyFormat::Versions
+        | ReplyFormat::FailedReason
+        | ReplyFormat::Swap
+        | ReplyFormat::Shares
+        | ReplyFormat::Resume => true,
         ReplyFormat::Legacy | ReplyFormat::Split | ReplyFormat::Plan | ReplyFormat::Executor => false,
     }
 }

@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use agent_core::history::Record;
 use agent_core::ids::{RoundId, TaskId};
+use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
 use agent_core::protocol::TeamSummary;
 use agent_core::round_work::{DraftPull, RoundWork, draft_pull, round_work};
@@ -34,7 +35,7 @@ mod tests;
 /// What the status says of the rounds of one answer of the daemon.
 #[derive(Debug)]
 pub(super) struct Told {
-    /// Tasks named by open rounds or holding given shares of their items.
+    /// Tasks named by open rounds, covered by itemless rounds, or holding given shares of their items.
     tasks: HashSet<TaskId>,
     /// What can advance each idle open round.
     waiting: HashMap<RoundId, String>,
@@ -49,7 +50,7 @@ pub(super) struct Told {
 }
 
 impl Told {
-    /// Whether an open round names `task`, including through a given share of its item.
+    /// Whether an open round covers `task`, including itemless rounds and given shares.
     pub(super) fn contains(&self, task: &TaskId) -> bool {
         self.tasks.contains(task)
     }
@@ -159,10 +160,22 @@ pub(super) async fn told(
     Ok(told)
 }
 
-/// Tasks holding given shares of items that have an open round in their team.
+/// Tasks covered by itemless open rounds or holding given shares of items in open rounds.
 fn given_tasks(teams: &[TeamSummary]) -> HashSet<TaskId> {
     let mut tasks = HashSet::new();
     for team in teams {
+        if team
+            .rounds
+            .iter()
+            .any(|round| *round.life() == RoundLife::Open && round.item().is_none())
+        {
+            tasks.extend(
+                team.members
+                    .iter()
+                    .filter(|member| member.role != Role::Reviewer)
+                    .map(|member| member.task.clone()),
+            );
+        }
         let items: HashSet<_> = team
             .rounds
             .iter()

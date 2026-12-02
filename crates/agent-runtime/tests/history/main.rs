@@ -120,6 +120,8 @@ mod task_agent_changed;
 mod gate_plan_unreadable;
 mod itemless_work;
 #[cfg(test)]
+mod outside_round;
+#[cfg(test)]
 mod plan_unreadable;
 #[cfg(test)]
 mod share_events;

@@ -44,6 +44,7 @@ mod job_checkpoint;
 mod last_step;
 #[cfg(test)]
 mod launch_tests;
+mod outside_round;
 mod owned_request;
 mod plan;
 mod plan_told;
@@ -93,6 +94,7 @@ use agent_core::decide::no_tool_call::{AfterFailedWithoutTool, after_failed_with
 use agent_core::decide::outcome::{AfterTurnLimit, after_turn_limit, consecutive_turn_limits};
 use agent_core::decide::replacement::ReplacementMode;
 use agent_core::decide::slot::{Going, Queued, busy_run, limit_for, runs_going};
+use agent_core::decide::visible::RunPermit;
 use agent_core::history::{CheckpointCause, HistoryEvent, RunWhy};
 use agent_core::ids::{AgentName, GenerateIdError, InvalidName, RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::{CliKind, Role, Tier};
@@ -199,6 +201,9 @@ struct RunTaskFailed(#[source] JoinError);
 /// Why the owner stopped with an error: something it cannot go on without.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OwnerError {
+    /// The durable outside-round notification claim could not be read or retained.
+    #[error("cannot retain outside-round notice claim")]
+    OutsideRoundNotice(#[from] agent_runtime::outside_round_notice::NoticeError),
     /// Durable worker ownership could not be retained.
     #[error("cannot retain worker request ownership")]
     RequestRecovery(#[from] agent_runtime::worker_request::recovery::StoreError),
@@ -615,6 +620,8 @@ enum Asked {
 /// Request-run ownership and provider rotation, kept together off the owner's stack.
 #[derive(Debug, Default)]
 struct PoolDispatch {
+    /// Initial pool attempts eligible to become available while any team round stays open.
+    first_runs: BTreeSet<TaskId>,
     /// Original teams of request-owned runs, retained until settlement after requester removal.
     run_teams: HashMap<TaskId, TeamId>,
     /// Provider of the last successful pool dispatch; reset on restart.
@@ -1472,6 +1479,12 @@ impl Owner {
             .wake_notes
             .remove(&task)
             .filter(|_| matches!(why, Some(Why::Woken)));
+        let rounds = round_state::rounds_for(&self.parts.state, &task, why.as_ref())?;
+        if self.run_permit_of(&task, &rounds).await? == RunPermit::OutsideRound {
+            return self
+                .stop_outside_round(&task, &rounds, outside_round::When::Start)
+                .await;
+        }
         // A session above its agent's bound is started anew first, so that the briefing below is of the new session.
         if let Err(problem) = self.renew_for_context(&task).await {
             return self.fail_to_start(&task, error_chain(&problem)).await;
@@ -1547,7 +1560,6 @@ impl Owner {
                 return self.fail_to_start(&task, error_chain(&problem)).await;
             }
         };
-        let rounds = round_state::rounds_for(&self.parts.state, &task, why.as_ref())?;
         let reason = run_why(&self.parts.state, &task, why.as_ref());
         self.begin(&task, plan, rounds, (reason, woke)).await
     }
@@ -1563,6 +1575,7 @@ impl Owner {
         let located = self.locate(task)?;
         let now = Timestamp::now(&self.parts.clock)?;
         let mut events = Vec::new();
+        self.rearm_outside_round_notice(task, &plan.run, &rounds).await?;
         self.parts
             .state
             .begin_run(
@@ -1743,6 +1756,7 @@ impl Owner {
             owned = self.settle_owned_run(&task, &run_id, &outcome).await?;
         }
         self.in_flight.remove(&task);
+        self.pool_dispatch.first_runs.remove(&task);
         self.cancels.remove(&task);
         self.holds.remove(&task);
         if self.parts.state.find_task(&task).is_none() && !self.serving.contains_key(&task) {

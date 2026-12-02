@@ -22,6 +22,10 @@ mod swap_tests;
 #[path = "protocol/shares_tests.rs"]
 mod shares_tests;
 
+#[cfg(test)]
+#[path = "protocol/outside_round_tests.rs"]
+mod outside_round_tests;
+
 use std::fmt;
 
 use serde::de::DeserializeOwned;
@@ -63,6 +67,9 @@ pub const SWAP_PROTOCOL_VERSION: u32 = 10;
 /// The negotiated version carrying the shares of each team on status replies.
 pub const SHARES_PROTOCOL_VERSION: u32 = 11;
 
+/// The negotiated version reporting resumed tasks stopped outside an open round.
+pub const RESUME_PROTOCOL_VERSION: u32 = 12;
+
 /// Wire format requested by a client, with metadata limited to the negotiated version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyFormat {
@@ -82,6 +89,8 @@ pub enum ReplyFormat {
     Swap,
     /// Version eleven, including the shares of each team.
     Shares,
+    /// Version twelve, including outside-round resume results.
+    Resume,
 }
 
 /// Longest line a client may send, in bytes: a task list (1 MiB at most) with room for the rest of the request.
@@ -176,6 +185,7 @@ fn decode<T: DeserializeOwned>(line: &str, max: usize) -> Result<T, ProtocolErro
 /// Serializes one of the protocol's object-shaped messages with the split-aware version tag.
 fn encode_split<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
+    strip_outside_round_reply(&mut value);
     strip_no_tool_metadata(&mut value);
     strip_plan_fields(&mut value);
     strip_executor_fields(&mut value);
@@ -189,6 +199,7 @@ fn encode_split<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 /// Serializes one of the protocol's object-shaped messages with the plan-aware version tag.
 fn encode_plan<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
+    strip_outside_round_reply(&mut value);
     strip_no_tool_metadata(&mut value);
     strip_executor_fields(&mut value);
     strip_shares_fields(&mut value);
@@ -201,6 +212,7 @@ fn encode_plan<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 /// Serializes executor-aware messages for protocol-six clients, stripping fields introduced in protocol seven.
 fn encode_executor<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
+    strip_outside_round_reply(&mut value);
     strip_no_tool_metadata(&mut value);
     strip_versions_fields(&mut value);
     strip_shares_fields(&mut value);
@@ -213,6 +225,7 @@ fn encode_executor<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 /// Serializes version-seven messages without downgrading their metadata, except the failed reason of protocol eight.
 fn encode_versions<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
+    strip_outside_round_reply(&mut value);
     strip_no_tool_metadata(&mut value);
     strip_failed_reason_fields(&mut value);
     strip_shares_fields(&mut value);
@@ -225,6 +238,7 @@ fn encode_versions<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 /// Serializes protocol-eight messages carrying the failed reason of a member's task.
 fn encode_failed_reason<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
+    strip_outside_round_reply(&mut value);
     strip_shares_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(FAILED_REASON_PROTOCOL_VERSION);
@@ -236,6 +250,7 @@ fn encode_failed_reason<T: Serialize>(message: &T) -> Result<String, EncodeError
 /// protocol eleven.
 fn encode_swap<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
+    strip_outside_round_reply(&mut value);
     strip_shares_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(SWAP_PROTOCOL_VERSION);
@@ -246,10 +261,36 @@ fn encode_swap<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 /// Serializes protocol-eleven messages, which carry the shares of each team.
 fn encode_shares<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
+    strip_outside_round_reply(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(SHARES_PROTOCOL_VERSION);
     }
     encode(&value)
+}
+
+/// Serializes protocol twelve without projecting the richer resume reply.
+fn encode_resume<T: Serialize>(message: &T) -> Result<String, EncodeError> {
+    let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
+    if let Some(protocol) = value.get_mut("protocol") {
+        *protocol = serde_json::Value::from(RESUME_PROTOCOL_VERSION);
+    }
+    encode(&value)
+}
+
+/// Projects only the resume result for strict clients that predate protocol twelve.
+fn strip_outside_round_reply(value: &mut serde_json::Value) -> bool {
+    let Some(reply) = value
+        .pointer_mut("/result/reply")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return false;
+    };
+    if reply.get("kind").and_then(serde_json::Value::as_str) != Some("resumed_outside_round") {
+        return false;
+    }
+    reply.insert("kind".into(), serde_json::Value::from("applied"));
+    reply.remove("outside");
+    true
 }
 
 /// Checks the wire boundary before decoding a supported format into the shared domain types.
@@ -330,6 +371,16 @@ fn decode_negotiated<T: DeserializeOwned>(line: &str, max: usize) -> Result<(T, 
             }
             serde_json::from_value(value)
                 .map(|message| (message, ReplyFormat::Shares))
+                .map_err(|source| ProtocolError::Malformed { source })
+        }
+        version if version == u64::from(RESUME_PROTOCOL_VERSION) => {
+            let mut value: serde_json::Value =
+                serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
+            if let Some(protocol) = value.get_mut("protocol") {
+                *protocol = serde_json::Value::from(PROTOCOL_VERSION);
+            }
+            serde_json::from_value(value)
+                .map(|message| (message, ReplyFormat::Resume))
                 .map_err(|source| ProtocolError::Malformed { source })
         }
         found => Err(UnsupportedVersion { found }.into()),
@@ -548,7 +599,8 @@ impl Frame {
             )));
         }
         let mut legacy = serde_json::to_value(self).map_err(|source| EncodeError { source })?;
-        let changed = strip_no_tool_metadata(&mut legacy);
+        let resume_changed = strip_outside_round_reply(&mut legacy);
+        let changed = strip_no_tool_metadata(&mut legacy) || resume_changed;
         if strip_split_fields(&mut legacy) || changed {
             encode(&legacy)
         } else {
@@ -570,6 +622,7 @@ impl Frame {
             ReplyFormat::FailedReason => encode_failed_reason(self),
             ReplyFormat::Swap => encode_swap(self),
             ReplyFormat::Shares => encode_shares(self),
+            ReplyFormat::Resume => encode_resume(self),
         }
     }
 
