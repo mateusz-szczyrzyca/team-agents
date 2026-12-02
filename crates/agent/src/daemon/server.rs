@@ -420,12 +420,7 @@ async fn answer(
             Ok((reply, split)) => {
                 let mut response = Response::ok(id, reply);
                 response.split = split;
-                if tells_versions
-                    && matches!(
-                        format,
-                        ReplyFormat::Versions | ReplyFormat::FailedReason | ReplyFormat::Swap | ReplyFormat::Shares
-                    )
-                {
+                if tells_versions && carries_versions(format) {
                     response.daemon_versions = Some(crate::versions::of_this_build());
                 }
                 response
@@ -511,9 +506,11 @@ async fn send_for(
 
 /// Whether a status answer in `format` carries the daemon's crate versions: the formats of protocol seven and later do,
 /// the older ones do not know the field.
-// RED stub: every format is refused, so the table test in `versions_tests` fails on the formats that carry them.
-fn carries_versions(_format: ReplyFormat) -> bool {
-    false
+fn carries_versions(format: ReplyFormat) -> bool {
+    match format {
+        ReplyFormat::Versions | ReplyFormat::FailedReason | ReplyFormat::Swap | ReplyFormat::Shares => true,
+        ReplyFormat::Legacy | ReplyFormat::Split | ReplyFormat::Plan | ReplyFormat::Executor => false,
+    }
 }
 
 #[cfg(test)]
