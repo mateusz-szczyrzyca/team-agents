@@ -614,7 +614,7 @@ async fn running_text(
             &|task| activity.of(task),
             RoundNotes {
                 line: &|round| told.of(round),
-                outside: &|task| !told.contains(task),
+                outside: Some(&|task| !told.contains(task)),
             },
             Notes {
                 extras: Extras {
@@ -1238,7 +1238,7 @@ fn render_with_notes(
         activity,
         RoundNotes {
             line: rounds,
-            outside: &|_| false,
+            outside: None,
         },
         notes,
         zone,
@@ -1250,8 +1250,16 @@ fn render_with_notes(
 struct RoundNotes<'a> {
     /// What follows a round's line.
     line: &'a dyn Fn(&Round) -> String,
-    /// Whether a task belongs to no open round; disabled in the full view.
-    outside: &'a dyn Fn(&TaskId) -> bool,
+    /// Whether a task belongs to no open round, when the caller knows what the open rounds name; `None` for a caller
+    /// that does not (the generic renderers), which then gets neither the `no open round` line, nor the hiding of
+    /// tasks that do not run, nor the `outside an open round` mark.
+    outside: Option<&'a dyn Fn(&TaskId) -> bool>,
+}
+
+/// Whether the short view keeps `member`: all of them, except that a running view of a team without an open round
+/// (`roundless`) keeps only the tasks that run.
+fn kept(member: &MemberSummary, view: View, roundless: bool) -> bool {
+    view == View::Full || !roundless || member.status == TaskStatus::Running
 }
 
 /// The teams as text, including round membership annotations for running tasks.
@@ -1298,12 +1306,13 @@ fn render_with_round_notes(
             items.done,
         ));
         let has_open_round = team.rounds.iter().any(|round| *round.life() == RoundLife::Open);
-        if view == View::Running && !has_open_round {
+        let scoped = rounds.outside.is_some();
+        if scoped && view == View::Running && !has_open_round {
             lines.push("  no open round".to_owned());
         }
         let member_line = |member: &MemberSummary| {
             let mut line = members::line(member, team, columns, &notes, activity, zone);
-            if member.status == TaskStatus::Running && (rounds.outside)(&member.task) {
+            if member.status == TaskStatus::Running && rounds.outside.is_some_and(|outside| outside(&member.task)) {
                 line.push_str(", outside an open round");
             }
             line
@@ -1343,10 +1352,7 @@ fn render_with_round_notes(
             lines.extend(
                 team.members
                     .iter()
-                    .filter(|member| {
-                        members::listed(member)
-                            && (view == View::Full || has_open_round || member.status == TaskStatus::Running)
-                    })
+                    .filter(|member| members::listed(member) && kept(member, view, scoped && !has_open_round))
                     .map(member_line),
             );
             lines.extend(served.iter().map(|worker| workers::line(worker, columns)));
