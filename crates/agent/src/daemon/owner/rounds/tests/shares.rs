@@ -818,6 +818,11 @@ async fn an_answer_after_the_item_went_to_review_still_reaches_the_holder() {
         !chats_to_with(&rig, "inv-1", "Late, but here.").is_empty()
     })
     .await;
+    // The chat goes out before the daemon saves the state that records the answer: the state is waited for, not read at once.
+    rig.state_where("share 1.1#1 to be answered", |state| {
+        matches!(rig_share(state, "1.1#1"), Some(ShareState::Answered { .. }))
+    })
+    .await;
     let told = chats_to_with(&rig, "inv-1", "Late, but here.");
     let state = rig.state();
     rig.stop().await.unwrap();
