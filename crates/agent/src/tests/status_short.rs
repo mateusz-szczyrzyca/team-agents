@@ -609,8 +609,8 @@ async fn running_lists_the_tasks_of_the_team_with_their_last_activity_and_no_pla
             "{}daemon: version unknown\n\
              team-20261111-153000-t5m8  team-agents  autopilot  2 pending, 0 in progress, 0 in review, 0 approved, 0 done\n  \
              round-20261111-153001-q1w2  item 1.1  open, only local  started 2026-11-11 19:15\n  \
-             task-20261111-153001-k3x9  coordinator  inv-opus   running\n  \
-             task-20261111-153002-k3x9  member       claude-1   running, last activity {}\n  \
+             task-20261111-153001-k3x9  coordinator  inv-opus   running, outside an open round\n  \
+             task-20261111-153002-k3x9  member       claude-1   running, last activity {}, outside an open round\n  \
              task-20261111-153003-k3x9  worker       glm-1      queued\n  \
              task-20261111-153004-k3x9  reviewer     inv-codex  queued\n  \
              tasks: 2 running, 2 queued\n",

@@ -5,8 +5,11 @@
     --text: #172033;
     --border: #ccd4df;
     --accent: #215bc2;
+    --level-error: #b3261e;
+    --level-warn: #8a5a00;
+    --level-debug: #5d6b82;
     --menu-width: 16rem;
-    font: 16px/1.5 system-ui, sans-serif;
+    font: 14px/1.45 system-ui, sans-serif;
     color: var(--text);
 }
 * { box-sizing: border-box; }
@@ -24,6 +27,10 @@ button {
     cursor: pointer;
 }
 button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
+#live { display: inline-flex; align-items: center; gap: .4rem; margin-inline-start: auto; font-size: .8rem; }
+#live::before { content: ""; width: .6rem; height: .6rem; border-radius: 50%; background: #8a94a6; }
+#live[data-live="on"]::before { background: #2e8b57; }
+#live[data-live="off"]::after { content: "reconnecting"; color: #8a94a6; }
 #top-bar {
     display: flex;
     align-items: center;
@@ -84,7 +91,9 @@ main {
     overflow-wrap: anywhere;
 }
 table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: .65rem; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+th, td { text-align: left; padding: .45rem .55rem; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+/* A heading is one line: it is never broken inside a word. */
+th { white-space: nowrap; overflow-wrap: normal; }
 dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: .35rem .75rem; }
 dt { font-weight: 650; }
 dd { margin: 0; overflow-wrap: anywhere; }
@@ -115,7 +124,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
     td:last-child { border-bottom: 0; }
 }
 @media (prefers-color-scheme: dark) {
-    :root { --background: #101723; --surface: #192334; --text: #e7edf5; --border: #435069; --accent: #94beff; }
+    :root { --background: #101723; --surface: #192334; --text: #e7edf5; --border: #435069; --accent: #94beff; --level-error: #ff8a80; --level-warn: #ffc857; --level-debug: #9aa7bd; }
 }
 
 /* A bus message is free text: it wraps instead of widening the page. */
@@ -123,3 +132,26 @@ dd { margin: 0; overflow-wrap: anywhere; }
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
+
+/* The level of a daemon log row is shown by its colour. */
+#log-rows tr[data-level="error"] td:nth-child(2) { color: var(--level-error); font-weight: 650; }
+#log-rows tr[data-level="warn"] td:nth-child(2) { color: var(--level-warn); font-weight: 650; }
+#log-rows tr[data-level="debug"] td:nth-child(2) { color: var(--level-debug); }
+#log-rows .log-count { font-weight: 650; }
+#log-filter { display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: 1rem; }
+#log-filter label { display: flex; align-items: center; gap: .5rem; }
+/* In the table the short columns keep their words; only the message wraps anywhere, and the IDs break at their hyphens. */
+@media (min-width: 641px) {
+    #log-rows td:not(:last-child) { overflow-wrap: normal; }
+    #log-rows td:nth-child(-n+4), #log-rows th { white-space: nowrap; }
+    #log-rows td:last-child { min-width: 18rem; }
+    #log-rows { overflow-x: auto; }
+}
+
+/* What a model runs (a command, a tool call) and what it answered are code, not prose. */
+#current-actions [data-last],
+#current-actions [data-result] {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .92em;
+}
+#current-actions [data-last] { background: var(--background); border-radius: .25rem; padding: 0 .25rem; }

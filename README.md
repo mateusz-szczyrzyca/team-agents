@@ -142,6 +142,15 @@ agent answer <task>                              # answer an agent's questions
 agent log --team <team>                          # what a team did, step by step
 ```
 
+`agent status --running` shows teams with open rounds or running tasks, marking a running task outside every open round:
+
+```text
+team-20261125-011514-bb2p  team-agents  autopilot  0 pending, 1 in progress, 0 in review, 0 approved, 0 done  "Repair the parser"
+  no open round
+  task-20261125-011514-t9vs  member  deepinfra-deepseek-v4-pro  running, last activity 2026-11-25 08:11:02, outside an open round
+  tasks: 1 running
+```
+
 [`docs/task-list.md`](docs/task-list.md) describes the form of a task list.
 
 ## Roadmap

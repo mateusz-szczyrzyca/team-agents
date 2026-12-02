@@ -9,11 +9,36 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.207.0 · agent-core 0.197.0 · agent-runtime 0.162.0 — 02.12.2026 — PR #514
+## agent 0.207.0 · agent-core 0.197.0 · agent-runtime 0.163.0 — 02.12.2026 — PR #TBD
 
 ### New features
 - [agent] [agent-core] [agent-runtime] Nothing runs that `agent status --running` does not show: the daemon starts no run of a task that is in no open round, and stops one that goes on after its round closed. The coordinator is the exception. The task becomes `stopped`, its work stays on its branch, you get one notification, and the log has one `run_outside_round` record with the task, team, agent, rounds and `start` or `running`.
 - [agent] [agent-core] `agent resume` of a task that was stopped for having no open round stops it again at once and says so: `task task-20261125-011514-t9vs has no open round: it was stopped again`. The daemon answers this resume with a new reply kind, `resumed_outside_round`; every other resume is answered as before.
+
+### Bug fixes
+- [agent] `agent status --running` shows teams with running tasks even without an open round. It prints `no open round` for such a team and marks each running task outside all open rounds with `, outside an open round`.
+
+## agent-runtime 0.162.0 · agent-web 0.120.0 — 02.12.2026 — PR #516
+
+### New features
+- [agent-runtime] [agent-web] The daemon logs page (`/demon-logs`) shows the daemon's log records, newest first, 200 a page: `/demon-logs?level=warn&q=bus` keeps warnings and errors that contain `bus`, and `Older` goes to the page before. A repeated record shows `×3`, the level has a colour, the team and the task are links, and the newest page refreshes by itself every 2 s. Until now the page was a placeholder.
+- [agent-web] The dashboard refreshes by itself: when `state.json` changes, the current teams and the questions show the change within a few seconds, and the live blocks reload every 2 seconds, without a reload of the page.
+- [agent-web] A dot in the top bar shows the live connection: green when the page is connected, grey with `reconnecting` while it is not.
+
+### Enhancements
+- [agent-web] Stopping the dashboard server no longer waits for connected browsers: the open live streams end first, and a browser that has stopped reading holds the shutdown for at most 5 seconds, after which its connection is closed.
+- [agent-web] The dashboard now writes its warnings to standard error, where the service manager keeps them; for example `state.json changes are not seen` when the file watch cannot start (the pages then refresh on their ticks only); the warning names the system's reason, such as `Permission denied`.
+
+## agent-web 0.119.0 — 02.12.2026 — PR #514
+
+### New features
+- [agent-web] The info page lists each worktree of a repository with its size, largest first, with their count and total.
+- [agent-web] A team's page shows the current model actions of that team.
+- [agent-web] On the worktrees page a branch that is on GitHub links to its comparison with `main`.
+
+### Enhancements
+- [agent-web] Sizes on the worktrees and info pages are shown as `KiB`, `MiB` or `GiB` instead of raw bytes.
+- [agent-web] Smaller text (14 px), table headings on one line, and the model actions in a monospace font.
 
 ## agent 0.206.0 · agent-core 0.196.0 — 02.12.2026 — PR #513
 

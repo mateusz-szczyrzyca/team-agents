@@ -68,9 +68,18 @@ async function main() {
             id: index + 1, ts: '2026-11-20 10:00:00', from: 'ann-claude-1', to: `team:${team}`, team, kind: 'chat',
             text: `${'a long message '.repeat(50)}${'unbroken'.repeat(60)}`,
         })).join('\n') + '\n');
-        // An empty SQLite file is a valid empty database; item 1.2 has no history readers.
-        await writeFile(join(directory, 'history.db'), '');
-        const server = start(resolve('target/debug/agent-web'), ['serve'], {
+        // The history of the fixture: the schema the repository pins and three records of the daemon log, one with a long
+        // unbroken message that /demon-logs must wrap.
+        const { DatabaseSync } = await import('node:sqlite');
+        const history = new DatabaseSync(join(directory, 'history.db'));
+        // The dump lists the shadow tables of the full-text index, which the virtual table creates itself.
+        history.exec((await readFile(resolve('docs/history.schema.sql'), 'utf8')).split('\n').filter(line => !line.startsWith("CREATE TABLE 'history_search_")).join('\n'));
+        const insertLog = history.prepare("INSERT INTO daemon_logs (id, first_at, at, level, module, event, team, task, message, fields, count, cut) VALUES (?, ?, ?, ?, 'agent::daemon', ?, ?, ?, ?, '{}', ?, '')");
+        insertLog.run(1, '2026-11-20T10:00:00Z', '2026-11-20T10:00:00Z', 'info', 'daemon_started', null, null, 'the daemon started', 1);
+        insertLog.run(2, '2026-11-20T10:01:00Z', '2026-11-20T10:03:00Z', 'warn', 'bus_down', fixtureTeams[0], null, 'the bus is down', 3);
+        insertLog.run(3, '2026-11-20T10:04:00Z', '2026-11-20T10:04:00Z', 'error', 'state_save_failed', null, null, `${'a long message '.repeat(40)}${'unbroken'.repeat(60)}`, 1);
+        history.close();
+        let server = start(resolve('target/debug/agent-web'), ['serve'], {
             env: { ...process.env, AGENTS_HOME: directory },
         });
         await until(async () => {
@@ -179,6 +188,13 @@ async function main() {
             await check(`layout-content-in-viewport ${name}`, async () => {
                 assert(await evaluate(`(() => { const main=document.querySelector('main').getBoundingClientRect(); const edge=document.querySelector('${touch ? '#top-bar' : '#menu'}').getBoundingClientRect(); return main.top < innerHeight && ${touch ? 'edge.top === 0' : 'edge.left === 0'}; })()`), 'hidden sprite occupies layout space');
             });
+            await check(`demon-logs-rows ${name}`, async () => {
+                await navigate('/demon-logs');
+                const rows = await evaluate(`[...document.querySelectorAll('#log-rows tr[data-id]')].map(row => row.dataset.id + ':' + row.dataset.level + ':' + (row.getBoundingClientRect().height > 0))`);
+                assert(rows.length >= 1, 'the page shows no row of the fixture history');
+                assert(rows.join(',') === '3:error:true,2:warn:true,1:info:true', `unexpected rows ${rows}`);
+                await navigate('/');
+            });
             if (name === 'phone-portrait') {
                 await check('phone-hamburger-opens', async () => {
                     assert(await evaluate("Boolean(document.querySelector('#menu-toggle'))"), 'hamburger missing');
@@ -256,6 +272,22 @@ async function main() {
         await check('phone-tables-become-cards', async () => {
             await evaluate(`document.querySelector('main').innerHTML='<table><thead><tr><th>Name</th></tr></thead><tbody><tr><td data-label="Name">Example</td></tr></tbody></table>'`);
             assert(await evaluate(`getComputedStyle(document.querySelector('tbody tr')).display === 'block' && getComputedStyle(document.querySelector('td'), '::before').content.includes('Name')`), 'table rows or labels are not cards');
+        });
+        // The live checks need the vendored scripts back: the block above ends with this call.
+        await send('Network.setBlockedURLs', { urls: [] });
+        await check('live-dot-green', async () => {
+            await navigate('/');
+            await until(() => evaluate(`document.getElementById('live')?.dataset.live === 'on'`), 5000);
+        });
+        await check('live-reconnects', async () => {
+            // The server stops and starts again on the same port: the dot goes grey, then green again.
+            server.child.kill('SIGTERM');
+            await server.done;
+            await until(() => evaluate(`document.getElementById('live')?.dataset.live === 'off'`), 5000);
+            server = start(resolve('target/debug/agent-web'), ['serve'], {
+                env: { ...process.env, AGENTS_HOME: directory },
+            });
+            await until(() => evaluate(`document.getElementById('live')?.dataset.live === 'on'`), 10000);
         });
         await check('no-browser-exceptions', async () => assert(browserErrors.length === 0, browserErrors.join('; ')));
     } catch (error) {

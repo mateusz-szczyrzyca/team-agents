@@ -236,3 +236,51 @@ async fn wait_until_listening(address: std::net::SocketAddr) -> bool {
     }
     false
 }
+
+#[tokio::test]
+async fn the_server_ends_within_its_grace_when_a_client_does_not_read_its_responses() {
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::store::Home;
+    use tokio::io::AsyncWriteExt;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root: AbsolutePath = directory.path().to_str().unwrap().parse().unwrap();
+    let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = probe.local_addr().unwrap();
+    drop(probe);
+    std::fs::write(
+        directory.path().join("agents.toml"),
+        format!("[web]\nlisten = \"{address}\"\n"),
+    )
+    .unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        serve_until_within(
+            &Home::new(&root),
+            async move {
+                stopped.await.unwrap();
+            },
+            std::time::Duration::from_millis(200),
+        )
+        .await
+    });
+    assert!(wait_until_listening(address).await);
+    // A small receive buffer and many pipelined requests for a large file: the server's send queue fills, its write
+    // waits for a client that never reads, and a graceful shutdown that waits for that write would never end.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(2048).unwrap();
+    let client = socket.connect(address).await.unwrap();
+    let (_unread, mut sending) = client.into_split();
+    let requests = "GET /static/htmx.min.js HTTP/1.1\r\nHost: dashboard\r\n\r\n".repeat(600);
+    let sender = tokio::spawn(async move { sending.write_all(requests.as_bytes()).await });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+    stop.send(()).unwrap();
+
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(3), server).await;
+    sender.abort();
+    let result = ended
+        .expect("the server must end within its grace although a client does not read")
+        .unwrap();
+    assert!(matches!(result, Ok(())));
+}

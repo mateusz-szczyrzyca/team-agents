@@ -346,7 +346,7 @@ agent run <agent> "task"              a solo task on the repository the current 
 agent run <agents...> -f tasks.md     a team: one agent is a task of its own, more are a team
           [--coordinator NAME] [--short-desc TEXT] [--no-merge] [--allow-unpushed-base]
 agent status [--running] [--task]     the teams, their rounds, their tasks and a count of their tasks;
-                                      --running: only rounds that go on, with the workers that served them;
+                                      --running: teams with open rounds or running tasks, with the workers that served them;
                                       --task: every task with its plan, the parts of a split and the shares of each item
 agent status <team|task|round>        one team, task or round; a task ends with the context of its last run
 agent status --accounts               the paused accounts and the rate-limit readings
@@ -401,6 +401,13 @@ It runs independently of the daemon and never writes in the home or uses the dae
 For a user service, copy `config/systemd/agent-web.service` beside the daemon's unit, edit its binary path
 and `AGENTS_HOME`, then enable it with `systemctl --user enable --now agent-web`.
 
+The pages refresh by themselves, without a reload: a change of `state.json` shows within 1–3 s, and the live blocks
+reload at least every 2 s. The dot at the top of each page is green while the live connection (`/events`) is open;
+it is grey and reads `reconnecting` while the connection is down, and the browser reconnects by itself. If the
+watch of `state.json` cannot start, the dashboard writes one warning to its standard error (`journalctl --user -u
+agent-web`), with the system's reason, and the pages refresh on the 2 s ticks only. When the service is stopped,
+it waits at most 5 seconds for open connections, then closes them.
+
 **This first version has no login check.** Every request is answered; `[web] allowed_logins` is reserved
 for a later version and does not restrict access. Only expose it to people who may read the dashboard.
 
@@ -420,11 +427,13 @@ A file is answered when its last line is the `**ANSWERED**` marker the daemon re
 is over the size limit is shown as unreadable, and the state decides its status. The Questions entry of the menu
 has a red badge with the number of unanswered files; it is hidden at zero and is read when a page loads; it will reload on each state change when the live stream of a later item exists.
 `/worktrees` lists every worktree: each directory under `AGENTS_HOME/worktrees/` and each worktree the state names. A row gives
-the path, the task (`/task/<id>`), the agent (`/model/<name>`), the team, the branch checked out, the time of the last commit,
+the path, the task (`/task/<id>`), the agent (`/model/<name>`), the team, the branch checked out (a link to GitHub's
+comparison of the branch with `main` when the repository's origin is on GitHub and has the branch, as the checkout last
+fetched it), the time of the last commit,
 the time of the newest file change, the size on disk, and whether the task is closed. A directory that no task names is
 marked `orphan`; a named worktree with no directory says `not on disk`. Running tasks come first, then the newest activity.
 Sizes and times are measured in the background, one worktree after another, at most every five minutes, and kept in
-memory: the page shows the cached size and how long ago it was measured, `measuring` until the first measurement is
+memory: the page shows the cached size (in `B`, `KiB`, `MiB`, `GiB` or `TiB`, one decimal) and how long ago it was measured, `measuring` until the first measurement is
 there, and the kind of failure (`cannot be measured: git took too long`, with no path) when one fails. A file that
 disappears while a tree is measured is not counted. The branch is `detached` for a checked-out commit, `none` for a
 directory that is no checkout and `unreadable: <reason>` when its `HEAD` cannot be read. The page reads the
@@ -443,6 +452,17 @@ of `AGENTS_HOME` (a symbolic link is followed) is measured in the background at 
 worktree's, and says `measuring` until the first measurement is there. The block reloads on every `sse:tick`. The page reads `/proc` and never writes in the home.
 The other lists arrive in later items, and so do live views.
 
+The daemon logs page (`/demon-logs`) shows the records of the daemon's own log in `history.db`, newest first, 200 a page. Each
+row gives the time, the level (by its colour), the module, the event, the team (a link to `/team/<id>`), the task (a link to
+`/task/<id>`) and the message; a record that was repeated shows `×N`. The filter above the table has a level
+(`?level=warn` for warnings and errors, `info` for information and above, which is the default, `all` for every level
+including `debug`) and a text (`?q=<text>`) that a record must contain in its message, event, module, team or task, without
+regard to the case of ASCII letters; `%`, `_` and `\` in it stand for themselves, and a text is cut at 200 characters. The
+filter and the page are cut by SQL, so the history is never read as a whole. When a page is full, `Older` links to the next
+one (`?before=<smallest id shown>`, with the same filter). The newest page reloads its table on every `sse:tick`, so new
+records appear at the top; a page of older records is static. `/fragment/demon-logs` is the table alone. A history that
+cannot be read gives one line, `history unavailable: <reason>`, with status 503; a home with no history yet shows no rows.
+
 The bus logs page (`/bus-logs`) lists the messages of the bus of every team that is not closed, and the agentbus log records (`logs/agentbus.jsonl`), newest first, 200 a page with `?page=<n>` for the older ones. A message is listed under its team; a team filter (`?team=<id>`) keeps only one team, and a log record of no team is listed only without a filter. The page reads `bus/messages.jsonl` and the log copy-read, without the bus lock and without writing. Times are shown in the machine's zone; a team links to `/team/<id>` and a member of the team to `/model/<name>`. Only the last 8 MiB of each file is read, so the page stays fast as the files grow; older entries are not reachable. A file that cannot be read, or a line that cannot be decoded, is one error line above the lists; the page itself still answers 200.
 
 The info page (`/info`) shows the versions of the four crates of this build (`agent-web`, `agent-core`, `agent-runtime`
@@ -451,8 +471,10 @@ daemon is not shown: the daemon writes it to neither `state.json` nor `history.d
 read (its configuration, its origin or its branches) is one line in its entry, and the other repositories are still
 shown; all repositories are asked of GitHub at the same time. Below them is every repository whose worktrees are in
 `worktrees/`, one entry per directory there: its path, the size of its `.git`
-directory (measured in the background at most every five minutes, `measuring` until the first measurement is there) and
-its local branches, the newest last commit first. For each repository the page asks GitHub, with the token of
+directory (measured in the background at most every five minutes, `measuring` until the first measurement is there), its
+worktrees (`worktrees/<repo>/<task>`: how many, their total size, and each one with its size, the largest first; the
+sizes are the ones the worktrees page measures, so a tree is measured once for both pages, and a worktree not measured
+yet is named and left out of the total) and its local branches, the newest last commit first. For each repository the page asks GitHub, with the token of
 `secrets.toml` and the API address of `agents.toml`, for its branches and its open pull requests. The answer is kept for
 one minute per repository, so a reload within the minute asks nothing. Without a token, with an API address that is not
 usable, or when GitHub does not answer, one line says so for that repository and the page still answers 200. The page
@@ -490,7 +512,8 @@ Each member links to its model page (`/model/<name>`), the open round to `/round
 closed teams last; inside each group the team whose busiest member runs, asks, waits or is paused comes first, then
 the newest. The times are in the machine's zone: a moment of today is shown as its clock (`HH:MM:SS`), any other
 moment in full (`YYYY-MM-DD HH:MM:SS`).
-`/team/<id>` shows one team: its coordinator, members and workers with their roles, tasks and states, its
+`/team/<id>` shows one team, with the current model actions of that team below it (the block of the start page,
+refreshed from `/fragment/current-actions?team=<id>`; a team the state does not hold is 404 there): its coordinator, members and workers with their roles, tasks and states, its
 reviewers, with each person’s first unfinished task plan step when available. Plans are bounded reads of each task’s
 worktree `.agent/plan.md`; missing, unreadable or invalid plans leave that cell empty. The item table shows every item
 of the task list with its status, description and pull request (`PR #<n>`), and its rounds with
@@ -1102,7 +1125,7 @@ How the human answers the agents and steers a task or a team, through the daemon
 | `agent say <task\|team> words…` | a message to the agent or the team, which reads it at its next look at the bus; a word to a task reaches the agent's session in that task's team only. A waiting task is woken for it, a solo task too |
 | `agent status` | the short view: every team with its rounds, a line for each of its tasks with what it does, and a count of all its tasks, by what they do (`tasks: 1 running, 1 waiting, 1 with questions; questions number 1 wait for answers (claude-1, task-…)`). The tasks listed are the team's coordinator, members, workers and reviewers (a solo task too), whatever their status; a reviewer whose review is over is listed with when it finished. The plans of the tasks and the parts of a split are not listed; a question that waits for the human is named with its number. When workers are configured, a `pool:` section shows each worker, whom it serves (team or task, step) or that it is free |
 | `agent status --task` | as `agent status`, with the lines of all the tasks, their plans, the parts of a split and the shares of each item, as `agent status` printed them before 0.58.0. Refused with a team, a task or a round, which already show their tasks, and with `--investigators`. Under the parts, one line per share of the team, in the order the shares were opened: `    share 1.1#2  given to claude-haiku 14:10 (reminded)`. The states are `waiting since 14:00`, `given to <member> 14:10`, with `(reminded)` once the member has had its reminder, `answered by <member> 14:40`, `returned 15:10 (not answered)` (or `(no free member)`, `(member gone)`) when the share went back to the holder, and `dropped 15:00` when its item left the phases in which a share is given out. The share IDs are described under [Shares of an item](#shares-of-an-item). The shares come in protocol 11 status replies: a client that negotiated protocol 10 or less gets the status without them, and a daemon older than this version gives none, so the lines are then absent |
-| `agent status --running` | only the teams that have a round that goes on, with those rounds: what is being worked on now and who works on it. The short view as `agent status`; the parts of an item whose every part merged are left out, its work being over. Under each team, before its count of tasks, a line for every request of its tasks that a worker took, in the columns of the tasks' lines: `  task-20261125-075745-w8vj  worker       glm-1  step 6.1  accepted, 2026-11-25 08:57–08:59` — the worker's task (`agent log --task` takes it; its runs are in `tasks/<task>/runs/`; `no task yet` before the request was given one), the role `worker`, the worker and the step in the column of the agents (a worker with its step wider than every agent widens that column for the whole list), what became of the result (`accepted`, `accepted after correction`, `rejected`, `not rated yet`, `working`, `queued`, `failed`, `unclear, asked back`), then when the worker's runs started and ended (`since …` while it works, `not started` before). Its `pool:` section names only the busy workers of teams not listed; a free worker is not shown. `agent status`, `swap`, `renew`, `stop`, `pause`, `say` and `resume` given a worker's task while its request is served refuse with "<task> is a worker's task (request H1 of <member>): see `agent status --running`" (exit code as for a task that does not exist) |
+| `agent status --running` | teams with an open round or a running task, with open rounds only; a team without one says `no open round` and lists its running tasks. A running task outside every open round ends with `, outside an open round`. The short view as `agent status`; the parts of an item whose every part merged are left out, its work being over. Under each team, before its count of tasks, a line for every request of its tasks that a worker took, in the columns of the tasks' lines: `  task-20261125-075745-w8vj  worker       glm-1  step 6.1  accepted, 2026-11-25 08:57–08:59` — the worker's task (`agent log --task` takes it; its runs are in `tasks/<task>/runs/`; `no task yet` before the request was given one), the role `worker`, the worker and the step in the column of the agents (a worker with its step wider than every agent widens that column for the whole list), what became of the result (`accepted`, `accepted after correction`, `rejected`, `not rated yet`, `working`, `queued`, `failed`, `unclear, asked back`), then when the worker's runs started and ended (`since …` while it works, `not started` before). Its `pool:` section names only the busy workers of teams not listed; a free worker is not shown. `agent status`, `swap`, `renew`, `stop`, `pause`, `say` and `resume` given a worker's task while its request is served refuse with "<task> is a worker's task (request H1 of <member>): see `agent status --running`" (exit code as for a task that does not exist) |
 | `agent status --running --task` | as `agent status --running`, with all the tasks, their plans and the parts |
 | `agent status <team>`, `<task>`, `<round>` | the team or task with its tasks, or the round as before |
 | `agent status --investigators` | what each configured investigator is doing: its last two activities in the teams that are not closed (no versions line) |
@@ -1343,7 +1366,22 @@ team-20261111-153000-t5m8  team-agents  autopilot  1 pending, 1 in progress, 0 i
   tasks: 2 running, 1 waiting, 1 with questions, 2 done; questions number 2 wait for answers (claude-1, task-20261111-153002-k3x9)
 ```
 
-Every task of the team has a line, whatever its status: a reviewer is listed after its review as it is while it works,
+`agent status --running` keeps a team with an open round or any running task. A team without an open round shows
+`no open round`, only its running tasks, then its task count:
+
+```text
+team-20261125-011514-bb2p  team-agents  autopilot  0 pending, 1 in progress, 0 in review, 0 approved, 0 done  "Repair the parser"
+  no open round
+  task-20261125-011514-t9vs  member  deepinfra-deepseek-v4-pro  running, last activity 2026-11-25 08:11:02, outside an open round
+  tasks: 1 running
+```
+
+A running task outside every open round has `, outside an open round` appended, also in a team that has an open
+round. Tasks whose runs name an open round and holders of a given share of its item belong to that round.
+This changes only the text view; existing state, history, task files and JSON status replies keep their formats.
+
+In the full team list, and in the running view for teams with open rounds, every task has a line, whatever its
+status: a reviewer is listed after its review as it is while it works,
 with when its review finished, or how it stopped or failed. `--task` lists every task, and under each its plan
 (`[x] 1.1 …`), and the parts of a split.
 

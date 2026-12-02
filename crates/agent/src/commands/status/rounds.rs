@@ -4,14 +4,14 @@
 //! Where the work is comes from two places: the daemon shows the round (its item, its pull request, its reviews and the
 //! runs of its reviewers), and the history says whether a draft pull request is open, which the state does not keep.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use agent_core::history::Record;
-use agent_core::ids::RoundId;
+use agent_core::ids::{RoundId, TaskId};
 use agent_core::local_time::Zone;
 use agent_core::protocol::TeamSummary;
 use agent_core::round_work::{DraftPull, RoundWork, draft_pull, round_work};
-use agent_core::state::{Round, RoundLife};
+use agent_core::state::{Round, RoundLife, ShareState};
 use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
 use agent_runtime::store::Home;
@@ -34,6 +34,8 @@ mod tests;
 /// What the status says of the rounds of one answer of the daemon.
 #[derive(Debug)]
 pub(super) struct Told {
+    /// Tasks named by open rounds or holding given shares of their items.
+    tasks: HashSet<TaskId>,
     /// What can advance each idle open round.
     waiting: HashMap<RoundId, String>,
     /// Where the work of each round that goes on is.
@@ -47,6 +49,11 @@ pub(super) struct Told {
 }
 
 impl Told {
+    /// Whether an open round names `task`, including through a given share of its item.
+    pub(super) fn contains(&self, task: &TaskId) -> bool {
+        self.tasks.contains(task)
+    }
+
     /// What follows the line of `round`.
     pub(super) fn of(&self, round: &Round) -> String {
         let mut suffix = suffix(round, self.works.get(round.id()).copied(), self.zone);
@@ -118,6 +125,7 @@ pub(super) async fn told(
     teams: &[TeamSummary],
 ) -> Result<Told, StatusError> {
     let mut told = Told {
+        tasks: given_tasks(teams),
         waiting: HashMap::new(),
         works: HashMap::new(),
         opinions: HashMap::new(),
@@ -131,6 +139,7 @@ pub(super) async fn told(
     let mut drafts: Option<Drafts> = None;
     for round in going {
         let detail = round_detail(connection, round.id().clone()).await?;
+        told.tasks.extend(detail.tasks.iter().map(|task| task.task.clone()));
         if let Some(waiting) = &detail.waiting {
             told.waiting.insert(round.id().clone(), waiting.clone());
         }
@@ -148,6 +157,27 @@ pub(super) async fn told(
         }
     }
     Ok(told)
+}
+
+/// Tasks holding given shares of items that have an open round in their team.
+fn given_tasks(teams: &[TeamSummary]) -> HashSet<TaskId> {
+    let mut tasks = HashSet::new();
+    for team in teams {
+        let items: HashSet<_> = team
+            .rounds
+            .iter()
+            .filter(|round| *round.life() == RoundLife::Open)
+            .filter_map(Round::item)
+            .collect();
+        for share in &team.shares {
+            if items.contains(&share.id().item())
+                && let ShareState::Given { task, .. } = share.state()
+            {
+                tasks.insert(task.clone());
+            }
+        }
+    }
+    tasks
 }
 
 /// What follows the line of `round`: where its work is, when it started in the local time `zone` gives and, for a
