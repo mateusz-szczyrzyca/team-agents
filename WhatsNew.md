@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.198.0 — 02.12.2026 — PR #521
+
+### Enhancements
+- [agent-core] A team member whose work runs into tests it may not change now asks you at the first run that shows it, with the failing tests, instead of measuring the conflict until its round runs out of time.
+
 ## agent 0.208.0 · agent-core 0.197.0 · agent-runtime 0.163.0 — 02.12.2026 — PR #522
 
 ### New features
