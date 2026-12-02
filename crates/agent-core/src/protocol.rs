@@ -22,6 +22,10 @@ mod swap_tests;
 #[path = "protocol/shares_tests.rs"]
 mod shares_tests;
 
+#[cfg(test)]
+#[path = "protocol/outside_round_tests.rs"]
+mod outside_round_tests;
+
 use std::fmt;
 
 use serde::de::DeserializeOwned;
