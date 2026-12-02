@@ -487,7 +487,7 @@ fn the_page_shows_branch_times_age_and_the_marks_of_each_state() {
         "the last change is shown: {done}"
     );
     assert!(
-        done.contains("4096 bytes, measured 30 s ago"),
+        done.contains("4.0 KiB, measured 30 s ago"),
         "the size and its age: {done}"
     );
     assert!(row_of(&page, "task-20261111-100002-wait").contains("measuring"));
