@@ -105,3 +105,12 @@ fn only_the_newest_run_counts() {
 
     assert_eq!(lines(&home, &task), "");
 }
+
+#[test]
+fn a_history_that_cannot_be_read_gives_no_line_because_no_note_is_known() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = home_in(&dir);
+    fs::write(home.history_file(), "this is not a database").unwrap();
+
+    assert_eq!(lines(&home, &task()), "");
+}
