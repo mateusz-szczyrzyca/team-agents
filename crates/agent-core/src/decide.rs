@@ -54,6 +54,7 @@ pub mod slot;
 pub mod split;
 pub mod stuck;
 pub mod team;
+pub mod visible;
 
 pub mod wait;
 pub mod worker_result;
