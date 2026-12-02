@@ -412,9 +412,12 @@ Every `POST` request must carry a `Tailscale-User-Login` header (set by `tailsca
 that is listed in `[web] allowed_logins` and an `Origin` header that matches the request's `Host`.
 A request without a header or with a login not listed answers `403 login <login> may not answer`
 (or `403 no Tailscale login`); with an empty list, `403 answering is off: [web] allowed_logins is empty`;
-and with another origin, `403 wrong origin`. `GET` requests are not checked.
+and with another origin, `403 wrong origin`. `GET` requests are not checked; the menu shows
+`signed in as <login>` when the header names an allowed login, else nothing.
 The dashboard answers only through the daemon's socket, never by writing a file in `AGENTS_HOME`.
-Expose it behind `tailscale serve https://` so that Tailscale sets the header, as no other proxy does.
+Expose it behind `tailscale serve https://` so that Tailscale sets the header, as no other proxy does:
+`tailscale serve --bg https://localhost:<listen-port>` (replace `<listen-port>` with the port configured in
+`[web] listen`).
 
 The start page shows current teams and the menu: Dashboard, Teams, Tasks, Rounds, Models,
 Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
