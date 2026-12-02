@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.210.0 — 02.12.2026 — PR #526
+
+### Bug fixes
+- [agent] A team member that reported its item done and then slept again after a message is no longer taken for stuck: it is not woken, its lead is not told and you get no "stuck" notice while the lead takes its work in. A member whose work the lead sends back is still watched as before.
+
 ## agent-web 0.121.0 — 02.12.2026 — PR #524
 
 ### New features
