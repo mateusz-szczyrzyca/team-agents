@@ -232,6 +232,58 @@ fn query(table: &'static str) -> impl Fn(rusqlite::Error) -> ReadError {
     move |source| ReadError::Query { table, source }
 }
 
+/// The statement and the values of one page of the daemon log. Only fixed fragments enter the SQL text; every value
+/// the caller chose is bound.
+fn page_sql(wanted: &LogPageQuery) -> (String, Vec<rusqlite::types::Value>) {
+    use rusqlite::types::Value;
+    let mut predicates = vec![
+        match wanted.min_level {
+            MinLevel::Warn => "level IN ('warn', 'error')",
+            MinLevel::Info => "level IN ('info', 'warn', 'error')",
+            MinLevel::All => "level IN ('debug', 'info', 'warn', 'error')",
+        }
+        .to_owned(),
+    ];
+    let mut values = Vec::new();
+    if let Some(before) = wanted.before {
+        values.push(Value::Integer(before));
+        predicates.push(format!("id < ?{}", values.len()));
+    }
+    if let Some(text) = &wanted.text {
+        values.push(Value::Text(like_pattern(text)));
+        let n = values.len();
+        let columns = ["message", "event", "module", "team", "task"];
+        let any = columns
+            .iter()
+            .map(|column| format!("{column} LIKE ?{n} ESCAPE '\\'"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        predicates.push(format!("({any})"));
+    }
+    values.push(Value::Integer(i64::from(wanted.limit)));
+    let sql = format!(
+        "SELECT id, first_at, at, level, module, event, team, task, run, message, fields, count, cut \
+         FROM daemon_logs WHERE {} ORDER BY id DESC LIMIT ?{}",
+        predicates.join(" AND "),
+        values.len()
+    );
+    (sql, values)
+}
+
+/// The `LIKE` pattern that matches `text` anywhere, with `%`, `_` and `\` standing for themselves.
+fn like_pattern(text: &str) -> String {
+    let mut pattern = String::with_capacity(text.len() + 2);
+    pattern.push('%');
+    for character in text.chars() {
+        if matches!(character, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern.push('%');
+    pattern
+}
+
 /// A count as the `u32` a record holds.
 fn count(row: &Row_, column: &'static str, value: i64) -> Result<u32, ReadError> {
     row.value(column, u32::try_from(value))
@@ -379,14 +431,27 @@ impl Reader {
         )
     }
 
-    /// One page of `daemon_logs`, newest first (`id DESC`), cut in SQL by `query`: it never reads the rows it does not
+    /// One page of `daemon_logs`, newest first (`id DESC`), cut in SQL by `wanted`: it never reads the rows it does not
     /// return. Databases before version 4 have no log and give an empty list.
     ///
     /// # Errors
     /// [`ReadError`] if a row or the database cannot be read.
-    pub fn daemon_logs_page(&self, query: &LogPageQuery) -> Result<Vec<LogEntry>, ReadError> {
-        let _ = query;
-        Ok(Vec::new())
+    pub fn daemon_logs_page(&self, wanted: &LogPageQuery) -> Result<Vec<LogEntry>, ReadError> {
+        let table = "daemon_logs";
+        let snapshot = self.snapshot(table)?;
+        if version_of(&snapshot).map_err(query(table))? < DAEMON_LOGS_VERSION {
+            return Ok(Vec::new());
+        }
+        let (sql, values) = page_sql(wanted);
+        let mut statement = snapshot.prepare(&sql).map_err(query(table))?;
+        let mut rows = statement
+            .query(rusqlite::params_from_iter(values))
+            .map_err(query(table))?;
+        let mut entries = Vec::new();
+        while let Some(row) = rows.next().map_err(query(table))? {
+            entries.push(decode_daemon_log(&snapshot, row)?);
+        }
+        Ok(entries)
     }
 
     /// The entries of `daemon_logs` for `team`, in write order (`id ASC`).
