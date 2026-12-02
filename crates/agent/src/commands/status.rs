@@ -1740,6 +1740,7 @@ const NO_TEAMS: &str = "no teams\n";
 const NO_OPEN_ROUNDS: &str = "no team has an open round\n";
 
 mod accounts;
+mod guard;
 mod investigators;
 mod members;
 pub(crate) mod pool;
