@@ -454,3 +454,7 @@ impl Connection {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "client/resume_tests.rs"]
+mod resume_tests;
