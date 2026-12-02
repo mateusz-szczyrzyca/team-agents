@@ -984,6 +984,15 @@ async fn an_answer_file_over_the_byte_limit_is_asked_again_and_the_share_stays_g
     answer_file_is_asked_again(Some(vec![b'x'; agent_core::questions::MAX_QUESTIONS_BYTES + 1])).await;
 }
 
+/// 96 KiB, the longest answer file of a share: the bus takes the answer as one command argument, and Linux refuses one
+/// over 128 KiB (question 2 of the shares task).
+const SHARE_ANSWER_LIMIT: usize = 96 * 1024;
+
+#[tokio::test]
+async fn an_answer_file_one_byte_over_the_share_limit_is_asked_again_and_the_share_stays_given() {
+    answer_file_is_asked_again(Some(vec![b'x'; SHARE_ANSWER_LIMIT + 1])).await;
+}
+
 #[tokio::test]
 async fn an_answer_file_that_is_not_utf8_is_asked_again_and_the_share_stays_given() {
     answer_file_is_asked_again(Some(vec![b'o', b'k', 0xff, 0xfe])).await;
