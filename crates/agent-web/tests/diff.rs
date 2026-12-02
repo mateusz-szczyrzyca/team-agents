@@ -1,5 +1,6 @@
 //! The diff page: `GET /diff/<task>` shows the diff of a worktree against `main`.
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 use std::str::FromStr;
@@ -374,7 +375,10 @@ fn home_with_numbered_lines() -> Result<tempfile::TempDir, Box<dyn std::error::E
     git(&work, &["init", "-q", "-b", "main"])?;
     git(&work, &["commit", "-q", "--allow-empty", "-m", "Base"])?;
     git(&work, &["checkout", "-q", "-b", "agents/lines"])?;
-    let text: String = (0..NUMBERED_LINES).map(|line| format!("{line:0>99}\n")).collect();
+    let mut text = String::with_capacity(NUMBERED_LINES * 100);
+    for line in 0..NUMBERED_LINES {
+        writeln!(text, "{line:0>99}")?;
+    }
     std::fs::write(work.join("lines.txt"), text)?;
     git(&work, &["add", "lines.txt"])?;
     git(&work, &["commit", "-q", "-m", "Many lines"])?;
