@@ -459,9 +459,10 @@ impl Owner {
         let Ok(Reply::Applied { tasks }) = &reply else {
             return Ok(reply);
         };
+        let tasks = tasks.clone();
         // The rounds of the items the resumed tasks work on, per team: the other stopped items stay stopped.
         let mut scopes: Vec<(TeamId, Vec<ItemId>)> = Vec::new();
-        for task in tasks {
+        for task in &tasks {
             let found = self
                 .parts
                 .state
@@ -496,7 +497,11 @@ impl Owner {
                 self.publish_summary(now, &team);
             }
         }
-        Ok(reply)
+        let outside = self.stop_resumed_outside_rounds(&tasks).await?;
+        if outside.is_empty() {
+            return Ok(reply);
+        }
+        Ok(Ok(Reply::ResumedOutsideRound { tasks, outside }))
     }
 
     // ---- say ------------------------------------------------------------------------------------------------

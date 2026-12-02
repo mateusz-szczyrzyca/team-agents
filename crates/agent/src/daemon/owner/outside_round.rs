@@ -11,7 +11,7 @@ use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::state::{Round, ShareState, Team, Timestamp};
 use agent_core::status::TaskStatus;
 
-use super::{Owner, OwnerError};
+use super::{Owner, OwnerError, round_state};
 use crate::daemon::control::{Steer, Step, decide};
 
 /// When a run was found outside an open round.
@@ -154,6 +154,27 @@ impl Owner {
                 "cannot render the notice of a run outside an open round"
             ),
         }
+    }
+
+    /// Stops again the tasks of `resumed`, which a resume has just queued, that the human was told were stopped outside
+    /// an open round and still are in no open round, as their start would; the answer to the human names them. Any other
+    /// resumed task is left to its start, which looks at the rounds once the team's own look has settled them.
+    ///
+    /// # Errors
+    /// [`OwnerError`] as [`Owner::stop_outside_round`].
+    pub(super) async fn stop_resumed_outside_rounds(&mut self, resumed: &[TaskId]) -> Result<Vec<TaskId>, OwnerError> {
+        let mut outside = Vec::new();
+        for task in resumed {
+            if !self.outside_round_told.contains(task) || self.status_of(task)? != TaskStatus::Queued {
+                continue;
+            }
+            let rounds = round_state::rounds_for(&self.parts.state, task, None)?;
+            if self.run_permitted(task, &rounds)? == RunPermit::OutsideRound {
+                self.stop_outside_round(task, &rounds, When::Start).await?;
+                outside.push(task.clone());
+            }
+        }
+        Ok(outside)
     }
 
     /// Stops every run of `team` whose task is in no open round and is not the coordinator.

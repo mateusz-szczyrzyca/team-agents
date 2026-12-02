@@ -39,16 +39,22 @@ pub(super) async fn applied(
     print_reached(reply, verb, out)
 }
 
-/// Prints a line, started by `verb`, for each task the reply says the command reached.
+/// Prints a line, started by `verb`, for each task the reply says the command reached, then one for each task it says
+/// was stopped again because it has no open round.
 ///
 /// # Errors
 /// [`ControlError`].
 fn print_reached(reply: Reply, verb: &str, out: &mut impl Write) -> Result<(), ControlError> {
-    let Reply::Applied { tasks } = reply else {
-        return Err(unexpected(&reply));
+    let (tasks, outside) = match reply {
+        Reply::Applied { tasks } => (tasks, Vec::new()),
+        Reply::ResumedOutsideRound { tasks, outside } => (tasks, outside),
+        other => return Err(unexpected(&other)),
     };
     for task in tasks {
         writeln!(out, "{verb} {task}").map_err(ControlError::Output)?;
+    }
+    for task in outside {
+        writeln!(out, "task {task} has no open round: it was stopped again").map_err(ControlError::Output)?;
     }
     out.flush().map_err(ControlError::Output)
 }
