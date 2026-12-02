@@ -259,27 +259,14 @@ pub(crate) struct WorktreeView {
     pub(crate) task: String,
     /// The bytes it takes on disk, or why they are not known yet.
     pub(crate) size: GitSize,
-    /// The branch checked out in the worktree.
-    pub(crate) branch: Branch,
-    /// The GitHub comparison URL, when origin has the branch.
-    pub(crate) github_link: Option<String>,
+    /// What is checked out in the worktree, with the GitHub comparison URL of a branch that origin has.
+    pub(crate) head: WorktreeHead,
 }
 
 impl WorktreeView {
     /// The view of the worktree of `task`, `size` on disk, with `head` checked out.
     pub(crate) fn new(task: String, size: GitSize, head: WorktreeHead) -> Self {
-        let (branch, github_link) = match head {
-            WorktreeHead::OnBranch { name, compare } => (Branch::On(name), compare),
-            WorktreeHead::Detached => (Branch::Detached, None),
-            WorktreeHead::NotACheckout => (Branch::NotACheckout, None),
-            WorktreeHead::Unreadable(kind) => (Branch::Unreadable(kind), None),
-        };
-        Self {
-            task,
-            size,
-            branch,
-            github_link,
-        }
+        Self { task, size, head }
     }
 }
 
@@ -721,19 +708,25 @@ fn write_worktrees(html: &mut Html, worktrees: &[WorktreeView]) {
             .attr(&attr)
             .raw("\">");
         html.text(&format!("{} — {text}", view.task));
-        match &view.branch {
-            Branch::On(name) => {
+        match &view.head {
+            WorktreeHead::OnBranch { name, compare } => {
                 html.raw(" — ")
                     .text(name)
                     .raw(" <a href=\"/diff/")
                     .attr(&view.task)
                     .raw("\">diff</a>");
-                if let Some(url) = &view.github_link {
+                if let Some(url) = compare {
                     html.raw(" <a href=\"").attr(url).raw("\">GitHub</a>");
                 }
             }
-            Branch::Detached | Branch::NotACheckout | Branch::Unreadable(_) => {
-                html.text(&format!(" — {}", view.branch.text()));
+            WorktreeHead::Detached => {
+                html.text(&format!(" — {}", Branch::Detached.text()));
+            }
+            WorktreeHead::NotACheckout => {
+                html.text(&format!(" — {}", Branch::NotACheckout.text()));
+            }
+            WorktreeHead::Unreadable(kind) => {
+                html.text(&format!(" — {}", Branch::Unreadable(*kind).text()));
             }
         }
         html.raw("</li>");
