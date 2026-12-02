@@ -403,6 +403,7 @@ gate_timeout_minutes = 30
 # any number of directories, `dir/` for everything below a directory, and a pattern without a `/` for a file name at
 # any depth. A repository without this table goes straight to review.
 #   test_paths       the test files: a round may add lines to them; changing, removing or renaming one needs your word
+#                    the size of a round also leaves out every file this list names
 #   code_paths       the production code: a round that changes it has to add lines to a test file
 #   protected_paths  what judges a round (the gate's scripts, lint and CI configuration, the rules): changing one needs
 #                    your word
@@ -416,7 +417,7 @@ gate_timeout_minutes = 30
 #                    goes back to the team otherwise. Example: ["crates/*"]
 
 [repos.team-agents.checks]
-test_paths = ["**/tests/", "**/tests.rs", "*_test.go", "*.bats"]
+test_paths = ["**/tests/", "**/tests.rs", "*_tests.rs", "*_test.go", "*.bats"]
 code_paths = ["bin/", "agentbus/", "live/", "crates/", "tools/"]
 commit_guard = true
 protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile", "tools/gate.sh", "tools/test-lock.sh", "Cargo.toml", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml"]

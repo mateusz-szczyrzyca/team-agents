@@ -460,12 +460,19 @@ pub(crate) async fn status_shown(
     if let Some(task) = task {
         // SQLite is read off the async runtime: the history may be busy for as long as its timeout.
         let home = activity.home.clone();
-        let line = match tokio::task::spawn_blocking(move || context_line(&home, &task)).await {
+        let context_task = task.clone();
+        let line = match tokio::task::spawn_blocking(move || context_line(&home, &context_task)).await {
             Ok(line) => line,
             // The line is the only part of the status that waits for the history: it says why it is missing.
             Err(error) => format!("context: cannot be read ({})\n", error_chain(&error)),
         };
         out.write_all(line.as_bytes()).map_err(StatusError::Output)?;
+        let home = activity.home.clone();
+        let guard = match tokio::task::spawn_blocking(move || guard::lines(&home, &task)).await {
+            Ok(guard) => guard,
+            Err(error) => format!("commit guard: cannot be read ({})\n", error_chain(&error)),
+        };
+        out.write_all(guard.as_bytes()).map_err(StatusError::Output)?;
     }
     Ok(())
 }
@@ -1740,6 +1747,7 @@ const NO_TEAMS: &str = "no teams\n";
 const NO_OPEN_ROUNDS: &str = "no team has an open round\n";
 
 mod accounts;
+mod guard;
 mod investigators;
 mod members;
 pub(crate) mod pool;

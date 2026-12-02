@@ -546,4 +546,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 48,
         sql: include_str!("048-run-outside-round.sql"),
     },
+    Migration {
+        version: 49,
+        sql: include_str!("049-commit-guard-events.sql"),
+    },
 ];

@@ -1,10 +1,11 @@
 //! The limits line of an account, from the readings the state keeps.
 
+use agent_core::kinds::CliKind;
 use agent_core::limit_reading::{LimitReading, LimitWindow};
 use agent_core::local_time::Zone;
 use agent_core::state::{KeptReading, LimitReadings, ReadingOwner, Timestamp};
 
-use super::limits_line;
+use super::{limits_line, model_limits_line};
 
 fn at(text: &str) -> Timestamp {
     text.parse().unwrap()
@@ -58,4 +59,34 @@ fn the_limits_line_has_a_dash_for_a_window_without_a_live_reading() {
 #[test]
 fn the_limits_line_is_two_dashes_when_nothing_is_kept() {
     assert_eq!(limits_line(&[], at("2026-11-30T12:00:00Z"), Zone::Utc), "5h —, 7d —");
+}
+
+#[test]
+fn an_opencode_model_without_readings_says_pay_per_use() {
+    assert_eq!(
+        model_limits_line(&[], at("2026-11-30T12:00:00Z"), Zone::Utc, CliKind::Opencode),
+        "pay per use, no 5h/7d windows"
+    );
+}
+
+#[test]
+fn an_opencode_model_with_readings_still_shows_the_readings() {
+    let now = "2026-11-30T12:00:00Z";
+    let readings = kept(
+        &[(LimitWindow::FiveHour, 0.62, "2026-11-30T15:30:00Z")],
+        "2026-11-30T11:57:00Z",
+        now,
+    );
+    assert_eq!(
+        model_limits_line(&readings, at(now), Zone::Utc, CliKind::Opencode),
+        "5h 62% (resets 2026-11-30T15:30:00Z, read 3 min ago), 7d —"
+    );
+}
+
+#[test]
+fn a_claude_model_without_readings_still_shows_the_windows() {
+    assert_eq!(
+        model_limits_line(&[], at("2026-11-30T12:00:00Z"), Zone::Utc, CliKind::Claude),
+        "5h —, 7d —"
+    );
 }

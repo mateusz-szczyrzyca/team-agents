@@ -78,6 +78,12 @@ const TEMP_SUFFIX: &str = ".tmp";
 /// socket through it, and the daemon gives it to the runs it starts so that the commands an agent runs find it too.
 pub const HOME_VARIABLE: &str = "AGENTS_HOME";
 
+/// The file in a run's directory that holds the reason the commit guard of the run was off.
+const COMMIT_GUARD_OFF_FILE: &str = "commit-guard-off";
+
+/// The file in a run's directory that holds the commits that bypassed the commit guard.
+const COMMIT_GUARD_BYPASSED_FILE: &str = "commit-guard-bypassed";
+
 /// The layout of `AGENTS_HOME`: where each file and directory of the harness lives.
 ///
 /// Paths are derived from the root and the validated IDs, so no input can name a place outside the home.
@@ -279,6 +285,55 @@ impl Home {
     #[must_use]
     pub fn free_space_file(&self) -> PathBuf {
         self.root().join(".free_space")
+    }
+
+    /// The file in the run directory of `task`/`run` that holds the reason the commit guard was off at
+    /// the start of the run: line 1 is the reason (`disabled`, `no_binary`, `no_hooks`) and line 2,
+    /// when present, is a detail (a path or an error chain).
+    #[must_use]
+    pub fn commit_guard_off_file(&self, task: &TaskId, run: &RunId) -> PathBuf {
+        self.run_dir(task, run).join(COMMIT_GUARD_OFF_FILE)
+    }
+
+    /// The file in the run directory of `task`/`run` that holds the commits that bypassed the
+    /// commit guard, one per line.
+    #[must_use]
+    pub fn commit_guard_bypassed_file(&self, task: &TaskId, run: &RunId) -> PathBuf {
+        self.run_dir(task, run).join(COMMIT_GUARD_BYPASSED_FILE)
+    }
+
+    /// The repository and the task of `directory` when it is `<repository>/<task>` or deeper under
+    /// the worktrees directory of this home. Returns `None` when `directory` is not under the worktrees
+    /// or is not named like a task.
+    #[must_use]
+    pub fn worktree_of(&self, directory: &Path) -> Option<(RepoName, TaskId)> {
+        worktree_under(&self.worktrees_dir(), directory)
+    }
+}
+
+/// The repository and the task of `directory` when it is `<repository>/<task>[/...]` under `worktrees`. It is the
+/// pure part of [`Home::worktree_of`], for a caller that holds the resolved path of the worktrees directory.
+#[must_use]
+pub fn worktree_under(worktrees: &Path, directory: &Path) -> Option<(RepoName, TaskId)> {
+    let Ok(inside) = directory.strip_prefix(worktrees) else {
+        // Not under the worktrees: the directory is no task's.
+        return None;
+    };
+    let mut names = inside.components();
+    let repository = names.next()?.as_os_str().to_str()?;
+    let name = names.next()?.as_os_str().to_str()?;
+    let Ok(repository) = repository.parse() else {
+        // A directory not named like a repository holds no task's worktree.
+        tracing::debug!(%repository, "a directory under the worktrees is not named like a repository");
+        return None;
+    };
+    match name.parse() {
+        Ok(task) => Some((repository, task)),
+        // A directory not named like a task is no task's worktree.
+        Err(not_a_task) => {
+            tracing::debug!(%not_a_task, "a directory under the worktrees is not named like a task");
+            None
+        }
     }
 }
 
@@ -1213,5 +1268,71 @@ mod tests {
         assert_eq!(store.load_gate_record(&task()).await.unwrap(), Some(second.clone()));
         store.save_gate_record(&task(), &second).await.unwrap();
         assert_eq!(store.previous_gate_record(&task()).await.unwrap(), Some(second));
+    }
+
+    // --- worktree_of -------------------------------------------------
+
+    fn repo() -> RepoName {
+        "example-com".parse().unwrap()
+    }
+
+    // Rule: a path inside a worktree gives back the repository and the task.
+    #[test]
+    fn worktree_of_returns_repo_and_task_when_the_directory_is_a_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let task = task();
+        let worktree = home.worktree_dir(&repo(), &task);
+
+        let found = home.worktree_of(&worktree);
+
+        assert_eq!(found, Some((repo(), task)));
+    }
+
+    // Rule: a path deeper under a worktree gives back the repository and the task.
+    #[test]
+    fn worktree_of_returns_repo_and_task_when_the_directory_is_deeper_under_the_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let task = task();
+        let deeper = home.worktree_dir(&repo(), &task).join("sub").join("dir");
+
+        let found = home.worktree_of(&deeper);
+
+        assert_eq!(found, Some((repo(), task)));
+    }
+
+    // Rule: a path outside the worktrees directory gives back None.
+    #[test]
+    fn worktree_of_returns_none_when_the_directory_is_outside_the_worktrees() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+
+        let found = home.worktree_of(dir.path());
+
+        assert_eq!(found, None);
+    }
+
+    // Rule: a path inside the worktrees directory but not named like a repository and a task gives back None.
+    #[test]
+    fn worktree_of_returns_none_when_the_directory_is_not_a_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let not_a_worktree = home.worktrees_dir().join("not-a-task");
+
+        let found = home.worktree_of(&not_a_worktree);
+
+        assert_eq!(found, None);
+    }
+
+    // Rule: a path inside the worktrees directory at the root is no task.
+    #[test]
+    fn worktree_of_returns_none_at_the_worktrees_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+
+        let found = home.worktree_of(&home.worktrees_dir());
+
+        assert_eq!(found, None);
     }
 }

@@ -13,6 +13,7 @@ use agent_core::ids::{AgentName, BranchName, ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::protocol::{EventKind, Failure, Reply};
+use agent_core::repo_path::PathPatterns;
 use agent_core::state::{CommitId, Completion, GateRecord, ItemPhase, PullRequest, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{DelegationStatus, TaskRequest};
@@ -1165,7 +1166,17 @@ impl Owner {
             contribution = pulls.texts.render(AutopilotPrompt::PrNoLead, &Variables::new())?;
         }
         let base = Revision::RemoteBranch(self.base_branch(repo)?);
-        let size = git.pull_request_size(&base, &record.result.head).await?;
+        let empty = PathPatterns::default();
+        let tests = self
+            .parts
+            .settings
+            .config
+            .repo(repo)
+            .and_then(|repo| repo.checks.as_ref())
+            .map_or(&empty, |checks| &checks.test_paths);
+        let size = git
+            .pull_request_size_excluding(&base, &record.result.head, tests)
+            .await?;
         let previous = self.parts.store.previous_gate_record(lead.task()).await?;
         let measured = crate::daemon::pr::description::measured_sections_in(
             &pulls.texts,
