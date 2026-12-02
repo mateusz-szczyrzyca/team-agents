@@ -9,11 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.207.0 · agent-core 0.197.0 · agent-runtime 0.163.0 — 02.12.2026 — PR #TBD
-
-### New features
-- [agent] [agent-core] [agent-runtime] Nothing runs that `agent status --running` does not show: the daemon starts no run of a task that is in no open round, and stops one that goes on after its round closed. The coordinator is the exception. The task becomes `stopped`, its work stays on its branch, you get one notification, and the log has one `run_outside_round` record with the task, team, agent, rounds and `start` or `running`.
-- [agent] [agent-core] `agent resume` of a task that was stopped for having no open round stops it again at once and says so: `task task-20261125-011514-t9vs has no open round: it was stopped again`. The daemon answers this resume with a new reply kind, `resumed_outside_round`; every other resume is answered as before.
+## agent 0.207.0 — 02.12.2026 — PR #TBD
 
 ### Bug fixes
 - [agent] `agent status --running` shows teams with running tasks even without an open round. It prints `no open round` for such a team and marks each running task outside all open rounds with `, outside an open round`.

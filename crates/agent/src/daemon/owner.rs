@@ -44,7 +44,6 @@ mod job_checkpoint;
 mod last_step;
 #[cfg(test)]
 mod launch_tests;
-mod outside_round;
 mod owned_request;
 mod plan;
 mod plan_told;
@@ -94,7 +93,6 @@ use agent_core::decide::no_tool_call::{AfterFailedWithoutTool, after_failed_with
 use agent_core::decide::outcome::{AfterTurnLimit, after_turn_limit, consecutive_turn_limits};
 use agent_core::decide::replacement::ReplacementMode;
 use agent_core::decide::slot::{Going, Queued, busy_run, limit_for, runs_going};
-use agent_core::decide::visible::RunPermit;
 use agent_core::history::{CheckpointCause, HistoryEvent, RunWhy};
 use agent_core::ids::{AgentName, GenerateIdError, InvalidName, RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::{CliKind, Role, Tier};
@@ -666,9 +664,6 @@ pub(super) struct Owner {
     /// The tasks the human paused with `agent pause`: a task in it is paused for the human whatever its last run ended with
     /// (a refusal by its provider included), until a control moves it again.
     human_pauses: HashSet<TaskId>,
-    /// The tasks the human was told of that their run was stopped outside an open round, until one runs inside an open
-    /// round again: a task is told once, however often its run is stopped.
-    outside_round_told: HashSet<TaskId>,
     /// How many hangs in a row each task has had without progress.
     hangs: HashMap<TaskId, u32>,
     /// Why a queued task of a team starts now; read when its run is made ready.
@@ -881,7 +876,6 @@ impl Owner {
             halts: HashMap::new(),
             wakes: HashMap::new(),
             human_pauses: HashSet::new(),
-            outside_round_told: HashSet::new(),
             hangs: HashMap::new(),
             reasons: HashMap::new(),
             roles_started: HashMap::new(),
@@ -1554,11 +1548,6 @@ impl Owner {
             }
         };
         let rounds = round_state::rounds_for(&self.parts.state, &task, why.as_ref())?;
-        if self.run_permitted(&task, &rounds)? == RunPermit::OutsideRound {
-            return self
-                .stop_outside_round(&task, &rounds, outside_round::When::Start)
-                .await;
-        }
         let reason = run_why(&self.parts.state, &task, why.as_ref());
         self.begin(&task, plan, rounds, (reason, woke)).await
     }
@@ -1574,8 +1563,6 @@ impl Owner {
         let located = self.locate(task)?;
         let now = Timestamp::now(&self.parts.clock)?;
         let mut events = Vec::new();
-        // A task that runs inside an open round again is told once more if its run is stopped outside one later.
-        self.outside_round_told.remove(task);
         self.parts
             .state
             .begin_run(

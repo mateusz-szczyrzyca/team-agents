@@ -297,8 +297,6 @@ pub enum LogEvent {
     ShareReturned,
     /// A waiting share was dropped because its item left the phases that take shares.
     ShareDropped,
-    /// A run of a task that is not its team's coordinator was refused or stopped because the task is in no open round.
-    RunOutsideRound,
 }
 
 impl Keyword for LogEvent {
@@ -378,7 +376,6 @@ impl LogEvent {
             | Self::ShareGiven
             | Self::ShareReminded
             | Self::ShareDropped
-            | Self::RunOutsideRound
             | Self::SerenaReminded
             | Self::ChecksDecided
             | Self::GithubStepResumed

@@ -548,7 +548,6 @@ impl Owner {
             self.serve_requests(team, &mut look).await?;
             self.close_if_finished(team, &mut look).await?;
             self.observe_round_waits(team);
-            self.stop_runs_outside_rounds(team).await?;
             for task in self.tasks_with_a_run(team) {
                 self.look_for_commits(&task).await;
                 self.remind_to_commit(&task).await;
