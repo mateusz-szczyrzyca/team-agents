@@ -916,6 +916,33 @@ async fn an_owed_answer_is_sent_to_the_bus_when_the_owner_queues_it_at_recovery(
     assert!(team.owed_share_answers().is_empty(), "the bus took the answer");
 }
 
+#[tokio::test]
+async fn an_owed_answer_is_sent_by_the_first_team_look_after_a_restart() {
+    let mut state = team_state();
+    work_on(&mut state, "1.1", "claude-1");
+    given_1_1_1_to_claude_2(&mut state);
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .owe_share_answer(
+            "1.1#1".parse().unwrap(),
+            "claude-1".parse().unwrap(),
+            "the owed text after a restart".to_owned(),
+        )
+        .unwrap();
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+
+    owner.team_life().await.unwrap();
+
+    let told: Vec<_> = chats(&daemon).into_iter().filter(|(to, _)| to == "claude-1").collect();
+    assert_eq!(told.len(), 1, "the first look after the restart sends the owed answer once: {told:?}");
+    assert!(told[0].1.contains("the owed text after a restart"), "{told:?}");
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    assert!(team.owed_share_answers().is_empty(), "the bus took the answer");
+}
+
 /// Runs a team in which the member of share `1.1#1` ends its run with the line `SHARE: 1.1#1` while the test holds it. The
 /// test writes `file` as the answer file of the share, or makes the answer path a directory when `file` is `None`, and
 /// releases the run. Returns the rig and the member's task.

@@ -1014,7 +1014,6 @@ impl Owner {
         // of the last retry is told even when the daemon stops then, as the state already says the member stopped.
         self.brief_leads().await;
         self.queue_busy_handover_notices().await?;
-        self.queue_owed_share_answers();
         if let Err(error) = self.flush_outbox().await {
             tracing::warn!(
                 event = LogEvent::BusDown.as_str(),
