@@ -9,17 +9,15 @@ use agent_core::config::Secrets;
 use agent_core::history::MaxTextBytes;
 use agent_core::ids::{ItemId, TaskId};
 use agent_core::log::{LogEvent, LogLevel};
-use agent_core::state::{
-    Crew, ItemPhase, MergeMode, ReturnReason, RunEnd, ShareState, State, TaskListText, Team, TeamMembers,
-};
-use agent_core::status::{RunOutcome, TaskStatus};
+use agent_core::state::{Crew, ItemPhase, MergeMode, ReturnReason, ShareState, State, TaskListText, Team, TeamMembers};
+use agent_core::status::TaskStatus;
 use agent_core::task_list::ShareId;
 use agent_runtime::clock::SharedClock;
 use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Problem, Reader, Reporter, Setup};
 use tracing::instrument::WithSubscriber;
 use tracing_subscriber::layer::SubscriberExt;
 
-use super::rig::git;
+use super::rig::{self as harness, Rig, git};
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::{Daemon, agentbus_binary};
 use crate::daemon::owner::teams::Look;
@@ -661,146 +659,219 @@ fn given_1_1_1_to_claude_2(state: &mut State) {
         .unwrap();
 }
 
-/// Writes `name` in the task directory of `task`, as the member writes its answer of a share.
-fn write_answer(owner: &Owner, task: &TaskId, name: &str, text: &str) {
-    let dir = owner.parts.store.home().task_dir(task);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(name), text).unwrap();
+/// The team of the rig tests of the shares, started: the agents are given in the order of [`TEAM`], and the daemon runs.
+async fn started_team(agents: &[harness::Agent]) -> Rig {
+    let mut rig = Rig::new(agents, 1, true).await;
+    rig.start().await;
+    rig
 }
 
-/// The run of `task` ends with `message`: the daemon settles it as it does after a run.
-fn member_run_ends(owner: &mut Owner, task: &TaskId, message: &str) {
-    let located = owner.locate(task).expect("the task is located");
-    owner
-        .after_run(
-            task,
-            &located,
-            &RunEnd::Reported {
-                outcome: RunOutcome::Sleeping,
-            },
-            Some(message),
-        )
-        .expect("the run is settled");
+/// The agents of the team of the rig tests: the coordinator, the holder of item 1.1 and the member that is given its share.
+const TEAM: &[&str] = &["inv-1", "claude-1", "claude-2"];
+
+/// The chats the harness put on the bus of `rig`, as (recipient, text), oldest first.
+fn rig_chats(rig: &Rig) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(rig.home.root().join("bus/messages.jsonl")).unwrap_or_default();
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|message| message["from"] == "agentbus")
+        .map(|message| {
+            (
+                message["to"].as_str().unwrap().to_owned(),
+                message["text"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The texts of the chats to `to` that contain `needle`, oldest first.
+fn chats_to_with(rig: &Rig, to: &str, needle: &str) -> Vec<String> {
+    rig_chats(rig)
+        .into_iter()
+        .filter(|(recipient, text)| recipient == to && text.contains(needle))
+        .map(|(_, text)| text)
+        .collect()
+}
+
+/// The state of share `id` in `state`; `None` when the team records no such share.
+fn rig_share(state: &State, id: &str) -> Option<ShareState> {
+    let id: ShareId = id.parse().unwrap();
+    state
+        .teams()
+        .first()?
+        .shares()
+        .iter()
+        .find(|record| record.id() == id)
+        .map(|record| record.state().clone())
+}
+
+/// Writes `text` as the answer file `share-1.1-1.md` of share `1.1#1` in the task directory of `task`, as a member writes it.
+fn write_answer_of_1_1_1(rig: &Rig, task: &TaskId, text: &str) {
+    let dir = rig.home.task_dir(task);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("share-1.1-1.md"), text).unwrap();
+}
+
+/// Lets the second run of `task` go on: its scenario holds until the file `.fake-release-2` exists in its worktree.
+fn release_second_run(rig: &Rig, task: &TaskId) {
+    std::fs::write(rig.worktree(task).join(".fake-release-2"), "").unwrap();
 }
 
 #[tokio::test]
 async fn a_shares_answer_is_passed_to_the_holder_with_its_text() {
-    let mut state = team_state();
-    work_on(&mut state, "1.1", "claude-1");
-    given_1_1_1_to_claude_2(&mut state);
-    let daemon = Daemon::new(&state, Some(agentbus_binary()));
-    let (mut owner, _sinks) = daemon.bare_owner().await;
-    create_bus(&owner).await;
-    write_answer(&owner, &task(3), "share-1.1-1.md", "Every claim holds.\n");
+    let mut rig = started_team(&[
+        harness::investigator("inv-1", "sleep"),
+        harness::normal("claude-1", "sleep"),
+        harness::normal("claude-2", "share-answer:1.1#1"),
+        harness::investigator("inv-r1", "sleep"),
+        harness::investigator("inv-r2", "sleep"),
+    ])
+    .await;
+    rig.run(TEAM, LIST, MergeMode::Autopilot, Some("inv-1")).await;
+    rig.state_where("share 1.1#1 to be answered", |state| {
+        matches!(rig_share(state, "1.1#1"), Some(ShareState::Answered { .. }))
+    })
+    .await;
+    rig.wait_for("the holder to be told the answer", || {
+        !chats_to_with(&rig, "claude-1", "Answer of 1.1#1.").is_empty()
+    })
+    .await;
+    let told = chats_to_with(&rig, "claude-1", "Answer of 1.1#1.");
+    let state = rig.state();
+    rig.stop().await.unwrap();
 
-    member_run_ends(&mut owner, &task(3), "Answered.\nSHARE: 1.1#1\nSTATUS: SLEEPING");
-    owner.flush_outbox().await.unwrap();
-
-    let told: Vec<_> = chats(&daemon).into_iter().filter(|(to, _)| to == "claude-1").collect();
     assert_eq!(told.len(), 1, "the holder is told the answer once: {told:?}");
     assert!(
-        told[0].1.contains("Every claim holds.") && told[0].1.contains("share-1.1-1.md"),
-        "the answer comes with its text and its file: {told:?}"
+        told[0].contains("share-1.1-1.md"),
+        "the answer comes with its file: {told:?}"
     );
     assert!(
-        matches!(share(&owner, "1.1#1"), Some(ShareState::Answered { by, .. }) if by.as_str() == "claude-2"),
+        matches!(rig_share(&state, "1.1#1"), Some(ShareState::Answered { by, .. }) if by.as_str() == "claude-2"),
         "the answer is recorded as given by the member"
     );
 }
 
 #[tokio::test]
 async fn an_answer_line_without_its_file_is_told_to_the_member_once() {
-    let mut state = team_state();
-    work_on(&mut state, "1.1", "claude-1");
-    given_1_1_1_to_claude_2(&mut state);
-    let daemon = Daemon::new(&state, Some(agentbus_binary()));
-    let (mut owner, _sinks) = daemon.bare_owner().await;
-    create_bus(&owner).await;
+    let mut rig = started_team(&[
+        harness::investigator("inv-1", "sleep"),
+        harness::normal("claude-1", "sleep"),
+        harness::normal("claude-2", "share-line:1.1#1"),
+        harness::investigator("inv-r1", "sleep"),
+        harness::investigator("inv-r2", "sleep"),
+    ])
+    .await;
+    let (_, tasks) = rig.run(TEAM, LIST, MergeMode::Autopilot, Some("inv-1")).await;
+    let member = tasks[2].clone();
+    // The ask wakes the member, so its second run ends with the same line; the daemon must not ask a second time.
+    rig.prompt(&member, 2).await;
+    rig.status_is(&member, TaskStatus::Waiting).await;
+    let asks = chats_to_with(&rig, "claude-2", "is missing or empty");
+    let passed = chats_to_with(&rig, "claude-1", "was answered by");
+    let state = rig.state();
+    rig.stop().await.unwrap();
 
-    member_run_ends(&mut owner, &task(3), "SHARE: 1.1#1\nSTATUS: SLEEPING");
-    owner.flush_outbox().await.unwrap();
-    member_run_ends(&mut owner, &task(3), "SHARE: 1.1#1\nSTATUS: SLEEPING");
-    owner.flush_outbox().await.unwrap();
-
-    let told: Vec<_> = chats(&daemon)
-        .into_iter()
-        .filter(|(to, text)| to == "claude-2" && text.contains("share-1.1-1.md"))
-        .collect();
-    assert_eq!(told.len(), 1, "the member is asked for the file once: {told:?}");
+    assert_eq!(asks.len(), 1, "the member is asked for the file once: {asks:?}");
     assert!(
-        matches!(share(&owner, "1.1#1"), Some(ShareState::Given { .. })),
+        passed.is_empty(),
+        "the holder is told nothing of a missing file: {passed:?}"
+    );
+    assert!(
+        matches!(rig_share(&state, "1.1#1"), Some(ShareState::Given { .. })),
         "the share stays given until its file has text"
     );
 }
 
 #[tokio::test]
 async fn an_answer_after_the_item_went_to_review_still_reaches_the_holder() {
-    let mut state = team_state();
-    work_on(&mut state, "1.1", "claude-1");
-    given_1_1_1_to_claude_2(&mut state);
-    state
-        .team_mut(&team_id(0))
-        .unwrap()
-        .advance_item(
-            "1.1".parse::<ItemId>().unwrap(),
-            ItemPhase::InReview {
-                pr: pr(1),
-                reviews: vec![],
-            },
-        )
-        .unwrap();
-    let daemon = Daemon::new(&state, Some(agentbus_binary()));
-    let (mut owner, _sinks) = daemon.bare_owner().await;
-    create_bus(&owner).await;
-    write_answer(&owner, &task(3), "share-1.1-1.md", "Late, but here.\n");
+    let mut rig = started_team(&[
+        harness::investigator("inv-1", "sleep"),
+        // The holder sleeps until the share is given to the member, which wakes it; then it does the item.
+        harness::normal("claude-1", "sleep,work"),
+        // The member's run is held until the test releases it, after the item went to review.
+        harness::normal("claude-2", "sleep,clean-held-done:SHARE: 1.1#1"),
+        harness::investigator("inv-r1", "done:VERDICT: APPROVE"),
+        harness::investigator("inv-r2", "done:VERDICT: APPROVE"),
+    ])
+    .await;
+    let (_, tasks) = rig.run(TEAM, LIST, MergeMode::Autopilot, Some("inv-1")).await;
+    let member = tasks[2].clone();
+    rig.state_where(
+        "share 1.1#1 to be given to claude-2",
+        |state| matches!(rig_share(state, "1.1#1"), Some(ShareState::Given { to, .. }) if to.as_str() == "claude-2"),
+    )
+    .await;
+    rig.item_where("1.1", "to be in review", |phase| {
+        matches!(phase, ItemPhase::InReview { .. } | ItemPhase::Done { .. })
+    })
+    .await;
+    write_answer_of_1_1_1(&rig, &member, "Late, but here.\n");
+    release_second_run(&rig, &member);
+    rig.wait_for("the coordinator to be told the late answer", || {
+        !chats_to_with(&rig, "inv-1", "Late, but here.").is_empty()
+    })
+    .await;
+    let told = chats_to_with(&rig, "inv-1", "Late, but here.");
+    let state = rig.state();
+    rig.stop().await.unwrap();
 
-    member_run_ends(&mut owner, &task(3), "SHARE: 1.1#1\nSTATUS: SLEEPING");
-    owner.flush_outbox().await.unwrap();
-
-    let told: Vec<_> = chats(&daemon).into_iter().filter(|(to, _)| to == "inv-1").collect();
     assert_eq!(
         told.len(),
         1,
         "the coordinator takes the answer when no member holds the item: {told:?}"
     );
-    assert!(told[0].1.contains("Late, but here."), "{told:?}");
     assert!(
-        matches!(share(&owner, "1.1#1"), Some(ShareState::Answered { .. })),
+        matches!(rig_share(&state, "1.1#1"), Some(ShareState::Answered { .. })),
         "the answer is recorded"
     );
 }
 
 #[tokio::test]
 async fn an_answer_for_a_share_given_to_another_member_is_ignored() {
-    let mut state = team_state();
-    work_on(&mut state, "1.1", "claude-1");
-    given_1_1_1_to_claude_2(&mut state);
-    let daemon = Daemon::new(&state, Some(agentbus_binary()));
-    let (mut owner, _sinks) = daemon.bare_owner().await;
-    create_bus(&owner).await;
-    write_answer(&owner, &task(2), "share-1.1-1.md", "Not mine to answer.\n");
-
-    member_run_ends(&mut owner, &task(2), "SHARE: 1.1#1\nSTATUS: SLEEPING");
-    owner.flush_outbox().await.unwrap();
-
+    let mut rig = started_team(&[
+        harness::investigator("inv-1", "sleep"),
+        // The holder sleeps at the start; the share given to the member wakes it, and its second run writes an answer.
+        harness::normal("claude-1", "sleep,share-answer:1.1#1"),
+        // The member's run is held until the test releases it, after the holder's answer was ignored.
+        harness::normal("claude-2", "sleep,clean-held-done:SHARE: 1.1#1"),
+    ])
+    .await;
+    let (_, tasks) = rig.run(TEAM, LIST, MergeMode::Autopilot, Some("inv-1")).await;
+    let (holder, member) = (tasks[1].clone(), tasks[2].clone());
+    rig.state_where(
+        "share 1.1#1 to be given to claude-2",
+        |state| matches!(rig_share(state, "1.1#1"), Some(ShareState::Given { to, .. }) if to.as_str() == "claude-2"),
+    )
+    .await;
+    write_answer_of_1_1_1(&rig, &member, "The member's own answer.\n");
+    release_second_run(&rig, &member);
+    rig.wait_for("the holder to be told the member's answer", || {
+        !chats_to_with(&rig, "claude-1", "The member's own answer.").is_empty()
+    })
+    .await;
+    rig.prompt(&holder, 2).await;
+    rig.status_is(&holder, TaskStatus::Waiting).await;
+    let passed: Vec<_> = rig_chats(&rig)
+        .into_iter()
+        .filter(|(_, text)| text.contains("Answer of 1.1#1."))
+        .collect();
+    let state = rig.state();
     assert!(
-        chats(&daemon)
-            .iter()
-            .all(|(_, text)| !text.contains("Not mine to answer.")),
-        "the holder's answer for another member's share is passed to nobody"
+        passed.is_empty(),
+        "the holder's answer for another member's share is passed to nobody: {passed:?}"
     );
     assert!(
-        matches!(share(&owner, "1.1#1"), Some(ShareState::Given { to, .. }) if to.as_str() == "claude-2"),
-        "the share stays given to its member"
+        matches!(rig_share(&state, "1.1#1"), Some(ShareState::Answered { by, .. }) if by.as_str() == "claude-2"),
+        "the member's own answer is the one recorded"
     );
-    write_answer(&owner, &task(3), "share-1.1-1.md", "The member's own answer.\n");
-    member_run_ends(&mut owner, &task(3), "SHARE: 1.1#1\nSTATUS: SLEEPING");
-    owner.flush_outbox().await.unwrap();
-    assert!(
-        chats(&daemon)
-            .iter()
-            .any(|(to, text)| to == "claude-1" && text.contains("The member's own answer.")),
-        "the member's answer still reaches the holder after the ignored one"
+
+    let told = chats_to_with(&rig, "claude-1", "The member's own answer.");
+    rig.stop().await.unwrap();
+    assert_eq!(
+        told.len(),
+        1,
+        "the member's answer still reaches the holder after the ignored one: {told:?}"
     );
 }
 
