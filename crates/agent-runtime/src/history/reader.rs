@@ -26,7 +26,8 @@ use agent_core::protocol::{Client, ControlAction};
 use agent_core::repo_path::RepoPath;
 use agent_core::state::{CommitId, MergeMode, PrNumber, RunEnd, SessionId, Timestamp};
 use agent_core::status::RunOutcome;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params, params_from_iter};
 
 pub(super) mod query;
 mod reminders;
@@ -358,8 +359,37 @@ impl Reader {
     ///
     /// # Errors
     /// [`ReadError`] if a row or the database cannot be read.
-    pub fn daemon_logs_page(&self, _query: &LogPageQuery) -> Result<Vec<LogEntry>, ReadError> {
-        Ok(Vec::new())
+    pub fn daemon_logs_page(&self, query: &LogPageQuery) -> Result<Vec<LogEntry>, ReadError> {
+        let snapshot = self.snapshot("daemon_logs")?;
+        let levels: &[&str] = match query.min_level {
+            MinLevel::Warn => &["warn", "error"],
+            MinLevel::Info => &["info", "warn", "error"],
+            MinLevel::All => &["debug", "info", "warn", "error"],
+        };
+        // Only fixed fragments enter the SQL text; every value is bound.
+        let placeholders = vec!["?"; levels.len()].join(", ");
+        let mut predicates = vec![format!("level IN ({placeholders})")];
+        let mut values: Vec<Value> = levels.iter().map(|level| Value::Text((*level).to_owned())).collect();
+        if let Some(before) = query.before {
+            predicates.push("id < ?".to_owned());
+            values.push(Value::Integer(before));
+        }
+        if let Some(text) = &query.text {
+            predicates.push(
+                "(message LIKE ? ESCAPE '\\' OR event LIKE ? ESCAPE '\\' OR module LIKE ? ESCAPE '\\' \
+                 OR team LIKE ? ESCAPE '\\' OR task LIKE ? ESCAPE '\\')"
+                    .to_owned(),
+            );
+            let pattern = Value::Text(like_pattern(text));
+            values.extend(std::iter::repeat_n(pattern, 5));
+        }
+        values.push(Value::Integer(i64::from(query.limit)));
+        let sql = format!(
+            "SELECT id, first_at, at, level, module, event, team, task, run, message, fields, count, cut \
+             FROM daemon_logs WHERE {} ORDER BY id DESC LIMIT ?",
+            predicates.join(" AND ")
+        );
+        read_daemon_log_rows(&snapshot, &sql, values)
     }
 
     /// The entries of `daemon_logs` for `team`, in write order (`id ASC`).
@@ -1736,16 +1766,36 @@ pub struct LogPageQuery {
 
 /// Reads and validates daemon log entries selected by `sql` (with optional `param`).
 fn read_daemon_logs(snapshot: &Transaction<'_>, sql: &str, param: Option<&str>) -> Result<Vec<LogEntry>, ReadError> {
+    read_daemon_log_rows(
+        snapshot,
+        sql,
+        param.map(|key| Value::Text(key.to_owned())).into_iter().collect(),
+    )
+}
+
+/// The LIKE pattern that matches `text` anywhere: `%`, `_` and the escape character `\` in it match only themselves.
+fn like_pattern(text: &str) -> String {
+    let mut pattern = String::with_capacity(text.len() + 2);
+    pattern.push('%');
+    for character in text.chars() {
+        if matches!(character, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern.push('%');
+    pattern
+}
+
+/// Reads and validates the daemon log entries that `sql` selects with `values` bound in order; databases before
+/// version 4 have none.
+fn read_daemon_log_rows(snapshot: &Transaction<'_>, sql: &str, values: Vec<Value>) -> Result<Vec<LogEntry>, ReadError> {
     let table = "daemon_logs";
     if version_of(snapshot).map_err(query(table))? < DAEMON_LOGS_VERSION {
         return Ok(Vec::new());
     }
     let mut statement = snapshot.prepare(sql).map_err(query(table))?;
-    let mut rows = match param {
-        Some(key) => statement.query(params![key]),
-        None => statement.query([]),
-    }
-    .map_err(query(table))?;
+    let mut rows = statement.query(params_from_iter(values)).map_err(query(table))?;
     let mut entries = Vec::new();
     while let Some(row) = rows.next().map_err(query(table))? {
         entries.push(decode_daemon_log(snapshot, row)?);
