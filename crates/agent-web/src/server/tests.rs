@@ -176,3 +176,63 @@ async fn responsive_menu_script_is_embedded_and_versioned() {
     assert_eq!(headers["cache-control"], "max-age=86400");
     assert_ne!(script, "");
 }
+
+#[tokio::test]
+async fn building_the_router_starts_the_cpu_sampler_before_any_request() {
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::store::Home;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root: AbsolutePath = directory.path().to_str().unwrap().parse().unwrap();
+    let readings = Arc::new(crate::instances::Readings::default());
+    assert!(!readings.sampler_running());
+
+    let _router = router_with_readings(Home::new(&root), machine_zone(), Arc::clone(&readings));
+
+    assert!(readings.sampler_running());
+    readings.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_server_ends_and_stops_the_sampler_when_the_shutdown_signal_comes() {
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::store::Home;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root: AbsolutePath = directory.path().to_str().unwrap().parse().unwrap();
+    let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = probe.local_addr().unwrap();
+    drop(probe);
+    std::fs::write(
+        directory.path().join("agents.toml"),
+        format!("[web]\nlisten = \"{address}\"\n"),
+    )
+    .unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        serve_until(&Home::new(&root), async move {
+            stopped.await.unwrap();
+        })
+        .await
+    });
+    let reached = wait_until_listening(address).await;
+    assert!(reached, "the server must be listening before it is stopped");
+
+    stop.send(()).unwrap();
+
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+    let result = ended.expect("the server must end after the shutdown signal").unwrap();
+    assert!(matches!(result, Ok(())));
+}
+
+/// Polls until a TCP connection to `address` is accepted; answers whether it was within five seconds.
+async fn wait_until_listening(address: std::net::SocketAddr) -> bool {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if tokio::net::TcpStream::connect(address).await.is_ok() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    false
+}

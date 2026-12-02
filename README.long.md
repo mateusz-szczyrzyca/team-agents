@@ -430,6 +430,17 @@ disappears while a tree is measured is not counted. The branch is `detached` for
 directory that is no checkout and `unreadable: <reason>` when its `HEAD` cannot be read. The page reads the
 directories and their `HEAD` files; the only git commands are two short ones per measurement for the commit time, each
 with a time limit of 30 s, and it never writes in the home.
+`/instances` shows this host, in a list of hosts that holds one entry today: its name, uptime, the load averages, the CPU
+use, memory and swap in use, the size of `AGENTS_HOME` and every mounted file system that is not virtual, with its size,
+use and free space. The CPU use is the busy share between two readings of `/proc/stat` one second apart, taken by a background task
+that starts with the dashboard; the first request after the start waits one second if the task has no interval yet.
+Readings five seconds old or older are not paired with a new one. Memory in use is `MemTotal` less `MemAvailable`.
+Virtual file systems (`proc`, `sysfs`, `tmpfs`, `overlay`, the cgroup ones, the FUSE views of the desktop such as
+`fuse.portal`, and the like), file systems that have no blocks, as `df` leaves them out, and a second mount of the
+same device (a source that is a path) are left out; a file system that `statvfs` cannot read says `unreadable`.
+`statvfs` runs on a blocking thread of the request, so a network mount that does not answer holds that thread. The size
+of `AGENTS_HOME` (a symbolic link is followed) is measured in the background at most every five minutes, like a
+worktree's, and says `measuring` until the first measurement is there. The block reloads on every `sse:tick`. The page reads `/proc` and never writes in the home.
 The other lists arrive in later items, and so do live views.
 
 The bus logs page (`/bus-logs`) lists the messages of the bus of every team that is not closed, and the agentbus log records (`logs/agentbus.jsonl`), newest first, 200 a page with `?page=<n>` for the older ones. A message is listed under its team; a team filter (`?team=<id>`) keeps only one team, and a log record of no team is listed only without a filter. The page reads `bus/messages.jsonl` and the log copy-read, without the bus lock and without writing. Times are shown in the machine's zone; a team links to `/team/<id>` and a member of the team to `/model/<name>`. Only the last 8 MiB of each file is read, so the page stays fast as the files grow; older entries are not reachable. A file that cannot be read, or a line that cannot be decoded, is one error line above the lists; the page itself still answers 200.

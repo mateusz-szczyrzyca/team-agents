@@ -218,6 +218,14 @@ impl SizeCache {
 /// task: the page does not wait for it, and a slow tree does not make the others compete for the disk. The slots of
 /// directories that are gone are dropped. Answers how many measurements it started.
 pub(crate) fn refresh(cache: &Arc<SizeCache>, paths: &[PathBuf], now: Instant) -> usize {
+    refresh_with(cache, paths, now, measure)
+}
+
+/// How a due directory is measured by [`refresh_with`].
+pub(crate) type Measurer = fn(&Path) -> Result<Measured, MeasureError>;
+
+/// [`refresh`] with the measurement `gauge`, for a tree that is not a worktree.
+pub(crate) fn refresh_with(cache: &Arc<SizeCache>, paths: &[PathBuf], now: Instant, gauge: Measurer) -> usize {
     cache.prune(paths);
     let due: Vec<PathBuf> = paths
         .iter()
@@ -234,7 +242,7 @@ pub(crate) fn refresh(cache: &Arc<SizeCache>, paths: &[PathBuf], now: Instant) -
     drop(tokio::spawn(async move {
         for path in due {
             let blocking = path.clone();
-            let outcome = match tokio::task::spawn_blocking(move || measure(&blocking)).await {
+            let outcome = match tokio::task::spawn_blocking(move || gauge(&blocking)).await {
                 Ok(Ok(measured)) => Outcome::Measured(measured),
                 Ok(Err(error)) => Outcome::Failed(error.failure()),
                 // The measuring thread panicked or was cancelled: that is the failure the page shows.
@@ -527,6 +535,19 @@ pub(crate) fn measure(path: &Path) -> Result<Measured, MeasureError> {
         bytes: tree.bytes,
         last_change,
         last_commit: last_commit(path, GIT_TIMEOUT)?,
+        at: Instant::now(),
+    })
+}
+
+/// Measures only the size of the tree at `path`: no git runs, so it also fits a directory that is no checkout. The
+/// times of the result are `None`.
+pub(crate) fn measure_size(path: &Path) -> Result<Measured, MeasureError> {
+    let mut tree = Tree::default();
+    walk(path, &mut tree)?;
+    Ok(Measured {
+        bytes: tree.bytes,
+        last_change: None,
+        last_commit: None,
         at: Instant::now(),
     })
 }
