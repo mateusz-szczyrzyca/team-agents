@@ -1,5 +1,5 @@
-//! A member whose plan does not read is told on the bus at the first checkpoint that finds it, once for each text of the
-//! plan; a solo task is told nothing before it says DONE. The member's work is a script of the stand-in CLI that writes
+//! A member or a solo task whose plan does not read is told on the bus at the first checkpoint that finds it, once for
+//! each text of the plan. The member's work is a script of the stand-in CLI that writes
 //! plans and commits as the test says, one step at a time.
 
 use agent_core::history::{CheckpointCause, CheckpointJob, HistoryEvent, Record};
@@ -186,31 +186,6 @@ async fn a_member_is_told_once_for_each_text_of_its_plan_that_does_not_read() {
 
     std::fs::write(signals.join("finish"), "").unwrap();
     rig.stop().await.unwrap();
-}
-
-#[tokio::test]
-async fn a_solo_task_with_a_plan_that_does_not_read_is_told_nothing_on_the_bus() {
-    let mut rig = Rig::new(
-        &[
-            normal("claude-1", "script:plan"),
-            investigator("inv-r1", APPROVING),
-            investigator("inv-r2", APPROVING),
-        ],
-        5,
-        true,
-    )
-    .await;
-    let signals = plan_script(&rig);
-    rig.start().await;
-    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
-
-    step(&rig, &team, &signals, 1).await;
-    std::fs::write(signals.join("finish"), "").unwrap();
-    rig.stop().await.unwrap();
-
-    assert_eq!(told(&rig), Vec::<String>::new());
-    assert_eq!(records(&rig, LogEvent::PlanUnreadableTold).len(), 0);
-    assert_ne!(records(&rig, LogEvent::CheckpointFailed).len(), 0);
 }
 
 /// A rig with the solo task `claude-1`, whose work is the script `plan`, and two reviewers.
