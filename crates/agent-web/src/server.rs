@@ -114,25 +114,25 @@ async fn serve_until_within(
     let router = router_with_hub(home.clone(), machine_zone(), Arc::clone(&readings), Arc::clone(&hub));
     // The open event streams never end by themselves: they are stopped before the graceful shutdown waits for them.
     let streams = Arc::clone(&hub);
-    let stopped = Arc::new(tokio::sync::Notify::new());
+    let shutdown_began = Arc::new(tokio::sync::Notify::new());
     let stop_streams = {
-        let stopped = Arc::clone(&stopped);
+        let began = Arc::clone(&shutdown_began);
         async move {
             shutdown.await;
             streams.stop();
             // `notify_one` keeps the permit when nobody waits yet, so the grace below starts in any order.
-            stopped.notify_one();
+            began.notify_one();
         }
     };
-    let server =
+    let listening =
         std::future::IntoFuture::into_future(axum::serve(listener, router).with_graceful_shutdown(stop_streams));
-    tokio::pin!(server);
+    tokio::pin!(listening);
     // A client that does not read leaves a response half written, and the graceful shutdown waits for it for ever:
     // after the grace the remaining connections are dropped with the runtime.
-    let served = tokio::select! {
-        served = &mut server => served,
+    let ended = tokio::select! {
+        result = &mut listening => result,
         () = async {
-            stopped.notified().await;
+            shutdown_began.notified().await;
             tokio::time::sleep(grace).await;
         } => {
             tracing::warn!(grace_ms = grace.as_millis().to_string(), "connections still open after the grace; closing them");
@@ -146,7 +146,7 @@ async fn serve_until_within(
     let stopped = readings.stop().await;
     // The listener failure is what ended the server, so it is the one reported; a sampler failure found while
     // stopping is reported when the listener ended without one.
-    served.map_err(|source| ServeError::Serve { address, source })?;
+    ended.map_err(|source| ServeError::Serve { address, source })?;
     stopped.map_err(ServeError::Sampler)
 }
 
