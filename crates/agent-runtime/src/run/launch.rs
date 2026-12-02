@@ -151,12 +151,7 @@ async fn write_file(path: &Path, content: &str) -> Result<(), RunError> {
 
 /// Logs `commit_guard_off` once and writes the reason to `<run_dir>/commit-guard-off` when the guard of
 /// this run is not working. A run outside a task worktree logs nothing.
-async fn record_guard_off(
-    parts: &EngineParts,
-    job: &RunJob,
-    no_hooks: bool,
-    _run_dir: &Path,
-) {
+async fn record_guard_off(parts: &EngineParts, job: &RunJob, no_hooks: bool, _run_dir: &Path) {
     let home = parts.store.home();
     let Some((repo_name, _task)) = home.worktree_of(job.working_dir.as_path()) else {
         return;
@@ -165,7 +160,7 @@ async fn record_guard_off(
     let Some(reason) = reason else {
         return;
     };
-    let detail = guard_off_detail(&reason, parts, &repo_name);
+    let detail = guard_off_detail(reason, parts, &repo_name);
     tracing::warn!(
         event = LogEvent::CommitGuardOff.as_str(),
         task = %job.task,
@@ -193,15 +188,11 @@ async fn record_guard_off(
 
 /// Whether the commit guard of this run is not working, and why. Returns `None` when the guard is
 /// working (the configuration says it should be on, the binary exists and the hooks were installed).
-fn guard_off_reason(
-    parts: &EngineParts,
-    repo_name: &RepoName,
-    no_hooks: bool,
-) -> Option<GuardOff> {
-    if let Some(repo) = parts.config.repo(repo_name) {
-        if repo.commit_guard == CommitGuard::Disabled {
-            return Some(GuardOff::Disabled);
-        }
+fn guard_off_reason(parts: &EngineParts, repo_name: &RepoName, no_hooks: bool) -> Option<GuardOff> {
+    if let Some(repo) = parts.config.repo(repo_name)
+        && repo.commit_guard == CommitGuard::Disabled
+    {
+        return Some(GuardOff::Disabled);
     }
     let agent = parts.agent_binary_dir.as_path().join(AGENT_PROGRAM);
     if !agent.is_file() {
@@ -217,14 +208,13 @@ fn guard_off_reason(
 
 /// A detail for the `commit_guard_off` log: the path of the missing binary for `NoBinary`, or an
 /// empty string.
-fn guard_off_detail(reason: &GuardOff, parts: &EngineParts, _repo_name: &RepoName) -> String {
+fn guard_off_detail(reason: GuardOff, parts: &EngineParts, _repo_name: &RepoName) -> String {
     match reason {
-        GuardOff::Disabled => String::new(),
+        GuardOff::Disabled | GuardOff::NoHooks => String::new(),
         GuardOff::NoBinary => {
             let agent = parts.agent_binary_dir.as_path().join(AGENT_PROGRAM);
             agent.display().to_string()
         }
-        GuardOff::NoHooks => String::new(),
     }
 }
 
