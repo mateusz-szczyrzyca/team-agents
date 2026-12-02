@@ -117,6 +117,8 @@ mod run_commit_guard_off_reasons {
         hooks_blocked: bool,
         /// Whether the working directory is the worktree of a task of the home.
         in_worktree: bool,
+        /// Whether the repository switches the commit guard off with `commit_guard = false`.
+        guard_disabled: bool,
     }
 
     impl Setup {
@@ -127,6 +129,7 @@ mod run_commit_guard_off_reasons {
                 repository: true,
                 hooks_blocked: false,
                 in_worktree: true,
+                guard_disabled: false,
             }
         }
     }
@@ -152,15 +155,20 @@ mod run_commit_guard_off_reasons {
     }
 
     /// A run engine whose CLI of kind `cli` is a fake, with the `agent` binary looked for in `bin_dir`.
-    async fn engine(cli: CliKind, store: &Arc<StateStore>, bin_dir: &Path) -> RunEngine {
+    async fn engine(cli: CliKind, store: &Arc<StateStore>, bin_dir: &Path, guard_disabled: bool) -> RunEngine {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run");
         let (cli_key, fake) = match cli {
             CliKind::Codex => ("codex", fixtures.join("fake-codex.sh")),
             _ => ("claude", fixtures.join("fake-claude.sh")),
         };
         let config = Config::from_toml_str(&format!(
-            "[binaries]\n{cli_key} = \"{}\"\n\n[repos.\"example-com\"]\nbase_branch = \"main\"\ngate = [\"true\"]\n",
+            "[binaries]\n{cli_key} = \"{}\"\n\n[repos.\"example-com\"]\nbase_branch = \"main\"\ngate = [\"true\"]\n{checks}",
             fake.display(),
+            checks = if guard_disabled {
+                "\n[repos.\"example-com\".checks]\ncommit_guard = false\n"
+            } else {
+                ""
+            },
         ))
         .unwrap();
         let texts = HarnessPrompts::load(
@@ -231,7 +239,7 @@ mod run_commit_guard_off_reasons {
             std::fs::write(&hooks, "not a directory\n").unwrap();
         }
 
-        let engine = engine(setup.cli, &store, bin_dir.path()).await;
+        let engine = engine(setup.cli, &store, bin_dir.path(), setup.guard_disabled).await;
         std::fs::write(tree.join(".fake-scenario"), "done").unwrap();
         let session_id: SessionId = "0c4e9a52-7a11-4d0b-8f3e-5b2c6d1e9a07".parse().unwrap();
         let job = RunJob {
@@ -357,5 +365,24 @@ mod run_commit_guard_off_reasons {
 
         assert!(outcome.recorder.named("commit_guard_off").is_empty());
         assert!(!outcome.note.exists(), "no note expected at {:?}", outcome.note);
+    }
+
+    // Rule: a repository that switches the guard off gets one `commit_guard_off` with `reason=disabled`, the task and
+    // the run, and no detail.
+    #[tokio::test]
+    async fn a_disabled_guard_logs_disabled_with_the_task_and_the_run() {
+        let outcome = run_with(Setup {
+            guard_disabled: true,
+            ..Setup::working()
+        })
+        .await;
+
+        let logged = outcome.recorder.named("commit_guard_off");
+        assert_eq!(logged.len(), 1, "one commit_guard_off expected, got {logged:?}");
+        let fields = &logged[0].fields;
+        assert_eq!(fields.get("reason").map(String::as_str), Some("disabled"));
+        assert_eq!(fields.get("task"), Some(&outcome.task.to_string()));
+        assert_eq!(fields.get("run"), Some(&outcome.run.to_string()));
+        assert_eq!(outcome.note_lines(), vec!["disabled".to_owned()]);
     }
 }
