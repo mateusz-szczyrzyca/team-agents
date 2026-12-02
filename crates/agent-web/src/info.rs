@@ -240,14 +240,24 @@ pub(crate) struct RepoView {
 
 /// Builds the views of the repositories found on disk: their `.git` sizes from the cache, and their GitHub answers,
 /// asked again only when the cache holds none less than [`REMOTE_TTL`] old.
-pub(crate) async fn views(home: &Home, found: Vec<disk::Repository>, cache: &Cache, now: Instant) -> Vec<RepoView> {
+pub(crate) async fn views(home: &Home, found: Vec<disk::Found>, cache: &Cache, now: Instant) -> Vec<RepoView> {
     let settings = Arc::new(Settings::load(home).await);
-    let git_dirs: Vec<PathBuf> = found.iter().map(|repo| repo.git_dir.clone()).collect();
+    let git_dirs: Vec<PathBuf> = found
+        .iter()
+        .filter_map(|entry| match entry {
+            disk::Found::Checkout(repo) => Some(repo.git_dir.clone()),
+            disk::Found::Unreadable { .. } => None,
+        })
+        .collect();
     worktrees::refresh_with(&cache.sizes, &git_dirs, now, worktrees::measure_size);
     // Every repository is asked at once, so a GitHub that does not answer costs one timeout, not one per repository.
     let mut asking = tokio::task::JoinSet::new();
     let mut indexes = BTreeMap::new();
-    for (index, repo) in found.iter().enumerate() {
+    for (index, entry) in found.iter().enumerate() {
+        // A checkout git cannot read has no GitHub origin to ask about; its line is written below.
+        let disk::Found::Checkout(repo) = entry else {
+            continue;
+        };
         let (cache, settings, repo) = (Arc::clone(&cache.remote), Arc::clone(&settings), repo.clone());
         let task = asking.spawn(async move { remote_of(&cache, &settings, &repo, now).await });
         indexes.insert(task.id(), index);
@@ -271,21 +281,32 @@ pub(crate) async fn views(home: &Home, found: Vec<disk::Repository>, cache: &Cac
     found
         .into_iter()
         .zip(answers)
-        .map(|(repo, remote)| {
-            let git_size = match cache.sizes.outcome(&repo.git_dir) {
-                None => GitSize::Measuring,
-                Some(Outcome::Measured(measured)) => GitSize::Bytes(measured.bytes),
-                Some(Outcome::Failed(failure)) => GitSize::Failed(failure.text()),
-            };
-            RepoView {
-                name: repo.name,
-                path: repo.path,
-                branches: repo.branches,
-                remote: remote.unwrap_or_else(|| Remote::Unavailable {
-                    reason: String::from("the question to GitHub has no answer"),
-                }),
-                git_size,
+        .map(|(entry, remote)| match entry {
+            disk::Found::Checkout(repo) => {
+                let git_size = match cache.sizes.outcome(&repo.git_dir) {
+                    None => GitSize::Measuring,
+                    Some(Outcome::Measured(measured)) => GitSize::Bytes(measured.bytes),
+                    Some(Outcome::Failed(failure)) => GitSize::Failed(failure.text()),
+                };
+                RepoView {
+                    name: repo.name,
+                    path: repo.path,
+                    branches: repo.branches,
+                    remote: remote.unwrap_or_else(|| Remote::Unavailable {
+                        reason: String::from("the question to GitHub has no answer"),
+                    }),
+                    git_size,
+                }
             }
+            disk::Found::Unreadable { name, path, reason } => RepoView {
+                name,
+                path,
+                branches: LocalBranches::Unavailable { reason: reason.clone() },
+                remote: Remote::Unavailable {
+                    reason: String::from("the checkout cannot be read, so GitHub is not asked about it"),
+                },
+                git_size: GitSize::Failed("the checkout cannot be read"),
+            },
         })
         .collect()
 }

@@ -34,7 +34,24 @@ pub(crate) struct Repository {
     pub(crate) branches: LocalBranches,
 }
 
-/// Why the repositories on disk cannot be read.
+/// One directory of the worktrees directory, as the page shows it: the checkout git read, or the reason git could not
+/// read it. A failed read is a line of its own, so the other repositories are still shown.
+#[derive(Debug, Clone)]
+pub(crate) enum Found {
+    /// A checkout that git read.
+    Checkout(Repository),
+    /// A directory whose checkout git could not read; the page shows `reason` in its place.
+    Unreadable {
+        /// The name of the repository: the directory of its worktrees in the worktrees directory.
+        name: String,
+        /// The worktree directory that could not be read.
+        path: PathBuf,
+        /// What went wrong, with the causes, for the human.
+        reason: String,
+    },
+}
+
+/// Why the repositories on disk cannot be read as a whole.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DiskError {
     /// A directory of the worktrees cannot be listed.
@@ -43,6 +60,14 @@ pub(crate) enum DiskError {
         /// The directory that was listed.
         path: PathBuf,
         /// Why the listing failed.
+        source: io::Error,
+    },
+    /// An entry of a directory cannot be looked at.
+    #[error("cannot look at {path:?}")]
+    Entry {
+        /// The path that was looked at.
+        path: PathBuf,
+        /// Why it could not be looked at.
         source: io::Error,
     },
     /// git cannot be run or did not finish in time.
@@ -82,10 +107,11 @@ pub(crate) enum DiskError {
 
 /// The repositories whose worktrees are in the worktrees directory of `home`: one per directory there, sorted by name.
 /// A directory without a worktree that is a git checkout is skipped. A missing worktrees directory has no repositories.
+/// A directory whose checkout git cannot read is a [`Found::Unreadable`] entry, not an error of the whole list.
 ///
 /// # Errors
-/// [`DiskError`] for a directory that cannot be listed, git that cannot run, and branches that cannot be read.
-pub(crate) fn repositories(home: &Home) -> Result<Vec<Repository>, DiskError> {
+/// [`DiskError`] for the worktrees directory that cannot be listed.
+pub(crate) fn repositories(home: &Home) -> Result<Vec<Found>, DiskError> {
     let root = home.worktrees_dir();
     let names = match subdirectories(&root) {
         Ok(names) => names,
@@ -99,8 +125,16 @@ pub(crate) fn repositories(home: &Home) -> Result<Vec<Repository>, DiskError> {
         let Some(name) = dir.file_name().and_then(OsStr::to_str).map(str::to_owned) else {
             continue;
         };
-        if let Some(repo) = first_checkout(&dir, name)? {
-            repos.push(repo);
+        match first_checkout(&dir, name.clone()) {
+            Ok(Some(repo)) => repos.push(Found::Checkout(repo)),
+            // A directory with no checkout in it is not a repository: nothing to show for it.
+            Ok(None) => {}
+            // One repository that git cannot read is a line of the page; the others are still shown.
+            Err(error) => repos.push(Found::Unreadable {
+                name,
+                path: dir,
+                reason: chain(&error),
+            }),
         }
     }
     Ok(repos)
@@ -135,10 +169,22 @@ fn first_checkout(dir: &Path, name: String) -> Result<Option<Repository>, DiskEr
 
 /// The git directory shared by the worktree at `worktree`, or `None` when the directory is not a git checkout.
 fn common_git_dir(worktree: &Path) -> Result<Option<PathBuf>, DiskError> {
+    // A directory without a `.git` entry is not a checkout, and git is not asked about it: rev-parse answers the same
+    // failure for a broken checkout, which must be a line of the page, not a directory that is silently skipped.
+    let marker = worktree.join(".git");
+    match std::fs::symlink_metadata(&marker) {
+        Ok(_) => {}
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(DiskError::Entry { path: marker, source });
+        }
+    }
     let output = git(worktree, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-    // Not a checkout is an expected answer of rev-parse, not a failure of the page.
     if !output.status.success() {
-        return Ok(None);
+        return Err(DiskError::Failed {
+            command: "rev-parse",
+            path: worktree.to_owned(),
+        });
     }
     Ok(Some(path_of(&output.stdout)))
 }
@@ -147,9 +193,17 @@ fn common_git_dir(worktree: &Path) -> Result<Option<PathBuf>, DiskError> {
 /// not set, or not a GitHub address, is `None`: the page says so for the repository.
 fn origin_on_github(worktree: &Path) -> Result<Option<RepoSlug>, DiskError> {
     let output = git(worktree, &["config", "--get", "remote.origin.url"])?;
-    // Exit status 1 is git's answer for a key that is not set: no origin, so no GitHub repository.
-    if !output.status.success() {
-        return Ok(None);
+    // Exit status 1 is git's answer for a key that is not set: no origin, so no GitHub repository. Any other failure
+    // is git's, and the repository is a line of the page rather than a repository without an origin.
+    match output.status.code() {
+        Some(0) => {}
+        Some(1) => return Ok(None),
+        _ => {
+            return Err(DiskError::Failed {
+                command: "config",
+                path: worktree.to_owned(),
+            });
+        }
     }
     let url = String::from_utf8(output.stdout).map_err(|source| DiskError::Text {
         path: worktree.to_owned(),
