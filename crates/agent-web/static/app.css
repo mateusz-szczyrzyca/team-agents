@@ -155,3 +155,19 @@ dd { margin: 0; overflow-wrap: anywhere; }
     font-size: .92em;
 }
 #current-actions [data-last] { background: var(--background); border-radius: .25rem; padding: 0 .25rem; }
+
+/* The diff page: a patch is code, each line keeps its width, and the box scrolls instead of the page. */
+#diff, #diff-stat {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: pre;
+    overflow-x: auto;
+}
+#diff .add { background: #dcfce7; color: #14532d; }
+#diff .del { background: #fee2e2; color: #7f1d1d; }
+#diff .hunk { background: #e5e7eb; color: #374151; }
+#diff .file { font-weight: 700; }
+@media (prefers-color-scheme: dark) {
+    #diff .add { background: #14532d; color: #dcfce7; }
+    #diff .del { background: #7f1d1d; color: #fee2e2; }
+    #diff .hunk { background: #374151; color: #e5e7eb; }
+}

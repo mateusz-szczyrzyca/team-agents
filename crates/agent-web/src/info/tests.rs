@@ -128,14 +128,23 @@ use std::path::PathBuf;
 
 use agent_core::local_time::Zone;
 
-use super::{GitSize, LocalBranches, RepoView, WorktreeView, human_size, markup, order_worktrees};
+use super::{GitSize, LocalBranches, RepoView, WorktreeHead, WorktreeView, human_size, markup, order_worktrees};
 
 /// A worktree view of `task` with `size`.
 fn worktree(task: &str, size: GitSize) -> WorktreeView {
-    WorktreeView {
-        task: String::from(task),
+    on_branch(task, size, "main", None)
+}
+
+/// A worktree view of `task` with `size` on the branch `name`, with the GitHub comparison `compare` when origin has it.
+fn on_branch(task: &str, size: GitSize, name: &str, compare: Option<&str>) -> WorktreeView {
+    WorktreeView::new(
+        String::from(task),
         size,
-    }
+        WorktreeHead::OnBranch {
+            name: String::from(name),
+            compare: compare.map(String::from),
+        },
+    )
 }
 
 /// A repository `widgets` with `worktrees` and nothing else to show.
@@ -221,4 +230,31 @@ fn a_repository_without_worktrees_says_so() {
 
     assert!(page.contains("data-worktrees-count=\"0\""), "{page}");
     assert!(page.contains("no worktree"), "{page}");
+}
+
+#[test]
+fn a_worktree_on_a_branch_shows_its_size_then_its_branch_and_links() {
+    let pushed = on_branch(
+        "task-pushed",
+        GitSize::Bytes(1024),
+        "agents/pushed",
+        Some("https://github.com/octo/widgets/compare/main...agents/pushed"),
+    );
+    let local = on_branch("task-local", GitSize::Bytes(2048), "agents/local", None);
+    let detached = WorktreeView::new(
+        String::from("task-detached"),
+        GitSize::Bytes(4096),
+        WorktreeHead::Detached,
+    );
+    let page = markup(&[repo_with(vec![pushed, local, detached])], Zone::Utc, None).to_string();
+    assert!(page.contains("task-pushed — 1.0 KiB — agents/pushed"), "{page}");
+    assert!(page.contains("href=\"/diff/task-pushed\""), "{page}");
+    assert!(
+        page.contains("href=\"https://github.com/octo/widgets/compare/main...agents/pushed\">GitHub</a>"),
+        "{page}"
+    );
+    assert!(page.contains("href=\"/diff/task-local\""), "{page}");
+    assert!(!page.contains("compare/main...agents/local"), "{page}");
+    assert!(page.contains("task-detached — 4.0 KiB"), "{page}");
+    assert!(!page.contains("/diff/task-detached"), "{page}");
 }

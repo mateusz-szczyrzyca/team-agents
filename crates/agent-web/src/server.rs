@@ -248,6 +248,7 @@ fn router_with_hub(
             "/worktrees",
             get(move |State(home): State<Home>| worktrees_route(home, Arc::clone(&worktree_sizes))),
         )
+        .route("/diff/{id}", get(diff_route))
         .route(
             "/instances",
             get(move |State(home): State<Home>| instances_route(home, Arc::clone(&host), false)),
@@ -505,19 +506,63 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
     })
 }
 
+/// The diff page: `GET /diff/<task>` shows what the branch of the task's worktree changed since it left `main`. Git
+/// runs off the async runtime; a task id that is not one, a worktree that is not on disk and a repository without
+/// `main` are not found, and a git that fails says what kind of failure it was, with no path.
+async fn diff_route(State(home): State<Home>, Path(id): Path<String>) -> Response {
+    let Ok(task) = agent_core::ids::TaskId::from_str(&id) else {
+        return diff_not_found(&format!("no worktree for {id}"));
+    };
+    match tokio::task::spawn_blocking(move || worktrees::diff_markup(&home, &task)).await {
+        Ok(result) => diff_response(result),
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// The diff page for what [`worktrees::diff_markup`] gave: the diff, a page that is not found (no worktree, no `main`)
+/// or a `503` that names the kind of failure and never the path inside the error.
+fn diff_response(result: Result<Markup, worktrees::DiffError>) -> Response {
+    match result {
+        Ok(markup) => page_response(StatusCode::OK, |html| {
+            html.trusted(&markup);
+        }),
+        Err(error) => match error.failure() {
+            None => diff_not_found(&error.to_string()),
+            Some(failure) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
+                html.raw("<h1>Diff unavailable</h1><p>")
+                    .text(failure.text())
+                    .raw("</p>");
+            }),
+        },
+    }
+}
+
+/// The page of a diff that does not exist, saying `why`.
+fn diff_not_found(why: &str) -> Response {
+    page_response(StatusCode::NOT_FOUND, |html| {
+        html.raw("<h1>Not found</h1><p>").text(why).raw("</p>");
+    })
+}
+
 /// The info page: the versions, the repositories on disk with their branches, and GitHub's answers, kept for a minute.
 /// The disk is read off the async runtime; the answers and the sizes come from the cache of the router.
 async fn info_route(home: Home, cache: Arc<info::Cache>) -> Response {
     let scan_home = home.clone();
-    let scanned = tokio::task::spawn_blocking(move || (info::repositories(&scan_home), worktrees::on_disk(&scan_home)));
-    let (found, disk) = match scanned.await {
+    // The GitHub links come from git commands, which are waited for here too.
+    let scanned = tokio::task::spawn_blocking(move || {
+        let disk = worktrees::on_disk(&scan_home).map(|disk| {
+            let links = worktrees::github_links(&disk);
+            (disk, links)
+        });
+        (info::repositories(&scan_home), disk)
+    });
+    let (found, (disk, links)) = match scanned.await {
         Ok((Ok(found), Ok(disk))) => (found, disk),
         Ok((Err(error), _)) => return unavailable(&error),
         Ok((_, Err(error))) => return unavailable(&error),
         Err(error) => return unavailable(&error),
     };
-    let checkouts: Vec<_> = disk.into_iter().map(|checkout| checkout.path).collect();
-    let views = info::views(&home, found, &checkouts, &cache, std::time::Instant::now()).await;
+    let views = info::views(&home, found, &disk, &links, &cache, std::time::Instant::now()).await;
     page_response(StatusCode::OK, |html| {
         html.trusted(&info::markup(&views, machine_zone(), page_clock()));
     })
