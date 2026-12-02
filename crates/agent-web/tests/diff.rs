@@ -225,3 +225,90 @@ async fn a_diff_larger_than_2_mib_is_cut_and_shows_the_cut_line() -> TestResult 
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_task_id_that_is_not_one_is_404_with_no_worktree() -> TestResult {
+    let home = home_with_branched_worktree()?;
+    let (status, body) = get(&home, "/diff/not-a-task").await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(body.contains("no worktree for not-a-task"), "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_patch_has_exactly_one_added_and_one_removed_line_span() -> TestResult {
+    let home = home_with_branched_worktree()?;
+    let (status, body) = get(&home, "/diff/task-20261111-100001-aaaa").await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body.matches("<span class=\"add\">").count(), 1, "{body}");
+    assert_eq!(body.matches("<span class=\"del\">").count(), 1, "{body}");
+    assert!(body.contains("<span class=\"add\">+line three</span>"), "{body}");
+    assert!(body.contains("<span class=\"del\">-line two</span>"), "{body}");
+    assert!(
+        body.contains("<span class=\"file\">diff --git a/file.txt b/file.txt</span>"),
+        "{body}"
+    );
+    assert!(body.contains("<span class=\"hunk\">@@"), "{body}");
+    assert!(body.contains("<pre id=\"diff-stat\">"), "{body}");
+    assert!(body.contains("agents/stuff"), "the heading names the branch: {body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_cut_line_counts_the_files_of_the_stat() -> TestResult {
+    let home = home_with_large_diff()?;
+    let (status, body) = get(&home, "/diff/task-20261111-100006-ffff").await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("diff cut at 2 MiB: 1 files changed"), "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failing_git_is_503_without_a_path() -> TestResult {
+    let home = tempfile::tempdir()?;
+    let work = home
+        .path()
+        .join("worktrees")
+        .join("widgets")
+        .join("task-20261111-100007-gggg");
+    std::fs::create_dir_all(&work)?;
+    git(&work, &["init", "-q", "-b", "main"])?;
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "Base"])?;
+    // An unborn branch: `main` exists, `HEAD` names no commit, so `git diff main...HEAD` fails.
+    git(&work, &["checkout", "-q", "--orphan", "agents/unborn"])?;
+    std::fs::write(
+        home.path().join("state.json"),
+        agent_core::state::State::new().to_json()?,
+    )?;
+    let (status, body) = get(&home, "/diff/task-20261111-100007-gggg").await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(
+        body.contains("git failed"),
+        "the page names the kind of failure: {body}"
+    );
+    let root = home.path().to_str().ok_or("temp path is not UTF-8")?;
+    assert!(!body.contains(root), "the page names no path: {body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_detached_worktree_has_no_links_on_the_worktrees_page() -> TestResult {
+    let home = home_with_branched_worktree()?;
+    let (status, body) = get(&home, "/worktrees").await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("href=\"/diff/task-20261111-100001-aaaa\""), "{body}");
+    assert!(!body.contains("/diff/task-20261111-100003-cccc"), "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_stylesheet_colours_the_lines_of_the_diff() -> TestResult {
+    let home = home_with_branched_worktree()?;
+    let (status, css) = get(&home, "/static/app.css").await?;
+    assert_eq!(status, StatusCode::OK, "{css}");
+    for selector in ["#diff .add", "#diff .del", "#diff .hunk", "#diff .file"] {
+        assert!(css.contains(selector), "{selector} has a rule: {css}");
+    }
+    assert!(css.contains("overflow-x: auto"), "{css}");
+    Ok(())
+}

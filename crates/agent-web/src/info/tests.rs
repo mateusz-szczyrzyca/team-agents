@@ -225,3 +225,27 @@ fn a_repository_without_worktrees_says_so() {
     assert!(page.contains("data-worktrees-count=\"0\""), "{page}");
     assert!(page.contains("no worktree"), "{page}");
 }
+
+#[test]
+fn a_worktree_on_a_branch_shows_its_size_then_its_branch_and_links() {
+    let mut pushed = worktree("task-pushed", GitSize::Bytes(1024));
+    pushed.branch = Branch::On(String::from("agents/pushed"));
+    pushed.github_link = Some(String::from(
+        "https://github.com/octo/widgets/compare/main...agents/pushed",
+    ));
+    let mut local = worktree("task-local", GitSize::Bytes(2048));
+    local.branch = Branch::On(String::from("agents/local"));
+    let mut detached = worktree("task-detached", GitSize::Bytes(4096));
+    detached.branch = Branch::Detached;
+    let page = markup(&[repo_with(vec![pushed, local, detached])], Zone::Utc, None).to_string();
+    assert!(page.contains("task-pushed — 1.0 KiB — agents/pushed"), "{page}");
+    assert!(page.contains("href=\"/diff/task-pushed\""), "{page}");
+    assert!(
+        page.contains("href=\"https://github.com/octo/widgets/compare/main...agents/pushed\">GitHub</a>"),
+        "{page}"
+    );
+    assert!(page.contains("href=\"/diff/task-local\""), "{page}");
+    assert!(!page.contains("compare/main...agents/local"), "{page}");
+    assert!(page.contains("task-detached — 4.0 KiB"), "{page}");
+    assert!(!page.contains("/diff/task-detached"), "{page}");
+}
