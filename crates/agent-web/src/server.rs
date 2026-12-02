@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use agent_core::config::TailscaleLogin;
 use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
@@ -11,7 +12,7 @@ use axum::Router;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html as ResponseHtml, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::clock::{machine_zone, page_clock};
@@ -205,6 +206,17 @@ fn router_with_hub(
     host: Arc<crate::instances::Readings>,
     hub: Arc<crate::live::Hub>,
 ) -> Router {
+    router_with_auth(home, zone, host, hub, Vec::new())
+}
+
+/// Builds the routes of [`router_with_hub`] with the given allowed Tailscale logins for POST requests.
+fn router_with_auth(
+    home: Home,
+    zone: Zone,
+    host: Arc<crate::instances::Readings>,
+    hub: Arc<crate::live::Hub>,
+    #[expect(unused_variables, reason = "wired in the GREEN commit with the auth layer")] allowed: Vec<TailscaleLogin>,
+) -> Router {
     // The CPU sampler starts with the router when a runtime is running; otherwise the first request to the page
     // starts it.
     host.ensure_sampler();
@@ -261,6 +273,7 @@ fn router_with_hub(
             "/info",
             get(move |State(home): State<Home>| info_route(home, Arc::clone(&info_cache))),
         )
+        .route("/answer/{task}/{number}", post(answer_route))
         .with_state(home.clone())
         .merge(models_routes(Dashboard { home, zone }))
         .fallback(async || not_found())
@@ -281,6 +294,14 @@ struct Dashboard {
     home: Home,
     /// The zone the times of the pages are shown in.
     zone: Zone,
+}
+
+/// The logins the dashboard accepts POST requests from.
+#[derive(Clone, Default)]
+#[expect(dead_code, reason = "wired in the GREEN commit with the auth layer")]
+struct AuthConfig {
+    /// The [`TailscaleLogin`]s allowed to POST; an empty list means answering is off.
+    allowed: Vec<TailscaleLogin>,
 }
 
 /// The instances page, or only its block when `fragment` is set. `readings` is shared by the requests.
@@ -580,6 +601,7 @@ pub fn router() -> Router {
     Router::new()
         .route("/", get(async || ResponseHtml(layout(None))))
         .route("/static/{file}", get(async |path| static_file(path)))
+        .route("/answer/{task}/{number}", post(answer_route))
         .fallback(async || not_found())
 }
 
@@ -731,6 +753,11 @@ fn page_number(query: Option<&str>) -> usize {
         .and_then(|number| number.parse::<usize>().ok())
         .unwrap_or(1)
         .max(1)
+}
+
+/// Stub for `POST /answer/<task>/<number>`: returns a wrong status (should be 501) until the auth layer is built.
+async fn answer_route() -> Response {
+    (StatusCode::OK, "not implemented").into_response()
 }
 
 fn not_found() -> Response {

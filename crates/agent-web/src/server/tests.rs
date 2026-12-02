@@ -331,3 +331,100 @@ async fn a_diff_that_git_cannot_give_is_503_with_its_kind_and_no_path() {
         assert!(!body.contains("/srv/example-home"), "{kind}: {body}");
     }
 }
+
+/// Sends a POST request through a real, ephemeral loopback listener with the given headers and joins the server.
+async fn post_with_headers(path: &str, headers: reqwest::header::HeaderMap) -> (StatusCode, String) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router())
+            .with_graceful_shutdown(async { stopped.await.unwrap() })
+            .await
+            .unwrap();
+    });
+    let client = reqwest::Client::new();
+    let response = client
+        .post(format!("http://{address}{path}"))
+        .headers(headers)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    stop.send(()).unwrap();
+    task.await.unwrap();
+    (status, body)
+}
+
+/// Builds headers with the given Tailscale login and an Origin header.
+fn auth_headers(login: &str, origin: &str) -> reqwest::header::HeaderMap {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "Tailscale-User-Login",
+        reqwest::header::HeaderValue::from_str(login).unwrap(),
+    );
+    headers.insert(
+        reqwest::header::ORIGIN,
+        reqwest::header::HeaderValue::from_str(origin).unwrap(),
+    );
+    headers
+}
+
+/// The path of the stub answer route for the given task and question number.
+fn answer_path(task: &str, number: u32) -> String {
+    format!("/answer/{task}/{number}")
+}
+
+#[tokio::test]
+async fn post_requires_allowed_login() {
+    let path = answer_path("task-1", 1);
+
+    // A response from the answer route with no auth will be 200 (stub returns OK, wrong).
+    let (status, body) = post_with_headers(
+        &path,
+        auth_headers("alice@example.com", "https://dashboard.example.com"),
+    )
+    .await;
+    // RED: the stub returns 200 OK instead of 501 Not Implemented, and there's no auth check.
+    // These assertions WILL FAIL until the auth layer and correct stub are in place.
+    assert_eq!(
+        status,
+        StatusCode::NOT_IMPLEMENTED,
+        "allowed login must reach the stub: {body}"
+    );
+    assert!(body.contains("not implemented"), "stub text: {body}");
+
+    // Unlisted login must be refused.
+    let (status, body) =
+        post_with_headers(&path, auth_headers("bob@example.com", "https://dashboard.example.com")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "unlisted login must be 403: {body}");
+    assert!(body.contains("bob@example.com"), "body must name the login: {body}");
+
+    // No Tailscale header must be refused.
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::ORIGIN,
+        reqwest::header::HeaderValue::from_str("https://dashboard.example.com").unwrap(),
+    );
+    let (status, body) = post_with_headers(&path, headers).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "no login must be 403: {body}");
+    assert!(body.contains("no Tailscale login"), "body: {body}");
+
+    // Wrong origin must be refused.
+    let (status, body) = post_with_headers(&path, auth_headers("alice@example.com", "https://evil.example.com")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "wrong origin must be 403: {body}");
+    assert!(body.contains("wrong origin"), "body: {body}");
+
+    // Login in a different case must pass.
+    let (status, _body) = post_with_headers(
+        &path,
+        auth_headers("Alice@Example.com", "https://dashboard.example.com"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "case-insensitive login must pass");
+
+    // GET without a header must pass (not checked).
+    let (status, _headers, body) = get("/").await;
+    assert_eq!(status, StatusCode::OK, "GET must not be checked: {body}");
+}
