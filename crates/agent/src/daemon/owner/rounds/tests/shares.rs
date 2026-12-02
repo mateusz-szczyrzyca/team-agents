@@ -1094,9 +1094,9 @@ async fn a_missing_answer_file_is_noticed_once_in_each_team() {
 /// The message of the log record of a share answer that names a share not given to any member.
 const NOT_GIVEN_REFUSAL: &str = "a share answer is refused: the share is not given to any member";
 
-/// Whether the rig's history holds the refusal of a share answer for a share that is not given to any member. A history
-/// that cannot be read yet, while the daemon writes it, counts as not yet.
-fn not_given_refusal_logged(rig: &Rig) -> bool {
+/// Whether the rig's history holds a `request_refused` with the message `refusal`. A history that cannot be read yet, while
+/// the daemon writes it, counts as not yet.
+fn refusal_logged(rig: &Rig, refusal: &str) -> bool {
     let Ok(reader) = Reader::open(&rig.home.history_file()) else {
         return false;
     };
@@ -1104,7 +1104,7 @@ fn not_given_refusal_logged(rig: &Rig) -> bool {
         return false;
     };
     logs.iter()
-        .any(|entry| entry.event() == LogEvent::RequestRefused && entry.message() == NOT_GIVEN_REFUSAL)
+        .any(|entry| entry.event() == LogEvent::RequestRefused && entry.message() == refusal)
 }
 
 #[tokio::test]
@@ -1127,7 +1127,7 @@ async fn an_answer_for_a_share_that_is_not_given_is_refused_and_logged() {
     .await;
     release_second_run(&rig, &member);
     rig.wait_for("the refused share answer to be logged", || {
-        not_given_refusal_logged(&rig)
+        refusal_logged(&rig, NOT_GIVEN_REFUSAL)
     })
     .await;
     let state = rig.state();
@@ -1190,6 +1190,11 @@ async fn record_answer_events(observed: &mut BTreeSet<LogEvent>) {
     .await;
     rig.prompt(&holder, 2).await;
     rig.status_is(&holder, TaskStatus::Waiting).await;
+    // The refusal is logged after the holder's run has ended: the history is read only once it is there.
+    rig.wait_for("the refused share answer to be logged", || {
+        refusal_logged(&rig, "a share answer is refused: the share is given to another task")
+    })
+    .await;
     rig.stop().await.unwrap();
 
     let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
