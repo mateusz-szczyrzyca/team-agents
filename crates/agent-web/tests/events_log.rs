@@ -25,7 +25,8 @@ async fn an_unwatchable_home_gives_one_warning_on_stderr_and_the_stream_still_ti
     // Traversable but not readable: the files in it can be opened, a watch of the directory is refused.
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o311))?;
     let unreadable = std::fs::read_dir(directory.path()).is_err();
-    let log = directory.path().join("..").join(format!("agent-web-{port}.log"));
+    let logs = tempfile::tempdir()?;
+    let log = logs.path().join("agent-web.log");
     let stderr = std::fs::File::create(&log)?;
     // Killed when the test ends, however it ends.
     let _child = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent-web"))
@@ -56,7 +57,6 @@ async fn an_unwatchable_home_gives_one_warning_on_stderr_and_the_stream_still_ti
     let first = String::from_utf8_lossy(&chunk.ok_or("the stream ended")?).into_owned();
     restore()?;
     let text = std::fs::read_to_string(&log)?;
-    std::fs::remove_file(&log)?;
 
     assert!(first.contains("event: tick"), "{first}");
     assert_eq!(text.matches(WARNING).count(), 1, "{text}");
