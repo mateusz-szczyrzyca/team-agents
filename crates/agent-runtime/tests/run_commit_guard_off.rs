@@ -211,10 +211,7 @@ mod run_commit_guard_off {
         let task = task_id();
         let run = run_id();
 
-        let agent = bin.path().join("agent");
-        std::fs::write(&agent, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
-
+        // No `agent` binary: only the position of the working directory can keep this run silent.
         let tree_dir = tempfile::tempdir().unwrap();
         let tree = tree_dir.path().canonicalize().unwrap();
         std::process::Command::new("git")
@@ -366,11 +363,13 @@ mod run_commit_guard_off {
             panic!("the fake CLI must finissh");
         };
 
-        // The note gives no_hooks as the reason, no detail line.
+        // The note gives no_hooks as the reason and the error as the detail.
         let note_path = home.commit_guard_off_file(&task, &run);
         assert!(note_path.is_file(), "commit-guard-off note must exist at {note_path:?}");
         let content = std::fs::read_to_string(&note_path).unwrap();
-        assert_eq!(content, "no_hooks\n");
+        let mut lines = content.lines();
+        assert_eq!(lines.next(), Some("no_hooks"));
+        assert!(lines.next().is_some_and(|detail| !detail.is_empty()), "{content:?}");
 
         // One `git_call_failed` was logged alongside the `commit_guard_off`.
         let events = recorder.events();
