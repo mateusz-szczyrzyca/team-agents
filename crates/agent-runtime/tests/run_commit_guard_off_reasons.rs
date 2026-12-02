@@ -151,6 +151,41 @@ mod run_commit_guard_off_reasons {
         }
     }
 
+    /// A run engine whose CLI of kind `cli` is a fake, with the `agent` binary looked for in `bin_dir`.
+    async fn engine(cli: CliKind, store: &Arc<StateStore>, bin_dir: &Path) -> RunEngine {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run");
+        let (cli_key, fake) = match cli {
+            CliKind::Codex => ("codex", fixtures.join("fake-codex.sh")),
+            _ => ("claude", fixtures.join("fake-claude.sh")),
+        };
+        let config = Config::from_toml_str(&format!(
+            "[binaries]\n{cli_key} = \"{}\"\n\n[repos.\"example-com\"]\nbase_branch = \"main\"\ngate = [\"true\"]\n",
+            fake.display(),
+        ))
+        .unwrap();
+        let texts = HarnessPrompts::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
+            &Language::default(),
+        )
+        .await
+        .unwrap();
+        RunEngine::new(EngineParts {
+            store: Arc::clone(store),
+            config: Arc::new(config),
+            texts: Arc::new(texts),
+            secrets: Arc::new(Secrets::default()),
+            supervisor: Supervisor::new(NonZeroUsize::MIN),
+            clock: SharedClock::new(FixedClock),
+            local_offset: time::UtcOffset::UTC,
+            timings: RunTimings {
+                poll: Duration::from_millis(20),
+                hang: Duration::from_secs(20),
+                stop_grace: Duration::from_secs(5),
+            },
+            agent_binary_dir: absolute(bin_dir),
+        })
+    }
+
     async fn run_with(setup: Setup) -> Outcome {
         let (home_dir, bin_dir, outside) = (
             tempfile::tempdir().unwrap(),
@@ -196,37 +231,7 @@ mod run_commit_guard_off_reasons {
             std::fs::write(&hooks, "not a directory\n").unwrap();
         }
 
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run");
-        let (cli_key, fake) = match setup.cli {
-            CliKind::Codex => ("codex", fixtures.join("fake-codex.sh")),
-            _ => ("claude", fixtures.join("fake-claude.sh")),
-        };
-        let config = Config::from_toml_str(&format!(
-            "[binaries]\n{cli_key} = \"{}\"\n\n[repos.\"example-com\"]\nbase_branch = \"main\"\ngate = [\"true\"]\n",
-            fake.display(),
-        ))
-        .unwrap();
-        let texts = HarnessPrompts::load(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
-            &Language::default(),
-        )
-        .await
-        .unwrap();
-        let engine = RunEngine::new(EngineParts {
-            store: Arc::clone(&store),
-            config: Arc::new(config),
-            texts: Arc::new(texts),
-            secrets: Arc::new(Secrets::default()),
-            supervisor: Supervisor::new(NonZeroUsize::MIN),
-            clock: SharedClock::new(FixedClock),
-            local_offset: time::UtcOffset::UTC,
-            timings: RunTimings {
-                poll: Duration::from_millis(20),
-                hang: Duration::from_secs(20),
-                stop_grace: Duration::from_secs(5),
-            },
-            agent_binary_dir: absolute(bin_dir.path()),
-        });
+        let engine = engine(setup.cli, &store, bin_dir.path()).await;
         std::fs::write(tree.join(".fake-scenario"), "done").unwrap();
         let session_id: SessionId = "0c4e9a52-7a11-4d0b-8f3e-5b2c6d1e9a07".parse().unwrap();
         let job = RunJob {
