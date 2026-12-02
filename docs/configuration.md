@@ -491,7 +491,7 @@ Neither text may contain `<`, `>` or control characters.
 | `questions.vscode_server_dirs` | `.vscode-server`, `.vscode-server-insiders`, `.cursor-server` in the home directory of the user the daemon runs as | an array of absolute paths searched for the remote command of a VS Code server |
 | `questions.editor` | `$VISUAL`, then `$EDITOR` | an array: the editor `agent answer` starts, a program and its arguments; the questions file is its last argument |
 | `web.listen` | `127.0.0.1:8787` | a **loopback** `address:port`, port not `0`: `0.0.0.0`, `::` and LAN or Tailscale addresses are refused. Remote access goes through `tailscale serve` |
-| `web.allowed_logins` | `[]` | reserved Tailscale logins (`you@example.com`, kept in lowercase); this first read-only version has no login check and answers every request, regardless of this list |
+| `web.allowed_logins` | `[]` | Tailscale logins (`you@example.com`, kept in lowercase) that may answer questions on the dashboard; `POST` requests without a listed login are refused, and with an empty list answering is off |
 
 ### `[history]`
 
