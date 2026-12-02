@@ -264,3 +264,196 @@ async fn paused_tasks_are_listed_newest_first_by_the_start_of_their_last_run() -
     assert!(newest < oldest, "{body}");
     Ok(())
 }
+
+/// The configuration of [`CONFIG`] with an investigator `inv-opus` of the account `work`.
+const CONFIG_WITH_INVESTIGATOR: &str = r#"
+[accounts.work]
+owner = "ann"
+max_runs = 2
+hold_at = 0.9
+
+[agents.ann-claude-1]
+cli = "claude"
+model = "sonnet"
+account = "work"
+capabilities = ["os:linux"]
+
+[agents.codex-1]
+cli = "codex"
+model = "gpt-5"
+
+[investigators.inv-opus]
+cli = "claude"
+model = "opus"
+account = "work"
+
+[tiers]
+normal = ["ann-claude-1", "codex-1"]
+"#;
+
+/// A home whose `agents.toml` holds `config` (none when `None`), with the teams of `teams` and the state pauses given.
+fn home_with(
+    config: Option<&str>,
+    teams: &[String],
+    pause: Option<AccountPause>,
+    hold: Option<Timestamp>,
+) -> Result<tempfile::TempDir, Box<dyn Error>> {
+    let directory = home(false, teams, pause, hold)?;
+    if let Some(config) = config {
+        std::fs::write(directory.path().join("agents.toml"), config)?;
+    }
+    Ok(directory)
+}
+
+/// A solo team `n` whose lead of `codex-1` has the status `lead_status` after a run that reported `DONE`, and whose
+/// one reviewer task of the investigator `reviewer` is paused.
+fn team_with_paused_reviewer(n: u32, lead_status: &str, reviewer: &str) -> String {
+    let started = "2026-11-30T09:00:00Z";
+    format!(
+        r#"{{"id":"team-20261130-1100{n:02}-t1m1","repo":"toy","created_at":"2026-11-30T10:00:00Z","merge":"autopilot",
+"task_list":"Do it.\n","items":[],"rounds":[],
+"reviewers":[{{"task":"task-20261130-1100{n:02}-r3v1","agent":{{"tier":"investigator","name":"{reviewer}"}},
+"status":"paused","lead_worked_secs":0,"runs":[],"questions":[]}}],
+"crew":{{"kind":"solo","member":{{
+"task":"task-20261130-1100{n:02}-k3x9","agent":{{"tier":"normal","name":"codex-1"}},"status":"{lead_status}",
+"lead_worked_secs":0,"runs":[{{"id":"run-20261130-1100{n:02}-r7q2","started_at":"{started}","state":{{"status":"ended","at":"{started}","end":{{"kind":"reported","outcome":"DONE"}}}}}}],"questions":[]}}}}}}"#
+    )
+}
+
+/// The `<li>` of the row named `name` in `body`, from its opening tag to its `</li>`.
+fn row_of<'a>(body: &'a str, name: &str) -> Result<&'a str, Box<dyn Error>> {
+    let start = body
+        .find(&format!("data-name=\"{name}\""))
+        .ok_or_else(|| format!("no row {name}: {body}"))?;
+    let rest = body.get(start..).ok_or("row start out of the body")?;
+    let end = rest
+        .find("</li>")
+        .ok_or_else(|| format!("row {name} is not closed: {body}"))?;
+    Ok(rest.get(..end).ok_or("row end out of the body")?)
+}
+
+#[tokio::test]
+async fn a_quota_pause_is_listed_with_quota_as_its_reason() -> Result<(), Box<dyn Error>> {
+    let pause = Some(AccountPause {
+        until: at("2099-01-01T12:00:00Z")?,
+        reason: Limit::Quota { reset_in: None },
+    });
+    let directory = home(true, &[], pause, None)?;
+
+    let body = fragment(directory.path()).await?;
+
+    let row = row_of(&body, "work")?;
+    assert!(
+        row.contains("account work paused until 2099-01-01 12:00:00 (quota)"),
+        "{row}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_hold_that_has_ended_is_not_listed() -> Result<(), Box<dyn Error>> {
+    let directory = home(true, &[], None, Some(at("2000-01-01T06:00:00Z")?))?;
+
+    let body = fragment(directory.path()).await?;
+
+    assert!(body.contains("<p>Nothing is paused.</p>"), "{body}");
+    assert!(!body.contains("data-pause"), "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_hold_is_listed_without_a_configuration() -> Result<(), Box<dyn Error>> {
+    let directory = home(false, &[], None, Some(at("2099-01-01T06:00:00Z")?))?;
+
+    let body = fragment(directory.path()).await?;
+
+    assert!(body.contains("<li data-pause=\"hold\" data-name=\"work\">"), "{body}");
+    assert!(body.contains("account work held until 2099-01-01 06:00:00"), "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_paused_task_of_a_held_account_says_its_account_is_paused_until_the_end_of_the_hold()
+-> Result<(), Box<dyn Error>> {
+    let teams = [paused_solo(5, "ann-claude-1")];
+    let directory = home(true, &teams, None, Some(at("2099-01-01T06:00:00Z")?))?;
+
+    let body = fragment(directory.path()).await?;
+
+    let row = row_of(&body, "task-20261130-100005-k3x9")?;
+    assert!(
+        row.contains("paused, account work paused until 2099-01-01 06:00:00"),
+        "{row}"
+    );
+    assert!(!row.contains("paused by the human"), "{row}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_paused_task_without_a_configuration_says_its_account_is_not_known() -> Result<(), Box<dyn Error>> {
+    let teams = [paused_solo(6, "ann-claude-1")];
+    let directory = home(false, &teams, None, None)?;
+
+    let body = fragment(directory.path()).await?;
+
+    let row = row_of(&body, "task-20261130-100006-k3x9")?;
+    assert!(row.contains("its account is not known"), "{row}");
+    assert!(!row.contains("paused by the human"), "{row}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unreadable_configuration_is_said_without_the_path_of_the_home() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(
+        Some("[accounts.work\n"),
+        &[],
+        pause_until("2099-01-01T12:00:00Z")?,
+        None,
+    )?;
+
+    let body = fragment(directory.path()).await?;
+
+    assert!(body.contains("<p data-reason>"), "{body}");
+    let path = directory.path().to_str().ok_or("home is not UTF-8")?;
+    assert!(!body.contains(path), "{body}");
+    assert!(!body.contains("agents.toml\""), "{body}");
+    assert!(body.contains("account work paused until 2099-01-01"), "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_paused_reviewer_of_an_open_team_is_listed_with_the_account_of_its_investigator() -> Result<(), Box<dyn Error>>
+{
+    let teams = [team_with_paused_reviewer(1, "waiting", "inv-opus")];
+    let directory = home_with(
+        Some(CONFIG_WITH_INVESTIGATOR),
+        &teams,
+        pause_until("2099-01-01T12:00:00Z")?,
+        None,
+    )?;
+
+    let body = fragment(directory.path()).await?;
+
+    let row = row_of(&body, "task-20261130-110001-r3v1")?;
+    assert!(row.starts_with("data-name=\"task-20261130-110001-r3v1\">"), "{row}");
+    assert!(row.contains("<a href=\"/task/task-20261130-110001-r3v1\">"), "{row}");
+    assert!(row.contains("(inv-opus, team "), "{row}");
+    assert!(row.contains("<a href=\"/team/team-20261130-110001-t1m1\">"), "{row}");
+    assert!(
+        row.contains("paused, account work paused until 2099-01-01 12:00:00"),
+        "{row}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_paused_reviewer_of_a_closed_team_is_not_listed() -> Result<(), Box<dyn Error>> {
+    let teams = [team_with_paused_reviewer(2, "done", "inv-opus")];
+    let directory = home_with(Some(CONFIG_WITH_INVESTIGATOR), &teams, None, None)?;
+
+    let body = fragment(directory.path()).await?;
+
+    assert!(!body.contains("task-20261130-110002-r3v1"), "{body}");
+    assert!(body.contains("<p>Nothing is paused.</p>"), "{body}");
+    Ok(())
+}
