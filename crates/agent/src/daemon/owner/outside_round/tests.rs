@@ -670,3 +670,147 @@ async fn an_outsider_resumed_after_restart_is_reported_without_another_notice() 
     assert_eq!(told(&daemon).len(), 1);
     daemon.stop().await.unwrap();
 }
+
+/// Registers the fixture's crew on the real bus and wakes the sleeping target with a message.
+async fn wake_on_bus(owner: &crate::daemon::owner::Owner, daemon: &Daemon, n: u32) {
+    use agent_runtime::agentbus::{BusTier, MemberState, NewMember, NewTeam, Outgoing, Recipient};
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    let members = team
+        .crew()
+        .roster()
+        .into_iter()
+        .map(|(_, member)| {
+            let agent = member.agent().name().parse().unwrap();
+            let entry = NewMember {
+                task: member.task().clone(),
+                branch: format!("agents/{}/work", member.agent().name()).parse().unwrap(),
+                worktree: daemon
+                    .home
+                    .worktree_dir(&repo(), member.task())
+                    .to_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap(),
+                tier: BusTier::Normal,
+                state: MemberState::Sleeping,
+                provider: None,
+            };
+            (agent, entry)
+        })
+        .collect();
+    owner
+        .parts
+        .bus
+        .team_create(&NewTeam {
+            id: team_id(0),
+            repo: repo(),
+            lead: Some(team.crew().roster()[0].1.agent().name().parse().unwrap()),
+            members,
+        })
+        .await
+        .unwrap();
+    let agent = owner
+        .parts
+        .state
+        .find_task(&task(n))
+        .unwrap()
+        .member
+        .agent()
+        .name()
+        .parse()
+        .unwrap();
+    owner
+        .parts
+        .bus
+        .send(
+            &"human".parse().unwrap(),
+            &Recipient::Agent(agent),
+            &Outgoing::Chat {
+                text: "Continue the assigned work.".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_bus_woken_member_of_an_abandoned_round_is_stopped_without_a_new_run() {
+    let mut state = pair_with_round(false);
+    for next in [TaskStatus::Running, TaskStatus::Waiting] {
+        state.find_task_mut(&task(2)).unwrap().1.transition(next).unwrap();
+    }
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    wake_on_bus(&owner, &daemon, 2).await;
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Queued);
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+    assert_eq!(owner.parts.state.find_task(&task(2)).unwrap().member.runs().len(), 1);
+    assert_eq!(told(&daemon).len(), 1);
+}
+
+#[tokio::test]
+async fn a_bus_woken_given_share_holder_starts_and_stays_running() {
+    let mut state = team_with_a_share(true);
+    for next in [TaskStatus::Running, TaskStatus::Waiting] {
+        state.find_task_mut(&task(3)).unwrap().1.transition(next).unwrap();
+    }
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    daemon.scenario(3, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    wake_on_bus(&owner, &daemon, 3).await;
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 3), TaskStatus::Queued);
+    owner.start_queued().await.unwrap();
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 3), TaskStatus::Running);
+    assert_eq!(told(&daemon), Vec::<String>::new());
+    release(&daemon, 3);
+}
+
+#[tokio::test]
+async fn an_actual_in_round_run_rearms_the_notice_for_its_next_stop() {
+    use agent_runtime::outside_round_notice::{self as notice, Record};
+    let daemon = Daemon::new(&pair_with_round(true), None);
+    daemon.scenario(2, "hold");
+    notice::write(
+        &daemon.home.task_dir(&task(2)),
+        &Record {
+            after: Some(run(2)),
+            rearmed_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    owner
+        .parts
+        .state
+        .close_round(&round(), at(10), RoundEnd::Abandoned)
+        .unwrap();
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+    assert_eq!(told(&daemon).len(), 1);
+    assert_eq!(
+        notice::read(&daemon.home.task_dir(&task(2)))
+            .await
+            .unwrap()
+            .unwrap()
+            .rearmed_by,
+        None
+    );
+}
+
+#[tokio::test]
+async fn an_outsider_with_no_worktree_is_stopped_before_run_preparation() {
+    let daemon = Daemon::new(&pair_with_round(false), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+    assert_eq!(owner.parts.state.find_task(&task(2)).unwrap().member.runs().len(), 1);
+    assert_eq!(told(&daemon).len(), 1);
+}
