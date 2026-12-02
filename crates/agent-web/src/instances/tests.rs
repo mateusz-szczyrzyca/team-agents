@@ -455,3 +455,19 @@ async fn an_aborted_sampler_task_is_joined_without_an_error() -> Result<(), Box<
     join_sampler(task).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn stopping_the_readings_reports_a_sampler_task_that_had_panicked() {
+    let readings = Readings::default();
+    let task = tokio::spawn(async { panic!("the sampler broke") });
+    // A task that has not run yet would be cancelled by the abort of `stop`, not seen as panicked.
+    while !task.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    *readings.task_slot() = Some(task);
+
+    let result = readings.stop().await;
+
+    assert!(matches!(result, Err(SamplerError::Panicked(source)) if source.is_panic()));
+    assert!(!readings.sampler_running());
+}
