@@ -96,7 +96,7 @@ fn each_share_state_has_its_line_with_the_time_of_its_last_move() {
 #[test]
 fn a_team_without_shares_has_no_share_lines() {
     let team = TeamSummary::from(&team_state().teams()[0]);
-    assert!(lines(&team, Zone::Fixed(UtcOffset::UTC)).is_empty());
+    assert_eq!(lines(&team, Zone::Fixed(UtcOffset::UTC)), Vec::<String>::new());
 }
 
 #[test]
