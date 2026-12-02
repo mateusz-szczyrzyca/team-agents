@@ -427,6 +427,9 @@ pub struct TeamSummary {
     /// Plans of the tasks of the team, keyed by task ID.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub task_plans: std::collections::BTreeMap<TaskId, Vec<PlanStepSummary>>,
+    /// The shares of the team's items, in the order they were opened; omitted by daemons and clients before protocol 11.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<crate::state::ShareRecord>,
 }
 
 /// An agent of a team that has just started and that works in another open team too: `agent run` names it, since
@@ -825,6 +828,7 @@ impl From<&Team> for TeamSummary {
                 .collect(),
             activities: team.activities().to_vec(),
             task_plans: std::collections::BTreeMap::new(),
+            shares: Vec::new(),
         }
     }
 }

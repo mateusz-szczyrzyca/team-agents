@@ -18,6 +18,10 @@ mod request;
 #[path = "protocol/tests.rs"]
 mod swap_tests;
 
+#[cfg(test)]
+#[path = "protocol/shares_tests.rs"]
+mod shares_tests;
+
 use std::fmt;
 
 use serde::de::DeserializeOwned;
@@ -56,6 +60,9 @@ pub const FAILED_REASON_PROTOCOL_VERSION: u32 = 8;
 /// The negotiated version carrying the swap command and swap refusals.
 pub const SWAP_PROTOCOL_VERSION: u32 = 10;
 
+/// The negotiated version carrying the shares of each team on status replies.
+pub const SHARES_PROTOCOL_VERSION: u32 = 11;
+
 /// Wire format requested by a client, with metadata limited to the negotiated version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyFormat {
@@ -73,6 +80,8 @@ pub enum ReplyFormat {
     FailedReason,
     /// Version ten, including the swap command and swap refusals.
     Swap,
+    /// Version eleven, including the shares of each team.
+    Shares,
 }
 
 /// Longest line a client may send, in bytes: a task list (1 MiB at most) with room for the rest of the request.
@@ -297,6 +306,16 @@ fn decode_negotiated<T: DeserializeOwned>(line: &str, max: usize) -> Result<(T, 
                 .map(|message| (message, ReplyFormat::Swap))
                 .map_err(|source| ProtocolError::Malformed { source })
         }
+        version if version == u64::from(SHARES_PROTOCOL_VERSION) => {
+            let mut value: serde_json::Value =
+                serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
+            if let Some(protocol) = value.get_mut("protocol") {
+                *protocol = serde_json::Value::from(PROTOCOL_VERSION);
+            }
+            serde_json::from_value(value)
+                .map(|message| (message, ReplyFormat::Shares))
+                .map_err(|source| ProtocolError::Malformed { source })
+        }
         found => Err(UnsupportedVersion { found }.into()),
     }
 }
@@ -512,6 +531,7 @@ impl Frame {
             ReplyFormat::Versions => encode_versions(self),
             ReplyFormat::FailedReason => encode_failed_reason(self),
             ReplyFormat::Swap => encode_swap(self),
+            ReplyFormat::Shares => encode_swap(self),
         }
     }
 

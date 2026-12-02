@@ -173,6 +173,7 @@ fn summary() -> TeamSummary {
         members: vec![member()],
         activities: Vec::new(),
         task_plans: BTreeMap::new(),
+        shares: Vec::new(),
     }
 }
 
