@@ -1306,5 +1306,8 @@ case $action in
     record_gate
     result 'Integrated.\nSTATUS: DONE'
     ;;
+    report-excluded)
+    result 'Acknowledged.\nSTATUS: EXCLUDED'
+    ;;
   *) echo "unknown action: $action" >&2; exit 64 ;;
 esac
