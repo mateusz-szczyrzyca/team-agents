@@ -45,6 +45,17 @@ account = "work"
 normal = ["ann-claude-1", "codex-1"]
 "#;
 
+/// Configuration that includes an opencode agent, for tests that need one.
+const CONFIG_WITH_OPENCODE: &str = r#"
+[agents.ann-opencode-1]
+cli = "opencode"
+model = "default"
+capabilities = ["os:linux"]
+
+[tiers]
+normal = ["ann-opencode-1"]
+"#;
+
 fn at(text: &str) -> Result<Timestamp, InvalidTimestamp> {
     text.parse()
 }
@@ -220,6 +231,45 @@ async fn the_limits_line_of_a_row_shows_both_windows() -> Result<(), Box<dyn Err
 }
 
 #[tokio::test]
+async fn an_opencode_model_without_readings_shows_pay_per_use_on_the_models_page() -> Result<(), Box<dyn Error>> {
+    let directory = home_with_config(CONFIG_WITH_OPENCODE)?;
+    let (_, body) = page_of(directory.path(), "/models").await?;
+
+    assert!(
+        row(&body, "ann-opencode-1")?
+            .contains("<td data-label=\"Limits\">pay per use, no 5h/7d windows</td>"),
+        "{}",
+        body
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_opencode_model_without_readings_shows_pay_per_use_on_the_model_page() -> Result<(), Box<dyn Error>> {
+    let directory = home_with_config(CONFIG_WITH_OPENCODE)?;
+    let (_, body) = page_of(directory.path(), "/model/ann-opencode-1").await?;
+
+    let account = section(&body, "model-account")?;
+    assert!(
+        account.contains("<dd data-field=\"limits\">pay per use, no 5h/7d windows</dd>"),
+        "{account}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_claude_model_without_readings_still_shows_the_windows_on_the_models_page() -> Result<(), Box<dyn Error>> {
+    let (_, body) = page("/models").await?;
+
+    assert!(
+        row(&body, "codex-1")?.contains("<td data-label=\"Limits\">5h —, 7d —</td>"),
+        "{}",
+        body
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn no_env_value_and_no_argument_appears_on_either_page() -> Result<(), Box<dyn Error>> {
     for path in ["/models", "/model/ann-claude-1", "/model/ann-inv-opus"] {
         let (status, body) = page(path).await?;
@@ -346,6 +396,17 @@ fn home_built(
     edit(&mut state)?;
     let directory = tempfile::tempdir()?;
     std::fs::write(directory.path().join("agents.toml"), CONFIG)?;
+    std::fs::write(directory.path().join("state.json"), state.to_json()?)?;
+    Ok(directory)
+}
+
+/// A home with `config` as `agents.toml` and a state that holds one done task of the first normal-tier agent.
+fn home_with_config(config: &str) -> Result<tempfile::TempDir, Box<dyn Error>> {
+    let teams = [solo(1, "ann-opencode-1", "done", "2026-11-29T10:00:00Z", 0)];
+    let text = format!(r#"{{"schema_version":12,"teams":[{}]}}"#, teams.join(","));
+    let state = State::from_json(&text)?;
+    let directory = tempfile::tempdir()?;
+    std::fs::write(directory.path().join("agents.toml"), config)?;
     std::fs::write(directory.path().join("state.json"), state.to_json()?)?;
     Ok(directory)
 }

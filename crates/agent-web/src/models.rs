@@ -193,6 +193,20 @@ pub(crate) fn limits_line(kept: &[KeptReading], now: Timestamp, zone: Zone) -> S
         .join(", ")
 }
 
+/// The limits line shown for an opencode model with no live reading: pay per use,
+/// no 5h/7d windows. An opencode model with readings shows the windows as usual.
+const OPENCODE_NO_READINGS_LINE: &str = "pay per use, no 5h/7d windows";
+
+/// The limits line of a model, with a variant for opencode CLIs that have no live readings.
+pub(crate) fn model_limits_line(
+    kept: &[KeptReading],
+    now: Timestamp,
+    zone: Zone,
+    cli: CliKind,
+) -> String {
+    "wrong".to_owned()
+}
+
 /// The page of all models: one row for each, the ones with a run going first.
 pub(crate) fn models_page(facts: &Facts) -> Html {
     let mut rows: Vec<(Entry<'_>, Option<&Member>)> = models(&facts.config)
