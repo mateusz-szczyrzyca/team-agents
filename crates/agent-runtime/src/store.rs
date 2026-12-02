@@ -1253,4 +1253,70 @@ mod tests {
         store.save_gate_record(&task(), &second).await.unwrap();
         assert_eq!(store.previous_gate_record(&task()).await.unwrap(), Some(second));
     }
+
+    // --- worktree_of -------------------------------------------------
+
+    fn repo() -> RepoName {
+        "example-com".parse().unwrap()
+    }
+
+    // Rule: a path inside a worktree gives back the repository and the task.
+    #[test]
+    fn worktree_of_returns_repo_and_task_when_the_directory_is_a_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let task = task();
+        let worktree = home.worktree_dir(&repo(), &task);
+
+        let found = home.worktree_of(&worktree);
+
+        assert_eq!(found, Some((repo(), task)));
+    }
+
+    // Rule: a path deeper under a worktree gives back the repository and the task.
+    #[test]
+    fn worktree_of_returns_repo_and_task_when_the_directory_is_deeper_under_the_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let task = task();
+        let deeper = home.worktree_dir(&repo(), &task).join("sub").join("dir");
+
+        let found = home.worktree_of(&deeper);
+
+        assert_eq!(found, Some((repo(), task)));
+    }
+
+    // Rule: a path outside the worktrees directory gives back None.
+    #[test]
+    fn worktree_of_returns_none_when_the_directory_is_outside_the_worktrees() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+
+        let found = home.worktree_of(dir.path());
+
+        assert_eq!(found, None);
+    }
+
+    // Rule: a path inside the worktrees directory but not named like a repository and a task gives back None.
+    #[test]
+    fn worktree_of_returns_none_when_the_directory_is_not_a_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let not_a_worktree = home.worktrees_dir().join("not-a-task");
+
+        let found = home.worktree_of(&not_a_worktree);
+
+        assert_eq!(found, None);
+    }
+
+    // Rule: a path inside the worktrees directory at the root is no task.
+    #[test]
+    fn worktree_of_returns_none_at_the_worktrees_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+
+        let found = home.worktree_of(&home.worktrees_dir());
+
+        assert_eq!(found, None);
+    }
 }
