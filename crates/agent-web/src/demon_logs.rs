@@ -35,9 +35,13 @@ pub(crate) enum FilterError {
     /// The `level=` value is not `warn`, `info` or `all`.
     #[error("the level of the page must be warn, info or all")]
     Level,
-    /// The `q=` value is not valid UTF-8 once its escapes are decoded.
-    #[error("the text of the page is not valid UTF-8")]
-    Text,
+    /// A value is not valid UTF-8 once its escapes are decoded.
+    #[error("a value of the page is not valid UTF-8")]
+    Text {
+        /// Where the decoded bytes stop being UTF-8.
+        #[source]
+        source: std::string::FromUtf8Error,
+    },
     /// The `before=` cursor is not a row ID.
     #[error("the cursor before= of the page is not a row ID")]
     Cursor {
@@ -92,15 +96,15 @@ impl Filter {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             match name {
                 "level" => {
-                    filter.level = match decode(value).as_deref() {
-                        Some("" | "info") => MinLevel::Info,
-                        Some("warn") => MinLevel::Warn,
-                        Some("all") => MinLevel::All,
-                        Some(_) | None => return Err(FilterError::Level),
+                    filter.level = match decode(value)?.as_str() {
+                        "" | "info" => MinLevel::Info,
+                        "warn" => MinLevel::Warn,
+                        "all" => MinLevel::All,
+                        _ => return Err(FilterError::Level),
                     };
                 }
                 "q" => {
-                    let text = decode(value).ok_or(FilterError::Text)?;
+                    let text = decode(value)?;
                     filter.text = (!text.is_empty()).then_some(text);
                 }
                 "before" => {
@@ -286,9 +290,11 @@ fn escape_at(input: &[u8], index: usize) -> Option<u8> {
     Some(high * 16 + low)
 }
 
-/// `value` of a query string with its `%XX` escapes and `+` decoded; a malformed escape stays as it is. `None` when the
-/// decoded bytes are not UTF-8.
-fn decode(value: &str) -> Option<String> {
+/// `value` of a query string with its `%XX` escapes and `+` decoded; a malformed escape stays as it is.
+///
+/// # Errors
+/// [`FilterError::Text`] when the decoded bytes are not UTF-8.
+fn decode(value: &str) -> Result<String, FilterError> {
     let input = value.as_bytes();
     let mut bytes = Vec::with_capacity(input.len());
     let mut index = 0;
@@ -308,7 +314,7 @@ fn decode(value: &str) -> Option<String> {
             }
         }
     }
-    String::from_utf8(bytes).ok()
+    String::from_utf8(bytes).map_err(|source| FilterError::Text { source })
 }
 
 /// The upper-case hexadecimal digit of `nibble`, which is below 16.

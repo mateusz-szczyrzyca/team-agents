@@ -247,3 +247,21 @@ async fn an_unknown_level_is_refused() -> Result<(), Box<dyn Error>> {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     Ok(())
 }
+
+#[tokio::test]
+async fn the_text_filter_decodes_its_escapes_and_a_bad_value_is_refused() -> Result<(), Box<dyn Error>> {
+    let (_directory, home) = home_with(vec![
+        row(1, LogEvent::RunStarted, "100% done", false)?,
+        row(2, LogEvent::RunStarted, "100x done", false)?,
+    ])?;
+
+    let (status, escaped) = body(&home, "/demon-logs?q=100%25+done").await?;
+    let (bad_cursor, _) = body(&home, "/demon-logs?before=abc").await?;
+    let (bad_text, _) = body(&home, "/demon-logs?q=%FF").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(shown_ids(&escaped), [1]);
+    assert_eq!(bad_cursor, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_text, StatusCode::BAD_REQUEST);
+    Ok(())
+}
