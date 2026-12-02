@@ -336,7 +336,9 @@ fn a_row_links_its_team_round_agent_and_task_and_shows_role_and_item() -> Result
     assert!(html.contains(&format!(
         "<a href=\"/task/task-20261111-193000-c3d4#actions\">{time}</a>"
     )));
-    assert!(html.contains("<span data-last>command: <code class=\"command\">ls</code></span>, <span data-result>pending</span>"));
+    assert!(html.contains(
+        "<span data-last>command: <code class=\"command\">ls</code></span>, <span data-result>pending</span>"
+    ));
     Ok(())
 }
 
@@ -452,7 +454,8 @@ fn a_command_step_shows_code_with_class_command() -> Result<(), Box<dyn Error>> 
     let rows = read_rows(&dir.path().join("history.db"), &[team()?])?;
     let page = render(&rows, Zone::Utc, None);
     assert!(
-        page.as_str().contains("<span data-last>command: <code class=\"command\">ls -la &lt;x&gt;</code></span>"),
+        page.as_str()
+            .contains("<span data-last>command: <code class=\"command\">ls -la &lt;x&gt;</code></span>"),
         "{}",
         page.as_str()
     );
@@ -479,11 +482,7 @@ fn a_file_edit_step_has_no_command_class() -> Result<(), Box<dyn Error>> {
     )?;
     let rows = read_rows(&dir.path().join("history.db"), &[team()?])?;
     let page = render(&rows, Zone::Utc, None);
-    assert!(
-        !page.as_str().contains("class=\"command\""),
-        "{}",
-        page.as_str()
-    );
+    assert!(!page.as_str().contains("class=\"command\""), "{}", page.as_str());
     Ok(())
 }
 
