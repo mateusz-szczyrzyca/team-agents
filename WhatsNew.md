@@ -9,6 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.212.0 · agent-core 0.201.0 · agent-runtime 0.165.0 — 02.12.2026 — PR #529
+
+### New features
+- [agent] A run that reports `STATUS: EXCLUDED` while the bus does not show the member as excluded ends with no status instead of `Done`, and logs `excluded_not_on_bus`. The run of a non-member task (solo, reviewer, investigator) that reports `STATUS: EXCLUDED` also ends with no status.
+- [agent-core] The new log event `excluded_not_on_bus` (warn) fires when a run reports `STATUS: EXCLUDED` while the bus does not show the member as excluded, the task is not a member, or the bus cannot be read. Fields: `task`, `run`, `role`, `bus_state` (`not a member`, `not excluded` or `unreadable`).
+
+### Configuration
+- [agent-runtime] new: migration 050 adds the `excluded_not_on_bus` event to the `daemon_logs` CHECK constraint.
+
 ## agent 0.211.0 · agent-core 0.200.0 · agent-runtime 0.164.0 — 02.12.2026 — PR #528
 
 ### New features

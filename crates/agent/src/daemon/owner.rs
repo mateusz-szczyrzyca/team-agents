@@ -1991,12 +1991,7 @@ impl Owner {
     /// When a run reported `STATUS: EXCLUDED`, verifies on the bus that the member is indeed excluded. Returns the
     /// corrected `RunEnd`: the original when the bus shows `Excluded`, or `NoStatus` when it does not, the task is
     /// not a member, or the bus cannot be read.
-    async fn verify_excluded(
-        &mut self,
-        task: &TaskId,
-        located: &Located,
-        end: &RunEnd,
-    ) -> RunEnd {
+    async fn verify_excluded(&mut self, task: &TaskId, located: &Located, end: &RunEnd) -> RunEnd {
         let RunEnd::Reported {
             outcome: RunOutcome::Excluded,
         } = end
@@ -2017,23 +2012,22 @@ impl Owner {
         let bus = &self.parts.bus;
         match bus.team_get(&located.team).await {
             Ok(bus_team) => {
-                let agent_name: AgentName = match located.agent.parse() {
-                    Ok(name) => name,
-                    Err(_) => {
-                        tracing::warn!(
-                            event = LogEvent::ExcludedNotOnBus.as_str(),
-                            task = %task,
-                            role = ?located.role,
-                            bus_state = "unreadable",
-                            "cannot parse agent name to look up bus state"
-                        );
-                        return RunEnd::NoStatus { exit_code: None };
-                    }
+                let agent_name: AgentName = if let Ok(name) = located.agent.parse() {
+                    name
+                } else {
+                    tracing::warn!(
+                        event = LogEvent::ExcludedNotOnBus.as_str(),
+                        task = %task,
+                        role = ?located.role,
+                        bus_state = "unreadable",
+                        "cannot parse agent name to look up bus state"
+                    );
+                    return RunEnd::NoStatus { exit_code: None };
                 };
-                if let Some(member) = bus_team.members.get(&agent_name) {
-                    if member.state == MemberState::Excluded {
-                        return end.clone();
-                    }
+                if let Some(member) = bus_team.members.get(&agent_name)
+                    && member.state == MemberState::Excluded
+                {
+                    return end.clone();
                 }
                 tracing::warn!(
                     event = LogEvent::ExcludedNotOnBus.as_str(),

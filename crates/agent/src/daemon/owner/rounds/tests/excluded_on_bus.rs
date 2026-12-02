@@ -11,7 +11,10 @@ async fn status_is_not_running(rig: &Rig, task: &agent_core::ids::TaskId) -> age
     rig.state_where(&format!("{task} to finish its run"), |state| {
         state.find_task(task).is_some_and(|found| {
             let member = &found.member;
-            member.runs().last().is_some_and(|run| matches!(run.state(), RunState::Ended { .. }))
+            member
+                .runs()
+                .last()
+                .is_some_and(|run| matches!(run.state(), RunState::Ended { .. }))
         })
     })
     .await
@@ -53,7 +56,13 @@ async fn member_whose_bus_does_not_show_excluded_ends_with_no_status() {
     // The run's end should be NoStatus.
     let last_run = member.runs().last().unwrap();
     assert!(
-        matches!(*last_run.state(), RunState::Ended { end: RunEnd::NoStatus { .. }, .. }),
+        matches!(
+            *last_run.state(),
+            RunState::Ended {
+                end: RunEnd::NoStatus { .. },
+                ..
+            }
+        ),
         "last run should end with NoStatus, got {:?}",
         last_run.state()
     );
