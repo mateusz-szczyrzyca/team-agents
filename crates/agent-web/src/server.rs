@@ -226,6 +226,10 @@ fn router_with_hub(
             "/fragment/current-pauses",
             get(move |State(home): State<Home>| current_pauses_fragment(home, zone)),
         )
+        .route(
+            "/fragment/current-shifts",
+            get(move |State(home): State<Home>| current_shifts_fragment(home, zone)),
+        )
         .route("/static/{file}", get(async |path| static_file(path)))
         .route("/teams", get(teams_route))
         .route("/team/{id}", get(team_route))
@@ -294,16 +298,18 @@ async fn instances_route(home: Home, readings: Arc<crate::instances::Readings>, 
     }
 }
 
-/// The dashboard and its fragment use the same snapshot projection; the pauses show their times in `zone`.
+/// The dashboard and its fragments use the same snapshot projection; pauses and shifts show their times in `zone`.
 async fn current_teams_page(home: Home, zone: Zone) -> Response {
     match read_state(&home).await {
         Ok(state) => {
             let block = crate::current_teams::block(&home, &state).await;
             let pauses = crate::current_pauses::block(&home, &state, zone).await;
+            let shifts = crate::current_shifts::block(&home, &state, zone).await;
             let actions = crate::current_actions::block(&home, &state).await;
             page_response(StatusCode::OK, |html| {
                 html.trusted(&block);
                 html.trusted(&pauses);
+                html.trusted(&shifts);
                 html.trusted(&actions);
             })
         }
@@ -324,6 +330,17 @@ async fn current_pauses_fragment(home: Home, zone: Zone) -> Response {
     match read_state(&home).await {
         Ok(state) => {
             ResponseHtml(crate::current_pauses::block(&home, &state, zone).await.into_string()).into_response()
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// Only the shifts block, its planned hand-over times in `zone`, is returned to htmx, retaining its refresh attributes
+/// after replacement.
+async fn current_shifts_fragment(home: Home, zone: Zone) -> Response {
+    match read_state(&home).await {
+        Ok(state) => {
+            ResponseHtml(crate::current_shifts::block(&home, &state, zone).await.into_string()).into_response()
         }
         Err(error) => unavailable(&error),
     }
