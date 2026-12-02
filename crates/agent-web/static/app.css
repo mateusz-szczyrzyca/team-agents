@@ -8,6 +8,11 @@
     --level-error: #b3261e;
     --level-warn: #8a5a00;
     --level-debug: #5d6b82;
+    --state-running: #15803d;
+    --state-failed: #b91c1c;
+    --state-asking: #c2410c;
+    --state-done: #1d4ed8;
+    --state-paused: #a16207;
     --menu-width: 16rem;
     font: 14px/1.45 system-ui, sans-serif;
     color: var(--text);
@@ -124,7 +129,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
     td:last-child { border-bottom: 0; }
 }
 @media (prefers-color-scheme: dark) {
-    :root { --background: #101723; --surface: #192334; --text: #e7edf5; --border: #435069; --accent: #94beff; --level-error: #ff8a80; --level-warn: #ffc857; --level-debug: #9aa7bd; }
+    :root { --background: #101723; --surface: #192334; --text: #e7edf5; --border: #435069; --accent: #94beff; --level-error: #ff8a80; --level-warn: #ffc857; --level-debug: #9aa7bd; --state-running: #4ade80; --state-failed: #f87171; --state-asking: #fb923c; --state-done: #60a5fa; --state-paused: #facc15; }
 }
 
 /* A bus message is free text: it wraps instead of widening the page. */
@@ -155,3 +160,15 @@ dd { margin: 0; overflow-wrap: anywhere; }
     font-size: .92em;
 }
 #current-actions [data-last] { background: var(--background); border-radius: .25rem; padding: 0 .25rem; }
+
+/* Every task state and team activity word shares one colour across all pages. */
+.state[data-state-word] { font-weight: 600; }
+.state[data-state-word="running"] { color: var(--state-running); }
+.state[data-state-word="stopped"],
+.state[data-state-word="failed"] { color: var(--state-failed); }
+.state[data-state-word="questions"],
+.state[data-state-word="asking"] { color: var(--state-asking); }
+.state[data-state-word="done"] { color: var(--state-done); }
+.state[data-state-word="paused"] { color: var(--state-paused); }
+.state[data-state-word="queued"],
+.state[data-state-word="waiting"] { color: var(--text); }
