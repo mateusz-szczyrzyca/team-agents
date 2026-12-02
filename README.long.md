@@ -420,11 +420,13 @@ A file is answered when its last line is the `**ANSWERED**` marker the daemon re
 is over the size limit is shown as unreadable, and the state decides its status. The Questions entry of the menu
 has a red badge with the number of unanswered files; it is hidden at zero and is read when a page loads; it will reload on each state change when the live stream of a later item exists.
 `/worktrees` lists every worktree: each directory under `AGENTS_HOME/worktrees/` and each worktree the state names. A row gives
-the path, the task (`/task/<id>`), the agent (`/model/<name>`), the team, the branch checked out, the time of the last commit,
+the path, the task (`/task/<id>`), the agent (`/model/<name>`), the team, the branch checked out (a link to GitHub's
+comparison of the branch with `main` when the repository's origin is on GitHub and has the branch, as the checkout last
+fetched it), the time of the last commit,
 the time of the newest file change, the size on disk, and whether the task is closed. A directory that no task names is
 marked `orphan`; a named worktree with no directory says `not on disk`. Running tasks come first, then the newest activity.
 Sizes and times are measured in the background, one worktree after another, at most every five minutes, and kept in
-memory: the page shows the cached size and how long ago it was measured, `measuring` until the first measurement is
+memory: the page shows the cached size (in `B`, `KiB`, `MiB`, `GiB` or `TiB`, one decimal) and how long ago it was measured, `measuring` until the first measurement is
 there, and the kind of failure (`cannot be measured: git took too long`, with no path) when one fails. A file that
 disappears while a tree is measured is not counted. The branch is `detached` for a checked-out commit, `none` for a
 directory that is no checkout and `unreadable: <reason>` when its `HEAD` cannot be read. The page reads the
@@ -451,8 +453,10 @@ daemon is not shown: the daemon writes it to neither `state.json` nor `history.d
 read (its configuration, its origin or its branches) is one line in its entry, and the other repositories are still
 shown; all repositories are asked of GitHub at the same time. Below them is every repository whose worktrees are in
 `worktrees/`, one entry per directory there: its path, the size of its `.git`
-directory (measured in the background at most every five minutes, `measuring` until the first measurement is there) and
-its local branches, the newest last commit first. For each repository the page asks GitHub, with the token of
+directory (measured in the background at most every five minutes, `measuring` until the first measurement is there), its
+worktrees (`worktrees/<repo>/<task>`: how many, their total size, and each one with its size, the largest first; the
+sizes are the ones the worktrees page measures, so a tree is measured once for both pages, and a worktree not measured
+yet is named and left out of the total) and its local branches, the newest last commit first. For each repository the page asks GitHub, with the token of
 `secrets.toml` and the API address of `agents.toml`, for its branches and its open pull requests. The answer is kept for
 one minute per repository, so a reload within the minute asks nothing. Without a token, with an API address that is not
 usable, or when GitHub does not answer, one line says so for that repository and the page still answers 200. The page
@@ -490,7 +494,8 @@ Each member links to its model page (`/model/<name>`), the open round to `/round
 closed teams last; inside each group the team whose busiest member runs, asks, waits or is paused comes first, then
 the newest. The times are in the machine's zone: a moment of today is shown as its clock (`HH:MM:SS`), any other
 moment in full (`YYYY-MM-DD HH:MM:SS`).
-`/team/<id>` shows one team: its coordinator, members and workers with their roles, tasks and states, its
+`/team/<id>` shows one team, with the current model actions of that team below it (the block of the start page,
+refreshed from `/fragment/current-actions?team=<id>`; a team the state does not hold is 404 there): its coordinator, members and workers with their roles, tasks and states, its
 reviewers, with each person’s first unfinished task plan step when available. Plans are bounded reads of each task’s
 worktree `.agent/plan.md`; missing, unreadable or invalid plans leave that cell empty. The item table shows every item
 of the task list with its status, description and pull request (`PR #<n>`), and its rounds with
