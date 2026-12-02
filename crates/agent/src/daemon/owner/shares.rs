@@ -4,7 +4,6 @@
 //! A message of a share is a chat from the harness. When the bus does not take one, the step it belongs to is left as
 //! it is and tried again at the next look; nothing is changed in the state for it.
 
-use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use agent_core::decide::share::answer::answered_shares;
@@ -19,6 +18,7 @@ use agent_core::task_list::ShareId;
 use agent_runtime::agentbus::Outgoing;
 use agent_runtime::process::error_chain;
 use agent_runtime::team_prompts::RenderTeamTextError;
+use agent_runtime::text_file::read_text_file;
 
 use super::teams::{Look, Outbound};
 use super::{Located, Owner, OwnerError};
@@ -269,7 +269,7 @@ impl Owner {
     ///
     /// # Errors
     /// [`OwnerError`] when the state refuses the answer or a message cannot be rendered.
-    pub(super) fn settle_share_answers(
+    pub(super) async fn settle_share_answers(
         &mut self,
         task: &TaskId,
         located: &Located,
@@ -286,7 +286,7 @@ impl Owner {
                 continue;
             }
             let path = self.share_file(task, share);
-            match read_answer(&path) {
+            match read_answer(&path).await {
                 Some(answer) => self.pass_answer(&located.team, share, member, &path, &answer)?,
                 None => self.ask_for_file(&located.team, share, &member, &path)?,
             }
@@ -522,39 +522,21 @@ impl Owner {
 }
 
 /// The text of the answer file of a share, read as `owner/split.rs` reads a proposal: at most [`MAX_QUESTIONS_BYTES`].
-/// `None` when the file is missing, has no text or cannot be read; the member is then asked for the file.
-fn read_answer(path: &Path) -> Option<String> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return None,
+/// `None` when the file is missing or has no text. A file that is too long, is not UTF-8 or cannot be read is logged and
+/// is also `None`: its member is asked for the file, as for a file without text.
+async fn read_answer(path: &Path) -> Option<String> {
+    match read_text_file(path, MAX_QUESTIONS_BYTES).await {
+        Ok(Some(file)) if !file.text.trim().is_empty() => Some(file.text),
+        Ok(_) => None,
         Err(error) => {
             tracing::warn!(
                 path = %path.display(),
                 error = %error_chain(&error),
-                "the answer file of a share cannot be opened: its member is asked for it"
+                "the answer file of a share cannot be read as text: its member is asked for it"
             );
-            return None;
+            None
         }
-    };
-    let mut text = String::new();
-    // One byte more than the bound tells a file of exactly the bound from a longer one.
-    let limit = u64::try_from(MAX_QUESTIONS_BYTES).unwrap_or(u64::MAX).saturating_add(1);
-    if let Err(error) = file.take(limit).read_to_string(&mut text) {
-        tracing::warn!(
-            path = %path.display(),
-            error = %error_chain(&error),
-            "the answer file of a share cannot be read as text: its member is asked for it"
-        );
-        return None;
     }
-    if text.len() > MAX_QUESTIONS_BYTES {
-        tracing::warn!(
-            path = %path.display(),
-            "the answer file of a share is longer than the bound: its member is asked for it"
-        );
-        return None;
-    }
-    (!text.trim().is_empty()).then_some(text)
 }
 
 /// The coordinator of `team`, when the team has one.

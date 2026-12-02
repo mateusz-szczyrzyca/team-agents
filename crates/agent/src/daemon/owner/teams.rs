@@ -2211,7 +2211,6 @@ impl Owner {
         end: &RunEnd,
         message: Option<&str>,
     ) -> Result<(), OwnerError> {
-        self.settle_share_answers(task, located, message)?;
         if let Some(found) = self.parts.state.find_task(task)
             && found.team.crew().coordinator().is_some()
         {

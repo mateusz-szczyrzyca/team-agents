@@ -2394,6 +2394,7 @@ impl Owner {
             return self.investigation_ended(task, located, end, message).await;
         }
         self.retry_unanswered_opinion(task, located, end).await?;
+        self.settle_share_answers(task, located, message).await?;
         if held == plan::PlanHeld::Yes {
             // The run said DONE but goes back for its plan, or waits for the human: nobody is told it is done.
             self.look_at(&located.team);
