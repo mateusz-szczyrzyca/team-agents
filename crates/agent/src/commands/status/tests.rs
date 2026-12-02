@@ -15,6 +15,159 @@ fn sample() -> Vec<TeamSummary> {
     vec![TeamSummary::from(&team_state().teams()[0])]
 }
 
+/// Shows the running view against an isolated daemon, with a fixed activity timestamp.
+async fn visibility_text(team: TeamSummary, round: Option<RoundDetail>) -> String {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    for member in &team.members {
+        let run_dir = dir
+            .path()
+            .join("tasks")
+            .join(member.task.as_str())
+            .join("runs/run-20261111-153005-k3x9");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let output = run_dir.join("out.jsonl");
+        std::fs::write(&output, "{}\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(output)
+            .unwrap()
+            .set_modified(SystemTime::from(time::OffsetDateTime::from(at(21).as_utc())))
+            .unwrap();
+    }
+
+    let path = socket(&dir);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = tokio::io::BufReader::new(read);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap() != 0 {
+            let (request, format) = agent_core::protocol::Request::from_line_negotiated(&line).unwrap();
+            let reply = match request.command {
+                Command::Show(_) => Reply::Round {
+                    round: Box::new(round.clone().unwrap()),
+                },
+                Command::Status(_) => Reply::Teams {
+                    teams: vec![team.clone()],
+                },
+                other => panic!("the running view only asks for teams and rounds: {other:?}"),
+            };
+            let response = Frame::Response(Response::ok(request.id, reply))
+                .to_line_for(format)
+                .unwrap();
+            write.write_all(response.as_bytes()).await.unwrap();
+            line.clear();
+        }
+    });
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let text = running_text(
+        &mut connection,
+        &no_activity(dir.path()),
+        Detail::Short,
+        VersionsQuery::Include,
+    )
+    .await
+    .unwrap()
+    .text;
+    drop(connection);
+    server.await.unwrap();
+    text
+}
+
+#[tokio::test]
+async fn running_visibility_shows_a_member_without_an_open_round() {
+    let mut team = sample().remove(0);
+    team.members.retain(|member| member.task == task(2));
+    team.members[0].status = TaskStatus::Running;
+    team.short_desc = Some("Repair café".to_owned());
+
+    assert_eq!(visibility_text(team, None).await, "\
+team-20261111-153000-t5m8  team-agents  autopilot  2 pending, 0 in progress, 0 in review, 0 approved, 0 done  \"Repair café\"
+  no open round
+  task-20261111-153002-k3x9  member  claude-1  running, last activity 2026-11-11 19:15:21, outside an open round
+  tasks: 1 running
+");
+}
+
+#[tokio::test]
+async fn running_visibility_omits_a_team_with_only_stopped_tasks() {
+    let mut team = sample().remove(0);
+    for member in &mut team.members {
+        member.status = TaskStatus::Stopped;
+    }
+    assert_eq!(visibility_text(team, None).await, "no team has an open round\n");
+}
+
+#[tokio::test]
+async fn running_visibility_marks_a_member_not_named_by_an_open_round() {
+    let state = team_with_rounds();
+    let mut team = TeamSummary::from(&state.teams()[0]);
+    team.members[1].status = TaskStatus::Running;
+    let mut round = detail(&state);
+    round.tasks.clear();
+    let text = visibility_text(team, Some(round)).await;
+    assert_eq!(
+        text.lines().find(|line| line.starts_with("  task-20261111-153002")),
+        Some(
+            "  task-20261111-153002-k3x9  member       claude-1   running, last activity 2026-11-11 19:15:21, outside an open round"
+        )
+    );
+}
+
+#[tokio::test]
+async fn running_visibility_does_not_mark_a_member_named_by_an_open_round() {
+    let state = team_with_rounds();
+    let mut team = TeamSummary::from(&state.teams()[0]);
+    team.members[1].status = TaskStatus::Running;
+    let text = visibility_text(team, Some(detail(&state))).await;
+    assert_eq!(
+        text.lines().find(|line| line.starts_with("  task-20261111-153002")),
+        Some("  task-20261111-153002-k3x9  member       claude-1   running, last activity 2026-11-11 19:15:21")
+    );
+}
+
+#[tokio::test]
+async fn running_visibility_shows_a_coordinator_without_an_open_round() {
+    let mut team = sample().remove(0);
+    team.members.retain(|member| member.task == task(1));
+    team.members[0].status = TaskStatus::Running;
+    assert_eq!(
+        visibility_text(team, None).await,
+        "\
+team-20261111-153000-t5m8  team-agents  autopilot  2 pending, 0 in progress, 0 in review, 0 approved, 0 done
+  no open round
+  task-20261111-153001-k3x9  coordinator  inv-opus  running, last activity 2026-11-11 19:15:21, outside an open round
+  tasks: 1 running
+"
+    );
+}
+
+#[tokio::test]
+async fn running_visibility_does_not_mark_a_given_share_holder_in_an_open_round() {
+    let state = team_with_rounds();
+    let mut team = TeamSummary::from(&state.teams()[0]);
+    team.members[1].status = TaskStatus::Running;
+    let mut round = detail(&state);
+    round.tasks.clear();
+    team.shares.push(agent_core::state::ShareRecord::new(
+        "1.2#1".parse().unwrap(),
+        agent_core::state::ShareState::Given {
+            to: "claude-1".parse().unwrap(),
+            task: task(2),
+            at: at(20),
+            reminded: false,
+        },
+    ));
+    let text = visibility_text(team, Some(round)).await;
+    assert_eq!(
+        text.lines().find(|line| line.starts_with("  task-20261111-153002")),
+        Some("  task-20261111-153002-k3x9  member       claude-1   running, last activity 2026-11-11 19:15:21")
+    );
+}
+
 #[test]
 fn no_teams_are_said_so() {
     assert_eq!(render(&[]), "no teams\n");
@@ -1924,7 +2077,12 @@ agentbus = "{}"
     team.rounds.clear();
     team.members[0].status = TaskStatus::Running;
     team.members[2].status = TaskStatus::Done;
-    let expected_pool = format!("pool:\n  glm-1  {}\n", team.id);
+    let expected_text = "\
+team-20261111-153000-t5m8  team-agents  autopilot  2 pending, 0 in progress, 0 in review, 0 approved, 0 done
+  no open round
+  task-20261111-153001-k3x9  coordinator  inv-opus   running, outside an open round
+  tasks: 1 running, 2 queued, 1 done
+";
     let daemon = FakeDaemon::serve(&socket(&dir), move |request| {
         Answer::Lines(vec![
             Frame::Response(Response::ok(
@@ -1943,8 +2101,8 @@ agentbus = "{}"
         .await
         .unwrap();
 
-    assert_eq!(shown.text, NO_OPEN_ROUNDS);
-    assert_eq!(shown.pool, Some(expected_pool));
+    assert_eq!(shown.text, expected_text);
+    assert_eq!(shown.pool, None);
 }
 
 // Rule: `--running` names no free worker; under a team it lists each worker that took a request of one of its

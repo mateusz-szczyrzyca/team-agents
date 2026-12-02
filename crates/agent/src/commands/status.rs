@@ -14,7 +14,8 @@ use agent_core::ids::{AgentName, RoundId, TaskId, TeamId};
 use agent_core::local_time::Zone;
 use agent_core::plan::judge::JudgementState;
 use agent_core::protocol::{
-    Client, Command, PlanStepSummary, Reply, RoundDetail, ShowRequest, StatusRequest, Target, TeamSummary, Versions,
+    Client, Command, MemberSummary, PlanStepSummary, Reply, RoundDetail, ShowRequest, StatusRequest, Target,
+    TeamSummary, Versions,
 };
 use agent_core::review_findings::Severity;
 use agent_core::state::{LimitReadings, Round, RoundLife, RunState, Timestamp};
@@ -469,8 +470,8 @@ pub(crate) async fn status_shown(
     Ok(())
 }
 
-/// Asks the daemon for every team and writes to `out` those that have a round that goes on, with those rounds only:
-/// what is being worked on now, its versions first. `detail` says whether the tasks of the teams are written too.
+/// Asks the daemon for every team and writes to `out` those with an open round or a running task, with open rounds
+/// only and versions first. Teams without an open round list only running tasks; `detail` selects task detail.
 ///
 /// # Errors
 /// [`StatusError`].
@@ -564,7 +565,7 @@ async fn listing_text(
     })
 }
 
-/// What the teams with a round that goes on say, in `detail`, with those rounds only.
+/// What teams with open rounds or running tasks say, in `detail`, showing only open rounds.
 async fn running_text(
     connection: &mut Connection,
     activity: &Activity,
@@ -573,12 +574,14 @@ async fn running_text(
 ) -> Result<Shown, StatusError> {
     let listing = teams(connection, None, query).await?;
     let reads = activity.reads(&listing.teams).await?;
-    // A team is listed when it has a round that goes on; the parts it prints come from the whole team, since a merged
-    // part's round is one that is over.
+    // Running tasks stay visible even when their last round closed; merged parts still come from the whole team.
     let listed: Vec<TeamSummary> = listing
         .teams
         .iter()
-        .filter(|team| team.rounds.iter().any(|round| *round.life() == RoundLife::Open))
+        .filter(|team| {
+            team.rounds.iter().any(|round| *round.life() == RoundLife::Open)
+                || team.members.iter().any(|member| member.status == TaskStatus::Running)
+        })
         .cloned()
         .collect();
     // The short view names the workers that serve: under a listed team those that took its requests, in the pool the
@@ -604,12 +607,15 @@ async fn running_text(
     } else {
         let told = rounds::told(connection, activity, &listed).await?;
         let requests = requests_of(activity, &listed, detail).await;
-        let text = render_with_notes(
+        let text = render_with_round_notes(
             &listed,
             View::Running,
             detail,
             &|task| activity.of(task),
-            &|round| told.of(round),
+            RoundNotes {
+                line: &|round| told.of(round),
+                outside: Some(&|task| !told.contains(task)),
+            },
             Notes {
                 extras: Extras {
                     under: Under {
@@ -1225,6 +1231,53 @@ fn render_with_notes(
     notes: Notes<'_>,
     zone: Zone,
 ) -> String {
+    render_with_round_notes(
+        teams,
+        view,
+        detail,
+        activity,
+        RoundNotes {
+            line: rounds,
+            outside: None,
+        },
+        notes,
+        zone,
+    )
+}
+
+/// The round annotations used when rendering task and round lines.
+#[derive(Clone, Copy)]
+struct RoundNotes<'a> {
+    /// What follows a round's line.
+    line: &'a dyn Fn(&Round) -> String,
+    /// Whether a task belongs to no open round, when the caller knows what the open rounds name; `None` for a caller
+    /// that does not (the generic renderers), which then gets neither the `no open round` line, nor the hiding of
+    /// tasks that do not run, nor the `outside an open round` mark.
+    outside: Option<&'a dyn Fn(&TaskId) -> bool>,
+}
+
+/// The short view's task lines, restricted to running tasks when authoritative round notes show no open round.
+fn kept_members<'a>(
+    team: &'a TeamSummary,
+    view: View,
+    rounds: RoundNotes<'_>,
+) -> impl Iterator<Item = &'a MemberSummary> {
+    let roundless = rounds.outside.is_some() && !team.rounds.iter().any(|round| *round.life() == RoundLife::Open);
+    team.members.iter().filter(move |member| {
+        members::listed(member) && (view == View::Full || !roundless || member.status == TaskStatus::Running)
+    })
+}
+
+/// The teams as text, including round membership annotations for running tasks.
+fn render_with_round_notes(
+    teams: &[TeamSummary],
+    view: View,
+    detail: Detail,
+    activity: &dyn Fn(&TaskId) -> Option<String>,
+    rounds: RoundNotes<'_>,
+    notes: Notes<'_>,
+    zone: Zone,
+) -> String {
     let Notes {
         extras: Extras { under, accounts },
         ..
@@ -1258,6 +1311,18 @@ fn render_with_notes(
             items.approved,
             items.done,
         ));
+        let has_open_round = team.rounds.iter().any(|round| *round.life() == RoundLife::Open);
+        let scoped = rounds.outside.is_some();
+        if scoped && view == View::Running && !has_open_round {
+            lines.push("  no open round".to_owned());
+        }
+        let member_line = |member: &MemberSummary| {
+            let mut line = members::line(member, team, columns, &notes, activity, zone);
+            if member.status == TaskStatus::Running && rounds.outside.is_some_and(|outside| outside(&member.task)) {
+                line.push_str(", outside an open round");
+            }
+            line
+        };
         lines.extend(
             team.rounds
                 .iter()
@@ -1267,7 +1332,7 @@ fn render_with_notes(
                         "  {}{}{}",
                         round_line(round),
                         returned::round_note(round, &team.members),
-                        rounds(round)
+                        (rounds.line)(round)
                     )
                 }),
         );
@@ -1289,19 +1354,15 @@ fn render_with_notes(
             lines.push(format!("    {item}  waiting for {tier} agent"));
         }
         if detail == Detail::Short {
-            // The tasks that are alive, each as the full view writes it, without its plan; the count ends the team.
-            lines.extend(
-                team.members
-                    .iter()
-                    .filter(|member| members::listed(member))
-                    .map(|member| members::line(member, team, columns, &notes, activity, zone)),
-            );
+            // List tasks without their plans; roundless teams in the running view list only running tasks.
+            // The count ends the team.
+            lines.extend(kept_members(team, view, rounds).map(member_line));
             lines.extend(served.iter().map(|worker| workers::line(worker, columns)));
             lines.push(tasks_line(team));
             continue;
         }
         for member in &team.members {
-            lines.push(members::line(member, team, columns, &notes, activity, zone));
+            lines.push(member_line(member));
             if let Some(steps) = team.task_plans.get(&member.task) {
                 for step in steps {
                     lines.push(render_plan_step(step));
