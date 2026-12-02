@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.210.0 · agent-core 0.200.0 · agent-runtime 0.164.0 — 02.12.2026 — PR #525
+## agent 0.211.0 · agent-core 0.200.0 · agent-runtime 0.164.0 — 02.12.2026 — PR #525
 
 ### New features
 - [agent-runtime] A commit that got past the commit guard (`git commit --no-verify`, `git -c core.hooksPath= commit`, a cleaned environment) is found when the run ends: every commit of the run is judged again, and each one that edits a frozen test is logged as `commit_guard_bypassed` (with `task`, `run`, `commit` and `paths`) and listed in `commit-guard-bypassed` in the run's directory. Nothing is reverted; the checks before the review still send the round back.
@@ -23,6 +23,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Configuration
 - [agent-runtime] changed: `[repos.NAME.checks] test_paths` (default `[]`, unchanged) — the example now lists `"*_tests.rs"`, and the size count of a round leaves out what the list names. **Action:** add `"*_tests.rs"` to your own `agents.toml`.
+
+## agent 0.210.0 — 02.12.2026 — PR #526
+
+### Bug fixes
+- [agent] A team member that reported its item done and then slept again after a message is no longer taken for stuck: it is not woken, its lead is not told and you get no "stuck" notice while the lead takes its work in. A member whose work the lead sends back is still watched as before.
 
 ## agent-web 0.121.0 — 02.12.2026 — PR #524
 

@@ -1558,7 +1558,9 @@ The count survives a restart of the daemon.
 A member that sleeps while the team does not (two members that wait for each other, or one that waits for a teammate who
 failed, while the lead or a third member works) is found too. A member is stuck when its last run ended with
 `STATUS: SLEEPING`, it is the assignee of an item in progress or being fixed, it has no open investigation and no open
-delegation, and `[watchdog] asleep_minutes` passed since its run ended. The daemon then tells it, on the bus, how long it
+delegation, and `[watchdog] asleep_minutes` passed since its run ended. An item the member already reported done
+(`STATUS: DONE` in a run for that item) does not count while it waits for the lead to take it, also when the member was
+woken after that and slept again; a fix pass or a `RETURNED:` of the lead after that run makes it count again. The daemon then tells it, on the bus, how long it
 slept and how every task of the crew stands, so that it stops waiting for someone who is out or asleep. If it sleeps
 again for another `asleep_minutes`, its lead is told, and after one more you are told once, with the tasks and the
 command to answer. When every task of the team sleeps, the watch above acts instead, so nobody is told twice. The steps
