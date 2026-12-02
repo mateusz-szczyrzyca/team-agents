@@ -210,6 +210,18 @@ pub(crate) struct Cache {
     remote: Arc<RemoteCache>,
     /// The sizes of the `.git` directories, measured in the background as the worktrees page measures its trees.
     sizes: Arc<SizeCache>,
+    /// The sizes of the worktrees: the cache of the worktrees page, so a tree is measured once for both pages.
+    worktrees: Arc<SizeCache>,
+}
+
+impl Cache {
+    /// A cache that reads and refreshes the worktree sizes in `worktrees`, the cache the worktrees page uses.
+    pub(crate) fn sharing(worktrees: Arc<SizeCache>) -> Self {
+        Self {
+            worktrees,
+            ..Self::default()
+        }
+    }
 }
 
 /// The size of the `.git` directory of a repository as the page shows it.
@@ -251,15 +263,82 @@ pub(crate) struct WorktreeView {
 
 /// A size in bytes for a reader: binary units with one decimal, `512 B`, `1.5 KiB`, `12.3 GiB`.
 pub(crate) fn human_size(bytes: u64) -> String {
-    bytes.to_string()
+    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+    let mut unit = None;
+    let mut divisor: u128 = 1;
+    for name in UNITS {
+        if u128::from(bytes) < divisor.saturating_mul(1024) {
+            break;
+        }
+        divisor = divisor.saturating_mul(1024);
+        unit = Some(name);
+    }
+    let Some(unit) = unit else {
+        return format!("{bytes} B");
+    };
+    // Tenths of the unit, rounded to the nearest; integers only, so no float cast loses precision.
+    let tenths = u128::from(bytes).saturating_mul(10).saturating_add(divisor / 2) / divisor;
+    format!("{}.{} {unit}", tenths / 10, tenths % 10)
 }
 
-/// The worktrees in the order the page lists them; a stub until the order is written.
-pub(crate) fn order_worktrees(_worktrees: &mut [WorktreeView]) {}
+/// Orders `worktrees` as the page lists them: the measured ones largest first, then those that cannot be measured,
+/// then those not measured yet; the task names break ties.
+pub(crate) fn order_worktrees(worktrees: &mut [WorktreeView]) {
+    /// The place of a size: measured before failed before measuring, larger before smaller.
+    fn rank(size: &GitSize) -> (u8, std::cmp::Reverse<u64>) {
+        match size {
+            GitSize::Bytes(bytes) => (0, std::cmp::Reverse(*bytes)),
+            GitSize::Failed(_) => (1, std::cmp::Reverse(0)),
+            GitSize::Measuring => (2, std::cmp::Reverse(0)),
+        }
+    }
+    worktrees.sort_by(|left, right| {
+        rank(&left.size)
+            .cmp(&rank(&right.size))
+            .then_with(|| left.task.cmp(&right.task))
+    });
+}
 
-/// Builds the views of the repositories found on disk: their `.git` sizes from the cache, and their GitHub answers,
-/// asked again only when the cache holds none less than [`REMOTE_TTL`] old.
-pub(crate) async fn views(home: &Home, found: Vec<disk::Found>, cache: &Cache, now: Instant) -> Vec<RepoView> {
+/// The size of a measured tree as the page shows it, from the outcome in a size cache.
+fn size_of(outcome: Option<Outcome>) -> GitSize {
+    match outcome {
+        None => GitSize::Measuring,
+        Some(Outcome::Measured(measured)) => GitSize::Bytes(measured.bytes),
+        Some(Outcome::Failed(failure)) => GitSize::Failed(failure.text()),
+    }
+}
+
+/// The worktrees among `checkouts` (`worktrees/<repo>/<task>`) of the repository `name`, with their sizes in `sizes`,
+/// in the page's order.
+fn worktrees_of(name: &str, checkouts: &[PathBuf], sizes: &SizeCache) -> Vec<WorktreeView> {
+    let mut views: Vec<WorktreeView> = checkouts
+        .iter()
+        .filter(|path| {
+            path.parent()
+                .and_then(|repo| repo.file_name())
+                .is_some_and(|repo| repo == name)
+        })
+        .map(|path| WorktreeView {
+            task: path
+                .file_name()
+                .map_or_else(String::new, |task| task.to_string_lossy().into_owned()),
+            size: size_of(sizes.outcome(path)),
+        })
+        .collect();
+    order_worktrees(&mut views);
+    views
+}
+
+/// Builds the views of the repositories found on disk: their `.git` sizes and the sizes of their worktrees among
+/// `checkouts` from the cache, and their GitHub answers, asked again only when the cache holds none less than
+/// [`REMOTE_TTL`] old.
+pub(crate) async fn views(
+    home: &Home,
+    found: Vec<disk::Found>,
+    checkouts: &[PathBuf],
+    cache: &Cache,
+    now: Instant,
+) -> Vec<RepoView> {
     let settings = Arc::new(Settings::load(home).await);
     let git_dirs: Vec<PathBuf> = found
         .iter()
@@ -269,6 +348,7 @@ pub(crate) async fn views(home: &Home, found: Vec<disk::Found>, cache: &Cache, n
         })
         .collect();
     worktrees::refresh_with(&cache.sizes, &git_dirs, now, worktrees::measure_size);
+    worktrees::refresh(&cache.worktrees, checkouts, now);
     // Every repository is asked at once, so a GitHub that does not answer costs one timeout, not one per repository.
     let mut asking = tokio::task::JoinSet::new();
     let mut indexes = BTreeMap::new();
@@ -302,11 +382,8 @@ pub(crate) async fn views(home: &Home, found: Vec<disk::Found>, cache: &Cache, n
         .zip(answers)
         .map(|(entry, remote)| match entry {
             disk::Found::Checkout(repo) => {
-                let git_size = match cache.sizes.outcome(&repo.git_dir) {
-                    None => GitSize::Measuring,
-                    Some(Outcome::Measured(measured)) => GitSize::Bytes(measured.bytes),
-                    Some(Outcome::Failed(failure)) => GitSize::Failed(failure.text()),
-                };
+                let git_size = size_of(cache.sizes.outcome(&repo.git_dir));
+                let worktrees = worktrees_of(&repo.name, checkouts, &cache.worktrees);
                 RepoView {
                     name: repo.name,
                     path: repo.path,
@@ -315,10 +392,11 @@ pub(crate) async fn views(home: &Home, found: Vec<disk::Found>, cache: &Cache, n
                         reason: String::from("the question to GitHub has no answer"),
                     }),
                     git_size,
-                    worktrees: Vec::new(),
+                    worktrees,
                 }
             }
             disk::Found::Unreadable { name, path, reason } => RepoView {
+                worktrees: worktrees_of(&name, checkouts, &cache.worktrees),
                 name,
                 path,
                 branches: LocalBranches::Unavailable { reason: reason.clone() },
@@ -326,7 +404,6 @@ pub(crate) async fn views(home: &Home, found: Vec<disk::Found>, cache: &Cache, n
                     reason: String::from("the checkout cannot be read, so GitHub is not asked about it"),
                 },
                 git_size: GitSize::Failed("the checkout cannot be read"),
-                worktrees: Vec::new(),
             },
         })
         .collect()
@@ -457,7 +534,9 @@ fn write_repo(html: &mut Html, repo: &RepoView, zone: Zone, now: Option<Timestam
         .attr(&git_size_attr(&repo.git_size))
         .raw("\">")
         .text(&git_size_text(&repo.git_size))
-        .raw("</p><h3>Local branches</h3><ul>");
+        .raw("</p>");
+    write_worktrees(html, &repo.worktrees);
+    html.raw("<h3>Local branches</h3><ul>");
     match &repo.branches {
         LocalBranches::Listed(branches) => {
             for branch in branches {
@@ -528,6 +607,59 @@ fn write_pull(html: &mut Html, pull: &RemotePullRequest) {
         .raw("</li>");
 }
 
+/// Writes the worktrees of a repository: their count and total size, then each one with its size.
+fn write_worktrees(html: &mut Html, worktrees: &[WorktreeView]) {
+    let total: u64 = worktrees
+        .iter()
+        .filter_map(|view| match view.size {
+            GitSize::Bytes(bytes) => Some(bytes),
+            GitSize::Measuring | GitSize::Failed(_) => None,
+        })
+        .fold(0, u64::saturating_add);
+    let measuring = worktrees.iter().filter(|view| view.size == GitSize::Measuring).count();
+    let failed = worktrees
+        .iter()
+        .filter(|view| matches!(view.size, GitSize::Failed(_)))
+        .count();
+    let mut summary = match worktrees.len() {
+        0 => String::from("no worktree on disk"),
+        1 => format!("1 worktree, {}", human_size(total)),
+        count => format!("{count} worktrees, {}", human_size(total)),
+    };
+    if measuring > 0 {
+        summary.push_str(&format!(", {measuring} being measured"));
+    }
+    if failed > 0 {
+        summary.push_str(&format!(", {failed} cannot be measured"));
+    }
+    html.raw("<h3>Worktrees</h3><p data-worktrees-count=\"")
+        .text(&worktrees.len().to_string())
+        .raw("\" data-worktrees-bytes=\"")
+        .text(&total.to_string())
+        .raw("\">")
+        .text(&summary)
+        .raw(" · <a href=\"/worktrees\">all worktrees</a></p>");
+    if worktrees.is_empty() {
+        return;
+    }
+    html.raw("<ul class=\"worktree-sizes\">");
+    for view in worktrees {
+        let (attr, text) = match &view.size {
+            GitSize::Bytes(bytes) => (bytes.to_string(), human_size(*bytes)),
+            GitSize::Measuring => (String::from("measuring"), String::from("being measured")),
+            GitSize::Failed(reason) => (String::from("failed"), format!("cannot be measured, {reason}")),
+        };
+        html.raw("<li data-worktree=\"")
+            .attr(&view.task)
+            .raw("\" data-worktree-size=\"")
+            .attr(&attr)
+            .raw("\">")
+            .text(&format!("{} — {text}", view.task))
+            .raw("</li>");
+    }
+    html.raw("</ul>");
+}
+
 /// The value of the `data-git-size` attribute of a size: `measuring`, `failed`, or the bytes.
 fn git_size_attr(size: &GitSize) -> String {
     match size {
@@ -541,7 +673,7 @@ fn git_size_attr(size: &GitSize) -> String {
 fn git_size_text(size: &GitSize) -> String {
     match size {
         GitSize::Measuring => String::from(".git: being measured"),
-        GitSize::Bytes(bytes) => format!(".git: {bytes} bytes"),
+        GitSize::Bytes(bytes) => format!(".git: {}", human_size(*bytes)),
         GitSize::Failed(reason) => format!(".git: cannot be measured, {reason}"),
     }
 }

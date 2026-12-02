@@ -152,7 +152,7 @@ pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::inst
     host.ensure_sampler();
     let worktree_sizes = Arc::new(worktrees::SizeCache::default());
     let host_fragment = Arc::clone(&host);
-    let info_cache = Arc::new(info::Cache::default());
+    let info_cache = Arc::new(info::Cache::sharing(Arc::clone(&worktree_sizes)));
     Router::new()
         .route("/", get(current_teams_page))
         .route("/fragment/current-teams", get(current_teams_fragment))
@@ -397,12 +397,15 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
 /// The disk is read off the async runtime; the answers and the sizes come from the cache of the router.
 async fn info_route(home: Home, cache: Arc<info::Cache>) -> Response {
     let scan_home = home.clone();
-    let found = match tokio::task::spawn_blocking(move || info::repositories(&scan_home)).await {
-        Ok(Ok(found)) => found,
-        Ok(Err(error)) => return unavailable(&error),
+    let scanned = tokio::task::spawn_blocking(move || (info::repositories(&scan_home), worktrees::on_disk(&scan_home)));
+    let (found, disk) = match scanned.await {
+        Ok((Ok(found), Ok(disk))) => (found, disk),
+        Ok((Err(error), _)) => return unavailable(&error),
+        Ok((_, Err(error))) => return unavailable(&error),
         Err(error) => return unavailable(&error),
     };
-    let views = info::views(&home, found, &cache, std::time::Instant::now()).await;
+    let checkouts: Vec<_> = disk.into_iter().map(|checkout| checkout.path).collect();
+    let views = info::views(&home, found, &checkouts, &cache, std::time::Instant::now()).await;
     page_response(StatusCode::OK, |html| {
         html.trusted(&info::markup(&views, machine_zone(), page_clock()));
     })
