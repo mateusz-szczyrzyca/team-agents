@@ -1566,7 +1566,9 @@ header, this file, measured **Size** and recorded **Gate**, and the tests change
 at publication, after a fix pass and while the PR is open, including when only this file changes. Edit the file
 rather than the description on GitHub; manual body edits are replaced. A missing or empty file does not hold a
 round: the description says the lead supplied none. Size and Gate headings in the contribution are removed.
-Size follows PR-1 at the published commit, excluding tests. Gate names that commit, finish time, outcome and log;
+Size follows PR-1 at the published commit, excluding its default test paths and every file matched by the
+repository's `[checks] test_paths`. For sibling Rust test modules, add `"*_tests.rs"` to that list. Without
+`[checks]`, or with an empty list, the count uses the PR-1 defaults. Gate names that commit, finish time, outcome and log;
 a pass following a failed gate at the same commit is identified as a second run.
 
 Review and verification requests carry the lead's gate record when it belongs to the reviewed commit. Reviewers
