@@ -1,6 +1,7 @@
 //! The daemon logs page `/demon-logs` and its fragment: the rows of the daemon log, newest first, filtered by level and
 //! text, paged by a cursor of 200 rows, refreshed by ticks only while it shows the newest page.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -73,7 +74,7 @@ fn row(number: i64, event: LogEvent, message: &str, scoped: bool) -> Result<LogR
         team,
         task,
         message: message.to_owned(),
-        fields: Default::default(),
+        fields: BTreeMap::default(),
         cut: Cut::default(),
     })
 }
@@ -102,7 +103,7 @@ async fn body(home: &Home, path: &str) -> Result<(StatusCode, String), Box<dyn E
 fn shown_ids(html: &str) -> Vec<i64> {
     html.match_indices("data-id=\"")
         .filter_map(|(at, marker)| {
-            let rest = &html[at + marker.len()..];
+            let rest = html.get(at + marker.len()..)?;
             rest.split('"').next()?.parse().ok()
         })
         .collect()
@@ -211,7 +212,7 @@ async fn a_home_without_history_shows_an_empty_table() -> Result<(), Box<dyn Err
     let (status, html) = body(&home, "/demon-logs").await?;
 
     assert_eq!(status, StatusCode::OK);
-    assert!(shown_ids(&html).is_empty());
+    assert_eq!(shown_ids(&html), Vec::<i64>::new());
     Ok(())
 }
 
