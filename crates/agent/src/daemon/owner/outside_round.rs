@@ -1,11 +1,13 @@
 //! Runs outside an open round: nothing runs that `agent status --running` does not show, so the run of a task that is
-//! in no open round is not started, and one that goes on is stopped, unless the task is its team's coordinator.
+//! in no open round is not started, and one that goes on is stopped, subject to the coordinator and compatibility
+//! exceptions documented in the full guide.
 //!
 //! What is decided is in `agent_core::decide::visible::run_permit`; this finds the facts it needs in the state, stops
 //! the run the way the human's stop does, and tells the log and the human.
 
 use agent_core::decide::visible::{RunPermit, RunRole, run_permit};
 use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
+use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::state::{Round, ShareState, Team, Timestamp};
@@ -35,10 +37,13 @@ impl When {
 }
 
 /// Whether `task` of `team` is in an open round: a round of `rounds`, the ones its run works for, is open, or it holds
-/// a share of an item whose round is open.
+/// a share of an item whose round is open. An itemless open round covers every non-reviewer task.
 fn in_open_round(team: &Team, task: &TaskId, rounds: &[RoundId]) -> bool {
     let open = |round: Option<&Round>| round.is_some_and(Round::is_open);
-    rounds.iter().any(|id| open(team.round(id)))
+    let itemless = team.find(task).is_some_and(|(role, _)| role != Role::Reviewer)
+        && team.open_rounds().any(|round| round.item().is_none());
+    itemless
+        || rounds.iter().any(|id| open(team.round(id)))
         || team.shares().iter().any(|record| {
             matches!(record.state(), ShareState::Given { task: holder, .. } if holder == task)
                 && open(team.round_of(record.id().item()))
@@ -47,7 +52,7 @@ fn in_open_round(team: &Team, task: &TaskId, rounds: &[RoundId]) -> bool {
 
 /// What the rule says of `task` of `team`, which works or would work for `rounds`: the coordinator may run anywhere,
 /// and a team that has never had a round counts as being in an open round, so that a state written before rounds, in
-/// which no task has one to name, goes on as it did.
+/// which no task has one to name, goes on as it did. Idle members and workers may also run once while a round is open.
 fn permit_of(team: &Team, task: &TaskId, rounds: &[RoundId]) -> RunPermit {
     let role = if team
         .crew()
@@ -59,7 +64,24 @@ fn permit_of(team: &Team, task: &TaskId, rounds: &[RoundId]) -> RunPermit {
     } else {
         RunRole::Other
     };
-    run_permit(role, team.rounds().is_empty() || in_open_round(team, task, rounds))
+    run_permit(
+        role,
+        team.rounds().is_empty() || in_open_round(team, task, rounds) || first_run_in_open_team(team, task),
+    )
+}
+
+/// Idle members and workers may become available once while the team has an open round.
+/// The exception covers that same running first run, never a later queued run.
+fn first_run_in_open_team(team: &Team, task: &TaskId) -> bool {
+    team.open_rounds().next().is_some()
+        && team.find(task).is_some_and(|(role, member)| {
+            matches!(role, Role::Member | Role::Worker)
+                && match member.runs() {
+                    [] => true,
+                    [run] => run.is_running() && run.rounds().is_empty(),
+                    _ => false,
+                }
+        })
 }
 
 impl Owner {
