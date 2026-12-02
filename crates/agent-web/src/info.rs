@@ -1,0 +1,458 @@
+//! The page `/info`: the versions of the build, the repositories on disk with their path, their `.git` size and local
+//! branches, and their remote branches and open pull requests from GitHub, which are kept for a minute. Read-only:
+//! nothing here writes into `AGENTS_HOME` or into a repository.
+
+mod disk;
+
+pub(crate) use disk::repositories;
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use agent_core::ids::BranchName;
+use agent_core::local_time::Zone;
+use agent_core::state::{InvalidTimestamp, Timestamp};
+use agent_runtime::github::{
+    ApiBase, GitHub, GitHubSettings, Jitter, Readiness, RemotePullRequest, RepoSlug, RetryPolicy,
+};
+use agent_runtime::settings::{Settings, SettingsError};
+use agent_runtime::store::Home;
+
+use crate::html::{Html, Markup};
+use crate::when::shown;
+use crate::worktrees::{self, Outcome, SizeCache};
+
+/// How long a remote answer, a reply or a failure, is kept before GitHub is asked again.
+pub(crate) const REMOTE_TTL: Duration = Duration::from_mins(1);
+
+/// How long one GitHub call may take before the page shows its line instead of the answer.
+const GITHUB_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long connecting to GitHub may take before the page shows its line instead of the answer.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The crates of this build that the page shows, each with its version as its manifest gave it at build time. The
+/// daemon's version is not here: the daemon writes it to neither the state nor the history.
+pub(crate) const VERSIONS: [(&str, &str); 3] = [
+    ("agent-web", crate::VERSION),
+    ("agent-core", agent_core::VERSION),
+    ("agent-runtime", agent_runtime::VERSION),
+];
+
+/// One local branch of a repository, as `git for-each-ref` lists it with the last commit on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LocalBranch {
+    /// The name of the branch, without `refs/heads/`.
+    pub(crate) name: String,
+    /// The time of the last commit on the branch, the order of the page.
+    pub(crate) committed: Timestamp,
+    /// The short ID of the last commit on the branch.
+    pub(crate) commit: String,
+    /// The subject line of the last commit on the branch.
+    pub(crate) subject: String,
+}
+
+/// Why the output of `git for-each-ref` cannot be read.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum BranchListError {
+    /// A line does not have the four tab-separated fields: name, commit time, short commit ID and subject.
+    #[error("a branch line does not have four fields: {line:?}")]
+    Fields {
+        /// The line as git wrote it.
+        line: String,
+    },
+    /// The commit time is not a whole number of seconds.
+    #[error("a branch line has a commit time that is not a number: {line:?}")]
+    Number {
+        /// The line as git wrote it.
+        line: String,
+        /// Why the time was refused.
+        source: std::num::ParseIntError,
+    },
+    /// The commit time is a number of seconds that the calendar cannot hold.
+    #[error("a branch line has a commit time out of range: {line:?}")]
+    Moment {
+        /// The line as git wrote it.
+        line: String,
+        /// Why the time was refused.
+        source: time::error::ComponentRange,
+    },
+    /// The moment is outside the years a timestamp of the harness holds.
+    #[error("a branch line has a commit time the harness cannot hold: {line:?}")]
+    Stamp {
+        /// The line as git wrote it.
+        line: String,
+        /// Why the time was refused.
+        source: InvalidTimestamp,
+    },
+}
+
+/// Reads the output of `git for-each-ref` with the fields name, commit time in seconds, short commit ID and subject,
+/// separated by tabs, one branch per line. The subject keeps any tab it holds.
+///
+/// # Errors
+/// [`BranchListError`] for a line that is not four fields or whose time is not a moment the harness holds.
+pub(crate) fn parse_branches(text: &str) -> Result<Vec<LocalBranch>, BranchListError> {
+    text.lines().filter(|line| !line.is_empty()).map(parse_branch).collect()
+}
+
+/// Reads one line of the output of `git for-each-ref`; see [`parse_branches`].
+fn parse_branch(line: &str) -> Result<LocalBranch, BranchListError> {
+    let fields: Vec<&str> = line.splitn(4, '\t').collect();
+    let [name, seconds, commit, subject] = fields.as_slice() else {
+        return Err(BranchListError::Fields { line: line.to_owned() });
+    };
+    let seconds: i64 = seconds.parse().map_err(|source| BranchListError::Number {
+        line: line.to_owned(),
+        source,
+    })?;
+    let moment = time::UtcDateTime::from_unix_timestamp(seconds).map_err(|source| BranchListError::Moment {
+        line: line.to_owned(),
+        source,
+    })?;
+    let committed = Timestamp::from_utc(moment).map_err(|source| BranchListError::Stamp {
+        line: line.to_owned(),
+        source,
+    })?;
+    Ok(LocalBranch {
+        name: (*name).to_owned(),
+        committed,
+        commit: (*commit).to_owned(),
+        subject: (*subject).to_owned(),
+    })
+}
+
+/// Orders the branches for the page: the newest last commit first; branches with the same time by name.
+pub(crate) fn order_branches(branches: &mut [LocalBranch]) {
+    branches.sort_by(|left, right| {
+        right
+            .committed
+            .cmp(&left.committed)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+}
+
+/// What GitHub said about a repository: its remote branches and open pull requests, or why it could not say.
+#[derive(Debug, Clone)]
+pub(crate) enum Remote {
+    /// GitHub answered.
+    Known {
+        /// The branches of the repository on GitHub.
+        branches: Vec<BranchName>,
+        /// The open pull requests of the repository.
+        pulls: Vec<RemotePullRequest>,
+    },
+    /// GitHub could not be asked or did not answer; the page shows this line instead of the lists.
+    Unavailable {
+        /// What went wrong, for the human. Never the token.
+        reason: String,
+    },
+}
+
+/// A remote answer and the moment it was read.
+#[derive(Debug, Clone)]
+struct Cached {
+    /// When the answer was read.
+    at: Instant,
+    /// The answer.
+    remote: Remote,
+}
+
+/// The remote answers of the repositories, by `owner/name`, each kept for [`REMOTE_TTL`]. Shared by the requests of the
+/// page: the lock is held only for a lookup or an insert, never while GitHub is asked.
+#[derive(Debug, Default)]
+pub(crate) struct RemoteCache {
+    /// The answers, by repository.
+    entries: Mutex<BTreeMap<String, Cached>>,
+}
+
+impl RemoteCache {
+    /// The answer kept for `repository` when it was read less than [`REMOTE_TTL`] before `now`.
+    pub(crate) fn fresh(&self, repository: &str, now: Instant) -> Option<Remote> {
+        let entries = self.entries();
+        let cached = entries.get(repository)?;
+        let age = now.checked_duration_since(cached.at)?;
+        (age < REMOTE_TTL).then(|| cached.remote.clone())
+    }
+
+    /// Keeps `remote` as the answer for `repository`, read at `now`, in place of any earlier one.
+    pub(crate) fn store(&self, repository: String, now: Instant, remote: Remote) {
+        self.entries().insert(repository, Cached { at: now, remote });
+    }
+
+    /// The map of the answers. A panic while the lock was held leaves the map whole, since every change is one insert.
+    fn entries(&self) -> MutexGuard<'_, BTreeMap<String, Cached>> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What the page keeps between requests: the GitHub answers and the sizes of the `.git` directories.
+#[derive(Debug, Default)]
+pub(crate) struct Cache {
+    /// The answers of GitHub, by repository.
+    remote: RemoteCache,
+    /// The sizes of the `.git` directories, measured in the background as the worktrees page measures its trees.
+    sizes: Arc<SizeCache>,
+}
+
+/// The size of the `.git` directory of a repository as the page shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GitSize {
+    /// The directory has not been measured yet.
+    Measuring,
+    /// The bytes the directory takes on disk.
+    Bytes(u64),
+    /// The measurement failed, for this reason.
+    Failed(&'static str),
+}
+
+/// What the page shows of one repository.
+#[derive(Debug, Clone)]
+pub(crate) struct RepoView {
+    /// The name of the repository: the directory of its worktrees.
+    pub(crate) name: String,
+    /// The root of the repository's checkout.
+    pub(crate) path: PathBuf,
+    /// The local branches, newest last commit first.
+    pub(crate) branches: Vec<LocalBranch>,
+    /// What GitHub said about the repository.
+    pub(crate) remote: Remote,
+    /// The size of its `.git` directory.
+    pub(crate) git_size: GitSize,
+}
+
+/// Builds the views of the repositories found on disk: their `.git` sizes from the cache, and their GitHub answers,
+/// asked again only when the cache holds none less than [`REMOTE_TTL`] old.
+pub(crate) async fn views(home: &Home, found: Vec<disk::Repository>, cache: &Cache, now: Instant) -> Vec<RepoView> {
+    let settings = Settings::load(home).await;
+    let git_dirs: Vec<PathBuf> = found.iter().map(|repo| repo.git_dir.clone()).collect();
+    worktrees::refresh_with(&cache.sizes, &git_dirs, now, worktrees::measure_size);
+    let mut views = Vec::with_capacity(found.len());
+    for repo in found {
+        let remote = remote_of(&cache.remote, &settings, &repo, now).await;
+        let git_size = match cache.sizes.outcome(&repo.git_dir) {
+            None => GitSize::Measuring,
+            Some(Outcome::Measured(measured)) => GitSize::Bytes(measured.bytes),
+            Some(Outcome::Failed(failure)) => GitSize::Failed(failure.text()),
+        };
+        views.push(RepoView {
+            name: repo.name,
+            path: repo.path,
+            branches: repo.branches,
+            remote,
+            git_size,
+        });
+    }
+    views
+}
+
+/// The GitHub answer for `repo`: the cached one when it is fresh, otherwise a new one, which is then kept.
+async fn remote_of(
+    cache: &RemoteCache,
+    settings: &Result<Settings, SettingsError>,
+    repo: &disk::Repository,
+    now: Instant,
+) -> Remote {
+    let Some(slug) = &repo.github else {
+        return Remote::Unavailable {
+            reason: String::from("the origin of this repository is not on GitHub"),
+        };
+    };
+    let key = slug.to_string();
+    if let Some(remote) = cache.fresh(&key, now) {
+        return remote;
+    }
+    let remote = match settings {
+        Ok(settings) => ask_github(settings, slug).await,
+        Err(error) => Remote::Unavailable {
+            reason: format!("the settings cannot be read: {error}"),
+        },
+    };
+    cache.store(key, now, remote.clone());
+    remote
+}
+
+/// Asks GitHub for the branches and the open pull requests of `slug`, with the token and the API address of the
+/// settings. Every failure is the line of the page, never an error of the page.
+async fn ask_github(settings: &Settings, slug: &RepoSlug) -> Remote {
+    let Some(token) = settings.secrets.github_token() else {
+        return Remote::Unavailable {
+            reason: String::from("no GitHub token in secrets.toml: the remote branches and pull requests are not read"),
+        };
+    };
+    let github = settings.config.github();
+    let base = match &github.api_base {
+        Some(url) => match url.as_str().parse::<ApiBase>() {
+            Ok(base) => base,
+            Err(error) => {
+                return Remote::Unavailable {
+                    reason: format!("the API address in agents.toml is not usable: {error}"),
+                };
+            }
+        },
+        None => ApiBase::public(),
+    };
+    // The page does not retry: a call that fails is the line, and the next request after a minute asks again.
+    let github_settings = GitHubSettings {
+        base,
+        timeout: GITHUB_TIMEOUT,
+        connect_timeout: CONNECT_TIMEOUT,
+        retry: RetryPolicy {
+            max_attempts: NonZeroU32::MIN,
+            base_delay: Duration::from_secs(1),
+            max_delay: Duration::from_secs(1),
+            jitter: Jitter::None,
+        },
+    };
+    let client = match GitHub::new(github_settings, slug.clone(), token, &github.trusted_accounts) {
+        Ok(client) => client,
+        Err(error) => {
+            return Remote::Unavailable {
+                reason: format!("the GitHub client cannot be made: {error}"),
+            };
+        }
+    };
+    let branches = match client.list_branches().await {
+        Ok(branches) => branches,
+        Err(error) => {
+            return Remote::Unavailable {
+                reason: format!("GitHub did not list the branches: {error}"),
+            };
+        }
+    };
+    match client.list_open_pull_requests().await {
+        Ok(pulls) => Remote::Known { branches, pulls },
+        Err(error) => Remote::Unavailable {
+            reason: format!("GitHub did not list the pull requests: {error}"),
+        },
+    }
+}
+
+/// The HTML of the page: the versions, then every repository with its path, `.git` size, branches and GitHub's answer.
+/// Times are shown in `zone`, relative to `now` as the other pages show them.
+pub(crate) fn markup(repos: &[RepoView], zone: Zone, now: Option<Timestamp>) -> Markup {
+    let mut html = Html::new();
+    html.raw("<h1>Info</h1><section id=\"versions\"><h2>Versions</h2><ul>");
+    for (name, version) in VERSIONS {
+        html.raw("<li data-crate=\"")
+            .attr(name)
+            .raw("\">")
+            .text(&format!("{name} {version}"))
+            .raw("</li>");
+    }
+    html.raw("<li data-crate=\"agent\">")
+        .text("agent: not recorded in the state or the history, so the dashboard does not show it")
+        .raw("</li></ul></section>");
+    if repos.is_empty() {
+        html.raw("<p id=\"no-repositories\">")
+            .text("No repository is on disk: no worktree of a repository is in the worktrees directory.")
+            .raw("</p>");
+    }
+    for repo in repos {
+        write_repo(&mut html, repo, zone, now);
+    }
+    html.finish()
+}
+
+/// Writes the section of one repository; see [`markup`].
+fn write_repo(html: &mut Html, repo: &RepoView, zone: Zone, now: Option<Timestamp>) {
+    let path = repo.path.display().to_string();
+    html.raw("<section class=\"repo\" data-repo=\"")
+        .attr(&repo.name)
+        .raw("\"><h2>")
+        .text(&repo.name)
+        .raw("</h2><p data-path=\"")
+        .attr(&path)
+        .raw("\">")
+        .text(&path)
+        .raw("</p><p data-git-size=\"")
+        .attr(&git_size_attr(&repo.git_size))
+        .raw("\">")
+        .text(&git_size_text(&repo.git_size))
+        .raw("</p><h3>Local branches</h3><ul>");
+    for branch in &repo.branches {
+        let line = format!(
+            "{} — {} — {} {}",
+            branch.name,
+            shown(zone, branch.committed, now),
+            branch.commit,
+            branch.subject
+        );
+        html.raw("<li data-branch=\"")
+            .attr(&branch.name)
+            .raw("\">")
+            .text(&line)
+            .raw("</li>");
+    }
+    html.raw("</ul><h3>Remote branches and pull requests on GitHub</h3>");
+    match &repo.remote {
+        Remote::Unavailable { reason } => {
+            html.raw("<p data-remote=\"unavailable\">").text(reason).raw("</p>");
+        }
+        Remote::Known { branches, pulls } => {
+            html.raw("<p data-remote=\"known\">")
+                .text(&format!(
+                    "{} remote branches, {} open pull requests",
+                    branches.len(),
+                    pulls.len()
+                ))
+                .raw("</p><ul>");
+            for branch in branches {
+                html.raw("<li data-remote-branch=\"")
+                    .attr(branch.as_str())
+                    .raw("\">")
+                    .text(branch.as_str())
+                    .raw("</li>");
+            }
+            html.raw("</ul><ul>");
+            for pull in pulls {
+                write_pull(html, pull);
+            }
+            html.raw("</ul>");
+        }
+    }
+    html.raw("</section>");
+}
+
+/// Writes one open pull request of a repository as a list item linking to it.
+fn write_pull(html: &mut Html, pull: &RemotePullRequest) {
+    let number = pull.number.to_string();
+    let draft = if pull.readiness == Readiness::Draft {
+        " (draft)"
+    } else {
+        ""
+    };
+    html.raw("<li data-pull=\"")
+        .attr(&number)
+        .raw("\"><a href=\"")
+        .attr(&pull.url)
+        .raw("\">")
+        .text(&format!("PR #{number}{draft}"))
+        .raw("</a> ")
+        .text(&pull.title)
+        .raw("</li>");
+}
+
+/// The value of the `data-git-size` attribute of a size: `measuring`, `failed`, or the bytes.
+fn git_size_attr(size: &GitSize) -> String {
+    match size {
+        GitSize::Measuring => String::from("measuring"),
+        GitSize::Bytes(bytes) => bytes.to_string(),
+        GitSize::Failed(_) => String::from("failed"),
+    }
+}
+
+/// The text of a size on the page.
+fn git_size_text(size: &GitSize) -> String {
+    match size {
+        GitSize::Measuring => String::from(".git: being measured"),
+        GitSize::Bytes(bytes) => format!(".git: {bytes} bytes"),
+        GitSize::Failed(reason) => format!(".git: cannot be measured, {reason}"),
+    }
+}
+
+#[cfg(test)]
+mod tests;
