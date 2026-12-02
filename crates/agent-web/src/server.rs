@@ -514,10 +514,19 @@ async fn diff_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
         return diff_not_found(&format!("no worktree for {id}"));
     };
     match tokio::task::spawn_blocking(move || worktrees::diff_markup(&home, &task)).await {
-        Ok(Ok(markup)) => page_response(StatusCode::OK, |html| {
+        Ok(result) => diff_response(result),
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// The diff page for what [`worktrees::diff_markup`] gave: the diff, a page that is not found (no worktree, no `main`)
+/// or a `503` that names the kind of failure and never the path inside the error.
+fn diff_response(result: Result<Markup, worktrees::DiffError>) -> Response {
+    match result {
+        Ok(markup) => page_response(StatusCode::OK, |html| {
             html.trusted(&markup);
         }),
-        Ok(Err(error)) => match error.failure() {
+        Err(error) => match error.failure() {
             None => diff_not_found(&error.to_string()),
             Some(failure) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
                 html.raw("<h1>Diff unavailable</h1><p>")
@@ -525,7 +534,6 @@ async fn diff_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
                     .raw("</p>");
             }),
         },
-        Err(error) => unavailable(&error),
     }
 }
 
