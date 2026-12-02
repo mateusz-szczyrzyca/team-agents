@@ -36,6 +36,14 @@ pub(super) async fn applied(
     out: &mut impl Write,
 ) -> Result<(), ControlError> {
     let reply = connection.request(CLIENT, command).await?;
+    print_reached(reply, verb, out)
+}
+
+/// Prints a line, started by `verb`, for each task the reply says the command reached.
+///
+/// # Errors
+/// [`ControlError`].
+fn print_reached(reply: Reply, verb: &str, out: &mut impl Write) -> Result<(), ControlError> {
     let Reply::Applied { tasks } = reply else {
         return Err(unexpected(&reply));
     };
@@ -52,3 +60,6 @@ pub(super) const fn unexpected(reply: &Reply) -> ControlError {
 
 /// The client the command line is.
 pub(super) const CLIENT: Client = Client::Cli;
+
+#[cfg(test)]
+mod tests;

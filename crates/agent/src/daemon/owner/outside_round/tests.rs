@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use agent_core::decide::visible::RunPermit;
 use agent_core::ids::RoundId;
 use agent_core::log::{LogEvent, LogLevel};
-use agent_core::protocol::{Command, StatusRequest};
+use agent_core::protocol::{Command, ControlRequest, Reply, StatusRequest, Target};
 use agent_core::state::{Crew, ItemPhase, MergeMode, NewRun, RoundEnd, RunEnd, State, TaskListText, Team, TeamMembers};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::history::Reader;
@@ -377,6 +377,65 @@ async fn a_daemon_started_with_such_a_task_queued_stops_it_once_and_again_after_
     assert_eq!(state.find_task(&task(2)).unwrap().member.status(), TaskStatus::Stopped);
     assert_eq!(state.find_task(&task(2)).unwrap().member.runs().len(), 1);
     assert_eq!(told(&daemon).len(), 1, "{:?}", daemon.notifications());
+    daemon.stop().await.unwrap();
+}
+
+/// The request of `agent resume` for task `n`.
+fn resume(n: u32) -> Command {
+    Command::Resume(ControlRequest {
+        target: Target::Task(task(n)),
+    })
+}
+
+// Rule: `agent resume` of a task that is in no open round stops it again at once and tells the client which one: the
+// reply is `ResumedOutsideRound`, no run starts and the human is not told a second time.
+#[tokio::test]
+async fn a_resume_of_a_member_outside_an_open_round_stops_it_again_and_says_so_without_a_second_notice() {
+    let mut daemon = Daemon::new(&pair_with_round(false), None);
+    daemon.scenario(2, "hold");
+    daemon.start().await;
+    daemon.status_is(2, TaskStatus::Stopped).await;
+    daemon
+        .notification_with("A run outside an open round was stopped")
+        .await;
+
+    let reply = daemon.ask(resume(2)).await.unwrap();
+
+    assert_eq!(
+        reply,
+        Reply::ResumedOutsideRound {
+            tasks: vec![task(2)],
+            outside: vec![task(2)],
+        }
+    );
+    after_an_admission_pass(&daemon).await;
+    let state = daemon.state();
+    assert_eq!(state.find_task(&task(2)).unwrap().member.status(), TaskStatus::Stopped);
+    assert_eq!(state.find_task(&task(2)).unwrap().member.runs().len(), 1);
+    assert_eq!(told(&daemon).len(), 1, "{:?}", daemon.notifications());
+    daemon.stop().await.unwrap();
+}
+
+// Rule: every other resume answers `Applied`, as before.
+#[tokio::test]
+async fn a_resume_of_a_member_of_an_open_round_answers_applied_and_starts_its_run() {
+    let mut state = pair_with_round(true);
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Stopped)
+        .unwrap();
+    let mut daemon = Daemon::new(&state, None);
+    daemon.scenario(2, "hold");
+    daemon.start().await;
+
+    let reply = daemon.ask(resume(2)).await.unwrap();
+
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(2)] });
+    daemon.status_is(2, TaskStatus::Running).await;
+    assert_eq!(told(&daemon), Vec::<String>::new());
+    release(&daemon, 2);
     daemon.stop().await.unwrap();
 }
 

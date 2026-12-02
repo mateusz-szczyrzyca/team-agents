@@ -137,6 +137,14 @@ pub enum Reply {
         /// The tasks that changed or received it.
         tasks: Vec<TaskId>,
     },
+    /// `resume`, when a task it reached was stopped again because it has no open round to run for: the answer is
+    /// [`Reply::Applied`] in every other case, and a client that does not know this kind reads it as an unexpected reply.
+    ResumedOutsideRound {
+        /// The tasks the resume reached, those of `outside` included.
+        tasks: Vec<TaskId>,
+        /// The tasks of `tasks` that were stopped again: each is in no open round and is not its team's coordinator.
+        outside: Vec<TaskId>,
+    },
     /// `gate`: what the gate said, without the state of the tree. The daemon answers with [`Reply::GateRecorded`]
     /// instead; this reply stays so that a client that knows it is still read.
     Gate {
