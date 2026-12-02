@@ -113,7 +113,13 @@ async fn serve_until_within(
     let readings = Arc::new(crate::instances::Readings::default());
     let hub = Arc::new(crate::live::Hub::start(home));
     let allowed = settings.config.web().allowed_logins.clone();
-    let router = router_with_auth(home.clone(), machine_zone(), Arc::clone(&readings), Arc::clone(&hub), allowed);
+    let router = router_with_auth(
+        home.clone(),
+        machine_zone(),
+        Arc::clone(&readings),
+        Arc::clone(&hub),
+        allowed,
+    );
     // The open event streams never end by themselves: they are stopped before the graceful shutdown waits for them.
     let streams = Arc::clone(&hub);
     let shutdown_began = Arc::new(tokio::sync::Notify::new());
@@ -275,7 +281,9 @@ fn router_with_auth(
             get(move |State(home): State<Home>| info_route(home, Arc::clone(&info_cache))),
         )
         .with_state(home.clone())
-        .with_state(AuthLayerState { allowed: allowed.clone() })
+        .with_state(AuthLayerState {
+            allowed: allowed.clone(),
+        })
         .merge(models_routes(Dashboard { home, zone }))
         .merge(answer_router(AuthLayerState { allowed }))
         .fallback(async || not_found())
@@ -671,10 +679,7 @@ fn router_with_allowed(allowed: Vec<TailscaleLogin>) -> Router {
                 let auth = auth.clone();
                 async move {
                     let login = signed_in_display(&headers, &auth.allowed);
-                    ResponseHtml(layout_with(
-                        &Html::new().finish(),
-                        login.as_deref(),
-                    ))
+                    ResponseHtml(layout_with(&Html::new().finish(), login.as_deref()))
                 }
             }),
         )
@@ -914,7 +919,11 @@ async fn post_auth_middleware(
     if request.method() != axum::http::Method::POST {
         return next.run(request).await;
     }
-    match check_auth(&auth.allowed, request.headers(), request.headers().get(axum::http::header::HOST)) {
+    match check_auth(
+        &auth.allowed,
+        request.headers(),
+        request.headers().get(axum::http::header::HOST),
+    ) {
         Ok(()) => next.run(request).await,
         Err(refusal) => refusal.into_response(),
     }
@@ -958,9 +967,7 @@ fn check_auth(
 }
 
 /// Answers the question at `POST /answer/<task>/<number>` (stub; the real implementation comes in item 7.2).
-async fn answer_route(
-    Path((task, number)): Path<(String, String)>,
-) -> Response {
+async fn answer_route(Path((task, number)): Path<(String, String)>) -> Response {
     (
         StatusCode::NOT_IMPLEMENTED,
         format!("not implemented: answer {task}/{number}"),
@@ -970,8 +977,7 @@ async fn answer_route(
 
 /// Builds a router with the answer route and the auth middleware, for merging into the main router.
 fn answer_router(auth: AuthLayerState) -> Router {
-    let answer = Router::new()
-        .route("/answer/{task}/{number}", post(answer_route));
+    let answer = Router::new().route("/answer/{task}/{number}", post(answer_route));
     let layer = axum::middleware::from_fn_with_state(auth, post_auth_middleware);
     answer.layer(layer)
 }
