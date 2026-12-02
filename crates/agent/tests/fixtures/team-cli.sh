@@ -109,6 +109,13 @@
 #   checks-lead     what a coordinator does under the checks before a review: puts the question the prompt says the harness wrote
 #                   (ends with STATUS: QUESTIONS and writes no file), ends at once when the prompt says the human answered, and
 #                   otherwise integrates like `integrate`
+#   checks-lead-answers  like `checks-lead`, and when the prompt says the round waits for the human's word, the run answers the
+#                   questions itself: it streams a `Write` of the questions file the prompt names, puts `allow` into the file
+#                   and marks it **ANSWERED**, then ends with STATUS: QUESTIONS
+#   checks-lead-holds  like `checks-lead`, and when the prompt says the round waits for the human's word, the run holds until
+#                   `.fake-continue` exists, writes nothing and ends with STATUS: QUESTIONS: the test saves the answer meanwhile
+#   ask-answered    writes questions-1.md in this task's directory with its own verdict and the marker **ANSWERED**, as an agent
+#                   that answers its own questions does, and ends with STATUS: QUESTIONS
 #   return:M:TEXT   as a lead that sends the work of its member M back: tells M TEXT on the bus (TEXT has no quotes), then ends
 #                   with the line `RETURNED: 1.1` and STATUS: SLEEPING
 #   return-silent   as a lead that sends the work back with the line `RETURNED: 1.1` and no message to the member
@@ -1245,6 +1252,12 @@ case $action in
     printf '# Questions — fake\n\n## 1. Continue the part?\na) continue — finish the document\nb) stop — leave it open\n\n**Recommended:** a) — finish the independent part (fake)\n\n**Verdict:**\n' > "$file"
     result 'I have to ask.\nSTATUS: QUESTIONS'
     ;;
+  ask-answered)
+    file="$home/tasks/$(basename "$PWD")/questions-1.md"
+    mkdir -p "$(dirname "$file")"
+    printf '# Questions — fake\n\n## 1. Continue the part?\na) continue — finish the document\nb) stop — leave it open\n\n**Recommended:** a) — finish the independent part (fake)\n\n**Verdict:** a\n\n**ANSWERED**\n' > "$file"
+    result 'I answered myself.\nSTATUS: QUESTIONS'
+    ;;
   ask)
     file=$(grep -o '/[^`[:space:]]*questions-[0-9]*\.md' <<< "$prompt" | head -n 1)
     mkdir -p "$(dirname "$file")"
@@ -1253,6 +1266,30 @@ case $action in
     ;;
   checks-lead)
     if grep -q "THE ROUND WAITS FOR THE HUMAN'S WORD" <<< "$prompt"; then
+      result 'I put the question.\nSTATUS: QUESTIONS'
+    elif grep -q 'THE HUMAN ANSWERED THE QUESTIONS OF THE ROUND CHECKS' <<< "$prompt"; then
+      result 'Nothing to change.\nSTATUS: DONE'
+    else
+      current=$(git rev-parse --abbrev-ref HEAD)
+      for other in $(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/*/task-*-*.*'); do
+        [[ $other == "$current" ]] || git "${GIT_FIXTURE[@]}" merge --no-edit "$other" > /dev/null
+      done
+      record_gate
+      result 'Integrated.\nSTATUS: DONE'
+    fi
+    ;;
+  checks-lead-answers | checks-lead-holds)
+    if grep -q "THE ROUND WAITS FOR THE HUMAN'S WORD" <<< "$prompt"; then
+      file=$(grep -o '/[^`[:space:]]*questions-[0-9]*\.md' <<< "$prompt" | head -n 1)
+      if [[ $action == checks-lead-answers ]]; then
+        printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"w1","name":"Write","input":{"file_path":"%s"}}]}}\n' "$file"
+        sed -i 's/^\*\*Verdict:\*\*.*$/**Verdict:** allow/' "$file"
+        printf '\n**ANSWERED**\n' >> "$file"
+      else
+        while [[ ! -f .fake-continue ]]; do
+          sleep 0.05
+        done
+      fi
       result 'I put the question.\nSTATUS: QUESTIONS'
     elif grep -q 'THE HUMAN ANSWERED THE QUESTIONS OF THE ROUND CHECKS' <<< "$prompt"; then
       result 'Nothing to change.\nSTATUS: DONE'
