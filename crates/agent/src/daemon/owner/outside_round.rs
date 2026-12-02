@@ -38,7 +38,7 @@ impl When {
 
 /// Whether `task` of `team` is in an open round: a round of `rounds`, the ones its run works for, is open, or it holds
 /// a share of an item whose round is open. An itemless open round covers every non-reviewer task.
-fn in_open_round(team: &Team, task: &TaskId, rounds: &[RoundId]) -> bool {
+pub(super) fn in_open_round(team: &Team, task: &TaskId, rounds: &[RoundId]) -> bool {
     let open = |round: Option<&Round>| round.is_some_and(Round::is_open);
     let itemless = team.find(task).is_some_and(|(role, _)| role != Role::Reviewer)
         && team.open_rounds().any(|round| round.item().is_none());
@@ -193,6 +193,7 @@ impl Owner {
         when: When,
     ) -> Result<(), OwnerError> {
         let located = self.locate(task)?;
+        self.stop_the_run(task, &located.team).await?;
         let rounds_text = rounds.iter().map(RoundId::as_str).collect::<Vec<_>>().join(",");
         {
             let span = tracing::error_span!("task", team = %located.team, task = %task);
@@ -219,7 +220,7 @@ impl Owner {
             self.tell_outside_round(task, &located.team, &located.agent, &rounds_text)
                 .await;
         }
-        self.stop_the_run(task, &located.team).await
+        Ok(())
     }
 
     /// Moves `task` to `stopped` the way a stop of the human does: a task with no run at once, a task with a run by
@@ -248,7 +249,7 @@ impl Owner {
     }
 
     /// Tells the human that the run of `task` was stopped; a notice that cannot be made is logged and dropped.
-    async fn tell_outside_round(&mut self, task: &TaskId, team: &TeamId, agent: &str, rounds: &str) {
+    pub(super) async fn tell_outside_round(&mut self, task: &TaskId, team: &TeamId, agent: &str, rounds: &str) {
         let rendered = Variables::new()
             .with("task", task.to_string())
             .and_then(|values| values.with("team", team.to_string()))
