@@ -828,7 +828,7 @@ impl From<&Team> for TeamSummary {
                 .collect(),
             activities: team.activities().to_vec(),
             task_plans: std::collections::BTreeMap::new(),
-            shares: Vec::new(),
+            shares: team.shares().to_vec(),
         }
     }
 }
