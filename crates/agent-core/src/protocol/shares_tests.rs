@@ -109,3 +109,45 @@ fn a_summary_of_a_team_carries_the_shares_the_team_records() {
     assert_eq!(summary.shares, team.shares().to_vec());
     assert_eq!(summary.shares.len(), 2);
 }
+
+/// A team whose item 1.1 has two share lines, with both shares opened as the daemon opens them.
+fn real_team_with_open_shares() -> Team {
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, normal("lead")),
+        members: vec![member(2, normal("codex-1"))],
+        workers: Vec::new(),
+    })
+    .unwrap();
+    let mut team = Team::new(
+        team_id(1),
+        "team-agents".parse().unwrap(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(LIST_WITH_TWO_SHARES.to_owned()).unwrap(),
+        crew,
+    );
+    team.open_shares(item("1.1"), at(1)).unwrap();
+    team
+}
+
+#[test]
+fn a_real_team_with_open_shares_reaches_a_version_11_client() {
+    let team = real_team_with_open_shares();
+    let frame = Frame::Response(Response::ok(
+        RequestId(1),
+        Reply::Teams {
+            teams: vec![TeamSummary::from(&team)],
+        },
+    ));
+    let line = frame.to_line_for(ReplyFormat::Shares).unwrap();
+    let wire: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(
+        wire.pointer("/result/reply/teams/0/shares/0/id"),
+        Some(&serde_json::json!("1.1#1"))
+    );
+    assert_eq!(
+        wire.pointer("/result/reply/teams/0/shares/1/id"),
+        Some(&serde_json::json!("1.1#2"))
+    );
+    assert_eq!(Frame::from_line_negotiated(&line).unwrap(), frame);
+}
