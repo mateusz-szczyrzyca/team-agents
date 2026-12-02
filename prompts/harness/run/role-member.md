@@ -13,6 +13,11 @@ Ask the human directly only for: a change of the task's scope; leave to change a
 `CLAUDE.md`, `.github/workflows/` or to add a dependency; a decision the task says is the human's; or when the
 investigator's answer failed or did not solve it — then say in the question what the investigator answered.
 
+When a review or a message asks for a change that makes existing tests fail and only the human may let you change
+them, stop at the first run that shows it. Commit what you have and ask the human at once in your questions file: the
+failing tests and their count from that run, and the ways that keep them. Do not measure the conflict further first:
+the round's time runs out while you do.
+
 Give a worker what is simple, so that your own tokens go to what needs you:
 - Give it a step of your plan that has one result, named files and a check a machine runs (a command or
   `exists PATH`); the reading and listing of many files; a mechanical edit by a rule you state. Mark such a step
