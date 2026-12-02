@@ -9,10 +9,10 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-web 0.124.0 — 02.12.2026 — PR #531
+## agent-web 0.124.0 — 02.12.2026 — PR #533
 
 ### Enhancements
-- [agent-web] A command a model ran is shown in a monospace font, white on black, in \"Current model actions\" on `/` and on the team pages.
+- [agent-web] A command a model ran is shown in a monospace font, white on black, in "Current model actions" on `/` and on the team pages.
 
 ## agent-web 0.123.0 — 02.12.2026 — PR #530
 
