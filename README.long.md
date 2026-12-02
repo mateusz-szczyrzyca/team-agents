@@ -427,8 +427,9 @@ A file is answered when its last line is the `**ANSWERED**` marker the daemon re
 is over the size limit is shown as unreadable, and the state decides its status. The Questions entry of the menu
 has a red badge with the number of unanswered files; it is hidden at zero and is read when a page loads; it will reload on each state change when the live stream of a later item exists.
 `/worktrees` lists every worktree: each directory under `AGENTS_HOME/worktrees/` and each worktree the state names. A row gives
-the path, the task (`/task/<id>`), the agent (`/model/<name>`), the team, the branch checked out (a link to GitHub's
-comparison of the branch with `main` when the repository's origin is on GitHub and has the branch, as the checkout last
+the path, the task (`/task/<id>`), the agent (`/model/<name>`), the team, the branch checked out (plain text),
+a `diff` link (`/diff/<task>`) to the local diff of the branch against `main`, a `GitHub` link to the comparison
+of the branch with `main` when the repository's origin is on GitHub and has the branch, as the checkout last
 fetched it), the time of the last commit,
 the time of the newest file change, the size on disk, and whether the task is closed. A directory that no task names is
 marked `orphan`; a named worktree with no directory says `not on disk`. Running tasks come first, then the newest activity.
@@ -439,6 +440,17 @@ disappears while a tree is measured is not counted. The branch is `detached` for
 directory that is no checkout and `unreadable: <reason>` when its `HEAD` cannot be read. The page reads the
 directories and their `HEAD` files; the only git commands are two short ones per measurement for the commit time, each
 with a time limit of 30 s, and it never writes in the home.
+
+`/diff/<task>` shows the diff of the worktree `<task>` against `main`: it runs `git diff --stat main...HEAD` and
+`git diff --no-color --no-ext-diff main...HEAD` in the worktree directory with a 30 s timeout. The heading names the
+task, the branch, and the short commit hashes of `main` and `HEAD`. The stat is in `<pre id=\"diff-stat\">`, followed
+by the colored patch in `<pre id=\"diff\">` where each line is a `<span>`: `class=\"add\"` (added lines, green
+background), `class=\"del\"` (removed lines, red), `class=\"hunk\"` (hunk headers, grey), `class=\"file\"` (file
+headers, bold); lines without a span are context. The patch is read up to 2 MiB; beyond that it is cut at the last
+whole line and a notice says `diff cut at 2 MiB: <N> files changed`. An unknown task or a repository without `main`
+gives a 404 page; git failing or timing out gives a 503 with the kind of failure. The page is read-only: it never
+fetches, checks out or writes.
+
 `/instances` shows this host, in a list of hosts that holds one entry today: its name, uptime, the load averages, the CPU
 use, memory and swap in use, the size of `AGENTS_HOME` and every mounted file system that is not virtual, with its size,
 use and free space. The CPU use is the busy share between two readings of `/proc/stat` one second apart, taken by a background task
