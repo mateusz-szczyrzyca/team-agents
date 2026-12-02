@@ -297,6 +297,10 @@ pub enum LogEvent {
     ShareReturned,
     /// A waiting share was dropped because its item left the phases that take shares.
     ShareDropped,
+    /// The answer of a share was passed to its holder or to the coordinator.
+    ShareAnswered,
+    /// A share named in a member's final message was not given to that member or to that task: the answer is ignored.
+    ShareAnswerIgnored,
 }
 
 impl Keyword for LogEvent {
@@ -354,7 +358,8 @@ impl LogEvent {
             | Self::CheckpointFailed
             | Self::FindingsUnavailable
             | Self::HistoryRecordIncomplete
-            | Self::ShareReturned => LogLevel::Warn,
+            | Self::ShareReturned
+            | Self::ShareAnswerIgnored => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded
@@ -376,6 +381,7 @@ impl LogEvent {
             | Self::ShareGiven
             | Self::ShareReminded
             | Self::ShareDropped
+            | Self::ShareAnswered
             | Self::SerenaReminded
             | Self::ChecksDecided
             | Self::GithubStepResumed

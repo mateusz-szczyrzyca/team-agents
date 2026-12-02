@@ -455,3 +455,5 @@ that were shown to the agent. These events are recorded in both the daemon's std
 | `share_reminded` | `info` | A member that holds a share was reminded once to answer it, one share answer period after the hand-out. Fields: `team`, `share`, `task`. |
 | `share_returned` | `warn` | A share went back to the holder of its item, for one of two reasons given in `why`: no member was free within one share answer period, or its member did not answer within two. A share of a member that failed or stopped goes back to waiting with no event of its own. Fields: `team`, `share`, `why`. |
 | `share_dropped` | `info` | A waiting share was dropped because its item left the phases that take shares (it went to review or was done). Fields: `team`, `share`. |
+| `share_answered` | `info` | The answer of a share was read from its share file and passed to the holder of its item, or to the coordinator when no one holds it. Fields: `team`, `share`, `member`. |
+| `share_answer_ignored` | `warn` | A share named in a member's final message was not given to that member's task, so its answer is not read. Fields: `team`, `share`, `task`, `why`. |

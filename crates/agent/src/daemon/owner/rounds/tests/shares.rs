@@ -649,6 +649,7 @@ pub(super) async fn record_share_events(observed: &mut BTreeSet<LogEvent>) {
         assert_eq!(found.level(), level, "{event}");
         observed.insert(event);
     }
+    record_answer_events(observed).await;
 }
 
 /// Gives share `1.1#1` of item 1.1, which `claude-1` holds, to `claude-2` in its task, as the look does.
@@ -908,4 +909,130 @@ async fn an_owed_answer_is_sent_to_the_bus_when_the_owner_queues_it_at_recovery(
     assert!(told[0].1.contains("the owed text"), "{told:?}");
     let team = owner.parts.state.team(&team_id(0)).unwrap();
     assert!(team.owed_share_answers().is_empty(), "the bus took the answer");
+}
+
+/// Runs a team in which the member of share `1.1#1` ends its run with the line `SHARE: 1.1#1` while the test holds it. The
+/// test writes `file` as the answer file of the share, or makes the answer path a directory when `file` is `None`, and
+/// releases the run. Returns the rig and the member's task.
+async fn team_whose_member_answers_with(file: Option<Vec<u8>>) -> (Rig, TaskId) {
+    let mut rig = started_team(&[
+        harness::investigator("inv-1", "sleep"),
+        harness::normal("claude-1", "sleep"),
+        harness::normal("claude-2", "sleep,clean-held-done:SHARE: 1.1#1"),
+        harness::investigator("inv-r1", "sleep"),
+        harness::investigator("inv-r2", "sleep"),
+    ])
+    .await;
+    let (_, tasks) = rig.run(TEAM, LIST, MergeMode::Autopilot, Some("inv-1")).await;
+    let member = tasks[2].clone();
+    rig.state_where("share 1.1#1 to be given to claude-2", |state| {
+        matches!(rig_share(state, "1.1#1"), Some(ShareState::Given { to, .. }) if to.as_str() == "claude-2")
+    })
+    .await;
+    let dir = rig.home.task_dir(&member);
+    let path = dir.join("share-1.1-1.md");
+    match file {
+        Some(bytes) => {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        }
+        None => std::fs::create_dir_all(&path).unwrap(),
+    }
+    release_second_run(&rig, &member);
+    (rig, member)
+}
+
+/// Checks that an answer file which cannot be passed on makes its member asked for the file once, and that the holder
+/// is told nothing and the share stays given.
+async fn answer_file_is_asked_again(file: Option<Vec<u8>>) {
+    let (mut rig, _) = team_whose_member_answers_with(file).await;
+    rig.wait_for("the member to be asked for its file", || {
+        !chats_to_with(&rig, "claude-2", "is missing or empty").is_empty()
+    })
+    .await;
+    let asks = chats_to_with(&rig, "claude-2", "is missing or empty");
+    let passed = chats_to_with(&rig, "claude-1", "was answered by");
+    let state = rig.state();
+    rig.stop().await.unwrap();
+
+    assert_eq!(asks.len(), 1, "the member is asked for the file once: {asks:?}");
+    assert!(passed.is_empty(), "the holder is told nothing of this file: {passed:?}");
+    assert!(
+        matches!(rig_share(&state, "1.1#1"), Some(ShareState::Given { .. })),
+        "the share stays given until its file can be read"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_answer_file_is_asked_again_and_the_share_stays_given() {
+    answer_file_is_asked_again(Some(Vec::new())).await;
+}
+
+#[tokio::test]
+async fn a_whitespace_only_answer_file_is_asked_again_and_the_share_stays_given() {
+    answer_file_is_asked_again(Some(b" \n\t\r\n  ".to_vec())).await;
+}
+
+#[tokio::test]
+async fn an_answer_file_over_the_byte_limit_is_asked_again_and_the_share_stays_given() {
+    answer_file_is_asked_again(Some(vec![b'x'; agent_core::questions::MAX_QUESTIONS_BYTES + 1])).await;
+}
+
+#[tokio::test]
+async fn an_answer_file_that_is_not_utf8_is_asked_again_and_the_share_stays_given() {
+    answer_file_is_asked_again(Some(vec![b'o', b'k', 0xff, 0xfe])).await;
+}
+
+#[tokio::test]
+async fn an_answer_path_that_cannot_be_read_as_a_file_is_asked_again() {
+    answer_file_is_asked_again(None).await;
+}
+
+/// Runs a member's answer that is passed to the holder, and the holder's line of a share given to another task, with the
+/// daemon's log kept in the rig's history, and records `share_answered` and `share_answer_ignored` in `observed`.
+async fn record_answer_events(observed: &mut BTreeSet<LogEvent>) {
+    let mut rig = Rig::new(
+        &[
+            harness::investigator("inv-1", "sleep"),
+            harness::normal("claude-1", "sleep,share-line:1.1#1"),
+            harness::normal("claude-2", "sleep,clean-held-done:SHARE: 1.1#1"),
+            harness::investigator("inv-r1", "sleep"),
+            harness::investigator("inv-r2", "sleep"),
+        ],
+        1,
+        true,
+    )
+    .await;
+    rig.start_with_log_layer(HistoryLayer::deferred(
+        LogLevel::Debug,
+        rig.history_test_clock(),
+        Secrets::default(),
+    ))
+    .await;
+    let (_, tasks) = rig.run(TEAM, LIST, MergeMode::Autopilot, Some("inv-1")).await;
+    let (holder, member) = (tasks[1].clone(), tasks[2].clone());
+    rig.state_where("share 1.1#1 to be given to claude-2", |state| {
+        matches!(rig_share(state, "1.1#1"), Some(ShareState::Given { to, .. }) if to.as_str() == "claude-2")
+    })
+    .await;
+    write_answer_of_1_1_1(&rig, &member, "Logged answer.\n");
+    release_second_run(&rig, &member);
+    rig.wait_for("the holder to be told the answer", || {
+        !chats_to_with(&rig, "claude-1", "Logged answer.").is_empty()
+    })
+    .await;
+    rig.prompt(&holder, 2).await;
+    rig.status_is(&holder, TaskStatus::Waiting).await;
+    rig.stop().await.unwrap();
+
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    for (event, level) in [
+        (LogEvent::ShareAnswered, LogLevel::Info),
+        (LogEvent::ShareAnswerIgnored, LogLevel::Warn),
+    ] {
+        let found = logs.iter().find(|entry| entry.event() == event);
+        let found = found.unwrap_or_else(|| panic!("the daemon log has no {event} record"));
+        assert_eq!(found.level(), level, "{event}");
+        observed.insert(event);
+    }
 }

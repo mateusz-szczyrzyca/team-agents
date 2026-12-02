@@ -280,9 +280,25 @@ impl Owner {
         }
         for share in answered_shares(message) {
             let Some((member, given)) = self.given_to(&located.team, share) else {
+                tracing::warn!(
+                    event = LogEvent::ShareAnswerIgnored.as_str(),
+                    team = %located.team,
+                    task = %task,
+                    share = %share,
+                    why = "the share is not given to any member",
+                    "a share answer names a share that is not given: the answer is ignored"
+                );
                 continue;
             };
             if given != *task {
+                tracing::warn!(
+                    event = LogEvent::ShareAnswerIgnored.as_str(),
+                    team = %located.team,
+                    task = %task,
+                    share = %share,
+                    why = "the share is given to another task",
+                    "a share answer comes from a task the share was not given to: the answer is ignored"
+                );
                 continue;
             }
             let path = self.share_file(task, share);
@@ -329,13 +345,20 @@ impl Owner {
             .state
             .team_mut(team)
             .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?
-            .answer_share(share, member, now)
+            .answer_share(share, member.clone(), now)
             .map_err(|source| OwnerError::Share {
                 team: team.clone(),
                 source,
             })?;
         self.share_changes_unsaved.push(share);
         // Without a holder and without a coordinator the answer is recorded and nobody is told it: a team has a coordinator.
+        tracing::info!(
+            event = LogEvent::ShareAnswered.as_str(),
+            team = %team,
+            share = %share,
+            member = %member,
+            "the answer of a share was passed on"
+        );
         if let Some(to) = holder {
             // The answer is kept in the state until the bus takes its chat, so that a restart does not lose it.
             self.parts
