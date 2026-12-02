@@ -1091,6 +1091,27 @@ mod tests {
     }
 
     #[test]
+    fn the_status_line_may_follow_a_list_a_quote_or_a_heading_mark() {
+        for message in [
+            "- STATUS: DONE",
+            "> STATUS: DONE",
+            "## STATUS: DONE",
+            "- **STATUS:** DONE",
+        ] {
+            assert_eq!(
+                parse_status_line(message),
+                StatusLine::Reported(RunOutcome::Done),
+                "{message:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mark_in_the_middle_of_a_line_still_hides_the_status() {
+        assert_eq!(parse_status_line("text - STATUS: DONE"), StatusLine::Absent);
+    }
+
+    #[test]
     fn the_first_status_line_wins() {
         assert_eq!(
             parse_status_line("STATUS: QUESTIONS\n\nlater STATUS: DONE\nSTATUS: DONE"),
