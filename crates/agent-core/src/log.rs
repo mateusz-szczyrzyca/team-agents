@@ -779,6 +779,7 @@ pub enum LogView {
 
 /// Why the commit guard of a run was not working at the start of the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(dead_code, reason = "used in launch.rs (step 2.1)")]
 pub(crate) enum GuardOff {
     /// The repository's `commit_guard` configuration is off.
     Disabled,
@@ -791,7 +792,8 @@ pub(crate) enum GuardOff {
 impl GuardOff {
     /// The `snake_case` name of this reason.
     #[must_use]
-    pub fn as_str(self) -> &'static str {
+    #[expect(dead_code, reason = "used in launch.rs (step 2.1)")]
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Disabled => "disabled",
             Self::NoBinary => "no_binary",
