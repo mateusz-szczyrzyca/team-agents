@@ -204,7 +204,10 @@ pub(crate) fn model_limits_line(
     zone: Zone,
     cli: CliKind,
 ) -> String {
-    "wrong".to_owned()
+    if cli == CliKind::Opencode && kept.is_empty() {
+        return OPENCODE_NO_READINGS_LINE.to_owned();
+    }
+    limits_line(kept, now, zone)
 }
 
 /// The page of all models: one row for each, the ones with a run going first.
@@ -254,7 +257,7 @@ pub(crate) fn models_page(facts: &Facts) -> Html {
         }
         let kept = kept_of(facts, &model.name, model.account);
         html.raw("</td><td data-label=\"Limits\">")
-            .text(&limits_line(&kept, facts.now, facts.zone))
+            .text(&model_limits_line(&kept, facts.now, facts.zone, model.cli))
             .raw("</td></tr>");
     }
     html.raw("</tbody></table></section>");
@@ -349,7 +352,7 @@ fn account(html: &mut Html, facts: &Facts, model: &Entry<'_>) {
         );
     }
     let kept = kept_of(facts, &model.name, model.account);
-    field(html, "Limits", "limits", &limits_line(&kept, facts.now, facts.zone));
+    field(html, "Limits", "limits", &model_limits_line(&kept, facts.now, facts.zone, model.cli));
     html.raw("</dl>");
     if let Some(name) = model.account {
         if let Some(pause) = facts.state.account_pause(name).filter(|pause| facts.now < pause.until) {
