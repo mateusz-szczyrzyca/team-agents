@@ -493,9 +493,8 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
 /// The diff page: `GET /diff/<task>` shows the diff of a worktree against `main`.
 /// Runs `git diff --stat` and `git diff` in the worktree directory with a 30 s timeout.
 async fn diff_route(State(home): State<Home>, Path(id): Path<String>) -> Response {
-    let task_id = match agent_core::ids::TaskId::from_str(&id) {
-        Ok(id) => id,
-        Err(_) => return not_found(),
+    let Ok(task_id) = agent_core::ids::TaskId::from_str(&id) else {
+        return not_found();
     };
     let home_clone = home.clone();
     let diff_result = tokio::task::spawn_blocking(move || worktrees::diff_markup(&home_clone, &task_id)).await;
@@ -516,10 +515,7 @@ async fn diff_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
         Ok(Err(worktrees::DiffError::Git { kind })) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
             html.raw("<h1>Diff unavailable</h1><p>").text(&kind).raw("</p>");
         }),
-        Err(_join_error) => unavailable(&std::io::Error::new(
-            std::io::ErrorKind::Other,
-            "the diff task stopped without an answer",
-        )),
+        Err(_join_error) => unavailable(&std::io::Error::other("the diff task stopped without an answer")),
     }
 }
 

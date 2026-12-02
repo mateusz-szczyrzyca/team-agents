@@ -1040,10 +1040,13 @@ pub(crate) fn diff_markup(home: &Home, task: &TaskId) -> Result<Markup, DiffErro
     let (diff_text, cut) = if diff_bytes.len() > DIFF_MAX_BYTES {
         let mut end = DIFF_MAX_BYTES;
         // Cut at the last whole line.
-        while end > 0 && diff_bytes[end - 1] != b'\n' {
+        while end > 0 && diff_bytes.get(end - 1) != Some(&b'\n') {
             end = end.saturating_sub(1);
         }
-        (String::from_utf8_lossy(&diff_bytes[..end]).into_owned(), true)
+        (
+            String::from_utf8_lossy(diff_bytes.get(..end).unwrap_or(diff_bytes)).into_owned(),
+            true,
+        )
     } else {
         (String::from_utf8_lossy(diff_bytes).into_owned(), false)
     };
