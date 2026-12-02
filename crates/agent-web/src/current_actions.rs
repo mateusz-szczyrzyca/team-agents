@@ -39,13 +39,24 @@ pub(crate) struct ActionRow {
     pub(crate) item: Option<String>,
 }
 
+/// What kind of tool call the last action is, for rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LastKind {
+    /// A command the model ran.
+    Command,
+    /// Any other step: file edit, bus call, tool call, text, error, info, or control.
+    Other,
+}
+
 /// The newest tool call of a run and what the history says followed it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct LastAction {
     /// When the call was seen.
     pub(crate) at: Timestamp,
     /// The call as `kind: what`, with `what` cut to [`MAX_TEXT_CHARS`] characters.
     pub(crate) text: String,
+    /// What kind of step it is, so the row writer can decide the markup.
+    pub(crate) kind: LastKind,
     /// The outcome: `pending` when nothing followed, `error: <text>` when the next step is an error, else `no error`.
     pub(crate) result: String,
 }
@@ -148,25 +159,31 @@ fn last_action(found: &LastToolCall) -> LastAction {
         Some(_) => "no error".to_owned(),
         None => "pending".to_owned(),
     };
+    let (text, kind) = tool_call_text(&found.call.value.event);
     LastAction {
         at: found.call.value.at,
-        text: tool_call_text(&found.call.value.event),
+        text,
+        kind,
         result,
     }
 }
 
-/// A tool call as `kind: what` with `what` cut. The history gives only tool calls here; any other step is shown by
-/// its kind, so that a row never hides what it holds.
-fn tool_call_text(event: &ActivityEvent) -> String {
+/// A tool call as `kind: what` with `what` cut, and whether the call is a command.
+/// The history gives only tool calls here; any other step is shown by its kind, so that a row never hides what it holds.
+fn tool_call_text(event: &ActivityEvent) -> (String, LastKind) {
     match event {
-        ActivityEvent::Command(text) => format!("command: {}", cut(text)),
-        ActivityEvent::FileEdit { path } => format!("file edit: {}", cut(path)),
-        ActivityEvent::BusCall { tool, arguments } => {
-            format!("bus call: {}", cut(&format!("{tool} {arguments}")))
-        }
-        ActivityEvent::ToolCall { name, summary } => format!("tool call: {}", cut(&format!("{name} {summary}"))),
+        ActivityEvent::Command(text) => (format!("command: {}", cut(text)), LastKind::Command),
+        ActivityEvent::FileEdit { path } => (format!("file edit: {}", cut(path)), LastKind::Other),
+        ActivityEvent::BusCall { tool, arguments } => (
+            format!("bus call: {}", cut(&format!("{tool} {arguments}"))),
+            LastKind::Other,
+        ),
+        ActivityEvent::ToolCall { name, summary } => (
+            format!("tool call: {}", cut(&format!("{name} {summary}"))),
+            LastKind::Other,
+        ),
         ActivityEvent::Text(_) | ActivityEvent::Error(_) | ActivityEvent::Info(_) | ActivityEvent::Control { .. } => {
-            StepKind::of(event).to_string()
+            (StepKind::of(event).to_string(), LastKind::Other)
         }
     }
 }
@@ -251,12 +268,32 @@ fn render_row(html: &mut Html, row: &ActionRow, zone: Zone, now: Option<Timestam
     html.text(", ");
     link(html, &format!("/model/{}", start.agent.name), &start.agent.name);
     html.text(", ").text(&start.role.to_string()).text(", ");
-    let (at, text, result) = match &row.last {
-        Some(last) => (last.at, last.text.as_str(), Some(last.result.as_str())),
-        None => (start.at, STARTING, None),
+    let starting: Markup;
+    let (at, kind, text, result) = if let Some(last) = &row.last {
+        (last.at, last.kind, last.text.as_str(), Some(last.result.as_str()))
+    } else {
+        let mut s = Html::new();
+        s.text(STARTING);
+        starting = s.finish();
+        (start.at, LastKind::Other, starting.as_str(), None)
     };
     link(html, &format!("/task/{task}#actions"), &shown(zone, at, now));
-    html.text(" ").raw("<span data-last>").text(text).raw("</span>");
+    html.text(" ").raw("<span data-last>");
+    if matches!(kind, LastKind::Command) {
+        // The text is `command: <TEXT>` with TEXT already cut and escaped inside.
+        // Split into label and value, emitting the value inside <code class="command">.
+        if let Some(rest) = text.strip_prefix("command: ") {
+            html.text("command: ")
+                .raw("<code class=\"command\">")
+                .text(rest)
+                .raw("</code>");
+        } else {
+            html.text(text);
+        }
+    } else {
+        html.text(text);
+    }
+    html.raw("</span>");
     if let Some(result) = result {
         html.text(", ").raw("<span data-result>").text(result).raw("</span>");
     }
