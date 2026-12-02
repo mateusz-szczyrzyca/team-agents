@@ -10,7 +10,7 @@ use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
 use axum::Router;
 use axum::extract::{Path, RawQuery, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::{get, post};
 use tokio::signal::unix::{SignalKind, signal};
@@ -112,7 +112,8 @@ async fn serve_until_within(
         .map_err(|source| ServeError::Bind { address, source })?;
     let readings = Arc::new(crate::instances::Readings::default());
     let hub = Arc::new(crate::live::Hub::start(home));
-    let router = router_with_hub(home.clone(), machine_zone(), Arc::clone(&readings), Arc::clone(&hub));
+    let allowed = settings.config.web().allowed_logins.clone();
+    let router = router_with_auth(home.clone(), machine_zone(), Arc::clone(&readings), Arc::clone(&hub), allowed);
     // The open event streams never end by themselves: they are stopped before the graceful shutdown waits for them.
     let streams = Arc::clone(&hub);
     let shutdown_began = Arc::new(tokio::sync::Notify::new());
@@ -274,8 +275,9 @@ fn router_with_auth(
             get(move |State(home): State<Home>| info_route(home, Arc::clone(&info_cache))),
         )
         .with_state(home.clone())
+        .with_state(AuthLayerState { allowed: allowed.clone() })
         .merge(models_routes(Dashboard { home, zone }))
-        .merge(answer_router(allowed))
+        .merge(answer_router(AuthLayerState { allowed }))
         .fallback(async || not_found())
 }
 
@@ -294,6 +296,18 @@ struct Dashboard {
     home: Home,
     /// The zone the times of the pages are shown in.
     zone: Zone,
+}
+
+/// Reads the login that should be shown in the menu from the request headers and the allowed list.
+/// Returns `None` when the header is absent, the login is not listed, or the list is empty.
+fn signed_in_display(headers: &axum::http::HeaderMap, allowed: &[TailscaleLogin]) -> Option<String> {
+    headers
+        .get("Tailscale-User-Login")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_lowercase)
+        .and_then(|s| TailscaleLogin::from_str(&s).ok())
+        .filter(|login| allowed.iter().any(|a| a.as_str() == login.as_str()))
+        .map(|l| l.to_string())
 }
 
 /// The instances page, or only its block when `fragment` is set. `readings` is shared by the requests.
@@ -647,11 +661,38 @@ pub fn router() -> Router {
 
 /// Builds the dashboard routes without opening or writing harness files, with the given allowed logins.
 fn router_with_allowed(allowed: Vec<TailscaleLogin>) -> Router {
+    let auth = AuthLayerState { allowed };
+    let auth_for_answer = auth.clone();
+    let auth_for_fallback = auth.clone();
     Router::new()
-        .route("/", get(async || ResponseHtml(layout(None))))
+        .route(
+            "/",
+            get(move |headers: axum::http::HeaderMap| {
+                let auth = auth.clone();
+                async move {
+                    let login = signed_in_display(&headers, &auth.allowed);
+                    ResponseHtml(layout_with(
+                        &Html::new().finish(),
+                        login.as_deref(),
+                    ))
+                }
+            }),
+        )
         .route("/static/{file}", get(async |path| static_file(path)))
-        .merge(answer_router(allowed))
-        .fallback(async || not_found())
+        .fallback(move |headers: axum::http::HeaderMap| {
+            let allowed = auth_for_fallback.allowed.clone();
+            async move {
+                let login = signed_in_display(&headers, &allowed);
+                let mut body = Html::new();
+                body.raw("<p>").text("This page comes in a later item").raw("</p>");
+                (
+                    StatusCode::NOT_FOUND,
+                    ResponseHtml(layout_with(&body.finish(), login.as_deref())),
+                )
+                    .into_response()
+            }
+        })
+        .merge(answer_router(auth_for_answer))
 }
 
 /// The rounds list: the page of the state of `home` that the query asks for.
@@ -816,25 +857,110 @@ fn page_number(query: Option<&str>) -> usize {
         .max(1)
 }
 
-/// State for the answer route: the logins allowed to POST.
+/// Why a POST request was refused.
+///
+/// Each variant has a distinct [`Display`] text that is sent as the 403 body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PostRefusal {
+    /// Answering is off: `[web] allowed_logins` is empty.
+    AnsweringOff,
+    /// No `Tailscale-User-Login` header, or it is not valid ASCII.
+    NoTailscaleLogin,
+    /// The login in the header is not listed in the allowed logins.
+    LoginNotAllowed(TailscaleLogin),
+    /// The `Origin` header is missing, or does not match `https://<Host>` or `http://<Host>` of the request.
+    WrongOrigin,
+}
+
+impl std::fmt::Display for PostRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PostRefusal::AnsweringOff => {
+                write!(f, "answering is off: [web] allowed_logins is empty")
+            }
+            PostRefusal::NoTailscaleLogin => {
+                write!(f, "no Tailscale login")
+            }
+            PostRefusal::LoginNotAllowed(login) => {
+                write!(f, "login {login} may not answer")
+            }
+            PostRefusal::WrongOrigin => {
+                write!(f, "wrong origin")
+            }
+        }
+    }
+}
+
+impl axum::response::IntoResponse for PostRefusal {
+    fn into_response(self) -> Response {
+        (StatusCode::FORBIDDEN, self.to_string()).into_response()
+    }
+}
+
+/// The state shared by the POST auth middleware and login extractor.
 #[derive(Clone)]
-struct AnswerState {
-    /// The [`TailscaleLogin`]s allowed to POST; empty means answering is off.
+struct AuthLayerState {
+    /// The allowed Tailscale logins; empty means answering is off.
     allowed: Vec<TailscaleLogin>,
 }
 
-/// Answers the question at `POST /answer/<task>/<number>`, after checking the Tailscale login.
-async fn answer_route(
-    State(state): State<AnswerState>,
-    headers: axum::http::HeaderMap,
-    Path((task, number)): Path<(String, String)>,
-    request: axum::http::request::Parts,
+/// Axum middleware that checks every POST request's `Tailscale-User-Login` and `Origin` headers.
+async fn post_auth_middleware(
+    State(auth): State<AuthLayerState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
 ) -> Response {
-    // Check the auth headers before anything else.
-    if let Some(rejection) = check_login(&state.allowed, &headers, &request) {
-        return (StatusCode::FORBIDDEN, rejection).into_response();
+    // Only check POST requests; GET passes untouched.
+    if request.method() != axum::http::Method::POST {
+        return next.run(request).await;
     }
-    // Stub: the real implementation comes in item 7.2.
+    match check_auth(&auth.allowed, request.headers(), request.headers().get(axum::http::header::HOST)) {
+        Ok(()) => next.run(request).await,
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+/// Checks the Tailscale login and Origin headers against `allowed`.
+fn check_auth(
+    allowed: &[TailscaleLogin],
+    headers: &axum::http::HeaderMap,
+    host_header: Option<&axum::http::HeaderValue>,
+) -> Result<(), PostRefusal> {
+    if allowed.is_empty() {
+        return Err(PostRefusal::AnsweringOff);
+    }
+    // Tailscale-User-Login: lowercased; if not present or not valid ASCII, treat as no login.
+    let login = headers
+        .get("Tailscale-User-Login")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_lowercase);
+    let Some(login) = login else {
+        return Err(PostRefusal::NoTailscaleLogin);
+    };
+    let login = TailscaleLogin::from_str(&login).map_err(|_| PostRefusal::NoTailscaleLogin)?;
+    if !allowed.iter().any(|a| a.as_str() == login.as_str()) {
+        return Err(PostRefusal::LoginNotAllowed(login));
+    }
+    // Origin: must be https://<Host> or http://<Host>. No Host or no origin → wrong origin.
+    let host = host_header
+        .and_then(|v| v.to_str().ok())
+        .ok_or(PostRefusal::WrongOrigin)?;
+    let origin = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .ok_or(PostRefusal::WrongOrigin)?;
+    let expected_https = format!("https://{host}");
+    let expected_http = format!("http://{host}");
+    if origin != expected_https && origin != expected_http {
+        return Err(PostRefusal::WrongOrigin);
+    }
+    Ok(())
+}
+
+/// Answers the question at `POST /answer/<task>/<number>` (stub; the real implementation comes in item 7.2).
+async fn answer_route(
+    Path((task, number)): Path<(String, String)>,
+) -> Response {
     (
         StatusCode::NOT_IMPLEMENTED,
         format!("not implemented: answer {task}/{number}"),
@@ -842,47 +968,12 @@ async fn answer_route(
         .into_response()
 }
 
-/// Checks the Tailscale login and Origin headers against `allowed`. Returns `None` when the request is allowed,
-/// or a reason to reject it.
-fn check_login(
-    allowed: &[TailscaleLogin],
-    headers: &axum::http::HeaderMap,
-    parts: &axum::http::request::Parts,
-) -> Option<String> {
-    if allowed.is_empty() {
-        return Some("answering is off: [web] allowed_logins is empty".to_owned());
-    }
-    let login = headers
-        .get("Tailscale-User-Login")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_lowercase);
-    let Some(login) = login else {
-        return Some("no Tailscale login".to_owned());
-    };
-    if !allowed.iter().any(|a| a.as_str() == login) {
-        return Some(format!("login {login} may not answer"));
-    }
-    let origin = headers.get(axum::http::header::ORIGIN).and_then(|v| v.to_str().ok());
-    let host = parts
-        .headers
-        .get(axum::http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if let Some(origin) = origin {
-        let expected_https = format!("https://{host}");
-        let expected_http = format!("http://{host}");
-        if origin != expected_https && origin != expected_http {
-            return Some("wrong origin".to_owned());
-        }
-    }
-    None
-}
-
-/// Builds a router with only the answer route, for merging into the main router.
-fn answer_router(allowed: Vec<TailscaleLogin>) -> Router {
-    Router::new()
-        .route("/answer/{task}/{number}", post(answer_route))
-        .with_state(AnswerState { allowed })
+/// Builds a router with the answer route and the auth middleware, for merging into the main router.
+fn answer_router(auth: AuthLayerState) -> Router {
+    let answer = Router::new()
+        .route("/answer/{task}/{number}", post(answer_route));
+    let layer = axum::middleware::from_fn_with_state(auth, post_auth_middleware);
+    answer.layer(layer)
 }
 
 fn not_found() -> Response {
