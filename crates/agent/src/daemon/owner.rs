@@ -620,6 +620,8 @@ enum Asked {
 /// Request-run ownership and provider rotation, kept together off the owner's stack.
 #[derive(Debug, Default)]
 struct PoolDispatch {
+    /// Initial pool attempts eligible to become available while any team round stays open.
+    first_runs: BTreeSet<TaskId>,
     /// Original teams of request-owned runs, retained until settlement after requester removal.
     run_teams: HashMap<TaskId, TeamId>,
     /// Provider of the last successful pool dispatch; reset on restart.
@@ -1754,6 +1756,7 @@ impl Owner {
             owned = self.settle_owned_run(&task, &run_id, &outcome).await?;
         }
         self.in_flight.remove(&task);
+        self.pool_dispatch.first_runs.remove(&task);
         self.cancels.remove(&task);
         self.holds.remove(&task);
         if self.parts.state.find_task(&task).is_none() && !self.serving.contains_key(&task) {

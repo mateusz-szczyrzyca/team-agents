@@ -549,6 +549,7 @@ impl Owner {
             self.close_if_finished(team, &mut look).await?;
             self.observe_round_waits(team);
             self.stop_runs_outside_rounds(team).await?;
+            self.stop_pool_runs_outside_rounds(team).await?;
             for task in self.tasks_with_a_run(team) {
                 self.look_for_commits(&task).await;
                 self.remind_to_commit(&task).await;
@@ -1528,6 +1529,16 @@ impl Owner {
     /// Dispatches a single request to a dedicated pool worker workspace.
     async fn dispatch_pool_request(&mut self, worker_name: &AgentName, request: DelegationRequest) -> Taken {
         if let Err(error) = self.try_dispatch_pool_request(worker_name, &request).await {
+            if self.answered_requests.contains(&request.id) {
+                tracing::warn!(
+                    event = LogEvent::WorkerRequestDamaged.as_str(),
+                    request = %request.id,
+                    worker = %worker_name,
+                    error = %error_chain(&error),
+                    "outside-round pool request was ended but its notice could not be saved"
+                );
+                return Taken::Served;
+            }
             tracing::warn!(
                 event = LogEvent::WorkerRequestDamaged.as_str(),
                 request = %request.id,
@@ -1578,6 +1589,19 @@ impl Owner {
             Some(workspace) => workspace.record().worker_task.clone(),
             None => TaskId::generate(&self.parts.clock, &mut self.parts.rng)?,
         };
+        let attempt = if retained.is_none() && !self.again.contains_key(&request.id) {
+            outside_round_pool::PoolAttempt::Initial
+        } else {
+            outside_round_pool::PoolAttempt::Repeated
+        };
+        if self
+            .admit_pool_run(request, worker_name, &worker_task, attempt)
+            .await
+            .map_err(Box::new)?
+            == agent_core::decide::visible::RunPermit::OutsideRound
+        {
+            return Ok(());
+        }
         let run = RunId::generate(&self.parts.clock, &mut self.parts.rng)?;
 
         let requester_worktree = self.parts.store.home().worktree_dir(&requester_repo, &requester_task);
@@ -1833,18 +1857,6 @@ impl Owner {
                 last_check: None,
             };
             self.job_started(facts, CheckpointCause::RequestStarted).await;
-            self.record_pool_run(
-                worker_task.clone(),
-                Served {
-                    request: request.id,
-                    requester: request.from.clone(),
-                    requester_task,
-                    worker: worker_name.clone(),
-                    started,
-                    base: Some(base_commit.to_string()),
-                },
-                team.id().clone(),
-            );
             let agent_identity = AgentIdentity {
                 name: worker_name.to_string(),
                 tier: Tier::Worker,
@@ -1865,7 +1877,25 @@ impl Owner {
                 branch: branch.clone(),
                 session: None,
             };
+            self.rearm_pool_notice(request, &worker_task, &start.run)
+                .await
+                .map_err(Box::new)?;
+            self.record_pool_run(
+                worker_task.clone(),
+                Served {
+                    request: request.id,
+                    requester: request.from.clone(),
+                    requester_task,
+                    worker: worker_name.clone(),
+                    started,
+                    base: Some(base_commit.to_string()),
+                },
+                team.id().clone(),
+            );
             self.record_pool_run_start(start);
+            if attempt == outside_round_pool::PoolAttempt::Initial {
+                self.pool_dispatch.first_runs.insert(worker_task.clone());
+            }
 
             let run_span = tracing::error_span!("task", team = %team.id(), task = %worker_task);
             let account = self.account_of(worker_name);
