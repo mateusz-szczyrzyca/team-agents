@@ -616,3 +616,57 @@ async fn an_investigator_asked_by_a_member_of_an_open_round_runs() {
     assert_eq!(status(&owner, 3), TaskStatus::Running);
     release(&daemon, 3);
 }
+
+// Regression: restart must retain suppression even when a stopped task is queued again.
+#[tokio::test]
+async fn a_queued_outsider_after_restart_keeps_its_notice_generation() {
+    let mut daemon = Daemon::new(&pair_with_round(false), None);
+    daemon.scenario(2, "hold");
+    daemon.start().await;
+    daemon.status_is(2, TaskStatus::Stopped).await;
+    daemon
+        .notification_with("A run outside an open round was stopped")
+        .await;
+    daemon.stop().await.unwrap();
+    let mut state = daemon.state();
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Queued)
+        .unwrap();
+    std::fs::write(daemon.home.state_file(), state.to_json().unwrap()).unwrap();
+    daemon.start().await;
+    let state = daemon.status_is(2, TaskStatus::Stopped).await;
+    after_an_admission_pass(&daemon).await;
+    assert_eq!(state.find_task(&task(2)).unwrap().member.runs().len(), 1);
+    assert_eq!(told(&daemon).len(), 1);
+    daemon.stop().await.unwrap();
+}
+
+// Regression: resume consults durable notice bookkeeping after restart, twice without another run or notice.
+#[tokio::test]
+async fn an_outsider_resumed_after_restart_is_reported_without_another_notice() {
+    let mut daemon = Daemon::new(&pair_with_round(false), None);
+    daemon.scenario(2, "hold");
+    daemon.start().await;
+    daemon.status_is(2, TaskStatus::Stopped).await;
+    daemon
+        .notification_with("A run outside an open round was stopped")
+        .await;
+    daemon.stop().await.unwrap();
+    daemon.start().await;
+    for _ in 0..2 {
+        assert_eq!(
+            daemon.ask(resume(2)).await.unwrap(),
+            Reply::ResumedOutsideRound {
+                tasks: vec![task(2)],
+                outside: vec![task(2)],
+            }
+        );
+        let state = daemon.status_is(2, TaskStatus::Stopped).await;
+        assert_eq!(state.find_task(&task(2)).unwrap().member.runs().len(), 1);
+    }
+    assert_eq!(told(&daemon).len(), 1);
+    daemon.stop().await.unwrap();
+}
