@@ -21,12 +21,12 @@ fn step(event: ActivityEvent) -> Step {
     }
 }
 
-fn expected(step: &Step, evidence: &str) -> Option<SelfAnswer> {
-    Some(SelfAnswer {
+fn expected(step: &Step, evidence: &str) -> SelfAnswer {
+    SelfAnswer {
         run: step.run.clone(),
         at: step.at,
         evidence: evidence.to_owned(),
-    })
+    }
 }
 
 #[test]
@@ -34,7 +34,7 @@ fn a_file_edit_of_the_questions_file_is_a_self_answer() {
     let edit = step(ActivityEvent::FileEdit { path: FILE.into() });
     assert_eq!(
         written_by_a_run(std::slice::from_ref(&edit), Path::new(FILE), at()),
-        expected(&edit, FILE)
+        Some(expected(&edit, FILE))
     );
 }
 
@@ -44,7 +44,7 @@ fn a_file_edit_named_by_task_and_file_name_is_a_self_answer() {
     let edit = step(ActivityEvent::FileEdit { path: path.into() });
     assert_eq!(
         written_by_a_run(std::slice::from_ref(&edit), Path::new(FILE), at()),
-        expected(&edit, path)
+        Some(expected(&edit, path))
     );
 }
 
@@ -57,7 +57,7 @@ fn a_shell_command_naming_the_file_is_a_self_answer() {
         let command = step(ActivityEvent::Command(line.clone()));
         assert_eq!(
             written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
-            expected(&command, &line)
+            Some(expected(&command, &line))
         );
     }
 }
@@ -71,7 +71,7 @@ fn a_tool_call_naming_the_file_is_a_self_answer() {
         });
         assert_eq!(
             written_by_a_run(std::slice::from_ref(&call), Path::new(FILE), at()),
-            expected(&call, &summary)
+            Some(expected(&call, &summary))
         );
     }
 }
@@ -124,7 +124,7 @@ fn the_first_matching_step_is_the_evidence() {
     let steps = [step(ActivityEvent::Info(FILE.into())), first.clone(), later];
     assert_eq!(
         written_by_a_run(&steps, Path::new(FILE), at()),
-        expected(&first, &format!("cat {FILE}"))
+        Some(expected(&first, &format!("cat {FILE}")))
     );
 }
 
@@ -135,7 +135,7 @@ fn evidence_is_limited_to_two_hundred_unicode_characters() {
         let command = step(ActivityEvent::Command(line.clone()));
         assert_eq!(
             written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
-            expected(&command, &line.chars().take(200).collect::<String>())
+            Some(expected(&command, &line.chars().take(200).collect::<String>()))
         );
     }
 }
