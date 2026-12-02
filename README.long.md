@@ -401,6 +401,10 @@ It runs independently of the daemon and never writes in the home or uses the dae
 For a user service, copy `config/systemd/agent-web.service` beside the daemon's unit, edit its binary path
 and `AGENTS_HOME`, then enable it with `systemctl --user enable --now agent-web`.
 
+The pages refresh by themselves, without a reload: a change of `state.json` shows within 1–3 s, and the live blocks
+reload at least every 2 s. The dot at the top of each page is green while the live connection (`/events`) is open;
+it is grey and reads `reconnecting` while the connection is down, and the browser reconnects by itself.
+
 **This first version has no login check.** Every request is answered; `[web] allowed_logins` is reserved
 for a later version and does not restrict access. Only expose it to people who may read the dashboard.
 

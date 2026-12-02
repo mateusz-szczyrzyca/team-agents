@@ -599,11 +599,11 @@ fn layout_with(body: &Markup) -> String {
         asset_url(&mut html, file);
         html.raw("\"></script>");
     }
-    html.raw("</head><body>")
+    html.raw("</head><body hx-ext=\"sse\" sse-connect=\"/events\">")
         .raw(ICONS)
         .raw("<header id=\"top-bar\"><button id=\"menu-toggle\" type=\"button\" aria-controls=\"menu\" aria-expanded=\"false\" aria-label=\"Open navigation\">")
         .text("☰").raw("</button><span>").text("Agent dashboard")
-        .raw("</span></header><button id=\"menu-backdrop\" type=\"button\" tabindex=\"-1\" aria-label=\"Close navigation\"></button><nav id=\"menu\" aria-label=\"Main navigation\"><div class=\"menu-heading\"><span class=\"menu-label\">")
+        .raw("</span><span id=\"live\" data-live=\"off\" title=\"Live updates\"></span></header><button id=\"menu-backdrop\" type=\"button\" tabindex=\"-1\" aria-label=\"Close navigation\"></button><nav id=\"menu\" aria-label=\"Main navigation\"><div class=\"menu-heading\"><span class=\"menu-label\">")
         .text("Agent dashboard")
         .raw("</span><button id=\"menu-fold\" type=\"button\" aria-controls=\"menu\" aria-expanded=\"true\" aria-label=\"Fold navigation\">").text("«")
         .raw("</button></div>");
