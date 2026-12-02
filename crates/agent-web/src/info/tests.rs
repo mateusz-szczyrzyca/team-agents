@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use agent_core::state::Timestamp;
 
-use super::{BranchListError, LocalBranch, Remote, RemoteCache, order_branches, parse_branches};
+use super::{BranchListError, LocalBranch, Remote, RemoteCache, VERSIONS, order_branches, parse_branches};
 
 /// The moment `seconds` after the epoch as a timestamp.
 fn stamp(seconds: i64) -> Timestamp {
@@ -98,4 +98,28 @@ fn a_remote_answer_is_kept_for_a_minute_and_not_after() {
     ));
     assert!(cache.fresh("octo/widgets", now + Duration::from_secs(61)).is_none());
     assert!(cache.fresh("octo/other", now).is_none());
+}
+
+#[test]
+fn the_versions_name_the_four_crates_of_the_build_in_order() {
+    let names: Vec<&str> = VERSIONS.iter().map(|(name, _)| *name).collect();
+
+    assert_eq!(names, ["agent-web", "agent-core", "agent-runtime", "agent"]);
+}
+
+#[test]
+fn the_version_of_the_agent_crate_is_the_one_in_its_manifest() {
+    let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../agent/Cargo.toml")).unwrap();
+    let version = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("version = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap();
+
+    let shown = VERSIONS
+        .iter()
+        .find(|(name, _)| *name == "agent")
+        .map(|(_, version)| *version);
+
+    assert_eq!(shown, Some(version));
 }

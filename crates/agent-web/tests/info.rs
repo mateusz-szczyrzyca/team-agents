@@ -247,3 +247,281 @@ async fn github_is_asked_once_within_a_minute_and_the_answer_is_shown_again() ->
     assert_eq!(github.branches.load(Ordering::SeqCst), 1, "the branches are asked once");
     Ok(())
 }
+
+/// Adds the repository `name` to the worktrees directory of `home`: a checkout with one commit and an origin on GitHub
+/// under `octo/<name>`.
+fn add_repository(home: &Path, name: &str) -> TestResult {
+    let checkout = home.join("worktrees").join(name).join("task-1");
+    std::fs::create_dir_all(&checkout)?;
+    git(&checkout, None, &["init", "-q", "-b", "main"])?;
+    git(
+        &checkout,
+        None,
+        &[
+            "remote",
+            "add",
+            "origin",
+            &format!("https://github.com/octo/{name}.git"),
+        ],
+    )?;
+    git(
+        &checkout,
+        Some(FIRST),
+        &["commit", "-q", "--allow-empty", "-m", "First commit"],
+    )?;
+    Ok(())
+}
+
+/// Makes `count` more branches in the first checkout of the repository `name`, in one call of `git update-ref --stdin`.
+fn add_branches(home: &Path, name: &str, count: usize) -> TestResult {
+    use std::io::Write;
+    let checkout = home.join("worktrees").join(name).join("task-1");
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(&checkout)
+        .args(["update-ref", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or("git has no standard input")?;
+    for number in 0..count {
+        writeln!(stdin, "create refs/heads/bulk-{number:05} HEAD")?;
+    }
+    drop(stdin);
+    if child.wait()?.success() {
+        Ok(())
+    } else {
+        Err("git update-ref --stdin failed".into())
+    }
+}
+
+/// Makes a branch in the repository `name` whose name is not UTF-8, so that git's branch list is not text.
+fn add_branch_whose_name_is_not_text(home: &Path, name: &str) -> TestResult {
+    use std::os::unix::ffi::OsStrExt;
+    let checkout = home.join("worktrees").join(name).join("task-1");
+    let reference = std::ffi::OsStr::from_bytes(b"refs/heads/bad-\xff\xfe");
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(&checkout)
+        .arg("update-ref")
+        .arg(reference)
+        .arg("HEAD")
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("git update-ref failed".into())
+    }
+}
+
+/// A fake GitHub that answers every list call with `status` and counts the calls.
+struct StatusGitHub {
+    /// The API base to put in `agents.toml`.
+    base: String,
+    /// How many requests were made.
+    calls: Arc<AtomicUsize>,
+    /// The task that accepts the connections; aborted when the fake is dropped with its test.
+    accepting: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for StatusGitHub {
+    fn drop(&mut self) {
+        self.accepting.abort();
+    }
+}
+
+/// Reads the head of one request from `socket`; `None` when the client went away first.
+async fn read_request_target(socket: &mut tokio::net::TcpStream) -> Option<String> {
+    let mut request = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while !request.ends_with(b"\r\n\r\n") {
+        let read = socket.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        request.extend_from_slice(chunk.get(..read)?);
+    }
+    let head = String::from_utf8_lossy(&request);
+    Some(head.split_whitespace().nth(1).unwrap_or_default().to_owned())
+}
+
+/// Starts a fake GitHub on a loopback port that answers every request with `status` and an empty JSON body.
+async fn status_github(status: u16) -> Result<StatusGitHub, Box<dyn std::error::Error>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let accepting = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let counted = Arc::clone(&counted);
+            tokio::spawn(async move {
+                if read_request_target(&mut socket).await.is_none() {
+                    return;
+                }
+                counted.fetch_add(1, Ordering::SeqCst);
+                let reply = format!(
+                    "HTTP/1.1 {status} Error\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
+                );
+                // The client may have gone away: the test reads the count, not this write.
+                if socket.write_all(reply.as_bytes()).await.is_err() {
+                    counted.fetch_add(1_000_000, Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    Ok(StatusGitHub { base, calls, accepting })
+}
+
+/// A fake GitHub that holds each branch list until `expected` of them are being asked for at once, and records the most
+/// that were. A page that asks one repository after another never gets more than one.
+struct GatedGitHub {
+    /// The API base to put in `agents.toml`.
+    base: String,
+    /// The most branch lists that were being asked for at the same moment.
+    peak: Arc<AtomicUsize>,
+    /// The task that accepts the connections; aborted when the fake is dropped with its test.
+    accepting: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for GatedGitHub {
+    fn drop(&mut self) {
+        self.accepting.abort();
+    }
+}
+
+/// How long the gated fake holds a branch list for the other one, at most: a page that asks one at a time is let go.
+const GATE_ROUNDS: usize = 200;
+
+/// Starts the gated fake GitHub on a loopback port.
+async fn gated_github(expected: usize) -> Result<GatedGitHub, Box<dyn std::error::Error>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let waiting = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let (waiting_count, peak_count) = (Arc::clone(&waiting), Arc::clone(&peak));
+    let accepting = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let (waiting, peak) = (Arc::clone(&waiting_count), Arc::clone(&peak_count));
+            tokio::spawn(async move {
+                let Some(target) = read_request_target(&mut socket).await else {
+                    return;
+                };
+                if target.contains("/branches") {
+                    let now = waiting.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    for _ in 0..GATE_ROUNDS {
+                        if waiting.load(Ordering::SeqCst) >= expected {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                    waiting.fetch_sub(1, Ordering::SeqCst);
+                }
+                let reply = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n[]";
+                // The client may have gone away: the test reads the peak, not this write.
+                if socket.write_all(reply.as_bytes()).await.is_err() {
+                    peak.fetch_add(1_000_000, Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    Ok(GatedGitHub { base, peak, accepting })
+}
+
+#[tokio::test]
+async fn a_repository_with_thousands_of_branches_is_listed_and_the_page_answers() -> TestResult {
+    let home = home_with_repository(None, false)?;
+    add_branches(home.path(), "widgets", 5_000)?;
+    let (base, server) = serve(&home).await?;
+    let (status, body) = info_page(&base).await?;
+    server.abort();
+    assert_eq!(status, StatusCode::OK, "the page must not time out");
+    assert!(
+        body.contains("data-branch=\"bulk-00000\""),
+        "the first bulk branch is listed"
+    );
+    assert!(
+        body.contains("data-branch=\"bulk-04999\""),
+        "the last bulk branch is listed"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_git_directory_size_shown_is_the_size_that_was_measured() -> TestResult {
+    let home = home_with_repository(None, false)?;
+    let (base, server) = serve(&home).await?;
+    let mut shown = String::new();
+    // The size is measured in the background: ask again until the page has it, for at most ten seconds.
+    for _ in 0..200 {
+        let (_, body) = info_page(&base).await?;
+        shown = body
+            .split("data-git-size=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or_default()
+            .to_owned();
+        if shown != "measuring" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    server.abort();
+    let bytes: u64 = shown
+        .parse()
+        .map_err(|_| format!("the size is not a number: {shown:?}"))?;
+    assert!(bytes > 0, "a .git directory with a commit takes room on disk");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_github_answer_is_kept_for_a_minute_like_a_good_one() -> TestResult {
+    let github = status_github(500).await?;
+    let home = home_with_repository(Some(&github.base), true)?;
+    let (base, server) = serve(&home).await?;
+    let (_, first) = info_page(&base).await?;
+    let (_, second) = info_page(&base).await?;
+    server.abort();
+    assert!(first.contains("data-remote=\"unavailable\""), "{first}");
+    assert!(second.contains("data-remote=\"unavailable\""), "{second}");
+    assert_eq!(
+        github.calls.load(Ordering::SeqCst),
+        1,
+        "the second load must come from the cache"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_repositories_are_asked_of_github_at_the_same_time() -> TestResult {
+    let github = gated_github(2).await?;
+    let home = home_with_repository(Some(&github.base), true)?;
+    add_repository(home.path(), "gadgets")?;
+    let (base, server) = serve(&home).await?;
+    let (status, body) = info_page(&base).await?;
+    server.abort();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        github.peak.load(Ordering::SeqCst),
+        2,
+        "both repositories are asked before either is answered"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_repository_whose_branches_cannot_be_read_is_a_line_and_the_others_are_shown() -> TestResult {
+    let home = home_with_repository(None, false)?;
+    add_repository(home.path(), "broken")?;
+    add_branch_whose_name_is_not_text(home.path(), "broken")?;
+    let (base, server) = serve(&home).await?;
+    let (status, body) = info_page(&base).await?;
+    server.abort();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("data-repo=\"broken\""), "{body}");
+    assert!(body.contains("data-local=\"unavailable\""), "{body}");
+    assert!(
+        body.contains("data-branch=\"main\""),
+        "the other repository is shown: {body}"
+    );
+    Ok(())
+}

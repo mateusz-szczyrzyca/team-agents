@@ -36,10 +36,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The crates of this build that the page shows, each with its version as its manifest gave it at build time. The
 /// daemon's version is not here: the daemon writes it to neither the state nor the history.
-pub(crate) const VERSIONS: [(&str, &str); 3] = [
+pub(crate) const VERSIONS: [(&str, &str); 4] = [
     ("agent-web", crate::VERSION),
     ("agent-core", agent_core::VERSION),
     ("agent-runtime", agent_runtime::VERSION),
+    ("agent", "unknown"),
 ];
 
 /// One local branch of a repository, as `git for-each-ref` lists it with the last commit on it.
@@ -343,8 +344,10 @@ pub(crate) fn markup(repos: &[RepoView], zone: Zone, now: Option<Timestamp>) -> 
             .text(&format!("{name} {version}"))
             .raw("</li>");
     }
-    html.raw("<li data-crate=\"agent\">")
-        .text("agent: not recorded in the state or the history, so the dashboard does not show it")
+    html.raw("<li data-daemon=\"running\">")
+        .text(
+            "the running daemon's version: not recorded in the state or the history, so the dashboard does not show it",
+        )
         .raw("</li></ul></section>");
     if repos.is_empty() {
         html.raw("<p id=\"no-repositories\">")
