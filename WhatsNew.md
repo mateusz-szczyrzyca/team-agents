@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-runtime 0.162.0 · agent-web 0.120.0 — 02.12.2026 — PR #515
+
+### New features
+- [agent-runtime] [agent-web] The daemon logs page (`/demon-logs`) shows the daemon's log records, newest first, 200 a page: `/demon-logs?level=warn&q=bus` keeps warnings and errors that contain `bus`, and `Older` goes to the page before. A repeated record shows `×3`, the level has a colour, the team and the task are links, and the newest page refreshes by itself every 2 s. Until now the page was a placeholder.
+
 ## agent-web 0.119.0 — 02.12.2026 — PR #514
 
 ### New features
