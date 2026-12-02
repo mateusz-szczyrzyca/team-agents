@@ -397,3 +397,140 @@ async fn the_human_is_told_about_a_stuck_member_once_while_looks_go_on() {
         .collect();
     assert_eq!(notices.len(), 1, "{notices:?}");
 }
+
+/// Says `text` to the agent of `task`, as `agent say` does: a message on the bus that wakes it.
+async fn say(rig: &Rig, task: &TaskId, text: &str) {
+    let reply = crate::client::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Say(agent_core::protocol::SayRequest {
+                target: agent_core::protocol::Target::Task(task.clone()),
+                text: text.to_owned().try_into().unwrap(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+}
+
+/// Whether `task` waits in `state` after `runs` runs, the last of which ended with `outcome`.
+fn ended_with(state: &agent_core::state::State, task: &TaskId, runs: usize, outcome: RunOutcome) -> bool {
+    state.find_task(task).is_some_and(|found| {
+        found.member.status() == TaskStatus::Waiting
+            && found.member.runs().len() == runs
+            && matches!(
+                found.member.runs().last().map(agent_core::state::Run::state),
+                Some(RunState::Ended {
+                    end: RunEnd::Reported { outcome: ended },
+                    ..
+                }) if *ended == outcome
+            )
+    })
+}
+
+/// The notices to the human about a stuck member.
+fn stuck_notices(rig: &Rig) -> Vec<String> {
+    rig.notifications()
+        .into_iter()
+        .filter(|text| text.contains("is stuck with item"))
+        .collect()
+}
+
+// Rule: a member that reported DONE for its item has finished it while its lead has not taken it yet: woken by a message
+// after that and asleep again, it is not woken, its lead is not told and the human is not notified.
+#[tokio::test]
+async fn a_member_that_reported_done_and_slept_after_a_message_is_not_stuck() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-lead", "hold"),
+            normal("claude-1", "work,sleep"),
+            investigator("inv-r1", "sleep"),
+            investigator("inv-r2", "sleep"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    patient(&rig);
+    rig.wake_sleeping_teams();
+    rig.start().await;
+    let (_, tasks) = rig
+        .run(
+            &["claude-lead", "claude-1"],
+            ONE,
+            MergeMode::Autopilot,
+            Some("claude-lead"),
+        )
+        .await;
+    rig.state_where("the member reported DONE", |state| {
+        ended_with(state, &tasks[1], 1, RunOutcome::Done)
+    })
+    .await;
+    say(&rig, &tasks[1], "Is item 1.1 finished?").await;
+    rig.state_where("the member slept after the message", |state| {
+        ended_with(state, &tasks[1], 2, RunOutcome::Sleeping)
+    })
+    .await;
+
+    let slept = rig.clock_of().now();
+    rig.wait_for("ten minutes of the clock passed", || {
+        rig.clock_of().now() > slept + time::Duration::minutes(10)
+    })
+    .await;
+    looked_again(&rig).await;
+    let stuck = rig.state().escalations().stuck_wakes(&tasks[1]);
+    let member_told = told(&rig, "claude-1", MEMBER_TOLD);
+    let lead_told = told(&rig, "claude-lead", &format!("claude-1{LEAD_TOLD}"));
+    let runs = rig.runs(&tasks[1]);
+    rig.stop().await.unwrap();
+
+    assert_eq!(member_told, 0);
+    assert_eq!(lead_told, 0);
+    assert_eq!(stuck, 0);
+    assert_eq!(runs, 2, "woken after its DONE");
+    assert_eq!(stuck_notices(&rig), Vec::<String>::new());
+}
+
+// Rule: a member whose DONE its lead sent back with `RETURNED:` is asked something new: when it sleeps after that, it is
+// taken for stuck as before.
+#[tokio::test]
+async fn a_member_that_slept_after_its_work_was_returned_is_still_stuck() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-lead", "sleep,return:claude-1:add the tests too,hold"),
+            normal("claude-1", "work,sleep"),
+            investigator("inv-r1", "sleep"),
+            investigator("inv-r2", "sleep"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    patient(&rig);
+    rig.wake_sleeping_teams();
+    rig.start().await;
+    let (team, _) = rig
+        .run(
+            &["claude-lead", "claude-1"],
+            ONE,
+            MergeMode::Autopilot,
+            Some("claude-lead"),
+        )
+        .await;
+
+    let told_to_go_on = message_to(&rig, "claude-1", MEMBER_TOLD).await;
+    let state = rig.state();
+    rig.stop().await.unwrap();
+
+    assert!(told_to_go_on.contains("with item 1.1 unfinished"), "{told_to_go_on}");
+    let returns = state
+        .team(&team)
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap()
+        .rejections()
+        .map(<[_]>::len);
+    assert_eq!(returns, Some(1));
+}
