@@ -9,6 +9,13 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.122.0 — 02.12.2026 — PR #52…
+
+### New features
+- [agent-web] The Branch cell of `/worktrees` now shows the branch name as plain text with a `diff` link to `/diff/<task>` and a `GitHub` link to the comparison on GitHub when the branch is pushed. A detached worktree has no links.
+- [agent-web] The info page worktree list now shows the branch name next to each worktree, with `diff` and `GitHub` links, instead of only the task name and size.
+- [agent-web] `/diff/<task>` shows the diff of the worktree against `main`: `git diff --stat` and a colored patch, with the stat in `<pre id="diff-stat">` and each diff line as a `<span>` (green for added, red for removed, grey for hunks, bold for file headers). The patch is cut at 2 MiB with a notice. An unknown task or a repository without `main` gives a 404 page; git failing or timing out gives a 503.
+
 ## agent-web 0.121.0 — 02.12.2026 — PR #524
 
 ### New features

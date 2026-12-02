@@ -248,6 +248,7 @@ fn router_with_hub(
             "/worktrees",
             get(move |State(home): State<Home>| worktrees_route(home, Arc::clone(&worktree_sizes))),
         )
+        .route("/diff/{id}", get(diff_route))
         .route(
             "/instances",
             get(move |State(home): State<Home>| instances_route(home, Arc::clone(&host), false)),
@@ -505,6 +506,35 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
     })
 }
 
+/// The diff page: `GET /diff/<task>` shows the diff of a worktree against `main`.
+/// Runs `git diff --stat` and `git diff` in the worktree directory with a 30 s timeout.
+async fn diff_route(State(home): State<Home>, Path(id): Path<String>) -> Response {
+    let Ok(task_id) = agent_core::ids::TaskId::from_str(&id) else {
+        return not_found();
+    };
+    let home_clone = home.clone();
+    let diff_result = tokio::task::spawn_blocking(move || worktrees::diff_markup(&home_clone, &task_id)).await;
+    match diff_result {
+        Ok(Ok(markup)) => page_response(StatusCode::OK, |html| {
+            html.trusted(&markup);
+        }),
+        Ok(Err(worktrees::DiffError::NoWorktree { task })) => page_response(StatusCode::NOT_FOUND, |html| {
+            html.raw("<h1>Not found</h1><p>")
+                .text(&format!("no worktree for {task}"))
+                .raw("</p>");
+        }),
+        Ok(Err(worktrees::DiffError::NoMainBranch { repo })) => page_response(StatusCode::NOT_FOUND, |html| {
+            html.raw("<h1>Not found</h1><p>")
+                .text(&format!("no branch main in {repo}"))
+                .raw("</p>");
+        }),
+        Ok(Err(worktrees::DiffError::Git { kind })) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
+            html.raw("<h1>Diff unavailable</h1><p>").text(&kind).raw("</p>");
+        }),
+        Err(_join_error) => unavailable(&std::io::Error::other("the diff task stopped without an answer")),
+    }
+}
+
 /// The info page: the versions, the repositories on disk with their branches, and GitHub's answers, kept for a minute.
 /// The disk is read off the async runtime; the answers and the sizes come from the cache of the router.
 async fn info_route(home: Home, cache: Arc<info::Cache>) -> Response {
@@ -516,8 +546,7 @@ async fn info_route(home: Home, cache: Arc<info::Cache>) -> Response {
         Ok((_, Err(error))) => return unavailable(&error),
         Err(error) => return unavailable(&error),
     };
-    let checkouts: Vec<_> = disk.into_iter().map(|checkout| checkout.path).collect();
-    let views = info::views(&home, found, &checkouts, &cache, std::time::Instant::now()).await;
+    let views = info::views(&home, found, &disk, &cache, std::time::Instant::now()).await;
     page_response(StatusCode::OK, |html| {
         html.trusted(&info::markup(&views, machine_zone(), page_clock()));
     })

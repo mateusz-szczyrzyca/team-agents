@@ -841,16 +841,7 @@ fn write_row(
     }
     html.raw("</td>");
     write_owner_cells(html, &row.owner);
-    match link {
-        Some(url) => {
-            html.raw("<td data-label=\"Branch\"><a href=\"")
-                .attr(url)
-                .raw("\">")
-                .text(&row.branch.text())
-                .raw("</a></td>");
-        }
-        None => cell(html, "Branch", &row.branch.text()),
-    }
+    write_branch_cell(html, row, root, link);
     let (commit, change, size) = match &row.outcome {
         Some(Outcome::Measured(measured)) => (
             measured
@@ -891,6 +882,29 @@ fn write_absent(html: &mut Html, named: &Named) {
     html.raw("</tr>");
 }
 
+/// Writes the branch cell of a row: the branch name as text, a diff link (always for a worktree on a branch),
+/// and a GitHub comparison link when origin has the branch.
+fn write_branch_cell(html: &mut Html, row: &Row, _root: &Path, link: Option<&String>) {
+    html.raw("<td data-label=\"Branch\">");
+    let name = row.path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    match &row.branch {
+        Branch::On(branch_name) => {
+            html.raw("<span class=\"branch-name\">")
+                .text(branch_name)
+                .raw("</span>");
+            // Always link to /diff/<task> for a branch checkout.
+            html.raw(" <a href=\"/diff/").attr(name).raw("\">diff</a>");
+            if let Some(url) = link {
+                html.raw(" <a href=\"").attr(url).raw("\">GitHub</a>");
+            }
+        }
+        _ => {
+            html.text(&row.branch.text());
+        }
+    }
+    html.raw("</td>");
+}
+
 /// Writes the task, agent, team and state cells of a row; an orphan has none of them.
 fn write_owner_cells(html: &mut Html, owner: &Owner) {
     let Owner::Task(named) = owner else {
@@ -929,6 +943,191 @@ fn age(at: Instant, clock: Instant) -> String {
     } else {
         format!("{} min ago", seconds / 60)
     }
+}
+
+/// Why the diff page could not be built.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DiffError {
+    /// The task is not known or its worktree directory does not exist.
+    #[error("no worktree for {task}")]
+    NoWorktree {
+        /// The task that was asked for.
+        task: TaskId,
+    },
+    /// The repository has no `main` branch to diff against.
+    #[error("no branch main in {repo}")]
+    NoMainBranch {
+        /// The repository that has no `main` branch.
+        repo: String,
+    },
+    /// Git failed or timed out.
+    #[error("git failed: {kind}")]
+    Git {
+        /// The kind of failure, without a path.
+        kind: String,
+    },
+}
+
+/// The maximum size of a diff that the page reads, in bytes.
+const DIFF_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+/// Builds the HTML of the diff page for `task` in `home`: heading, stat, and the colored patch.
+/// Runs `git diff --stat main...HEAD` and `git diff --no-color --no-ext-diff main...HEAD` in the worktree
+/// directory, with a 30 s timeout per command. The patch is cut at [`DIFF_MAX_BYTES`].
+///
+/// # Errors
+/// Returns [`DiffError::NoWorktree`] when the task directory does not exist,
+/// [`DiffError::NoMainBranch`] when the repository has no `main` branch,
+/// [`DiffError::Git`] when git cannot be run, fails or times out.
+pub(crate) fn diff_markup(home: &Home, task: &TaskId) -> Result<Markup, DiffError> {
+    // Find the worktree directory: it is the first one that matches the task name.
+    let work_dir = find_worktree(home, task)?;
+
+    // Get the repo name from the parent directory.
+    let repo = work_dir
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("unknown");
+
+    // Check that main exists.
+    let main_check =
+        git(&work_dir, &["rev-parse", "--verify", "--quiet", "main"], GIT_TIMEOUT).map_err(|e| DiffError::Git {
+            kind: e.failure().text().to_owned(),
+        })?;
+    if !main_check.status.success() {
+        return Err(DiffError::NoMainBranch { repo: repo.to_owned() });
+    }
+
+    // Get the branch name.
+    let branch = branch(&work_dir);
+    let branch_text = branch.text();
+
+    // Get the commit hashes.
+    let main_commit = git(&work_dir, &["rev-parse", "--short", "main"], GIT_TIMEOUT).map_err(|e| DiffError::Git {
+        kind: e.failure().text().to_owned(),
+    })?;
+    let main_commit_text = String::from_utf8_lossy(&main_commit.stdout).trim().to_owned();
+    let head_commit = git(&work_dir, &["rev-parse", "--short", "HEAD"], GIT_TIMEOUT).map_err(|e| DiffError::Git {
+        kind: e.failure().text().to_owned(),
+    })?;
+    let head_commit_text = String::from_utf8_lossy(&head_commit.stdout).trim().to_owned();
+
+    // Run git diff --stat.
+    let stat = git(&work_dir, &["diff", "--stat", "main...HEAD"], GIT_TIMEOUT).map_err(|e| DiffError::Git {
+        kind: e.failure().text().to_owned(),
+    })?;
+    let stat_text = String::from_utf8_lossy(&stat.stdout).into_owned();
+
+    // Count files changed from the stat (last line: "N files changed, ...").
+    let files_changed = stat_text
+        .lines()
+        .last()
+        .and_then(|line| line.split_whitespace().next())
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(0);
+
+    // Run git diff.
+    let diff = git(
+        &work_dir,
+        &["diff", "--no-color", "--no-ext-diff", "main...HEAD"],
+        GIT_TIMEOUT,
+    )
+    .map_err(|e| DiffError::Git {
+        kind: e.failure().text().to_owned(),
+    })?;
+    let diff_bytes = &diff.stdout;
+    let (diff_text, cut) = if diff_bytes.len() > DIFF_MAX_BYTES {
+        let mut end = DIFF_MAX_BYTES;
+        // Cut at the last whole line.
+        while end > 0 && diff_bytes.get(end - 1) != Some(&b'\n') {
+            end = end.saturating_sub(1);
+        }
+        (
+            String::from_utf8_lossy(diff_bytes.get(..end).unwrap_or(diff_bytes)).into_owned(),
+            true,
+        )
+    } else {
+        (String::from_utf8_lossy(diff_bytes).into_owned(), false)
+    };
+
+    // Build the HTML.
+    let mut html = Html::new();
+    html.raw("<h1>Diff</h1>");
+    html.raw("<p>")
+        .raw("Task: <a href=\"/task/")
+        .attr(task.as_str())
+        .raw("\">")
+        .text(task.as_str())
+        .raw("</a>")
+        .raw(" · Branch: ")
+        .text(&branch_text)
+        .raw(" · main: ")
+        .text(&main_commit_text)
+        .raw(" · HEAD: ")
+        .text(&head_commit_text)
+        .raw("</p>");
+
+    // The stat.
+    html.raw("<pre id=\"diff-stat\">").text(&stat_text).raw("</pre>");
+
+    if cut {
+        // Write the cut notice as text, not inside a span.
+        html.text(&format!("\ndiff cut at 2 MiB: {files_changed} files changed\n"));
+    }
+
+    // The colored diff.
+    html.raw("<pre id=\"diff\">");
+    for line in diff_text.lines() {
+        if line.starts_with("diff --git") {
+            html.raw("<span class=\"file\">").text(line).raw("</span>\n");
+        } else if line.starts_with("@@") {
+            html.raw("<span class=\"hunk\">").text(line).raw("</span>\n");
+        } else if line.starts_with('+') && !line.starts_with("+++") {
+            html.raw("<span class=\"add\">").text(line).raw("</span>\n");
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            html.raw("<span class=\"del\">").text(line).raw("</span>\n");
+        } else {
+            html.text(line).raw("\n");
+        }
+    }
+    html.raw("</pre>");
+
+    Ok(html.finish())
+}
+
+/// Finds the worktree directory for `task` among the worktrees on disk.
+/// Returns the path if found, or [`DiffError::NoWorktree`].
+fn find_worktree(home: &Home, task: &TaskId) -> Result<PathBuf, DiffError> {
+    let worktrees = home.worktrees_dir();
+    let repos = std::fs::read_dir(worktrees).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            DiffError::NoWorktree { task: task.clone() }
+        } else {
+            DiffError::Git {
+                kind: format!("cannot read worktrees directory: {e}"),
+            }
+        }
+    })?;
+    for repo in repos {
+        let repo = repo.map_err(|e| DiffError::Git {
+            kind: format!("cannot read worktrees directory: {e}"),
+        })?;
+        if !repo
+            .file_type()
+            .map_err(|e| DiffError::Git {
+                kind: format!("cannot read worktrees directory: {e}"),
+            })?
+            .is_dir()
+        {
+            continue;
+        }
+        let work_dir = repo.path().join(task.as_str());
+        if work_dir.is_dir() {
+            return Ok(work_dir);
+        }
+    }
+    Err(DiffError::NoWorktree { task: task.clone() })
 }
 
 #[cfg(test)]
