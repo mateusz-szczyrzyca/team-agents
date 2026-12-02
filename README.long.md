@@ -447,10 +447,10 @@ The bus logs page (`/bus-logs`) lists the messages of the bus of every team that
 
 The info page (`/info`) shows the versions of the four crates of this build (`agent-web`, `agent-core`, `agent-runtime`
 and `agent`; the version of `agent` is read from its manifest when the dashboard is built). The version of the running
-daemon is not shown: the daemon writes it to neither `state.json` nor `history.db`. A repository whose branches git
-cannot list is one line in its entry, and the other repositories are still shown; all repositories are asked of GitHub
-at the same time. Below them is every
-repository whose worktrees are in `worktrees/`, one entry per directory there: its path, the size of its `.git`
+daemon is not shown: the daemon writes it to neither `state.json` nor `history.db`. A repository whose checkout git cannot
+read (its configuration, its origin or its branches) is one line in its entry, and the other repositories are still
+shown; all repositories are asked of GitHub at the same time. Below them is every repository whose worktrees are in
+`worktrees/`, one entry per directory there: its path, the size of its `.git`
 directory (measured in the background at most every five minutes, `measuring` until the first measurement is there) and
 its local branches, the newest last commit first. For each repository the page asks GitHub, with the token of
 `secrets.toml` and the API address of `agents.toml`, for its branches and its open pull requests. The answer is kept for
