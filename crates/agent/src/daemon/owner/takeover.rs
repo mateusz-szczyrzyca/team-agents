@@ -483,8 +483,9 @@ impl Owner {
     }
 
     /// The free agent that takes the waiting `task` over now, and the participant that holds it now; `None` when the task
-    /// keeps waiting: its wait is shorter than `[replacement] busy_after`, no agent of `[replacement] agents` fits, or the
-    /// task was taken over as often as `[replacement] replacements` allows.
+    /// keeps waiting: its wait is shorter than `[replacement] busy_after` or no agent of `[replacement] agents` fits.
+    /// `[replacement] replacements` does not apply: it caps the takeovers of bad runs, and a task kept from a free
+    /// agent by its earlier takeovers would leave one team waiting for another (#511).
     fn busy_choice(
         &self,
         task: &TaskId,
@@ -498,7 +499,6 @@ impl Owner {
             .find_task(task)
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
         let held = found.member.agent().clone();
-        let taken_over = u32::try_from(found.member.harness_takeovers()).unwrap_or(u32::MAX);
         let names: Vec<AgentName> = replacement.agents().to_vec();
         let teams = self.parts.state.teams();
         let going = self.all_runs_going();
@@ -545,11 +545,6 @@ impl Owner {
                 cli_runs: *cli_runs,
             })
             .collect();
-        let offers: &[Offer<'_>] = if taken_over >= replacement.replacements().get() {
-            &[]
-        } else {
-            &offers
-        };
         let member_runs = found
             .team
             .crew()
@@ -584,7 +579,7 @@ impl Owner {
             held: held.tier(),
             waited: now.as_utc() - since.as_utc(),
             busy_after: replacement.busy_after(),
-            offers,
+            offers: &offers,
         };
         Ok(match busy::decide(&waiting) {
             Decision::Keep => None,

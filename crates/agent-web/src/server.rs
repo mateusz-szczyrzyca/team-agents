@@ -12,10 +12,12 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::get;
+use tokio::signal::unix::{SignalKind, signal};
 
 use crate::clock::{machine_zone, page_clock};
 use crate::facts::Facts;
 use crate::html::{Html, Markup};
+use crate::info;
 use crate::models;
 use crate::rounds::story::{StoryError, story_of};
 use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_page_linked};
@@ -40,6 +42,12 @@ pub enum ServeError {
         /// Operating system failure.
         source: std::io::Error,
     },
+    /// The handlers of SIGTERM and SIGINT could not be installed.
+    #[error("cannot listen for the signals that stop the dashboard")]
+    Signals(#[source] std::io::Error),
+    /// The background CPU sampler of the instances page had failed by the time the server ended.
+    #[error("the instances page's CPU sampler failed")]
+    Sampler(#[source] crate::instances::SamplerError),
     /// The HTTP listener failed.
     #[error("cannot serve dashboard requests at {address}")]
     Serve {
@@ -54,11 +62,31 @@ pub enum ServeError {
 ///
 /// # Errors
 /// Returns [`ServeError::Settings`] for invalid or missing configuration,
-/// [`ServeError::Bind`] when the address is unavailable, or [`ServeError::Serve`] for a listener failure.
+/// [`ServeError::Signals`] when the stop signals cannot be handled, [`ServeError::Bind`] when the address is unavailable, or [`ServeError::Serve`] for a listener failure.
 ///
 /// # Cancellation
+/// SIGTERM or SIGINT stops the server gracefully: requests in flight are answered and the CPU sampler is joined.
 /// Cancellation closes the listener; no harness state is changed.
 pub async fn serve(home: &Home) -> Result<(), ServeError> {
+    let mut terminate = signal(SignalKind::terminate()).map_err(ServeError::Signals)?;
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(ServeError::Signals)?;
+    serve_until(home, async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+    .await
+}
+
+/// [`serve`] that also ends, after answering the requests in flight, when `shutdown` completes.
+///
+/// # Errors
+/// The errors of [`serve`].
+pub(crate) async fn serve_until(
+    home: &Home,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), ServeError> {
     let settings = Settings::load(home)
         .await
         .map_err(|source| ServeError::Settings(Box::new(source)))?;
@@ -66,9 +94,14 @@ pub async fn serve(home: &Home) -> Result<(), ServeError> {
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(|source| ServeError::Bind { address, source })?;
-    axum::serve(listener, router_with_home(home.clone()))
-        .await
-        .map_err(|source| ServeError::Serve { address, source })
+    let readings = Arc::new(crate::instances::Readings::default());
+    let router = router_with_readings(home.clone(), machine_zone(), Arc::clone(&readings));
+    let served = axum::serve(listener, router).with_graceful_shutdown(shutdown).await;
+    let stopped = readings.stop().await;
+    // The listener failure is what ended the server, so it is the one reported; a sampler failure found while
+    // stopping is reported when the listener ended without one.
+    served.map_err(|source| ServeError::Serve { address, source })?;
+    stopped.map_err(ServeError::Sampler)
 }
 
 /// Navigation order shared by the dashboard and placeholder pages.
@@ -109,7 +142,17 @@ pub fn router_with_home(home: Home) -> Router {
 /// Builds the dashboard routes that read the state of `home` and show the models' times in `zone`; nothing is written
 /// to it.
 pub fn router_for(home: Home, zone: Zone) -> Router {
+    router_with_readings(home, zone, Arc::new(crate::instances::Readings::default()))
+}
+
+/// The routes of [`router_for`], with the readings of the instances page given by the caller.
+pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::instances::Readings>) -> Router {
+    // The CPU sampler starts with the router when a runtime is running; otherwise the first request to the page
+    // starts it.
+    host.ensure_sampler();
     let worktree_sizes = Arc::new(worktrees::SizeCache::default());
+    let host_fragment = Arc::clone(&host);
+    let info_cache = Arc::new(info::Cache::default());
     Router::new()
         .route("/", get(current_teams_page))
         .route("/fragment/current-teams", get(current_teams_fragment))
@@ -121,11 +164,24 @@ pub fn router_for(home: Home, zone: Zone) -> Router {
         .route("/round/{id}", get(round_route))
         .route("/questions", get(questions_route))
         .route("/fragment/questions-badge", get(questions_badge_fragment))
+        .route("/bus-logs", get(bus_logs_route))
         .route("/tasks", get(tasks_route))
         .route("/task/{id}", get(task_route))
         .route(
             "/worktrees",
             get(move |State(home): State<Home>| worktrees_route(home, Arc::clone(&worktree_sizes))),
+        )
+        .route(
+            "/instances",
+            get(move |State(home): State<Home>| instances_route(home, Arc::clone(&host), false)),
+        )
+        .route(
+            "/fragment/instances",
+            get(move |State(home): State<Home>| instances_route(home, Arc::clone(&host_fragment), true)),
+        )
+        .route(
+            "/info",
+            get(move |State(home): State<Home>| info_route(home, Arc::clone(&info_cache))),
         )
         .with_state(home.clone())
         .merge(models_routes(Dashboard { home, zone }))
@@ -147,6 +203,17 @@ struct Dashboard {
     home: Home,
     /// The zone the times of the pages are shown in.
     zone: Zone,
+}
+
+/// The instances page, or only its block when `fragment` is set. `readings` is shared by the requests.
+async fn instances_route(home: Home, readings: Arc<crate::instances::Readings>, fragment: bool) -> Response {
+    match crate::instances::block(&home, &readings).await {
+        Ok(block) if fragment => ResponseHtml(block.into_string()).into_response(),
+        Ok(block) => page_response(StatusCode::OK, |html| {
+            html.trusted(&block);
+        }),
+        Err(error) => unavailable(&error),
+    }
 }
 
 /// The dashboard and its fragment use the same snapshot projection.
@@ -208,6 +275,23 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
                 }),
                 None => not_found(),
             }
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// The bus logs page: the messages of the teams that are not closed and the agentbus log records, newest first, with
+/// the `team=<id>` filter and the `page=<n>` paging of the query string.
+async fn bus_logs_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Response {
+    match read_state(&home).await {
+        Ok(state) => {
+            let filter = crate::bus_logs::team_filter(query.as_deref());
+            let page = page_number(query.as_deref());
+            let scope = crate::bus_logs::Scope::new(&state, filter, machine_zone(), page);
+            let logs = crate::bus_logs::load(&home, &scope).await;
+            page_response(StatusCode::OK, |html| {
+                html.trusted(&crate::bus_logs::page_markup(&scope, &logs, page, page_clock()));
+            })
         }
         Err(error) => unavailable(&error),
     }
@@ -306,6 +390,21 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
     let listing = worktrees::listing(&home, worktrees::named(&state), disk, &sizes);
     page_response(StatusCode::OK, |html| {
         html.trusted(&worktrees::markup(&listing, machine_zone(), page_clock(), now));
+    })
+}
+
+/// The info page: the versions, the repositories on disk with their branches, and GitHub's answers, kept for a minute.
+/// The disk is read off the async runtime; the answers and the sizes come from the cache of the router.
+async fn info_route(home: Home, cache: Arc<info::Cache>) -> Response {
+    let scan_home = home.clone();
+    let found = match tokio::task::spawn_blocking(move || info::repositories(&scan_home)).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(error)) => return unavailable(&error),
+        Err(error) => return unavailable(&error),
+    };
+    let views = info::views(&home, found, &cache, std::time::Instant::now()).await;
+    page_response(StatusCode::OK, |html| {
+        html.trusted(&info::markup(&views, machine_zone(), page_clock()));
     })
 }
 

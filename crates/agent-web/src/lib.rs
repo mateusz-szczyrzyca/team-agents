@@ -4,12 +4,15 @@
 
 /// The version of this crate, taken from its manifest at build time.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+mod bus_logs;
 mod clock;
 mod closed;
 mod current_actions;
 mod current_teams;
 mod facts;
 mod html;
+mod info;
+mod instances;
 mod models;
 mod questions;
 mod rounds;

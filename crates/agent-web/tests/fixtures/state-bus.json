@@ -1,0 +1,188 @@
+{
+  "schema_version": 12,
+  "teams": [
+    {
+      "id": "team-20261120-100000-w001",
+      "repo": "toy-repo",
+      "created_at": "2026-11-11T20:00:00Z",
+      "merge": "autopilot",
+      "task_list": "Tidy the notes directory.\n",
+      "items": [],
+      "rounds": [],
+      "crew": {
+        "kind": "solo",
+        "member": {
+          "task": "task-20261120-100000-w001",
+          "agent": {
+            "tier": "normal",
+            "name": "codex-1"
+          },
+          "status": "waiting",
+          "runs": [
+            {
+              "id": "run-20261111-193031-r7q2",
+              "started_at": "2026-11-11T20:00:05Z",
+              "rounds": [],
+              "state": {
+                "status": "ended",
+                "at": "2026-11-11T20:30:00Z",
+                "end": {
+                  "kind": "reported",
+                  "outcome": "DONE"
+                }
+              }
+            }
+          ],
+          "questions": []
+        }
+      },
+      "reviewers": []
+    },
+    {
+      "id": "team-20261120-100100-d002",
+      "repo": "toy-repo",
+      "created_at": "2026-11-11T20:00:00Z",
+      "merge": "autopilot",
+      "task_list": "Fix the typo in the README.\n\n1. Typo\n[x] 1.1 Fix it\n    Change \"teh\" to \"the\".\n[x] 1.2 Check the rest\n    Read the README again.",
+      "items": [
+        {
+          "id": "1.1",
+          "phase": {
+            "phase": "done",
+            "completion": {
+              "how": "listed"
+            }
+          }
+        },
+        {
+          "id": "1.2",
+          "phase": {
+            "phase": "done",
+            "completion": {
+              "how": "listed"
+            }
+          }
+        }
+      ],
+      "rounds": [],
+      "crew": {
+        "kind": "solo",
+        "member": {
+          "task": "task-20261120-100100-d002",
+          "agent": {
+            "tier": "normal",
+            "name": "codex-1"
+          },
+          "status": "done",
+          "runs": [
+            {
+              "id": "run-20261111-193031-r7q2",
+              "started_at": "2026-11-11T20:00:05Z",
+              "rounds": [],
+              "state": {
+                "status": "ended",
+                "at": "2026-11-11T20:30:00Z",
+                "end": {
+                  "kind": "reported",
+                  "outcome": "DONE"
+                }
+              }
+            }
+          ],
+          "questions": []
+        }
+      },
+      "reviewers": []
+    },
+    {
+      "id": "team-20261120-100200-l003",
+      "repo": "toy-repo",
+      "created_at": "2026-11-11T20:00:00Z",
+      "merge": "autopilot",
+      "task_list": "Tidy the notes directory.\n",
+      "items": [],
+      "rounds": [],
+      "crew": {
+        "kind": "solo",
+        "member": {
+          "task": "task-20261120-100200-l003",
+          "agent": {
+            "tier": "normal",
+            "name": "codex-1"
+          },
+          "status": "done",
+          "runs": [
+            {
+              "id": "run-20261111-193031-r7q2",
+              "started_at": "2026-11-11T20:00:05Z",
+              "rounds": [],
+              "state": {
+                "status": "ended",
+                "at": "2026-11-11T20:30:00Z",
+                "end": {
+                  "kind": "reported",
+                  "outcome": "DONE"
+                }
+              }
+            }
+          ],
+          "questions": []
+        }
+      },
+      "reviewers": []
+    },
+    {
+      "id": "team-20261120-100300-n004",
+      "repo": "toy-repo",
+      "created_at": "2026-11-11T20:00:00Z",
+      "merge": "autopilot",
+      "task_list": "Fix the typo in the README.\n\n1. Typo\n[x] 1.1 Fix it\n    Change \"teh\" to \"the\".\n[ ] 1.2 Check the rest\n    Read the README again.",
+      "items": [
+        {
+          "id": "1.1",
+          "phase": {
+            "phase": "done",
+            "completion": {
+              "how": "listed"
+            }
+          }
+        },
+        {
+          "id": "1.2",
+          "phase": {
+            "phase": "pending"
+          }
+        }
+      ],
+      "rounds": [],
+      "crew": {
+        "kind": "solo",
+        "member": {
+          "task": "task-20261120-100300-n004",
+          "agent": {
+            "tier": "normal",
+            "name": "codex-1"
+          },
+          "status": "done",
+          "runs": [
+            {
+              "id": "run-20261111-193031-r7q2",
+              "started_at": "2026-11-11T20:00:05Z",
+              "rounds": [],
+              "state": {
+                "status": "ended",
+                "at": "2026-11-11T20:30:00Z",
+                "end": {
+                  "kind": "reported",
+                  "outcome": "DONE"
+                }
+              }
+            }
+          ],
+          "questions": []
+        }
+      },
+      "reviewers": []
+    }
+  ]
+}

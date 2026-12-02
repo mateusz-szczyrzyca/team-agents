@@ -430,7 +430,33 @@ disappears while a tree is measured is not counted. The branch is `detached` for
 directory that is no checkout and `unreadable: <reason>` when its `HEAD` cannot be read. The page reads the
 directories and their `HEAD` files; the only git commands are two short ones per measurement for the commit time, each
 with a time limit of 30 s, and it never writes in the home.
+`/instances` shows this host, in a list of hosts that holds one entry today: its name, uptime, the load averages, the CPU
+use, memory and swap in use, the size of `AGENTS_HOME` and every mounted file system that is not virtual, with its size,
+use and free space. The CPU use is the busy share between two readings of `/proc/stat` one second apart, taken by a background task
+that starts with the dashboard; the first request after the start waits one second if the task has no interval yet.
+Readings five seconds old or older are not paired with a new one. Memory in use is `MemTotal` less `MemAvailable`.
+Virtual file systems (`proc`, `sysfs`, `tmpfs`, `overlay`, the cgroup ones, the FUSE views of the desktop such as
+`fuse.portal`, and the like), file systems that have no blocks, as `df` leaves them out, and a second mount of the
+same device (a source that is a path) are left out; a file system that `statvfs` cannot read says `unreadable`.
+`statvfs` runs on a blocking thread of the request, so a network mount that does not answer holds that thread. The size
+of `AGENTS_HOME` (a symbolic link is followed) is measured in the background at most every five minutes, like a
+worktree's, and says `measuring` until the first measurement is there. The block reloads on every `sse:tick`. The page reads `/proc` and never writes in the home.
 The other lists arrive in later items, and so do live views.
+
+The bus logs page (`/bus-logs`) lists the messages of the bus of every team that is not closed, and the agentbus log records (`logs/agentbus.jsonl`), newest first, 200 a page with `?page=<n>` for the older ones. A message is listed under its team; a team filter (`?team=<id>`) keeps only one team, and a log record of no team is listed only without a filter. The page reads `bus/messages.jsonl` and the log copy-read, without the bus lock and without writing. Times are shown in the machine's zone; a team links to `/team/<id>` and a member of the team to `/model/<name>`. Only the last 8 MiB of each file is read, so the page stays fast as the files grow; older entries are not reachable. A file that cannot be read, or a line that cannot be decoded, is one error line above the lists; the page itself still answers 200.
+
+The info page (`/info`) shows the versions of the four crates of this build (`agent-web`, `agent-core`, `agent-runtime`
+and `agent`; the version of `agent` is read from its manifest when the dashboard is built). The version of the running
+daemon is not shown: the daemon writes it to neither `state.json` nor `history.db`. A repository whose checkout git cannot
+read (its configuration, its origin or its branches) is one line in its entry, and the other repositories are still
+shown; all repositories are asked of GitHub at the same time. Below them is every repository whose worktrees are in
+`worktrees/`, one entry per directory there: its path, the size of its `.git`
+directory (measured in the background at most every five minutes, `measuring` until the first measurement is there) and
+its local branches, the newest last commit first. For each repository the page asks GitHub, with the token of
+`secrets.toml` and the API address of `agents.toml`, for its branches and its open pull requests. The answer is kept for
+one minute per repository, so a reload within the minute asks nothing. Without a token, with an API address that is not
+usable, or when GitHub does not answer, one line says so for that repository and the page still answers 200. The page
+reads the disk and never writes in a repository or in the home.
 
 Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
 come first inside each group. Closed teams are omitted: every item must be done and every crew task done,
@@ -577,7 +603,9 @@ and `agent status` shows `for claude-1` next to the agent that holds it now and 
 going per CLI. Team notice obligations survive daemon restarts and transient bus failures, which are retried.
 A notice that the bus permanently refuses, or that cannot be rendered, is logged and dropped; the obligation clears
 when every notice has either been accepted or dropped. Only the agents listed in `[replacement] agents` are candidates: an empty `[replacement] agents` list (or
-`busy_after = 0`) performs no busy hand-over and the task keeps waiting for its own agent. Tasks that are running, waiting
+`busy_after = 0`) performs no busy hand-over and the task keeps waiting for its own agent. `[replacement] replacements` does
+not limit busy hand-overs: a task the harness took over before is handed over again rather than left waiting for a team
+that holds its agent. Tasks that are running, waiting
 for an answer of the human or for a review, a coordinator while one of its members runs, a reviewer, or a worker are never
 handed over. Pausing or stopping a queued task ends its busy wait; resuming starts a fresh `busy_after` interval.
 

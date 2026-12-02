@@ -978,6 +978,10 @@ mod agent_slots_tests;
 mod refused_agents_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/busy_after_takeover.rs"]
+mod busy_after_takeover_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/shares.rs"]
 mod shares_tests;
 
