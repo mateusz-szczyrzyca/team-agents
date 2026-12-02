@@ -1527,8 +1527,22 @@ impl Owner {
 
     /// Checks roster and pool runs together before returning notice bookkeeping failures.
     async fn stop_all_runs_outside_rounds(&mut self, team: &TeamId) -> Result<(), super::OwnerError> {
-        self.stop_runs_outside_rounds(team).await?;
-        self.stop_pool_runs_outside_rounds(team).await
+        let roster = self.stop_runs_outside_rounds(team).await;
+        let pool = self.stop_pool_runs_outside_rounds(team).await;
+        match (roster, pool) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+            (Err(roster), Err(pool)) => {
+                // Both scans must finish; preserve the first failure and report the second here.
+                tracing::warn!(
+                    event = LogEvent::WorkerRequestDamaged.as_str(),
+                    team = %team,
+                    error = %error_chain(&pool),
+                    "pool enforcement also reported an error"
+                );
+                Err(roster)
+            }
+        }
     }
 
     /// Dispatches a single request to a dedicated pool worker workspace.
