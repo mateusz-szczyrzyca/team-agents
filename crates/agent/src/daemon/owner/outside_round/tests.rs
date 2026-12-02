@@ -1074,3 +1074,85 @@ async fn a_running_outsider_is_stopped_even_with_a_broken_notice_record() {
     );
     assert!(!owner.in_flight.contains(&task(2)));
 }
+
+/// One damaged notice must not prevent stopping or reporting another outsider.
+#[tokio::test]
+async fn a_broken_first_notice_does_not_leave_another_outsider_running() {
+    for broken in [&[2][..], &[2, 3][..]] {
+        let crew = Crew::team(TeamMembers {
+            coordinator: member(1, investigator("inv-1")),
+            members: vec![member(2, normal("claude-1")), member(3, normal("claude-2"))],
+            workers: vec![],
+        })
+        .unwrap();
+        let mut state = State::new();
+        state
+            .insert_team(Team::new(
+                team_id(0),
+                repo(),
+                at(0),
+                MergeMode::Autopilot,
+                TaskListText::new("Fix a typo.\n".to_owned()).unwrap(),
+                crew,
+            ))
+            .unwrap();
+        state.open_round(&team_id(0), round(), None, at(1)).unwrap();
+        state
+            .find_task_mut(&task(1))
+            .unwrap()
+            .1
+            .transition(TaskStatus::Stopped)
+            .unwrap();
+        let events = Events::default();
+        let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+        let daemon = Daemon::new(&state, None);
+        daemon.scenario(2, "hold");
+        daemon.scenario(3, "hold");
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        owner.start_queued().await.unwrap();
+        for n in [2, 3] {
+            assert_eq!(status(&owner, n), TaskStatus::Running);
+        }
+        for &n in broken {
+            std::fs::create_dir_all(daemon.home.task_dir(&task(n))).unwrap();
+            std::fs::write(
+                daemon.home.task_dir(&task(n)).join("outside-round-notice.json"),
+                "not valid JSON",
+            )
+            .unwrap();
+        }
+        owner
+            .parts
+            .state
+            .close_round(&round(), at(10), RoundEnd::Abandoned)
+            .unwrap();
+
+        let error = owner
+            .stop_runs_outside_rounds(&team_id(0))
+            .await
+            .expect_err("corrupt notice is reported");
+
+        assert!(matches!(error, super::OwnerError::OutsideRoundNotice(_)));
+        for n in [2, 3] {
+            assert_eq!(status(&owner, n), TaskStatus::Stopped, "task {n}, broken {broken:?}");
+            assert!(
+                owner
+                    .parts
+                    .state
+                    .find_task(&task(n))
+                    .unwrap()
+                    .member
+                    .current_run()
+                    .is_none()
+            );
+            assert!(!owner.in_flight.contains(&task(n)));
+        }
+        let records = events.named("run_outside_round");
+        assert_eq!(records.len(), 2);
+        for (record, n) in records.iter().zip([2, 3]) {
+            assert_eq!(record["task"], task(n).to_string());
+            assert_eq!(record["when"], "running");
+        }
+        assert_eq!(told(&daemon).len(), 2 - broken.len());
+    }
+}
