@@ -2596,3 +2596,6 @@ mod findings_tests;
 #[cfg(test)]
 #[path = "teams/tests/assignment_reopen.rs"]
 mod assignment_reopen_tests;
+
+#[path = "outside_round_pool.rs"]
+mod outside_round_pool;
