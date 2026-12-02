@@ -889,7 +889,9 @@ fn write_branch_cell(html: &mut Html, row: &Row, _root: &Path, link: Option<&Str
     let name = row.path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     match &row.branch {
         Branch::On(branch_name) => {
-            html.raw("<span class=\"branch-name\">").text(branch_name).raw("</span>");
+            html.raw("<span class=\"branch-name\">")
+                .text(branch_name)
+                .raw("</span>");
             // Always link to /diff/<task> for a branch checkout.
             html.raw(" <a href=\"/diff/").attr(name).raw("\">diff</a>");
             if let Some(url) = link {
@@ -989,12 +991,12 @@ pub(crate) fn diff_markup(home: &Home, task: &TaskId) -> Result<Markup, DiffErro
         .unwrap_or("unknown");
 
     // Check that main exists.
-    let main_check = git(&work_dir, &["rev-parse", "--verify", "--quiet", "main"], GIT_TIMEOUT)
-        .map_err(|e| DiffError::Git { kind: e.failure().text().to_owned() })?;
+    let main_check =
+        git(&work_dir, &["rev-parse", "--verify", "--quiet", "main"], GIT_TIMEOUT).map_err(|e| DiffError::Git {
+            kind: e.failure().text().to_owned(),
+        })?;
     if !main_check.status.success() {
-        return Err(DiffError::NoMainBranch {
-            repo: repo.to_owned(),
-        });
+        return Err(DiffError::NoMainBranch { repo: repo.to_owned() });
     }
 
     // Get the branch name.
@@ -1002,24 +1004,19 @@ pub(crate) fn diff_markup(home: &Home, task: &TaskId) -> Result<Markup, DiffErro
     let branch_text = branch.text();
 
     // Get the commit hashes.
-    let main_commit = git(
-        &work_dir,
-        &["rev-parse", "--short", "main"],
-        GIT_TIMEOUT,
-    )
-    .map_err(|e| DiffError::Git { kind: e.failure().text().to_owned() })?;
+    let main_commit = git(&work_dir, &["rev-parse", "--short", "main"], GIT_TIMEOUT).map_err(|e| DiffError::Git {
+        kind: e.failure().text().to_owned(),
+    })?;
     let main_commit_text = String::from_utf8_lossy(&main_commit.stdout).trim().to_owned();
-    let head_commit = git(
-        &work_dir,
-        &["rev-parse", "--short", "HEAD"],
-        GIT_TIMEOUT,
-    )
-    .map_err(|e| DiffError::Git { kind: e.failure().text().to_owned() })?;
+    let head_commit = git(&work_dir, &["rev-parse", "--short", "HEAD"], GIT_TIMEOUT).map_err(|e| DiffError::Git {
+        kind: e.failure().text().to_owned(),
+    })?;
     let head_commit_text = String::from_utf8_lossy(&head_commit.stdout).trim().to_owned();
 
     // Run git diff --stat.
-    let stat = git(&work_dir, &["diff", "--stat", "main...HEAD"], GIT_TIMEOUT)
-        .map_err(|e| DiffError::Git { kind: e.failure().text().to_owned() })?;
+    let stat = git(&work_dir, &["diff", "--stat", "main...HEAD"], GIT_TIMEOUT).map_err(|e| DiffError::Git {
+        kind: e.failure().text().to_owned(),
+    })?;
     let stat_text = String::from_utf8_lossy(&stat.stdout).into_owned();
 
     // Count files changed from the stat (last line: "N files changed, ...").
@@ -1036,7 +1033,9 @@ pub(crate) fn diff_markup(home: &Home, task: &TaskId) -> Result<Markup, DiffErro
         &["diff", "--no-color", "--no-ext-diff", "main...HEAD"],
         GIT_TIMEOUT,
     )
-    .map_err(|e| DiffError::Git { kind: e.failure().text().to_owned() })?;
+    .map_err(|e| DiffError::Git {
+        kind: e.failure().text().to_owned(),
+    })?;
     let diff_bytes = &diff.stdout;
     let (diff_text, cut) = if diff_bytes.len() > DIFF_MAX_BYTES {
         let mut end = DIFF_MAX_BYTES;
@@ -1044,10 +1043,7 @@ pub(crate) fn diff_markup(home: &Home, task: &TaskId) -> Result<Markup, DiffErro
         while end > 0 && diff_bytes[end - 1] != b'\n' {
             end = end.saturating_sub(1);
         }
-        (
-            String::from_utf8_lossy(&diff_bytes[..end]).into_owned(),
-            true,
-        )
+        (String::from_utf8_lossy(&diff_bytes[..end]).into_owned(), true)
     } else {
         (String::from_utf8_lossy(diff_bytes).into_owned(), false)
     };
@@ -1114,10 +1110,12 @@ fn find_worktree(home: &Home, task: &TaskId) -> Result<PathBuf, DiffError> {
         let repo = repo.map_err(|e| DiffError::Git {
             kind: format!("cannot read worktrees directory: {e}"),
         })?;
-        if !repo.file_type().map_err(|e| DiffError::Git {
-            kind: format!("cannot read worktrees directory: {e}"),
-        })?
-        .is_dir()
+        if !repo
+            .file_type()
+            .map_err(|e| DiffError::Git {
+                kind: format!("cannot read worktrees directory: {e}"),
+            })?
+            .is_dir()
         {
             continue;
         }

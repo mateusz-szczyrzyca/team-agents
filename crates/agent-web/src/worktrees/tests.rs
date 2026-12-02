@@ -548,10 +548,7 @@ fn a_branch_on_a_worktree_has_a_diff_link() {
         row.contains("href=\"/diff/task-20261111-100001-done\""),
         "the branch has a diff link: {row}"
     );
-    assert!(
-        row.contains(">diff<"),
-        "the diff link says diff: {row}"
-    );
+    assert!(row.contains(">diff<"), "the diff link says diff: {row}");
 }
 
 #[test]
@@ -591,10 +588,7 @@ fn a_branch_that_is_pushed_has_both_diff_and_github_links() {
         row.contains("href=\"https://github.com/octo/widgets/compare/main...agents/pushed\""),
         "the branch has a GitHub link: {row}"
     );
-    assert!(
-        row.contains(">GitHub<"),
-        "the GitHub link says GitHub: {row}"
-    );
+    assert!(row.contains(">GitHub<"), "the GitHub link says GitHub: {row}");
 }
 
 #[test]
@@ -621,10 +615,7 @@ fn the_branch_name_is_shown_as_text_not_a_link() {
     let page = page_linked(&listing, measured_at, &links);
     let row = row_of(&page, "task-20261111-100001-done");
 
-    assert!(
-        row.contains(">agents/x<"),
-        "the branch name is shown as text: {row}"
-    );
+    assert!(row.contains(">agents/x<"), "the branch name is shown as text: {row}");
 }
 
 #[test]
@@ -654,8 +645,5 @@ fn a_detached_worktree_has_no_links() {
         !row.contains(">GitHub<"),
         "a detached worktree has no GitHub link: {row}"
     );
-    assert!(
-        row.contains(">detached<"),
-        "a detached worktree shows detached: {row}"
-    );
+    assert!(row.contains(">detached<"), "a detached worktree shows detached: {row}");
 }

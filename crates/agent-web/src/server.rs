@@ -498,10 +498,7 @@ async fn diff_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
         Err(_) => return not_found(),
     };
     let home_clone = home.clone();
-    let diff_result = tokio::task::spawn_blocking(move || {
-        worktrees::diff_markup(&home_clone, &task_id)
-    })
-    .await;
+    let diff_result = tokio::task::spawn_blocking(move || worktrees::diff_markup(&home_clone, &task_id)).await;
     match diff_result {
         Ok(Ok(markup)) => page_response(StatusCode::OK, |html| {
             html.trusted(&markup);
@@ -516,16 +513,13 @@ async fn diff_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
                 .text(&format!("no branch main in {repo}"))
                 .raw("</p>");
         }),
-        Ok(Err(worktrees::DiffError::Git { kind })) => {
-            page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
-                html.raw("<h1>Diff unavailable</h1><p>")
-                    .text(&kind)
-                    .raw("</p>");
-            })
-        }
-        Err(_join_error) => unavailable(
-            &std::io::Error::new(std::io::ErrorKind::Other, "the diff task stopped without an answer"),
-        ),
+        Ok(Err(worktrees::DiffError::Git { kind })) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
+            html.raw("<h1>Diff unavailable</h1><p>").text(&kind).raw("</p>");
+        }),
+        Err(_join_error) => unavailable(&std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "the diff task stopped without an answer",
+        )),
     }
 }
 

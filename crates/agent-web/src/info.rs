@@ -686,9 +686,7 @@ fn write_worktrees(html: &mut Html, worktrees: &[WorktreeView]) {
                     .attr(&view.task)
                     .raw("\">diff</a>");
                 if let Some(url) = &view.github_link {
-                    html.raw(" <a href=\"")
-                        .attr(url)
-                        .raw("\">GitHub</a>");
+                    html.raw(" <a href=\"").attr(url).raw("\">GitHub</a>");
                 }
             }
             crate::worktrees::Branch::Detached => {

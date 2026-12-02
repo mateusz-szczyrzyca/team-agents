@@ -82,20 +82,11 @@ async fn a_branch_with_added_and_removed_lines_shows_colored_spans() -> TestResu
     let (status, body) = get(&home, "/diff/task-20261111-100001-aaaa").await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     // The file name appears in the stat.
-    assert!(
-        body.contains("file.txt"),
-        "the stat names the file: {body}"
-    );
+    assert!(body.contains("file.txt"), "the stat names the file: {body}");
     // An added line has class="add".
-    assert!(
-        body.contains("class=\"add\""),
-        "the diff has an added line: {body}"
-    );
+    assert!(body.contains("class=\"add\""), "the diff has an added line: {body}");
     // A removed line has class="del".
-    assert!(
-        body.contains("class=\"del\""),
-        "the diff has a removed line: {body}"
-    );
+    assert!(body.contains("class=\"del\""), "the diff has a removed line: {body}");
     Ok(())
 }
 
@@ -227,10 +218,7 @@ async fn a_diff_larger_than_2_mib_is_cut_and_shows_the_cut_line() -> TestResult 
     let home = home_with_large_diff()?;
     let (status, body) = get(&home, "/diff/task-20261111-100006-ffff").await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        body.contains("diff cut at 2 MiB"),
-        "the cut line is shown: {body}"
-    );
+    assert!(body.contains("diff cut at 2 MiB"), "the cut line is shown: {body}");
     assert!(
         body.contains("1 file changed"),
         "the number of files changed is shown: {body}"
