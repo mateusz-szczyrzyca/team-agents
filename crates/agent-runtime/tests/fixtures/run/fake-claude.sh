@@ -45,6 +45,13 @@
 #                         subdir (the commit is made from a subdirectory), commit-all (`git commit -a`), named-paths
 #                         (`git commit … -- <path>`, with the temporary index git builds for it), amend
 #                         (`git commit --amend`) and test-fix (`TEST-FIX:` of the test file alone, which is made)
+#   commit-frozen-bypass WAY makes a `RED:` commit that freezes a test of its own, then a commit that takes a line out of
+#                         it, the way WAY says, and writes git's exit status to .fake-commit-code, ends like `done`. The
+#                         ways that get past the guard's hook are no-verify (`git commit --no-verify`), empty-hooks
+#                         (`git -c core.hooksPath= commit`) and clean-env (`env -i ... git commit`, no environment of the
+#                         run). The ways that leave nothing for the guard to find are clean (a `GREEN:` commit of code
+#                         only), test-fix (a `TEST-FIX:` of the test file alone, through the hook) and merge (a merge of a
+#                         branch that is the new `origin/main`)
 #   commit-no-step        stages work.txt and tries to commit it with a message that has no `Step:` trailer, writes git's exit
 #                         status to .fake-commit-code and what git said to .fake-commit-err, then commits it again with
 #                         `Step: 1.1` and writes that exit status to .fake-retry-code, ends like `done`
@@ -503,6 +510,63 @@ case $scenario in
         ;;
       *)
         echo "unknown commit-frozen-way: $way" >&2
+        exit 64
+        ;;
+    esac
+    say "tried to commit"
+    result false 'Finished the item.\nSTATUS: DONE'
+    ;;
+  commit-frozen-bypass\ *)
+    way=${scenario#commit-frozen-bypass }
+    init
+    freeze_publish
+    case $way in
+      no-verify)
+        squeeze_publish
+        git add src/rounds/tests/publish_failures.rs
+        attempt_commit "GREEN: tidy the publish test" --no-verify
+        ;;
+      empty-hooks)
+        squeeze_publish
+        git add src/rounds/tests/publish_failures.rs
+        code=0
+        git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false -c core.hooksPath= \
+          commit -q -m "GREEN: tidy the publish test" -m "Step: 1.1" 2> .fake-commit-err || code=$?
+        printf '%s\n' "$code" > .fake-commit-code
+        ;;
+      clean-env)
+        squeeze_publish
+        git add src/rounds/tests/publish_failures.rs
+        code=0
+        env -i HOME="$PWD" PATH="$PATH" git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false \
+          commit -q -m "GREEN: tidy the publish test" -m "Step: 1.1" 2> .fake-commit-err || code=$?
+        printf '%s\n' "$code" > .fake-commit-code
+        ;;
+      clean)
+        mkdir -p src
+        printf 'pub fn publish() {}\n' > src/publish.rs
+        git add src/publish.rs
+        attempt_commit "GREEN: publish"
+        ;;
+      test-fix)
+        squeeze_publish
+        git add src/rounds/tests/publish_failures.rs
+        attempt_commit "TEST-FIX: correct the publish test"
+        ;;
+      merge)
+        git switch -q -c side main
+        printf 'the base moved on\n' > base.txt
+        git add base.txt
+        fcommit "Base moves on"
+        git update-ref refs/remotes/origin/main HEAD
+        git switch -q -
+        code=0
+        git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false \
+          merge -q --no-ff --no-verify -m "Merge main" side 2> .fake-commit-err || code=$?
+        printf '%s\n' "$code" > .fake-commit-code
+        ;;
+      *)
+        echo "unknown commit-frozen-bypass: $way" >&2
         exit 64
         ;;
     esac
