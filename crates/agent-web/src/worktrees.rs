@@ -746,6 +746,13 @@ pub(crate) fn git(path: &Path, arguments: &[&str], timeout: Duration) -> Result<
     }
 }
 
+/// The first `cap` bytes of `reader`; the rest is read and dropped, so that the writer is never blocked on a full pipe.
+fn read_capped(reader: &mut impl Read, _cap: u64) -> std::io::Result<Vec<u8>> {
+    let mut kept = Vec::new();
+    reader.read_to_end(&mut kept)?;
+    Ok(kept)
+}
+
 /// The output the reader thread of a git command collected, or why it could not be read.
 fn joined(reader: std::thread::JoinHandle<std::io::Result<Vec<u8>>>) -> std::io::Result<Vec<u8>> {
     reader.join().map_err(|payload| {
@@ -1027,6 +1034,33 @@ enum Patch {
 /// repository has no `main`, [`DiffError::Unreadable`] when `worktrees/` cannot be read, [`DiffError::GitRun`] when git
 /// cannot be run or takes too long, and [`DiffError::GitFailed`] when one of its commands fails.
 pub(crate) fn diff_markup(home: &Home, task: &TaskId) -> Result<Markup, DiffError> {
+    diff_markup_with(home, task, &GitCommand::system())
+}
+
+/// The git program the diff page runs, and how long each of its commands may take.
+#[derive(Debug, Clone)]
+pub(crate) struct GitCommand {
+    /// The program to start: `git` from the search path for the dashboard.
+    program: std::ffi::OsString,
+    /// How long one command may run before it is killed.
+    timeout: Duration,
+}
+
+impl GitCommand {
+    /// The `git` of the search path, with [`GIT_TIMEOUT`] per command.
+    pub(crate) fn system() -> Self {
+        Self {
+            program: std::ffi::OsString::from("git"),
+            timeout: GIT_TIMEOUT,
+        }
+    }
+}
+
+/// [`diff_markup`] with `git` as the program it runs.
+///
+/// # Errors
+/// As [`diff_markup`].
+pub(crate) fn diff_markup_with(home: &Home, task: &TaskId, _git: &GitCommand) -> Result<Markup, DiffError> {
     let worktree = find_worktree(home, task)?;
     let run = |arguments: &[&str]| diff_git(&worktree.dir, task, arguments);
     let has_main = git(

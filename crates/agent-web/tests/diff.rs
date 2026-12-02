@@ -312,3 +312,148 @@ async fn the_stylesheet_colours_the_lines_of_the_diff() -> TestResult {
     assert!(css.contains("overflow-x: auto"), "{css}");
     Ok(())
 }
+
+/// A home with the worktree `task` under `worktrees/widgets` and an empty state, the directory made but left empty.
+fn home_with_empty_worktree(task: &str) -> Result<(tempfile::TempDir, std::path::PathBuf), Box<dyn std::error::Error>> {
+    let home = tempfile::tempdir()?;
+    let work = home.path().join("worktrees").join("widgets").join(task);
+    std::fs::create_dir_all(&work)?;
+    std::fs::write(
+        home.path().join("state.json"),
+        agent_core::state::State::new().to_json()?,
+    )?;
+    Ok((home, work))
+}
+
+/// Asserts that `body` is a 503 page naming `failure` and no path of `home`.
+fn assert_unavailable(home: &tempfile::TempDir, status: StatusCode, body: &str, failure: &str) -> TestResult {
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains(failure), "the page names the kind of failure: {body}");
+    let root = home.path().to_str().ok_or("temp path is not UTF-8")?;
+    assert!(!body.contains(root), "the page names no path: {body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_directory_that_is_not_a_checkout_is_503_git_failed() -> TestResult {
+    let (home, _work) = home_with_empty_worktree("task-20261111-100008-hhhh")?;
+    let (status, body) = get(&home, "/diff/task-20261111-100008-hhhh").await?;
+    assert_unavailable(&home, status, &body, "git failed")
+}
+
+#[tokio::test]
+async fn a_checkout_with_a_broken_git_config_is_503_git_failed() -> TestResult {
+    let (home, work) = home_with_empty_worktree("task-20261111-100009-iiii")?;
+    git(&work, &["init", "-q", "-b", "main"])?;
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "Base"])?;
+    std::fs::write(work.join(".git").join("config"), "[invalid\n")?;
+    let (status, body) = get(&home, "/diff/task-20261111-100009-iiii").await?;
+    assert_unavailable(&home, status, &body, "git failed")
+}
+
+#[tokio::test]
+async fn a_repository_directory_that_cannot_be_searched_is_503_unreadable() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (home, _work) = home_with_empty_worktree("task-20261111-100010-jjjj")?;
+    let repo = home.path().join("worktrees").join("widgets");
+    // Listable, not searchable: the entries can be named, not looked into.
+    std::fs::set_permissions(&repo, std::fs::Permissions::from_mode(0o600))?;
+    let answer = get(&home, "/diff/task-20261111-100010-jjjj").await;
+    std::fs::set_permissions(&repo, std::fs::Permissions::from_mode(0o755))?;
+    let (status, body) = answer?;
+    assert_unavailable(&home, status, &body, "a file cannot be read")
+}
+
+/// The number of lines of the file of [`home_with_numbered_lines`]: 100 bytes each, about 3 MiB together.
+const NUMBERED_LINES: usize = 31_000;
+
+/// A home whose worktree `task-20261111-100011-kkkk` adds a file of [`NUMBERED_LINES`] lines, line `i` being `i`
+/// with leading zeros to 99 digits.
+fn home_with_numbered_lines() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    let (home, work) = home_with_empty_worktree("task-20261111-100011-kkkk")?;
+    git(&work, &["init", "-q", "-b", "main"])?;
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "Base"])?;
+    git(&work, &["checkout", "-q", "-b", "agents/lines"])?;
+    let text: String = (0..NUMBERED_LINES).map(|line| format!("{line:0>99}\n")).collect();
+    std::fs::write(work.join("lines.txt"), text)?;
+    git(&work, &["add", "lines.txt"])?;
+    git(&work, &["commit", "-q", "-m", "Many lines"])?;
+    Ok(home)
+}
+
+#[tokio::test]
+async fn a_cut_patch_keeps_every_whole_line_that_fits_in_2_mib() -> TestResult {
+    const LIMIT: usize = 2 * 1024 * 1024;
+    // `+`, 99 digits and the line break.
+    const PATCH_LINE: usize = 101;
+    // The header of a new file's patch is far shorter than this.
+    const HEADER_AT_MOST: usize = 512;
+    let home = home_with_numbered_lines()?;
+    let (status, body) = get(&home, "/diff/task-20261111-100011-kkkk").await?;
+    assert_eq!(status, StatusCode::OK, "{}", body.get(..2000).unwrap_or(&body));
+    assert!(body.contains("diff cut at 2 MiB: 1 files changed"));
+    let added: Vec<&str> = body
+        .split("<span class=\"add\">")
+        .skip(1)
+        .map(|rest| rest.split("</span>").next().unwrap_or_default())
+        .collect();
+    for (line, text) in added.iter().enumerate() {
+        assert_eq!(*text, format!("+{line:0>99}"), "line {line} is whole and in its place");
+    }
+    let kept = added.len() * PATCH_LINE;
+    assert!(kept <= LIMIT, "{} lines kept: more than 2 MiB", added.len());
+    assert!(
+        kept + PATCH_LINE + HEADER_AT_MOST > LIMIT,
+        "{} lines kept: another whole line would have fit",
+        added.len()
+    );
+    Ok(())
+}
+
+/// The declarations of every rule of `css` whose selector is `selector`, in their order in the file, each with the
+/// byte where its rule starts.
+fn rules<'a>(css: &'a str, selector: &str) -> Vec<(usize, &'a str)> {
+    let opening = format!("{selector} {{");
+    css.match_indices(&opening)
+        .map(|(start, _)| {
+            let body = css.get(start + opening.len()..).unwrap_or_default();
+            (start, body.split('}').next().unwrap_or_default())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_stylesheet_gives_each_kind_of_line_its_look_in_both_schemes() -> TestResult {
+    let home = home_with_branched_worktree()?;
+    let (status, css) = get(&home, "/static/app.css").await?;
+    assert_eq!(status, StatusCode::OK);
+    let boxes = rules(&css, "#diff, #diff-stat");
+    let (_, box_rule) = boxes.first().ok_or("no rule for the diff boxes")?;
+    assert!(box_rule.contains("font-family: ui-monospace"), "{box_rule}");
+    assert!(box_rule.contains("monospace;"), "{box_rule}");
+    assert!(box_rule.contains("white-space: pre;"), "{box_rule}");
+    assert!(box_rule.contains("overflow-x: auto;"), "{box_rule}");
+    let file = rules(&css, "#diff .file");
+    assert!(
+        file.iter().any(|(_, rule)| rule.contains("font-weight: 700")),
+        "{file:?}"
+    );
+    for selector in ["#diff .add", "#diff .del", "#diff .hunk"] {
+        let found = rules(&css, selector);
+        let light = found.first();
+        let light_at = light.map_or(0, |(start, _)| *start);
+        // The dark scheme is the next dark media block after the light rule.
+        let dark = css
+            .get(light_at..)
+            .and_then(|rest| rest.find("@media (prefers-color-scheme: dark)"))
+            .ok_or(format!("no dark scheme after the {selector} rule"))?
+            + light_at;
+        let darkened = found.iter().find(|(start, _)| *start > dark);
+        for (scheme, rule) in [("light", light), ("dark", darkened)] {
+            let (_, rule) = rule.ok_or(format!("{selector} has no {scheme} rule"))?;
+            assert!(rule.contains("background: #"), "{selector} {scheme}: {rule}");
+            assert!(rule.contains("color: #"), "{selector} {scheme}: {rule}");
+        }
+    }
+    Ok(())
+}
