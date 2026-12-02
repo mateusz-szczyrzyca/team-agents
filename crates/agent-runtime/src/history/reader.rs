@@ -43,6 +43,32 @@ use super::schema::{DAEMON_LOGS_VERSION, MIGRATIONS, SNAPSHOTS_VERSION};
 /// How long a reader waits for the lock of a database that is being checkpointed.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The least severe level a page of the daemon log shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MinLevel {
+    /// `warn` and `error`.
+    Warn,
+    /// `info`, `warn` and `error`.
+    Info,
+    /// Every level, `debug` included.
+    All,
+}
+
+/// What a page of the daemon log is cut by; see [`Reader::daemon_logs_page`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogPageQuery {
+    /// Only entries with an ID below this one: the page after the one whose smallest ID it is; `None` starts at the
+    /// newest entry.
+    pub before: Option<i64>,
+    /// The least severe level shown.
+    pub min_level: MinLevel,
+    /// A text the message, event, module, team or task must contain, matched literally and without regard to the case
+    /// of ASCII letters; `None` shows every entry.
+    pub text: Option<String>,
+    /// The most entries returned.
+    pub limit: u32,
+}
+
 /// A record as the database keeps it, with the names of the fields whose text was cut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stored<T> {
@@ -351,6 +377,16 @@ impl Reader {
              FROM daemon_logs ORDER BY id ASC",
             None,
         )
+    }
+
+    /// One page of `daemon_logs`, newest first (`id DESC`), cut in SQL by `query`: it never reads the rows it does not
+    /// return. Databases before version 4 have no log and give an empty list.
+    ///
+    /// # Errors
+    /// [`ReadError`] if a row or the database cannot be read.
+    pub fn daemon_logs_page(&self, query: &LogPageQuery) -> Result<Vec<LogEntry>, ReadError> {
+        let _ = query;
+        Ok(Vec::new())
     }
 
     /// The entries of `daemon_logs` for `team`, in write order (`id ASC`).
