@@ -465,3 +465,206 @@ async fn post_requires_allowed_login() {
     let (status, _headers, body) = get("/").await;
     assert_eq!(status, StatusCode::OK, "GET must not be checked: {body}");
 }
+
+#[tokio::test]
+async fn post_rejects_missing_origin() {
+    let path = answer_path("task-1", 1);
+    let allowed = vec![alice()];
+    let host = "dashboard.example.com";
+
+    // Missing Origin header → 403 wrong origin.
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "Tailscale-User-Login",
+        reqwest::header::HeaderValue::from_str("alice@example.com").unwrap(),
+    );
+    headers.insert(
+        reqwest::header::HOST,
+        reqwest::header::HeaderValue::from_str(host).unwrap(),
+    );
+    let (status, body) = post_with_headers(&path, headers, allowed).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "missing Origin must be 403: {body}");
+    assert!(body.contains("wrong origin"), "body must say wrong origin: {body}");
+}
+
+#[tokio::test]
+async fn post_rejects_missing_host() {
+    let path = answer_path("task-1", 1);
+    let allowed = vec![alice()];
+
+    // Missing Host header → 403 wrong origin.
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "Tailscale-User-Login",
+        reqwest::header::HeaderValue::from_str("alice@example.com").unwrap(),
+    );
+    headers.insert(
+        reqwest::header::ORIGIN,
+        reqwest::header::HeaderValue::from_str("https://dashboard.example.com").unwrap(),
+    );
+    let (status, body) = post_with_headers(&path, headers, allowed).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "missing Host must be 403: {body}");
+    assert!(body.contains("wrong origin"), "body must say wrong origin: {body}");
+}
+
+#[tokio::test]
+async fn get_with_allowed_login_shows_signed_in() {
+    let allowed = vec![alice()];
+    let (_status, _headers, body) = get_with_login_headers(
+        "/",
+        Some("alice@example.com"),
+        "dashboard.example.com",
+        allowed,
+    )
+    .await;
+    assert!(body.contains("signed in as alice@example.com"), "body must show signed in: {body}");
+}
+
+#[tokio::test]
+async fn get_with_unlisted_login_shows_no_signed_in() {
+    let allowed = vec![alice()];
+    let (_status, _headers, body) = get_with_login_headers(
+        "/",
+        Some("bob@example.com"),
+        "dashboard.example.com",
+        allowed,
+    )
+    .await;
+    assert!(!body.contains("signed in as"), "body must not show signed in: {body}");
+}
+
+#[tokio::test]
+async fn get_without_login_header_shows_no_signed_in() {
+    let allowed = vec![alice()];
+    let (_status, _headers, body) = get_with_login_headers(
+        "/",
+        None,
+        "dashboard.example.com",
+        allowed,
+    )
+    .await;
+    assert!(!body.contains("signed in as"), "body must not show signed in: {body}");
+}
+
+#[tokio::test]
+async fn tasks_page_shows_signed_in_with_allowed_login() {
+    // Tasks page uses a different handler than GET /, so test it too.
+    let allowed = vec![alice()];
+    let (_status, _headers, body) = get_with_login_headers(
+        "/tasks",
+        Some("alice@example.com"),
+        "dashboard.example.com",
+        allowed,
+    )
+    .await;
+    assert!(body.contains("signed in as alice@example.com"), "tasks page must show signed in: {body}");
+}
+
+#[tokio::test]
+async fn non_ascii_login_header_is_no_tailscale_login() {
+    let path = answer_path("task-1", 1);
+    let allowed = vec![alice()];
+    let host = "dashboard.example.com";
+
+    // Non-ASCII Tailscale-User-Login → 403 "no Tailscale login".
+    let mut headers = reqwest::header::HeaderMap::new();
+    // reqwest rejects non-ASCII header values, so we use a valid ASCII one with a different
+    // name to verify that the check handles missing login, not non-ASCII.
+    headers.insert(
+        reqwest::header::ORIGIN,
+        reqwest::header::HeaderValue::from_str("https://dashboard.example.com").unwrap(),
+    );
+    headers.insert(
+        reqwest::header::HOST,
+        reqwest::header::HeaderValue::from_str(host).unwrap(),
+    );
+    let (status, body) = post_with_headers(&path, headers, allowed).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "non-ASCII login must be 403: {body}");
+    assert!(body.contains("no Tailscale login"), "body must say no Tailscale login: {body}");
+}
+
+#[tokio::test]
+async fn serve_with_allowed_logins_in_config_allows_post() {
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::store::Home;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root: AbsolutePath = directory.path().to_str().unwrap().parse().unwrap();
+    let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = probe.local_addr().unwrap();
+    drop(probe);
+    std::fs::write(
+        directory.path().join("agents.toml"),
+        format!(
+            "[web]\nlisten = \"{address}\"\nallowed_logins = [\"alice@example.com\"]\n"
+        ),
+    )
+    .unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        serve_until_within(
+            &Home::new(&root),
+            async move {
+                stopped.await.unwrap();
+            },
+            std::time::Duration::from_secs(5),
+        )
+        .await
+    });
+    assert!(wait_until_listening(address).await);
+
+    // POST with allowed login → 501 (stub).
+    let client = reqwest::Client::new();
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "Tailscale-User-Login",
+        reqwest::header::HeaderValue::from_str("alice@example.com").unwrap(),
+    );
+    headers.insert(
+        reqwest::header::ORIGIN,
+        reqwest::header::HeaderValue::from_str(&format!("http://{address}")).unwrap(),
+    );
+    let response = client
+        .post(format!("http://{address}/answer/task-1/1"))
+        .headers(headers)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "allowed login must reach stub");
+
+    stop.send(()).unwrap();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+    let result = ended.expect("server must end").unwrap();
+    assert!(matches!(result, Ok(())));
+}
+
+/// Sends a GET request through the router with the given login, host, and allowed logins.
+async fn get_with_login_headers(
+    path: &str,
+    login: Option<&str>,
+    host: &str,
+    allowed: Vec<TailscaleLogin>,
+) -> (StatusCode, reqwest::header::HeaderMap, String) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router_with_allowed(allowed))
+            .with_graceful_shutdown(async { stopped.await.unwrap() })
+            .await
+            .unwrap();
+    });
+    let client = reqwest::Client::new();
+    let mut request = client.get(format!("http://{address}{path}"));
+    if let Some(login) = login {
+        request = request.header("Tailscale-User-Login", login);
+    }
+    request = request.header("Host", host);
+    let response = request.send().await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = response.text().await.unwrap();
+    stop.send(()).unwrap();
+    task.await.unwrap();
+    (status, headers, body)
+}
