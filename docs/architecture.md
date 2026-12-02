@@ -1077,7 +1077,10 @@ that is approved or done as merged; a round is not closed before it was opened; 
 in [`state.md`](state.md).
 
 **The CLI.** `agent run` prints the round of each item it started, after the tasks; `agent status` lists the rounds of every team under
-its line, and `agent status --running` only the teams that have an open round, with those rounds. After the line of a round the
+its line, and `agent status --running` keeps teams with an open round or a running task, showing only open rounds.
+A team without an open round says `no open round` and lists its running tasks; a running task outside every open round
+ends with `, outside an open round`. Membership comes from the tasks in the existing round-detail replies and the
+holders of `Given` shares of open-round items. After the line of a round the
 command says when the round started and, once it is closed, how long it took; for a round that goes on it says where the work is
 (`agent_core::round_work`): it asks the daemon to show each such round and reads from the history whether a draft pull request is
 open, which the state does not keep — the daemon and the protocol are the same as before. `agent status <round>` (the protocol's `show` of a round) shows its item, its state, the tasks that worked for it with their

@@ -346,7 +346,7 @@ agent run <agent> "task"              a solo task on the repository the current 
 agent run <agents...> -f tasks.md     a team: one agent is a task of its own, more are a team
           [--coordinator NAME] [--short-desc TEXT] [--no-merge] [--allow-unpushed-base]
 agent status [--running] [--task]     the teams, their rounds, their tasks and a count of their tasks;
-                                      --running: only rounds that go on, with the workers that served them;
+                                      --running: teams with open rounds or running tasks, with the workers that served them;
                                       --task: every task with its plan, the parts of a split and the shares of each item
 agent status <team|task|round>        one team, task or round; a task ends with the context of its last run
 agent status --accounts               the paused accounts and the rate-limit readings
@@ -1102,7 +1102,7 @@ How the human answers the agents and steers a task or a team, through the daemon
 | `agent say <task\|team> words…` | a message to the agent or the team, which reads it at its next look at the bus; a word to a task reaches the agent's session in that task's team only. A waiting task is woken for it, a solo task too |
 | `agent status` | the short view: every team with its rounds, a line for each of its tasks with what it does, and a count of all its tasks, by what they do (`tasks: 1 running, 1 waiting, 1 with questions; questions number 1 wait for answers (claude-1, task-…)`). The tasks listed are the team's coordinator, members, workers and reviewers (a solo task too), whatever their status; a reviewer whose review is over is listed with when it finished. The plans of the tasks and the parts of a split are not listed; a question that waits for the human is named with its number. When workers are configured, a `pool:` section shows each worker, whom it serves (team or task, step) or that it is free |
 | `agent status --task` | as `agent status`, with the lines of all the tasks, their plans, the parts of a split and the shares of each item, as `agent status` printed them before 0.58.0. Refused with a team, a task or a round, which already show their tasks, and with `--investigators`. Under the parts, one line per share of the team, in the order the shares were opened: `    share 1.1#2  given to claude-haiku 14:10 (reminded)`. The states are `waiting since 14:00`, `given to <member> 14:10`, with `(reminded)` once the member has had its reminder, `answered by <member> 14:40`, `returned 15:10 (not answered)` (or `(no free member)`, `(member gone)`) when the share went back to the holder, and `dropped 15:00` when its item left the phases in which a share is given out. The share IDs are described under [Shares of an item](#shares-of-an-item). The shares come in protocol 11 status replies: a client that negotiated protocol 10 or less gets the status without them, and a daemon older than this version gives none, so the lines are then absent |
-| `agent status --running` | only the teams that have a round that goes on, with those rounds: what is being worked on now and who works on it. The short view as `agent status`; the parts of an item whose every part merged are left out, its work being over. Under each team, before its count of tasks, a line for every request of its tasks that a worker took, in the columns of the tasks' lines: `  task-20261125-075745-w8vj  worker       glm-1  step 6.1  accepted, 2026-11-25 08:57–08:59` — the worker's task (`agent log --task` takes it; its runs are in `tasks/<task>/runs/`; `no task yet` before the request was given one), the role `worker`, the worker and the step in the column of the agents (a worker with its step wider than every agent widens that column for the whole list), what became of the result (`accepted`, `accepted after correction`, `rejected`, `not rated yet`, `working`, `queued`, `failed`, `unclear, asked back`), then when the worker's runs started and ended (`since …` while it works, `not started` before). Its `pool:` section names only the busy workers of teams not listed; a free worker is not shown. `agent status`, `swap`, `renew`, `stop`, `pause`, `say` and `resume` given a worker's task while its request is served refuse with "<task> is a worker's task (request H1 of <member>): see `agent status --running`" (exit code as for a task that does not exist) |
+| `agent status --running` | teams with an open round or a running task, with open rounds only; a team without one says `no open round` and lists its running tasks. A running task outside every open round ends with `, outside an open round`. The short view as `agent status`; the parts of an item whose every part merged are left out, its work being over. Under each team, before its count of tasks, a line for every request of its tasks that a worker took, in the columns of the tasks' lines: `  task-20261125-075745-w8vj  worker       glm-1  step 6.1  accepted, 2026-11-25 08:57–08:59` — the worker's task (`agent log --task` takes it; its runs are in `tasks/<task>/runs/`; `no task yet` before the request was given one), the role `worker`, the worker and the step in the column of the agents (a worker with its step wider than every agent widens that column for the whole list), what became of the result (`accepted`, `accepted after correction`, `rejected`, `not rated yet`, `working`, `queued`, `failed`, `unclear, asked back`), then when the worker's runs started and ended (`since …` while it works, `not started` before). Its `pool:` section names only the busy workers of teams not listed; a free worker is not shown. `agent status`, `swap`, `renew`, `stop`, `pause`, `say` and `resume` given a worker's task while its request is served refuse with "<task> is a worker's task (request H1 of <member>): see `agent status --running`" (exit code as for a task that does not exist) |
 | `agent status --running --task` | as `agent status --running`, with all the tasks, their plans and the parts |
 | `agent status <team>`, `<task>`, `<round>` | the team or task with its tasks, or the round as before |
 | `agent status --investigators` | what each configured investigator is doing: its last two activities in the teams that are not closed (no versions line) |
@@ -1323,7 +1323,22 @@ team-20261111-153000-t5m8  team-agents  autopilot  1 pending, 1 in progress, 0 i
   tasks: 2 running, 1 waiting, 1 with questions, 2 done; questions number 2 wait for answers (claude-1, task-20261111-153002-k3x9)
 ```
 
-Every task of the team has a line, whatever its status: a reviewer is listed after its review as it is while it works,
+`agent status --running` keeps a team with an open round or any running task. A team without an open round shows
+`no open round`, only its running tasks, then its task count:
+
+```text
+team-20261125-011514-bb2p  team-agents  autopilot  0 pending, 1 in progress, 0 in review, 0 approved, 0 done  "Repair the parser"
+  no open round
+  task-20261125-011514-t9vs  member  deepinfra-deepseek-v4-pro  running, last activity 2026-11-25 08:11:02, outside an open round
+  tasks: 1 running
+```
+
+A running task outside every open round has `, outside an open round` appended, also in a team that has an open
+round. Tasks whose runs name an open round and holders of a given share of its item belong to that round.
+This changes only the text view; existing state, history, task files and JSON status replies keep their formats.
+
+In the full team list, and in the running view for teams with open rounds, every task has a line, whatever its
+status: a reviewer is listed after its review as it is while it works,
 with when its review finished, or how it stopped or failed. `--task` lists every task, and under each its plan
 (`[x] 1.1 …`), and the parts of a split.
 
