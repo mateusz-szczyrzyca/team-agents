@@ -435,7 +435,8 @@ impl Connection {
                 | ReplyFormat::Versions
                 | ReplyFormat::FailedReason
                 | ReplyFormat::Swap
-                | ReplyFormat::Shares => Frame::from_line_negotiated(&line)?,
+                | ReplyFormat::Shares
+                | ReplyFormat::Resume => Frame::from_line_negotiated(&line)?,
             };
             match frame {
                 Frame::Response(response) if response.id == id => return Ok(response),

@@ -467,6 +467,7 @@ impl Request {
             super::ReplyFormat::FailedReason => super::encode_failed_reason(self),
             super::ReplyFormat::Swap => super::encode_swap(self),
             super::ReplyFormat::Shares => super::encode_shares(self),
+            super::ReplyFormat::Resume => super::encode_resume(self),
         }
     }
 
