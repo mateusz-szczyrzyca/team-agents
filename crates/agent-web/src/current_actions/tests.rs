@@ -113,7 +113,7 @@ fn the_last_action_is_the_newest_tool_call_not_the_first() -> Result<(), Box<dyn
         .first()
         .and_then(|row| row.last.as_ref())
         .map(|last| last.text.as_str());
-    assert_eq!(last, Some("command: second"));
+    assert_eq!(last, Some("command: <code class=\"command\">second</code>"));
     Ok(())
 }
 
@@ -134,7 +134,11 @@ fn a_long_command_is_cut_to_120_characters() -> Result<(), Box<dyn Error>> {
         .first()
         .and_then(|row| row.last.as_ref())
         .map(|last| last.text.as_str().to_owned());
-    assert_eq!(last.as_deref(), Some(format!("command: {}…", "x".repeat(120)).as_str()));
+    let expected = format!(
+        "command: <code class=\"command\">{}…</code>",
+        "x".repeat(120)
+    );
+    assert_eq!(last.as_deref(), Some(expected.as_str()));
     Ok(())
 }
 
@@ -336,7 +340,7 @@ fn a_row_links_its_team_round_agent_and_task_and_shows_role_and_item() -> Result
     assert!(html.contains(&format!(
         "<a href=\"/task/task-20261111-193000-c3d4#actions\">{time}</a>"
     )));
-    assert!(html.contains("<span data-last>command: ls</span>, <span data-result>pending</span>"));
+    assert!(html.contains("<span data-last>command: <code class=\"command\">ls</code></span>, <span data-result>pending</span>"));
     Ok(())
 }
 
