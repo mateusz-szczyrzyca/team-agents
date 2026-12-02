@@ -492,6 +492,13 @@ read-only history, and unavailable history omits that label. A round without a P
 The same block is available at `/fragment/current-teams` and declares `sse:state` refresh; automatic updates
 will start when the event stream is added. No daemon socket or file lock is used.
 
+Below the current teams, `Current shifts` lists each lead task of an open team (a coordinator or a solo task) with
+the time it has worked and its limit, as `agent status` prints them: `shift: 1h55m of 2h worked`. Within the last
+ten minutes of the limit the row also says `planned: hands over at <time> to <agent>`, the agent the daemon would
+pick at that moment, or `planned: no free agent`; past the limit it says `due now`. The section refreshes on
+`sse:tick`, and says `Shifts are off (lead_shift_minutes = 0).` when the limit is 0. It reads the same
+configuration and state as the other blocks: no daemon socket or file lock is used.
+
 Below the teams, the start page lists the current model actions: one row per running run, with its team, round,
 item, agent, role, the time and its newest tool call (`command`, `file edit`, `bus call` or `tool call`), and that
 call's result. Rows are newest first by that call's time, or by the run's start when it has made no call yet. The
@@ -843,7 +850,8 @@ debug decision `round_overdue` in the history, and its hand-over the log event `
 Lead rotation has a separate worked-time limit, `[limits] lead_shift_minutes` (`0` by default,
 `1`–`1440` minutes; the example gives `120`). On its minute tick, the daemon counts each holder's completed run
 seconds and the current run, resetting the total when the task changes hands. It applies to a
-coordinator or a solo task once its round has a pull request. A round without one stays under `round_minutes`.
+coordinator or a solo task once its round has a pull request. A round without one stays under `round_minutes`. The start page lists the shifts going on and the hand-overs due
+within ten minutes (`Current shifts`).
 The round that counts is the lead's own: a newer round whose item another member is working on or fixing is
 skipped, so a member's round without a pull request does not hold back the shift of a coordinator whose own round has one.
 Team candidates follow the original `agent run` order in a circle, skipping workers, running agents and agents
