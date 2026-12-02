@@ -165,6 +165,8 @@ pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::inst
         .route("/questions", get(questions_route))
         .route("/fragment/questions-badge", get(questions_badge_fragment))
         .route("/bus-logs", get(bus_logs_route))
+        .route("/demon-logs", get(demon_logs_route))
+        .route("/fragment/demon-logs", get(demon_logs_route))
         .route("/tasks", get(tasks_route))
         .route("/task/{id}", get(task_route))
         .route(
@@ -499,6 +501,11 @@ async fn model_route(State(dashboard): State<Dashboard>, Path(name): Path<String
         },
         Err(error) => unavailable(&error),
     }
+}
+
+/// The daemon logs page and its fragment.
+async fn demon_logs_route() -> Response {
+    page_response(StatusCode::OK, |_| {})
 }
 
 /// The questions page: every questions file of the teams that are open and of the closed ones of the last week.
