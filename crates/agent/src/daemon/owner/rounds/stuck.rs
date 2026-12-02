@@ -9,7 +9,7 @@ use agent_core::ids::{AgentName, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
-use agent_core::state::{ItemPhase, Run, RunEnd, RunState, Timestamp};
+use agent_core::state::{ItemPhase, ItemProgress, Rejection, ReviewOutcome, Run, RunEnd, RunState, Team, Timestamp};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{AgentBusError, DelegationStatus, InvestigationStatus, Outgoing};
 use agent_runtime::team_prompts::RenderTeamTextError;
@@ -48,7 +48,8 @@ struct Candidate {
     status: TaskStatus,
     /// When the member's last run ended and how; `None` while a run goes or when none has run.
     last: Option<(Timestamp, RunEnd)>,
-    /// The number of the item in progress or being fixed that the member is the assignee of.
+    /// The number of the item in progress or being fixed that the member is the assignee of and has not reported done
+    /// since it was last sent back.
     item: Option<String>,
 }
 
@@ -114,6 +115,39 @@ const fn step_name(step: StuckStep) -> &'static str {
 fn since(now: Timestamp, at: Timestamp) -> Duration {
     // A clock that went back leaves nothing to wait for: the member is not taken for stuck on it.
     Duration::try_from(now.as_utc() - at.as_utc()).unwrap_or_default()
+}
+
+/// Whether a run of `runs` for the round of `progress`, an item of `team`, ended with `STATUS: DONE` since the item was
+/// last sent back: the member finished it and waits for its lead to take it, which is no sleep on unfinished work. A fix
+/// pass or a return of the lead after that run started asks something new of the member.
+fn reported_done(team: &Team, progress: &ItemProgress, runs: &[Run]) -> bool {
+    let Some(round) = team.round_of(progress.id()) else {
+        return false;
+    };
+    let fix_pass = progress
+        .fix_passes()
+        .last()
+        .into_iter()
+        .flat_map(|pass| &pass.requested_by)
+        .map(|review| match review.outcome {
+            ReviewOutcome::Submitted { at, .. } => at,
+            ReviewOutcome::Pending => review.requested_at,
+        });
+    let returned = progress.rejections().and_then(<[Rejection]>::last).map(Rejection::at);
+    let sent_back = fix_pass.chain(returned).max();
+    runs.iter().any(|run| {
+        run.rounds().contains(round.id())
+            && sent_back.is_none_or(|at| run.started_at() >= at)
+            && matches!(
+                run.state(),
+                RunState::Ended {
+                    end: RunEnd::Reported {
+                        outcome: RunOutcome::Done
+                    },
+                    ..
+                }
+            )
+    })
 }
 
 impl Owner {
@@ -198,7 +232,7 @@ impl Owner {
                             progress.phase(),
                             ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. }
                                 if assignee.as_str() == name
-                        )
+                        ) && !reported_done(team, progress, member.runs())
                     })
                     .map(|progress| progress.id().to_string());
                 let last = match member.runs().last().map(Run::state) {
