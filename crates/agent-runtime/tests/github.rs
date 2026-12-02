@@ -1632,6 +1632,51 @@ mod github_client {
         assert!(failure.contains("tcp connect error"), "{joined}");
         assert!(failure.contains("Connection"), "{joined}");
     }
+
+    #[tokio::test]
+    async fn list_open_pull_requests_reads_the_open_pulls_of_the_repository() {
+        let server = FakeServer::always(reply(200, &json!([pr_json(7), pr_json(8)])))
+            .await
+            .unwrap();
+
+        let pulls = github(&server).list_open_pull_requests().await.unwrap();
+
+        let numbers: Vec<PrNumber> = pulls.iter().map(|pr| pr.number).collect();
+        assert_eq!(numbers, vec![number(7), number(8)]);
+        assert_eq!(
+            pulls.first().map(|pr| pr.head_branch.clone()),
+            Some(branch("agents/team/item-1"))
+        );
+        let requests = server.requests();
+        assert_eq!(
+            requests
+                .first()
+                .map(|request| (request.method.as_str(), request.target.as_str())),
+            Some(("GET", "/repos/octo/widgets/pulls?per_page=100&page=1"))
+        );
+    }
+
+    #[tokio::test]
+    async fn list_branches_reads_the_names_of_the_branches_on_github() {
+        let server = FakeServer::always(reply(
+            200,
+            &json!([
+                {"name": "main", "commit": {"sha": HEAD}},
+                {"name": "agents/team/item-1", "commit": {"sha": OTHER_HEAD}}
+            ]),
+        ))
+        .await
+        .unwrap();
+
+        let names = github(&server).list_branches().await.unwrap();
+
+        assert_eq!(names, vec![branch("main"), branch("agents/team/item-1")]);
+        let requests = server.requests();
+        assert_eq!(
+            requests.first().map(|request| request.target.as_str()),
+            Some("/repos/octo/widgets/branches?per_page=100&page=1")
+        );
+    }
 }
 
 #[cfg(test)]

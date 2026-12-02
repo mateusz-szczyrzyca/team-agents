@@ -458,6 +458,12 @@ pub enum GitHubOperation {
     /// Listing the reviews of a pull request.
     #[strum(serialize = "list reviews")]
     ListReviews,
+    /// Listing the open pull requests of the repository.
+    #[strum(serialize = "list pull requests")]
+    ListPullRequests,
+    /// Listing the branches of the repository on GitHub.
+    #[strum(serialize = "list branches")]
+    ListBranches,
 }
 
 /// Why GitHub refused a call, by its status.
@@ -1213,6 +1219,29 @@ impl GitHub {
             .find(|pull| pull.head_branch == *branch && pull.origin == Origin::SameRepository))
     }
 
+    /// The open pull requests of the repository, every page, in the order GitHub lists them. Retried, page by page.
+    ///
+    /// # Errors
+    /// [`GitHubError::TooManyPages`] and the errors of a call.
+    pub async fn list_open_pull_requests(&self) -> Result<Vec<RemotePullRequest>, GitHubError> {
+        // The pulls path lists the open ones by default; a query here would clash with the page parameters.
+        let raw: Vec<RawPull> = self
+            .pages(GitHubOperation::ListPullRequests, &self.repo_path("pulls"))
+            .await?;
+        Ok(raw.into_iter().map(|pull| pull.into_read(&self.repo).pull).collect())
+    }
+
+    /// The names of the branches of the repository on GitHub, every page. Retried, page by page.
+    ///
+    /// # Errors
+    /// [`GitHubError::TooManyPages`] and the errors of a call.
+    pub async fn list_branches(&self) -> Result<Vec<BranchName>, GitHubError> {
+        let raw: Vec<RawBranch> = self
+            .pages(GitHubOperation::ListBranches, &self.repo_path("branches"))
+            .await?;
+        Ok(raw.into_iter().map(|branch| branch.name).collect())
+    }
+
     /// Reads a pull request. Retried.
     ///
     /// # Errors
@@ -1718,6 +1747,13 @@ struct RawUser {
 trait Authored {
     /// The login of its author; none when the account is gone.
     fn author(&self) -> Option<&str>;
+}
+
+/// A branch as GitHub lists it: only its name is kept.
+#[derive(Deserialize)]
+struct RawBranch {
+    /// The name of the branch, parsed when the list is read: a name the harness cannot hold is a decode error.
+    name: BranchName,
 }
 
 /// A comment as GitHub writes it.

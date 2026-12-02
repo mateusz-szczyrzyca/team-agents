@@ -629,17 +629,17 @@ fn last_commit(path: &Path, timeout: Duration) -> Result<Option<Timestamp>, Meas
 
 /// What a finished git command left: its exit status and what it printed.
 #[derive(Debug)]
-struct GitOutput {
+pub(crate) struct GitOutput {
     /// How the command ended.
-    status: ExitStatus,
+    pub(crate) status: ExitStatus,
     /// What it printed on its standard output.
-    stdout: Vec<u8>,
+    pub(crate) stdout: Vec<u8>,
 }
 
 /// Runs git with `arguments` in the checkout at `path` and waits at most `timeout` for it; a command that is still
 /// running then is killed. Git does not look above `path`'s parent for a repository, so a directory that is no
 /// checkout does not report the repository around it.
-fn git(path: &Path, arguments: &[&str], timeout: Duration) -> Result<GitOutput, MeasureError> {
+pub(crate) fn git(path: &Path, arguments: &[&str], timeout: Duration) -> Result<GitOutput, MeasureError> {
     let io_error = |source| MeasureError::Spawn {
         path: path.to_owned(),
         source,
@@ -655,22 +655,44 @@ fn git(path: &Path, arguments: &[&str], timeout: Duration) -> Result<GitOutput, 
         command.env("GIT_CEILING_DIRECTORIES", parent);
     }
     let mut child = command.spawn().map_err(io_error)?;
+    // The output is read while git runs: a command that prints more than a pipe holds would otherwise wait for a
+    // reader that only starts after it has ended.
+    let pipe = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut stdout = Vec::new();
+        match pipe {
+            Some(mut pipe) => pipe.read_to_end(&mut stdout).map(|_| stdout),
+            None => Ok(stdout),
+        }
+    });
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait().map_err(io_error)? {
-            let mut stdout = Vec::new();
-            if let Some(mut pipe) = child.stdout.take() {
-                pipe.read_to_end(&mut stdout).map_err(io_error)?;
-            }
+            let stdout = joined(reader).map_err(io_error)?;
             return Ok(GitOutput { status, stdout });
         }
         if Instant::now() >= deadline {
             child.kill().map_err(io_error)?;
             child.wait().map_err(io_error)?;
+            // The command was killed, so its pipe is closed and the reader ends; the timeout is the answer, whatever
+            // the reader got.
+            drop(joined(reader));
             return Err(MeasureError::GitTimeout { path: path.to_owned() });
         }
         std::thread::sleep(GIT_POLL);
     }
+}
+
+/// The output the reader thread of a git command collected, or why it could not be read.
+fn joined(reader: std::thread::JoinHandle<std::io::Result<Vec<u8>>>) -> std::io::Result<Vec<u8>> {
+    reader.join().map_err(|payload| {
+        let cause = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("no message");
+        std::io::Error::other(format!("the thread that reads the output of git panicked: {cause}"))
+    })?
 }
 
 /// The HTML of the worktrees page, with the ages counted from `clock`. The times are shown in `zone`, relative to
