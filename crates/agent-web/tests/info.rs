@@ -537,3 +537,42 @@ async fn a_repository_whose_branches_cannot_be_read_is_a_line_and_the_others_are
     );
     Ok(())
 }
+
+/// Breaks the git configuration of the checkout `name` in the worktrees directory of `home`, so that git cannot read
+/// it: a line that git refuses makes every command in the checkout fail.
+fn break_config(home: &Path, name: &str) -> TestResult {
+    use std::io::Write;
+    let config = home
+        .join("worktrees")
+        .join(name)
+        .join("task-1")
+        .join(".git")
+        .join("config");
+    let mut file = std::fs::OpenOptions::new().append(true).open(config)?;
+    file.write_all(b"[remote\n")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_checkout_that_git_cannot_read_is_a_line_and_the_others_are_shown() -> TestResult {
+    let home = home_with_repository(None, false)?;
+    add_repository(home.path(), "broken")?;
+    break_config(home.path(), "broken")?;
+    let (base, server) = serve(&home).await?;
+    let (status, body) = info_page(&base).await?;
+    server.abort();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("data-repo=\"broken\""),
+        "a checkout that git cannot read is still a section of the page: {body}"
+    );
+    assert!(
+        body.contains("data-local=\"unavailable\""),
+        "its branches are a line: {body}"
+    );
+    assert!(
+        body.contains("data-branch=\"main\""),
+        "the other repository is shown: {body}"
+    );
+    Ok(())
+}
