@@ -735,13 +735,13 @@ next run is told once in its prompt that the gate is never a step's check. Tasks
 sent back. The plan is kept out of git and out of the pull request: a plan an agent commits by mistake is taken out of
 its branch by a commit "Keep the plan out of the delivery". See [configuration](docs/configuration.md#plan).
 
-A member or coordinator whose plan does not read is not left to learn it when it says DONE: the checkpoint that finds the
+An agent whose plan does not read (a member, a coordinator or a solo task) is not left to learn it when it says DONE: the checkpoint that finds the
 file unreadable (for instance a `Check: exists /abs/path`, which must be a path from the repository's root) puts the
 parser's message, with its line, on the bus for that agent, once for each text of the plan. The same text is not told
 again; a text that changes and still does not read is told again; a text that reads clears the record, so a later fault is
 told anew. The record is kept in the daemon's memory only, so the first unreadable checkpoint after a restart tells once
-more. Each message is logged as `plan_unreadable_told` (fields `task`, `error`). A solo task has no bus team and is told
-at DONE, as before; its unreadable plan is still logged as `checkpoint_failed`.
+more. Each message is logged as `plan_unreadable_told` (fields `task`, `error`). A solo task is told the same way, in a
+message bound to the task; its unreadable plan is still logged as `checkpoint_failed`.
 
 For every task, including a solo task, `agent gate` also reads the plan before checking git, reusing a result or
 running the command. A parser error refuses the gate with the line and reason and tells the agent to fix the plan
