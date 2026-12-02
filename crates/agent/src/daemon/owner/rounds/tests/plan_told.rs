@@ -213,6 +213,108 @@ async fn a_solo_task_with_a_plan_that_does_not_read_is_told_nothing_on_the_bus()
     assert_ne!(records(&rig, LogEvent::CheckpointFailed).len(), 0);
 }
 
+/// A rig with the solo task `claude-1`, whose work is the script `plan`, and two reviewers.
+async fn solo_rig() -> Rig {
+    Rig::new(
+        &[
+            normal("claude-1", "script:plan"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        true,
+    )
+    .await
+}
+
+/// Whether the message `line` of the bus is bound to the solo task `task`, not to a team.
+fn bound_to_solo(line: &str, task: &agent_core::ids::TaskId) -> bool {
+    line.contains(&format!(r#""task":"{task}""#)) && !line.contains(r#""team":"#)
+}
+
+#[tokio::test]
+async fn a_solo_task_with_a_plan_that_does_not_read_is_told_once_on_the_bus() {
+    let mut rig = solo_rig().await;
+    let signals = plan_script(&rig);
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+
+    step(&rig, &team, &signals, 1).await;
+    // The same broken text at the next checkpoint: nothing more.
+    step(&rig, &team, &signals, 2).await;
+    std::fs::write(signals.join("finish"), "").unwrap();
+    rig.stop().await.unwrap();
+
+    let messages = told(&rig);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(bound_to_solo(&messages[0], &tasks[0]), "{}", messages[0]);
+    assert!(messages[0].contains("invalid path in Check: exists"), "{}", messages[0]);
+    let told_records = records(&rig, LogEvent::PlanUnreadableTold);
+    assert_eq!(told_records.len(), 1, "{told_records:?}");
+    assert_eq!(told_records[0].task(), Some(&tasks[0]));
+}
+
+#[tokio::test]
+async fn a_solo_task_whose_broken_plan_changes_is_told_again() {
+    let mut rig = solo_rig().await;
+    let signals = plan_script(&rig);
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+
+    step(&rig, &team, &signals, 1).await;
+    step(&rig, &team, &signals, 2).await;
+    // Another text that still does not read.
+    step(&rig, &team, &signals, 3).await;
+    std::fs::write(signals.join("finish"), "").unwrap();
+    rig.stop().await.unwrap();
+
+    let messages = told(&rig);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(
+        messages.iter().all(|line| bound_to_solo(line, &tasks[0])),
+        "{messages:?}"
+    );
+    let recorded: u64 = records(&rig, LogEvent::PlanUnreadableTold)
+        .iter()
+        .map(|entry| entry.count().get())
+        .sum();
+    assert_eq!(recorded, 2);
+}
+
+#[tokio::test]
+async fn a_solo_task_whose_plan_reads_is_told_nothing() {
+    let mut rig = solo_rig().await;
+    let signals = readable_script(&rig);
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+
+    step(&rig, &team, &signals, 1).await;
+    std::fs::write(signals.join("finish"), "").unwrap();
+    rig.stop().await.unwrap();
+
+    assert_eq!(told(&rig), Vec::<String>::new());
+    assert_eq!(records(&rig, LogEvent::PlanUnreadableTold).len(), 0);
+}
+
+/// The script `plan` of `claude-1` with one step: a plan that reads, committed after the file `go1`.
+fn readable_script(rig: &Rig) -> std::path::PathBuf {
+    let signals = rig.home.root().join("signals");
+    std::fs::create_dir_all(&signals).unwrap();
+    let scripts = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    let text = format!(
+        "set -eu\n\
+         sig='{}'\n\
+         g() {{ git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false \"$@\"; }}\n\
+         wait_for() {{ while [ ! -e \"$sig/$1\" ]; do sleep 0.05; done; }}\n\
+         wait_for go1\nmkdir -p .agent\ncat > .agent/plan.md <<'PLAN'\n{READABLE}PLAN\n\
+         g commit -q --allow-empty -m step1\ntouch \"$sig/step1\"\nwait_for finish\n",
+        signals.display(),
+    );
+    std::fs::write(scripts.join("plan.sh"), text).unwrap();
+    signals
+}
+
 /// The script `forget` of `claude-1`: the plan that does not read, a plan that reads, and the first text again, one
 /// commit each, every step after the file `go<n>`.
 fn forget_script(rig: &Rig) -> std::path::PathBuf {
