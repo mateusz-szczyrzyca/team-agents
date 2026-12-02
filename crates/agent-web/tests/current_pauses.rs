@@ -184,8 +184,12 @@ async fn a_paused_task_of_a_paused_account_names_the_account() -> Result<(), Box
         body.contains("<li data-pause=\"task\" data-name=\"task-20261130-100001-k3x9\">"),
         "{body}"
     );
-    assert!(body.contains("(ann-claude-1, team"), "{body}");
-    assert!(body.contains("account work paused until 2099-01-01"), "{body}");
+    let row = row_of(&body, "task-20261130-100001-k3x9")?;
+    assert!(row.contains("<a href=\"/task/task-20261130-100001-k3x9\">"), "{row}");
+    assert!(row.contains("(ann-claude-1, team "), "{row}");
+    assert!(row.contains("<a href=\"/team/team-20261130-100001-t1m1\">"), "{row}");
+    assert!(row.contains("paused, account work paused until 2099-01-01"), "{row}");
+    assert!(!row.contains("paused by the human"), "{row}");
     Ok(())
 }
 
