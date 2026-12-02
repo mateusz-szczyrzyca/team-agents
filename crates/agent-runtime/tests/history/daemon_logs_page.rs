@@ -103,7 +103,7 @@ fn rows() -> Vec<Row> {
             module: "agent::daemon",
             team: None,
             task: None,
-            message: "100x done",
+            message: "100x done e-c",
         },
         Row {
             id: 6,
@@ -175,7 +175,7 @@ fn a_percent_sign_or_an_underscore_in_the_text_is_a_literal() -> Result<(), Box<
     let (_dir, reader) = history(&rows())?;
 
     let percent = reader.daemon_logs_page(&query(MinLevel::All, Some("%"), None, 10))?;
-    let underscore = reader.daemon_logs_page(&query(MinLevel::All, Some("_"), None, 10))?;
+    let underscore = reader.daemon_logs_page(&query(MinLevel::All, Some("e_c"), None, 10))?;
 
     assert_eq!(ids(&percent), [4]);
     assert_eq!(ids(&underscore), [6]);
