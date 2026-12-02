@@ -493,15 +493,19 @@ The same block is available at `/fragment/current-teams` and declares `sse:state
 will start when the event stream is added. No daemon socket or file lock is used.
 
 Below the teams, the start page lists the current pauses under `Current pauses`: one row per account whose pause
-or hold has not ended, and one row per paused task of a team that is not closed. An account pause reads
+or hold has not ended, and one row per paused task (a member's or a reviewer's) of a team that is not closed. An
+account pause reads
 `account <name> paused until <time> (quota|rate limit)` and names the agents of the account, each linked to
 `/model/<name>`; a hold reads `account <name> held until <time> (hold_at <N>%)`. A paused task names its agent and
-team, and why it waits: its account's pause or hold, or `paused by the human`. The rows of tasks are newest first by
+team, and why it waits: `account <name> paused until <time>` while its account is paused or held, or `paused by the
+human`. The rows of tasks are newest first by
 the start of their last run; the rows of accounts have no start and come after them. With nothing paused the
 section says `Nothing is paused.`. The section refreshes on each state event, like the teams. A configuration that
-cannot be read is said above the rows, and the rows that need it are left out.
+cannot be read is said above the rows, with a short reason and without its path; the pauses and holds of the state
+are still listed, without the agents of the accounts and without `hold_at`, and a paused task says that its account
+is not known.
 
-Below the teams, the start page lists the current model actions: one row per running run, with its team, round,
+Below the pauses, the start page lists the current model actions: one row per running run, with its team, round,
 item, agent, role, the time and its newest tool call (`command`, `file edit`, `bus call` or `tool call`), and that
 call's result. Rows are newest first by that call's time, or by the run's start when it has made no call yet. The
 text of the call is cut to 120 characters with `…`. The result is the next step's error as `error: <text>`, `no error`
