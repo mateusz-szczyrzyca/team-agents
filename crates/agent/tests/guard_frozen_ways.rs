@@ -108,19 +108,10 @@ mod guard_frozen_ways {
         }
     }
 
-    /// A run of the fake `claude` on `commit-frozen-way <way>`, in the worktree of a task of a temporary home whose
-    /// checks name the test files `test_paths`; its plan has `For:` lines, and its hook is the real `agent`.
-    async fn trial(test_paths: &[&str], way: &str) -> Trial {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let home_path = root.join("home");
-        std::fs::create_dir(&home_path).unwrap();
-        let home = Home::new(&absolute(&home_path));
-        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../agent-runtime/tests/fixtures/run/fake-claude.sh");
-        let listed: Vec<String> = test_paths
-            .iter()
-            .map(|pattern| format!("\"{pattern}\""))
-            .collect();
+    /// The configuration of a trial's home: the fake `claude` of the fixtures as the CLI to run, the repository
+    /// `example` whose checks name its test files `test_paths`.
+    fn configuration(home: &Home, fake: &Path, test_paths: &[&str]) {
+        let listed: Vec<String> = test_paths.iter().map(|pattern| format!("\"{pattern}\"")).collect();
         std::fs::write(
             home.config_file(),
             format!(
@@ -131,6 +122,46 @@ mod guard_frozen_ways {
             ),
         )
         .unwrap();
+    }
+
+    /// The engine of a trial's run: the texts of the checkout, a clock that stands still, and `bin`, the directory of
+    /// the real `agent` that the run's hook asks.
+    async fn engine(home: &Home, fake: &Path, bin: &Path) -> RunEngine {
+        let store = Arc::new(StateStore::open(home.clone()).await.unwrap());
+        let config = Config::from_toml_str(&format!("[binaries]\nclaude = \"{}\"\n", fake.display())).unwrap();
+        let texts = HarnessPrompts::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
+            &Language::default(),
+        )
+        .await
+        .unwrap();
+        RunEngine::new(EngineParts {
+            store,
+            config: Arc::new(config),
+            texts: Arc::new(texts),
+            secrets: Arc::new(Secrets::default()),
+            supervisor: Supervisor::new(NonZeroUsize::MIN),
+            clock: SharedClock::new(FixedClock),
+            local_offset: time::UtcOffset::UTC,
+            timings: RunTimings {
+                poll: Duration::from_millis(20),
+                hang: Duration::from_secs(20),
+                stop_grace: Duration::from_secs(5),
+            },
+            agent_binary_dir: absolute(bin),
+        })
+    }
+
+    /// A run of the fake `claude` on `commit-frozen-way <way>`, in the worktree of a task of a temporary home whose
+    /// checks name the test files `test_paths`; its plan has `For:` lines, and its hook is the real `agent`.
+    async fn trial(test_paths: &[&str], way: &str) -> Trial {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let home_path = root.join("home");
+        std::fs::create_dir(&home_path).unwrap();
+        let home = Home::new(&absolute(&home_path));
+        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("../agent-runtime/tests/fixtures/run/fake-claude.sh");
+        configuration(&home, &fake, test_paths);
         std::os::unix::fs::symlink(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
             home_path.join("prompts"),
@@ -166,38 +197,12 @@ mod guard_frozen_ways {
             "Do it.\n\n1. Work\n[ ] 1.1 First\n    For: R1\n[ ] 1.2 Second\n    For: R1\n",
         )
         .unwrap();
-        std::fs::write(
-            worktree.join(".fake-scenario"),
-            format!("commit-frozen-way {way}"),
-        )
-        .unwrap();
+        std::fs::write(worktree.join(".fake-scenario"), format!("commit-frozen-way {way}")).unwrap();
         // The hook the run's git is given runs `agent guard-commit`, found on the `PATH` of the run: the real binary.
         let bin = root.join("bin");
         std::fs::create_dir(&bin).unwrap();
         std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_agent"), bin.join("agent")).unwrap();
-        let store = Arc::new(StateStore::open(home.clone()).await.unwrap());
-        let config = Config::from_toml_str(&format!("[binaries]\nclaude = \"{}\"\n", fake.display())).unwrap();
-        let texts = HarnessPrompts::load(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
-            &Language::default(),
-        )
-        .await
-        .unwrap();
-        let engine = RunEngine::new(EngineParts {
-            store,
-            config: Arc::new(config),
-            texts: Arc::new(texts),
-            secrets: Arc::new(Secrets::default()),
-            supervisor: Supervisor::new(NonZeroUsize::MIN),
-            clock: SharedClock::new(FixedClock),
-            local_offset: time::UtcOffset::UTC,
-            timings: RunTimings {
-                poll: Duration::from_millis(20),
-                hang: Duration::from_secs(20),
-                stop_grace: Duration::from_secs(5),
-            },
-            agent_binary_dir: absolute(&bin),
-        });
+        let engine = engine(&home, &fake, &bin).await;
         let session_id: SessionId = "0c4e9a52-7a11-4d0b-8f3e-5b2c6d1e9a07".parse().unwrap();
         let job = RunJob {
             task,
@@ -219,8 +224,8 @@ mod guard_frozen_ways {
         Trial {
             temp,
             worktree,
-            record,
             bin,
+            record,
         }
     }
 
