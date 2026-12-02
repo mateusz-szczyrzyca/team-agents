@@ -259,6 +259,7 @@ mod protocol_findings_maps {
                 | Reply::Round { .. }
                 | Reply::Task { .. }
                 | Reply::Applied { .. }
+                | Reply::ResumedOutsideRound { .. }
                 | Reply::Gate { .. }
                 | Reply::GateRecorded { .. }
                 | Reply::Subscribed { .. }

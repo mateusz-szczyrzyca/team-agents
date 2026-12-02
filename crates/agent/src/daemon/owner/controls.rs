@@ -180,7 +180,7 @@ impl Owner {
     }
 
     /// The status of `task`.
-    fn status_of(&self, task: &TaskId) -> Result<TaskStatus, OwnerError> {
+    pub(super) fn status_of(&self, task: &TaskId) -> Result<TaskStatus, OwnerError> {
         self.parts
             .state
             .find_task(task)
@@ -189,7 +189,7 @@ impl Owner {
     }
 
     /// Changes the status of `task`, which has no run going, to `next`.
-    fn move_task(
+    pub(super) fn move_task(
         &mut self,
         task: &TaskId,
         team: &TeamId,
@@ -229,7 +229,7 @@ impl Owner {
 
     /// What follows a task that changed its status without a run: its team is looked at, and a request a worker was to serve
     /// is answered when the worker is stopped.
-    fn after_move(&mut self, task: &TaskId, team: &TeamId, steer: Steer) -> Result<(), OwnerError> {
+    pub(super) fn after_move(&mut self, task: &TaskId, team: &TeamId, steer: Steer) -> Result<(), OwnerError> {
         if steer == Steer::Stop {
             let located = self.locate(task)?;
             self.after_run(task, &located, &RunEnd::Stopped, None)?;
@@ -459,9 +459,10 @@ impl Owner {
         let Ok(Reply::Applied { tasks }) = &reply else {
             return Ok(reply);
         };
+        let tasks = tasks.clone();
         // The rounds of the items the resumed tasks work on, per team: the other stopped items stay stopped.
         let mut scopes: Vec<(TeamId, Vec<ItemId>)> = Vec::new();
-        for task in tasks {
+        for task in &tasks {
             let found = self
                 .parts
                 .state
@@ -496,7 +497,11 @@ impl Owner {
                 self.publish_summary(now, &team);
             }
         }
-        Ok(reply)
+        let outside = self.stop_resumed_outside_rounds(&tasks).await?;
+        if outside.is_empty() {
+            return Ok(reply);
+        }
+        Ok(Ok(Reply::ResumedOutsideRound { tasks, outside }))
     }
 
     // ---- say ------------------------------------------------------------------------------------------------

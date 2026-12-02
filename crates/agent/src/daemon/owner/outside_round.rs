@@ -1,0 +1,214 @@
+//! Runs outside an open round: nothing runs that `agent status --running` does not show, so the run of a task that is
+//! in no open round is not started, and one that goes on is stopped, unless the task is its team's coordinator.
+//!
+//! What is decided is in `agent_core::decide::visible::run_permit`; this finds the facts it needs in the state, stops
+//! the run the way the human's stop does, and tells the log and the human.
+
+use agent_core::decide::visible::{RunPermit, RunRole, run_permit};
+use agent_core::ids::{RoundId, TaskId, TeamId};
+use agent_core::log::LogEvent;
+use agent_core::prompt::{HarnessPrompt, Variables};
+use agent_core::state::{Round, ShareState, Team, Timestamp};
+use agent_core::status::TaskStatus;
+
+use super::{Owner, OwnerError, round_state};
+use crate::daemon::control::{Steer, Step, decide};
+
+/// When a run was found outside an open round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum When {
+    /// The run was about to start: it never did.
+    Start,
+    /// The run was going.
+    Running,
+}
+
+impl When {
+    /// The value of the field `when` of the log event.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Running => "running",
+        }
+    }
+}
+
+/// Whether `task` of `team` is in an open round: a round of `rounds`, the ones its run works for, is open, or it holds
+/// a share of an item whose round is open.
+fn in_open_round(team: &Team, task: &TaskId, rounds: &[RoundId]) -> bool {
+    let open = |round: Option<&Round>| round.is_some_and(Round::is_open);
+    rounds.iter().any(|id| open(team.round(id)))
+        || team.shares().iter().any(|record| {
+            matches!(record.state(), ShareState::Given { task: holder, .. } if holder == task)
+                && open(team.round_of(record.id().item()))
+        })
+}
+
+impl Owner {
+    /// What the rule says of the run of `task`, which works or would work for `rounds`.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTask`] when the task is not in the state.
+    pub(super) fn run_permitted(&self, task: &TaskId, rounds: &[RoundId]) -> Result<RunPermit, OwnerError> {
+        let found = self
+            .parts
+            .state
+            .find_task(task)
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        let role = if found
+            .team
+            .crew()
+            .roster()
+            .first()
+            .is_some_and(|(_, member)| member.task() == task)
+        {
+            RunRole::Coordinator
+        } else {
+            RunRole::Other
+        };
+        let had_rounds = !rounds.is_empty() || found.member.runs().last().is_some_and(|run| !run.rounds().is_empty());
+        Ok(run_permit(role, !had_rounds || in_open_round(found.team, task, rounds)))
+    }
+
+    /// Stops the run of `task`, or the start of it, because it is in no open round (`rounds` are the ones it was to work
+    /// for): the task becomes `stopped` as the human's stop makes it, the log tells it, and the human is told once.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the task is not in the state or the state cannot be saved.
+    pub(super) async fn stop_outside_round(
+        &mut self,
+        task: &TaskId,
+        rounds: &[RoundId],
+        when: When,
+    ) -> Result<(), OwnerError> {
+        let located = self.locate(task)?;
+        let rounds_text = rounds.iter().map(RoundId::as_str).collect::<Vec<_>>().join(",");
+        {
+            let span = tracing::error_span!("task", team = %located.team, task = %task);
+            let _entered = span.enter();
+            tracing::info!(
+                event = LogEvent::RunOutsideRound.as_str(),
+                task = %task,
+                team = %located.team,
+                agent = %located.agent,
+                rounds = %rounds_text,
+                when = when.as_str(),
+                "a run outside an open round was stopped"
+            );
+        }
+        if self.outside_round_told.insert(task.clone()) {
+            self.tell_outside_round(task, &located.team, &located.agent, &rounds_text)
+                .await;
+        }
+        self.stop_the_run(task, &located.team).await
+    }
+
+    /// Moves `task` to `stopped` the way a stop of the human does: a task with no run at once, a task with a run by
+    /// stopping the run and waiting for its end.
+    async fn stop_the_run(&mut self, task: &TaskId, team: &TeamId) -> Result<(), OwnerError> {
+        let status = self.status_of(task)?;
+        let now = Timestamp::now(&self.parts.clock)?;
+        let mut events = Vec::new();
+        let mut halted = Vec::new();
+        match decide(Steer::Stop, status) {
+            Step::Move(next) => self.move_task(task, team, Steer::Stop, next, &mut events)?,
+            Step::Halt(halt) => {
+                self.halt(task, halt);
+                halted.push(task.clone());
+            }
+            Step::Skip(_) => return Ok(()),
+        }
+        self.parts.state.record_activities(Timestamp::now(&self.parts.clock)?);
+        self.save().await?;
+        for event in events {
+            self.publish(now, event);
+        }
+        self.publish_summary(now, team);
+        self.settle_halted(&halted).await?;
+        self.after_move(task, team, Steer::Stop)
+    }
+
+    /// Tells the human that the run of `task` was stopped; a notice that cannot be made is logged and dropped.
+    async fn tell_outside_round(&mut self, task: &TaskId, team: &TeamId, agent: &str, rounds: &str) {
+        let rendered = Variables::new()
+            .with("task", task.to_string())
+            .and_then(|values| values.with("team", team.to_string()))
+            .and_then(|values| values.with("agent", agent))
+            .and_then(|values| values.with("rounds", rounds))
+            .map_err(|error| error.to_string())
+            .and_then(|values| {
+                self.parts
+                    .texts
+                    .render(HarnessPrompt::NoticeRunOutsideRound, &values)
+                    .map_err(|error| error.to_string())
+            });
+        match rendered {
+            Ok(text) => {
+                let (title, body) = text.split_once('\n').unwrap_or((text.as_str(), ""));
+                self.deliver(title, body, "run outside a round notice").await;
+            }
+            Err(error) => tracing::warn!(
+                event = LogEvent::NotificationFailed.as_str(),
+                task = %task,
+                error = %error,
+                "cannot render the notice of a run outside an open round"
+            ),
+        }
+    }
+
+    /// Stops again the tasks of `resumed`, which a resume has just queued, that the human was told were stopped outside
+    /// an open round and still are in no open round, as their start would; the answer to the human names them. Any other
+    /// resumed task is left to its start, which looks at the rounds once the team's own look has settled them.
+    ///
+    /// # Errors
+    /// [`OwnerError`] as [`Owner::stop_outside_round`].
+    pub(super) async fn stop_resumed_outside_rounds(&mut self, resumed: &[TaskId]) -> Result<Vec<TaskId>, OwnerError> {
+        let mut outside = Vec::new();
+        for task in resumed {
+            if !self.outside_round_told.contains(task) || self.status_of(task)? != TaskStatus::Queued {
+                continue;
+            }
+            let rounds = round_state::rounds_for(&self.parts.state, task, None)?;
+            if self.run_permitted(task, &rounds)? == RunPermit::OutsideRound {
+                self.stop_outside_round(task, &rounds, When::Start).await?;
+                outside.push(task.clone());
+            }
+        }
+        Ok(outside)
+    }
+
+    /// Stops every run of `team` whose task is in no open round and is not the coordinator.
+    ///
+    /// # Errors
+    /// [`OwnerError`] as [`Owner::stop_outside_round`].
+    pub(super) async fn stop_runs_outside_rounds(&mut self, team: &TeamId) -> Result<(), OwnerError> {
+        let going: Vec<(TaskId, Vec<RoundId>)> = self.parts.state.team(team).map_or_else(Vec::new, |found| {
+            found
+                .crew()
+                .roster()
+                .into_iter()
+                .map(|(_, member)| member)
+                .chain(found.reviewers())
+                .filter(|member| member.status() == TaskStatus::Running)
+                .filter_map(|member| {
+                    member
+                        .current_run()
+                        .map(|run| (member.task().clone(), run.rounds().to_vec()))
+                })
+                .collect()
+        });
+        for (task, rounds) in going {
+            // A run that is not this owner's, or that is being stopped already, is not stopped again.
+            if !self.in_flight.contains(&task) || self.halts.contains_key(&task) {
+                continue;
+            }
+            if self.run_permitted(&task, &rounds)? == RunPermit::OutsideRound {
+                self.stop_outside_round(&task, &rounds, When::Running).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests;
