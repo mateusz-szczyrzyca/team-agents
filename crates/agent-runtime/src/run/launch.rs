@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::cli::{OutputParser, RunMode, RunRequest};
-use agent_core::config::{AbsolutePath, AccountName, EnvName, EnvValue, Secret};
-use agent_core::log::LogEvent;
+use agent_core::config::{AbsolutePath, AccountName, CommitGuard, EnvName, EnvValue, RepoName, Secret};
+use agent_core::log::{GuardOff, LogEvent};
 use agent_core::prompt::{HarnessPrompt, Variables};
 
 use super::{EngineParts, ExcludeCause, MAX_PROMPT_ARGUMENT_BYTES, RunError, RunJob};
@@ -149,6 +149,75 @@ async fn write_file(path: &Path, content: &str) -> Result<(), RunError> {
     tokio::fs::write(path, content).await.map_err(lay_down)
 }
 
+/// Logs `commit_guard_off` once and writes the reason to `<run_dir>/commit-guard-off` when the guard of
+/// this run is not working. A run outside a task worktree logs nothing.
+async fn record_guard_off(parts: &EngineParts, job: &RunJob, no_hooks: bool, _run_dir: &Path) {
+    let home = parts.store.home();
+    let Some((repo_name, _task)) = home.worktree_of(job.working_dir.as_path()) else {
+        return;
+    };
+    let reason = guard_off_reason(parts, &repo_name, no_hooks);
+    let Some(reason) = reason else {
+        return;
+    };
+    let detail = guard_off_detail(reason, parts, &repo_name);
+    tracing::warn!(
+        event = LogEvent::CommitGuardOff.as_str(),
+        task = %job.task,
+        run = %job.run,
+        reason = reason.as_str(),
+        detail = detail,
+        "the commit guard of this run is not working"
+    );
+    let note = if detail.is_empty() {
+        format!("{}\n", reason.as_str())
+    } else {
+        format!("{}\n{}\n", reason.as_str(), detail)
+    };
+    // The run directory exists at this point: the prompt or the files were already written.
+    if let Err(error) = tokio::fs::write(home.commit_guard_off_file(&job.task, &job.run), &note).await {
+        tracing::warn!(
+            event = LogEvent::GitCallFailed.as_str(),
+            task = %job.task,
+            run = %job.run,
+            error = %error_chain(&error),
+            "cannot write the commit-guard-off note"
+        );
+    }
+}
+
+/// Whether the commit guard of this run is not working, and why. Returns `None` when the guard is
+/// working (the configuration says it should be on, the binary exists and the hooks were installed).
+fn guard_off_reason(parts: &EngineParts, repo_name: &RepoName, no_hooks: bool) -> Option<GuardOff> {
+    if let Some(repo) = parts.config.repo(repo_name)
+        && repo.commit_guard == CommitGuard::Disabled
+    {
+        return Some(GuardOff::Disabled);
+    }
+    let agent = parts.agent_binary_dir.as_path().join(AGENT_PROGRAM);
+    if !agent.is_file() {
+        return Some(GuardOff::NoBinary);
+    }
+    // The is_file check above catches regular files; an executable check for the execute permission
+    // is done by the hooks themselves at commit time.
+    if no_hooks {
+        return Some(GuardOff::NoHooks);
+    }
+    None
+}
+
+/// A detail for the `commit_guard_off` log: the path of the missing binary for `NoBinary`, or an
+/// empty string.
+fn guard_off_detail(reason: GuardOff, parts: &EngineParts, _repo_name: &RepoName) -> String {
+    match reason {
+        GuardOff::Disabled | GuardOff::NoHooks => String::new(),
+        GuardOff::NoBinary => {
+            let agent = parts.agent_binary_dir.as_path().join(AGENT_PROGRAM);
+            agent.display().to_string()
+        }
+    }
+}
+
 /// Makes `job` ready: the prompt, the adapter's run, its files, what it keeps out of git, its process.
 pub(super) async fn prepare(
     parts: &EngineParts,
@@ -189,6 +258,7 @@ pub(super) async fn prepare(
             source,
         })?;
     let hooks = guard_hooks(parts, job, &run_dir).await;
+    record_guard_off(parts, job, hooks.is_none(), &run_dir).await;
     let account = account.map(|name| account_variables(parts, name)).transpose()?;
     let mut env = base_agent_environment(
         &parts.secrets,
