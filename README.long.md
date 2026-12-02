@@ -445,8 +445,11 @@ The other lists arrive in later items, and so do live views.
 
 The bus logs page (`/bus-logs`) lists the messages of the bus of every team that is not closed, and the agentbus log records (`logs/agentbus.jsonl`), newest first, 200 a page with `?page=<n>` for the older ones. A message is listed under its team; a team filter (`?team=<id>`) keeps only one team, and a log record of no team is listed only without a filter. The page reads `bus/messages.jsonl` and the log copy-read, without the bus lock and without writing. Times are shown in the machine's zone; a team links to `/team/<id>` and a member of the team to `/model/<name>`. Only the last 8 MiB of each file is read, so the page stays fast as the files grow; older entries are not reachable. A file that cannot be read, or a line that cannot be decoded, is one error line above the lists; the page itself still answers 200.
 
-The info page (`/info`) shows the versions of the crates of this build (`agent-web`, `agent-core`, `agent-runtime`). The
-daemon's version is not shown: the daemon writes it to neither `state.json` nor `history.db`. Below them is every
+The info page (`/info`) shows the versions of the four crates of this build (`agent-web`, `agent-core`, `agent-runtime`
+and `agent`; the version of `agent` is read from its manifest when the dashboard is built). The version of the running
+daemon is not shown: the daemon writes it to neither `state.json` nor `history.db`. A repository whose branches git
+cannot list is one line in its entry, and the other repositories are still shown; all repositories are asked of GitHub
+at the same time. Below them is every
 repository whose worktrees are in `worktrees/`, one entry per directory there: its path, the size of its `.git`
 directory (measured in the background at most every five minutes, `measuring` until the first measurement is there) and
 its local branches, the newest last commit first. For each repository the page asks GitHub, with the token of

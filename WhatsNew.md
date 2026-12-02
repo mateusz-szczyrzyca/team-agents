@@ -9,10 +9,10 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-runtime 0.161.0 · agent-web 0.118.0 — 02.12.2026 — PR #pending
+## agent-runtime 0.161.0 · agent-web 0.118.0 — 02.12.2026 — PR #510
 
 ### New features
-- [agent-web] The dashboard has a page `/info`: the versions of this build's crates, every repository whose worktrees are on disk with its path, the size of its `.git` directory and its local branches, newest first, and what GitHub says of it: its remote branches and open pull requests. GitHub is asked once a minute per repository; a missing token or a GitHub that does not answer is one line on the page, and the page still answers 200. The daemon's version is not shown: the daemon writes it to neither the state nor the history.
+- [agent-web] The dashboard has a page `/info`: the versions of this build's four crates (`agent-web`, `agent-core`, `agent-runtime` and `agent`, the last read from its manifest when the dashboard is built; the version of the running daemon is not shown, since the daemon writes it nowhere the dashboard reads), every repository whose worktrees are on disk with its path, the size of its `.git` directory and its local branches, newest first, and what GitHub says of it: its remote branches and open pull requests. GitHub is asked once a minute per repository; a missing token or a GitHub that does not answer is one line on the page, and the page still answers 200. The daemon's version is not shown: the daemon writes it to neither the state nor the history.
 - [agent-runtime] The GitHub client lists the open pull requests and the branches of a repository, every page of each.
 
 ## agent-web 0.117.0 — 01.12.2026 — PR #507
@@ -21,7 +21,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent-web] The dashboard has a page `/instances`: this host's name, uptime, load, CPU use (from two readings one second apart, taken by a background task), memory and swap, the size of `AGENTS_HOME` and every mounted file system that is not virtual (the desktop's `fuse.portal` and file systems with no blocks are left out), with its size, use and free space. The size of `AGENTS_HOME` is measured in the background and cached for five minutes; the page says `measuring` until the first measurement is there.
 
 ### Bug fixes
-- [agent-web] `agent-web` now stops on SIGTERM or SIGINT after it has answered the requests in flight, instead of being cut in the middle of an answer.
+- [agent-web] `agent-web` now stops on SIGTERM or SIGINT after it has answered the requests in flight, and the CPU sampler of the `/instances` page starts with the server and is waited for at that stop, so a failure of the sampler is reported instead of lost.
 
 ## agent-web 0.116.0 — 01.12.2026 — PR #502
 
