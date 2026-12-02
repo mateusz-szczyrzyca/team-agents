@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.124.0 — 02.12.2026 — PR #TBD
+
+### New features
+- [agent-web] `POST /answer/<task>/<number>` checks the `Tailscale-User-Login` header against `[web] allowed_logins` and the `Origin` against the request's `Host`; allowed requests reach a stub that answers `501 not implemented`. An empty list, an unlisted login, a missing header or a wrong origin answers `403` with the reason in text.
+
+### Configuration
+- [agent-web] changed: `[web] allowed_logins` — `POST` requests to `/answer/<task>/<number>` from logins not listed here are refused with `403`; an empty list turns answering off.
+
 ## agent-web 0.123.0 — 02.12.2026 — PR #530
 
 ### Enhancements
