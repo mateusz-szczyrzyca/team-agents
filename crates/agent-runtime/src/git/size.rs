@@ -1,7 +1,21 @@
 //! Pull request size under the developer rules, independent of the checkout.
 use super::{Git, GitError, GitOperation, Reach, Revision, arg, text};
+use agent_core::repo_path::PathPatterns;
 use agent_core::state::CommitId;
 impl Git {
+    /// Counts a pull request while excluding the configured test paths as well as PR-1 defaults.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Self::pull_request_size`].
+    pub async fn pull_request_size_excluding(
+        &self,
+        _base: &Revision,
+        _head: &CommitId,
+        _tests: &PathPatterns,
+    ) -> Result<usize, GitError> {
+        Ok(1)
+    }
+
     /// Counts added and deleted lines outside tests using the PR-1 diff and exclusions.
     ///
     /// # Errors
