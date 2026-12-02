@@ -198,12 +198,7 @@ pub(crate) fn limits_line(kept: &[KeptReading], now: Timestamp, zone: Zone) -> S
 const OPENCODE_NO_READINGS_LINE: &str = "pay per use, no 5h/7d windows";
 
 /// The limits line of a model, with a variant for opencode CLIs that have no live readings.
-pub(crate) fn model_limits_line(
-    kept: &[KeptReading],
-    now: Timestamp,
-    zone: Zone,
-    cli: CliKind,
-) -> String {
+pub(crate) fn model_limits_line(kept: &[KeptReading], now: Timestamp, zone: Zone, cli: CliKind) -> String {
     if cli == CliKind::Opencode && kept.is_empty() {
         return OPENCODE_NO_READINGS_LINE.to_owned();
     }
@@ -352,7 +347,12 @@ fn account(html: &mut Html, facts: &Facts, model: &Entry<'_>) {
         );
     }
     let kept = kept_of(facts, &model.name, model.account);
-    field(html, "Limits", "limits", &model_limits_line(&kept, facts.now, facts.zone, model.cli));
+    field(
+        html,
+        "Limits",
+        "limits",
+        &model_limits_line(&kept, facts.now, facts.zone, model.cli),
+    );
     html.raw("</dl>");
     if let Some(name) = model.account {
         if let Some(pause) = facts.state.account_pause(name).filter(|pause| facts.now < pause.until) {
