@@ -13,6 +13,7 @@ mod facts;
 mod html;
 mod info;
 mod instances;
+mod live;
 mod models;
 mod questions;
 mod rounds;

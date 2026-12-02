@@ -153,8 +153,16 @@ pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::inst
     let worktree_sizes = Arc::new(worktrees::SizeCache::default());
     let host_fragment = Arc::clone(&host);
     let info_cache = Arc::new(info::Cache::default());
+    let hub = Arc::new(crate::live::Hub::start(&home));
     Router::new()
         .route("/", get(current_teams_page))
+        .route(
+            "/events",
+            get(move || {
+                let hub = Arc::clone(&hub);
+                async move { crate::live::events_response(&hub) }
+            }),
+        )
         .route("/fragment/current-teams", get(current_teams_fragment))
         .route("/fragment/current-actions", get(current_actions_fragment))
         .route("/static/{file}", get(async |path| static_file(path)))
