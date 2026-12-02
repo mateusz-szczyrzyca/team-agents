@@ -13,6 +13,7 @@ use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::state::{Round, ShareState, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::outside_round_notice::{self as notice, Record};
+use agent_runtime::process::error_chain;
 
 use super::{Owner, OwnerError, round_state};
 use crate::daemon::control::{Steer, Step, decide};
@@ -194,6 +195,17 @@ impl Owner {
     ) -> Result<(), OwnerError> {
         let located = self.locate(task)?;
         self.stop_the_run(task, &located.team).await?;
+        self.record_outside_round_stop(task, rounds, when).await
+    }
+
+    /// Records a completed stop and claims its notice; stopping is separate so damaged notices cannot keep runs alive.
+    async fn record_outside_round_stop(
+        &mut self,
+        task: &TaskId,
+        rounds: &[RoundId],
+        when: When,
+    ) -> Result<(), OwnerError> {
+        let located = self.locate(task)?;
         let rounds_text = rounds.iter().map(RoundId::as_str).collect::<Vec<_>>().join(",");
         {
             let span = tracing::error_span!("task", team = %located.team, task = %task);
@@ -317,16 +329,35 @@ impl Owner {
                 })
                 .collect()
         });
+        let mut stopped = Vec::new();
         for (task, rounds) in going {
             // A run that is not this owner's, or that is being stopped already, is not stopped again.
             if !self.in_flight.contains(&task) || self.halts.contains_key(&task) {
                 continue;
             }
             if self.run_permit_of(&task, &rounds).await? == RunPermit::OutsideRound {
-                self.stop_outside_round(&task, &rounds, When::Running).await?;
+                self.stop_the_run(&task, team).await?;
+                stopped.push((task, rounds));
             }
         }
-        Ok(())
+        // Finish every stop before notice I/O, and still report later stops if an earlier notice is damaged.
+        let mut failure = None;
+        for (task, rounds) in stopped {
+            if let Err(error) = self.record_outside_round_stop(&task, &rounds, When::Running).await {
+                if failure.is_none() {
+                    failure = Some(error);
+                } else {
+                    // The first error is returned; subsequent failures must remain visible as well.
+                    tracing::warn!(
+                        event = LogEvent::NotificationFailed.as_str(),
+                        task = %task,
+                        error = %error_chain(&error),
+                        "another outside-round stop notice could not be recorded"
+                    );
+                }
+            }
+        }
+        failure.map_or(Ok(()), Err)
     }
 }
 
