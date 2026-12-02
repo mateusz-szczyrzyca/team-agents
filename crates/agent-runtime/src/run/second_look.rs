@@ -65,7 +65,7 @@ pub(super) async fn record_bypassed(parts: &EngineParts, job: &RunJob, from: &Co
                 event = LogEvent::GitCallFailed.as_str(),
                 task = %job.task,
                 run = %job.run,
-                error = %error,
+                error = %error_chain(&error),
                 "the commits of the run could not be judged again"
             );
             return;
@@ -122,11 +122,11 @@ async fn run_commits(
 #[derive(Debug, thiserror::Error)]
 enum SecondLookError {
     /// Git could not say where the run ended.
-    #[error("cannot read where the run ended: {}", error_chain(.0))]
-    Head(GitError),
+    #[error("cannot read where the run ended")]
+    Head(#[source] GitError),
     /// The commits could not be read or judged.
-    #[error("cannot judge the commits of the run: {}", error_chain(.0))]
-    Judge(crate::commit_guard::GuardError),
+    #[error("cannot judge the commits of the run")]
+    Judge(#[source] crate::commit_guard::GuardError),
 }
 
 /// The paths of `paths`, separated by a space.
