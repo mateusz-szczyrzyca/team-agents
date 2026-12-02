@@ -13,7 +13,7 @@ use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use notify::Watcher;
 use tokio::io::{AsyncWriteExt, DuplexStream};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
 
@@ -64,6 +64,8 @@ pub(crate) enum WatchError {
 pub(crate) struct Hub {
     /// Carries one message per change of the state file; each stream holds a receiver of its own.
     changes: broadcast::Sender<()>,
+    /// Set to `true` when the server stops: every stream then ends. A stream reads it through its own receiver.
+    stop: watch::Sender<bool>,
     /// The system's watcher. It must live as long as the hub: dropping it stops the watch. `None` when it could not
     /// be started; the streams then send only the ticks.
     _watcher: Option<notify::RecommendedWatcher>,
@@ -85,6 +87,7 @@ impl Hub {
         };
         Self {
             changes,
+            stop: watch::channel(false).0,
             _watcher: watcher,
         }
     }
@@ -93,12 +96,9 @@ impl Hub {
 impl Hub {
     /// Ends the open event streams: each one finishes its body at its next frame, and a stream opened later ends at
     /// once. Called when the server stops, so that the graceful shutdown does not wait for the browsers.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the server calls it when it stops; wired in the next commit")
-    )]
     pub(crate) fn stop(&self) {
-        std::hint::black_box(self);
+        // The return value is the previous flag, which nobody needs: a second stop changes nothing.
+        self.stop.send_replace(true);
     }
 }
 
@@ -152,7 +152,7 @@ mod tests;
 /// The answer of `GET /events`: a `text/event-stream` body fed by a task of its own, which ends when the client goes.
 pub(crate) fn events_response(hub: &Hub) -> Response {
     let (writer, reader) = tokio::io::duplex(PIPE_CAPACITY);
-    tokio::spawn(feed(hub.changes.subscribe(), writer));
+    tokio::spawn(feed(hub.changes.subscribe(), hub.stop.subscribe(), writer));
     (
         [
             (header::CONTENT_TYPE, "text/event-stream"),
@@ -167,11 +167,17 @@ pub(crate) fn events_response(hub: &Hub) -> Response {
 ///
 /// A lagged subscription is answered with one `state` frame, since the page reloads its lists anyway. The task ends
 /// when a write fails: the response was dropped, so the client has disconnected.
-async fn feed(mut changes: broadcast::Receiver<()>, mut writer: DuplexStream) {
+async fn feed(mut changes: broadcast::Receiver<()>, mut stop: watch::Receiver<bool>, mut writer: DuplexStream) {
     let mut tick = tokio::time::interval_at(Instant::now() + TICK, TICK);
     let mut keep_alive = tokio::time::interval_at(Instant::now() + KEEP_ALIVE, KEEP_ALIVE);
     loop {
+        // A stream opened after the stop sees the flag before it waits for anything.
+        if *stop.borrow() {
+            return;
+        }
         let frame = tokio::select! {
+            // The hub stopped, or was dropped with the router: either way no more frames are wanted.
+            _ = stop.changed() => return,
             change = changes.recv() => match change {
                 Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => STATE_FRAME,
                 // The hub is gone: the process is shutting down and no change will come.

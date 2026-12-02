@@ -95,8 +95,14 @@ pub(crate) async fn serve_until(
         .await
         .map_err(|source| ServeError::Bind { address, source })?;
     let readings = Arc::new(crate::instances::Readings::default());
-    let router = router_with_readings(home.clone(), machine_zone(), Arc::clone(&readings));
-    let served = axum::serve(listener, router).with_graceful_shutdown(shutdown).await;
+    let hub = Arc::new(crate::live::Hub::start(home));
+    let router = router_with_hub(home.clone(), machine_zone(), Arc::clone(&readings), Arc::clone(&hub));
+    // The open event streams never end by themselves: they are stopped before the graceful shutdown waits for them.
+    let stop_streams = async move {
+        shutdown.await;
+        hub.stop();
+    };
+    let served = axum::serve(listener, router).with_graceful_shutdown(stop_streams).await;
     let stopped = readings.stop().await;
     // The listener failure is what ended the server, so it is the one reported; a sampler failure found while
     // stopping is reported when the listener ended without one.
@@ -147,13 +153,24 @@ pub fn router_for(home: Home, zone: Zone) -> Router {
 
 /// The routes of [`router_for`], with the readings of the instances page given by the caller.
 pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::instances::Readings>) -> Router {
+    let hub = Arc::new(crate::live::Hub::start(&home));
+    router_with_hub(home, zone, host, hub)
+}
+
+/// The routes of [`router_with_readings`], with the hub of the event streams given by the caller, so that the caller
+/// can stop the streams when the server stops.
+fn router_with_hub(
+    home: Home,
+    zone: Zone,
+    host: Arc<crate::instances::Readings>,
+    hub: Arc<crate::live::Hub>,
+) -> Router {
     // The CPU sampler starts with the router when a runtime is running; otherwise the first request to the page
     // starts it.
     host.ensure_sampler();
     let worktree_sizes = Arc::new(worktrees::SizeCache::default());
     let host_fragment = Arc::clone(&host);
     let info_cache = Arc::new(info::Cache::default());
-    let hub = Arc::new(crate::live::Hub::start(&home));
     Router::new()
         .route("/", get(current_teams_page))
         .route(
