@@ -12,8 +12,8 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ## agent 0.208.0 · agent-core 0.197.0 · agent-runtime 0.163.0 — 02.12.2026 — PR #TBD
 
 ### New features
-- [agent] [agent-core] [agent-runtime] Nothing runs that `agent status --running` does not show: the daemon starts no run of a task that is in no open round, and stops one that goes on after its round closed. The coordinator is the exception. The task becomes `stopped`, its work stays on its branch, you get one notification, and the log has one `run_outside_round` record with the task, team, agent, rounds and `start` or `running`.
-- [agent] [agent-core] `agent resume` of a task that was stopped for having no open round stops it again at once and says so: `task task-20261125-011514-t9vs has no open round: it was stopped again`. The daemon answers this resume with a new reply kind, `resumed_outside_round`; every other resume is answered as before.
+- [agent] [agent-core] [agent-runtime] Nothing runs that `agent status --running` does not show: the daemon starts no run of a task that is in no open round, and stops one that goes on after its round closed. The coordinator may run to plan rounds; teams with no round history keep their earlier behavior, and investigators inherit their requester’s eligibility. The task becomes `stopped`, its work stays on its branch, you get one notification, and the log has one `run_outside_round` record with the task, team, agent, rounds and `start` or `running`.
+- [agent] [agent-core] `agent resume` of a task that was stopped for having no open round stops it again at once and says so: `task task-20261125-011514-t9vs has no open round: it was stopped again`. The extra reply is negotiated before the command is sent; older clients keep the usual reply. Notice suppression survives daemon restarts and resets only after an actual run inside an open round.
 
 ## agent 0.207.0 — 02.12.2026 — PR #519
 
