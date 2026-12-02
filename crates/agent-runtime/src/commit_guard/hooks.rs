@@ -98,21 +98,36 @@ fn chain(name: &str, common_dir: &str, original: &str) -> String {
     )
 }
 
+/// The name of the file, beside a run's hooks directory, that every call of its `commit-msg` hook appends one line to:
+/// `guard <status>`, `skipped other-repo` or `skipped no-agent`.
+const CALLS_FILE: &str = "commit-guard-calls";
+
 /// The text of the hook `name`: it runs the repository's own hook of that name, and `commit-msg` asks `agent` first, for
-/// the repository it was made for only.
+/// the repository it was made for only, writing what came of every call of it to [`CALLS_FILE`] beside the hooks.
 fn hook_text(name: &str, agent: &Path, common_dir: &Path, original: &Path) -> Result<String, HooksError> {
     let (common_dir, original) = (quoted(common_dir)?, quoted(original)?);
     let guard = if name == COMMIT_MSG {
         let agent = quoted(agent)?;
         // Only the refusal of the guard (its status) stops the commit: a program that is missing or fails in another way
-        // is a fault of the harness, and the checks before the review look at the commit again.
+        // is a fault of the harness, and the checks before the review look at the commit again. The line goes into the
+        // run's record either way, so a commit nobody could judge is seen afterwards: a record that cannot be written
+        // never stands between the guard and the commit (`|| :`), because the answer must reach the commit even when
+        // there is nowhere to write it.
         format!(
             "agent={agent}\n\
              here=$({PLAIN_GIT} git rev-parse --path-format=absolute --git-common-dir)\n\
-             if [ \"$here\" = {common_dir} ] && [ -x \"$agent\" ]; then\n\
+             code=0\n\
+             if [ \"$here\" != {common_dir} ]; then\n\
+             \tline='skipped other-repo'\n\
+             elif [ ! -x \"$agent\" ]; then\n\
+             \tline='skipped no-agent'\n\
+             else\n\
              \t\"$agent\" guard-commit \"$1\"\n\
-             \tif [ \"$?\" -eq {REFUSED} ]; then exit {REFUSED}; fi\n\
-             fi\n"
+             \tcode=$?\n\
+             \tline=\"guard $code\"\n\
+             fi\n\
+             printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/../{CALLS_FILE}\" 2>/dev/null || :\n\
+             if [ \"$code\" -eq {REFUSED} ]; then exit {REFUSED}; fi\n"
         )
     } else {
         String::new()
