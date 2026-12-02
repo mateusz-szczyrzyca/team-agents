@@ -1,4 +1,4 @@
-//! A history written before version 48 keeps its log rows and admits the event of a run stopped outside an open round
+//! A history written before version 49 keeps its log rows and admits the events commit_guard_off and commit_guard_bypassed
 //! once upgraded.
 
 use agent_runtime::history::schema::MIGRATIONS;
@@ -35,7 +35,7 @@ fn version_47_history_keeps_logs_and_accepts_run_outside_round_after_upgrade() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 48);
+    assert_eq!(version, 49);
     let inserted = connection.execute(
         "INSERT INTO daemon_logs VALUES (2, '2026-04-13T09:00:01Z', '2026-04-13T09:00:01Z', 'info', \
          'agent::daemon', 'run_outside_round', NULL, NULL, NULL, 'a run outside a round', '{}', 1, '');",

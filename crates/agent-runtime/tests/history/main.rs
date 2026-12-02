@@ -122,6 +122,8 @@ mod itemless_work;
 #[cfg(test)]
 mod outside_round;
 #[cfg(test)]
+mod commit_guard_events;
+#[cfg(test)]
 mod plan_unreadable;
 #[cfg(test)]
 mod share_events;
