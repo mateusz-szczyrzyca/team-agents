@@ -264,14 +264,13 @@ fn render_row(html: &mut Html, row: &ActionRow, zone: Zone, now: Option<Timestam
     link(html, &format!("/model/{}", start.agent.name), &start.agent.name);
     html.text(", ").text(&start.role.to_string()).text(", ");
     let starting: Markup;
-    let (at, text, result) = match &row.last {
-        Some(last) => (last.at, &last.text, Some(last.result.as_str())),
-        None => {
-            let mut s = Html::new();
-            s.text(STARTING);
-            starting = s.finish();
-            (start.at, &starting, None)
-        }
+    let (at, text, result) = if let Some(last) = &row.last {
+        (last.at, &last.text, Some(last.result.as_str()))
+    } else {
+        let mut s = Html::new();
+        s.text(STARTING);
+        starting = s.finish();
+        (start.at, &starting, None)
     };
     link(html, &format!("/task/{task}#actions"), &shown(zone, at, now));
     html.text(" ").raw("<span data-last>").trusted(text).raw("</span>");
