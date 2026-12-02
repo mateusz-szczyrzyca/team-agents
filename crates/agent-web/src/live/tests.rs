@@ -221,3 +221,45 @@ fn the_warning_of_a_watcher_that_cannot_start_names_the_systems_reason() {
     let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
     assert!(text.contains("No path was found"), "{text}");
 }
+
+/// A subscriber that writes into the returned buffer, for the current thread until the guard is dropped.
+fn capture_logs() -> (Captured, tracing::subscriber::DefaultGuard) {
+    let captured = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer({
+            let captured = captured.clone();
+            move || captured.clone()
+        })
+        .with_ansi(false)
+        .finish();
+    (captured, tracing::subscriber::set_default(subscriber))
+}
+
+#[tokio::test]
+async fn join_feeds_reports_a_feed_task_that_panicked() {
+    let (captured, _guard) = capture_logs();
+    let (_directory, home) = home();
+    let hub = Hub::start(&home);
+    hub.feeds().spawn(async { panic!("a feed that failed") });
+
+    hub.join_feeds().await;
+
+    let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("ERROR"), "{text}");
+    assert!(text.contains("an event stream task failed"), "{text}");
+}
+
+#[tokio::test]
+async fn a_new_stream_reports_a_feed_task_that_panicked_since_the_last_one() {
+    let (captured, _guard) = capture_logs();
+    let (_directory, home) = home();
+    let hub = Hub::start(&home);
+    hub.feeds().spawn(async { panic!("a feed that failed") });
+    // The test's runtime runs one thread: the spawned task has ended when the test resumes after a yield.
+    tokio::task::yield_now().await;
+
+    let _open = events_response(&hub);
+
+    let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("an event stream task failed"), "{text}");
+}
