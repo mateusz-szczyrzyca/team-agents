@@ -514,7 +514,7 @@ async fn a_member_with_no_run_in_a_team_whose_rounds_are_all_closed_is_stopped_o
     owner.start_queued().await.unwrap();
 
     assert_eq!(status(&owner, 2), TaskStatus::Stopped);
-    assert!(owner.parts.state.find_task(&task(2)).unwrap().member.runs().is_empty());
+    assert_eq!(owner.parts.state.find_task(&task(2)).unwrap().member.runs(), &[]);
     let records = events.named("run_outside_round");
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(records[0]["when"], "start");

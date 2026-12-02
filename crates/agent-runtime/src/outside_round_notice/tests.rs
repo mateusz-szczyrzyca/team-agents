@@ -1,3 +1,5 @@
+use std::os::unix::fs::PermissionsExt;
+
 //! Task-local notification bookkeeping, including old installations and broken files.
 use super::*;
 
@@ -28,7 +30,6 @@ async fn a_pending_rearm_and_the_previous_claim_survive_an_atomic_replace() {
     };
     write(dir.path(), &rearmed).await.unwrap();
     assert_eq!(read(dir.path()).await.unwrap(), Some(rearmed));
-    use std::os::unix::fs::PermissionsExt;
     assert_eq!(
         std::fs::metadata(dir.path().join("outside-round-notice.json"))
             .unwrap()
