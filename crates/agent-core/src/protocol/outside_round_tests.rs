@@ -34,7 +34,7 @@ fn older_formats_project_outside_round_resume_to_applied() {
 
 #[test]
 fn protocol_twelve_carries_the_outside_round_reply() {
-    let request = r#"{"protocol":12,"id":1,"client":"cli","command":{"kind":"status"}}"#;
+    let request = r#"{"protocol":12,"id":1,"client":{"kind":"cli"},"request":{"command":"status","target":null}}"#;
     let (_, format) = Request::from_line_negotiated(request).unwrap();
     let line = response().to_line_for(format).unwrap();
     assert!(line.contains("resumed_outside_round"));
