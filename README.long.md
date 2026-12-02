@@ -1391,6 +1391,19 @@ without a merge is not `done`. In `agent status --running`, an item whose every 
 `agent status` ends the line of a task that runs with `last activity YYYY-MM-DD HH:MM:SS`: the local time the output of its run last
 changed (the file `tasks/<task>/runs/<run>/out.jsonl`), which is how to tell a task that works from one that hangs. Every time `agent status` prints is in the zone of this machine, as `agent log` writes it, without the offset after it; `agent status --json` stays in UTC.
 
+`agent status <task>` also tells when the commit guard did not hold in the task's newest run, after its `context:` line, and
+only then. A run that started without a working guard leaves the note `commit-guard-off` in its run directory (the reason
+is `disabled`, `no_binary` or `no_hooks`, with a path or an error as detail); a commit that got past the guard is listed in
+`commit-guard-bypassed`, as `<short sha> <path>`:
+
+```text
+context: first 21000 tokens, last 48000 tokens (last run)
+commit guard: off in the last run (no_binary: /home/dev/.local/bin/agent)
+commit guard: 4 commit(s) past the guard in the last run: 86a69aa crates/a/tests.rs, e3e54b2 x/a_test.go, 042ea72 x/b_test.go, ...
+```
+
+A task whose newest run left no note shows neither line, and an older run's note is not shown.
+
 The line of a reviewer says what it did or does, from the record of the team's investigators, instead of the one word of
 its status (a reviewer that waits between its reviews said only `waiting`):
 

@@ -35,7 +35,10 @@ fn no_note_gives_no_line() {
 fn an_off_note_gives_its_reason_and_detail() {
     let dir = tempfile::tempdir().unwrap();
     let home = home_in(&dir);
-    note(home.commit_guard_off_file(&task(), &run("aaaa")), "no_binary\n/opt/bin/agent\n");
+    note(
+        home.commit_guard_off_file(&task(), &run("aaaa")),
+        "no_binary\n/opt/bin/agent\n",
+    );
 
     assert_eq!(
         lines_of_run(&home, &task(), &run("aaaa")),
