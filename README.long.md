@@ -446,9 +446,11 @@ a heading with the task, the branch and the short commits of `main` and `HEAD`, 
 green, removed lines on red, hunk headers on grey and file headers in bold, in a box that scrolls sideways. Each git
 command has a time limit of 30 s. A patch over 2 MiB is cut at its last whole line before the limit, and a line below
 it says `diff cut at 2 MiB: <N> files changed`. A task id that is not one or a worktree that is not on disk gives a
-404 page `no worktree for <task>`, a repository without `main` gives `no branch main in <repo>`; git failing or taking
-too long gives a 503 page that says which (`git failed`, `git took too long`), with no path. The page only reads: it
-never fetches, checks out or writes.
+404 page `no worktree for <task>`, a repository without `main` gives `no branch main in <repo>`. A directory git cannot
+read as a checkout (no `.git`, a broken configuration), a worktrees directory that cannot be read, or git that cannot
+be run or takes too long gives a 503 page that says which (`git failed`, `a file cannot be read`, `git cannot be run`,
+`git took too long`), with no path. Git's output beyond 2 MiB is read and dropped, never kept. The page only reads:
+it never fetches, checks out or writes.
 
 `/instances` shows this host, in a list of hosts that holds one entry today: its name, uptime, the load averages, the CPU
 use, memory and swap in use, the size of `AGENTS_HOME` and every mounted file system that is not virtual, with its size,
