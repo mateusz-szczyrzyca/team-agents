@@ -219,5 +219,5 @@ fn the_warning_of_a_watcher_that_cannot_start_names_the_systems_reason() {
     });
 
     let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
-    assert!(text.contains("No such file or directory"), "{text}");
+    assert!(text.contains("No path was found"), "{text}");
 }
