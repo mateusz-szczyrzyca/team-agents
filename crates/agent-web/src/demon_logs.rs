@@ -186,7 +186,10 @@ pub(crate) fn rows_markup(request: &Request, entries: &[LogEntry], zone: Zone, n
         row(&mut html, entry, zone, now);
     }
     html.raw("</tbody></table>");
-    if let Some(last) = entries.last().filter(|_| entries.len() >= PAGE_SIZE as usize) {
+    if let Some(last) = entries
+        .last()
+        .filter(|_| u32::try_from(entries.len()).is_ok_and(|shown| shown >= PAGE_SIZE))
+    {
         html.raw("<p><a href=\"/demon-logs?")
             .attr(&request.query_string(Some(last.id())))
             .raw("\">")
