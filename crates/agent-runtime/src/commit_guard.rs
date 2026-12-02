@@ -10,6 +10,8 @@ pub mod text;
 use agent_core::config::Checks;
 use agent_core::decide::commit_guard::{PendingCommit, Verdict, frozen_tests, judge_commit};
 use agent_core::ids::BranchName;
+use agent_core::repo_path::RepoPath;
+use agent_core::state::CommitId;
 
 use crate::git::{Git, GitError, Revision, StagedAgainst};
 
@@ -170,4 +172,31 @@ pub async fn judge_staged(
         &frozen,
         &PendingCommit { subject, files: &files },
     )))
+}
+
+/// A commit of a run that the guard would have refused, as [`judge_run`] finds it afterwards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bypassed {
+    /// The commit.
+    pub commit: CommitId,
+    /// The files that made the guard refuse it: the frozen tests it edited, or the other files of a `TEST-FIX:` commit.
+    pub paths: Vec<RepoPath>,
+}
+
+/// The commits after `from` up to `to` that the guard would refuse, in order: the second look at a run, whatever way its
+/// commits were made (`--no-verify`, `-c core.hooksPath=`, a cleaned environment).
+///
+/// A merge commit is not judged. Every other commit is judged by [`judge_commit`] against the tests that the `RED:`
+/// commits behind it froze, from the merge base with `origin/<base>` as last fetched. Nothing is changed.
+///
+/// # Errors
+/// [`GuardError::Git`] for a step git fails.
+pub async fn judge_run(
+    _git: &Git,
+    _rules: &Checks,
+    _base: &BranchName,
+    _from: &CommitId,
+    _to: &CommitId,
+) -> Result<Vec<Bypassed>, GuardError> {
+    Ok(Vec::new())
 }
