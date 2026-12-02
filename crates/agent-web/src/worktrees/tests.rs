@@ -504,3 +504,13 @@ fn row_of<'a>(page: &'a str, task: &str) -> &'a str {
     let rest = page.get(start..).unwrap_or_default();
     rest.split("</tr>").next().unwrap_or_default()
 }
+
+#[test]
+fn the_comparison_of_a_branch_is_the_compare_page_of_its_repository() {
+    let slug: agent_runtime::github::RepoSlug = "octo/widgets".parse().unwrap();
+
+    assert_eq!(
+        super::compare_url(&slug, "agents/claude-1/task-1"),
+        "https://github.com/octo/widgets/compare/main...agents/claude-1/task-1"
+    );
+}

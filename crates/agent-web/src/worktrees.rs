@@ -409,6 +409,12 @@ pub(crate) fn listing(home: &Home, named: Vec<Named>, disk: Vec<Checkout>, cache
     }
 }
 
+/// The page of GitHub that compares `branch` of the repository `slug` with `main`.
+pub(crate) fn compare_url(slug: &agent_runtime::github::RepoSlug, branch: &str) -> String {
+    let _ = (slug, branch);
+    String::new()
+}
+
 /// Sorts the rows of the page: rows of running tasks first, then by the newest activity, newest first. A row without
 /// a measurement has no activity and comes last in its group.
 pub(crate) fn order(rows: &mut [Row]) {
