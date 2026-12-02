@@ -222,6 +222,7 @@ fn router_with_hub(
         )
         .route("/fragment/current-teams", get(current_teams_fragment))
         .route("/fragment/current-actions", get(current_actions_fragment))
+        .route("/fragment/current-pauses", get(current_pauses_fragment))
         .route("/static/{file}", get(async |path| static_file(path)))
         .route("/teams", get(teams_route))
         .route("/team/{id}", get(team_route))
@@ -294,9 +295,11 @@ async fn current_teams_page(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => {
             let block = crate::current_teams::block(&home, &state).await;
+            let pauses = crate::current_pauses::block(&home, &state).await;
             let actions = crate::current_actions::block(&home, &state).await;
             page_response(StatusCode::OK, |html| {
                 html.trusted(&block);
+                html.trusted(&pauses);
                 html.trusted(&actions);
             })
         }
@@ -308,6 +311,14 @@ async fn current_teams_page(State(home): State<Home>) -> Response {
 async fn current_teams_fragment(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => ResponseHtml(crate::current_teams::block(&home, &state).await.into_string()).into_response(),
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// Only the pauses block is returned to htmx, retaining its refresh attributes after replacement.
+async fn current_pauses_fragment(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => ResponseHtml(crate::current_pauses::block(&home, &state).await.into_string()).into_response(),
         Err(error) => unavailable(&error),
     }
 }
