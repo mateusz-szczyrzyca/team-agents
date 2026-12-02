@@ -117,12 +117,12 @@ mod job_checkpoint;
 mod last_checkpoint;
 mod task_agent_changed;
 
+#[cfg(test)]
+mod commit_guard_events;
 mod gate_plan_unreadable;
 mod itemless_work;
 #[cfg(test)]
 mod outside_round;
-#[cfg(test)]
-mod commit_guard_events;
 #[cfg(test)]
 mod plan_unreadable;
 #[cfg(test)]
