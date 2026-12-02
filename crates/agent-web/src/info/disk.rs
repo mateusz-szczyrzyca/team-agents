@@ -10,7 +10,7 @@ use std::time::Duration;
 use agent_runtime::github::RepoSlug;
 use agent_runtime::store::Home;
 
-use crate::info::{BranchListError, LocalBranch, order_branches, parse_branches};
+use crate::info::{BranchListError, LocalBranch, LocalBranches, order_branches, parse_branches};
 use crate::worktrees::{self, MeasureError};
 
 /// How long one git command on the disk may run before it is killed and the page reports it.
@@ -30,8 +30,8 @@ pub(crate) struct Repository {
     pub(crate) git_dir: PathBuf,
     /// The repository on GitHub, when its origin names one; `None` for any other origin, or none.
     pub(crate) github: Option<RepoSlug>,
-    /// The local branches, newest last commit first.
-    pub(crate) branches: Vec<LocalBranch>,
+    /// The local branches, newest last commit first, or why git could not list them.
+    pub(crate) branches: LocalBranches,
 }
 
 /// Why the repositories on disk cannot be read.
@@ -117,7 +117,11 @@ fn first_checkout(dir: &Path, name: String) -> Result<Option<Repository>, DiskEr
             .map(Path::to_path_buf)
             .ok_or_else(|| DiskError::NoRoot { path: git_dir.clone() })?;
         let github = origin_on_github(&worktree)?;
-        let branches = local_branches(&worktree)?;
+        // A repository whose branches git cannot list is a line on the page: the other repositories are still shown.
+        let branches = match local_branches(&worktree) {
+            Ok(branches) => LocalBranches::Listed(branches),
+            Err(error) => LocalBranches::Unavailable { reason: chain(&error) },
+        };
         return Ok(Some(Repository {
             name,
             path,
@@ -152,6 +156,18 @@ fn origin_on_github(worktree: &Path) -> Result<Option<RepoSlug>, DiskError> {
         source,
     })?;
     Ok(RepoSlug::from_remote_url(url.trim()).ok())
+}
+
+/// The message of `error` and of every cause under it, joined by a colon.
+fn chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(next) = cause {
+        text.push_str(": ");
+        text.push_str(&next.to_string());
+        cause = next.source();
+    }
+    text
 }
 
 /// The local branches of the checkout at `worktree`, newest last commit first.

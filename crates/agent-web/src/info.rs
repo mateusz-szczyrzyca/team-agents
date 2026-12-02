@@ -34,13 +34,14 @@ const GITHUB_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long connecting to GitHub may take before the page shows its line instead of the answer.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The crates of this build that the page shows, each with its version as its manifest gave it at build time. The
-/// daemon's version is not here: the daemon writes it to neither the state nor the history.
+/// The crates of this build that the page shows, each with its version as its manifest gave it at build time (the
+/// `agent` crate's through the build script of this crate). The version of the running daemon is not here: the daemon
+/// writes it to neither the state nor the history.
 pub(crate) const VERSIONS: [(&str, &str); 4] = [
     ("agent-web", crate::VERSION),
     ("agent-core", agent_core::VERSION),
     ("agent-runtime", agent_runtime::VERSION),
-    ("agent", "unknown"),
+    ("agent", env!("AGENT_CRATE_VERSION")),
 ];
 
 /// One local branch of a repository, as `git for-each-ref` lists it with the last commit on it.
@@ -136,6 +137,18 @@ pub(crate) fn order_branches(branches: &mut [LocalBranch]) {
     });
 }
 
+/// The local branches of a repository as the page shows them: the list, or why git could not give it.
+#[derive(Debug, Clone)]
+pub(crate) enum LocalBranches {
+    /// The branches, newest last commit first.
+    Listed(Vec<LocalBranch>),
+    /// git could not list them; the page shows this line for the repository and goes on with the others.
+    Unavailable {
+        /// What went wrong, for the human.
+        reason: String,
+    },
+}
+
 /// What GitHub said about a repository: its remote branches and open pull requests, or why it could not say.
 #[derive(Debug, Clone)]
 pub(crate) enum Remote {
@@ -194,7 +207,7 @@ impl RemoteCache {
 #[derive(Debug, Default)]
 pub(crate) struct Cache {
     /// The answers of GitHub, by repository.
-    remote: RemoteCache,
+    remote: Arc<RemoteCache>,
     /// The sizes of the `.git` directories, measured in the background as the worktrees page measures its trees.
     sizes: Arc<SizeCache>,
 }
@@ -217,8 +230,8 @@ pub(crate) struct RepoView {
     pub(crate) name: String,
     /// The root of the repository's checkout.
     pub(crate) path: PathBuf,
-    /// The local branches, newest last commit first.
-    pub(crate) branches: Vec<LocalBranch>,
+    /// The local branches, or why they cannot be shown.
+    pub(crate) branches: LocalBranches,
     /// What GitHub said about the repository.
     pub(crate) remote: Remote,
     /// The size of its `.git` directory.
@@ -228,26 +241,53 @@ pub(crate) struct RepoView {
 /// Builds the views of the repositories found on disk: their `.git` sizes from the cache, and their GitHub answers,
 /// asked again only when the cache holds none less than [`REMOTE_TTL`] old.
 pub(crate) async fn views(home: &Home, found: Vec<disk::Repository>, cache: &Cache, now: Instant) -> Vec<RepoView> {
-    let settings = Settings::load(home).await;
+    let settings = Arc::new(Settings::load(home).await);
     let git_dirs: Vec<PathBuf> = found.iter().map(|repo| repo.git_dir.clone()).collect();
     worktrees::refresh_with(&cache.sizes, &git_dirs, now, worktrees::measure_size);
-    let mut views = Vec::with_capacity(found.len());
-    for repo in found {
-        let remote = remote_of(&cache.remote, &settings, &repo, now).await;
-        let git_size = match cache.sizes.outcome(&repo.git_dir) {
-            None => GitSize::Measuring,
-            Some(Outcome::Measured(measured)) => GitSize::Bytes(measured.bytes),
-            Some(Outcome::Failed(failure)) => GitSize::Failed(failure.text()),
-        };
-        views.push(RepoView {
-            name: repo.name,
-            path: repo.path,
-            branches: repo.branches,
-            remote,
-            git_size,
-        });
+    // Every repository is asked at once, so a GitHub that does not answer costs one timeout, not one per repository.
+    let mut asking = tokio::task::JoinSet::new();
+    let mut indexes = BTreeMap::new();
+    for (index, repo) in found.iter().enumerate() {
+        let (cache, settings, repo) = (Arc::clone(&cache.remote), Arc::clone(&settings), repo.clone());
+        let task = asking.spawn(async move { remote_of(&cache, &settings, &repo, now).await });
+        indexes.insert(task.id(), index);
     }
-    views
+    let mut answers: Vec<Option<Remote>> = vec![None; found.len()];
+    while let Some(joined) = asking.join_next_with_id().await {
+        let (id, remote) = match joined {
+            Ok((id, remote)) => (id, remote),
+            // A task that panicked gives its repository a line with the cause; the others are not lost.
+            Err(error) => (
+                error.id(),
+                Remote::Unavailable {
+                    reason: format!("the question to GitHub failed inside the dashboard: {error}"),
+                },
+            ),
+        };
+        if let Some(slot) = indexes.get(&id).and_then(|index| answers.get_mut(*index)) {
+            *slot = Some(remote);
+        }
+    }
+    found
+        .into_iter()
+        .zip(answers)
+        .map(|(repo, remote)| {
+            let git_size = match cache.sizes.outcome(&repo.git_dir) {
+                None => GitSize::Measuring,
+                Some(Outcome::Measured(measured)) => GitSize::Bytes(measured.bytes),
+                Some(Outcome::Failed(failure)) => GitSize::Failed(failure.text()),
+            };
+            RepoView {
+                name: repo.name,
+                path: repo.path,
+                branches: repo.branches,
+                remote: remote.unwrap_or_else(|| Remote::Unavailable {
+                    reason: String::from("the question to GitHub has no answer"),
+                }),
+                git_size,
+            }
+        })
+        .collect()
 }
 
 /// The GitHub answer for `repo`: the cached one when it is fresh, otherwise a new one, which is then kept.
@@ -376,19 +416,26 @@ fn write_repo(html: &mut Html, repo: &RepoView, zone: Zone, now: Option<Timestam
         .raw("\">")
         .text(&git_size_text(&repo.git_size))
         .raw("</p><h3>Local branches</h3><ul>");
-    for branch in &repo.branches {
-        let line = format!(
-            "{} — {} — {} {}",
-            branch.name,
-            shown(zone, branch.committed, now),
-            branch.commit,
-            branch.subject
-        );
-        html.raw("<li data-branch=\"")
-            .attr(&branch.name)
-            .raw("\">")
-            .text(&line)
-            .raw("</li>");
+    match &repo.branches {
+        LocalBranches::Listed(branches) => {
+            for branch in branches {
+                let line = format!(
+                    "{} — {} — {} {}",
+                    branch.name,
+                    shown(zone, branch.committed, now),
+                    branch.commit,
+                    branch.subject
+                );
+                html.raw("<li data-branch=\"")
+                    .attr(&branch.name)
+                    .raw("\">")
+                    .text(&line)
+                    .raw("</li>");
+            }
+        }
+        LocalBranches::Unavailable { reason } => {
+            html.raw("<li data-local=\"unavailable\">").text(reason).raw("</li>");
+        }
     }
     html.raw("</ul><h3>Remote branches and pull requests on GitHub</h3>");
     match &repo.remote {
