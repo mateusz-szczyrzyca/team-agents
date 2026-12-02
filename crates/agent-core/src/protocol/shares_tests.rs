@@ -1,8 +1,10 @@
 //! Wire compatibility of the shares of a team in status replies (protocol eleven).
 
 use crate::protocol::{Frame, Reply, ReplyFormat, RequestId, Response, SHARES_PROTOCOL_VERSION, TeamSummary};
-use crate::state::fixtures::{at, item, member, normal, team, team_id};
-use crate::state::{Crew, MergeMode, ShareRecord, ShareState, TaskListText, Team, TeamMembers};
+use crate::state::fixtures::{at, team};
+use crate::state::fixtures::{item, member, normal, team_id};
+use crate::state::{Crew, MergeMode, TaskListText, Team, TeamMembers};
+use crate::state::{ShareRecord, ShareState};
 use crate::task_list::ShareId;
 
 /// A task list whose item 1.1 has two share lines.
