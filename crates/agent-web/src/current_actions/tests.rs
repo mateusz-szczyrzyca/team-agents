@@ -113,7 +113,7 @@ fn the_last_action_is_the_newest_tool_call_not_the_first() -> Result<(), Box<dyn
         .first()
         .and_then(|row| row.last.as_ref())
         .map(|last| last.text.as_str());
-    assert_eq!(last, Some("command: <code class=\"command\">second</code>"));
+    assert_eq!(last, Some("command: second"));
     Ok(())
 }
 
@@ -133,12 +133,8 @@ fn a_long_command_is_cut_to_120_characters() -> Result<(), Box<dyn Error>> {
     let last = rows
         .first()
         .and_then(|row| row.last.as_ref())
-        .map(|last| last.text.as_str().to_owned());
-    let expected = format!(
-        "command: <code class=\"command\">{}…</code>",
-        "x".repeat(120)
-    );
-    assert_eq!(last.as_deref(), Some(expected.as_str()));
+        .map(|last| last.text.clone());
+    assert_eq!(last, Some(format!("command: {}…", "x".repeat(120))));
     Ok(())
 }
 
