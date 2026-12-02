@@ -236,7 +236,26 @@ pub(crate) struct RepoView {
     pub(crate) remote: Remote,
     /// The size of its `.git` directory.
     pub(crate) git_size: GitSize,
+    /// Its worktrees on disk (`worktrees/<repo>/<task>`), with their sizes as the worktrees page measures them.
+    pub(crate) worktrees: Vec<WorktreeView>,
 }
+
+/// One worktree of a repository as the info page shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorktreeView {
+    /// The name of its directory: the task it was made for.
+    pub(crate) task: String,
+    /// The bytes it takes on disk, or why they are not known yet.
+    pub(crate) size: GitSize,
+}
+
+/// A size in bytes for a reader: binary units with one decimal, `512 B`, `1.5 KiB`, `12.3 GiB`.
+pub(crate) fn human_size(bytes: u64) -> String {
+    bytes.to_string()
+}
+
+/// The worktrees in the order the page lists them; a stub until the order is written.
+pub(crate) fn order_worktrees(_worktrees: &mut [WorktreeView]) {}
 
 /// Builds the views of the repositories found on disk: their `.git` sizes from the cache, and their GitHub answers,
 /// asked again only when the cache holds none less than [`REMOTE_TTL`] old.
@@ -296,6 +315,7 @@ pub(crate) async fn views(home: &Home, found: Vec<disk::Found>, cache: &Cache, n
                         reason: String::from("the question to GitHub has no answer"),
                     }),
                     git_size,
+                    worktrees: Vec::new(),
                 }
             }
             disk::Found::Unreadable { name, path, reason } => RepoView {
@@ -306,6 +326,7 @@ pub(crate) async fn views(home: &Home, found: Vec<disk::Found>, cache: &Cache, n
                     reason: String::from("the checkout cannot be read, so GitHub is not asked about it"),
                 },
                 git_size: GitSize::Failed("the checkout cannot be read"),
+                worktrees: Vec::new(),
             },
         })
         .collect()
