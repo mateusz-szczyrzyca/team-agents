@@ -78,6 +78,49 @@ fn pair_with_round(open: bool) -> State {
     state
 }
 
+/// A queued member assigned to an item whose round was abandoned; its old round remains attributable.
+fn pair_with_abandoned_item_round() -> State {
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, normal("claude-1")),
+        members: vec![member(2, normal("claude-2"))],
+        workers: vec![],
+    })
+    .unwrap();
+    let mut state = State::new();
+    state
+        .insert_team(Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(LIST.to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    let item = "1.2".parse().unwrap();
+    state.open_round(&team_id(0), round(), Some(item), at(1)).unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-2".parse().unwrap(),
+                branch: "agents/claude-2/work".parse().unwrap(),
+            },
+        )
+        .unwrap();
+    worked_for(&mut state, 2, &round());
+    state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Stopped)
+        .unwrap();
+    state.close_round(&round(), at(4), RoundEnd::Abandoned).unwrap();
+    state
+}
+
 /// Gives task `n` a run that worked for `round` and ended; the task is queued again.
 fn worked_for(state: &mut State, n: u32, round: &RoundId) {
     state
@@ -145,7 +188,7 @@ async fn after_an_admission_pass(daemon: &Daemon) {
 // the round and `when=start`, and the human is told once.
 #[tokio::test]
 async fn a_queued_member_whose_round_is_closed_is_stopped_and_not_started() {
-    let daemon = Daemon::new(&pair_with_round(false), None);
+    let daemon = Daemon::new(&pair_with_abandoned_item_round(), None);
     daemon.scenario(2, "hold");
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let events = Events::default();
@@ -161,10 +204,7 @@ async fn a_queued_member_whose_round_is_closed_is_stopped_and_not_started() {
     assert_eq!(records[0]["team"], team_id(0).to_string());
     assert_eq!(records[0]["agent"], "claude-2");
     assert_eq!(records[0]["when"], "start");
-    assert!(
-        records[0]["rounds"].is_empty() || records[0]["rounds"] == round().to_string(),
-        "{records:?}"
-    );
+    assert_eq!(records[0]["rounds"], round().to_string());
     let notices = told(&daemon);
     assert_eq!(notices.len(), 1, "{:?}", daemon.notifications());
     assert!(notices[0].contains(&task(2).to_string()), "{notices:?}");
