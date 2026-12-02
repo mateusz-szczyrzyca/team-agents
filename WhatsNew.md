@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-runtime 0.162.0 · agent-web 0.120.0 — 02.12.2026 — PR #515
+## agent-runtime 0.162.0 · agent-web 0.120.0 — 02.12.2026 — PR #516
 
 ### New features
 - [agent-runtime] [agent-web] The daemon logs page (`/demon-logs`) shows the daemon's log records, newest first, 200 a page: `/demon-logs?level=warn&q=bus` keeps warnings and errors that contain `bus`, and `Older` goes to the page before. A repeated record shows `×3`, the level has a colour, the team and the task are links, and the newest page refreshes by itself every 2 s. Until now the page was a placeholder.
@@ -17,7 +17,8 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent-web] A dot in the top bar shows the live connection: green when the page is connected, grey with `reconnecting` while it is not.
 
 ### Enhancements
-- [agent-web] Stopping the dashboard server no longer waits for connected browsers: the open live streams end first.
+- [agent-web] Stopping the dashboard server no longer waits for connected browsers: the open live streams end first, also those whose browser has stopped reading.
+- [agent-web] The dashboard now writes its warnings to standard error, where the service manager keeps them; for example `state.json changes are not seen` when the file watch cannot start (the pages then refresh on their ticks only).
 
 ## agent-web 0.119.0 — 02.12.2026 — PR #514
 

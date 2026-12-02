@@ -142,3 +142,18 @@ async fn the_layout_connects_to_the_events() -> Result<(), Box<dyn Error>> {
     assert!(text.contains("id=\"live\""));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_dashboard_whose_watcher_cannot_start_still_sends_ticks() -> Result<(), Box<dyn Error>> {
+    let (directory, _home) = home()?;
+    let missing = directory
+        .path()
+        .join("missing")
+        .to_str()
+        .ok_or("non-UTF-8 temp path")?
+        .parse::<AbsolutePath>()?;
+    let served = serve(&Home::new(&missing)).await?;
+    let mut response = reqwest::get(format!("http://{}/events", served.address)).await?;
+    assert!(sees(&mut response, "event: tick\ndata: 1\n", 1, Duration::from_secs(5)).await?);
+    Ok(())
+}

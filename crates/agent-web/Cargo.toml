@@ -17,6 +17,7 @@ notify.workspace = true
 rustix.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
 # `io`: the `/events` stream is a pipe read as a response body.
 tokio-util = { workspace = true, features = ["io"] }
 # `local-offset`: the times of the pages are shown in the machine's time zone.
@@ -24,6 +25,7 @@ time = { workspace = true, features = ["local-offset"] }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["process"] }
 reqwest.workspace = true
 tempfile.workspace = true
 

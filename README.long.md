@@ -403,7 +403,9 @@ and `AGENTS_HOME`, then enable it with `systemctl --user enable --now agent-web`
 
 The pages refresh by themselves, without a reload: a change of `state.json` shows within 1–3 s, and the live blocks
 reload at least every 2 s. The dot at the top of each page is green while the live connection (`/events`) is open;
-it is grey and reads `reconnecting` while the connection is down, and the browser reconnects by itself.
+it is grey and reads `reconnecting` while the connection is down, and the browser reconnects by itself. If the
+watch of `state.json` cannot start, the dashboard writes one warning to its standard error (`journalctl --user -u
+agent-web`) and the pages refresh on the 2 s ticks only.
 
 **This first version has no login check.** Every request is answered; `[web] allowed_logins` is reserved
 for a later version and does not restrict access. Only expose it to people who may read the dashboard.

@@ -98,11 +98,16 @@ pub(crate) async fn serve_until(
     let hub = Arc::new(crate::live::Hub::start(home));
     let router = router_with_hub(home.clone(), machine_zone(), Arc::clone(&readings), Arc::clone(&hub));
     // The open event streams never end by themselves: they are stopped before the graceful shutdown waits for them.
+    let streams = Arc::clone(&hub);
     let stop_streams = async move {
         shutdown.await;
-        hub.stop();
+        streams.stop();
     };
     let served = axum::serve(listener, router).with_graceful_shutdown(stop_streams).await;
+    // A listener that failed ended the server without the shutdown; the streams are stopped here in any case, and the
+    // tasks that fed them are joined so that none ends unobserved.
+    hub.stop();
+    hub.join_feeds().await;
     let stopped = readings.stop().await;
     // The listener failure is what ended the server, so it is the one reported; a sampler failure found while
     // stopping is reported when the listener ended without one.

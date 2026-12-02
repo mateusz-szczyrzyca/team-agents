@@ -4,7 +4,8 @@
 //! stay open.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use agent_runtime::store::Home;
@@ -12,8 +13,9 @@ use axum::body::Body;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use notify::Watcher;
-use tokio::io::{AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{broadcast, watch};
+use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
 
@@ -22,6 +24,21 @@ pub(crate) const TICK: Duration = Duration::from_secs(2);
 
 /// Seconds between two keep-alive comments, so that an idle connection is not closed by a proxy.
 pub(crate) const KEEP_ALIVE: Duration = Duration::from_secs(15);
+
+/// How often a stream sends its ticks and its keep-alive comments; the tests use shorter intervals than the server.
+#[derive(Debug, Clone, Copy)]
+struct Pace {
+    /// Time between two `tick` events.
+    tick: Duration,
+    /// Time between two keep-alive comments.
+    keep_alive: Duration,
+}
+
+/// The pace of every stream the server opens.
+const PACE: Pace = Pace {
+    tick: TICK,
+    keep_alive: KEEP_ALIVE,
+};
 
 /// How many state changes a stream may fall behind before it is told one `state` and goes on: a lagged stream only
 /// needs to reload the lists once, not to see every change.
@@ -66,6 +83,9 @@ pub(crate) struct Hub {
     changes: broadcast::Sender<()>,
     /// Set to `true` when the server stops: every stream then ends. A stream reads it through its own receiver.
     stop: watch::Sender<bool>,
+    /// The tasks that feed the open streams. Finished ones are collected when a stream opens and, after the stop,
+    /// all of them by [`Hub::join_feeds`], so that a panic of a task is seen and reported, never lost.
+    feeds: Mutex<JoinSet<()>>,
     /// The system's watcher. It must live as long as the hub: dropping it stops the watch. `None` when it could not
     /// be started; the streams then send only the ticks.
     _watcher: Option<notify::RecommendedWatcher>,
@@ -78,7 +98,7 @@ impl Hub {
     /// streams still send their ticks.
     pub(crate) fn start(home: &Home) -> Self {
         let (changes, _) = broadcast::channel(CHANNEL_CAPACITY);
-        let watcher = match watch(home, changes.clone()) {
+        let watcher = match watch(&home.state_file(), changes.clone()) {
             Ok(watcher) => Some(watcher),
             Err(error) => {
                 tracing::warn!(%error, "state.json changes are not seen; the dashboard refreshes on its ticks only");
@@ -88,6 +108,7 @@ impl Hub {
         Self {
             changes,
             stop: watch::channel(false).0,
+            feeds: Mutex::new(JoinSet::new()),
             _watcher: watcher,
         }
     }
@@ -100,15 +121,37 @@ impl Hub {
         // The return value is the previous flag, which nobody needs: a second stop changes nothing.
         self.stop.send_replace(true);
     }
+
+    /// Waits for the tasks of the open streams to end and reports each one that failed. Call it after [`Hub::stop`],
+    /// or it waits for as long as the clients stay connected.
+    pub(crate) async fn join_feeds(&self) {
+        let mut feeds = std::mem::take(&mut *self.feeds());
+        while let Some(finished) = feeds.join_next().await {
+            observe(finished);
+        }
+    }
+
+    /// The set of feed tasks. A panic of a task cannot poison it (the lock is held only to spawn or collect), and the
+    /// set stays consistent whatever happened to another holder, so a poisoned lock is taken as it is.
+    fn feeds(&self) -> MutexGuard<'_, JoinSet<()>> {
+        self.feeds.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
-/// Watches the directory of the state file and sends a change on `changes` for each write of the state file.
-fn watch(home: &Home, changes: broadcast::Sender<()>) -> Result<notify::RecommendedWatcher, WatchError> {
-    let state_path = home.state_file();
+/// Reports the end of a feed task that did not finish normally.
+fn observe(finished: Result<(), JoinError>) {
+    if let Err(error) = finished {
+        tracing::error!(%error, "an event stream task failed");
+    }
+}
+
+/// Watches the directory of `state_path` and sends a change on `changes` for each write of the state file.
+fn watch(state_path: &Path, changes: broadcast::Sender<()>) -> Result<notify::RecommendedWatcher, WatchError> {
     let state_name = state_path
         .file_name()
         .map(OsString::from)
         .ok_or(WatchError::NoFileName)?;
+    let directory = state_path.parent().ok_or(WatchError::NoFileName)?.to_path_buf();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| match result {
         Ok(event) if mentions(&event, &state_name) => send(&changes),
         Ok(_) => {}
@@ -119,7 +162,6 @@ fn watch(home: &Home, changes: broadcast::Sender<()>) -> Result<notify::Recommen
         }
     })
     .map_err(WatchError::Start)?;
-    let directory = home.root().to_path_buf();
     watcher
         .watch(&directory, notify::RecursiveMode::NonRecursive)
         .map_err(|source| WatchError::Watch {
@@ -149,10 +191,18 @@ fn send(changes: &broadcast::Sender<()>) {
 #[cfg(test)]
 mod tests;
 
-/// The answer of `GET /events`: a `text/event-stream` body fed by a task of its own, which ends when the client goes.
+/// The answer of `GET /events`: a `text/event-stream` body fed by a task of the hub, which ends when the client goes
+/// or the hub stops.
 pub(crate) fn events_response(hub: &Hub) -> Response {
     let (writer, reader) = tokio::io::duplex(PIPE_CAPACITY);
-    tokio::spawn(feed(hub.changes.subscribe(), hub.stop.subscribe(), writer));
+    {
+        let mut feeds = hub.feeds();
+        // Streams that ended since the last request are collected here, so the set does not grow with every reconnect.
+        while let Some(finished) = feeds.try_join_next() {
+            observe(finished);
+        }
+        feeds.spawn(feed(hub.changes.subscribe(), hub.stop.subscribe(), writer, PACE));
+    }
     (
         [
             (header::CONTENT_TYPE, "text/event-stream"),
@@ -163,21 +213,25 @@ pub(crate) fn events_response(hub: &Hub) -> Response {
         .into_response()
 }
 
-/// Writes the frames of one stream into `writer` until the client is gone.
+/// Writes the frames of one stream into `writer` until the client is gone or `stop` is set.
 ///
 /// A lagged subscription is answered with one `state` frame, since the page reloads its lists anyway. The task ends
-/// when a write fails: the response was dropped, so the client has disconnected.
-async fn feed(mut changes: broadcast::Receiver<()>, mut stop: watch::Receiver<bool>, mut writer: DuplexStream) {
-    let mut tick = tokio::time::interval_at(Instant::now() + TICK, TICK);
-    let mut keep_alive = tokio::time::interval_at(Instant::now() + KEEP_ALIVE, KEEP_ALIVE);
+/// when a write fails (the response was dropped, so the client has disconnected) and when the hub stops, also while a
+/// write waits for a client that does not read.
+async fn feed<W: AsyncWrite + Unpin>(
+    mut changes: broadcast::Receiver<()>,
+    mut stop: watch::Receiver<bool>,
+    mut writer: W,
+    pace: Pace,
+) {
+    let mut tick = tokio::time::interval_at(Instant::now() + pace.tick, pace.tick);
+    let mut keep_alive = tokio::time::interval_at(Instant::now() + pace.keep_alive, pace.keep_alive);
     loop {
-        // A stream opened after the stop sees the flag before it waits for anything.
-        if *stop.borrow() {
-            return;
-        }
+        // `wait_for` answers at once when the flag is already set, so a stream opened after the stop ends without a
+        // frame; it also ends when the hub is dropped, since no stop can come then.
         let frame = tokio::select! {
-            // The hub stopped, or was dropped with the router: either way no more frames are wanted.
-            _ = stop.changed() => return,
+            biased;
+            _ = stop.wait_for(|stopped| *stopped) => return,
             change = changes.recv() => match change {
                 Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => STATE_FRAME,
                 // The hub is gone: the process is shutting down and no change will come.
@@ -186,7 +240,12 @@ async fn feed(mut changes: broadcast::Receiver<()>, mut stop: watch::Receiver<bo
             _ = tick.tick() => TICK_FRAME,
             _ = keep_alive.tick() => KEEP_ALIVE_FRAME,
         };
-        if let Err(error) = writer.write_all(frame).await {
+        let written = tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopped| *stopped) => return,
+            written = writer.write_all(frame) => written,
+        };
+        if let Err(error) = written {
             tracing::debug!(%error, "event stream ended: the client is gone");
             return;
         }
