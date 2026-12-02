@@ -423,6 +423,19 @@ returned or dropped. Any other move is refused, and the state file is never chan
 with shares cannot be read by an older binary, which rejects the unknown field: keep a backup of the state before a
 downgrade. The pre-change fixture is `crates/agent-core/tests/fixtures/state-before-shares.json`.
 
+Two more fields of a team belong to shares. Both are absent when empty, so a state with no pending share work is written
+as before:
+
+- `share_files_asked`: the shares whose answer file was missing or empty when the member ended its run. Each share is
+  listed once per team, so the member is asked for the file only once and a restart does not repeat the notice. Each
+  entry is an ID, `ITEM#N`, as in `shares`.
+- `share_answers_owed`: the answers the bus has not taken yet, oldest first. Each entry holds the share's ID, `share`, the agent `to`
+  that receives the chat (the holder of the item, or the coordinator when no one holds it), and the chat's `text`. An answer stays here until the bus takes its chat, so a restart after
+  the answer was recorded sends it again.
+
+A state holding either field cannot be read by an older binary either, for the same reason as `shares`. The fixture of a
+state with shares and without these two fields is `crates/agent-core/tests/fixtures/state-shares-before-owed-answers.json`.
+
 #### `Crew` and roles
 
 | `kind` | Fields | Rules |

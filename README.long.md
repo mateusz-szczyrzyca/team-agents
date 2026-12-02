@@ -1223,6 +1223,11 @@ four share events; its migration keeps the existing log rows.
 **What a bus failure does.** When the bus does not take a chat about a share, the daemon logs a `bus_down` warning
 naming the team, the task and the share, and changes nothing for that step: the next look tries it again.
 
+**Downgrade.** A `state.json` that holds shares, or the team's `share_files_asked` and `share_answers_owed`, is refused by
+a daemon of an earlier version, which does not know these fields. Keep a copy of `state.json` before you go back to an
+earlier version. A state that holds no share is read and written by an earlier version as before; the fields are omitted
+when they are empty. `docs/state.md` lists the fields.
+
 **Compatibility.** The shares of a team are kept in `state.json` with the team (see [`docs/state.md`](docs/state.md)).
 A daemon of an older release refuses such a state, so restart it only after you install the new binary.
 

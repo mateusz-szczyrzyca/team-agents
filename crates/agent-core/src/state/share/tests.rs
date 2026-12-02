@@ -121,6 +121,20 @@ fn a_state_from_before_shares_loads_with_none() {
 }
 
 #[test]
+fn a_state_with_shares_from_before_the_owed_answers_loads_without_them() {
+    let old = include_str!("../../../tests/fixtures/state-shares-before-owed-answers.json");
+    let state = State::from_json(old).unwrap();
+    let team = &state.teams()[0];
+    assert_eq!(team.shares().len(), 2, "both records of item 1.2 are read");
+    assert!(matches!(team.shares()[0].state, ShareState::Waiting { .. }));
+    assert!(matches!(
+        team.shares()[1].state,
+        ShareState::Returned { why: ReturnReason::NoFreeMember, .. }
+    ));
+    assert!(team.owed_share_answers().is_empty(), "a state from before the owed answers owes none");
+}
+
+#[test]
 fn a_team_with_shares_round_trips() {
     let mut team = team_with(
         "    Share: one\n    Share: two\n    Share: three\n    Share: four\n    Share: five\n    Share: six\n    Share: seven\n    Share: eight\n    Share: nine\n",
