@@ -129,9 +129,15 @@ fn a_state_with_shares_from_before_the_owed_answers_loads_without_them() {
     assert!(matches!(team.shares()[0].state, ShareState::Waiting { .. }));
     assert!(matches!(
         team.shares()[1].state,
-        ShareState::Returned { why: ReturnReason::NoFreeMember, .. }
+        ShareState::Returned {
+            why: ReturnReason::NoFreeMember,
+            ..
+        }
     ));
-    assert!(team.owed_share_answers().is_empty(), "a state from before the owed answers owes none");
+    assert!(
+        team.owed_share_answers().is_empty(),
+        "a state from before the owed answers owes none"
+    );
 }
 
 #[test]

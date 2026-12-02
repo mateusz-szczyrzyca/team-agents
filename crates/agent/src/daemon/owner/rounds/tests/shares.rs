@@ -937,7 +937,11 @@ async fn an_owed_answer_is_sent_by_the_first_team_look_after_a_restart() {
     owner.team_life().await.unwrap();
 
     let told: Vec<_> = chats(&daemon).into_iter().filter(|(to, _)| to == "claude-1").collect();
-    assert_eq!(told.len(), 1, "the first look after the restart sends the owed answer once: {told:?}");
+    assert_eq!(
+        told.len(),
+        1,
+        "the first look after the restart sends the owed answer once: {told:?}"
+    );
     assert!(told[0].1.contains("the owed text after a restart"), "{told:?}");
     let team = owner.parts.state.team(&team_id(0)).unwrap();
     assert!(team.owed_share_answers().is_empty(), "the bus took the answer");
