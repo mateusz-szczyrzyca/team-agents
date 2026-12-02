@@ -886,12 +886,15 @@ async fn approved_idle_admission(itemless: bool) {
         }
         let daemon = Daemon::new(&state, None);
         if worker {
-            daemon.configure(
-                r#"
-[agents.worker-1]
-cli = "claude"
-"#,
-            );
+            let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+            std::fs::write(
+                daemon.home.config_file(),
+                config.replace(
+                    "[tiers]",
+                    "[agents.worker-1]\ncli = \"claude\"\n[tiers]\nworkers = [\"worker-1\"]",
+                ),
+            )
+            .unwrap();
         }
         daemon.scenario(2, "hold");
         let (mut owner, _sinks) = daemon.bare_owner().await;
