@@ -166,3 +166,41 @@ async fn an_active_pool_run_is_stopped_when_the_requesters_last_round_closes() {
     assert_eq!(events[0]["when"], "running");
     assert_eq!(events[0]["agent"], "glm-1");
 }
+
+#[tokio::test]
+async fn a_roster_notice_error_does_not_skip_stopping_an_outside_pool_run() {
+    let (daemon, _scripts, request) = fixture(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(agent_core::status::TaskStatus::Stopped)
+        .unwrap();
+    owner.start_queued().await.unwrap();
+    owner
+        .try_dispatch_pool_request(&"glm-1".parse().unwrap(), &request)
+        .await
+        .unwrap();
+    assert_eq!(owner.in_flight.len(), 2);
+    let directory = daemon.home.task_dir(&task(2));
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("outside-round-notice.json"), "not valid JSON").unwrap();
+    owner
+        .parts
+        .state
+        .close_round(&round(), at(3), RoundEnd::Abandoned)
+        .unwrap();
+
+    let error = owner.stop_all_runs_outside_rounds(&team_id(0)).await.unwrap_err();
+
+    assert!(matches!(error, crate::daemon::owner::OwnerError::OutsideRoundNotice(_)));
+    assert_eq!(owner.in_flight.len(), 0, "a notice error skipped stopping the pool run");
+    assert_eq!(
+        owner.parts.state.find_task(&task(2)).unwrap().member.status(),
+        agent_core::status::TaskStatus::Stopped
+    );
+    assert!(owner.answered_requests.contains(&request.id));
+}

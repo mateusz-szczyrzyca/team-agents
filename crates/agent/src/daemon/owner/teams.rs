@@ -548,8 +548,7 @@ impl Owner {
             self.serve_requests(team, &mut look).await?;
             self.close_if_finished(team, &mut look).await?;
             self.observe_round_waits(team);
-            self.stop_runs_outside_rounds(team).await?;
-            self.stop_pool_runs_outside_rounds(team).await?;
+            self.stop_all_runs_outside_rounds(team).await?;
             for task in self.tasks_with_a_run(team) {
                 self.look_for_commits(&task).await;
                 self.remind_to_commit(&task).await;
@@ -1524,6 +1523,12 @@ impl Owner {
         }
 
         Ok(())
+    }
+
+    /// Checks roster and pool runs together before returning notice bookkeeping failures.
+    async fn stop_all_runs_outside_rounds(&mut self, team: &TeamId) -> Result<(), super::OwnerError> {
+        self.stop_runs_outside_rounds(team).await?;
+        self.stop_pool_runs_outside_rounds(team).await
     }
 
     /// Dispatches a single request to a dedicated pool worker workspace.
