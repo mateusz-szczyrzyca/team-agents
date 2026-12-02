@@ -332,13 +332,18 @@ async fn a_diff_that_git_cannot_give_is_503_with_its_kind_and_no_path() {
     }
 }
 
-/// Sends a POST request through a real, ephemeral loopback listener with the given headers and joins the server.
-async fn post_with_headers(path: &str, headers: reqwest::header::HeaderMap) -> (StatusCode, String) {
+/// Sends a POST request through a real, ephemeral loopback listener with the given headers and allowed logins,
+/// and joins the server.
+async fn post_with_headers(
+    path: &str,
+    headers: reqwest::header::HeaderMap,
+    allowed: Vec<TailscaleLogin>,
+) -> (StatusCode, String) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
-        axum::serve(listener, router())
+        axum::serve(listener, router_with_allowed(allowed))
             .with_graceful_shutdown(async { stopped.await.unwrap() })
             .await
             .unwrap();
@@ -357,8 +362,8 @@ async fn post_with_headers(path: &str, headers: reqwest::header::HeaderMap) -> (
     (status, body)
 }
 
-/// Builds headers with the given Tailscale login and an Origin header.
-fn auth_headers(login: &str, origin: &str) -> reqwest::header::HeaderMap {
+/// Builds headers with the given Tailscale login, Origin, and Host headers.
+fn auth_headers(login: &str, origin: &str, host: &str) -> reqwest::header::HeaderMap {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
         "Tailscale-User-Login",
@@ -368,6 +373,10 @@ fn auth_headers(login: &str, origin: &str) -> reqwest::header::HeaderMap {
         reqwest::header::ORIGIN,
         reqwest::header::HeaderValue::from_str(origin).unwrap(),
     );
+    headers.insert(
+        reqwest::header::HOST,
+        reqwest::header::HeaderValue::from_str(host).unwrap(),
+    );
     headers
 }
 
@@ -376,50 +385,78 @@ fn answer_path(task: &str, number: u32) -> String {
     format!("/answer/{task}/{number}")
 }
 
+/// An allowed Tailscale login for tests.
+fn alice() -> TailscaleLogin {
+    "alice@example.com".parse().expect("valid Tailscale login for test")
+}
+
 #[tokio::test]
 async fn post_requires_allowed_login() {
     let path = answer_path("task-1", 1);
+    let allowed = vec![alice()];
+    let host = "dashboard.example.com";
 
-    // A response from the answer route with no auth will be 200 (stub returns OK, wrong).
-    let (status, body) = post_with_headers(
+    // Allowed login + right origin → 501.
+    let (status, _body) = post_with_headers(
         &path,
-        auth_headers("alice@example.com", "https://dashboard.example.com"),
+        auth_headers("alice@example.com", "https://dashboard.example.com", host),
+        allowed.clone(),
     )
     .await;
-    // RED: the stub returns 200 OK instead of 501 Not Implemented, and there's no auth check.
-    // These assertions WILL FAIL until the auth layer and correct stub are in place.
-    assert_eq!(
-        status,
-        StatusCode::NOT_IMPLEMENTED,
-        "allowed login must reach the stub: {body}"
-    );
-    assert!(body.contains("not implemented"), "stub text: {body}");
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "allowed login must reach the stub");
 
-    // Unlisted login must be refused.
-    let (status, body) =
-        post_with_headers(&path, auth_headers("bob@example.com", "https://dashboard.example.com")).await;
+    // Unlisted login → 403.
+    let (status, body) = post_with_headers(
+        &path,
+        auth_headers("bob@example.com", "https://dashboard.example.com", host),
+        allowed.clone(),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "unlisted login must be 403: {body}");
     assert!(body.contains("bob@example.com"), "body must name the login: {body}");
 
-    // No Tailscale header must be refused.
+    // No Tailscale header → 403.
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
         reqwest::header::ORIGIN,
         reqwest::header::HeaderValue::from_str("https://dashboard.example.com").unwrap(),
     );
-    let (status, body) = post_with_headers(&path, headers).await;
+    headers.insert(
+        reqwest::header::HOST,
+        reqwest::header::HeaderValue::from_str(host).unwrap(),
+    );
+    let (status, body) = post_with_headers(&path, headers, allowed.clone()).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "no login must be 403: {body}");
     assert!(body.contains("no Tailscale login"), "body: {body}");
 
-    // Wrong origin must be refused.
-    let (status, body) = post_with_headers(&path, auth_headers("alice@example.com", "https://evil.example.com")).await;
+    // Empty allowed logins → 403 with off text.
+    let (status, body) = post_with_headers(
+        &path,
+        auth_headers("alice@example.com", "https://dashboard.example.com", host),
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "empty list must be 403: {body}");
+    assert!(
+        body.contains("answering is off"),
+        "body must say answering is off: {body}"
+    );
+
+    // Wrong origin → 403.
+    let (status, body) = post_with_headers(
+        &path,
+        auth_headers("alice@example.com", "https://evil.example.com", host),
+        allowed.clone(),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "wrong origin must be 403: {body}");
     assert!(body.contains("wrong origin"), "body: {body}");
 
-    // Login in a different case must pass.
+    // Login in a different case → passes.
     let (status, _body) = post_with_headers(
         &path,
-        auth_headers("Alice@Example.com", "https://dashboard.example.com"),
+        auth_headers("Alice@Example.com", "https://dashboard.example.com", host),
+        allowed,
     )
     .await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "case-insensitive login must pass");
