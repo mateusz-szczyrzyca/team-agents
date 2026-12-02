@@ -137,8 +137,8 @@ pub enum Reply {
         /// The tasks that changed or received it.
         tasks: Vec<TaskId>,
     },
-    /// `resume`, when a task it reached was stopped again because it has no open round to run for: the answer is
-    /// [`Reply::Applied`] in every other case, and a client that does not know this kind reads it as an unexpected reply.
+    /// `resume`, when a task it reached was stopped again because it has no open round to run for.
+    /// Older negotiated formats project this result to [`Reply::Applied`].
     ResumedOutsideRound {
         /// The tasks the resume reached, those of `outside` included.
         tasks: Vec<TaskId>,
