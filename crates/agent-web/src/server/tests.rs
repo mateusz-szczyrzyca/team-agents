@@ -510,39 +510,26 @@ async fn post_rejects_missing_host() {
 #[tokio::test]
 async fn get_with_allowed_login_shows_signed_in() {
     let allowed = vec![alice()];
-    let (_status, _headers, body) = get_with_login_headers(
-        "/",
-        Some("alice@example.com"),
-        "dashboard.example.com",
-        allowed,
-    )
-    .await;
-    assert!(body.contains("signed in as alice@example.com"), "body must show signed in: {body}");
+    let (_status, _headers, body) =
+        get_with_login_headers("/", Some("alice@example.com"), "dashboard.example.com", allowed).await;
+    assert!(
+        body.contains("signed in as alice@example.com"),
+        "body must show signed in: {body}"
+    );
 }
 
 #[tokio::test]
 async fn get_with_unlisted_login_shows_no_signed_in() {
     let allowed = vec![alice()];
-    let (_status, _headers, body) = get_with_login_headers(
-        "/",
-        Some("bob@example.com"),
-        "dashboard.example.com",
-        allowed,
-    )
-    .await;
+    let (_status, _headers, body) =
+        get_with_login_headers("/", Some("bob@example.com"), "dashboard.example.com", allowed).await;
     assert!(!body.contains("signed in as"), "body must not show signed in: {body}");
 }
 
 #[tokio::test]
 async fn get_without_login_header_shows_no_signed_in() {
     let allowed = vec![alice()];
-    let (_status, _headers, body) = get_with_login_headers(
-        "/",
-        None,
-        "dashboard.example.com",
-        allowed,
-    )
-    .await;
+    let (_status, _headers, body) = get_with_login_headers("/", None, "dashboard.example.com", allowed).await;
     assert!(!body.contains("signed in as"), "body must not show signed in: {body}");
 }
 
@@ -550,14 +537,12 @@ async fn get_without_login_header_shows_no_signed_in() {
 async fn tasks_page_shows_signed_in_with_allowed_login() {
     // Tasks page uses a different handler than GET /, so test it too.
     let allowed = vec![alice()];
-    let (_status, _headers, body) = get_with_login_headers(
-        "/tasks",
-        Some("alice@example.com"),
-        "dashboard.example.com",
-        allowed,
-    )
-    .await;
-    assert!(body.contains("signed in as alice@example.com"), "tasks page must show signed in: {body}");
+    let (_status, _headers, body) =
+        get_with_login_headers("/tasks", Some("alice@example.com"), "dashboard.example.com", allowed).await;
+    assert!(
+        body.contains("signed in as alice@example.com"),
+        "tasks page must show signed in: {body}"
+    );
 }
 
 #[tokio::test]
@@ -580,7 +565,10 @@ async fn non_ascii_login_header_is_no_tailscale_login() {
     );
     let (status, body) = post_with_headers(&path, headers, allowed).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "non-ASCII login must be 403: {body}");
-    assert!(body.contains("no Tailscale login"), "body must say no Tailscale login: {body}");
+    assert!(
+        body.contains("no Tailscale login"),
+        "body must say no Tailscale login: {body}"
+    );
 }
 
 #[tokio::test]
@@ -595,9 +583,7 @@ async fn serve_with_allowed_logins_in_config_allows_post() {
     drop(probe);
     std::fs::write(
         directory.path().join("agents.toml"),
-        format!(
-            "[web]\nlisten = \"{address}\"\nallowed_logins = [\"alice@example.com\"]\n"
-        ),
+        format!("[web]\nlisten = \"{address}\"\nallowed_logins = [\"alice@example.com\"]\n"),
     )
     .unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -630,7 +616,11 @@ async fn serve_with_allowed_logins_in_config_allows_post() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED, "allowed login must reach stub");
+    assert_eq!(
+        response.status(),
+        StatusCode::NOT_IMPLEMENTED,
+        "allowed login must reach stub"
+    );
 
     stop.send(()).unwrap();
     let ended = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
