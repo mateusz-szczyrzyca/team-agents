@@ -377,12 +377,14 @@ fn worktrees_of(name: &str, checkouts: &[Checkout], sizes: &SizeCache, links: &L
 }
 
 /// Builds the views of the repositories found on disk: their `.git` sizes and the sizes of their worktrees among
-/// `checkouts` from the cache, and their GitHub answers, asked again only when the cache holds none less than
+/// `checkouts` from the cache, the GitHub comparisons `links` of their pushed branches (found by git, so the caller
+/// finds them off the async runtime), and their GitHub answers, asked again only when the cache holds none less than
 /// [`REMOTE_TTL`] old.
 pub(crate) async fn views(
     home: &Home,
     found: Vec<disk::Found>,
     checkouts: &[Checkout],
+    links: &Links,
     cache: &Cache,
     now: Instant,
 ) -> Vec<RepoView> {
@@ -397,7 +399,6 @@ pub(crate) async fn views(
     let checkout_paths: Vec<PathBuf> = checkouts.iter().map(|c| c.path.clone()).collect();
     worktrees::refresh_with(&cache.sizes, &git_dirs, now, worktrees::measure_size);
     worktrees::refresh(&cache.worktrees, &checkout_paths, now);
-    let links = worktrees::github_links(checkouts);
     // Every repository is asked at once, so a GitHub that does not answer costs one timeout, not one per repository.
     let mut asking = tokio::task::JoinSet::new();
     let mut indexes = BTreeMap::new();
@@ -432,7 +433,7 @@ pub(crate) async fn views(
         .map(|(entry, remote)| match entry {
             disk::Found::Checkout(repo) => {
                 let git_size = size_of(cache.sizes.outcome(&repo.git_dir));
-                let worktrees = worktrees_of(&repo.name, checkouts, &cache.worktrees, &links);
+                let worktrees = worktrees_of(&repo.name, checkouts, &cache.worktrees, links);
                 RepoView {
                     name: repo.name,
                     path: repo.path,
@@ -445,7 +446,7 @@ pub(crate) async fn views(
                 }
             }
             disk::Found::Unreadable { name, path, reason } => RepoView {
-                worktrees: worktrees_of(&name, checkouts, &cache.worktrees, &links),
+                worktrees: worktrees_of(&name, checkouts, &cache.worktrees, links),
                 name,
                 path,
                 branches: LocalBranches::Unavailable { reason: reason.clone() },

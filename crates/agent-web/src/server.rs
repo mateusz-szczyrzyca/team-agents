@@ -540,14 +540,21 @@ fn diff_not_found(why: &str) -> Response {
 /// The disk is read off the async runtime; the answers and the sizes come from the cache of the router.
 async fn info_route(home: Home, cache: Arc<info::Cache>) -> Response {
     let scan_home = home.clone();
-    let scanned = tokio::task::spawn_blocking(move || (info::repositories(&scan_home), worktrees::on_disk(&scan_home)));
-    let (found, disk) = match scanned.await {
+    // The GitHub links come from git commands, which are waited for here too.
+    let scanned = tokio::task::spawn_blocking(move || {
+        let disk = worktrees::on_disk(&scan_home).map(|disk| {
+            let links = worktrees::github_links(&disk);
+            (disk, links)
+        });
+        (info::repositories(&scan_home), disk)
+    });
+    let (found, (disk, links)) = match scanned.await {
         Ok((Ok(found), Ok(disk))) => (found, disk),
         Ok((Err(error), _)) => return unavailable(&error),
         Ok((_, Err(error))) => return unavailable(&error),
         Err(error) => return unavailable(&error),
     };
-    let views = info::views(&home, found, &disk, &cache, std::time::Instant::now()).await;
+    let views = info::views(&home, found, &disk, &links, &cache, std::time::Instant::now()).await;
     page_response(StatusCode::OK, |html| {
         html.trusted(&info::markup(&views, machine_zone(), page_clock()));
     })
