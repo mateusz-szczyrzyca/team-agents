@@ -1,4 +1,4 @@
-//! A history written before version 49 keeps its log rows and admits the event `run_outside_round`
+//! A history written before version 48 keeps its log rows and admits the event of a run stopped outside an open round
 //! once upgraded.
 
 use agent_runtime::history::schema::MIGRATIONS;
