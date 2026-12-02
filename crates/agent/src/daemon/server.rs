@@ -509,6 +509,35 @@ async fn send_for(
     write_line(write, &line).await
 }
 
+/// Whether a status answer in `format` carries the daemon's crate versions: the formats of protocol seven and later do,
+/// the older ones do not know the field.
+// RED stub: every format is refused, so the table test in `versions_tests` fails on the formats that carry them.
+fn carries_versions(_format: ReplyFormat) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod versions_tests {
+    use super::{ReplyFormat, carries_versions};
+
+    #[test]
+    fn the_formats_of_protocol_seven_and_later_carry_the_versions() {
+        let expected = [
+            (ReplyFormat::Legacy, false),
+            (ReplyFormat::Split, false),
+            (ReplyFormat::Plan, false),
+            (ReplyFormat::Executor, false),
+            (ReplyFormat::Versions, true),
+            (ReplyFormat::FailedReason, true),
+            (ReplyFormat::Swap, true),
+            (ReplyFormat::Shares, true),
+        ];
+        for (format, carries) in expected {
+            assert_eq!(carries_versions(format), carries, "{format:?}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod request_span_tests {
     use std::sync::{Arc, Mutex};
