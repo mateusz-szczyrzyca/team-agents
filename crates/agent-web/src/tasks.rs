@@ -18,6 +18,7 @@ use agent_runtime::store::Home;
 
 use crate::closed::is_closed;
 use crate::html::{Html, Markup};
+use crate::state_word::state_word;
 use crate::teams::rank;
 use crate::when::shown;
 
@@ -187,9 +188,9 @@ fn task_row(html: &mut Html, listed: &ListedTask<'_>, last: Activity, zone: Zone
         .text(listed.member.agent().name())
         .raw("</a></td><td data-label=\"Role\">")
         .text(listed.role.as_str())
-        .raw("</td><td data-label=\"State\">")
-        .text(listed.member.status().as_str())
-        .raw("</td><td data-label=\"Last activity\">");
+        .raw("</td><td data-label=\"State\">");
+    state_word(html, listed.member.status().as_str());
+    html.raw("</td><td data-label=\"Last activity\">");
     match last {
         Activity::Changed(at) => {
             html.text(&shown(zone, at, now));
@@ -292,9 +293,9 @@ fn facts(html: &mut Html, state: &State, found: &TaskRef<'_>, newest: Option<&Ru
         .text(member.agent().name())
         .raw("</a></dd><dt>Role</dt><dd>")
         .text(found.role.as_str())
-        .raw("</dd><dt>State</dt><dd>")
-        .text(member.status().as_str())
-        .raw("</dd><dt>Account</dt><dd>");
+        .raw("</dd><dt>State</dt><dd>");
+    state_word(html, member.status().as_str());
+    html.raw("</dd><dt>Account</dt><dd>");
     match state.session_account(task) {
         Some(account) => {
             html.text(account.as_str());

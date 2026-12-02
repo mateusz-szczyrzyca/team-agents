@@ -21,6 +21,7 @@ use agent_runtime::store::Home;
 
 use crate::closed::status_is_over;
 use crate::html::{Html, Markup};
+use crate::state_word::state_word;
 use crate::when::shown;
 
 /// How long a measurement of a worktree is kept before the page measures it again.
@@ -915,9 +916,9 @@ fn write_owner_cells(html: &mut Html, owner: &Owner) {
     }
     html.raw("<td data-label=\"Task state\"><span data-closed=\"")
         .raw(if named.closed() { "yes" } else { "no" })
-        .raw("\">")
-        .text(named.status.as_str())
-        .raw(if named.closed() { " (closed)" } else { "" })
+        .raw("\">");
+    state_word(html, named.status.as_str());
+    html.raw(if named.closed() { " (closed)" } else { "" })
         .raw("</span></td>");
 }
 
