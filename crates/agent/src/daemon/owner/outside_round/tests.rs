@@ -994,3 +994,43 @@ fn finished_idle_run(state: &mut State) {
         .unwrap();
     found.transition(TaskStatus::Queued).unwrap();
 }
+
+/// Notice corruption must be reported only after the forbidden run has stopped.
+#[tokio::test]
+async fn a_running_outsider_is_stopped_even_with_a_broken_notice_record() {
+    let daemon = Daemon::new(&pair_with_round(true), None);
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    std::fs::create_dir_all(daemon.home.task_dir(&task(2))).unwrap();
+    std::fs::write(
+        daemon.home.task_dir(&task(2)).join("outside-round-notice.json"),
+        "not valid JSON",
+    )
+    .unwrap();
+    owner
+        .parts
+        .state
+        .close_round(&round(), at(10), RoundEnd::Abandoned)
+        .unwrap();
+
+    let error = owner
+        .stop_runs_outside_rounds(&team_id(0))
+        .await
+        .expect_err("corrupt notice is reported");
+
+    assert!(matches!(error, super::OwnerError::OutsideRoundNotice(_)));
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+    assert!(
+        owner
+            .parts
+            .state
+            .find_task(&task(2))
+            .unwrap()
+            .member
+            .current_run()
+            .is_none()
+    );
+    assert!(!owner.in_flight.contains(&task(2)));
+}
