@@ -6,7 +6,7 @@
     --border: #ccd4df;
     --accent: #215bc2;
     --menu-width: 16rem;
-    font: 16px/1.5 system-ui, sans-serif;
+    font: 14px/1.45 system-ui, sans-serif;
     color: var(--text);
 }
 * { box-sizing: border-box; }
@@ -88,7 +88,9 @@ main {
     overflow-wrap: anywhere;
 }
 table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: .65rem; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+th, td { text-align: left; padding: .45rem .55rem; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+/* A heading is one line: it is never broken inside a word. */
+th { white-space: nowrap; overflow-wrap: normal; }
 dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: .35rem .75rem; }
 dt { font-weight: 650; }
 dd { margin: 0; overflow-wrap: anywhere; }
@@ -127,3 +129,11 @@ dd { margin: 0; overflow-wrap: anywhere; }
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
+
+/* What a model runs (a command, a tool call) and what it answered are code, not prose. */
+#current-actions [data-last],
+#current-actions [data-result] {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .92em;
+}
+#current-actions [data-last] { background: var(--background); border-radius: .25rem; padding: 0 .25rem; }
