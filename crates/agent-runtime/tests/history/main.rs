@@ -123,3 +123,6 @@ mod plan_unreadable;
 mod share_events;
 #[cfg(test)]
 mod split_refused_solo;
+
+#[cfg(test)]
+mod daemon_logs_page;

@@ -353,6 +353,15 @@ impl Reader {
         )
     }
 
+    /// One page of `daemon_logs`, newest first, filtered by `query`: at most `query.limit` rows, all in one statement.
+    /// A database before version 4 has no rows.
+    ///
+    /// # Errors
+    /// [`ReadError`] if a row or the database cannot be read.
+    pub fn daemon_logs_page(&self, _query: &LogPageQuery) -> Result<Vec<LogEntry>, ReadError> {
+        Ok(Vec::new())
+    }
+
     /// The entries of `daemon_logs` for `team`, in write order (`id ASC`).
     ///
     /// # Errors
@@ -1698,6 +1707,31 @@ fn read_files(snapshot: &Transaction<'_>, run: &RunId) -> Result<(Vec<FileChange
         }
     }
     Ok((committed, uncommitted))
+}
+
+/// Which levels a page of the daemon log shows: every entry at or above the threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MinLevel {
+    /// `warn` and `error`.
+    Warn,
+    /// `info`, `warn` and `error`.
+    Info,
+    /// Every level, `debug` included.
+    All,
+}
+
+/// One page of the daemon log, newest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogPageQuery {
+    /// Only rows whose ID is below this one; `None` starts at the newest row.
+    pub before: Option<i64>,
+    /// The lowest level shown.
+    pub min_level: MinLevel,
+    /// Text searched in the message, event, module, team and task of a row, ignoring ASCII case; `None` searches
+    /// nothing. `%`, `_` and `\` are literal.
+    pub text: Option<String>,
+    /// The most rows returned; the caller decides how many a page holds.
+    pub limit: u32,
 }
 
 /// Reads and validates daemon log entries selected by `sql` (with optional `param`).
