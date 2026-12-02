@@ -1477,6 +1477,12 @@ impl Owner {
             .wake_notes
             .remove(&task)
             .filter(|_| matches!(why, Some(Why::Woken)));
+        let rounds = round_state::rounds_for(&self.parts.state, &task, why.as_ref())?;
+        if self.run_permit_of(&task, &rounds).await? == RunPermit::OutsideRound {
+            return self
+                .stop_outside_round(&task, &rounds, outside_round::When::Start)
+                .await;
+        }
         // A session above its agent's bound is started anew first, so that the briefing below is of the new session.
         if let Err(problem) = self.renew_for_context(&task).await {
             return self.fail_to_start(&task, error_chain(&problem)).await;
@@ -1552,12 +1558,6 @@ impl Owner {
                 return self.fail_to_start(&task, error_chain(&problem)).await;
             }
         };
-        let rounds = round_state::rounds_for(&self.parts.state, &task, why.as_ref())?;
-        if self.run_permit_of(&task, &rounds).await? == RunPermit::OutsideRound {
-            return self
-                .stop_outside_round(&task, &rounds, outside_round::When::Start)
-                .await;
-        }
         let reason = run_why(&self.parts.state, &task, why.as_ref());
         self.begin(&task, plan, rounds, (reason, woke)).await
     }
