@@ -1,0 +1,205 @@
+//! What the `/info` page reads from the disk: the repositories whose worktrees are in the worktrees directory, with their
+//! local branches. Read-only: git runs in the worktrees and nothing is written.
+
+use std::ffi::OsStr;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use agent_runtime::github::RepoSlug;
+use agent_runtime::store::Home;
+
+use crate::info::{BranchListError, LocalBranch, order_branches, parse_branches};
+use crate::worktrees::{self, MeasureError};
+
+/// How long one git command on the disk may run before it is killed and the page reports it.
+const GIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The format of `git for-each-ref`: name, commit time in seconds, short commit ID and subject, tab-separated.
+const BRANCH_FORMAT: &str = "--format=%(refname:short)%09%(committerdate:unix)%09%(objectname:short)%09%(subject)";
+
+/// A repository whose worktrees are on disk, as the page shows it.
+#[derive(Debug, Clone)]
+pub(crate) struct Repository {
+    /// The name of the repository: the directory of its worktrees in the worktrees directory.
+    pub(crate) name: String,
+    /// The root of the repository: the directory that holds its `.git`.
+    pub(crate) path: PathBuf,
+    /// The git directory of the repository, shared by all its worktrees.
+    pub(crate) git_dir: PathBuf,
+    /// The repository on GitHub, when its origin names one; `None` for any other origin, or none.
+    pub(crate) github: Option<RepoSlug>,
+    /// The local branches, newest last commit first.
+    pub(crate) branches: Vec<LocalBranch>,
+}
+
+/// Why the repositories on disk cannot be read.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DiskError {
+    /// A directory of the worktrees cannot be listed.
+    #[error("cannot list the directory {path:?}")]
+    Directory {
+        /// The directory that was listed.
+        path: PathBuf,
+        /// Why the listing failed.
+        source: io::Error,
+    },
+    /// git cannot be run or did not finish in time.
+    #[error("cannot run git")]
+    Git(#[source] MeasureError),
+    /// git ran in a worktree and failed where it should not have.
+    #[error("git {command} failed in {path:?}")]
+    Failed {
+        /// The git command that failed, by name.
+        command: &'static str,
+        /// The worktree it ran in.
+        path: PathBuf,
+    },
+    /// The output of git is not text.
+    #[error("git prints text that is not UTF-8 in {path:?}")]
+    Text {
+        /// The worktree it ran in.
+        path: PathBuf,
+        /// Why the text was refused.
+        source: std::string::FromUtf8Error,
+    },
+    /// The branches of a repository cannot be read.
+    #[error("cannot read the branches of {path:?}")]
+    Branches {
+        /// The worktree the branches were read in.
+        path: PathBuf,
+        /// What is wrong with the list.
+        source: BranchListError,
+    },
+    /// The git directory has no parent to be the root of the repository.
+    #[error("the git directory {path:?} has no parent directory")]
+    NoRoot {
+        /// The git directory.
+        path: PathBuf,
+    },
+}
+
+/// The repositories whose worktrees are in the worktrees directory of `home`: one per directory there, sorted by name.
+/// A directory without a worktree that is a git checkout is skipped. A missing worktrees directory has no repositories.
+///
+/// # Errors
+/// [`DiskError`] for a directory that cannot be listed, git that cannot run, and branches that cannot be read.
+pub(crate) fn repositories(home: &Home) -> Result<Vec<Repository>, DiskError> {
+    let root = home.worktrees_dir();
+    let names = match subdirectories(&root) {
+        Ok(names) => names,
+        // No worktree has been made yet: there is no repository to show.
+        Err(DiskError::Directory { source, .. }) if source.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let mut repos = Vec::new();
+    for dir in names {
+        // A directory whose name is not UTF-8 is not one the harness makes: it is skipped.
+        let Some(name) = dir.file_name().and_then(OsStr::to_str).map(str::to_owned) else {
+            continue;
+        };
+        if let Some(repo) = first_checkout(&dir, name)? {
+            repos.push(repo);
+        }
+    }
+    Ok(repos)
+}
+
+/// The repository of the first worktree of `dir` that is a git checkout, if any.
+fn first_checkout(dir: &Path, name: String) -> Result<Option<Repository>, DiskError> {
+    for worktree in subdirectories(dir)? {
+        let Some(git_dir) = common_git_dir(&worktree)? else {
+            continue;
+        };
+        let path = git_dir
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| DiskError::NoRoot { path: git_dir.clone() })?;
+        let github = origin_on_github(&worktree)?;
+        let branches = local_branches(&worktree)?;
+        return Ok(Some(Repository {
+            name,
+            path,
+            git_dir,
+            github,
+            branches,
+        }));
+    }
+    Ok(None)
+}
+
+/// The git directory shared by the worktree at `worktree`, or `None` when the directory is not a git checkout.
+fn common_git_dir(worktree: &Path) -> Result<Option<PathBuf>, DiskError> {
+    let output = git(worktree, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    // Not a checkout is an expected answer of rev-parse, not a failure of the page.
+    if !output.status.success() {
+        return Ok(None);
+    }
+    Ok(Some(path_of(&output.stdout)))
+}
+
+/// The repository named by the origin of the checkout at `worktree`, when it is a GitHub repository. An origin that is
+/// not set, or not a GitHub address, is `None`: the page says so for the repository.
+fn origin_on_github(worktree: &Path) -> Result<Option<RepoSlug>, DiskError> {
+    let output = git(worktree, &["config", "--get", "remote.origin.url"])?;
+    // Exit status 1 is git's answer for a key that is not set: no origin, so no GitHub repository.
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let url = String::from_utf8(output.stdout).map_err(|source| DiskError::Text {
+        path: worktree.to_owned(),
+        source,
+    })?;
+    Ok(RepoSlug::from_remote_url(url.trim()).ok())
+}
+
+/// The local branches of the checkout at `worktree`, newest last commit first.
+fn local_branches(worktree: &Path) -> Result<Vec<LocalBranch>, DiskError> {
+    let output = git(worktree, &["for-each-ref", BRANCH_FORMAT, "refs/heads"])?;
+    if !output.status.success() {
+        return Err(DiskError::Failed {
+            command: "for-each-ref",
+            path: worktree.to_owned(),
+        });
+    }
+    let text = String::from_utf8(output.stdout).map_err(|source| DiskError::Text {
+        path: worktree.to_owned(),
+        source,
+    })?;
+    let mut branches = parse_branches(&text).map_err(|source| DiskError::Branches {
+        path: worktree.to_owned(),
+        source,
+    })?;
+    order_branches(&mut branches);
+    Ok(branches)
+}
+
+/// Runs git with `arguments` in `worktree` under the disk's time limit.
+fn git(worktree: &Path, arguments: &[&str]) -> Result<worktrees::GitOutput, DiskError> {
+    worktrees::git(worktree, arguments, GIT_TIMEOUT).map_err(DiskError::Git)
+}
+
+/// The path that git printed on its first line, as bytes: a path is not required to be UTF-8 on this system.
+fn path_of(stdout: &[u8]) -> PathBuf {
+    let trimmed = stdout.strip_suffix(b"\n").unwrap_or(stdout);
+    PathBuf::from(OsStr::from_bytes(trimmed))
+}
+
+/// The directories directly in `dir`, sorted by name. Links are not followed, so no git runs outside the directory.
+fn subdirectories(dir: &Path) -> Result<Vec<PathBuf>, DiskError> {
+    let listing = |source| DiskError::Directory {
+        path: dir.to_owned(),
+        source,
+    };
+    let entries = std::fs::read_dir(dir).map_err(listing)?;
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(listing)?;
+        if entry.file_type().map_err(listing)?.is_dir() {
+            found.push(entry.path());
+        }
+    }
+    found.sort();
+    Ok(found)
+}

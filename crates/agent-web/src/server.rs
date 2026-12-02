@@ -17,6 +17,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::clock::{machine_zone, page_clock};
 use crate::facts::Facts;
 use crate::html::{Html, Markup};
+use crate::info;
 use crate::models;
 use crate::rounds::story::{StoryError, story_of};
 use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_page_linked};
@@ -151,6 +152,7 @@ pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::inst
     host.ensure_sampler();
     let worktree_sizes = Arc::new(worktrees::SizeCache::default());
     let host_fragment = Arc::clone(&host);
+    let info_cache = Arc::new(info::Cache::default());
     Router::new()
         .route("/", get(current_teams_page))
         .route("/fragment/current-teams", get(current_teams_fragment))
@@ -176,6 +178,10 @@ pub(crate) fn router_with_readings(home: Home, zone: Zone, host: Arc<crate::inst
         .route(
             "/fragment/instances",
             get(move |State(home): State<Home>| instances_route(home, Arc::clone(&host_fragment), true)),
+        )
+        .route(
+            "/info",
+            get(move |State(home): State<Home>| info_route(home, Arc::clone(&info_cache))),
         )
         .with_state(home.clone())
         .merge(models_routes(Dashboard { home, zone }))
@@ -384,6 +390,21 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
     let listing = worktrees::listing(&home, worktrees::named(&state), disk, &sizes);
     page_response(StatusCode::OK, |html| {
         html.trusted(&worktrees::markup(&listing, machine_zone(), page_clock(), now));
+    })
+}
+
+/// The info page: the versions, the repositories on disk with their branches, and GitHub's answers, kept for a minute.
+/// The disk is read off the async runtime; the answers and the sizes come from the cache of the router.
+async fn info_route(home: Home, cache: Arc<info::Cache>) -> Response {
+    let scan_home = home.clone();
+    let found = match tokio::task::spawn_blocking(move || info::repositories(&scan_home)).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(error)) => return unavailable(&error),
+        Err(error) => return unavailable(&error),
+    };
+    let views = info::views(&home, found, &cache, std::time::Instant::now()).await;
+    page_response(StatusCode::OK, |html| {
+        html.trusted(&info::markup(&views, machine_zone(), page_clock()));
     })
 }
 

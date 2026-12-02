@@ -629,17 +629,17 @@ fn last_commit(path: &Path, timeout: Duration) -> Result<Option<Timestamp>, Meas
 
 /// What a finished git command left: its exit status and what it printed.
 #[derive(Debug)]
-struct GitOutput {
+pub(crate) struct GitOutput {
     /// How the command ended.
-    status: ExitStatus,
+    pub(crate) status: ExitStatus,
     /// What it printed on its standard output.
-    stdout: Vec<u8>,
+    pub(crate) stdout: Vec<u8>,
 }
 
 /// Runs git with `arguments` in the checkout at `path` and waits at most `timeout` for it; a command that is still
 /// running then is killed. Git does not look above `path`'s parent for a repository, so a directory that is no
 /// checkout does not report the repository around it.
-fn git(path: &Path, arguments: &[&str], timeout: Duration) -> Result<GitOutput, MeasureError> {
+pub(crate) fn git(path: &Path, arguments: &[&str], timeout: Duration) -> Result<GitOutput, MeasureError> {
     let io_error = |source| MeasureError::Spawn {
         path: path.to_owned(),
         source,
