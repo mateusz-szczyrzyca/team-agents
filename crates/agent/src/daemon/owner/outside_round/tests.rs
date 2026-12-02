@@ -830,7 +830,7 @@ fn idle_admission_state(worker: bool, itemless: bool) -> State {
     };
     let idle = member(2, participant);
     let (members, workers) = if worker {
-        (vec![member(3, normal("claude-3"))], vec![idle])
+        (vec![member(3, normal("claude-2"))], vec![idle])
     } else {
         (vec![idle], vec![])
     };
@@ -885,6 +885,14 @@ async fn approved_idle_admission(itemless: bool) {
             finished_idle_run(&mut state);
         }
         let daemon = Daemon::new(&state, None);
+        if worker {
+            daemon.configure(
+                r#"
+[workers.worker-1]
+cli = "claude"
+"#,
+            );
+        }
         daemon.scenario(2, "hold");
         let (mut owner, _sinks) = daemon.bare_owner().await;
         let events = Events::default();
