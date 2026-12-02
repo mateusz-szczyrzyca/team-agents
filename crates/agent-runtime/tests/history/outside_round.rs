@@ -1,4 +1,4 @@
-//! A history written before version 49 keeps its log rows and admits the events commit_guard_off and commit_guard_bypassed
+//! A history written before version 49 keeps its log rows and admits the event `run_outside_round`
 //! once upgraded.
 
 use agent_runtime::history::schema::MIGRATIONS;

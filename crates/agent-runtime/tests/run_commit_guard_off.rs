@@ -66,7 +66,7 @@ mod run_commit_guard_off {
     /// Creates a trial with the given guard and agent settings, runs the fake CLI, and returns. The
     /// working directory is inside the home's worktrees directory so that `worktree_of` finds it.
     async fn trial(commit_guard_disabled: bool, agent_present: bool) -> Trial {
-        let (temp, _tree_temp, bin) = (
+        let (temp, tree_temp, bin) = (
             tempfile::tempdir().unwrap(),
             tempfile::tempdir().unwrap(),
             tempfile::tempdir().unwrap(),
@@ -90,7 +90,7 @@ mod run_commit_guard_off {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .unwrap();
-        assert!(git_out.status.success(), "git init failed: {:?}", git_out);
+        assert!(git_out.status.success(), "git init failed: {git_out:?}");
 
         // The agent stand-in (or its absence).
         if agent_present {
@@ -117,7 +117,7 @@ mod run_commit_guard_off {
         .await
         .unwrap();
         let engine = RunEngine::new(EngineParts {
-            store: store.clone(),
+            store: Arc::clone(&store),
             config: Arc::new(config),
             texts: Arc::new(texts),
             secrets: Arc::new(Secrets::default()),
@@ -151,7 +151,7 @@ mod run_commit_guard_off {
             panic!("the fake CLI must finish");
         };
         Trial {
-            _dirs: vec![temp, _tree_temp, bin],
+            _dirs: vec![temp, tree_temp, bin],
             _store: store,
             home,
             task,
@@ -229,7 +229,7 @@ mod run_commit_guard_off {
         .await
         .unwrap();
         let engine = RunEngine::new(EngineParts {
-            store: store.clone(),
+            store: Arc::clone(&store),
             config: Arc::new(config),
             texts: Arc::new(texts),
             secrets: Arc::new(Secrets::default()),
