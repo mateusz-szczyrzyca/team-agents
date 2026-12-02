@@ -1024,6 +1024,73 @@ async fn an_answer_path_that_cannot_be_read_as_a_file_is_asked_again() {
     answer_file_is_asked_again(None).await;
 }
 
+/// The agents of a second team of the rig, with names no other team has: the coordinator, the holder of item 1.1 and the
+/// member that is given its share.
+const SECOND_TEAM: &[&str] = &["inv-2", "claude-3", "claude-4"];
+
+/// The team whose coordinator is `coordinator`, in `state`.
+fn team_of<'a>(state: &'a State, coordinator: &str) -> Option<&'a Team> {
+    state.teams().iter().find(|team| {
+        team.crew()
+            .coordinator()
+            .is_some_and(|found| found.agent().name() == coordinator)
+    })
+}
+
+/// The state of share `id` in the team whose coordinator is `coordinator`; `None` when there is no such team or share.
+fn share_of_team(state: &State, coordinator: &str, id: &str) -> Option<ShareState> {
+    let id: ShareId = id.parse().unwrap();
+    team_of(state, coordinator)?
+        .shares()
+        .iter()
+        .find(|record| record.id() == id)
+        .map(|record| record.state().clone())
+}
+
+#[tokio::test]
+async fn a_missing_answer_file_is_noticed_once_in_each_team() {
+    let mut rig = started_team(&[
+        harness::investigator("inv-1", "sleep"),
+        harness::normal("claude-1", "sleep"),
+        harness::normal("claude-2", "sleep,clean-held-done:SHARE: 1.1#1"),
+        harness::investigator("inv-r1", "sleep"),
+        harness::investigator("inv-r2", "sleep"),
+        harness::investigator("inv-2", "sleep"),
+        harness::normal("claude-3", "sleep"),
+        harness::normal("claude-4", "sleep,clean-held-done:SHARE: 1.1#1"),
+        harness::investigator("inv-r3", "sleep"),
+        harness::investigator("inv-r4", "sleep"),
+    ])
+    .await;
+    let (_, tasks_a) = rig.run(TEAM, LIST, MergeMode::Autopilot, Some("inv-1")).await;
+    let (_, tasks_b) = rig.run(SECOND_TEAM, LIST, MergeMode::Autopilot, Some("inv-2")).await;
+    rig.state_where("share 1.1#1 to be given in both teams", |state| {
+        matches!(share_of_team(state, "inv-1", "1.1#1"), Some(ShareState::Given { .. }))
+            && matches!(share_of_team(state, "inv-2", "1.1#1"), Some(ShareState::Given { .. }))
+    })
+    .await;
+    // Both members end their runs without a file: the same share id in two teams is asked for in each.
+    release_second_run(&rig, &tasks_a[2]);
+    release_second_run(&rig, &tasks_b[2]);
+    rig.wait_for("both members to be asked for their files", || {
+        !chats_to_with(&rig, "claude-2", "is missing or empty").is_empty()
+            && !chats_to_with(&rig, "claude-4", "is missing or empty").is_empty()
+    })
+    .await;
+    // The asks are kept in each team's state, so a restart of the daemon does not ask again.
+    rig.state_where("both teams to keep their asks in the state", |state| {
+        team_of(state, "inv-1").is_some_and(|team| team.share_file_asked("1.1#1".parse().unwrap()))
+            && team_of(state, "inv-2").is_some_and(|team| team.share_file_asked("1.1#1".parse().unwrap()))
+    })
+    .await;
+    let asked_a = chats_to_with(&rig, "claude-2", "is missing or empty");
+    let asked_b = chats_to_with(&rig, "claude-4", "is missing or empty");
+    rig.stop().await.unwrap();
+
+    assert_eq!(asked_a.len(), 1, "team one asks its member once: {asked_a:?}");
+    assert_eq!(asked_b.len(), 1, "team two asks its member once: {asked_b:?}");
+}
+
 /// Runs a member's answer that is passed to the holder, and the holder's line of a share given to another task, with the
 /// daemon's log kept in the rig's history, and records `request_refused` in `observed`.
 async fn record_answer_events(observed: &mut BTreeSet<LogEvent>) {
