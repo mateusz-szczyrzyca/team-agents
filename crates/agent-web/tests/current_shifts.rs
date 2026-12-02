@@ -243,3 +243,38 @@ async fn the_fragment_answers_the_section_alone_with_its_refresh_attributes() ->
     assert!(!body.contains("<html"), "{body}");
     Ok(())
 }
+
+#[tokio::test]
+async fn the_start_page_places_current_shifts_between_pauses_and_actions() -> Result<(), Box<dyn Error>> {
+    let directory = home(CONFIG, &[solo_lead(0, 30 * 60)?], false)?;
+
+    let (status, body) = get_from(directory.path(), "/").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    let pauses = body.find("id=\"current-pauses\"").ok_or("missing current-pauses")?;
+    let shifts = body.find("id=\"current-shifts\"").ok_or("missing current-shifts")?;
+    let actions = body.find("id=\"current-actions\"").ok_or("missing current-actions")?;
+    assert!(pauses < shifts, "expected current-pauses before current-shifts: {body}");
+    assert!(
+        shifts < actions,
+        "expected current-shifts before current-actions: {body}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn planned_hand_over_time_uses_the_routers_zone_on_start_page_and_fragment() -> Result<(), Box<dyn Error>> {
+    let directory = home(CONFIG, &[solo_lead(0, 115 * 60)?], false)?;
+
+    let (page_status, page_body) = get_from(directory.path(), "/").await?;
+    assert_eq!(page_status, StatusCode::OK);
+    let fragment_body = fragment(directory.path()).await?;
+
+    for (label, body) in [("/", page_body), ("/fragment/current-shifts", fragment_body)] {
+        assert!(
+            body.contains("Z to <a href=\"/model/ann-codex-1\">ann-codex-1</a>"),
+            "expected UTC timestamp from router zone on {label}: {body}"
+        );
+    }
+    Ok(())
+}
