@@ -841,16 +841,7 @@ fn write_row(
     }
     html.raw("</td>");
     write_owner_cells(html, &row.owner);
-    match link {
-        Some(url) => {
-            html.raw("<td data-label=\"Branch\"><a href=\"")
-                .attr(url)
-                .raw("\">")
-                .text(&row.branch.text())
-                .raw("</a></td>");
-        }
-        None => cell(html, "Branch", &row.branch.text()),
-    }
+    write_branch_cell(html, row, root, link);
     let (commit, change, size) = match &row.outcome {
         Some(Outcome::Measured(measured)) => (
             measured
@@ -889,6 +880,27 @@ fn write_absent(html: &mut Html, named: &Named) {
         cell(html, label, "none");
     }
     html.raw("</tr>");
+}
+
+/// Writes the branch cell of a row: the branch name as text, a diff link (always for a worktree on a branch),
+/// and a GitHub comparison link when origin has the branch.
+fn write_branch_cell(html: &mut Html, row: &Row, root: &Path, link: Option<&String>) {
+    html.raw("<td data-label=\"Branch\">");
+    let name = row.path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    match &row.branch {
+        Branch::On(branch_name) => {
+            html.raw("<span class=\"branch-name\">").text(branch_name).raw("</span>");
+            // Always link to /diff/<task> for a branch checkout.
+            html.raw(" <a href=\"/diff/").attr(name).raw("\">diff</a>");
+            if let Some(url) = link {
+                html.raw(" <a href=\"").attr(url).raw("\">GitHub</a>");
+            }
+        }
+        _ => {
+            html.text(&row.branch.text());
+        }
+    }
+    html.raw("</td>");
 }
 
 /// Writes the task, agent, team and state cells of a row; an orphan has none of them.

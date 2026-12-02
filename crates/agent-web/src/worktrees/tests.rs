@@ -584,7 +584,7 @@ fn a_branch_that_is_pushed_has_both_diff_and_github_links() {
     let row = row_of(&page, task);
 
     assert!(
-        row.contains("href=\"/diff/task-20261111-100002-pushed\""),
+        row.contains("href=\"/diff/task-20261111-100002-pshd\""),
         "the branch has a diff link: {row}"
     );
     assert!(
