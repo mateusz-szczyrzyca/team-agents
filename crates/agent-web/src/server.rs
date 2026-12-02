@@ -12,6 +12,7 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::get;
+use tokio::signal::unix::{SignalKind, signal};
 
 use crate::clock::{machine_zone, page_clock};
 use crate::facts::Facts;
@@ -40,6 +41,9 @@ pub enum ServeError {
         /// Operating system failure.
         source: std::io::Error,
     },
+    /// The handlers of SIGTERM and SIGINT could not be installed.
+    #[error("cannot listen for the signals that stop the dashboard")]
+    Signals(#[source] std::io::Error),
     /// The background CPU sampler of the instances page had failed by the time the server ended.
     #[error("the instances page's CPU sampler failed")]
     Sampler(#[source] crate::instances::SamplerError),
@@ -57,12 +61,21 @@ pub enum ServeError {
 ///
 /// # Errors
 /// Returns [`ServeError::Settings`] for invalid or missing configuration,
-/// [`ServeError::Bind`] when the address is unavailable, or [`ServeError::Serve`] for a listener failure.
+/// [`ServeError::Signals`] when the stop signals cannot be handled, [`ServeError::Bind`] when the address is unavailable, or [`ServeError::Serve`] for a listener failure.
 ///
 /// # Cancellation
+/// SIGTERM or SIGINT stops the server gracefully: requests in flight are answered and the CPU sampler is joined.
 /// Cancellation closes the listener; no harness state is changed.
 pub async fn serve(home: &Home) -> Result<(), ServeError> {
-    serve_until(home, std::future::pending::<()>()).await
+    let mut terminate = signal(SignalKind::terminate()).map_err(ServeError::Signals)?;
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(ServeError::Signals)?;
+    serve_until(home, async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+    .await
 }
 
 /// [`serve`] that also ends, after answering the requests in flight, when `shutdown` completes.
@@ -71,7 +84,7 @@ pub async fn serve(home: &Home) -> Result<(), ServeError> {
 /// The errors of [`serve`].
 pub(crate) async fn serve_until(
     home: &Home,
-    _shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError> {
     let settings = Settings::load(home)
         .await
@@ -82,7 +95,7 @@ pub(crate) async fn serve_until(
         .map_err(|source| ServeError::Bind { address, source })?;
     let readings = Arc::new(crate::instances::Readings::default());
     let router = router_with_readings(home.clone(), machine_zone(), Arc::clone(&readings));
-    let served = axum::serve(listener, router).await;
+    let served = axum::serve(listener, router).with_graceful_shutdown(shutdown).await;
     let stopped = readings.stop().await;
     // The listener failure is what ended the server, so it is the one reported; a sampler failure found while
     // stopping is reported when the listener ended without one.
