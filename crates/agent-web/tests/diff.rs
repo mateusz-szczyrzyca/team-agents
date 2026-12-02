@@ -82,7 +82,7 @@ async fn a_branch_with_added_and_removed_lines_shows_colored_spans() -> TestResu
     let (status, body) = get(&home, "/diff/task-20261111-100001-aaaa").await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     // The file name appears in the stat.
-    assert!(body.contains("file.txt"), "the stat names the file: {body}");
+    assert!(body.contains(">file.txt<"), "the stat names the file: {body}");
     // An added line has class="add".
     assert!(body.contains("class=\"add\""), "the diff has an added line: {body}");
     // A removed line has class="del".
