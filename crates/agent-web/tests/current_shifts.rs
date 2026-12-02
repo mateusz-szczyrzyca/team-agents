@@ -278,3 +278,16 @@ async fn planned_hand_over_time_uses_the_routers_zone_on_start_page_and_fragment
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn an_unreadable_configuration_is_said_without_the_path_of_the_home() -> Result<(), Box<dyn Error>> {
+    let directory = home("[limits\n", &[solo_lead(0, 30 * 60)?], false)?;
+
+    let body = fragment(directory.path()).await?;
+
+    assert!(body.contains("<p data-reason>"), "{body}");
+    let path = directory.path().to_str().ok_or("home is not UTF-8")?;
+    assert!(!body.contains(path), "{body}");
+    assert!(body.contains("agents.toml is not a valid configuration"), "{body}");
+    Ok(())
+}
