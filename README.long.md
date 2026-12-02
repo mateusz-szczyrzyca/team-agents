@@ -1271,25 +1271,11 @@ reminder or return is sent for lack of an answer.
 answer has no event of its own: it is in the share's record and in the chat to the holder. History schema 47 admits its
 four share events; its migration keeps the existing log rows.
 
-**Runs outside an open round.** Nothing runs that `agent status --running` does not show. A task is in an open round
-when an open round of its team names it (as owner, member, reviewer or requester of a worker request it serves) or it
-holds a given share of an item of an open round. The coordinator, the first task of the team's roster, may run with no
-open round, because it plans and opens rounds; no other task may. The daemon does not start the run of a task that is in
-no open round — whatever would start it: a wake-up of the bus, `agent resume`, the queue, a restart of the daemon — and
-at every look of the team it stops a run whose round has closed (abandoned, merged or removed) meanwhile. The task
-becomes `stopped` the way the human's `agent stop` makes it, its work stays on its branch, and the human gets one
-notification per task until it runs again inside an open round. The log records each stop as `run_outside_round` at
-`info` with `task`, `team`, `agent`, `rounds` (the rounds the run was to work for, comma-separated, empty when none) and
-`when` (`start` or `running`). A task that never worked for any round — a worker, a reviewer asked for nothing — is not
-stopped by this rule. History schema 48 admits the event; its migration keeps the existing log rows.
+**Runs outside an open round.** The daemon stops a non-coordinator task before starting it, or at the next team check while it runs, when none of its rounds is open. An open round names its owner, members, reviewers and the requester of a worker request it serves. A Given share of an item in an open round also permits its holder to run. The coordinator may run to plan and open rounds. For compatibility, a team that has never had any round may run; an investigator inherits the eligibility of the task that requested it. A member with no previous run is still stopped when its team has rounds and all of them are closed.
 
-`agent resume` of a task the human was told was stopped outside an open round, and that is still in none, stops it again
-at once and prints, after the usual `Resumed <task>` line, `task <task> has no open round: it was stopped again`; it
-gives no second notification and no new exit code. On the socket this is the reply kind `resumed_outside_round`
-(`tasks` and `outside`), sent only in this case: every other resume answers `applied` as before, and a client that
-does not know the new kind reports an unexpected reply for that resume only. A task stopped outside a round that the
-daemon does not remember (after a restart of the daemon) is stopped again by its start, with a notification, and the
-resume answers `applied`.
+The task becomes `stopped` through the same path as `agent stop`, and its work stays on its branch. Each stop logs `run_outside_round` at `info` with `task`, `team`, `agent`, `rounds` (comma-separated, empty when none) and `when` (`start` or `running`). History schema 48 admits the event and keeps existing log rows. The human receives at most one notice until the task actually runs inside an open round. Notification bookkeeping in `tasks/<task>/outside-round-notice.json` survives daemon restarts and log retention; an absent file on an older installation means no notice has been recorded. Delivery is best effort: the bookkeeping is saved before attempting delivery, so a crash between those steps can lose the notice.
+
+`agent resume` of a previously notified task still outside every open round stops it again and prints the usual `Resumed <task>` line followed by `task <task> has no open round: it was stopped again`. This also works after restarting the daemon, without another notification or a new exit code. The CLI probes protocol 12 with a read-only status request before sending resume once. Protocol 12 carries `resumed_outside_round` with `tasks` and `outside`; older supported formats receive `applied` with `tasks`. Other resumes still answer `applied`.
 
 **What a bus failure does.** When the bus does not take a chat about a share, the daemon logs a `bus_down` warning
 naming the team, the task and the share, and changes nothing for that step: the next look tries it again.
