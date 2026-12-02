@@ -94,8 +94,9 @@ and the [issues](https://github.com/mateusz-szczyrzyca/team-agents/issues) show 
   coordinate) and **investigators** (the strongest models: reviews, second opinions, splitting a task that has
   grown past its size).
 - Nothing runs that `agent status --running` does not show: the daemon starts no run of a task that is in no open round,
-  and stops one that goes on after its round closed, except the coordinator, which plans and opens rounds. The task
-  becomes `stopped`, its work stays on its branch, and you get one notification; give it a round or remove the team.
+  and stops one that goes on after its round closed, subject to the coordinator and the four compatibility exceptions
+  described in the [full guide](README.long.md). The task becomes `stopped`, its work stays on its
+  branch, and you get one notification; give it a round or remove the team.
 - `agent swap` lets you choose another configured agent for an unfinished task while keeping its worktree and branch.
 - The orchestrator uses Rust. Its strict compiler and type system act as a harness for the code the models write.
 
