@@ -56,5 +56,5 @@ fn a_reply_of_another_kind_is_refused_with_its_name() {
         matches!(error, ControlError::UnexpectedReply { kind: "teams" }),
         "{error:?}"
     );
-    assert!(out.is_empty());
+    assert_eq!(out, Vec::<u8>::new());
 }
