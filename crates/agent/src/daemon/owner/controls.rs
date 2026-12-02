@@ -180,7 +180,7 @@ impl Owner {
     }
 
     /// The status of `task`.
-    fn status_of(&self, task: &TaskId) -> Result<TaskStatus, OwnerError> {
+    pub(super) fn status_of(&self, task: &TaskId) -> Result<TaskStatus, OwnerError> {
         self.parts
             .state
             .find_task(task)
@@ -189,7 +189,7 @@ impl Owner {
     }
 
     /// Changes the status of `task`, which has no run going, to `next`.
-    fn move_task(
+    pub(super) fn move_task(
         &mut self,
         task: &TaskId,
         team: &TeamId,
@@ -229,7 +229,7 @@ impl Owner {
 
     /// What follows a task that changed its status without a run: its team is looked at, and a request a worker was to serve
     /// is answered when the worker is stopped.
-    fn after_move(&mut self, task: &TaskId, team: &TeamId, steer: Steer) -> Result<(), OwnerError> {
+    pub(super) fn after_move(&mut self, task: &TaskId, team: &TeamId, steer: Steer) -> Result<(), OwnerError> {
         if steer == Steer::Stop {
             let located = self.locate(task)?;
             self.after_run(task, &located, &RunEnd::Stopped, None)?;
