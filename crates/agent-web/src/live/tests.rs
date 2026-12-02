@@ -199,3 +199,25 @@ fn a_watcher_that_cannot_start_is_reported_once_as_a_warning() {
     assert!(text.contains("WARN"), "{text}");
     assert!(text.contains("state.json changes are not seen"), "{text}");
 }
+
+#[test]
+fn the_warning_of_a_watcher_that_cannot_start_names_the_systems_reason() {
+    let captured = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer({
+            let captured = captured.clone();
+            move || captured.clone()
+        })
+        .with_ansi(false)
+        .finish();
+    let (directory, _home) = home();
+    let missing: AbsolutePath = directory.path().join("missing").to_str().unwrap().parse().unwrap();
+    let home = Home::new(&missing);
+
+    tracing::subscriber::with_default(subscriber, || {
+        let _hub = Hub::start(&home);
+    });
+
+    let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("No such file or directory"), "{text}");
+}

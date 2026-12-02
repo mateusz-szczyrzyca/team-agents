@@ -87,6 +87,21 @@ pub(crate) async fn serve_until(
     home: &Home,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError> {
+    serve_until_within(home, shutdown, SHUTDOWN_GRACE).await
+}
+
+/// How long the graceful shutdown waits for the connections to end before they are dropped.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// [`serve_until`] with the time `grace` the connections have to end after the shutdown came.
+///
+/// # Errors
+/// The errors of [`serve`].
+async fn serve_until_within(
+    home: &Home,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    _grace: std::time::Duration,
+) -> Result<(), ServeError> {
     let settings = Settings::load(home)
         .await
         .map_err(|source| ServeError::Settings(Box::new(source)))?;

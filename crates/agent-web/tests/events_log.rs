@@ -61,5 +61,9 @@ async fn an_unwatchable_home_gives_one_warning_on_stderr_and_the_stream_still_ti
     assert!(first.contains("event: tick"), "{first}");
     assert_eq!(text.matches(WARNING).count(), 1, "{text}");
     assert!(text.contains("WARN"), "{text}");
+    assert!(
+        text.contains("ermission denied"),
+        "the warning must name the system's reason: {text}"
+    );
     Ok(())
 }
