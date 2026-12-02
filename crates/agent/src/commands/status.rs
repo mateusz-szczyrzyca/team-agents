@@ -470,8 +470,8 @@ pub(crate) async fn status_shown(
     Ok(())
 }
 
-/// Asks the daemon for every team and writes to `out` those that have a round that goes on, with those rounds only:
-/// what is being worked on now, its versions first. `detail` says whether the tasks of the teams are written too.
+/// Asks the daemon for every team and writes to `out` those with an open round or a running task, with open rounds
+/// only and versions first. Teams without an open round list only running tasks; `detail` selects task detail.
 ///
 /// # Errors
 /// [`StatusError`].
@@ -1354,7 +1354,8 @@ fn render_with_round_notes(
             lines.push(format!("    {item}  waiting for {tier} agent"));
         }
         if detail == Detail::Short {
-            // The tasks that are alive, each as the full view writes it, without its plan; the count ends the team.
+            // List tasks without their plans; roundless teams in the running view list only running tasks.
+            // The count ends the team.
             lines.extend(kept_members(team, view, rounds).map(member_line));
             lines.extend(served.iter().map(|worker| workers::line(worker, columns)));
             lines.push(tasks_line(team));
