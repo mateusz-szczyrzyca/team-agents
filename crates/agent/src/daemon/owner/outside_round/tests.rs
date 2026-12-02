@@ -8,12 +8,15 @@ use agent_core::decide::visible::RunPermit;
 use agent_core::ids::RoundId;
 use agent_core::log::{LogEvent, LogLevel};
 use agent_core::protocol::{Command, ControlRequest, Reply, StatusRequest, Target};
-use agent_core::state::{Crew, ItemPhase, MergeMode, NewRun, RoundEnd, RunEnd, State, TaskListText, Team, TeamMembers};
+use agent_core::state::{
+    Crew, InvestigationRecord, ItemPhase, MergeMode, NewRun, PrNumber, RoundEnd, RunEnd, State, TaskListText, Team,
+    TeamMembers,
+};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::history::Reader;
 use tracing_subscriber::layer::SubscriberExt;
 
-use crate::daemon::owner::fixture::{Daemon, pair_state};
+use crate::daemon::owner::fixture::{Daemon, agentbus_binary, pair_state};
 use crate::fixtures::{at, investigator, member, normal, repo, run, task, team_id};
 
 /// The structured fields of the events a test looks at, as the subscriber receives them.
@@ -459,4 +462,157 @@ pub(in crate::daemon::owner) async fn record_run_outside_round(observed: &mut BT
     assert_eq!(found.level(), LogLevel::Info);
     assert_eq!(found.team(), Some(&team_id(0)));
     observed.insert(LogEvent::RunOutsideRound);
+}
+
+// Rule 1 of the deviation from the letter of the item: a task of a team that has never had a round counts as in an open
+// round, so that states written before rounds and bare fixtures run as before.
+#[tokio::test]
+async fn a_member_of_a_team_that_never_had_a_round_starts_its_run() {
+    let mut state = pair_state();
+    state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Stopped)
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    assert_eq!(
+        events.named("run_outside_round"),
+        Vec::<BTreeMap<String, String>>::new()
+    );
+    release(&daemon, 2);
+}
+
+// Rule: a member that never ran, in a team whose every round is closed, is in no open round: the exemption of a task
+// without a round history is gone.
+#[tokio::test]
+async fn a_member_with_no_run_in_a_team_whose_rounds_are_all_closed_is_stopped_once() {
+    let mut state = pair_state();
+    state.open_round(&team_id(0), round(), None, at(1)).unwrap();
+    state.close_round(&round(), at(4), RoundEnd::Abandoned).unwrap();
+    state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Stopped)
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+    assert!(owner.parts.state.find_task(&task(2)).unwrap().member.runs().is_empty());
+    let records = events.named("run_outside_round");
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["when"], "start");
+    assert_eq!(told(&daemon).len(), 1, "{:?}", daemon.notifications());
+}
+
+/// [`pair_with_round`] with an investigator, task 3, queued for the request 1 of the bus, which task `asker` filed.
+async fn investigated_by(asker: u32, open: bool) -> (Daemon, crate::daemon::owner::Owner) {
+    let mut state = pair_with_round(open);
+    let investigator_task = task(3);
+    state
+        .add_reviewer(&team_id(0), member(3, investigator("inv-1")))
+        .unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .record_investigation(InvestigationRecord {
+            id: std::num::NonZeroU32::MIN,
+            task: investigator_task.clone(),
+            started: at(5),
+            failed_with: Vec::new(),
+        });
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    daemon.scenario(3, "hold");
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let id = owner
+        .parts
+        .bus
+        .inv_add_conflict(&agent_runtime::agentbus::NewConflictRequest {
+            from_agent: format!("claude-{asker}").parse().unwrap(),
+            from_task: task(asker),
+            repo: repo(),
+            branch: "agents/claude/work".parse().unwrap(),
+            item: "1.1".parse().unwrap(),
+            question: "Resolve the conflict.".to_owned(),
+            pr_url: "https://github.example.com/o/r/pull/1".to_owned(),
+            pr_number: PrNumber::new(std::num::NonZeroU32::MIN),
+        })
+        .await
+        .unwrap();
+    assert_eq!(id, std::num::NonZeroU32::MIN);
+    owner
+        .parts
+        .bus
+        .inv_set(
+            id,
+            &agent_runtime::agentbus::InvTransition::Running {
+                task: investigator_task,
+            },
+        )
+        .await
+        .unwrap();
+    (daemon, owner)
+}
+
+// Rule 2: an investigator is in the rounds of the task that asked it, and the coordinator may run with no open round.
+#[tokio::test]
+async fn an_investigator_asked_by_the_coordinator_of_a_team_with_no_open_round_runs() {
+    let (daemon, mut owner) = investigated_by(1, false).await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    assert_eq!(status(&owner, 3), TaskStatus::Running);
+    assert_eq!(
+        events.named("run_outside_round"),
+        Vec::<BTreeMap<String, String>>::new()
+    );
+    release(&daemon, 3);
+}
+
+// Rule 2: an investigator asked by a member that is in no open round is in none either and is stopped at its start.
+#[tokio::test]
+async fn an_investigator_asked_by_a_member_outside_every_open_round_is_stopped() {
+    let (daemon, mut owner) = investigated_by(2, false).await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+
+    assert_eq!(status(&owner, 3), TaskStatus::Stopped);
+    let records = events.named("run_outside_round");
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["task"], task(3).to_string());
+    assert_eq!(records[0]["when"], "start");
+    assert_eq!(told(&daemon).len(), 1, "{:?}", daemon.notifications());
+}
+
+// Rule 2: an investigator asked by a member of an open round runs.
+#[tokio::test]
+async fn an_investigator_asked_by_a_member_of_an_open_round_runs() {
+    let (daemon, mut owner) = investigated_by(2, true).await;
+
+    owner.start_queued().await.unwrap();
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    assert_eq!(status(&owner, 3), TaskStatus::Running);
+    release(&daemon, 3);
 }
