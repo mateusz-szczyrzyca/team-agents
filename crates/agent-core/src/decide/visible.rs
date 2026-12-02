@@ -23,8 +23,10 @@ pub enum RunPermit {
 /// The permit of a task that has `role` and is, or is not, in an open round.
 #[must_use]
 pub const fn run_permit(role: RunRole, in_open_round: bool) -> RunPermit {
-    let _ = (role, in_open_round);
-    RunPermit::Allowed
+    match (role, in_open_round) {
+        (RunRole::Other, false) => RunPermit::OutsideRound,
+        (RunRole::Coordinator, _) | (RunRole::Other, true) => RunPermit::Allowed,
+    }
 }
 
 #[cfg(test)]
