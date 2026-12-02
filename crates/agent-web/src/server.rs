@@ -10,7 +10,7 @@ use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
 use axum::Router;
 use axum::extract::{Path, RawQuery, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::{get, post};
 use tokio::signal::unix::{SignalKind, signal};
@@ -946,7 +946,12 @@ fn check_auth(
     let Some(login) = login else {
         return Err(PostRefusal::NoTailscaleLogin);
     };
-    let login = TailscaleLogin::from_str(&login).map_err(|_| PostRefusal::NoTailscaleLogin)?;
+    // A Tailscale login that does not parse (e.g. non-ASCII bytes) is treated as absent:
+    // the caller cannot know that the agent expects an e-mail address.
+    let login = TailscaleLogin::from_str(&login).map_err(|source| {
+        tracing::debug!(%source, login = %login, "non-ASCII Tailscale login header");
+        PostRefusal::NoTailscaleLogin
+    })?;
     if !allowed.iter().any(|a| a.as_str() == login.as_str()) {
         return Err(PostRefusal::LoginNotAllowed(login));
     }
