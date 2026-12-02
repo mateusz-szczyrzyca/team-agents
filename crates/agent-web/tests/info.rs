@@ -127,6 +127,8 @@ struct FakeGitHub {
     pulls: Arc<AtomicUsize>,
     /// How often the branches were asked for.
     branches: Arc<AtomicUsize>,
+    /// How many answers the fake could not write; a task spawned by the fake cannot fail a test by panicking.
+    write_failures: Arc<AtomicUsize>,
     /// The task that accepts the connections; aborted when the fake is dropped with its test.
     accepting: tokio::task::JoinHandle<()>,
 }
@@ -143,10 +145,13 @@ async fn fake_github() -> Result<FakeGitHub, Box<dyn std::error::Error>> {
     let base = format!("http://{}", listener.local_addr()?);
     let pulls = Arc::new(AtomicUsize::new(0));
     let branches = Arc::new(AtomicUsize::new(0));
+    let write_failures = Arc::new(AtomicUsize::new(0));
     let (pulls_count, branches_count) = (Arc::clone(&pulls), Arc::clone(&branches));
+    let failures_count = Arc::clone(&write_failures);
     let accepting = tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
             let (pulls, branches) = (Arc::clone(&pulls_count), Arc::clone(&branches_count));
+            let write_failures = Arc::clone(&failures_count);
             tokio::spawn(async move {
                 let mut request = Vec::new();
                 let mut chunk = [0u8; 1024];
@@ -174,8 +179,9 @@ async fn fake_github() -> Result<FakeGitHub, Box<dyn std::error::Error>> {
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 );
-                let written = socket.write_all(reply.as_bytes()).await;
-                assert!(written.is_ok(), "the fake GitHub could not answer");
+                if socket.write_all(reply.as_bytes()).await.is_err() {
+                    write_failures.fetch_add(1, Ordering::SeqCst);
+                }
             });
         }
     });
@@ -183,6 +189,7 @@ async fn fake_github() -> Result<FakeGitHub, Box<dyn std::error::Error>> {
         base,
         pulls,
         branches,
+        write_failures,
         accepting,
     })
 }
@@ -215,8 +222,8 @@ async fn the_page_shows_the_versions_and_the_branches_newest_first() -> TestResu
 
 #[tokio::test]
 async fn a_github_that_does_not_answer_is_a_line_and_the_page_still_answers() -> TestResult {
-    // Port 1 on loopback has no listener: the connection is refused at once.
-    let home = home_with_repository(Some("http://127.0.0.1:1"), true)?;
+    let github = status_github(500).await?;
+    let home = home_with_repository(Some(&github.base), true)?;
     let (base, server) = serve(&home).await?;
     let (status, body) = info_page(&base).await?;
     server.abort();
@@ -245,6 +252,11 @@ async fn github_is_asked_once_within_a_minute_and_the_answer_is_shown_again() ->
         "the pull requests are asked once"
     );
     assert_eq!(github.branches.load(Ordering::SeqCst), 1, "the branches are asked once");
+    assert_eq!(
+        github.write_failures.load(Ordering::SeqCst),
+        0,
+        "the fake GitHub could not write an answer"
+    );
     Ok(())
 }
 
@@ -468,7 +480,7 @@ async fn the_git_directory_size_shown_is_the_size_that_was_measured() -> TestRes
     server.abort();
     let bytes: u64 = shown
         .parse()
-        .map_err(|_| format!("the size is not a number: {shown:?}"))?;
+        .map_err(|error| format!("the size {shown:?} is not a number: {error}"))?;
     assert!(bytes > 0, "a .git directory with a commit takes room on disk");
     Ok(())
 }
