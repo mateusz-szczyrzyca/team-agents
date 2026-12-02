@@ -41,26 +41,41 @@ pub(crate) struct ActionRow {
     pub(crate) item: Option<String>,
 }
 
-/// What kind of tool call the last action is, for rendering.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the last action shows, by kind: the row writer decides its markup from this alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LastKind {
-    /// A command the model ran.
-    Command,
-    /// Any other step: file edit, bus call, tool call, text, error, info, or control.
-    Other,
+    /// A command the model ran, cut to [`MAX_TEXT_CHARS`] characters; shown after [`COMMAND_LABEL`] in
+    /// `<code class="command">`.
+    Command(String),
+    /// Any other step — file edit, bus call, tool call, text, error, info, or control — as its whole plain text.
+    Other(String),
 }
 
 /// The newest tool call of a run and what the history says followed it.
+///
+/// `text` and `kind` are private and set together by [`LastAction::new`], so that the plain text always matches
+/// what the row writer shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LastAction {
     /// When the call was seen.
     pub(crate) at: Timestamp,
-    /// The call as `kind: what`, with `what` cut to [`MAX_TEXT_CHARS`] characters.
-    pub(crate) text: String,
-    /// What kind of step it is, so the row writer can decide the markup.
-    pub(crate) kind: LastKind,
+    /// The call as `kind: what`, with `what` cut to [`MAX_TEXT_CHARS`] characters; built from `kind`.
+    text: String,
+    /// What the call shows, so the row writer can decide the markup.
+    kind: LastKind,
     /// The outcome: `pending` when nothing followed, `error: <text>` when the next step is an error, else `no error`.
     pub(crate) result: String,
+}
+
+impl LastAction {
+    /// The last action seen `at`, showing `kind`, with its `result`; its plain text is derived from `kind`.
+    fn new(at: Timestamp, kind: LastKind, result: String) -> Self {
+        let text = match &kind {
+            LastKind::Command(command) => format!("{COMMAND_LABEL}{command}"),
+            LastKind::Other(text) => text.clone(),
+        };
+        Self { at, text, kind, result }
+    }
 }
 
 impl ActionRow {
@@ -161,31 +176,23 @@ fn last_action(found: &LastToolCall) -> LastAction {
         Some(_) => "no error".to_owned(),
         None => "pending".to_owned(),
     };
-    let (text, kind) = tool_call_text(&found.call.value.event);
-    LastAction {
-        at: found.call.value.at,
-        text,
-        kind,
-        result,
-    }
+    LastAction::new(found.call.value.at, tool_call_text(&found.call.value.event), result)
 }
 
-/// A tool call as `kind: what` with `what` cut, and whether the call is a command.
+/// A tool call as what the row shows: a command cut, or any other call as `kind: what` with `what` cut.
 /// The history gives only tool calls here; any other step is shown by its kind, so that a row never hides what it holds.
-fn tool_call_text(event: &ActivityEvent) -> (String, LastKind) {
+fn tool_call_text(event: &ActivityEvent) -> LastKind {
     match event {
-        ActivityEvent::Command(text) => (format!("{COMMAND_LABEL}{}", cut(text)), LastKind::Command),
-        ActivityEvent::FileEdit { path } => (format!("file edit: {}", cut(path)), LastKind::Other),
-        ActivityEvent::BusCall { tool, arguments } => (
-            format!("bus call: {}", cut(&format!("{tool} {arguments}"))),
-            LastKind::Other,
-        ),
-        ActivityEvent::ToolCall { name, summary } => (
-            format!("tool call: {}", cut(&format!("{name} {summary}"))),
-            LastKind::Other,
-        ),
+        ActivityEvent::Command(text) => LastKind::Command(cut(text)),
+        ActivityEvent::FileEdit { path } => LastKind::Other(format!("file edit: {}", cut(path))),
+        ActivityEvent::BusCall { tool, arguments } => {
+            LastKind::Other(format!("bus call: {}", cut(&format!("{tool} {arguments}"))))
+        }
+        ActivityEvent::ToolCall { name, summary } => {
+            LastKind::Other(format!("tool call: {}", cut(&format!("{name} {summary}"))))
+        }
         ActivityEvent::Text(_) | ActivityEvent::Error(_) | ActivityEvent::Info(_) | ActivityEvent::Control { .. } => {
-            (StepKind::of(event).to_string(), LastKind::Other)
+            LastKind::Other(StepKind::of(event).to_string())
         }
     }
 }
@@ -270,23 +277,26 @@ fn render_row(html: &mut Html, row: &ActionRow, zone: Zone, now: Option<Timestam
     html.text(", ");
     link(html, &format!("/model/{}", start.agent.name), &start.agent.name);
     html.text(", ").text(&start.role.to_string()).text(", ");
-    let (at, kind, text, result) = match &row.last {
-        Some(last) => (last.at, last.kind, last.text.as_str(), Some(last.result.as_str())),
-        None => (start.at, LastKind::Other, STARTING, None),
+    let (at, result) = match &row.last {
+        Some(last) => (last.at, Some(last.result.as_str())),
+        None => (start.at, None),
     };
     link(html, &format!("/task/{task}#actions"), &shown(zone, at, now));
     html.text(" ").raw("<span data-last>");
-    // A command's text is `COMMAND_LABEL` and the cut command (see `tool_call_text`): the label stays outside the
-    // `<code>`, the command is escaped inside it, and the text content of the span stays as it was.
-    match (kind, text.strip_prefix(COMMAND_LABEL)) {
-        (LastKind::Command, Some(command)) => {
+    // A command's label stays outside the `<code>` and the command is escaped inside it, so that the text content
+    // of the span is the action's plain text.
+    match row.last.as_ref().map(|last| &last.kind) {
+        Some(LastKind::Command(command)) => {
             html.text(COMMAND_LABEL)
                 .raw("<code class=\"command\">")
                 .text(command)
                 .raw("</code>");
         }
-        _ => {
+        Some(LastKind::Other(text)) => {
             html.text(text);
+        }
+        None => {
+            html.text(STARTING);
         }
     }
     html.raw("</span>");
