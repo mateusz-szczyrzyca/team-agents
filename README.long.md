@@ -1248,6 +1248,18 @@ reminder or return is sent for lack of an answer.
 answer has no event of its own: it is in the share's record and in the chat to the holder. History schema 47 admits its
 four share events; its migration keeps the existing log rows.
 
+**Runs outside an open round.** Nothing runs that `agent status --running` does not show. A task is in an open round
+when an open round of its team names it (as owner, member, reviewer or requester of a worker request it serves) or it
+holds a given share of an item of an open round. The coordinator, the first task of the team's roster, may run with no
+open round, because it plans and opens rounds; no other task may. The daemon does not start the run of a task that is in
+no open round — whatever would start it: a wake-up of the bus, `agent resume`, the queue, a restart of the daemon — and
+at every look of the team it stops a run whose round has closed (abandoned, merged or removed) meanwhile. The task
+becomes `stopped` the way the human's `agent stop` makes it, its work stays on its branch, and the human gets one
+notification per task until it runs again inside an open round. The log records each stop as `run_outside_round` at
+`info` with `task`, `team`, `agent`, `rounds` (the rounds the run was to work for, comma-separated, empty when none) and
+`when` (`start` or `running`). A task that never worked for any round — a worker, a reviewer asked for nothing — is not
+stopped by this rule. History schema 48 admits the event; its migration keeps the existing log rows.
+
 **What a bus failure does.** When the bus does not take a chat about a share, the daemon logs a `bus_down` warning
 naming the team, the task and the share, and changes nothing for that step: the next look tries it again.
 
