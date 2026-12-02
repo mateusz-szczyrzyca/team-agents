@@ -134,3 +134,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
 #log-rows .log-count { font-weight: 650; }
 #log-filter { display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: 1rem; }
 #log-filter label { display: flex; align-items: center; gap: .5rem; }
+/* In the table the short columns keep their words; only the message wraps anywhere, and the IDs break at their hyphens. */
+@media (min-width: 641px) {
+    #log-rows td:not(:last-child) { overflow-wrap: normal; }
+    #log-rows td:nth-child(-n+4), #log-rows th { white-space: nowrap; }
+    #log-rows td:last-child { min-width: 18rem; }
+    #log-rows { overflow-x: auto; }
+}
