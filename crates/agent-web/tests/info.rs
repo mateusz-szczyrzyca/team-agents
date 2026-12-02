@@ -70,10 +70,22 @@ fn home_with_repository(api_base: Option<&str>, token: bool) -> Result<tempfile:
     let checkout = home.path().join("worktrees").join("widgets").join("task-1");
     std::fs::create_dir_all(&checkout)?;
     git(&checkout, None, &["init", "-q", "-b", "main"])?;
-    git(&checkout, None, &["remote", "add", "origin", "https://github.com/octo/widgets.git"])?;
-    git(&checkout, Some(FIRST), &["commit", "-q", "--allow-empty", "-m", "First commit"])?;
+    git(
+        &checkout,
+        None,
+        &["remote", "add", "origin", "https://github.com/octo/widgets.git"],
+    )?;
+    git(
+        &checkout,
+        Some(FIRST),
+        &["commit", "-q", "--allow-empty", "-m", "First commit"],
+    )?;
     git(&checkout, None, &["branch", "alpha"])?;
-    git(&checkout, Some(SECOND), &["commit", "-q", "--allow-empty", "-m", "Second commit"])?;
+    git(
+        &checkout,
+        Some(SECOND),
+        &["commit", "-q", "--allow-empty", "-m", "Second commit"],
+    )?;
     write_settings(home.path(), api_base, token)?;
     Ok(home)
 }
@@ -139,7 +151,9 @@ async fn fake_github() -> Result<FakeGitHub, Box<dyn std::error::Error>> {
                 let mut request = Vec::new();
                 let mut chunk = [0u8; 1024];
                 while !request.ends_with(b"\r\n\r\n") {
-                    let Ok(read) = socket.read(&mut chunk).await else { return };
+                    let Ok(read) = socket.read(&mut chunk).await else {
+                        return;
+                    };
                     if read == 0 {
                         return;
                     }
@@ -160,9 +174,8 @@ async fn fake_github() -> Result<FakeGitHub, Box<dyn std::error::Error>> {
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 );
-                if let Err(error) = socket.write_all(reply.as_bytes()).await {
-                    eprintln!("the fake GitHub could not answer: {error}");
-                }
+                let written = socket.write_all(reply.as_bytes()).await;
+                assert!(written.is_ok(), "the fake GitHub could not answer");
             });
         }
     });
@@ -226,7 +239,11 @@ async fn github_is_asked_once_within_a_minute_and_the_answer_is_shown_again() ->
     assert!(second.contains("data-remote=\"known\""), "{second}");
     assert!(second.contains("data-remote-branch=\"main\""), "{second}");
     assert!(second.contains("data-pull=\"7\""), "{second}");
-    assert_eq!(github.pulls.load(Ordering::SeqCst), 1, "the pull requests are asked once");
+    assert_eq!(
+        github.pulls.load(Ordering::SeqCst),
+        1,
+        "the pull requests are asked once"
+    );
     assert_eq!(github.branches.load(Ordering::SeqCst), 1, "the branches are asked once");
     Ok(())
 }
