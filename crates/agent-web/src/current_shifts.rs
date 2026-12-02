@@ -41,7 +41,7 @@ pub(crate) async fn block(home: &Home, state: &State, zone: Zone) -> Markup {
             Err(error) => {
                 html.raw("<p data-reason>")
                     .text("The configuration cannot be read, so the shifts are not known: ")
-                    .text(&error.to_string())
+                    .text(crate::current_pauses::settings_reason(&error))
                     .raw("</p>");
             }
         },
