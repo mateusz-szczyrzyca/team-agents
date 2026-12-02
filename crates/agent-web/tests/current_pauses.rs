@@ -46,6 +46,16 @@ fn paused_solo(n: u32, agent: &str) -> String {
     )
 }
 
+/// A solo team of one task `n` of `agent`, paused, whose one run started at `started`.
+fn paused_solo_since(n: u32, agent: &str, started: &str) -> String {
+    format!(
+        r#"{{"id":"team-20261130-1000{n:02}-t1m1","repo":"toy","created_at":"2026-11-30T10:00:00Z","merge":"autopilot",
+"task_list":"Do it.\n","items":[],"rounds":[],"reviewers":[],"crew":{{"kind":"solo","member":{{
+"task":"task-20261130-1000{n:02}-k3x9","agent":{{"tier":"normal","name":"{agent}"}},"status":"paused",
+"lead_worked_secs":0,"runs":[{{"id":"run-20261130-1000{n:02}-r7q2","started_at":"{started}","state":{{"status":"ended","at":"{started}","end":{{"kind":"reported","outcome":"DONE"}}}}}}],"questions":[]}}}}}}"#
+    )
+}
+
 /// A home with the configuration (unless `configured` is false), the teams of `teams`, and the state pauses given.
 fn home(
     configured: bool,
@@ -234,5 +244,23 @@ async fn the_start_page_lists_the_pauses_between_the_teams_and_the_actions() -> 
     let actions = body.find("id=\"current-actions\"").ok_or("no current actions")?;
     assert!(teams < pauses && pauses < actions, "{teams} {pauses} {actions}");
     assert!(body.contains("account work paused until 2099-01-01"), "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn paused_tasks_are_listed_newest_first_by_the_start_of_their_last_run() -> Result<(), Box<dyn Error>> {
+    let older = paused_solo_since(3, "codex-1", "2026-11-30T09:00:00Z");
+    let newer = paused_solo_since(4, "codex-1", "2026-11-30T11:00:00Z");
+    let directory = home(true, &[older, newer], None, None)?;
+
+    let body = fragment(directory.path()).await?;
+
+    let newest = body
+        .find("data-name=\"task-20261130-100004-k3x9\"")
+        .ok_or("the newer task is not listed")?;
+    let oldest = body
+        .find("data-name=\"task-20261130-100003-k3x9\"")
+        .ok_or("the older task is not listed")?;
+    assert!(newest < oldest, "{body}");
     Ok(())
 }
