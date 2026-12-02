@@ -305,6 +305,8 @@ pub enum LogEvent {
     /// A run of a task made a commit or committed a file that would have been refused by the guard had it worked.
     /// The `commit` field is the commit's hash; `paths` lists the files of the commit that are test files.
     CommitGuardBypassed,
+    /// A run reported `STATUS: EXCLUDED` while the bus does not show the member as excluded, or the task is not a member.
+    ExcludedNotOnBus,
 }
 
 impl Keyword for LogEvent {
@@ -364,7 +366,8 @@ impl LogEvent {
             | Self::HistoryRecordIncomplete
             | Self::CommitGuardOff
             | Self::CommitGuardBypassed
-            | Self::ShareReturned => LogLevel::Warn,
+            | Self::ShareReturned
+            | Self::ExcludedNotOnBus => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded
