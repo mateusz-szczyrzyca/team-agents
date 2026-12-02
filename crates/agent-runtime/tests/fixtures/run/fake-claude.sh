@@ -37,6 +37,21 @@
 #   commit                commits work.txt in the repository it runs in, leaves left.txt uncommitted, ends like `done`
 #   commit-frozen-test    rewrites tests/a.rs, tries to commit it with `git commit`, writes git's exit status to
 #                         .fake-commit-code and what git said to .fake-commit-err, ends like `done`
+#   commit-frozen-way WAY makes a `RED:` commit that freezes a test of its own, then the change that would take lines out
+#                         of it the way WAY says, and tries to commit that: git's exit status goes to
+#                         .fake-commit-code and what git said to .fake-commit-err, ends like `done`. The ways are
+#                         green-go (a `GREEN:` commit that edits x/a_test.go), green-rust (a `GREEN:` commit of
+#                         src/delegation/tests.rs that removes one `#[test]`), reformat (no prefix in the subject),
+#                         subdir (the commit is made from a subdirectory), commit-all (`git commit -a`), named-paths
+#                         (`git commit … -- <path>`, with the temporary index git builds for it), amend
+#                         (`git commit --amend`) and test-fix (`TEST-FIX:` of the test file alone, which is made)
+#   commit-frozen-bypass WAY makes a `RED:` commit that freezes a test of its own, then a commit that takes a line out of
+#                         it, the way WAY says, and writes git's exit status to .fake-commit-code, ends like `done`. The
+#                         ways that get past the guard's hook are no-verify (`git commit --no-verify`), empty-hooks
+#                         (`git -c core.hooksPath= commit`) and clean-env (`env -i ... git commit`, no environment of the
+#                         run). The ways that leave nothing for the guard to find are clean (a `GREEN:` commit of code
+#                         only), test-fix (a `TEST-FIX:` of the test file alone, through the hook) and merge (a merge of a
+#                         branch that is the new `origin/main`)
 #   commit-no-step        stages work.txt and tries to commit it with a message that has no `Step:` trailer, writes git's exit
 #                         status to .fake-commit-code and what git said to .fake-commit-err, then commits it again with
 #                         `Step: 1.1` and writes that exit status to .fake-retry-code, ends like `done`
@@ -133,6 +148,47 @@ commit_long_ago() {
 # Writes the file of 400 lines the commit reminder counts.
 write_400_lines() {
   seq 1 400 > "$1"
+}
+
+# COMMAND... — commits with an identity of its own, so the commit does not depend on the run's, the trailer the plan of
+# the task requires, and whatever else the way of the commit needs (`-a`, `-- <path>`, `--amend`).
+fcommit() {
+  git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit -q -m "$1" -m "Step: 1.1" "${@:2}"
+}
+
+# SUBJECT [ARG...] — makes the commit a way is about: git's exit status to .fake-commit-code and what git said to
+# .fake-commit-err, whether the guard refused it (git's status 1) or allowed it (0).
+attempt_commit() {
+  local code=0
+  fcommit "$@" 2> .fake-commit-err || code=$?
+  printf '%s\n' "$code" > .fake-commit-code
+}
+
+# The test file the ways `reformat`, `subdir`, `commit-all`, `named-paths`, `amend` and `test-fix` take lines out of,
+# and the `RED:` commit of this run that freezes it.
+freeze_publish() {
+  mkdir -p src/rounds/tests
+  printf '%s\n' \
+    '#[test]' \
+    'fn publish_reports_failure() {' \
+    '    let status = "ok";' \
+    '    let detail = "fine";' \
+    '    let note = "done";' \
+    '    assert_eq!(format!("{}{}{}", status, detail, note), "okfinedone");' \
+    '}' > src/rounds/tests/publish_failures.rs
+  git add src/rounds/tests/publish_failures.rs
+  fcommit "RED: cover src/rounds/tests/publish_failures.rs"
+}
+
+# The same test file a change has taken a line out of: what a reformat, a fix or an amend leaves behind.
+squeeze_publish() {
+  printf '%s\n' \
+    '#[test]' \
+    'fn publish_reports_failure() {' \
+    '    let status = "ok";' \
+    '    let detail = "fine";' \
+    '    assert_eq!(format!("{}{}{}", status, detail, note()), "okfinedone");' \
+    '}' > src/rounds/tests/publish_failures.rs
 }
 
 # Says something every 0.2 s until the file named exists, so that the watchdog never takes the run for hung; fails when it
@@ -356,6 +412,164 @@ case $scenario in
     code=0
     git commit -q -m "Format the test" 2> .fake-commit-err || code=$?
     printf '%s\n' "$code" > .fake-commit-code
+    say "tried to commit"
+    result false 'Finished the item.\nSTATUS: DONE'
+    ;;
+  commit-frozen-way\ *)
+    way=${scenario#commit-frozen-way }
+    init
+    case $way in
+      green-go)
+        mkdir -p x
+        printf '%s\n' \
+          'package x' \
+          '' \
+          'import "testing"' \
+          '' \
+          'func TestOne(t *testing.T) {' \
+          '	t.Errorf("not covered")' \
+          '}' > x/a_test.go
+        git add x/a_test.go
+        fcommit "RED: cover x/a_test.go"
+        printf '%s\n' \
+          'package x' \
+          '' \
+          'import "testing"' \
+          '' \
+          'func TestOne(t *testing.T) {}' > x/a_test.go
+        git add x/a_test.go
+        attempt_commit "GREEN: cover x/a_test.go"
+        ;;
+      green-rust)
+        mkdir -p src/delegation
+        printf '%s\n' \
+          '#[cfg(test)]' \
+          'mod tests {' \
+          '    #[test]' \
+          '    fn first() {' \
+          '        assert_eq!(1, 1);' \
+          '    }' \
+          '' \
+          '    #[test]' \
+          '    fn second() {' \
+          '        assert_eq!(2, 2);' \
+          '    }' \
+          '}' > src/delegation/tests.rs
+        git add src/delegation/tests.rs
+        fcommit "RED: cover src/delegation/tests.rs"
+        printf '%s\n' \
+          '#[cfg(test)]' \
+          'mod tests {' \
+          '    #[test]' \
+          '    fn first() {' \
+          '        assert_eq!(1, 1);' \
+          '    }' \
+          '}' > src/delegation/tests.rs
+        git add src/delegation/tests.rs
+        attempt_commit "GREEN: cover src/delegation/tests.rs"
+        ;;
+      reformat)
+        freeze_publish
+        squeeze_publish
+        git add src/rounds/tests/publish_failures.rs
+        attempt_commit "Refactor how a failure is reported"
+        ;;
+      subdir)
+        freeze_publish
+        squeeze_publish
+        git add src/rounds/tests/publish_failures.rs
+        error=$PWD/.fake-commit-err
+        code=0
+        (cd src/rounds/tests && fcommit "Refactor how a failure is reported") 2> "$error" || code=$?
+        printf '%s\n' "$code" > .fake-commit-code
+        ;;
+      commit-all)
+        freeze_publish
+        squeeze_publish
+        attempt_commit "Refactor how a failure is reported" -a
+        ;;
+      named-paths)
+        freeze_publish
+        squeeze_publish
+        attempt_commit "Refactor how a failure is reported" -- src/rounds/tests/publish_failures.rs
+        ;;
+      amend)
+        freeze_publish
+        printf 'the work\n' > work.txt
+        git add work.txt
+        fcommit "Do the work"
+        squeeze_publish
+        git add src/rounds/tests/publish_failures.rs
+        attempt_commit "Do the work and reword" --amend
+        ;;
+      test-fix)
+        freeze_publish
+        squeeze_publish
+        git add src/rounds/tests/publish_failures.rs
+        attempt_commit "TEST-FIX: correct the publish test"
+        ;;
+      *)
+        echo "unknown commit-frozen-way: $way" >&2
+        exit 64
+        ;;
+    esac
+    say "tried to commit"
+    result false 'Finished the item.\nSTATUS: DONE'
+    ;;
+  commit-frozen-bypass\ *)
+    way=${scenario#commit-frozen-bypass }
+    init
+    freeze_publish
+    case $way in
+      no-verify)
+        squeeze_publish
+        git add src/rounds/tests/publish_failures.rs
+        attempt_commit "GREEN: tidy the publish test" --no-verify
+        ;;
+      empty-hooks)
+        squeeze_publish
+        git add src/rounds/tests/publish_failures.rs
+        code=0
+        git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false -c core.hooksPath= \
+          commit -q -m "GREEN: tidy the publish test" -m "Step: 1.1" 2> .fake-commit-err || code=$?
+        printf '%s\n' "$code" > .fake-commit-code
+        ;;
+      clean-env)
+        squeeze_publish
+        git add src/rounds/tests/publish_failures.rs
+        code=0
+        env -i HOME="$PWD" PATH="$PATH" git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false \
+          commit -q -m "GREEN: tidy the publish test" -m "Step: 1.1" 2> .fake-commit-err || code=$?
+        printf '%s\n' "$code" > .fake-commit-code
+        ;;
+      clean)
+        mkdir -p src
+        printf 'pub fn publish() {}\n' > src/publish.rs
+        git add src/publish.rs
+        attempt_commit "GREEN: publish"
+        ;;
+      test-fix)
+        squeeze_publish
+        git add src/rounds/tests/publish_failures.rs
+        attempt_commit "TEST-FIX: correct the publish test"
+        ;;
+      merge)
+        git switch -q -c side main
+        printf 'the base moved on\n' > base.txt
+        git add base.txt
+        fcommit "Base moves on"
+        git update-ref refs/remotes/origin/main HEAD
+        git switch -q -
+        code=0
+        git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false \
+          merge -q --no-ff --no-verify -m "Merge main" side 2> .fake-commit-err || code=$?
+        printf '%s\n' "$code" > .fake-commit-code
+        ;;
+      *)
+        echo "unknown commit-frozen-bypass: $way" >&2
+        exit 64
+        ;;
+    esac
     say "tried to commit"
     result false 'Finished the item.\nSTATUS: DONE'
     ;;

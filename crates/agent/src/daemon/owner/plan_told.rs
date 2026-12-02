@@ -1,6 +1,6 @@
-//! A member or coordinator whose plan does not read is told so on the bus at the first checkpoint that finds it, and
-//! again only when the text of the plan changes and still does not read. The harness reads the plan at every
-//! checkpoint; without this message the agent would learn of the fault only when it says DONE.
+//! A task whose plan does not read is told so on the bus at the first checkpoint that finds it, and again only when the
+//! text of the plan changes and still does not read. The harness reads the plan at every checkpoint; without this
+//! message the agent would learn of the fault only when it says DONE.
 //!
 //! What was told is kept in memory: after a restart of the daemon the first unreadable checkpoint tells again, once.
 
@@ -90,11 +90,11 @@ enum TellError {
 
 impl Owner {
     /// Tells the agent of `task` on the bus that its plan does not read, unless it was told about this very text
-    /// (`digest`) or the task has no bus team (a solo task is told when it says DONE). `error` is the parser's message
-    /// with its line. A message that cannot be sent is logged as `checkpoint_failed` and tried again at the next
-    /// checkpoint, as the text is not noted as told.
+    /// (`digest`). A solo task is told as a member is, bound to the task. `error` is the parser's message with its
+    /// line. A message that cannot be sent is logged as `checkpoint_failed` and tried again at the next checkpoint, as
+    /// the text is not noted as told.
     pub(super) async fn tell_plan_unreadable(&mut self, task: &TaskId, digest: PlanTextDigest, error: &str) {
-        if self.checkpoints.plan_told.is_told(task, digest) || !self.has_bus_team(task) {
+        if self.checkpoints.plan_told.is_told(task, digest) {
             return;
         }
         if let Err(cause) = self.put_plan_unreadable(task, error).await {
@@ -114,14 +114,6 @@ impl Owner {
             error = %error,
             "a plan that does not read was told to its agent on the bus"
         );
-    }
-
-    /// Whether `task` belongs to a team with a coordinator, which is a team of the bus.
-    fn has_bus_team(&self, task: &TaskId) -> bool {
-        self.parts
-            .state
-            .find_task(task)
-            .is_some_and(|found| found.team.crew().coordinator().is_some())
     }
 
     /// Puts the message about the unreadable plan on the bus for the agent of `task`.

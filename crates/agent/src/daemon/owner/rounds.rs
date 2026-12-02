@@ -1044,6 +1044,10 @@ mod plan_told_tests;
 mod daemon_log_cause_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/commit_guard_events.rs"]
+mod commit_guard_event_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/history_queries.rs"]
 mod history_queries_tests;
 

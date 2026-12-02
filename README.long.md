@@ -761,13 +761,13 @@ next run is told once in its prompt that the gate is never a step's check. Tasks
 sent back. The plan is kept out of git and out of the pull request: a plan an agent commits by mistake is taken out of
 its branch by a commit "Keep the plan out of the delivery". See [configuration](docs/configuration.md#plan).
 
-A member or coordinator whose plan does not read is not left to learn it when it says DONE: the checkpoint that finds the
+An agent whose plan does not read (a member, a coordinator or a solo task) is not left to learn it when it says DONE: the checkpoint that finds the
 file unreadable (for instance a `Check: exists /abs/path`, which must be a path from the repository's root) puts the
 parser's message, with its line, on the bus for that agent, once for each text of the plan. The same text is not told
 again; a text that changes and still does not read is told again; a text that reads clears the record, so a later fault is
 told anew. The record is kept in the daemon's memory only, so the first unreadable checkpoint after a restart tells once
-more. Each message is logged as `plan_unreadable_told` (fields `task`, `error`). A solo task has no bus team and is told
-at DONE, as before; its unreadable plan is still logged as `checkpoint_failed`.
+more. Each message is logged as `plan_unreadable_told` (fields `task`, `error`). A solo task is told the same way, in a
+message bound to the task; its unreadable plan is still logged as `checkpoint_failed`.
 
 For every task, including a solo task, `agent gate` also reads the plan before checking git, reusing a result or
 running the command. A parser error refuses the gate with the line and reason and tells the agent to fix the plan
@@ -1417,6 +1417,23 @@ without a merge is not `done`. In `agent status --running`, an item whose every 
 `agent status` ends the line of a task that runs with `last activity YYYY-MM-DD HH:MM:SS`: the local time the output of its run last
 changed (the file `tasks/<task>/runs/<run>/out.jsonl`), which is how to tell a task that works from one that hangs. Every time `agent status` prints is in the zone of this machine, as `agent log` writes it, without the offset after it; `agent status --json` stays in UTC.
 
+`agent status <task>` also tells when the commit guard did not hold in the task's newest run, after its `context:` line, and
+only then. A run that started without a working guard leaves the note `commit-guard-off` in its run directory (the reason
+is `disabled`, `no_binary` or `no_hooks`, with a path or an error as detail); a commit that got past the guard is listed in
+`commit-guard-bypassed`, as `<short sha> <path>`:
+
+```text
+context: first 21000 tokens, last 48000 tokens (last run)
+commit guard: off in the last run (no_binary: /home/dev/.local/bin/agent)
+commit guard: 4 commit(s) past the guard in the last run: 86a69aa crates/a/tests.rs, e3e54b2 x/a_test.go, 042ea72 x/b_test.go, ...
+```
+
+A task whose newest run left no note shows neither line, and an older run's note is not shown.
+
+Every call of the run's `commit-msg` hook also leaves a line in `commit-guard-calls` in the run's directory (`guard 86`,
+`skipped other-repo` or `skipped no-agent`). `agent status` does not show it: it is the evidence to read when a commit got
+past the guard and the run left no `commit-guard-off` note.
+
 The line of a reviewer says what it did or does, from the record of the team's investigators, instead of the one word of
 its status (a reviewer that waits between its reviews said only `waiting`):
 
@@ -1594,7 +1611,9 @@ header, this file, measured **Size** and recorded **Gate**, and the tests change
 at publication, after a fix pass and while the PR is open, including when only this file changes. Edit the file
 rather than the description on GitHub; manual body edits are replaced. A missing or empty file does not hold a
 round: the description says the lead supplied none. Size and Gate headings in the contribution are removed.
-Size follows PR-1 at the published commit, excluding tests. Gate names that commit, finish time, outcome and log;
+Size follows PR-1 at the published commit, excluding its default test paths and every file matched by the
+repository's `[checks] test_paths`. For sibling Rust test modules, add `"*_tests.rs"` to that list. Without
+`[checks]`, or with an empty list, the count uses the PR-1 defaults. Gate names that commit, finish time, outcome and log;
 a pass following a failed gate at the same commit is identified as a second run.
 
 Review and verification requests carry the lead's gate record when it belongs to the reviewed commit. Reviewers
@@ -1874,8 +1893,13 @@ repository with no `[repos.NAME.checks]` table or with `commit_guard = false`, a
 home that cannot be read are not judged (the last one says so). Only the guard's refusal, which has a status of its own
 (86), stops a commit; any other status of `agent` lets it through. An amend is recognised from the command line of `git`
 (`--amend` and its abbreviations, a value of `-m` is not an option); an alias that hides `--amend` in its definition is
-judged as a new commit. `git commit --no-verify` skips the hook; the checks
-before the review find the commit then, as before.
+judged as a new commit. `git commit --no-verify`, `git -c core.hooksPath= commit` and a commit in a cleaned environment skip
+the hook. **The second look at the end of a run.** When a run's process is gone, every commit it made (the commits after the one
+its worktree was at when it started) is judged again by the same rule, merge commits left out, in a task worktree of a
+repository whose guard is on and whose `[checks] test_paths` is not empty; a run it does not apply to costs no git call. Each
+commit the guard would have refused is logged as `commit_guard_bypassed` (warn, with `task`, `run`, `commit` and `paths`) and listed
+as `<short sha> <path>` in `commit-guard-bypassed` in the run's directory, which `agent status <task>` shows. Nothing is reverted:
+the checks before the review still send the round back. A failure of git is logged as `git_call_failed` and the run goes on.
 **Every commit names the step it serves.** The plan of a task of an item says which requirement each step serves: the
 harness numbers the item's requirements when it gives the item to the agent (`R1`, `R2`, ... for the bullets of its
 `Expected result:`, `K1`, `K2`, ... for its `Checks:`), and a step carries a `For: R1, K2` line in `.agent/plan.md`

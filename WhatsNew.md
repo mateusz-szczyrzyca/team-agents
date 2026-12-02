@@ -9,6 +9,21 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.211.0 · agent-core 0.200.0 · agent-runtime 0.164.0 — 02.12.2026 — PR #528
+
+### New features
+- [agent-runtime] A commit that got past the commit guard (`git commit --no-verify`, `git -c core.hooksPath= commit`, a cleaned environment) is found when the run ends: every commit of the run is judged again, and each one that edits a frozen test is logged as `commit_guard_bypassed` (with `task`, `run`, `commit` and `paths`) and listed in `commit-guard-bypassed` in the run's directory. Nothing is reverted; the checks before the review still send the round back.
+- [agent-core] [agent-runtime] A run that starts without a working guard (`disabled`, `no_binary` or `no_hooks`) logs `commit_guard_off` once as a warning and leaves the note `commit-guard-off` in its run directory; `no_binary` also covers an `agent` file that is not executable, and for `no_hooks` the note and the log line carry the error.
+- [agent] `agent status <task>` says it under its `context:` line: `commit guard: off in the last run (no_binary: /path/agent)` or `commit guard: 2 commit(s) past the guard in the last run: 86a69aa crates/a/tests.rs, ...`. A task whose newest run left no note shows nothing new.
+- [agent-runtime] Every call of a run's `commit-msg` hook leaves a line (`guard 86`, `skipped other-repo` or `skipped no-agent`) in `commit-guard-calls` in the run's directory, as evidence when a commit gets past the guard.
+
+### Bug fixes
+- [agent] A solo task whose plan does not read is now told so on the bus at once, once for the same text, as a member of a team is; before it learned it only when it said DONE.
+- [agent-runtime] The size of a round and of the published pull request leaves out the files the repository's `[checks] test_paths` names, so a sibling `a_tests.rs` is no longer counted as code.
+
+### Configuration
+- [agent-runtime] changed: `[repos.NAME.checks] test_paths` (default `[]`, unchanged) — the example now lists `"*_tests.rs"`, and the size count of a round leaves out what the list names. **Action:** add `"*_tests.rs"` to your own `agents.toml`.
+
 ## agent-web 0.122.0 — 02.12.2026 — PR #527
 
 ### New features
