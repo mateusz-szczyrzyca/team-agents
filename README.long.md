@@ -1861,8 +1861,13 @@ repository with no `[repos.NAME.checks]` table or with `commit_guard = false`, a
 home that cannot be read are not judged (the last one says so). Only the guard's refusal, which has a status of its own
 (86), stops a commit; any other status of `agent` lets it through. An amend is recognised from the command line of `git`
 (`--amend` and its abbreviations, a value of `-m` is not an option); an alias that hides `--amend` in its definition is
-judged as a new commit. `git commit --no-verify` skips the hook; the checks
-before the review find the commit then, as before.
+judged as a new commit. `git commit --no-verify`, `git -c core.hooksPath= commit` and a commit in a cleaned environment skip
+the hook. **The second look at the end of a run.** When a run's process is gone, every commit it made (the commits after the one
+its worktree was at when it started) is judged again by the same rule, merge commits left out, in a task worktree of a
+repository whose guard is on and whose `[checks] test_paths` is not empty; a run it does not apply to costs no git call. Each
+commit the guard would have refused is logged as `commit_guard_bypassed` (warn, with `task`, `run`, `commit` and `paths`) and listed
+as `<short sha> <path>` in `commit-guard-bypassed` in the run's directory, which `agent status <task>` shows. Nothing is reverted:
+the checks before the review still send the round back. A failure of git is logged as `git_call_failed` and the run goes on.
 **Every commit names the step it serves.** The plan of a task of an item says which requirement each step serves: the
 harness numbers the item's requirements when it gives the item to the agent (`R1`, `R2`, ... for the bullets of its
 `Expected result:`, `K1`, `K2`, ... for its `Checks:`), and a step carries a `For: R1, K2` line in `.agent/plan.md`

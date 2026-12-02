@@ -13,6 +13,7 @@ mod hold;
 mod launch;
 pub mod outcome;
 mod readings;
+mod second_look;
 pub mod serena;
 pub use launch::check_environment;
 mod output;
@@ -637,6 +638,7 @@ impl RunEngine {
         let stdout = launch.process.stdout_file.clone();
         let stderr = launch.process.stderr_file.clone();
         let head_before = self.head_of_worktree(&job).await;
+        let judged_from = second_look::start_of(&self.parts, &job).await;
         let process = self
             .parts
             .supervisor
@@ -680,8 +682,16 @@ impl RunEngine {
             Ended::By(_, exit) => Some(exit),
             Ended::Cancelled => None,
         };
-        self.record_process_end(&job, head_before, follow.parser.usage(), ended)
-            .await;
+        self.record_process_end(
+            &job,
+            StartHeads {
+                recorded: head_before,
+                judged_from,
+            },
+            follow.parser.usage(),
+            ended,
+        )
+        .await;
         let stderr = read_end(&stderr).await?;
         follow.unreadable.report(&job);
         let usage = follow.parser.usage();
@@ -896,14 +906,11 @@ impl RunEngine {
     /// What a run leaves in the history once its process is gone, also for a run that was cancelled: what it changed,
     /// and what its stream told of its usage. `exit` is how the process ended, `None` for a run that was cancelled: the
     /// engine stopped its process, so there is no exit of its own to tell.
-    async fn record_process_end(
-        &self,
-        job: &RunJob,
-        head_before: Option<CommitId>,
-        usage: RunUsage,
-        exit: Option<&ExitReport>,
-    ) {
-        self.record_changes(job, head_before).await;
+    async fn record_process_end(&self, job: &RunJob, heads: StartHeads, usage: RunUsage, exit: Option<&ExitReport>) {
+        self.record_changes(job, heads.recorded).await;
+        if let Some(from) = heads.judged_from {
+            second_look::record_bypassed(&self.parts, job, &from).await;
+        }
         self.record_usage(job, usage);
         if let Some(exit) = exit {
             self.record_exit(job, *exit);
@@ -998,6 +1005,14 @@ impl RunEngine {
         let silent_for = SystemTime::now().duration_since(last).unwrap_or(Duration::ZERO);
         silent_for > self.parts.timings.hang
     }
+}
+
+/// The commits a run's worktree was at before its process started, for what is done when it is gone.
+struct StartHeads {
+    /// The commit the history's record of the run's changes starts from; `None` when the history does not write.
+    recorded: Option<CommitId>,
+    /// The commit the second look at the run's commits starts from; `None` when it does not apply to the run.
+    judged_from: Option<CommitId>,
 }
 
 /// What the engine's wait for a run saw.
