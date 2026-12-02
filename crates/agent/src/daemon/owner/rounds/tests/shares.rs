@@ -915,7 +915,7 @@ async fn an_owed_answer_is_sent_to_the_bus_when_the_owner_queues_it_at_recovery(
 /// test writes `file` as the answer file of the share, or makes the answer path a directory when `file` is `None`, and
 /// releases the run. Returns the rig and the member's task.
 async fn team_whose_member_answers_with(file: Option<Vec<u8>>) -> (Rig, TaskId) {
-    let mut rig = started_team(&[
+    let rig = started_team(&[
         harness::investigator("inv-1", "sleep"),
         harness::normal("claude-1", "sleep"),
         harness::normal("claude-2", "sleep,clean-held-done:SHARE: 1.1#1"),
@@ -925,9 +925,10 @@ async fn team_whose_member_answers_with(file: Option<Vec<u8>>) -> (Rig, TaskId) 
     .await;
     let (_, tasks) = rig.run(TEAM, LIST, MergeMode::Autopilot, Some("inv-1")).await;
     let member = tasks[2].clone();
-    rig.state_where("share 1.1#1 to be given to claude-2", |state| {
-        matches!(rig_share(state, "1.1#1"), Some(ShareState::Given { to, .. }) if to.as_str() == "claude-2")
-    })
+    rig.state_where(
+        "share 1.1#1 to be given to claude-2",
+        |state| matches!(rig_share(state, "1.1#1"), Some(ShareState::Given { to, .. }) if to.as_str() == "claude-2"),
+    )
     .await;
     let dir = rig.home.task_dir(&member);
     let path = dir.join("share-1.1-1.md");
@@ -989,7 +990,7 @@ async fn an_answer_path_that_cannot_be_read_as_a_file_is_asked_again() {
 }
 
 /// Runs a member's answer that is passed to the holder, and the holder's line of a share given to another task, with the
-/// daemon's log kept in the rig's history, and records `share_answered` and `share_answer_ignored` in `observed`.
+/// daemon's log kept in the rig's history, and records `request_refused` in `observed`.
 async fn record_answer_events(observed: &mut BTreeSet<LogEvent>) {
     let mut rig = Rig::new(
         &[
@@ -1011,9 +1012,10 @@ async fn record_answer_events(observed: &mut BTreeSet<LogEvent>) {
     .await;
     let (_, tasks) = rig.run(TEAM, LIST, MergeMode::Autopilot, Some("inv-1")).await;
     let (holder, member) = (tasks[1].clone(), tasks[2].clone());
-    rig.state_where("share 1.1#1 to be given to claude-2", |state| {
-        matches!(rig_share(state, "1.1#1"), Some(ShareState::Given { to, .. }) if to.as_str() == "claude-2")
-    })
+    rig.state_where(
+        "share 1.1#1 to be given to claude-2",
+        |state| matches!(rig_share(state, "1.1#1"), Some(ShareState::Given { to, .. }) if to.as_str() == "claude-2"),
+    )
     .await;
     write_answer_of_1_1_1(&rig, &member, "Logged answer.\n");
     release_second_run(&rig, &member);
@@ -1026,13 +1028,19 @@ async fn record_answer_events(observed: &mut BTreeSet<LogEvent>) {
     rig.stop().await.unwrap();
 
     let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
-    for (event, level) in [
-        (LogEvent::ShareAnswered, LogLevel::Info),
-        (LogEvent::ShareAnswerIgnored, LogLevel::Warn),
-    ] {
-        let found = logs.iter().find(|entry| entry.event() == event);
-        let found = found.unwrap_or_else(|| panic!("the daemon log has no {event} record"));
-        assert_eq!(found.level(), level, "{event}");
-        observed.insert(event);
-    }
+    // A share answer that is not given to its member is refused, as a SPLIT line is: a `request_refused` at `warn`. The
+    // answer that is passed on has no log event of its own (the human's verdict on the answer events of shares).
+    let refused = logs
+        .iter()
+        .find(|entry| {
+            entry.event() == LogEvent::RequestRefused
+                && entry.message() == "a share answer is refused: the share is given to another task"
+        })
+        .unwrap_or_else(|| panic!("the daemon log has no refused share answer"));
+    assert_eq!(
+        refused.level(),
+        LogLevel::Warn,
+        "a refused share answer is logged at warn"
+    );
+    observed.insert(LogEvent::RequestRefused);
 }
