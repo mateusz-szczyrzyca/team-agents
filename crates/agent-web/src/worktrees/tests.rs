@@ -13,8 +13,8 @@ use agent_runtime::store::Home;
 use time::UtcDateTime;
 
 use super::{
-    Branch, Checkout, Failure, Listing, MeasureError, Measured, Named, Outcome, Owner, REFRESH_EVERY, Row, SizeCache,
-    branch, git, listing, markup, measure, order, refresh, skip_vanished,
+    Branch, Checkout, Failure, Links, Listing, MeasureError, Measured, Named, Outcome, Owner, REFRESH_EVERY, Row,
+    SizeCache, branch, git, listing, markup, markup_linked, measure, order, refresh, skip_vanished,
 };
 
 /// The moment `secs` seconds after the Unix epoch.
@@ -512,5 +512,150 @@ fn the_comparison_of_a_branch_is_the_compare_page_of_its_repository() {
     assert_eq!(
         super::compare_url(&slug, "agents/claude-1/task-1"),
         "https://github.com/octo/widgets/compare/main...agents/claude-1/task-1"
+    );
+}
+
+/// The HTML of `listing` with links and unknown `now`, with ages counted from `clock`.
+fn page_linked(listing: &Listing, clock: Instant, links: &Links) -> String {
+    markup_linked(listing, Zone::Utc, None, clock, links).to_string()
+}
+
+#[test]
+fn a_branch_on_a_worktree_has_a_diff_link() {
+    let root = PathBuf::from("/home/example/worktrees");
+    let measured_at = Instant::now();
+    let listing = Listing {
+        rows: vec![Row {
+            path: root.join("example").join("task-20261111-100001-done"),
+            owner: Owner::Task(named("task-20261111-100001-done", "example-1", TaskStatus::Done)),
+            branch: Branch::On("agents/x".to_owned()),
+            outcome: Some(Outcome::Measured(Measured {
+                bytes: 0,
+                last_change: None,
+                last_commit: None,
+                at: measured_at,
+            })),
+        }],
+        absent: vec![],
+        root: root.clone(),
+    };
+    let links = Links::new();
+
+    let page = page_linked(&listing, measured_at, &links);
+    let row = row_of(&page, "task-20261111-100001-done");
+
+    assert!(
+        row.contains("href=\"/diff/task-20261111-100001-done\""),
+        "the branch has a diff link: {row}"
+    );
+    assert!(
+        row.contains(">diff<"),
+        "the diff link says diff: {row}"
+    );
+}
+
+#[test]
+fn a_branch_that_is_pushed_has_both_diff_and_github_links() {
+    let root = PathBuf::from("/home/example/worktrees");
+    let measured_at = Instant::now();
+    let task = "task-20261111-100002-pshd";
+    let listing = Listing {
+        rows: vec![Row {
+            path: root.join("example").join(task),
+            owner: Owner::Task(named(task, "example-1", TaskStatus::Done)),
+            branch: Branch::On("agents/pushed".to_owned()),
+            outcome: Some(Outcome::Measured(Measured {
+                bytes: 0,
+                last_change: None,
+                last_commit: None,
+                at: measured_at,
+            })),
+        }],
+        absent: vec![],
+        root: root.clone(),
+    };
+    let mut links = Links::new();
+    links.insert(
+        root.join("example").join(task),
+        "https://github.com/octo/widgets/compare/main...agents/pushed".to_owned(),
+    );
+
+    let page = page_linked(&listing, measured_at, &links);
+    let row = row_of(&page, task);
+
+    assert!(
+        row.contains("href=\"/diff/task-20261111-100002-pushed\""),
+        "the branch has a diff link: {row}"
+    );
+    assert!(
+        row.contains("href=\"https://github.com/octo/widgets/compare/main...agents/pushed\""),
+        "the branch has a GitHub link: {row}"
+    );
+    assert!(
+        row.contains(">GitHub<"),
+        "the GitHub link says GitHub: {row}"
+    );
+}
+
+#[test]
+fn the_branch_name_is_shown_as_text_not_a_link() {
+    let root = PathBuf::from("/home/example/worktrees");
+    let measured_at = Instant::now();
+    let listing = Listing {
+        rows: vec![Row {
+            path: root.join("example").join("task-20261111-100001-done"),
+            owner: Owner::Task(named("task-20261111-100001-done", "example-1", TaskStatus::Done)),
+            branch: Branch::On("agents/x".to_owned()),
+            outcome: Some(Outcome::Measured(Measured {
+                bytes: 0,
+                last_change: None,
+                last_commit: None,
+                at: measured_at,
+            })),
+        }],
+        absent: vec![],
+        root: root.clone(),
+    };
+    let links = Links::new();
+
+    let page = page_linked(&listing, measured_at, &links);
+    let row = row_of(&page, "task-20261111-100001-done");
+
+    assert!(
+        row.contains(">agents/x<"),
+        "the branch name is shown as text: {row}"
+    );
+}
+
+#[test]
+fn a_detached_worktree_has_no_links() {
+    let root = PathBuf::from("/home/example/worktrees");
+    let measured_at = Instant::now();
+    let listing = Listing {
+        rows: vec![Row {
+            path: root.join("example").join("task-20261111-100003-deta"),
+            owner: Owner::Task(named("task-20261111-100003-deta", "example-1", TaskStatus::Done)),
+            branch: Branch::Detached,
+            outcome: None,
+        }],
+        absent: vec![],
+        root: root.clone(),
+    };
+    let links = Links::new();
+
+    let page = page_linked(&listing, measured_at, &links);
+    let row = row_of(&page, "task-20261111-100003-deta");
+
+    assert!(
+        !row.contains("href=\"/diff/\""),
+        "a detached worktree has no diff link: {row}"
+    );
+    assert!(
+        !row.contains(">GitHub<"),
+        "a detached worktree has no GitHub link: {row}"
+    );
+    assert!(
+        row.contains(">detached<"),
+        "a detached worktree shows detached: {row}"
     );
 }
