@@ -59,10 +59,29 @@ impl ActionRow {
 
 /// The section for `/` and its fragment. Missing or unreadable history shows a line instead of failing the page.
 pub(crate) async fn block(home: &Home, state: &State) -> Markup {
+    block_of(home, state, None).await
+}
+
+/// The section for the page of `team` and its fragment: the running runs of that team only.
+pub(crate) async fn team_block(home: &Home, state: &State, team: &TeamId) -> Markup {
+    block_of(home, state, Some(team)).await
+}
+
+/// The address htmx asks again on `sse:tick`: the fragment of every open team, or of `team` alone.
+fn fragment_url(team: Option<&TeamId>) -> String {
+    team.map_or_else(
+        || String::from("/fragment/current-actions"),
+        |team| format!("/fragment/current-actions?team={team}"),
+    )
+}
+
+/// The section of the open teams, or of `only` that team; see [`block`] and [`team_block`].
+async fn block_of(home: &Home, state: &State, only: Option<&TeamId>) -> Markup {
+    let url = fragment_url(only);
     let teams: Vec<TeamId> = state
         .teams()
         .iter()
-        .filter(|team| !is_closed(team))
+        .filter(|team| !is_closed(team) && only.is_none_or(|only| team.id() == only))
         .map(|team| team.id().clone())
         .collect();
     let path = home.history_file();
@@ -70,13 +89,13 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
     // reason on a line, not an error page.
     let mut rows = match tokio::task::spawn_blocking(move || read_rows(&path, &teams)).await {
         Ok(Ok(rows)) => rows,
-        Ok(Err(error)) => return unavailable(read_reason(&error)),
-        Err(error) => return unavailable(&error.to_string()),
+        Ok(Err(error)) => return unavailable(&url, read_reason(&error)),
+        Err(error) => return unavailable(&url, &error.to_string()),
     };
     for row in &mut rows {
         row.item = item_of(state, &row.start);
     }
-    render(&rows, machine_zone(), page_clock())
+    render_at(&rows, machine_zone(), page_clock(), &url)
 }
 
 /// The reason shown on the line when the history cannot be read: what failed, without the path of the file or
@@ -168,9 +187,14 @@ fn cut(text: &str) -> String {
 
 /// The section with its rows, newest first; `now` decides how the times are shown.
 pub(crate) fn render(rows: &[ActionRow], zone: Zone, now: Option<Timestamp>) -> Markup {
+    render_at(rows, zone, now, &fragment_url(None))
+}
+
+/// [`render`] for a section that htmx refreshes from `url`.
+fn render_at(rows: &[ActionRow], zone: Zone, now: Option<Timestamp>, url: &str) -> Markup {
     let mut ordered: Vec<&ActionRow> = rows.iter().collect();
     ordered.sort_by_key(|row| Reverse(row.time()));
-    let mut html = open();
+    let mut html = open(url);
     for row in ordered {
         render_row(&mut html, row, zone, now);
     }
@@ -178,17 +202,19 @@ pub(crate) fn render(rows: &[ActionRow], zone: Zone, now: Option<Timestamp>) -> 
     html.finish()
 }
 
-/// The opening of the section and its list; a refresh replaces the whole section on `sse:tick`.
-fn open() -> Html {
+/// The opening of the section and its list; a refresh from `url` replaces the whole section on `sse:tick`.
+fn open(url: &str) -> Html {
     let mut html = Html::new();
-    html.raw("<section id=\"current-actions\" hx-get=\"/fragment/current-actions\" hx-trigger=\"sse:tick\" hx-swap=\"outerHTML\"><h2>Current model actions</h2><ul>");
+    html.raw("<section id=\"current-actions\" hx-get=\"")
+        .attr(url)
+        .raw("\" hx-trigger=\"sse:tick\" hx-swap=\"outerHTML\"><h2>Current model actions</h2><ul>");
     html
 }
 
 /// The section when the history cannot be read: the list opened by [`open`] is closed before the line, and the line
 /// carries the reason of the failure as text.
-fn unavailable(reason: &str) -> Markup {
-    let mut html = open();
+fn unavailable(url: &str, reason: &str) -> Markup {
+    let mut html = open(url);
     html.raw("</ul><p>history unavailable</p><p data-reason>")
         .text(reason)
         .raw("</p></section>");

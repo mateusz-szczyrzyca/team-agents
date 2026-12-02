@@ -240,11 +240,20 @@ async fn current_teams_fragment(State(home): State<Home>) -> Response {
 }
 
 /// Only the actions block is returned to htmx, retaining its refresh attributes after replacement.
-async fn current_actions_fragment(State(home): State<Home>) -> Response {
-    match read_state(&home).await {
-        Ok(state) => ResponseHtml(crate::current_actions::block(&home, &state).await.into_string()).into_response(),
-        Err(error) => unavailable(&error),
-    }
+/// With `team=<id>` the block holds that team's runs alone; a team the state does not hold is not found.
+async fn current_actions_fragment(State(home): State<Home>, RawQuery(query): RawQuery) -> Response {
+    let state = match read_state(&home).await {
+        Ok(state) => state,
+        Err(error) => return unavailable(&error),
+    };
+    let block = match crate::bus_logs::team_filter(query.as_deref()) {
+        None => crate::current_actions::block(&home, &state).await,
+        Some(team) => match TeamId::from_str(team) {
+            Ok(team) if state.team(&team).is_some() => crate::current_actions::team_block(&home, &state, &team).await,
+            Ok(_) | Err(_) => return not_found(),
+        },
+    };
+    ResponseHtml(block.into_string()).into_response()
 }
 
 /// The list of the teams of the state of `home`.
@@ -269,9 +278,11 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
             };
             let facts = teams::pr_facts(&home, team).await;
             let plans = teams::task_plans(&home, team).await;
+            let actions = crate::current_actions::team_block(&home, &state, &id).await;
             match teams::team_body_with_plans(&state, &id, machine_zone(), crate::clock::page_clock(), &facts, &plans) {
                 Some(body) => page_response(StatusCode::OK, |html| {
                     html.trusted(&body);
+                    html.trusted(&actions);
                 }),
                 None => not_found(),
             }
