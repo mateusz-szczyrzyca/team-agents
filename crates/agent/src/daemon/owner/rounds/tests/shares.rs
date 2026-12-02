@@ -764,6 +764,11 @@ async fn an_answer_line_without_its_file_is_told_to_the_member_once() {
     .await;
     let (_, tasks) = rig.run(TEAM, LIST, MergeMode::Autopilot, Some("inv-1")).await;
     let member = tasks[2].clone();
+    // The ask is sent when the first run ends, a moment after the test sees the share given: wait for it.
+    rig.wait_for("the member to be asked for its file", || {
+        !chats_to_with(&rig, "claude-2", "is missing or empty").is_empty()
+    })
+    .await;
     // The ask wakes the member, so its second run ends with the same line; the daemon must not ask a second time.
     rig.prompt(&member, 2).await;
     rig.status_is(&member, TaskStatus::Waiting).await;
