@@ -1256,10 +1256,16 @@ struct RoundNotes<'a> {
     outside: Option<&'a dyn Fn(&TaskId) -> bool>,
 }
 
-/// Whether the short view keeps `member`: all of them, except that a running view of a team without an open round
-/// (`roundless`) keeps only the tasks that run.
-fn kept(member: &MemberSummary, view: View, roundless: bool) -> bool {
-    view == View::Full || !roundless || member.status == TaskStatus::Running
+/// The short view's task lines, restricted to running tasks when authoritative round notes show no open round.
+fn kept_members<'a>(
+    team: &'a TeamSummary,
+    view: View,
+    rounds: RoundNotes<'_>,
+) -> impl Iterator<Item = &'a MemberSummary> {
+    let roundless = rounds.outside.is_some() && !team.rounds.iter().any(|round| *round.life() == RoundLife::Open);
+    team.members.iter().filter(move |member| {
+        members::listed(member) && (view == View::Full || !roundless || member.status == TaskStatus::Running)
+    })
 }
 
 /// The teams as text, including round membership annotations for running tasks.
@@ -1349,12 +1355,7 @@ fn render_with_round_notes(
         }
         if detail == Detail::Short {
             // The tasks that are alive, each as the full view writes it, without its plan; the count ends the team.
-            lines.extend(
-                team.members
-                    .iter()
-                    .filter(|member| members::listed(member) && kept(member, view, scoped && !has_open_round))
-                    .map(member_line),
-            );
+            lines.extend(kept_members(team, view, rounds).map(member_line));
             lines.extend(served.iter().map(|worker| workers::line(worker, columns)));
             lines.push(tasks_line(team));
             continue;
