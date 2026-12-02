@@ -17,8 +17,8 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent-web] A dot in the top bar shows the live connection: green when the page is connected, grey with `reconnecting` while it is not.
 
 ### Enhancements
-- [agent-web] Stopping the dashboard server no longer waits for connected browsers: the open live streams end first, also those whose browser has stopped reading.
-- [agent-web] The dashboard now writes its warnings to standard error, where the service manager keeps them; for example `state.json changes are not seen` when the file watch cannot start (the pages then refresh on their ticks only).
+- [agent-web] Stopping the dashboard server no longer waits for connected browsers: the open live streams end first, and a browser that has stopped reading holds the shutdown for at most 5 seconds, after which its connection is closed.
+- [agent-web] The dashboard now writes its warnings to standard error, where the service manager keeps them; for example `state.json changes are not seen` when the file watch cannot start (the pages then refresh on their ticks only); the warning names the system's reason, such as `Permission denied`.
 
 ## agent-web 0.119.0 — 02.12.2026 — PR #514
 
