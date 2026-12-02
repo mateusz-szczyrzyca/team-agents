@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.204.0 — 02.12.2026 — PR #512
+
+### Bug fixes
+- [agent] A queued task whose agent is busy in another team is handed to a free agent of its tier after `busy_after` also when the harness took it over before; until now one earlier takeover used up `[replacement] replacements` and the task waited until the other team let its agent go.
+
+### Configuration
+- [agent] changed: `[replacement] replacements` (default `1`) — limits only the takeovers of tasks whose runs went bad; busy hand-overs no longer count against it.
+
 ## agent-runtime 0.161.0 · agent-web 0.118.0 — 02.12.2026 — PR #510
 
 ### New features
