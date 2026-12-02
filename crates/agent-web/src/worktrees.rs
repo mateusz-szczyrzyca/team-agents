@@ -703,11 +703,22 @@ pub(crate) struct GitOutput {
 /// running then is killed. Git does not look above `path`'s parent for a repository, so a directory that is no
 /// checkout does not report the repository around it.
 pub(crate) fn git(path: &Path, arguments: &[&str], timeout: Duration) -> Result<GitOutput, MeasureError> {
+    run_git(std::ffi::OsStr::new("git"), path, arguments, timeout, u64::MAX)
+}
+
+/// [`git`] with `program` as the git to start, keeping at most `cap` bytes of its output: the rest is read and dropped.
+fn run_git(
+    program: &std::ffi::OsStr,
+    path: &Path,
+    arguments: &[&str],
+    timeout: Duration,
+    cap: u64,
+) -> Result<GitOutput, MeasureError> {
     let io_error = |source| MeasureError::Spawn {
         path: path.to_owned(),
         source,
     };
-    let mut command = Command::new("git");
+    let mut command = Command::new(program);
     command
         .current_dir(path)
         .args(arguments)
@@ -721,12 +732,9 @@ pub(crate) fn git(path: &Path, arguments: &[&str], timeout: Duration) -> Result<
     // The output is read while git runs: a command that prints more than a pipe holds would otherwise wait for a
     // reader that only starts after it has ended.
     let pipe = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut stdout = Vec::new();
-        match pipe {
-            Some(mut pipe) => pipe.read_to_end(&mut stdout).map(|_| stdout),
-            None => Ok(stdout),
-        }
+    let reader = std::thread::spawn(move || match pipe {
+        Some(mut pipe) => read_capped(&mut pipe, cap),
+        None => Ok(Vec::new()),
     });
     let deadline = Instant::now() + timeout;
     loop {
@@ -747,9 +755,10 @@ pub(crate) fn git(path: &Path, arguments: &[&str], timeout: Duration) -> Result<
 }
 
 /// The first `cap` bytes of `reader`; the rest is read and dropped, so that the writer is never blocked on a full pipe.
-fn read_capped(reader: &mut impl Read, _cap: u64) -> std::io::Result<Vec<u8>> {
+fn read_capped(reader: &mut impl Read, cap: u64) -> std::io::Result<Vec<u8>> {
     let mut kept = Vec::new();
-    reader.read_to_end(&mut kept)?;
+    reader.by_ref().take(cap).read_to_end(&mut kept)?;
+    std::io::copy(reader, &mut std::io::sink())?;
     Ok(kept)
 }
 
@@ -1008,6 +1017,13 @@ impl DiffError {
 /// The most bytes of a patch the diff page shows: a longer one is cut at its last whole line before this.
 const DIFF_MAX_BYTES: usize = 2 * 1024 * 1024;
 
+/// The most bytes of a patch the diff page reads from git: one more than [`DIFF_MAX_BYTES`], so that a longer patch is
+/// seen to be longer; the rest of git's output is read and dropped.
+const DIFF_READ_BYTES: u64 = 2 * 1024 * 1024 + 1;
+
+/// The exit status of `git rev-parse --verify --quiet` for a name that is no commit.
+const MISSING_REF_EXIT: i32 = 1;
+
 /// The worktree of a task on disk.
 struct TaskWorktree {
     /// The name of its repository's directory under `worktrees/`, for the page.
@@ -1060,25 +1076,39 @@ impl GitCommand {
 ///
 /// # Errors
 /// As [`diff_markup`].
-pub(crate) fn diff_markup_with(home: &Home, task: &TaskId, _git: &GitCommand) -> Result<Markup, DiffError> {
+pub(crate) fn diff_markup_with(home: &Home, task: &TaskId, git: &GitCommand) -> Result<Markup, DiffError> {
     let worktree = find_worktree(home, task)?;
-    let run = |arguments: &[&str]| diff_git(&worktree.dir, task, arguments);
-    let has_main = git(
+    let run = |arguments: &[&str], cap: u64| diff_git(git, &worktree.dir, task, arguments, cap);
+    let has_main = run_git(
+        &git.program,
         &worktree.dir,
         &["rev-parse", "--verify", "--quiet", "main^{commit}"],
-        GIT_TIMEOUT,
+        git.timeout,
+        u64::MAX,
     )
     .map_err(|source| DiffError::GitRun {
         task: task.clone(),
         source,
     })?;
-    if !has_main.status.success() {
-        return Err(DiffError::NoMainBranch { repo: worktree.repo });
+    match has_main.status.code() {
+        Some(0) => {}
+        // `--verify --quiet` exits with 1 for a name that is no commit; a fatal error (no repository, a broken
+        // configuration) exits otherwise and is a failure of git, not a missing branch.
+        Some(MISSING_REF_EXIT) => return Err(DiffError::NoMainBranch { repo: worktree.repo }),
+        Some(_) | None => {
+            return Err(DiffError::GitFailed {
+                task: task.clone(),
+                status: has_main.status,
+            });
+        }
     }
-    let main_commit = run(&["rev-parse", "--short", "main"])?;
-    let head_commit = run(&["rev-parse", "--short", "HEAD"])?;
-    let stat = run(&["diff", "--stat", "main...HEAD"])?;
-    let patch = cut_patch(&run(&["diff", "--no-color", "--no-ext-diff", "main...HEAD"])?);
+    let main_commit = run(&["rev-parse", "--short", "main"], u64::MAX)?;
+    let head_commit = run(&["rev-parse", "--short", "HEAD"], u64::MAX)?;
+    let stat = run(&["diff", "--stat", "main...HEAD"], u64::MAX)?;
+    let patch = cut_patch(&run(
+        &["diff", "--no-color", "--no-ext-diff", "main...HEAD"],
+        DIFF_READ_BYTES,
+    )?);
     let mut html = Html::new();
     html.raw("<h1>Diff</h1><p>Task <a href=\"/task/")
         .attr(task.as_str())
@@ -1096,10 +1126,11 @@ pub(crate) fn diff_markup_with(home: &Home, task: &TaskId, _git: &GitCommand) ->
     Ok(html.finish())
 }
 
-/// The output of git with `arguments` in the worktree `dir` of `task`, shown as text: a patch may hold bytes that are
-/// not UTF-8 (a binary file, another encoding), and the page shows them as replacement characters.
-fn diff_git(dir: &Path, task: &TaskId, arguments: &[&str]) -> Result<String, DiffError> {
-    let output = git(dir, arguments, GIT_TIMEOUT).map_err(|source| DiffError::GitRun {
+/// The output of `git` with `arguments` in the worktree `dir` of `task`, its first `cap` bytes, shown as text: a patch
+/// may hold bytes that are not UTF-8 (a binary file, another encoding), and the page shows them as replacement
+/// characters.
+fn diff_git(git: &GitCommand, dir: &Path, task: &TaskId, arguments: &[&str], cap: u64) -> Result<String, DiffError> {
+    let output = run_git(&git.program, dir, arguments, git.timeout, cap).map_err(|source| DiffError::GitRun {
         task: task.clone(),
         source,
     })?;
@@ -1228,12 +1259,22 @@ fn find_worktree(home: &Home, task: &TaskId) -> Result<TaskWorktree, DiffError> 
     for repo in repos {
         let repo = repo.map_err(unreadable)?;
         let dir = repo.path().join(task.as_str());
-        if dir.is_dir() {
-            return Ok(TaskWorktree {
-                // Shown on the page only: a name that is not UTF-8 is shown with replacement characters.
-                repo: repo.file_name().to_string_lossy().into_owned(),
-                dir,
-            });
+        match std::fs::metadata(&dir) {
+            Ok(found) if found.is_dir() => {
+                return Ok(TaskWorktree {
+                    // Shown on the page only: a name that is not UTF-8 is shown with replacement characters.
+                    repo: repo.file_name().to_string_lossy().into_owned(),
+                    dir,
+                });
+            }
+            // A file of that name, or none, in this repository: the worktree may be in another one.
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(unreadable(error)),
         }
     }
     Err(DiffError::NoWorktree { task: task.clone() })
