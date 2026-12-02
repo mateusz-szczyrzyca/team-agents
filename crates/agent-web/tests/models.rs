@@ -56,6 +56,22 @@ capabilities = ["os:linux"]
 normal = ["ann-opencode-1"]
 "#;
 
+/// Configuration with an opencode agent and a claude agent of no account, so that neither has a reading.
+const CONFIG_WITH_OPENCODE_AND_CLAUDE: &str = r#"
+[agents.ann-opencode-1]
+cli = "opencode"
+model = "default"
+capabilities = ["os:linux"]
+
+[agents.bob-claude-1]
+cli = "claude"
+model = "sonnet"
+capabilities = ["os:linux"]
+
+[tiers]
+normal = ["ann-opencode-1", "bob-claude-1"]
+"#;
+
 fn at(text: &str) -> Result<Timestamp, InvalidTimestamp> {
     text.parse()
 }
@@ -257,11 +273,29 @@ async fn an_opencode_model_without_readings_shows_pay_per_use_on_the_model_page(
 }
 
 #[tokio::test]
-async fn a_claude_model_without_readings_still_shows_the_windows_on_the_models_page() -> Result<(), Box<dyn Error>> {
+async fn a_codex_model_without_readings_still_shows_the_windows_on_the_models_page() -> Result<(), Box<dyn Error>> {
     let (_, body) = page("/models").await?;
 
     assert!(
         row(&body, "codex-1")?.contains("<td data-label=\"Limits\">5h —, 7d —</td>"),
+        "{}",
+        body
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_claude_model_without_readings_still_shows_the_windows_on_the_models_page() -> Result<(), Box<dyn Error>> {
+    let directory = home_with_config(CONFIG_WITH_OPENCODE_AND_CLAUDE)?;
+    let (_, body) = page_of(directory.path(), "/models").await?;
+
+    assert!(
+        row(&body, "bob-claude-1")?.contains("<td data-label=\"Limits\">5h —, 7d —</td>"),
+        "{}",
+        body
+    );
+    assert!(
+        row(&body, "ann-opencode-1")?.contains("<td data-label=\"Limits\">pay per use, no 5h/7d windows</td>"),
         "{}",
         body
     );
