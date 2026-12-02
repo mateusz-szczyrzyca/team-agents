@@ -9,6 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-runtime 0.162.0 · agent-web 0.120.0 — 02.12.2026 — PR (to be numbered)
+
+### New features
+- [agent-runtime] [agent-web] The daemon logs page `/demon-logs` lists the rows of the daemon's log, newest first, 200 a page. The filter form chooses the level (`info` by default, `warn`, or `all` with `debug`) and a text that is searched in the message, event, module, team and task. `Older` leads to the next page, and the newest page refreshes by itself.
+
+### Enhancements
+- [agent-runtime] A page of the daemon log is read by one bounded query that returns its rows only; the page no longer needs to read the whole log.
+- [agent-web] A query string of `/demon-logs` with an unknown level or a cursor that is not a number is answered with status 400; a history that cannot be read is one line with status 503 and its reason.
+
 ## agent-web 0.119.0 — 02.12.2026 — PR #514
 
 ### New features
