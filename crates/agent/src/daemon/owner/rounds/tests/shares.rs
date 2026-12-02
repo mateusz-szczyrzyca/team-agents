@@ -1091,6 +1091,69 @@ async fn a_missing_answer_file_is_noticed_once_in_each_team() {
     assert_eq!(asked_b.len(), 1, "team two asks its member once: {asked_b:?}");
 }
 
+/// The message of the log record of a share answer that names a share not given to any member.
+const NOT_GIVEN_REFUSAL: &str = "a share answer is refused: the share is not given to any member";
+
+/// Whether the rig's history holds the refusal of a share answer for a share that is not given to any member. A history
+/// that cannot be read yet, while the daemon writes it, counts as not yet.
+fn not_given_refusal_logged(rig: &Rig) -> bool {
+    let Ok(reader) = Reader::open(&rig.home.history_file()) else {
+        return false;
+    };
+    let Ok(logs) = reader.daemon_logs() else {
+        return false;
+    };
+    logs.iter()
+        .any(|entry| entry.event() == LogEvent::RequestRefused && entry.message() == NOT_GIVEN_REFUSAL)
+}
+
+#[tokio::test]
+async fn an_answer_for_a_share_that_is_not_given_is_refused_and_logged() {
+    let mut rig = started_team(&[
+        harness::investigator("inv-1", "sleep"),
+        harness::normal("claude-1", "sleep"),
+        // The member names share 1.1#2 in its final message: that share waits, and is given to no member.
+        harness::normal("claude-2", "sleep,clean-held-done:SHARE: 1.1#2"),
+        harness::investigator("inv-r1", "sleep"),
+        harness::investigator("inv-r2", "sleep"),
+    ])
+    .await;
+    let (_, tasks) = rig.run(TEAM, LIST, MergeMode::Autopilot, Some("inv-1")).await;
+    let member = tasks[2].clone();
+    rig.state_where(
+        "share 1.1#1 to be given to claude-2",
+        |state| matches!(rig_share(state, "1.1#1"), Some(ShareState::Given { to, .. }) if to.as_str() == "claude-2"),
+    )
+    .await;
+    release_second_run(&rig, &member);
+    rig.wait_for("the refused share answer to be logged", || {
+        not_given_refusal_logged(&rig)
+    })
+    .await;
+    let state = rig.state();
+    let holder_told = chats_to_with(&rig, "claude-1", "was answered by");
+    rig.stop().await.unwrap();
+
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let refused = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::RequestRefused && entry.message() == NOT_GIVEN_REFUSAL)
+        .unwrap_or_else(|| panic!("the daemon log has no refused share answer"));
+    assert_eq!(
+        refused.level(),
+        LogLevel::Warn,
+        "a refused share answer is logged at warn"
+    );
+    assert!(
+        holder_told.is_empty(),
+        "the holder is told nothing of a refused answer: {holder_told:?}"
+    );
+    assert!(
+        matches!(rig_share(&state, "1.1#2"), Some(ShareState::Waiting { .. })),
+        "the share that was named stays waiting"
+    );
+}
+
 /// Runs a member's answer that is passed to the holder, and the holder's line of a share given to another task, with the
 /// daemon's log kept in the rig's history, and records `request_refused` in `observed`.
 async fn record_answer_events(observed: &mut BTreeSet<LogEvent>) {
