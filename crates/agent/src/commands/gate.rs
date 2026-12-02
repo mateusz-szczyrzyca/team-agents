@@ -59,12 +59,12 @@ pub(crate) enum GateError {
 /// A worktree is `<home>/worktrees/<repository>/<task>`; the working directory of a process is a resolved path, and
 /// `AGENTS_HOME` may name the home through a link, so the home's own resolved path is tried too.
 pub(crate) async fn worktree_in(home: &Home, directory: &Path) -> Option<(RepoName, TaskId)> {
-    let worktrees = home.worktrees_dir();
-    if let Some(found) = worktree_under(&worktrees, directory) {
+    if let Some(found) = home.worktree_of(directory) {
         return Some(found);
     }
+    let worktrees = home.worktrees_dir();
     match tokio::fs::canonicalize(&worktrees).await {
-        Ok(resolved) => worktree_under(&resolved, directory),
+        Ok(resolved) => worktree_under_path(&resolved, directory),
         Err(error) => {
             // A home with no worktrees directory has no task in it: the answer is "none", which the command reports.
             tracing::debug!(%error, path = %worktrees.display(), "the worktrees of the home cannot be resolved");
@@ -79,7 +79,7 @@ pub(crate) async fn task_in(home: &Home, directory: &Path) -> Option<TaskId> {
 }
 
 /// The repository and the task of `directory` when it is `<repository>/<task>[/...]` under `worktrees`.
-fn worktree_under(worktrees: &Path, directory: &Path) -> Option<(RepoName, TaskId)> {
+fn worktree_under_path(worktrees: &Path, directory: &Path) -> Option<(RepoName, TaskId)> {
     let Ok(inside) = directory.strip_prefix(worktrees) else {
         // Not under the worktrees: the directory is no task's.
         return None;

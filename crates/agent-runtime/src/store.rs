@@ -78,6 +78,12 @@ const TEMP_SUFFIX: &str = ".tmp";
 /// socket through it, and the daemon gives it to the runs it starts so that the commands an agent runs find it too.
 pub const HOME_VARIABLE: &str = "AGENTS_HOME";
 
+/// The file in a run's directory that holds the reason the commit guard of the run was off.
+const COMMIT_GUARD_OFF_FILE: &str = "commit-guard-off";
+
+/// The file in a run's directory that holds the commits that bypassed the commit guard.
+const COMMIT_GUARD_BYPASSED_FILE: &str = "commit-guard-bypassed";
+
 /// The layout of `AGENTS_HOME`: where each file and directory of the harness lives.
 ///
 /// Paths are derived from the root and the validated IDs, so no input can name a place outside the home.
@@ -279,6 +285,39 @@ impl Home {
     #[must_use]
     pub fn free_space_file(&self) -> PathBuf {
         self.root().join(".free_space")
+    }
+
+    /// The file in the run directory of `task`/`run` that holds the reason the commit guard was off at
+    /// the start of the run: line 1 is the reason (`disabled`, `no_binary`, `no_hooks`) and line 2,
+    /// when present, is a detail (a path or an error chain).
+    #[must_use]
+    pub fn commit_guard_off_file(&self, task: &TaskId, run: &RunId) -> PathBuf {
+        self.run_dir(task, run).join(COMMIT_GUARD_OFF_FILE)
+    }
+
+    /// The file in the run directory of `task`/`run` that holds the commits that bypassed the
+    /// commit guard, one per line.
+    #[must_use]
+    pub fn commit_guard_bypassed_file(&self, task: &TaskId, run: &RunId) -> PathBuf {
+        self.run_dir(task, run).join(COMMIT_GUARD_BYPASSED_FILE)
+    }
+
+    /// The repository and the task of `directory` when it is `<repository>/<task>` or deeper under
+    /// the worktrees directory of this home. Returns `None` when `directory` is not under the worktrees
+    /// or is not named like a task.
+    #[must_use]
+    pub fn worktree_of(&self, directory: &Path) -> Option<(RepoName, TaskId)> {
+        let worktrees = self.worktrees_dir();
+        let Ok(inside) = directory.strip_prefix(&worktrees) else {
+            return None;
+        };
+        let mut names = inside.components();
+        let repository = names.next()?.as_os_str().to_str()?;
+        let name = names.next()?.as_os_str().to_str()?;
+        match (repository.parse(), name.parse()) {
+            (Ok(repo), Ok(task)) => Some((repo, task)),
+            _ => None,
+        }
     }
 }
 
