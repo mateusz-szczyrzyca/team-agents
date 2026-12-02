@@ -19,6 +19,9 @@
 #   nostatus        ends without a STATUS line
 #   serena-hold     reads forty-two files of code with `Read`, holds until `.fake-continue` exists, then ends with STATUS: DONE
 #   questions       ends with STATUS: QUESTIONS and writes no questions file
+#   share-answer:ID  writes the answer file of share ID (1.1#1 writes share-1.1-1.md) in the task directory, then ends with the
+#                   line SHARE: ID and STATUS: SLEEPING
+#   share-line:ID  ends with the line SHARE: ID and STATUS: SLEEPING, and writes no answer file
 #   fail-first:TEXT  the first task of the home to run this action ends with STATUS: FAILED; every other one ends with
 #                   TEXT, a line break and STATUS: DONE: of two reviewers, exactly one cannot work
 #   fail-first-tool:TEXT  like fail-first, and the run that fails records a tool call (a streamed bus tool_use line)
@@ -1221,6 +1224,20 @@ case $action in
       printf '# Questions — fake\n\n## 1. Continue the part?\na) continue — finish the document\nb) stop — leave it open\n\n**Recommended:** a) — finish the independent part (fake)\n\n**Verdict:**\n' > "$file"
     fi
     result "SPLIT: $line\nSTATUS: $status"
+    ;;
+  share-answer:*)
+    # Writes the answer file of the share named after the colon (`1.1#1` writes share-1.1-1.md) in the task directory,
+    # then ends with the SHARE: line of that share.
+    id=${action#share-answer:}
+    file="$home/tasks/$(basename "$PWD")/share-${id%%#*}-${id##*#}.md"
+    mkdir -p "$(dirname "$file")"
+    printf 'Answer of %s.\n' "$id" > "$file"
+    result "SHARE: $id\nSTATUS: SLEEPING"
+    ;;
+  share-line:*)
+    # Ends with the SHARE: line of the share named after the colon, and writes no answer file.
+    id=${action#share-line:}
+    result "SHARE: $id\nSTATUS: SLEEPING"
     ;;
   ask-here)
     file="$home/tasks/$(basename "$PWD")/questions-1.md"

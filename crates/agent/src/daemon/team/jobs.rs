@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use agent_core::ids::{AgentName, BranchName, ItemId, TaskId};
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::state::{RunEnd, Team};
+use agent_core::task_list::ShareId;
 use agent_runtime::agentbus::{DelegationUpdate, FieldName, InvalidFieldName, NoticeKind, Outgoing, RequestId};
 use agent_runtime::notify::{InvalidNotification, Notification};
 use agent_runtime::team_prompts::{RenderTeamTextError, TeamPrompts};
@@ -21,6 +22,24 @@ pub(in crate::daemon) enum BusJob {
         to: AgentName,
         /// What it is told.
         notice: BusNotice,
+    },
+    /// Put a chat of the harness on the bus for a member of the team. The text is rendered when the job is made, so the
+    /// job is the same when it is tried again.
+    Chat {
+        /// The member that gets the chat.
+        to: AgentName,
+        /// The text of the chat.
+        text: String,
+    },
+    /// Put the answer of a share on the bus for the holder of its item, or for the coordinator. The answer is kept in the
+    /// state until the bus takes the chat: the bus taking it settles it, and recovery queues it again while it is owed.
+    ShareAnswer {
+        /// The share whose answer this is.
+        share: ShareId,
+        /// The agent the chat goes to.
+        to: AgentName,
+        /// The rendered text of the chat.
+        text: String,
     },
     /// Tell the whole team who holds an item after a busy hand-over.
     BusyHandOver {

@@ -515,6 +515,7 @@ impl Owner {
         self.retry_owned_recovery().await?;
         self.brief_leads().await;
         self.queue_busy_handover_notices().await?;
+        self.queue_owed_share_answers();
         self.flush_outbox().await?;
         self.deliver_due_reminders().await;
         self.tell_human_messages().await?;
@@ -610,6 +611,9 @@ impl Owner {
                 Ok(()) => {
                     self.outbox.pop_front();
                     self.note_carried(&next);
+                    if let BusJob::ShareAnswer { share, .. } = &next.job {
+                        self.settle_owed_share_answer(&next.team, *share).await?;
+                    }
                     // The lead was told of a member's work: nothing is owed to it any more.
                     if let BusJob::Tell {
                         notice: BusNotice::LeadTakesWork(work),
@@ -641,6 +645,10 @@ impl Owner {
                         "the bus refuses a request for good: it is dropped"
                     );
                     self.outbox.pop_front();
+                    // The bus refuses the chat for good: the answer is settled, as the bus will never take it.
+                    if let BusJob::ShareAnswer { share, .. } = &next.job {
+                        self.settle_owed_share_answer(&next.team, *share).await?;
+                    }
                     if let BusJob::BusyHandOver { task, .. } = &next.job {
                         let more = self
                             .outbox
@@ -710,6 +718,16 @@ impl Owner {
                     },
                 };
                 bus.send(&from, &to, &message).await.map(drop)
+            }
+            BusJob::Chat { to, text } | BusJob::ShareAnswer { to, text, .. } => {
+                let from: AgentName = BUS_SENDER.parse()?;
+                let to = Recipient::Member {
+                    agent: to.clone(),
+                    team: outbound.team.clone(),
+                };
+                bus.send(&from, &to, &Outgoing::Chat { text: text.clone() })
+                    .await
+                    .map(drop)
             }
             BusJob::BusyHandOver { task, item } => {
                 let text = self.busy_handover_text(task, *item)?;

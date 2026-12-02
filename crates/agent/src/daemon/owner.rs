@@ -99,6 +99,7 @@ use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::local_time::Zone;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
+use agent_core::task_list::ShareId;
 
 use agent_core::protocol::{
     Client, Command, Event, EventKind, Failure, FailureKind, PlanStepSummary, Reply, RoundDetail, RoundTask, Target,
@@ -695,6 +696,9 @@ pub(super) struct Owner {
     solo_messages: BTreeSet<TaskId>,
     /// What is still to be done on the bus, oldest first: it is tried again at every look until it is done.
     outbox: VecDeque<Outbound>,
+    /// The shares whose state a run's end or a missing-file ask changed and that no look has saved yet: the next look of the team
+    /// saves them.
+    share_changes_unsaved: Vec<ShareId>,
     /// The requests for workers that are being served, by the task of the worker.
     serving: HashMap<TaskId, Served>,
     /// Startup reconciliation fences worker dispatch while its bus operations wait to be retried.
@@ -882,6 +886,7 @@ impl Owner {
             wake_notes: HashMap::new(),
             solo_messages: BTreeSet::new(),
             outbox: VecDeque::new(),
+            share_changes_unsaved: Vec::new(),
             serving: HashMap::new(),
             request_recovery: owned_request::RequestRecovery::Ready,
             pool_dispatch: Box::default(),
@@ -2388,6 +2393,7 @@ impl Owner {
             return self.investigation_ended(task, located, end, message).await;
         }
         self.retry_unanswered_opinion(task, located, end).await?;
+        self.settle_share_answers(task, located, message).await?;
         if held == plan::PlanHeld::Yes {
             // The run said DONE but goes back for its plan, or waits for the human: nobody is told it is done.
             self.look_at(&located.team);

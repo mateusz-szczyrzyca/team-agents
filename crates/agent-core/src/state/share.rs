@@ -188,3 +188,42 @@ impl<'de> Deserialize<'de> for ShareId {
         text.parse().map_err(serde::de::Error::custom)
     }
 }
+
+/// An answer of a share that the daemon has not handed to the holder of its item yet. It stays in the state until the bus
+/// has taken the chat, so that a restart of the daemon sends the answer again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwedAnswer {
+    /// The share whose answer this is.
+    share: ShareId,
+    /// The agent the chat goes to: the holder of the item, or the coordinator when no one holds it.
+    to: AgentName,
+    /// The rendered text of the chat that carries the answer.
+    text: String,
+}
+
+impl OwedAnswer {
+    /// An answer of `share` that goes to `to` as `text`.
+    #[must_use]
+    pub fn new(share: ShareId, to: AgentName, text: String) -> Self {
+        Self { share, to, text }
+    }
+
+    /// The share whose answer this is.
+    #[must_use]
+    pub const fn share(&self) -> ShareId {
+        self.share
+    }
+
+    /// The agent the chat goes to.
+    #[must_use]
+    pub const fn to(&self) -> &AgentName {
+        &self.to
+    }
+
+    /// The rendered text of the chat.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}

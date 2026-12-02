@@ -567,6 +567,12 @@ pub struct Team {
     /// The recorded shares of the items' `Share:` lines; absent in teams written before shares.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     shares: Vec<super::share::ShareRecord>,
+    /// The members asked for the answer file of a share with no text: each share once; absent in teams written before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    share_files_asked: Vec<crate::task_list::ShareId>,
+    /// The answers of shares the bus has not taken yet, oldest first; absent in teams written before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    share_answers_owed: Vec<super::share::OwedAnswer>,
 }
 
 /// How a [`Team`] is read; see [`checked!`].
@@ -626,6 +632,12 @@ struct TeamWire {
     /// Older teams have no shares.
     #[serde(default)]
     shares: Vec<super::share::ShareRecord>,
+    /// Older teams have no asks for answer files.
+    #[serde(default)]
+    share_files_asked: Vec<crate::task_list::ShareId>,
+    /// Older teams have no owed answers of shares.
+    #[serde(default)]
+    share_answers_owed: Vec<super::share::OwedAnswer>,
 }
 
 checked!(Team, TeamWire, check_team);
@@ -785,6 +797,8 @@ impl Team {
             tier_questions: std::collections::BTreeMap::new(),
             part_assignments: std::collections::BTreeMap::new(),
             shares: Vec::new(),
+            share_files_asked: Vec::new(),
+            share_answers_owed: Vec::new(),
         };
         team.record_activities(created_at);
         team

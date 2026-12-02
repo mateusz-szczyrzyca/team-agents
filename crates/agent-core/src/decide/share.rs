@@ -180,5 +180,7 @@ fn has_open_share(name: &str, shares: &[ShareRecord]) -> bool {
     })
 }
 
+pub mod answer;
+
 #[cfg(test)]
 mod tests;

@@ -4,10 +4,12 @@
 //! A message of a share is a chat from the harness. When the bus does not take one, the step it belongs to is left as
 //! it is and tried again at the next look; nothing is changed in the state for it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use agent_core::decide::share::answer::answered_shares;
 use agent_core::decide::share::{ShareStep, share_steps};
-use agent_core::ids::{AgentName, ItemId, TaskId, TeamId};
+use agent_core::ids::{AgentName, InvalidName, ItemId, TaskId, TeamId};
+use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::state::{ItemPhase, ReturnReason, ShareError, ShareState, Team, TeamMut, Timestamp};
@@ -15,9 +17,11 @@ use agent_core::task_list::ShareId;
 use agent_runtime::agentbus::Outgoing;
 use agent_runtime::process::error_chain;
 use agent_runtime::team_prompts::RenderTeamTextError;
+use agent_runtime::text_file::read_text_file;
 
-use super::teams::Look;
-use super::{Owner, OwnerError};
+use super::teams::{Look, Outbound};
+use super::{Located, Owner, OwnerError};
+use crate::daemon::team::BusJob;
 
 /// Why one message of a share could not be put on the bus.
 #[derive(Debug, thiserror::Error)]
@@ -60,6 +64,10 @@ impl Owner {
     /// [`OwnerError`] when the state refuses a change the decision made. A bus failure is not an error: it is logged,
     /// and the step is tried again at the next look.
     pub(super) async fn look_at_shares(&mut self, team: &TeamId, look: &mut Look) -> Result<(), OwnerError> {
+        // The answers a run's end recorded are in the state already: this look saves them.
+        if !std::mem::take(&mut self.share_changes_unsaved).is_empty() {
+            look.changed = true;
+        }
         let now = Timestamp::now(&self.parts.clock)?;
         let refused = self.unavailable_agents_at(now);
         let period = self.parts.settings.config.limits().share_answer_period();
@@ -253,6 +261,154 @@ impl Owner {
         Ok(())
     }
 
+    /// Settles the answers that the final message of the run of `task` names (`after_run`). A share given to `task` with an
+    /// answer file that has text is answered: its text goes to the holder of the item, or to the coordinator when no one
+    /// holds it. A file without text asks the member for it, once per share. A share given to another task is left as it
+    /// is.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state refuses the answer or a message cannot be rendered.
+    pub(super) async fn settle_share_answers(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        message: Option<&str>,
+    ) -> Result<(), OwnerError> {
+        if located.role != Role::Member {
+            return Ok(());
+        }
+        for share in answered_shares(message) {
+            let Some((member, given)) = self.given_to(&located.team, share) else {
+                tracing::warn!(
+                    event = LogEvent::RequestRefused.as_str(),
+                    team = %located.team,
+                    task = %task,
+                    share = %share,
+                    reason = "the share is not given to any member",
+                    "a share answer is refused: the share is not given to any member"
+                );
+                continue;
+            };
+            if given != *task {
+                tracing::warn!(
+                    event = LogEvent::RequestRefused.as_str(),
+                    team = %located.team,
+                    task = %task,
+                    share = %share,
+                    reason = "the share is given to another task",
+                    "a share answer is refused: the share is given to another task"
+                );
+                continue;
+            }
+            let path = self.share_file(task, share);
+            match read_answer(&path).await {
+                Some(answer) => self.pass_answer(&located.team, share, &member, &path, &answer)?,
+                None => self.ask_for_file(&located.team, share, &member, &path)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Records the answer `answer` of `share` by `member` and sends it to the holder of its item, or to the coordinator when
+    /// no one holds the item.
+    fn pass_answer(
+        &mut self,
+        team: &TeamId,
+        share: ShareId,
+        member: &AgentName,
+        path: &Path,
+        answer: &str,
+    ) -> Result<(), OwnerError> {
+        let holder = {
+            let found = self
+                .parts
+                .state
+                .team(team)
+                .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
+            match working_member(found, share.item()) {
+                Some(holder) => Some(holder),
+                None => coordinator_name(found)?,
+            }
+        };
+        let (share_text, member_text, path_text) = (share.to_string(), member.to_string(), path.display().to_string());
+        let text = self.parts.team_texts.render(
+            TeamPrompt::ShareAnswer,
+            &Variables::new()
+                .with("share", share_text)?
+                .with("member", member_text)?
+                .with("path", path_text)?
+                .with("answer", answer)?,
+        )?;
+        let now = Timestamp::now(&self.parts.clock)?;
+        self.parts
+            .state
+            .team_mut(team)
+            .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?
+            .answer_share(share, member.clone(), now)
+            .map_err(|source| OwnerError::Share {
+                team: team.clone(),
+                source,
+            })?;
+        self.share_changes_unsaved.push(share);
+        // Without a holder and without a coordinator the answer is recorded and nobody is told it: a team has a coordinator.
+        if let Some(to) = holder {
+            // The answer is kept in the state until the bus takes its chat, so that a restart does not lose it.
+            self.parts
+                .state
+                .team_mut(team)
+                .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?
+                .owe_share_answer(share, to.clone(), text.clone())
+                .map_err(|source| OwnerError::Share {
+                    team: team.clone(),
+                    source,
+                })?;
+            self.outbox.push_back(Outbound {
+                team: team.clone(),
+                job: BusJob::ShareAnswer { share, to, text },
+            });
+        }
+        Ok(())
+    }
+
+    /// Asks `member` to write the answer file of `share` at `path`, once per share.
+    fn ask_for_file(
+        &mut self,
+        team: &TeamId,
+        share: ShareId,
+        member: &AgentName,
+        path: &Path,
+    ) -> Result<(), OwnerError> {
+        // The ask is kept in the team's state, per share: a share of another team is asked on its own, and a restart of the
+        // daemon does not ask again.
+        let first = self
+            .parts
+            .state
+            .team_mut(team)
+            .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?
+            .mark_share_file_asked(share)
+            .map_err(|source| OwnerError::Share {
+                team: team.clone(),
+                source,
+            })?;
+        if !first {
+            return Ok(());
+        }
+        self.share_changes_unsaved.push(share);
+        let (share_text, file_text) = (share.to_string(), path.display().to_string());
+        let text = self.parts.team_texts.render(
+            TeamPrompt::ShareNoFile,
+            &Variables::new().with("share", share_text)?.with("file", file_text)?,
+        )?;
+        self.outbox.push_back(Outbound {
+            team: team.clone(),
+            job: BusJob::Chat {
+                to: member.clone(),
+                text,
+            },
+        });
+        Ok(())
+    }
+
     /// Applies one change of the state to the shares of `team` and records that the state changed.
     fn change_share(
         &mut self,
@@ -380,6 +536,37 @@ impl Owner {
     }
 }
 
+/// The longest answer file of a share, in bytes. The answer goes to the bus as one command argument, and Linux refuses an
+/// argument over 128 KiB: a longer answer could never reach its holder, so it is refused here (the human's verdict on
+/// question 2 of the shares task). The text of the answer is well below that limit once the chat's words are added.
+pub(super) const MAX_SHARE_ANSWER_BYTES: usize = 96 * 1024;
+
+/// The text of the answer file of a share, read as `owner/split.rs` reads a proposal, at most [`MAX_SHARE_ANSWER_BYTES`].
+/// `None` when the file is missing or has no text. A file that is too long, is not UTF-8 or cannot be read is logged and
+/// is also `None`: its member is asked for the file, as for a file without text.
+async fn read_answer(path: &Path) -> Option<String> {
+    match read_text_file(path, MAX_SHARE_ANSWER_BYTES).await {
+        Ok(Some(file)) if !file.text.trim().is_empty() => Some(file.text),
+        Ok(_) => None,
+        Err(error) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %error_chain(&error),
+                "the answer file of a share cannot be passed on (too long, not text or unreadable): its member is asked for it"
+            );
+            None
+        }
+    }
+}
+
+/// The coordinator of `team`, when the team has one.
+fn coordinator_name(team: &Team) -> Result<Option<AgentName>, InvalidName> {
+    team.crew()
+        .coordinator()
+        .map(|coordinator| coordinator.agent().name().parse())
+        .transpose()
+}
+
 /// The member that works on item `item` of `team` (in progress or being fixed), if one does.
 fn working_member(team: &Team, item: ItemId) -> Option<AgentName> {
     team.items()
@@ -391,4 +578,52 @@ fn working_member(team: &Team, item: ItemId) -> Option<AgentName> {
                 None
             }
         })
+}
+
+impl Owner {
+    /// Queues, once each, the answers the states of the teams owe to the bus: a restart leaves them in the state until the
+    /// bus takes their chats.
+    pub(super) fn queue_owed_share_answers(&mut self) {
+        let owed: Vec<(TeamId, ShareId, AgentName, String)> = self
+            .parts
+            .state
+            .teams()
+            .iter()
+            .flat_map(|team| {
+                let team_id = team.id().clone();
+                team.owed_share_answers()
+                    .iter()
+                    .map(move |owed| (team_id.clone(), owed.share(), owed.to().clone(), owed.text().to_owned()))
+            })
+            .collect();
+        for (team, share, to, text) in owed {
+            let queued = self.outbox.iter().any(|outbound| {
+                outbound.team == team
+                    && matches!(&outbound.job, BusJob::ShareAnswer { share: pending, .. } if *pending == share)
+            });
+            if !queued {
+                self.outbox.push_back(Outbound {
+                    team,
+                    job: BusJob::ShareAnswer { share, to, text },
+                });
+            }
+        }
+    }
+
+    /// Settles the owed answer of `share` in `team` once the bus has taken its chat, and saves the state.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the team is gone or the state cannot be saved.
+    pub(super) async fn settle_owed_share_answer(&mut self, team: &TeamId, share: ShareId) -> Result<(), OwnerError> {
+        let settled = self
+            .parts
+            .state
+            .team_mut(team)
+            .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?
+            .settle_share_answer(share);
+        if settled {
+            self.save().await?;
+        }
+        Ok(())
+    }
 }
