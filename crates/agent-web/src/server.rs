@@ -506,33 +506,34 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
     })
 }
 
-/// The diff page: `GET /diff/<task>` shows the diff of a worktree against `main`.
-/// Runs `git diff --stat` and `git diff` in the worktree directory with a 30 s timeout.
+/// The diff page: `GET /diff/<task>` shows what the branch of the task's worktree changed since it left `main`. Git
+/// runs off the async runtime; a task id that is not one, a worktree that is not on disk and a repository without
+/// `main` are not found, and a git that fails says what kind of failure it was, with no path.
 async fn diff_route(State(home): State<Home>, Path(id): Path<String>) -> Response {
-    let Ok(task_id) = agent_core::ids::TaskId::from_str(&id) else {
-        return not_found();
+    let Ok(task) = agent_core::ids::TaskId::from_str(&id) else {
+        return diff_not_found(&format!("no worktree for {id}"));
     };
-    let home_clone = home.clone();
-    let diff_result = tokio::task::spawn_blocking(move || worktrees::diff_markup(&home_clone, &task_id)).await;
-    match diff_result {
+    match tokio::task::spawn_blocking(move || worktrees::diff_markup(&home, &task)).await {
         Ok(Ok(markup)) => page_response(StatusCode::OK, |html| {
             html.trusted(&markup);
         }),
-        Ok(Err(worktrees::DiffError::NoWorktree { task })) => page_response(StatusCode::NOT_FOUND, |html| {
-            html.raw("<h1>Not found</h1><p>")
-                .text(&format!("no worktree for {task}"))
-                .raw("</p>");
-        }),
-        Ok(Err(worktrees::DiffError::NoMainBranch { repo })) => page_response(StatusCode::NOT_FOUND, |html| {
-            html.raw("<h1>Not found</h1><p>")
-                .text(&format!("no branch main in {repo}"))
-                .raw("</p>");
-        }),
-        Ok(Err(worktrees::DiffError::Git { kind })) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
-            html.raw("<h1>Diff unavailable</h1><p>").text(&kind).raw("</p>");
-        }),
-        Err(_join_error) => unavailable(&std::io::Error::other("the diff task stopped without an answer")),
+        Ok(Err(error)) => match error.failure() {
+            None => diff_not_found(&error.to_string()),
+            Some(failure) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
+                html.raw("<h1>Diff unavailable</h1><p>")
+                    .text(failure.text())
+                    .raw("</p>");
+            }),
+        },
+        Err(error) => unavailable(&error),
     }
+}
+
+/// The page of a diff that does not exist, saying `why`.
+fn diff_not_found(why: &str) -> Response {
+    page_response(StatusCode::NOT_FOUND, |html| {
+        html.raw("<h1>Not found</h1><p>").text(why).raw("</p>");
+    })
 }
 
 /// The info page: the versions, the repositories on disk with their branches, and GitHub's answers, kept for a minute.

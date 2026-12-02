@@ -23,7 +23,7 @@ use agent_runtime::store::Home;
 
 use crate::html::{Html, Markup};
 use crate::when::shown;
-use crate::worktrees::{self, Outcome, SizeCache};
+use crate::worktrees::{self, Branch, Checkout, Links, Outcome, SizeCache};
 
 /// How long a remote answer, a reply or a failure, is kept before GitHub is asked again.
 pub(crate) const REMOTE_TTL: Duration = Duration::from_mins(1);
@@ -260,7 +260,7 @@ pub(crate) struct WorktreeView {
     /// The bytes it takes on disk, or why they are not known yet.
     pub(crate) size: GitSize,
     /// The branch checked out in the worktree.
-    pub(crate) branch: crate::worktrees::Branch,
+    pub(crate) branch: Branch,
     /// The GitHub comparison URL, when origin has the branch.
     pub(crate) github_link: Option<String>,
 }
@@ -314,12 +314,7 @@ fn size_of(outcome: Option<Outcome>) -> GitSize {
 
 /// The worktrees among `checkouts` (`worktrees/<repo>/<task>`) of the repository `name`, with their sizes in `sizes`,
 /// in the page's order. `links` provides GitHub comparison URLs for pushed branches.
-fn worktrees_of(
-    name: &str,
-    checkouts: &[crate::worktrees::Checkout],
-    sizes: &SizeCache,
-    links: &crate::worktrees::Links,
-) -> Vec<WorktreeView> {
+fn worktrees_of(name: &str, checkouts: &[Checkout], sizes: &SizeCache, links: &Links) -> Vec<WorktreeView> {
     let mut views: Vec<WorktreeView> = checkouts
         .iter()
         .filter(|checkout| {
@@ -349,7 +344,7 @@ fn worktrees_of(
 pub(crate) async fn views(
     home: &Home,
     found: Vec<disk::Found>,
-    checkouts: &[crate::worktrees::Checkout],
+    checkouts: &[Checkout],
     cache: &Cache,
     now: Instant,
 ) -> Vec<RepoView> {
@@ -674,14 +669,11 @@ fn write_worktrees(html: &mut Html, worktrees: &[WorktreeView]) {
             .raw("\" data-worktree-size=\"")
             .attr(&attr)
             .raw("\">");
-        // Task name with diff link (for branch checkouts).
+        html.text(&format!("{} — {text}", view.task));
         match &view.branch {
-            crate::worktrees::Branch::On(branch_name) => {
-                html.text(&view.task)
-                    .raw(" — ")
-                    .text(branch_name)
-                    .raw(" — ")
-                    .text(&text)
+            Branch::On(name) => {
+                html.raw(" — ")
+                    .text(name)
                     .raw(" <a href=\"/diff/")
                     .attr(&view.task)
                     .raw("\">diff</a>");
@@ -689,11 +681,8 @@ fn write_worktrees(html: &mut Html, worktrees: &[WorktreeView]) {
                     html.raw(" <a href=\"").attr(url).raw("\">GitHub</a>");
                 }
             }
-            crate::worktrees::Branch::Detached => {
-                html.text(&format!("{} — detached — {text}", view.task));
-            }
-            _ => {
-                html.text(&format!("{} — {text}", view.task));
+            Branch::Detached | Branch::NotACheckout | Branch::Unreadable(_) => {
+                html.text(&format!(" — {}", view.branch.text()));
             }
         }
         html.raw("</li>");
