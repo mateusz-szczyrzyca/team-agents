@@ -300,9 +300,13 @@ struct Dashboard {
 async fn instances_route(home: Home, readings: Arc<crate::instances::Readings>, fragment: bool) -> Response {
     match crate::instances::block(&home, &readings).await {
         Ok(block) if fragment => ResponseHtml(block.into_string()).into_response(),
-        Ok(block) => page_response(StatusCode::OK, |html| {
-            html.trusted(&block);
-        }),
+        Ok(block) => page_response(
+            StatusCode::OK,
+            |html| {
+                html.trusted(&block);
+            },
+            None,
+        ),
         Err(error) => unavailable(&error),
     }
 }
@@ -314,11 +318,15 @@ async fn current_teams_page(home: Home, zone: Zone) -> Response {
             let block = crate::current_teams::block(&home, &state).await;
             let pauses = crate::current_pauses::block(&home, &state, zone).await;
             let actions = crate::current_actions::block(&home, &state).await;
-            page_response(StatusCode::OK, |html| {
-                html.trusted(&block);
-                html.trusted(&pauses);
-                html.trusted(&actions);
-            })
+            page_response(
+                StatusCode::OK,
+                |html| {
+                    html.trusted(&block);
+                    html.trusted(&pauses);
+                    html.trusted(&actions);
+                },
+                None,
+            )
         }
         Err(error) => unavailable(&error),
     }
@@ -362,9 +370,13 @@ async fn current_actions_fragment(State(home): State<Home>, RawQuery(query): Raw
 /// The list of the teams of the state of `home`.
 async fn teams_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
-        Ok(state) => page_response(StatusCode::OK, |html| {
-            html.trusted(&teams::teams_markup(&state, machine_zone(), page_clock()));
-        }),
+        Ok(state) => page_response(
+            StatusCode::OK,
+            |html| {
+                html.trusted(&teams::teams_markup(&state, machine_zone(), page_clock()));
+            },
+            None,
+        ),
         Err(error) => unavailable(&error),
     }
 }
@@ -383,10 +395,14 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
             let plans = teams::task_plans(&home, team).await;
             let actions = crate::current_actions::team_block(&home, &state, &id).await;
             match teams::team_body_with_plans(&state, &id, machine_zone(), crate::clock::page_clock(), &facts, &plans) {
-                Some(body) => page_response(StatusCode::OK, |html| {
-                    html.trusted(&body);
-                    html.trusted(&actions);
-                }),
+                Some(body) => page_response(
+                    StatusCode::OK,
+                    |html| {
+                        html.trusted(&body);
+                        html.trusted(&actions);
+                    },
+                    None,
+                ),
                 None => not_found(),
             }
         }
@@ -403,9 +419,13 @@ async fn bus_logs_route(State(home): State<Home>, RawQuery(query): RawQuery) -> 
             let page = page_number(query.as_deref());
             let scope = crate::bus_logs::Scope::new(&state, filter, machine_zone(), page);
             let logs = crate::bus_logs::load(&home, &scope).await;
-            page_response(StatusCode::OK, |html| {
-                html.trusted(&crate::bus_logs::page_markup(&scope, &logs, page, page_clock()));
-            })
+            page_response(
+                StatusCode::OK,
+                |html| {
+                    html.trusted(&crate::bus_logs::page_markup(&scope, &logs, page, page_clock()));
+                },
+                None,
+            )
         }
         Err(error) => unavailable(&error),
     }
@@ -416,9 +436,13 @@ async fn tasks_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => {
             let activity = tasks::task_activity(&home, &state).await;
-            page_response(StatusCode::OK, |html| {
-                html.trusted(&tasks::tasks_markup(&state, machine_zone(), page_clock(), &activity));
-            })
+            page_response(
+                StatusCode::OK,
+                |html| {
+                    html.trusted(&tasks::tasks_markup(&state, machine_zone(), page_clock(), &activity));
+                },
+                None,
+            )
         }
         Err(error) => unavailable(&error),
     }
@@ -432,9 +456,13 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
     let before = match before_sequence(query.as_deref()) {
         Ok(before) => before,
         Err(error) => {
-            return page_response(StatusCode::BAD_REQUEST, |html| {
-                html.raw("<p>").text(&error.to_string()).raw("</p>");
-            });
+            return page_response(
+                StatusCode::BAD_REQUEST,
+                |html| {
+                    html.raw("<p>").text(&error.to_string()).raw("</p>");
+                },
+                None,
+            );
         }
     };
     let state = match read_state(&home).await {
@@ -450,9 +478,13 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
     };
     let plan = crate::current_teams::task_plan(&home, found.team, &id).await;
     match tasks::task_markup(&state, &id, machine_zone(), page_clock(), &history, plan.as_ref()) {
-        Some(body) => page_response(StatusCode::OK, |html| {
-            html.trusted(&body);
-        }),
+        Some(body) => page_response(
+            StatusCode::OK,
+            |html| {
+                html.trusted(&body);
+            },
+            None,
+        ),
         None => not_found(),
     }
 }
@@ -508,15 +540,19 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
     let paths: Vec<_> = disk.iter().map(|checkout| checkout.path.clone()).collect();
     worktrees::refresh(&sizes, &paths, now);
     let listing = worktrees::listing(&home, worktrees::named(&state), disk, &sizes);
-    page_response(StatusCode::OK, |html| {
-        html.trusted(&worktrees::markup_linked(
-            &listing,
-            machine_zone(),
-            page_clock(),
-            now,
-            &links,
-        ));
-    })
+    page_response(
+        StatusCode::OK,
+        |html| {
+            html.trusted(&worktrees::markup_linked(
+                &listing,
+                machine_zone(),
+                page_clock(),
+                now,
+                &links,
+            ));
+        },
+        None,
+    )
 }
 
 /// The diff page: `GET /diff/<task>` shows what the branch of the task's worktree changed since it left `main`. Git
@@ -536,25 +572,37 @@ async fn diff_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
 /// or a `503` that names the kind of failure and never the path inside the error.
 fn diff_response(result: Result<Markup, worktrees::DiffError>) -> Response {
     match result {
-        Ok(markup) => page_response(StatusCode::OK, |html| {
-            html.trusted(&markup);
-        }),
+        Ok(markup) => page_response(
+            StatusCode::OK,
+            |html| {
+                html.trusted(&markup);
+            },
+            None,
+        ),
         Err(error) => match error.failure() {
             None => diff_not_found(&error.to_string()),
-            Some(failure) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
-                html.raw("<h1>Diff unavailable</h1><p>")
-                    .text(failure.text())
-                    .raw("</p>");
-            }),
+            Some(failure) => page_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                |html| {
+                    html.raw("<h1>Diff unavailable</h1><p>")
+                        .text(failure.text())
+                        .raw("</p>");
+                },
+                None,
+            ),
         },
     }
 }
 
 /// The page of a diff that does not exist, saying `why`.
 fn diff_not_found(why: &str) -> Response {
-    page_response(StatusCode::NOT_FOUND, |html| {
-        html.raw("<h1>Not found</h1><p>").text(why).raw("</p>");
-    })
+    page_response(
+        StatusCode::NOT_FOUND,
+        |html| {
+            html.raw("<h1>Not found</h1><p>").text(why).raw("</p>");
+        },
+        None,
+    )
 }
 
 /// The info page: the versions, the repositories on disk with their branches, and GitHub's answers, kept for a minute.
@@ -576,16 +624,20 @@ async fn info_route(home: Home, cache: Arc<info::Cache>) -> Response {
         Err(error) => return unavailable(&error),
     };
     let views = info::views(&home, found, &disk, &links, &cache, std::time::Instant::now()).await;
-    page_response(StatusCode::OK, |html| {
-        html.trusted(&info::markup(&views, machine_zone(), page_clock()));
-    })
+    page_response(
+        StatusCode::OK,
+        |html| {
+            html.trusted(&info::markup(&views, machine_zone(), page_clock()));
+        },
+        None,
+    )
 }
 
-/// A page of the dashboard in the layout, answered with `status`.
-fn page_response(status: StatusCode, body: impl FnOnce(&mut Html)) -> Response {
+/// A page of the dashboard in the layout, answered with `status`, showing the Tailscale login when given.
+fn page_response(status: StatusCode, body: impl FnOnce(&mut Html), login: Option<&str>) -> Response {
     let mut html = Html::new();
     body(&mut html);
-    (status, ResponseHtml(layout_with(&html.finish()))).into_response()
+    (status, ResponseHtml(layout_with(&html.finish(), login))).into_response()
 }
 
 /// Builds the dashboard routes without opening or writing harness files, with answering off.
@@ -618,7 +670,7 @@ async fn rounds_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Re
                 PAGE_SIZE,
                 &links,
             ));
-            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish(), None))).into_response()
         }
         Err(error) => unavailable(&error),
     }
@@ -651,7 +703,7 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
         Some(body) => {
             let mut html = Html::new();
             html.trusted(&body);
-            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish(), None))).into_response()
         }
         None => not_found(),
     }
@@ -662,7 +714,7 @@ async fn models_route(State(dashboard): State<Dashboard>) -> Response {
     match Facts::load(&dashboard.home, dashboard.zone).await {
         Ok(facts) => (
             StatusCode::OK,
-            ResponseHtml(layout_with(&models::models_page(&facts).finish())),
+            ResponseHtml(layout_with(&models::models_page(&facts).finish(), None)),
         )
             .into_response(),
         Err(error) => unavailable(&error),
@@ -673,7 +725,7 @@ async fn models_route(State(dashboard): State<Dashboard>) -> Response {
 async fn model_route(State(dashboard): State<Dashboard>, Path(name): Path<String>) -> Response {
     match Facts::load(&dashboard.home, dashboard.zone).await {
         Ok(facts) => match models::model_page(&facts, &name) {
-            Some(page) => (StatusCode::OK, ResponseHtml(layout_with(&page.finish()))).into_response(),
+            Some(page) => (StatusCode::OK, ResponseHtml(layout_with(&page.finish(), None))).into_response(),
             None => not_found(),
         },
         Err(error) => unavailable(&error),
@@ -690,17 +742,25 @@ async fn demon_logs_route(home: Home, query: Option<String>, fragment: bool) -> 
                 ResponseHtml(crate::demon_logs::rows_markup(&request, &entries, zone, now).into_string())
                     .into_response()
             } else {
-                page_response(StatusCode::OK, |html| {
-                    html.trusted(&crate::demon_logs::page_markup(&request, &entries, zone, now));
-                })
+                page_response(
+                    StatusCode::OK,
+                    |html| {
+                        html.trusted(&crate::demon_logs::page_markup(&request, &entries, zone, now));
+                    },
+                    None,
+                )
             }
         }
-        Err(error) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
-            html.raw("<p>")
-                .text("history unavailable: ")
-                .text(&error.to_string())
-                .raw("</p>");
-        }),
+        Err(error) => page_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            |html| {
+                html.raw("<p>")
+                    .text("history unavailable: ")
+                    .text(&error.to_string())
+                    .raw("</p>");
+            },
+            None,
+        ),
     }
 }
 
@@ -712,7 +772,7 @@ async fn questions_route(State(home): State<Home>) -> Response {
             let rows = crate::questions::load(&state, now).await;
             let mut html = Html::new();
             html.trusted(&crate::questions::page_markup(&rows, machine_zone(), now));
-            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish(), None))).into_response()
         }
         Err(error) => unavailable(&error),
     }
@@ -732,12 +792,16 @@ async fn questions_badge_fragment(State(home): State<Home>) -> Response {
 /// The page that says a part of the state or of the history cannot be read; the error's text names no path and no
 /// value of it.
 fn unavailable(error: &dyn std::error::Error) -> Response {
-    page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
-        html.raw("<p>")
-            .text("The data of the harness cannot be read: ")
-            .text(&error.to_string())
-            .raw("</p>");
-    })
+    page_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        |html| {
+            html.raw("<p>")
+                .text("The data of the harness cannot be read: ")
+                .text(&error.to_string())
+                .raw("</p>");
+        },
+        None,
+    )
 }
 
 /// The page asked for by the query string `page=N`. A page is counted from one: a missing or non-numeric value, or
@@ -856,11 +920,12 @@ fn layout(message: Option<&str>) -> String {
     if let Some(message) = message {
         body.raw("<p>").text(message).raw("</p>");
     }
-    layout_with(&body.finish())
+    layout_with(&body.finish(), None)
 }
 
 /// The dashboard page around `body`, which is trusted markup built by the pages.
-fn layout_with(body: &Markup) -> String {
+/// When `login` is given, the menu shows "signed in as <login>".
+fn layout_with(body: &Markup, login: Option<&str>) -> String {
     let mut html = Html::new();
     html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>")
         .text("Agent dashboard").raw("</title><link rel=\"stylesheet\" href=\"");
@@ -887,6 +952,11 @@ fn layout_with(body: &Markup) -> String {
             html.trusted(&crate::questions::badge_markup(&[]));
         }
         html.raw("</a>");
+    }
+    if let Some(login) = login {
+        html.raw("<span class=\"menu-label signed-in\">signed in as ")
+            .text(login)
+            .raw("</span>");
     }
     html.raw("</nav><main id=\"dashboard\">").trusted(body);
     html.raw("</main></body></html>");
