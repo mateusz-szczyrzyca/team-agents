@@ -3046,3 +3046,362 @@ async fn the_plan_of_the_item_before_stays_in_the_history() {
         .unwrap();
     assert_eq!((earlier.len(), kept.len()), (0, 1));
 }
+
+/// The plan of item 1.1 as a member keeps it when it is done: three steps.
+const WHOLE_FIRST_PLAN: &str = "Do it.\n\n1. Work\n[x] 1.1 Find it\n[x] 1.2 Fix it\n[x] 1.3 Test it\n";
+
+/// The plan a member writes for item 1.2: its own steps, none of the first plan's.
+const PLAN_OF_SECOND_ITEM: &str =
+    "Do that.\n\n1. Other work\n[x] 1.1 Read it\n    For: R1\n[x] 1.2 Write it\n    For: R1\n";
+
+/// The round `n` of [`member_of_two_runs`]: round 1 is of item 1.1, round 2 of item 1.2.
+fn round_n(n: u32) -> agent_core::ids::RoundId {
+    format!("round-20261111-15300{n}-test").parse().unwrap()
+}
+
+/// What the member's plan keeping went through in item 1.1 before its next item.
+#[derive(Clone, Copy)]
+enum SpentBefore {
+    /// Nothing.
+    Nothing,
+    /// Three send-backs, the limit of the configuration of these tests.
+    SendBacks,
+    /// The human said "go on": the plan is released.
+    Released,
+}
+
+/// Records for the member (task 2) the run `n`, which worked for round `round` and has ended.
+fn run_of_member(team: &mut Team, n: u32, round: u32) {
+    team.begin_run(
+        &task(2),
+        agent_core::state::NewRun {
+            id: crate::fixtures::run(n),
+            at: at(10 + n),
+            session: None,
+            rounds: vec![round_n(round)],
+        },
+    )
+    .unwrap();
+    let (_, mut member) = team.find_mut(&task(2)).unwrap();
+    member
+        .end_run(at(20 + n), agent_core::state::RunEnd::NoStatus { exit_code: Some(0) })
+        .unwrap();
+}
+
+/// A team with a lead (task 1) and one member (task 2), no round yet.
+fn team_of_a_member() -> Team {
+    Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(LIST.to_owned()).unwrap(),
+        Crew::team(agent_core::state::TeamMembers {
+            coordinator: Member::new(task(1), normal("lead")),
+            members: vec![Member::new(task(2), normal("claude-1"))],
+            workers: vec![],
+        })
+        .unwrap(),
+    )
+}
+
+/// A state whose member (task 2) worked for the first part of the split item 1.1 in run 1, which has ended, and has the
+/// second part now, whose round 2 is open: the next run is the first of that part.
+fn member_with_next_part() -> State {
+    let mut team = team_of_a_member();
+    let item = "1.1".parse().unwrap();
+    team.open_round(round_n(1), Some(item), at(1)).unwrap();
+    team.advance_item(
+        item,
+        agent_core::state::ItemPhase::InProgress {
+            assignee: "claude-1".parse().unwrap(),
+            branch: "agents/claude-1/task-20261111-153002-k3x9-1.1".parse().unwrap(),
+        },
+    )
+    .unwrap();
+    team.activate_split(
+        agent_core::state::split::SplitPlan::new(
+            item,
+            ["First", "Second"]
+                .into_iter()
+                .map(|title| agent_core::state::split::PartDefinition {
+                    title: title.into(),
+                    delivers: "A useful document".into(),
+                    checks: "Read it".into(),
+                    depends_on: Vec::new(),
+                })
+                .collect(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    run_of_member(&mut team, 1, 1);
+    let approval = agent_core::state::Review {
+        reviewer: "opus".parse().unwrap(),
+        task: task(3),
+        requested_at: at(2),
+        outcome: agent_core::state::ReviewOutcome::Submitted {
+            verdict: agent_core::status::ReviewVerdict::Approve,
+            at: at(2),
+        },
+    };
+    team.advance_item(
+        item,
+        agent_core::state::ItemPhase::InReview {
+            pr: crate::fixtures::pr(99),
+            reviews: vec![approval.clone()],
+        },
+    )
+    .unwrap();
+    team.advance_item(
+        item,
+        agent_core::state::ItemPhase::Approved {
+            pr: crate::fixtures::pr(99),
+            reviews: vec![approval],
+        },
+    )
+    .unwrap();
+    team.advance_item(
+        item,
+        agent_core::state::ItemPhase::Done {
+            completion: agent_core::state::Completion::Merged {
+                pr: crate::fixtures::pr(99),
+                at: at(3),
+            },
+        },
+    )
+    .unwrap();
+    team.close_round(&round_n(1), at(4), agent_core::state::RoundEnd::Merged)
+        .unwrap();
+    team.open_round(round_n(2), Some(item), at(5)).unwrap();
+    team.advance_item(
+        item,
+        agent_core::state::ItemPhase::InProgress {
+            assignee: "claude-1".parse().unwrap(),
+            branch: "agents/claude-1/task-20261111-153002-k3x9-1.1".parse().unwrap(),
+        },
+    )
+    .unwrap();
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+}
+
+/// A team whose member (task 2) worked for round 1 (item 1.1) in run 1, which has ended, having `spent` its plan
+/// keeping there, and has item 1.2 now, whose round 2 is open. With `in_item` the member has also had a run 2 for item
+/// 1.2, which has ended: its next run goes on with that item; without it the next run is the first of the item.
+fn member_with_next_item(spent: SpentBefore, in_item: bool) -> State {
+    let mut team = team_of_a_member();
+    team.open_round(round_n(1), Some("1.1".parse().unwrap()), at(1))
+        .unwrap();
+    team.open_round(round_n(2), Some("1.2".parse().unwrap()), at(2))
+        .unwrap();
+    run_of_member(&mut team, 1, 1);
+    {
+        let (_, mut member) = team.find_mut(&task(2)).unwrap();
+        match spent {
+            SpentBefore::Nothing => {}
+            SpentBefore::SendBacks => {
+                for _ in 0..3 {
+                    member.send_back(PlanReason::Unfinished {
+                        steps: vec!["1.1".parse().unwrap()],
+                    });
+                }
+            }
+            SpentBefore::Released => {
+                for _ in 0..3 {
+                    member.send_back(PlanReason::Unfinished {
+                        steps: vec!["1.1".parse().unwrap()],
+                    });
+                }
+                member.release_plan();
+            }
+        }
+    }
+    // The item before is over: a run goes on only with the rounds that are still open.
+    team.close_round(&round_n(1), at(4), agent_core::state::RoundEnd::Abandoned)
+        .unwrap();
+    team.advance_item(
+        "1.2".parse().unwrap(),
+        agent_core::state::ItemPhase::InProgress {
+            assignee: "claude-1".parse().unwrap(),
+            branch: "agents/claude-1/task-20261111-153002-k3x9-1.2".parse().unwrap(),
+        },
+    )
+    .unwrap();
+    if in_item {
+        run_of_member(&mut team, 2, 2);
+    }
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+}
+
+/// Keeps `text` as the plan version of task 2 that run `n` wrote, in the history of `daemon`, which has the team and
+/// the rounds already (see [`keep_plan_of_task_2`]); the run is written first, for round `round`.
+fn keep_later_plan_of_task_2(daemon: &Daemon, n: u32, round: u32, text: &str) {
+    use agent_core::history::{AgentIdentity, Record, RunStart, RunWhy};
+    use agent_runtime::history::Store;
+    let mut db = agent_runtime::history::HistoryDb::open(
+        &daemon.home.history_file(),
+        agent_core::history::MaxTextBytes::default(),
+    )
+    .unwrap();
+    db.write(&[Record::Run(Box::new(RunStart {
+        run: crate::fixtures::run(n),
+        team: team_id(0),
+        task: task(2),
+        at: at(10 + n),
+        agent: AgentIdentity {
+            name: "claude-1".to_owned(),
+            tier: agent_core::kinds::Tier::Normal,
+            cli: agent_core::kinds::CliKind::Claude,
+            model: None,
+        },
+        role: agent_core::kinds::Role::Member,
+        rounds: vec![round_n(round)],
+        why: RunWhy::FirstRun,
+        prompt: "Work.".to_owned(),
+        worktree: "/work/tree".parse().unwrap(),
+        branch: "agents/claude-1/1".parse().unwrap(),
+        session: None,
+    }))])
+    .unwrap();
+    db.write_plans(&[agent_runtime::history::PlanRecord {
+        task: task(2),
+        team: team_id(0),
+        run: Some(crate::fixtures::run(n)),
+        at: agent_core::state::Timestamp::now(&daemon.clock).unwrap(),
+        read: agent_runtime::history::PlanRead::Version { text: text.to_owned() },
+    }])
+    .unwrap();
+}
+
+/// The plan of item 1.2 as its first run kept it: three steps.
+const FIRST_PLAN_OF_SECOND_ITEM: &str = "Do that.\n\n1. Other work\n[x] 1.1 Read it\n    For: R1\n[x] 1.2 Write it\n    For: R1\n2. More work\n[x] 2.1 Check it\n    For: R1\n";
+
+/// A daemon holding runs to their plan `bounces` times, whose member (task 2) kept `WHOLE_FIRST_PLAN` for item 1.1 (and,
+/// with `in_item`, `FIRST_PLAN_OF_SECOND_ITEM` for item 1.2), and whose fake agent ends its next run with `DONE`,
+/// having written `plan`; not started.
+fn daemon_of_member_in_next_item(spent: SpentBefore, in_item: bool, plan: &str) -> Daemon {
+    let daemon = with_bounces(&member_with_next_item(spent, in_item), 3);
+    keep_plan_of_task_2(&daemon, true, WHOLE_FIRST_PLAN);
+    if in_item {
+        keep_later_plan_of_task_2(&daemon, 2, 2, FIRST_PLAN_OF_SECOND_ITEM);
+    }
+    let dir = daemon.scenario(2, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(dir.join(".agent/plan.md"), plan).unwrap();
+    daemon
+}
+
+/// Starts `daemon` and returns the state when the member's run for its item has ended and been judged.
+async fn judged_run_of_member(daemon: &mut Daemon, runs: usize) -> State {
+    daemon.start().await;
+    let state = daemon
+        .state_where("the run of the member is judged", |state| {
+            state.find_task(&task(2)).is_some_and(|found| {
+                found.member.runs().len() > runs
+                    && found.member.current_run().is_none_or(|run| !run.is_running())
+                    && found.member.status() != TaskStatus::Running
+            })
+        })
+        .await;
+    daemon.stop().await.unwrap();
+    state
+}
+
+/// Starts `daemon` and returns the state when the member (which had `runs` runs) was sent back for its plan and its next
+/// run has ended.
+async fn sent_back_member(daemon: &mut Daemon, runs: usize) -> State {
+    daemon.start().await;
+    let state = daemon
+        .state_where("the member is sent back", |state| {
+            state.find_task(&task(2)).is_some_and(|found| {
+                found.member.runs().len() > runs + 1
+                    && found.member.current_run().is_none_or(|run| !run.is_running())
+                    && found.member.plan().is_some_and(|keeping| keeping.sent_back() >= 1)
+            })
+        })
+        .await;
+    daemon.stop().await.unwrap();
+    state
+}
+
+/// The plan of item 1.2 without its step 2.1.
+const PLAN_WITHOUT_STEP: &str =
+    "Do that.\n\n1. Other work\n[x] 1.1 Read it\n    For: R1\n[x] 1.2 Write it\n    For: R1\n";
+
+#[tokio::test]
+async fn the_first_plan_of_a_members_next_item_is_accepted() {
+    let mut daemon = daemon_of_member_in_next_item(SpentBefore::Nothing, false, PLAN_OF_SECOND_ITEM);
+
+    let state = judged_run_of_member(&mut daemon, 1).await;
+
+    let member = state.find_task(&task(2)).unwrap().member;
+    assert_eq!((member.status(), member.questions().len()), (TaskStatus::Waiting, 0));
+    assert_eq!(
+        member.plan().map(|keeping| (keeping.sent_back(), keeping.pending())),
+        Some((0, None))
+    );
+}
+
+#[tokio::test]
+async fn the_next_part_of_a_split_starts_a_new_plan() {
+    let daemon = with_bounces(&member_with_next_part(), 3);
+    keep_plan_of_task_2(&daemon, true, WHOLE_FIRST_PLAN);
+    let dir = daemon.scenario(2, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(dir.join(".agent/plan.md"), PLAN_OF_SECOND_ITEM).unwrap();
+    let mut daemon = daemon;
+
+    let state = judged_run_of_member(&mut daemon, 1).await;
+
+    let member = state.find_task(&task(2)).unwrap().member;
+    assert_eq!((member.status(), member.questions().len()), (TaskStatus::Waiting, 0));
+    assert_eq!(member.plan().map(PlanKeeping::sent_back), Some(0));
+}
+
+#[tokio::test]
+async fn a_step_lost_inside_the_next_item_is_still_sent_back() {
+    let mut daemon = daemon_of_member_in_next_item(SpentBefore::Nothing, true, PLAN_WITHOUT_STEP);
+
+    let state = sent_back_member(&mut daemon, 2).await;
+
+    let member = state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.questions().len(), 0);
+    let told = daemon.recorded(2, ".fake-args");
+    assert!(told.contains("## Your plan lost a step"), "{told}");
+    assert!(told.contains("2.1"), "{told}");
+}
+
+#[tokio::test]
+async fn send_backs_spent_in_one_item_do_not_shorten_the_next() {
+    let mut daemon = daemon_of_member_in_next_item(SpentBefore::SendBacks, true, PLAN_WITHOUT_STEP);
+
+    let state = sent_back_member(&mut daemon, 2).await;
+
+    let member = state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.questions().len(), 0);
+    assert_eq!(member.plan().map(PlanKeeping::stage), Some(PlanStage::Open));
+}
+
+#[tokio::test]
+async fn go_on_given_in_one_item_does_not_silence_the_next() {
+    let mut daemon = daemon_of_member_in_next_item(SpentBefore::Released, true, PLAN_WITHOUT_STEP);
+
+    let state = sent_back_member(&mut daemon, 2).await;
+
+    let member = state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.plan().map(PlanKeeping::stage), Some(PlanStage::Open));
+}
+
+#[tokio::test]
+async fn a_fix_pass_of_the_same_item_keeps_comparing_with_its_plan() {
+    let mut daemon = daemon_of_member_in_next_item(SpentBefore::Nothing, true, PLAN_WITHOUT_STEP);
+
+    sent_back_member(&mut daemon, 2).await;
+
+    let told = daemon.recorded(2, ".fake-args");
+    assert!(told.contains("## Your plan lost a step"), "{told}");
+}
