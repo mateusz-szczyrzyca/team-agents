@@ -492,6 +492,7 @@ fn item_number_links_active_member_and_worker_tasks_before_rounds() {
             });
             if phase == "fixing" {
                 team["items"][1]["phase"]["pr"] = pr;
+                team["items"][1]["fix_passes"] = team["items"][2]["fix_passes"].clone();
             }
             team["rounds"][0]["state"] = serde_json::json!({"status": "open"});
         });
