@@ -250,6 +250,10 @@ fn router_with_auth(
             get(move |State(home): State<Home>| current_shifts_fragment(home, zone)),
         )
         .route("/static/{file}", get(async |path| static_file(path)))
+        .route(
+            "/favicon.ico",
+            get(async || static_file(Path("favicon.png".to_owned()))),
+        )
         .route("/teams", get(teams_route))
         .route("/team/{id}", get(team_route))
         .route("/rounds", get(rounds_route))
@@ -679,6 +683,10 @@ pub fn router() -> Router {
     Router::new()
         .route("/", get(async || ResponseHtml(layout(None))))
         .route("/static/{file}", get(async |path| static_file(path)))
+        .route(
+            "/favicon.ico",
+            get(async || static_file(Path("favicon.png".to_owned()))),
+        )
         .fallback(async || not_found())
 }
 
@@ -979,6 +987,7 @@ fn static_file(Path(file): Path<String>) -> Response {
         "htmx.min.js" => ("text/javascript", include_bytes!("../static/htmx.min.js")),
         "sse.js" => ("text/javascript", include_bytes!("../static/sse.js")),
         "app.css" => ("text/css", include_bytes!("../static/app.css")),
+        "favicon.png" => ("image/png", include_bytes!("../static/favicon.png")),
         "app.js" => ("text/javascript", include_bytes!("../static/app.js")),
         _ => return not_found(),
     };
@@ -1010,7 +1019,7 @@ fn layout_with(body: &Markup, counts: impl Into<crate::menu_counts::MenuBadges>)
     let badges = counts.into();
     let mut html = Html::new();
     html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>")
-        .text("Agent dashboard").raw("</title><link rel=\"stylesheet\" href=\"");
+        .text("Agent dashboard").raw("</title><link rel=\"icon\" type=\"image/png\" href=\"/static/favicon.png\"><link rel=\"stylesheet\" href=\"");
     asset_url(&mut html, "app.css");
     html.raw("\">");
     for file in ["htmx.min.js", "sse.js", "app.js"] {

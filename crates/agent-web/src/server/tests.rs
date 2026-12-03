@@ -908,3 +908,85 @@ fn check_auth_passes_the_same_headers_with_a_host_and_a_utf8_login() {
 
     assert!(matches!(passed, Ok(())), "{passed:?}");
 }
+
+/// Collects binary HTTP responses and joins the server before assertions run.
+async fn favicon_responses(
+    app: Router,
+    paths: &[&str],
+) -> Result<Vec<(StatusCode, reqwest::header::HeaderMap, Vec<u8>)>, Box<dyn std::error::Error>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async { stopped.await.expect("shutdown signal") })
+            .await
+    });
+    let mut responses = Vec::new();
+    for path in paths {
+        let response = reqwest::get(format!("http://{address}{path}")).await?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        responses.push((status, headers, response.bytes().await?.to_vec()));
+    }
+    stop.send(()).expect("server shutdown receiver");
+    server.await??;
+    Ok(responses)
+}
+
+#[tokio::test]
+async fn favicon_routes_return_the_supplied_png_from_both_routers() -> Result<(), Box<dyn std::error::Error>> {
+    use agent_core::config::AbsolutePath;
+
+    let directory = tempfile::tempdir()?;
+    let root: AbsolutePath = directory.path().to_str().ok_or("non-UTF-8 temporary path")?.parse()?;
+    let readings = Arc::new(crate::instances::Readings::default());
+    let apps = [
+        router(),
+        router_with_readings(Home::new(&root), Zone::Utc, Arc::clone(&readings)),
+    ];
+    for app in apps {
+        let responses = favicon_responses(app, &["/static/favicon.png", "/favicon.ico"]).await?;
+        for (status, headers, bytes) in responses {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(headers["content-type"], "image/png");
+            assert_eq!(bytes, include_bytes!("../../static/favicon.png"));
+        }
+    }
+    readings.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn favicon_link_appears_once_in_each_dashboard_page_head() -> Result<(), Box<dyn std::error::Error>> {
+    use agent_core::config::AbsolutePath;
+
+    let directory = tempfile::tempdir()?;
+    let root: AbsolutePath = directory.path().to_str().ok_or("non-UTF-8 temporary path")?.parse()?;
+    std::fs::write(
+        directory.path().join("state.json"),
+        include_bytes!("../../tests/fixtures/state-teams.json"),
+    )?;
+    let readings = Arc::new(crate::instances::Readings::default());
+    let app = router_with_readings(Home::new(&root), Zone::Utc, Arc::clone(&readings));
+    let responses = favicon_responses(app, &["/", "/teams", "/tasks"]).await?;
+    readings.stop().await?;
+    for (status, _, bytes) in responses {
+        assert_eq!(status, StatusCode::OK);
+        let body = String::from_utf8(bytes)?;
+        let head = body
+            .split_once("<head>")
+            .ok_or("head missing")?
+            .1
+            .split_once("</head>")
+            .ok_or("head end missing")?
+            .0;
+        assert_eq!(
+            head.matches("<link rel=\"icon\" type=\"image/png\" href=\"/static/favicon.png\">")
+                .count(),
+            1
+        );
+        assert_eq!(body.matches("rel=\"icon\"").count(), 1);
+    }
+    Ok(())
+}
