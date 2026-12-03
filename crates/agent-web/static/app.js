@@ -108,3 +108,56 @@
         if (atBottom) pre.scrollTop = pre.scrollHeight;
     };
 })();
+
+// Chart values are server-provided data; hover content is assembled only from text nodes.
+(() => {
+    for (const svg of document.querySelectorAll('svg.stats-plot')) {
+        const canvas = svg.closest('.stats-canvas');
+        const tooltip = canvas.querySelector('.stats-tooltip');
+        const crosshair = svg.querySelector('.stats-crosshair');
+        const days = svg.dataset.days.split(',');
+        const roles = Array.from(svg.querySelectorAll('g[data-series]'), group => group.dataset.series);
+        const points = new Map();
+        for (const dot of svg.querySelectorAll('circle[data-day]')) {
+            if (!points.has(dot.dataset.day)) points.set(dot.dataset.day, new Map());
+            points.get(dot.dataset.day).set(dot.dataset.role, dot.dataset);
+        }
+        svg.addEventListener('pointermove', event => {
+            const matrix = svg.getScreenCTM();
+            if (!matrix) return; // A detached chart has no screen coordinate system.
+            const point = svg.createSVGPoint();
+            point.x = event.clientX;
+            point.y = event.clientY;
+            const local = point.matrixTransform(matrix.inverse());
+            const index = Math.max(0, Math.min(days.length - 1, Math.round((local.x - 52) / 568 * (days.length - 1))));
+            const day = days[index];
+            const x = days.length === 1 ? 336 : 52 + index * 568 / (days.length - 1);
+            crosshair.setAttribute('x1', String(x));
+            crosshair.setAttribute('x2', String(x));
+            crosshair.removeAttribute('hidden');
+            const values = points.get(day) ?? new Map();
+            const entries = roles.map(role => ({ role, data: values.get(role) }));
+            entries.sort((a, b) => {
+                if (!a.data) return b.data ? 1 : 0;
+                if (!b.data) return -1;
+                const av = BigInt(a.data.value), bv = BigInt(b.data.value);
+                return av < bv ? 1 : av > bv ? -1 : 0;
+            });
+            const title = document.createElement('strong');
+            title.textContent = day;
+            tooltip.replaceChildren(title);
+            for (const { role, data } of entries) {
+                const line = document.createElement('div');
+                line.textContent = data ? `${role}: ${data.value}; ${data.runs} run${data.runs === '1' ? '' : 's'}; longest ${data.longest}` : `${role}: no runs`;
+                tooltip.append(line);
+            }
+            if (!entries.length) tooltip.append(document.createTextNode(' — no runs'));
+            tooltip.hidden = false;
+            tooltip.style.left = `${Math.max(4, Math.min(event.clientX - canvas.getBoundingClientRect().left + 12, canvas.clientWidth - tooltip.offsetWidth - 4))}px`;
+        });
+        svg.addEventListener('pointerleave', () => {
+            crosshair.setAttribute('hidden', '');
+            tooltip.hidden = true;
+        });
+    }
+})();

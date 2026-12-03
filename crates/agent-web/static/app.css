@@ -13,6 +13,8 @@
     --state-asking: #c2410c;
     --state-done: #1d4ed8;
     --state-paused: #a16207;
+    --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
+    --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
     --menu-width: 16rem;
     font: 14px/1.45 system-ui, sans-serif;
     color: var(--text);
@@ -134,7 +136,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
     td:last-child { border-bottom: 0; }
 }
 @media (prefers-color-scheme: dark) {
-    :root { --background: #101723; --surface: #192334; --text: #e7edf5; --border: #435069; --accent: #94beff; --level-error: #ff8a80; --level-warn: #ffc857; --level-debug: #9aa7bd; --state-running: #4ade80; --state-failed: #f87171; --state-asking: #fb923c; --state-done: #60a5fa; --state-paused: #facc15; }
+    :root { --background: #101723; --surface: #192334; --text: #e7edf5; --border: #435069; --accent: #94beff; --level-error: #ff8a80; --level-warn: #ffc857; --level-debug: #9aa7bd; --state-running: #4ade80; --state-failed: #f87171; --state-asking: #fb923c; --state-done: #60a5fa; --state-paused: #facc15;
+        --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+        --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+    }
 }
 
 /* A bus message is free text: it wraps instead of widening the page. */
@@ -277,4 +282,42 @@ code.command {
 
 .answer button {
     min-height: 2.75rem;
+}
+
+/* Each chart has its own unit and an equivalent table for every colour. */
+.stats-filters { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+.stats-filters label { display: flex; flex-direction: column; gap: .25rem; }
+.stats-filters select { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: .4rem; min-height: 44px; padding: .5rem; }
+.stats-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); gap: 1rem; }
+.stats-chart { min-width: 0; padding: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: .75rem; }
+.stats-chart h2 { font-size: 1.1rem; margin-top: 0; }
+.stats-canvas { position: relative; }
+.stats-plot { display: block; width: 100%; height: auto; overflow: visible; }
+.stats-plot text { fill: var(--text); font: 11px system-ui, sans-serif; dominant-baseline: middle; }
+.stats-grid { stroke: var(--border); stroke-width: 1; }
+.stats-plot path { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.stats-plot circle { fill: currentColor; }
+.stats-crosshair { stroke: var(--text); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
+.stats-crosshair[hidden] { display: none; }
+.stats-tooltip { position: absolute; top: .25rem; max-width: calc(100% - .5rem); padding: .6rem .8rem; border: 1px solid var(--border); border-radius: .5rem; background: var(--surface); color: var(--text); box-shadow: 0 3px 12px #0003; pointer-events: none; z-index: 1; }
+.stats-tooltip strong { display: block; margin-bottom: .25rem; }
+.stats-legend { display: flex; flex-wrap: wrap; gap: .5rem 1rem; padding: 0; list-style: none; }
+.stats-legend li { display: flex; align-items: center; gap: .4rem; color: var(--text); }
+.stats-legend span { width: 1.25rem; border-top: 2px solid currentColor; }
+.stats-chart .series-1, .stats-legend .series-1 span { color: var(--series-1); }
+.stats-chart .series-2, .stats-legend .series-2 span { color: var(--series-2); }
+.stats-chart .series-3, .stats-legend .series-3 span { color: var(--series-3); }
+.stats-chart .series-4, .stats-legend .series-4 span { color: var(--series-4); }
+.stats-chart .series-5, .stats-legend .series-5 span { color: var(--series-5); }
+.stats-chart .series-6, .stats-legend .series-6 span { color: var(--series-6); }
+.stats-chart .series-7, .stats-legend .series-7 span { color: var(--series-7); }
+.stats-chart .series-8, .stats-legend .series-8 span { color: var(--series-8); }
+.stats-chart details { margin-top: .5rem; }
+.stats-chart summary { cursor: pointer; }
+.stats-table { overflow-x: auto; }
+.stats-table table { min-width: 34rem; }
+@media (max-width: 640px) {
+    .stats-table table, .stats-table thead, .stats-table tbody, .stats-table tr, .stats-table th, .stats-table td { display: revert; }
+    .stats-table thead { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
+    .stats-table td::before { display: none; }
 }
