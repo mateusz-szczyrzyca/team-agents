@@ -240,8 +240,8 @@ pub fn decide_plan_for_item(
 /// 3. a task created before plans, or whose plan the human released, is accepted;
 /// 4. a limit of `0` accepts every run;
 /// 5. a plan without a fault is accepted;
-/// 6. a step of an earlier version that is gone, or renamed since the newest one, is a `LostStep`, before a step still
-///    to do (`Unfinished`);
+/// 6. a step of an earlier version that is gone, or renamed to a title no earlier version had for its ID, is a
+///    `LostStep`, before a step still to do (`Unfinished`);
 /// 7. a send-back below `[plan] bounces` plus what the human granted is a `SendBack`;
 /// 8. otherwise the human is asked — `AskHuman` for a task that is not asked already, and for one that is, the same
 ///    answer: the task waits for the human's reply either way.
@@ -308,8 +308,8 @@ fn unfinished(plan: &Plan) -> Option<PlanReason> {
 }
 
 /// The steps that `newer` no longer has though an earlier version had them — every earlier version counts, so that a
-/// step lost by a version that was sent back stays lost — and the steps whose ID `newer` uses for another title than
-/// the newest earlier version; each once, the lost ones first, in the order they first appeared. `None` when it loses
+/// step lost by a version that was sent back stays lost — and the steps whose ID `newer` uses for a title no earlier
+/// version ever had for that ID; each once, the lost ones first, in the order they first appeared. `None` when it loses
 /// none.
 fn lost(earlier: &[Plan], newer: &Plan) -> Option<PlanReason> {
     let mut steps: Vec<ItemId> = Vec::new();
@@ -320,11 +320,22 @@ fn lost(earlier: &[Plan], newer: &Plan) -> Option<PlanReason> {
             }
         }
     }
-    if let Some(newest) = earlier.last() {
-        for retitle in newest.compare(newer).retitled {
-            if !steps.contains(&retitle.id) {
-                steps.push(retitle.id);
-            }
+    // A step is renamed when some earlier version has its ID and no earlier version has that ID with the same title.
+    for step in newer.steps() {
+        if steps.contains(&step.id()) {
+            continue;
+        }
+        let step_title = step.title();
+        // The step must appear in at least one earlier version.
+        if !earlier.iter().any(|v| v.step(&step.id()).is_some()) {
+            continue;
+        }
+        // It is renamed only when no earlier version ever had its ID with this title.
+        let first_seen = earlier
+            .iter()
+            .any(|v| v.step(&step.id()).is_some_and(|s| s.title() == step_title));
+        if !first_seen {
+            steps.push(step.id());
         }
     }
     (!steps.is_empty()).then_some(PlanReason::LostStep { steps })
