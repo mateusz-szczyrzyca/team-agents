@@ -597,7 +597,11 @@ async fn a_member_done_while_the_lead_pr_is_open_is_told_again_when_the_pr_merge
     rig.wait_for("the resend of the DONE notice", || count_done(&rig, "2.1") == 2)
         .await;
     rig.stop().await.unwrap();
-    assert_eq!(count_done(&rig, "2.1"), 2, "the notice is sent once, not again after the wake");
+    assert_eq!(
+        count_done(&rig, "2.1"),
+        2,
+        "the notice is sent once, not again after the wake"
+    );
 }
 
 // Rule (#555): two members finished while the lead's pull request was open are both told DONE again when it merges, and
@@ -659,8 +663,16 @@ git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false com
     })
     .await;
     rig.stop().await.unwrap();
-    assert_eq!(count_done(&rig, "2.1"), 2, "each member is told once more, not again after the wake");
-    assert_eq!(count_done(&rig, "3.1"), 2, "each member is told once more, not again after the wake");
+    assert_eq!(
+        count_done(&rig, "2.1"),
+        2,
+        "each member is told once more, not again after the wake"
+    );
+    assert_eq!(
+        count_done(&rig, "3.1"),
+        2,
+        "each member is told once more, not again after the wake"
+    );
 }
 
 // Rule (#555): a member whose newest run did not end DONE is not told again when the lead's pull request merges: its
