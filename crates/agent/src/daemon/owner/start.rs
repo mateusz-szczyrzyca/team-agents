@@ -30,17 +30,20 @@ use agent_runtime::prompts::PromptLoader;
 use agent_runtime::questions_prompts::QuestionsPrompts;
 use agent_runtime::run::RunJob;
 use agent_runtime::run::compose::{
-    ComposeError, PromptInput, PromptKind, PromptTexts, ResumeReason, Serena, TeamItem, compose, with_coordinator_role,
+    ComposeError, PlanStart, PromptInput, PromptKind, PromptTexts, ResumeReason, Serena, TeamItem, compose_with_plan,
+    with_coordinator_role,
 };
 use agent_runtime::settings::Settings;
 use agent_runtime::store::Home;
 use agent_runtime::team_prompts::TeamPrompts;
 use rand::{Rng, RngExt};
 
+use super::OwnerError;
 use super::briefing::{Briefed, LastMessage, MessageSource};
+use super::round_state;
 use super::rounds::{Addition, SectionError, sections_for_in};
 use crate::daemon::questions::{self, QuestionsProblem, TextError};
-use crate::daemon::team::{TeamPromptError, TeamRun, Why, agent_name, shape_with_answers, task_branch};
+use crate::daemon::team::{TeamPromptError, TeamRun, Why, agent_name, shape_with_answers_for_plan, task_branch};
 
 /// Why a run cannot be made ready.
 #[derive(Debug, thiserror::Error)]
@@ -118,6 +121,10 @@ pub(super) enum StartProblem {
     /// What the autopilot adds to the prompt cannot be made.
     #[error("cannot make what the autopilot tells the run")]
     Autopilot(#[from] SectionError),
+    /// The rounds the run works for cannot be told, so neither can whether it starts another item. Boxed because the
+    /// error of the owner holds the problems of starting a run.
+    #[error("cannot tell the rounds the run works for")]
+    Rounds(#[source] Box<OwnerError>),
 }
 
 /// What a run is made ready from.
@@ -421,6 +428,7 @@ pub(super) async fn plan(
     };
     let item = assigned_item(team, participant);
     let item_changed = assigned_item_changed(member, team, item);
+    let plan_start = plan_start_of(ctx, &found)?;
     let session_prompt = ctx.home.session_prompt_file(task);
     let team_items = if role == Role::Coordinator {
         items_of_team(team)
@@ -453,7 +461,7 @@ pub(super) async fn plan(
         harness: ctx.texts,
         rules: ctx.rules,
     };
-    let prompt = compose_with_due_role(&texts, &input, previous_role)?;
+    let prompt = compose_with_due_role(&texts, &input, previous_role, plan_start)?;
     let prompt = with_commit_order(ctx, kind, prompt)?;
     let (prompt, addition) = compose_run_prompt(ctx, &texts, &found, &working, kind, prompt, zone).await?;
     let prompt = with_run_sections(ctx, &found, kind, prompt, briefing, last_message, zone).await?;
@@ -605,7 +613,7 @@ fn team_prompt(
             repo: team.repo().to_string(),
         })?;
     let branch = work_branch(team, member)?;
-    Ok(shape_with_answers(
+    Ok(shape_with_answers_for_plan(
         ctx.team_texts,
         texts,
         &TeamRun {
@@ -618,7 +626,24 @@ fn team_prompt(
         },
         composed,
         answers,
+        plan_start_of(ctx, found)?,
     )?)
+}
+
+/// Whether the run of the task of `found` that is made ready starts another item (or the next part of a split) than
+/// the task's previous run worked on: then its plan starts anew.
+///
+/// # Errors
+/// [`StartProblem::Rounds`] when the rounds of the run cannot be told.
+fn plan_start_of(ctx: &Context<'_>, found: &TaskRef<'_>) -> Result<PlanStart, StartProblem> {
+    let task = found.member.task();
+    let rounds =
+        round_state::rounds_for(ctx.state, task, ctx.why).map_err(|source| StartProblem::Rounds(Box::new(source)))?;
+    Ok(if found.team.starts_another_item(task, &rounds) {
+        PlanStart::Closed
+    } else {
+        PlanStart::Continued
+    })
 }
 
 /// Checks that `path` is a directory.
@@ -705,8 +730,9 @@ fn compose_with_due_role(
     texts: &PromptTexts<'_>,
     input: &PromptInput<'_>,
     previous_role: Option<Role>,
+    plan: PlanStart,
 ) -> Result<String, ComposeError> {
-    let prompt = compose(texts, input)?;
+    let prompt = compose_with_plan(texts, input, plan)?;
     if coordinator_role_due(input.kind, input.role, previous_role) {
         with_coordinator_role(prompt, texts)
     } else {
