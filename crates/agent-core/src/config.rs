@@ -1007,6 +1007,23 @@ pub struct Log {
     pub keep_days: u32,
     /// The lowest level kept: `error`, `warn`, `info` (default), or `debug`.
     pub level: LogLevel,
+    /// Bytes retained from each call output.
+    call_output_bytes: u32,
+    /// Days retained for call rows.
+    calls_keep_days: u32,
+}
+
+impl Log {
+    /// Bytes retained from each outside-call output.
+    #[must_use]
+    pub const fn call_output_bytes(&self) -> u32 {
+        self.call_output_bytes
+    }
+    /// Days retained for outside-call rows.
+    #[must_use]
+    pub const fn calls_keep_days(&self) -> u32 {
+        self.calls_keep_days
+    }
 }
 
 /// `[web]`: the dashboard's listening address and who may open it.

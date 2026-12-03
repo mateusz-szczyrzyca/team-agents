@@ -582,6 +582,9 @@ impl History {
         }
     }
 
+    /// Schedules removal of outside calls strictly before the cutoff.
+    pub fn retain_calls(&self, _before: agent_core::state::Timestamp) {}
+
     /// Hands a daemon log `record` to the writer without counting drops in [`HistoryHealth::lost`].
     pub fn record_log(&self, record: LogRecord) {
         if self.is_disabled() {

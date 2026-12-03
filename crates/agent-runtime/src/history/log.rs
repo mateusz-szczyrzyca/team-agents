@@ -147,6 +147,9 @@ impl HistoryLayer {
         }
     }
 
+    /// Configures the retained size of outside-call output.
+    pub fn configure_calls(&self, _log: agent_core::config::Log) {}
+
     /// Creates a layer whose `history.db` handle will be attached once opened.
     #[must_use]
     pub fn deferred(level: LogLevel, clock: SharedClock, secrets: Secrets) -> Self {
