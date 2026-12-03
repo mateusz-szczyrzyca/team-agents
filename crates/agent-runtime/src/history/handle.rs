@@ -1005,7 +1005,8 @@ impl History {
 /// A journal failure must not stop daemon work; report it without exposing payloads.
 fn write_call(store: &mut impl Store, record: &super::CallRecord, shared: &Shared) {
     if let Err(error) = store.write_call(record) {
-        shared.report_log(Cause::Write(super::WriteKind::Other), || error_chain(&error));
+        // SQLite causes can contain rejected values or trigger text; expose only the typed operation summary.
+        shared.report_log(Cause::Write(super::WriteKind::Other), || error.to_string());
     }
 }
 
