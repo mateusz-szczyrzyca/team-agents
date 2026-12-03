@@ -16,6 +16,7 @@ use agent_core::task_list::Item;
 use crate::closed::is_closed;
 use crate::current_teams::{newest_round, pull};
 use crate::html::{Html, Markup};
+use crate::state_word::state_word;
 use crate::when::shown;
 use agent_runtime::github::RepoSlug;
 
@@ -125,11 +126,9 @@ fn team_row(html: &mut Html, team: &Team, zone: Zone, now: Option<Timestamp>) {
 fn activity(html: &mut Html, status: Option<TaskStatus>) {
     match status {
         Some(status) => {
-            html.raw("<span data-activity=\"")
-                .attr(status.as_str())
-                .raw("\">")
-                .text(status.as_str())
-                .raw("</span>");
+            html.raw("<span data-activity=\"").attr(status.as_str()).raw("\">");
+            state_word(html, status.as_str());
+            html.raw("</span>");
         }
         None => {
             html.raw("<span data-activity=\"none\">no members</span>");
@@ -150,11 +149,9 @@ fn item_counts(html: &mut Html, team: &Team) {
         if index > 0 {
             html.raw(" · ");
         }
-        html.raw("<span data-count=\"")
-            .attr(status.as_str())
-            .raw("\">")
-            .text(&format!("{} {count}", status.as_str()))
-            .raw("</span>");
+        html.raw("<span data-count=\"").attr(status.as_str()).raw("\">");
+        state_word(html, status.as_str());
+        html.text(&format!(" {count}")).raw("</span>");
     }
 }
 
@@ -325,9 +322,9 @@ fn crew_row(html: &mut Html, role: Role, member: &Member, step: Option<&String>)
         .text(member.task().as_str())
         .raw("</a></td><td data-label=\"Status\"><span data-activity=\"")
         .attr(member.status().as_str())
-        .raw("\">")
-        .text(member.status().as_str())
-        .raw("</span></td><td data-label=\"Plan\">")
+        .raw("\">");
+    state_word(html, member.status().as_str());
+    html.raw("</span></td><td data-label=\"Plan\">")
         .text(step.map_or("", String::as_str))
         .raw("</td></tr>");
 }
@@ -356,9 +353,9 @@ fn item_row(html: &mut Html, item: &Item, progress: Option<&ItemProgress>, facts
         .text(&id)
         .raw("</td><td data-label=\"Title\">")
         .text(&item.title)
-        .raw("</td><td data-label=\"Status\">")
-        .text(status.as_str())
-        .raw("</td><td data-label=\"Plan\" class=\"plan\">")
+        .raw("</td><td data-label=\"Status\">");
+    state_word(html, status.as_str());
+    html.raw("</td><td data-label=\"Plan\" class=\"plan\">")
         .text(&item.description)
         .raw("</td><td data-label=\"Pull request\">");
     if let Some(pr) = progress.and_then(|progress| pull_request(progress.phase())) {

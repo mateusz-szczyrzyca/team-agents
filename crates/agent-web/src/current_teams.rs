@@ -8,6 +8,7 @@ use agent_core::status::TaskStatus;
 
 use crate::closed::is_closed;
 use crate::html::{Html, Markup};
+use crate::state_word::state_word;
 use agent_runtime::github::RepoSlug;
 
 /// A team's state and optional facts from its local files.
@@ -95,7 +96,9 @@ fn render_row(html: &mut Html, row: &TeamRow<'_>) {
     let team = row.team;
     html.raw("<li data-team=\"").attr(team.id().as_str()).raw("\">");
     link(html, &format!("/team/{}", team.id()), team.id().as_str());
-    html.text(" ").text(activity(team).1).text(" at ");
+    html.text(" ");
+    state_word(html, activity(team).1);
+    html.text(" at ");
     if let Some(lead) = lead(team) {
         link(
             html,

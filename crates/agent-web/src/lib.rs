@@ -22,6 +22,7 @@ mod questions;
 mod rounds;
 pub mod server;
 mod state_view;
+mod state_word;
 mod tasks;
 mod teams;
 mod when;

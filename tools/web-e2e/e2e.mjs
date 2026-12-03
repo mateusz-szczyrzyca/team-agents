@@ -256,6 +256,37 @@ async function main() {
             await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
             assert(light !== await evaluate('getComputedStyle(document.body).backgroundColor'), 'background did not change');
         });
+        await check('state-colours', async () => {
+            const statePath = join(directory, 'state.json');
+            const originalState = await readFile(statePath, 'utf8');
+            const patched = JSON.parse(originalState);
+            const queued = patched.teams[0]?.crew?.workers?.find(member => member.status === 'queued');
+            assert(queued, 'fixture has no queued worker to mark failed');
+            queued.status = 'failed';
+            try {
+                await writeFile(statePath, JSON.stringify(patched));
+                for (const scheme of ['light', 'dark']) {
+                    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+                    await navigate('/tasks');
+                    const colours = await evaluate(`(() => {
+                        const running = document.querySelector('[data-state-word="running"]');
+                        const failed = document.querySelector('[data-state-word="failed"]');
+                        return {
+                            body: getComputedStyle(document.body).color,
+                            running: running ? getComputedStyle(running).color : null,
+                            failed: failed ? getComputedStyle(failed).color : null,
+                        };
+                    })()`);
+                    assert(colours.running && colours.failed, `${scheme}: missing running or failed state word on /tasks`);
+                    assert(colours.running !== colours.failed, `${scheme}: running and failed share colour ${colours.running}`);
+                    assert(colours.running !== colours.body, `${scheme}: running matches body colour ${colours.body}`);
+                    assert(colours.failed !== colours.body, `${scheme}: failed matches body colour ${colours.body}`);
+                }
+            } finally {
+                await writeFile(statePath, originalState);
+                await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+            }
+        });
         await check('storage-disabled-menu-works', async () => {
             const script = await send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(window, 'localStorage', {get() {throw new DOMException('storage disabled', 'SecurityError')}})` });
             await navigate('/');

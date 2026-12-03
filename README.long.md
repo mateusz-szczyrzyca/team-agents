@@ -414,6 +414,8 @@ for a later version and does not restrict access. Only expose it to people who m
 The start page shows current teams and the menu: Dashboard, Teams, Tasks, Rounds, Models,
 Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
 Pages not built yet return 404 with the menu and `This page comes in a later item`.
+Every task state and team activity word is coloured the same on every page: running green, stopped and failed red,
+questions and asking orange, done blue, paused yellow, and queued and waiting in the text colour.
 The Rounds page (`/rounds`) lists every round of every team: open rounds first, then closed ones, newest first.
 It shows fifty rounds a page; `/rounds?page=2` is the next page. Each row gives the round, its item, its team, the
 member working on the item, its start, its duration, its pull request and its outcome. `/round/<id>` shows the same

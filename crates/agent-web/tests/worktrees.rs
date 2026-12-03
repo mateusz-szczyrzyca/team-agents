@@ -193,7 +193,7 @@ async fn a_task_that_is_over_says_closed_in_its_row() -> Result<(), Box<dyn std:
     // The fixture's stopped member of the closed team: its task is over.
     let row = row_of(&body, "task-20261111-193031-k3x9");
     assert!(
-        row.contains("stopped (closed)"),
+        row.contains("<span class=\"state\" data-state-word=\"stopped\">stopped</span> (closed)"),
         "a stopped task is over and says so in its row"
     );
     let running = row_of(&body, "task-20261111-193002-k3x9");
