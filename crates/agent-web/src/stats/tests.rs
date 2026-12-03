@@ -163,3 +163,26 @@ fn tables_show_daily_average_runs_and_longest_in_each_unit() {
     assert!(body.contains("<td data-day=\"2026-12-02\" data-role=\"coordinator\" data-value=\"600\" data-runs=\"2\" data-longest=\"800\">600 / 2 / 800</td>"));
     assert!(body.contains("<td data-day=\"2026-12-02\" data-role=\"coordinator\" data-value=\"150\" data-runs=\"2\" data-longest=\"200\">150 / 2 / 200</td>"));
 }
+
+#[test]
+fn day_axis_spaces_distinct_labels_between_both_endpoints() {
+    let today = Date::from_calendar_date(2026, time::Month::December, 3).unwrap();
+    let days = dates(today, &Daily::new(), &filter::Filters::parse("").unwrap()).unwrap();
+    for (count, expected) in [
+        (0, vec![]),
+        (1, vec!["2026-11-20"]),
+        (
+            14,
+            vec!["2026-11-20", "2026-11-23", "2026-11-26", "2026-11-29", "2026-12-03"],
+        ),
+    ] {
+        let body = chart::chart(&days[..count], &BTreeMap::new(), chart::Measure::Characters).unwrap();
+        let labels: Vec<_> = body
+            .split("<text ")
+            .skip(1)
+            .map(|part| part.split_once('>').unwrap().1.split_once("</text>").unwrap().0)
+            .filter(|label| label.contains('-'))
+            .collect();
+        assert_eq!(labels, expected, "day count {count}");
+    }
+}
