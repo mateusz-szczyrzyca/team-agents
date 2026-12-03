@@ -915,7 +915,7 @@ fn check_auth_passes_the_same_headers_with_a_host_and_a_utf8_login() {
 
 /// Installs questions inside the temporary served home; no live state is read or written.
 fn answer_fixture(server: &ServedAuth, source: &str) {
-    let root = server._directory.path();
+    let root = answer_home(server);
     let state =
         include_str!("../../tests/fixtures/state-teams.json").replace("/home/dev/agents-test", root.to_str().unwrap());
     std::fs::write(root.join("state.json"), state).unwrap();
@@ -956,7 +956,7 @@ async fn answer_submissions_send_typed_verdicts_and_show_the_authenticated_login
     ] {
         let server = ServedAuth::start(&["alice@example.com"]).await;
         answer_fixture(&server, ANSWER_SOURCE);
-        let listener = tokio::net::UnixListener::bind(server._directory.path().join("agent.sock")).unwrap();
+        let listener = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
         let daemon = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut line = String::new();
@@ -1000,7 +1000,7 @@ async fn answer_refusal_keeps_submitted_fields_and_escapes_the_message() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let server = ServedAuth::start(&["alice@example.com"]).await;
     answer_fixture(&server, ANSWER_SOURCE);
-    let listener = tokio::net::UnixListener::bind(server._directory.path().join("agent.sock")).unwrap();
+    let listener = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
     let daemon = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut line = String::new();
@@ -1032,7 +1032,7 @@ async fn answer_refusal_keeps_submitted_fields_and_escapes_the_message() {
 async fn answer_rejects_empty_unknown_and_answered_files_without_contacting_the_daemon() {
     let server = ServedAuth::start(&["alice@example.com"]).await;
     answer_fixture(&server, ANSWER_SOURCE);
-    let listener = tokio::net::UnixListener::bind(server._directory.path().join("agent.sock")).unwrap();
+    let listener = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
     let path = format!("/answer/{ANSWER_TASK}/1");
     let (status, body) = submit_answer(&server, &path, "text1=++").await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -1064,4 +1064,12 @@ async fn answer_without_a_daemon_returns_the_cli_fallback_and_bounds_the_body() 
     let (status, _) = submit_answer(&server, &path, &format!("text1={}", "a".repeat(65536))).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     server.finish().await;
+}
+
+/// Borrows the existing served fixture's retained home without reading an underscore-prefixed binding.
+fn answer_home(server: &ServedAuth) -> &std::path::Path {
+    let ServedAuth {
+        _directory: directory, ..
+    } = server;
+    directory.path()
 }
