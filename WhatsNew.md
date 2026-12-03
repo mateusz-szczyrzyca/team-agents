@@ -15,8 +15,8 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent] A step check refused by the busy test lock (`another tests are running now`) is run again after 30 seconds instead of being judged failed and sending the run back. At most 20 runs (10 minutes, the lock's stale bound) are made: when the 20th is refused too, the check is recorded as failed with the reason `the test lock stayed busy for 10 minutes`. The wait is a `tokio::time::sleep` inside the check job, never on the owner loop and never while holding the state.
 - [agent-core] [agent-runtime] New log event `plan_check_lock_busy` records each refused attempt, with `task`, `step` and `attempt`. The history moves to version 51 to store it; an older history is migrated on the first start, keeping its rows.
 - [agent] [agent-core] A lead sent back because its fix answer `FINDING n: FIXED` has no commit may correct that answer in the same fix pass (for example `FINDING n: EXPLAINED <why>`); the corrected answer is read and the round goes on to its review instead of asking you. A repeated `FIXED` in the same pass no longer fails as an unknown number.
-- [agent] When a pull request of the lead's branch merges, a member that finished on another open round while it was open is told DONE again, so that the lead is woken for the work that waited for the merge.
-- [agent-core] An idle round whose member finished while a pull request of the lead's branch is in review or approved now waits for that pull request to merge (`waits for the merge of PR #<n> on the lead's branch`), instead of seeming to wait for the lead.
+- [agent] When a pull request of the lead's branch merges, each member that finished on another open round is reported to the lead once again, waking the lead for the waiting work.
+- [agent] [agent-core] An idle round whose member finished while a pull request of the lead's branch is in review or approved now waits for that pull request to merge (`waits for the merge of PR #<n> on the lead's branch`), instead of seeming to wait for the lead.
 
 ## agent-web 0.131.0 — 03.12.2026 — PR #549
 
