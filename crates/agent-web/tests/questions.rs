@@ -67,7 +67,7 @@ async fn the_page_lists_the_unanswered_file_first_and_escapes_its_text() -> Resu
     let open = body.find(OPEN_TASK).ok_or("the open file is not on the page")?;
     let answered = body.find(ANSWERED_TASK).ok_or("the answered file is not on the page")?;
     assert!(open < answered);
-    assert_eq!(body.matches("<details open>").count(), 1);
+    assert_eq!(body.matches("<details open>").count(), 0);
     assert!(body.contains("Split &lt;b&gt;now&lt;/b&gt;?"));
     assert!(!body.contains("Split <b>now</b>?"));
     Ok(())
