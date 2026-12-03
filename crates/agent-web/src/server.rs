@@ -535,6 +535,18 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
         Err(error) => return unavailable(&error),
     };
     let plan = crate::current_teams::task_plan(&home, found.team, &id).await;
+    // The GitHub comparison link of the newest run, when origin has the branch; git runs on a blocking thread as the
+    // diff page does.
+    let github_link = match history.newest.as_ref().and_then(crate::tasks::run_start_of) {
+        Some(run) if run.worktree.as_path().is_dir() => {
+            let worktree_path = run.worktree.as_path().to_path_buf();
+            let branch = run.branch.as_str().to_owned();
+            tokio::task::spawn_blocking(move || crate::worktrees::link_for(&worktree_path, &branch))
+                .await
+                .unwrap_or_default()
+        }
+        _ => None,
+    };
     match tasks::task_markup(
         &state,
         &id,
@@ -542,7 +554,7 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
         page_clock(),
         &history,
         plan.as_ref(),
-        None,
+        github_link.as_deref(),
     ) {
         Some(body) => page_response(StatusCode::OK, &counts, |html| {
             html.trusted(&body);

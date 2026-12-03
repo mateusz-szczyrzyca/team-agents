@@ -343,6 +343,16 @@ fn facts(
     match newest {
         Some(run) => {
             html.text(run.branch.as_str());
+            // A worktree that exists on disk has a diff link to its task's diff page.
+            if run.worktree.as_path().is_dir() {
+                html.raw(" <a href=\"/diff/")
+                    .attr(found.member.task().as_str())
+                    .raw("\">diff to main</a>");
+            }
+            // When origin has the branch, a link to the comparison on GitHub.
+            if let Some(url) = github_link {
+                html.raw(" <a href=\"").attr(url).raw("\">on GitHub</a>");
+            }
         }
         None => {
             html.raw("none");
