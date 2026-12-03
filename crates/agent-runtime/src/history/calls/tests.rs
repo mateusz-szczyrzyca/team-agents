@@ -31,3 +31,11 @@ fn utf8_character_crossing_the_cut_is_lossy() {
     record.sanitize(&super::super::redact::Redactor::default(), 1);
     assert_eq!(String::from_utf8(record.stdout).unwrap(), "\u{fffd}");
 }
+
+#[test]
+fn a_secret_in_the_replacement_marker_rejects_the_call() {
+    let secrets = agent_core::config::Secrets::parse("github_token='RED'", 0o600).unwrap();
+    let redactor = super::super::redact::Redactor::new(secrets);
+    let mut record = call(b"RED".to_vec());
+    assert!(!record.sanitize(&redactor, 4096));
+}

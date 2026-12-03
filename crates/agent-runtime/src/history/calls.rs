@@ -208,7 +208,7 @@ pub(crate) fn record(attempt: Attempt, duration: Duration, result: &Result<Captu
 }
 impl Call {
     /// Redacts before cutting so a credential crossing the cut cannot leave a partial value.
-    pub(super) fn sanitize(&mut self, redactor: &super::redact::Redactor, limit: u32) {
+    pub(super) fn sanitize(&mut self, redactor: &super::redact::Redactor, limit: u32) -> bool {
         let text = |value: &str| redactor.text(&hide_user_info(value));
         self.operation = text(&self.operation);
         self.args.iter_mut().for_each(|arg| *arg = text(arg));
@@ -229,6 +229,7 @@ impl Call {
                 .collect();
             *bytes = String::from_utf8_lossy(&prefix).into_owned().into_bytes();
         }
+        true
     }
 }
 /// Hides the last `@`-delimited user-info in each URL authority, before path, query or fragment.
