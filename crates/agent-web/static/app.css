@@ -296,7 +296,7 @@ code.command {
 .stats-plot text { fill: var(--text); font: 11px system-ui, sans-serif; dominant-baseline: middle; }
 .stats-grid { stroke: var(--border); stroke-width: 1; }
 .stats-plot path { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
-.stats-plot circle { fill: currentColor; }
+.stats-plot circle { r: .01px; fill: currentColor; stroke: currentColor; stroke-width: 4px; vector-effect: non-scaling-stroke; } /* a 4 px dot in CSS pixels at any chart width */
 .stats-crosshair { stroke: var(--text); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
 .stats-crosshair[hidden] { display: none; }
 .stats-tooltip { position: absolute; top: .25rem; max-width: calc(100% - .5rem); padding: .6rem .8rem; border: 1px solid var(--border); border-radius: .5rem; background: var(--surface); color: var(--text); box-shadow: 0 3px 12px #0003; pointer-events: none; z-index: 1; }
