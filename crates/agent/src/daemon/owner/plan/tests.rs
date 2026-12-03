@@ -3427,7 +3427,7 @@ async fn the_first_prompt_of_the_next_item_carries_no_correction_of_the_item_bef
 }
 
 #[tokio::test]
-async fn a_plan_the_next_item_wrote_again_unchanged_stays_an_earlier_plan() {
+async fn a_plan_the_next_item_holds_unchanged_from_the_item_before_is_not_an_earlier_plan() {
     let mut state = member_with_next_item(SpentBefore::Nothing, true);
     state
         .team_mut(&team_id(0))
@@ -3443,14 +3443,15 @@ async fn a_plan_the_next_item_wrote_again_unchanged_stays_an_earlier_plan() {
         )
         .unwrap();
     let daemon = Daemon::new(&state, None);
-    // Run 1 (item 1.1) kept the text; run 2 (item 1.2) wrote it again, which the history does not keep twice.
+    // Run 1 (item 1.1) kept the text; run 2 (item 1.2) read it again, which the history does not keep twice: the text
+    // is the plan of item 1.1, left over, as nothing tells a run that rewrote it identically from one that never did.
     keep_plan_of_task_2(&daemon, true, WHOLE_FIRST_PLAN);
     keep_later_plan_of_task_2(&daemon, 2, 2, WHOLE_FIRST_PLAN);
     let (owner, _sinks) = daemon.bare_owner().await;
 
     let (earlier, _) = owner.earlier_plans(&task(2), Some(&crate::fixtures::run(3))).await;
 
-    assert_eq!(earlier.len(), 1);
+    assert_eq!(earlier.len(), 0);
 }
 
 /// A daemon like [`daemon_of_member_in_next_item`] whose member has also been answered the question about its plan in
