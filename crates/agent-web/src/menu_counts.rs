@@ -164,5 +164,52 @@ pub(crate) fn badge_markup(page: CountPage, count: usize) -> Markup {
     html.finish()
 }
 
+/// What the menu badges show: every count, or, when the state cannot be read, the five counts that come from it as
+/// unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MenuBadges {
+    /// Every count is known.
+    Counted(MenuCounts),
+    /// The state cannot be read: its five counts are unknown, and only the answering hosts are counted.
+    StateUnreadable {
+        /// Hosts on `/instances` that answer; they do not come from the state.
+        instances: usize,
+    },
+}
+
+impl MenuBadges {
+    /// The badge of `page`: its count, or the unknown badge when the count comes from a state that cannot be read.
+    pub(crate) fn badge(self, page: CountPage) -> Markup {
+        match self {
+            Self::Counted(counts) => badge_markup(page, page.count(&counts)),
+            Self::StateUnreadable { instances } => match page {
+                CountPage::Instances => badge_markup(page, instances),
+                CountPage::Teams | CountPage::Tasks | CountPage::Rounds | CountPage::Models | CountPage::Worktrees => {
+                    unknown_badge_markup(page)
+                }
+            },
+        }
+    }
+}
+
+impl From<&MenuCounts> for MenuBadges {
+    fn from(counts: &MenuCounts) -> Self {
+        Self::Counted(*counts)
+    }
+}
+
+/// Renders the badge of a count that cannot be known because the state cannot be read: a visible `?` with
+/// `data-count="unknown"`, so it is never taken for zero; htmx refreshes it like a counted badge.
+fn unknown_badge_markup(page: CountPage) -> Markup {
+    let segment = page.segment();
+    let mut html = Html::new();
+    html.raw("<span class=\"count-badge\" id=\"count-")
+        .attr(segment)
+        .raw("\" data-count=\"unknown\" title=\"the state cannot be read\" hx-get=\"/fragment/count/")
+        .attr(segment)
+        .raw("\" hx-trigger=\"load, sse:state\" hx-swap=\"outerHTML\">?</span>");
+    html.finish()
+}
+
 #[cfg(test)]
 mod tests;

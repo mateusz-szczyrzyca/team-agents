@@ -330,7 +330,7 @@ async fn instances_route(home: Home, readings: Arc<crate::instances::Readings>, 
         Ok(block) if fragment => ResponseHtml(block.into_string()).into_response(),
         Ok(block) => {
             let counts = menu_counts_for(&home).await;
-            page_response(StatusCode::OK, &counts, |html| {
+            page_response(StatusCode::OK, counts, |html| {
                 html.trusted(&block);
             })
         }
@@ -581,7 +581,7 @@ async fn diff_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
     };
     let counts = menu_counts_for(&home).await;
     match tokio::task::spawn_blocking(move || worktrees::diff_markup(&home, &task)).await {
-        Ok(Ok(markup)) => page_response(StatusCode::OK, &counts, |html| {
+        Ok(Ok(markup)) => page_response(StatusCode::OK, counts, |html| {
             html.trusted(&markup);
         }),
         Ok(result @ Err(_)) => diff_response(result),
@@ -638,7 +638,7 @@ async fn info_route(home: Home, cache: Arc<info::Cache>) -> Response {
     };
     let counts = menu_counts_for(&home).await;
     let views = info::views(&home, found, &disk, &links, &cache, std::time::Instant::now()).await;
-    page_response(StatusCode::OK, &counts, |html| {
+    page_response(StatusCode::OK, counts, |html| {
         html.trusted(&info::markup(&views, machine_zone(), page_clock()));
     })
 }
@@ -648,16 +648,16 @@ fn counts_from(state: &agent_core::state::State) -> crate::menu_counts::MenuCoun
     crate::menu_counts::menu_counts(state, crate::menu_counts::ANSWERING_HOSTS)
 }
 
-/// Reads `state.json` for pages that do not load it themselves, falling back to zeroed state counts with the
-/// answering hosts count when the state cannot be read.
-async fn menu_counts_for(home: &Home) -> crate::menu_counts::MenuCounts {
+/// Reads `state.json` for pages that do not load it themselves. A state that cannot be read leaves the page as it is
+/// and shows its five counts as unknown, never as zero; the answering hosts are still counted.
+async fn menu_counts_for(home: &Home) -> crate::menu_counts::MenuBadges {
     match read_state(home).await {
-        Ok(state) => counts_from(&state),
+        Ok(state) => crate::menu_counts::MenuBadges::Counted(counts_from(&state)),
         Err(error) => {
-            tracing::debug!(%error, "state unreadable while building menu counts; showing zero state counts");
-            crate::menu_counts::MenuCounts {
+            // The page says what it is about without the state; the badges say that the state is unreadable.
+            tracing::debug!(%error, "state unreadable while building menu counts; showing unknown state counts");
+            crate::menu_counts::MenuBadges::StateUnreadable {
                 instances: crate::menu_counts::ANSWERING_HOSTS,
-                ..crate::menu_counts::MenuCounts::ZERO
             }
         }
     }
@@ -666,7 +666,7 @@ async fn menu_counts_for(home: &Home) -> crate::menu_counts::MenuCounts {
 /// A page of the dashboard in the layout, answered with `status`.
 fn page_response(
     status: StatusCode,
-    counts: &crate::menu_counts::MenuCounts,
+    counts: impl Into<crate::menu_counts::MenuBadges>,
     body: impl FnOnce(&mut Html),
 ) -> Response {
     let mut html = Html::new();
@@ -779,14 +779,14 @@ async fn demon_logs_route(home: Home, query: Option<String>, fragment: bool) -> 
                     .into_response()
             } else {
                 let counts = menu_counts_for(&home).await;
-                page_response(StatusCode::OK, &counts, |html| {
+                page_response(StatusCode::OK, counts, |html| {
                     html.trusted(&crate::demon_logs::page_markup(&request, &entries, zone, now));
                 })
             }
         }
         Err(error) => {
             let counts = menu_counts_for(&home).await;
-            page_response(StatusCode::SERVICE_UNAVAILABLE, &counts, |html| {
+            page_response(StatusCode::SERVICE_UNAVAILABLE, counts, |html| {
                 html.raw("<p>")
                     .text("history unavailable: ")
                     .text(&error.to_string())
@@ -827,17 +827,8 @@ async fn count_badge_fragment(State(home): State<Home>, Path(page): Path<String>
     let Some(page) = crate::menu_counts::CountPage::from_segment(&page) else {
         return not_found();
     };
-    if page == crate::menu_counts::CountPage::Instances {
-        return ResponseHtml(crate::menu_counts::badge_markup(page, crate::menu_counts::ANSWERING_HOSTS).into_string())
-            .into_response();
-    }
-    match read_state(&home).await {
-        Ok(state) => {
-            let counts = counts_from(&state);
-            ResponseHtml(crate::menu_counts::badge_markup(page, page.count(&counts)).into_string()).into_response()
-        }
-        Err(error) => unavailable(&error),
-    }
+    let badges = menu_counts_for(&home).await;
+    ResponseHtml(badges.badge(page).into_string()).into_response()
 }
 
 /// The page that says a part of the state or of the history cannot be read; the error's text names no path and no
@@ -1015,7 +1006,8 @@ fn layout(message: Option<&str>) -> String {
 
 /// The dashboard page around `body`, which is trusted markup built by the pages.
 /// The menu shows the allowed login from the current request scope, when present.
-fn layout_with(body: &Markup, counts: &crate::menu_counts::MenuCounts) -> String {
+fn layout_with(body: &Markup, counts: impl Into<crate::menu_counts::MenuBadges>) -> String {
+    let badges = counts.into();
     let mut html = Html::new();
     html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>")
         .text("Agent dashboard").raw("</title><link rel=\"stylesheet\" href=\"");
@@ -1041,7 +1033,7 @@ fn layout_with(body: &Markup, counts: &crate::menu_counts::MenuCounts) -> String
         if path == "/questions" {
             html.trusted(&crate::questions::badge_markup(&[]));
         } else if let Some(page) = crate::menu_counts::CountPage::from_menu_path(path) {
-            html.trusted(&crate::menu_counts::badge_markup(page, page.count(counts)));
+            html.trusted(&badges.badge(page));
         }
         html.raw("</a>");
     }
