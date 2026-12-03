@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.132.0 — 03.12.2026 — PR #pending
+
+### New features
+- [agent-web] The Stats page (`/stats`) charts average prompt size per role by local day, separately in characters and estimated tokens. Filter by days, role and CLI; hover over a day or open its table to see the average, run count and longest prompt. Closed days stay cached, and the current day refreshes at most once per minute.
+
 ## agent-runtime 0.167.0 — 03.12.2026 — PR #560
 
 ### Enhancements

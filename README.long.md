@@ -423,7 +423,7 @@ the configured listen port). Tailscale terminates HTTPS and sets the identity he
 the local HTTP server. Add the Tailscale account logins that may answer to `[web] allowed_logins`.
 
 The start page shows current teams and the menu: Dashboard, Teams, Tasks, Rounds, Models,
-Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. Six entries carry a round blue badge
+Questions, Worktrees, Stats, Instances, Daemon logs, Bus logs and Info. Six entries carry a round blue badge
 (hidden at zero, kept visible on the icon when the menu is folded, and refreshed via `/fragment/count/<page>`
 on load and `sse:state`): **Teams** counts open teams with at least one running task; **Tasks** counts running
 tasks across open teams (workers and reviewers included); **Rounds** counts open rounds of open teams;
@@ -431,6 +431,15 @@ tasks across open teams (workers and reviewers included); **Rounds** counts open
 and **Instances** counts hosts on `/instances` that answer (one today). When `state.json` cannot be read, the five
 counts that come from it show `?` (the badge's title says the state cannot be read), never a zero; Instances is
 still counted. The Questions badge stays red.
+
+The Stats page (`/stats`) plots the average prompt size per role by local day, in separate character and estimated
+token charts. Each chart has a folded table with the daily average, number of runs and longest prompt; hover over
+a day to see those values. Missing days have gaps rather than zero values. The GET filters select `days=7`, `14`
+(the default), `30` or `all`, a `role` (or `all`) and a `cli` (or `all`), for example
+`/stats?days=14&role=coordinator&cli=claude`. The page names its time zone. Estimated tokens are characters / 4;
+measured on these prompts, one token is about 4.3 characters. Closed days are cached until the dashboard restarts;
+the current day is refreshed at most once every 60 seconds. The page only reads history.
+
 Pages not built yet return 404 with the menu and `This page comes in a later item`.
 Every task state and team activity word is coloured the same on every page: running green, stopped and failed red,
 questions and asking orange, done blue, paused yellow, and queued and waiting in the text colour.
