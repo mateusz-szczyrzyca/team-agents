@@ -29,6 +29,16 @@ fn fake_agent() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agent-log-fake.sh")
 }
 
+/// The stand-in for `agent` that never stops writing to stdout.
+fn flooding_agent() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agent-log-flood.sh")
+}
+
+/// The stand-in for `agent` that writes to stderr and exits with 3.
+fn stderr_agent() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agent-log-stderr.sh")
+}
+
 /// A new home in a temporary directory, with the state file `state`.
 fn home_with(state: &str) -> Result<tempfile::TempDir, Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
@@ -181,6 +191,62 @@ async fn a_dropped_stream_stops_the_log_process() -> Result<(), Box<dyn Error>> 
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_dropped_stream_of_a_busy_log_leaves_no_process_behind() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    let address = serve(directory.path(), flooding_agent()).await?;
+
+    let mut response = reqwest::get(format!("http://{address}/task/{RUNNING}/log")).await?;
+    let mut buffer = String::new();
+    read_until(&mut response, &mut buffer, |events| !log_lines(events).is_empty()).await?;
+    let pid = std::fs::read_to_string(directory.path().join("pid"))?;
+    // A killed child that nobody waited for stays in /proc as a zombie: it must be gone, not just dead.
+    let process = Path::new("/proc").join(pid.trim());
+
+    drop(response);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process.exists() {
+        if Instant::now() >= deadline {
+            return Err("the busy log process is still in /proc 5 s after the client went".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_end_of_the_stream_holds_the_exit_code_and_the_last_20_lines_of_stderr() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    let address = serve(directory.path(), stderr_agent()).await?;
+
+    let mut response = reqwest::get(format!("http://{address}/task/{RUNNING}/log")).await?;
+    let mut buffer = String::new();
+    let events = read_until(&mut response, &mut buffer, has_end).await?;
+
+    let end = events
+        .iter()
+        .find(|event| event.name.as_deref() == Some("end"))
+        .ok_or("no end event")?;
+    let mut expected = vec!["exit 3".to_owned()];
+    expected.extend((6..=24).map(|number| format!("err {number}")));
+    expected.push("e f".to_owned());
+    assert_eq!(end.data, expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_carriage_return_inside_a_line_does_not_end_the_server_sent_line() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    let address = serve(directory.path(), stderr_agent()).await?;
+
+    let mut response = reqwest::get(format!("http://{address}/task/{RUNNING}/log")).await?;
+    let mut buffer = String::new();
+    let events = read_until(&mut response, &mut buffer, has_end).await?;
+
+    assert_eq!(log_lines(&events), ["left right"]);
     Ok(())
 }
 
