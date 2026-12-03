@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.220.0 · agent-core 0.205.0 — 03.12.2026 — PR #TBD
+
+### Bug fixes
+- [agent] [agent-core] A lead sent back because its fix answer `FINDING n: FIXED` has no commit may correct that answer in the same fix pass (for example `FINDING n: EXPLAINED <why>`); the corrected answer is read and the round goes on to its review instead of asking you. A repeated `FIXED` in the same pass no longer fails as an unknown number.
+
 ## agent-core 0.204.0 — 03.12.2026 — PR #556
 
 ### Enhancements
