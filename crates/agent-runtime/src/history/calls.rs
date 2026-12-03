@@ -268,7 +268,7 @@ pub(super) fn hide_user_info(text: &str) -> String {
         result.push_str(before);
         result.push_str("://");
         let end = after
-            .find(|c: char| matches!(c, '/' | '?' | '#' | '"' | '\'') || c.is_whitespace())
+            .find(|c: char| matches!(c, '/' | '?' | '#' | '"') || c.is_whitespace())
             .unwrap_or(after.len());
         let (authority, tail) = after.split_at(end);
         if let Some((_, host)) = authority.rsplit_once('@') {
