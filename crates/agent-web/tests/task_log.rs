@@ -93,7 +93,7 @@ async fn read_until(
         }
         let chunk = tokio::time::timeout(WAIT, response.chunk())
             .await
-            .map_err(|_| "no data from the log stream within the wait")??;
+            .map_err(|elapsed| format!("no data from the log stream: {elapsed}"))??;
         let chunk = chunk.ok_or("the log stream ended before the expected events")?;
         buffer.push_str(std::str::from_utf8(&chunk)?);
     }
