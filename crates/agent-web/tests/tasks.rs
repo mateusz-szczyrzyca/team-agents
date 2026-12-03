@@ -247,7 +247,9 @@ async fn each_prompt_is_folded_in_a_details_element_and_escaped() -> Result<(), 
     let (status, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
 
     assert_eq!(status, StatusCode::OK);
-    let (_, after_open) = body.split_once("<details").ok_or("no details element")?;
+    let (_, after_open) = body
+        .split_once("<details><summary>Prompt</summary>")
+        .ok_or("no details element with the prompt")?;
     let (folded, _) = after_open
         .split_once("</details>")
         .ok_or("the details element is not closed")?;
