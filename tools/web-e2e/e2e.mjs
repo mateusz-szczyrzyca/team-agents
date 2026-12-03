@@ -375,6 +375,16 @@ async function main() {
             assert(foldedRect.w > 0 && foldedRect.h > 0, 'count-tasks badge hidden when menu is folded');
             await tap('#menu-fold', false);
         });
+        await check('teams-items-link', async () => {
+            await navigate('/teams');
+            const selector = 'td[data-label="Items"] a[href$="#items"]';
+            const href = await evaluate(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('href')`);
+            assert(href && href.startsWith('/team/') && href.endsWith('#items'), `unexpected item count link: ${href}`);
+            await evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: 'center' })`);
+            await tap(selector);
+            const targetPath = href.slice(0, -'#items'.length);
+            await until(() => evaluate(`location.pathname === ${JSON.stringify(targetPath)} && location.hash === '#items' && document.readyState === 'complete' && Boolean(document.querySelector('table#items'))`));
+        });
         // The live checks need the vendored scripts back: the block above ends with this call.
         await send('Network.setBlockedURLs', { urls: [] });
         await check('live-dot-green', async () => {

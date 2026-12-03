@@ -355,3 +355,105 @@ fn a_pull_request_link_and_its_draft_marker_share_one_mobile_card_value() {
     }
     assert_eq!(drafts, 2, "the item and its round both show the draft PR");
 }
+
+/// Extracts the inner HTML of the `Items` cell in the row of `team_id`.
+fn items_cell<'a>(body: &'a str, team_id: &str) -> &'a str {
+    let start = row_position(body, team_id);
+    let row = body.get(start..).expect("row starts on a boundary");
+    let row = row
+        .get(..row.find("</tr>").expect("the row ends"))
+        .expect("row ends on a boundary");
+    let marker = "<td data-label=\"Items\">";
+    let after = row.split_once(marker).expect("row has an Items cell").1;
+    after.split_once("</td>").expect("Items cell ends").0
+}
+
+#[test]
+fn nonzero_item_counts_link_to_the_team_items_table_and_zero_counts_stay_plain_text() {
+    let json = r#"{
+      "schema_version": 12,
+      "teams": [
+        {
+          "id": "team-20261120-120000-a1b2",
+          "repo": "toy-repo",
+          "created_at": "2026-11-11T20:00:00Z",
+          "merge": "autopilot",
+          "task_list": "Work.\n\n1. Stage\n[x] 1.1 First\n    One.\n[x] 1.2 Second\n    Two.\n[ ] 1.3 Third\n    Three.\n",
+          "items": [
+            { "id": "1.1", "phase": { "phase": "done", "completion": { "how": "listed" } } },
+            { "id": "1.2", "phase": { "phase": "done", "completion": { "how": "listed" } } },
+            { "id": "1.3", "phase": { "phase": "in_progress", "assignee": "codex-1", "branch": "agents/codex-1/item-1-3" } }
+          ],
+          "rounds": [
+            {
+              "id": "round-20261120-120100-a1b2",
+              "item": "1.3",
+              "opened_at": "2026-11-11T20:01:00Z",
+              "state": { "status": "open" }
+            }
+          ],
+          "crew": {
+            "kind": "solo",
+            "member": {
+              "task": "task-20261120-120000-a1b2",
+              "agent": { "tier": "normal", "name": "codex-1" },
+              "status": "running",
+              "runs": [],
+              "questions": []
+            }
+          },
+          "reviewers": []
+        }
+      ]
+    }"#;
+    let state = State::from_json(json).expect("fixture is a valid state");
+    let body = teams_body_at(&state, utc(), None);
+    let cell = items_cell(&body, "team-20261120-120000-a1b2");
+
+    assert_eq!(
+        cell,
+        concat!(
+            "<div>",
+            "<span data-count=\"pending\">pending 0</span>",
+            " · ",
+            "<a href=\"/team/team-20261120-120000-a1b2#items\"><span data-count=\"in_progress\">in_progress 1</span></a>",
+            " · ",
+            "<span data-count=\"in_review\">in_review 0</span>",
+            " · ",
+            "<span data-count=\"approved\">approved 0</span>",
+            " · ",
+            "<a href=\"/team/team-20261120-120000-a1b2#items\"><span data-count=\"done\">done 2</span></a>",
+            "</div>",
+        )
+    );
+    assert_eq!(
+        cell.matches("<a href=\"/team/team-20261120-120000-a1b2#items\">")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn a_team_without_items_has_no_links_in_its_items_cell() {
+    let state = State::from_json(ORDERING).expect("fixture is a valid state");
+    let body = teams_body_at(&state, utc(), None);
+    let cell = items_cell(&body, WAITING_NEW);
+
+    assert!(!cell.contains("<a"), "zero counts must not be wrapped in links: {cell}");
+    assert_eq!(
+        cell,
+        concat!(
+            "<div>",
+            "<span data-count=\"pending\">pending 0</span>",
+            " · ",
+            "<span data-count=\"in_progress\">in_progress 0</span>",
+            " · ",
+            "<span data-count=\"in_review\">in_review 0</span>",
+            " · ",
+            "<span data-count=\"approved\">approved 0</span>",
+            " · ",
+            "<span data-count=\"done\">done 0</span>",
+            "</div>",
+        )
+    );
+}
