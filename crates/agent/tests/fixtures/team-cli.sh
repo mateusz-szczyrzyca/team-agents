@@ -121,6 +121,9 @@
 #   return-silent   as a lead that sends the work back with the line `RETURNED: 1.1` and no message to the member
 #   say:M:TEXT      as a lead that only answers its member M: tells M TEXT on the bus and ends with STATUS: SLEEPING, with no
 #                   RETURNED line
+#   exclude:M       as a coordinator that excludes its member M on the bus (team_exclude), then ends with STATUS: SLEEPING
+#   report-excluded as a member that reports STATUS: EXCLUDED at once, without any bus call
+#   held-excluded  as a member that reports STATUS: EXCLUDED after the test creates .fake-release-1 in its worktree
 #   integrate       merges every other local branch of the form agents/*/task-*-N.N into the worktree's branch, records
 #                   the gate as `work` does and ends with STATUS: DONE
 #
@@ -233,6 +236,15 @@ send_to() {
   team=$(grep -o 'team-[0-9]\{8\}-[0-9]\{6\}-[a-z0-9]\{4\}' <<< "$prompt" | head -n 1)
   task=$(grep -o 'task-[0-9]\{8\}-[0-9]\{6\}-[a-z0-9]\{4\}' <<< "$prompt" | head -n 1)
   printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"to":"%s","text":"%s"}}}\n' "$1" "$2" |
+    "$bus_bin" serve --agent "$name" --task "$task" --team "$team" --dir "$bus_dir" --home "$home" > /dev/null
+}
+
+# Excludes the member NAME from the team on the bus, as the coordinator does with team_exclude.
+exclude_member() {
+  local team task
+  team=$(grep -o 'team-[0-9]\{8\}-[0-9]\{6\}-[a-z0-9]\{4\}' <<< "$prompt" | head -n 1)
+  task=$(grep -o 'task-[0-9]\{8\}-[0-9]\{6\}-[a-z0-9]\{4\}' <<< "$prompt" | head -n 1)
+  printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"team_exclude","arguments":{"agent":"%s","reason":"excluded by the test"}}}\n' "$1" |
     "$bus_bin" serve --agent "$name" --task "$task" --team "$team" --dir "$bus_dir" --home "$home" > /dev/null
 }
 
@@ -1342,6 +1354,20 @@ case $action in
     done
     record_gate
     result 'Integrated.\nSTATUS: DONE'
+    ;;
+  report-excluded)
+    result 'Acknowledged.\nSTATUS: EXCLUDED'
+    ;;
+  held-excluded)
+    while true; do
+      [[ -f ".fake-release-$n" ]] && break
+      sleep 0.05
+    done
+    result 'Acknowledged.\nSTATUS: EXCLUDED'
+    ;;
+  exclude:*)
+    exclude_member "${action#exclude:}"
+    result 'Excluded.\nSTATUS: SLEEPING'
     ;;
   *) echo "unknown action: $action" >&2; exit 64 ;;
 esac

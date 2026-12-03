@@ -112,7 +112,7 @@ use agent_core::state::{
     SessionId, State, StateOpenRoundError, Team, Timestamp,
 };
 use agent_core::status::{InvalidTransition, RunOutcome, TaskStatus};
-use agent_runtime::agentbus::{AgentBus, AgentBusError, InvTransition, Outgoing, Recipient};
+use agent_runtime::agentbus::{AgentBus, AgentBusError, InvTransition, MemberState, Outgoing, Recipient};
 use agent_runtime::clock::SharedClock;
 use agent_runtime::disk::GIBIBYTE;
 use agent_runtime::harness_prompts::HarnessPrompts;
@@ -1988,13 +1988,78 @@ impl Owner {
         Ok(())
     }
 
+    /// When a run reported `STATUS: EXCLUDED`, verifies on the bus that the member is indeed excluded. Returns the
+    /// corrected `RunEnd`: the original when the bus shows `Excluded`, or `NoStatus` when it does not, the task is
+    /// not a member, or the bus cannot be read.
+    async fn verify_excluded(&mut self, task: &TaskId, located: &Located, end: &RunEnd) -> RunEnd {
+        let RunEnd::Reported {
+            outcome: RunOutcome::Excluded,
+        } = end
+        else {
+            return end.clone();
+        };
+        // R1: a non-member cannot be excluded on the bus.
+        if located.role != Role::Member {
+            tracing::warn!(
+                event = LogEvent::ExcludedNotOnBus.as_str(),
+                task = %task,
+                role = ?located.role,
+                bus_state = "not a member",
+                "a non-member run reported STATUS: EXCLUDED"
+            );
+            return RunEnd::NoStatus { exit_code: None };
+        }
+        let bus = &self.parts.bus;
+        match bus.team_get(&located.team).await {
+            Ok(bus_team) => {
+                let agent_name: AgentName = if let Ok(name) = located.agent.parse() {
+                    name
+                } else {
+                    tracing::warn!(
+                        event = LogEvent::ExcludedNotOnBus.as_str(),
+                        task = %task,
+                        role = ?located.role,
+                        bus_state = "unreadable",
+                        "cannot parse agent name to look up bus state"
+                    );
+                    return RunEnd::NoStatus { exit_code: None };
+                };
+                if let Some(member) = bus_team.members.get(&agent_name)
+                    && member.state == MemberState::Excluded
+                {
+                    return end.clone();
+                }
+                tracing::warn!(
+                    event = LogEvent::ExcludedNotOnBus.as_str(),
+                    task = %task,
+                    role = ?located.role,
+                    bus_state = "not excluded",
+                    "a run reported STATUS: EXCLUDED while the bus does not show the member as excluded"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::ExcludedNotOnBus.as_str(),
+                    task = %task,
+                    role = ?located.role,
+                    bus_state = "unreadable",
+                    error = %error_chain(&error),
+                    "cannot read the bus to verify excluded status"
+                );
+            }
+        }
+        RunEnd::NoStatus { exit_code: None }
+    }
+
     /// A run that went to its end: its task goes where the end says. The end waits for the command checks of the plan
     /// when there are some: the run is then parked, and [`Owner::check_batch_done`] finishes it.
-    async fn finished(&mut self, task: &TaskId, run: FinishedRun) -> Result<(), OwnerError> {
+    async fn finished(&mut self, task: &TaskId, mut run: FinishedRun) -> Result<(), OwnerError> {
         let located = self.locate(task)?;
         self.keep_plan_out_of_delivery(task, &located).await;
         self.attach_session(task, run.session.clone())?;
         self.remember_fix_message(task, &located, run.final_message.as_deref())?;
+        let reported_end = run.classified.end.clone();
+        run.classified.end = self.verify_excluded(task, &located, &reported_end).await;
         let settled = settle(
             located.role,
             &run.classified.end,

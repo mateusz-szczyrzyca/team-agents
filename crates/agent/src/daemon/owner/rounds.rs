@@ -1248,3 +1248,7 @@ mod stuck_member_tests;
 #[cfg(test)]
 #[path = "rounds/tests/solo_split.rs"]
 mod solo_split_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/excluded_on_bus.rs"]
+mod excluded_on_bus_tests;
