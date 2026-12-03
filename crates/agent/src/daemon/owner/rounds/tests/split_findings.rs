@@ -370,3 +370,52 @@ async fn the_lead_is_not_woken_once_the_fix_response_of_every_item_of_the_pull_r
 
     assert_eq!(wake, Wake::Held);
 }
+
+/// A second answer of the lead in a run of the same fix pass whose first answer was taken.
+const SECOND_ANSWER: &str = "FINDING 3: EXPLAINED — a second answer of the same pass\n\nSTATUS: DONE";
+
+#[tokio::test]
+async fn a_second_answer_of_a_fix_pass_whose_first_answer_was_taken_is_not_read() {
+    let state = fixing_again(EXPLAINED_20);
+    let daemon = home_with_token(&state);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let pulls = pulls_of(&owner).await;
+    let mut owner = owner.with_pulls(pulls.clone());
+    owner
+        .check_fix_responses(&pulls, &team(), &mut Look::default())
+        .unwrap();
+    let ledgers = |owner: &Owner| {
+        ["1.1", "2.1"].map(|item| {
+            owner
+                .parts
+                .state
+                .team(&team())
+                .unwrap()
+                .item(item.parse().unwrap())
+                .unwrap()
+                .findings()
+                .unwrap()
+                .clone()
+        })
+    };
+    let before = ledgers(&owner);
+    {
+        // A run the harness has not read yet, so that only the pass of the first answer holds the second back.
+        let mut team = owner.parts.state.team_mut(&team()).unwrap();
+        for item in ["1.1", "2.1"] {
+            let mut progress = team.item_mut(item.parse().unwrap()).unwrap();
+            let findings = progress.findings_mut().unwrap();
+            findings.disputes_mut().unwrap().checked_run = None;
+            findings.verification_mut().unwrap().lead_message = Some(SECOND_ANSWER.to_owned());
+        }
+    }
+    let before_second = ledgers(&owner);
+
+    owner
+        .check_fix_responses(&pulls, &team(), &mut Look::default())
+        .unwrap();
+
+    assert_eq!(ledgers(&owner), before_second, "the second answer changed the ledger");
+    assert_ne!(before, before_second, "the second answer was set up");
+    assert_eq!(explanation_of(&owner.parts.state, "1.1", 20), Some(ExplanationStatus::Pending));
+}
