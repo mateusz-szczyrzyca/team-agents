@@ -10,7 +10,6 @@ use crate::closed::is_closed;
 use crate::html::{Html, Markup};
 
 /// The number of hosts on `/instances` that answer: this host alone today.
-#[expect(dead_code, reason = "wired in step 3.2")]
 pub(crate) const ANSWERING_HOSTS: usize = 1;
 
 /// The six live counts shown on the dashboard menu.
@@ -32,7 +31,6 @@ pub(crate) struct MenuCounts {
 
 impl MenuCounts {
     /// Every count at zero: used when no state is loaded or before counts are computed.
-    #[expect(dead_code, reason = "wired in step 3.2")]
     pub(crate) const ZERO: Self = Self {
         teams: 0,
         tasks: 0,
@@ -45,7 +43,6 @@ impl MenuCounts {
 
 /// Which of the six counted menu entries a badge or fragment belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "wired in step 3.2"))]
 pub(crate) enum CountPage {
     /// Running teams (`/teams`).
     Teams,
@@ -63,7 +60,6 @@ pub(crate) enum CountPage {
 
 impl CountPage {
     /// Parses the `<page>` path segment of `/fragment/count/<page>`; `None` for any unknown segment.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in step 3.2"))]
     pub(crate) fn from_segment(segment: &str) -> Option<Self> {
         match segment {
             "teams" => Some(Self::Teams),
@@ -77,13 +73,11 @@ impl CountPage {
     }
 
     /// Maps a `MENU` entry's path (`/teams`, `/tasks`, …) to its counted badge, or `None` for uncounted entries.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in step 3.2"))]
     pub(crate) fn from_menu_path(path: &str) -> Option<Self> {
         path.strip_prefix('/').and_then(Self::from_segment)
     }
 
     /// The path segment and ID suffix (`teams`, `tasks`, `rounds`, `models`, `worktrees`, `instances`).
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in step 3.2"))]
     pub(crate) const fn segment(self) -> &'static str {
         match self {
             Self::Teams => "teams",
@@ -96,7 +90,6 @@ impl CountPage {
     }
 
     /// Picks this page's count from `counts`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in step 3.2"))]
     pub(crate) const fn count(self, counts: &MenuCounts) -> usize {
         match self {
             Self::Teams => counts.teams,
@@ -110,7 +103,6 @@ impl CountPage {
 }
 
 /// Computes the six menu counts from `state` and `hosts`, counting only teams that are not closed.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired in step 3.2"))]
 pub(crate) fn menu_counts(state: &State, hosts: usize) -> MenuCounts {
     let mut teams = 0usize;
     let mut tasks = 0usize;
@@ -150,7 +142,6 @@ pub(crate) fn menu_counts(state: &State, hosts: usize) -> MenuCounts {
 
 /// Renders one round count badge; when `count` is zero the span stays in the DOM, empty and `hidden`, so htmx still
 /// refreshes it on `load` and `sse:state`.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired in step 3.2"))]
 pub(crate) fn badge_markup(page: CountPage, count: usize) -> Markup {
     let segment = page.segment();
     let count_text = count.to_string();

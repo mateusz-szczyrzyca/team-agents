@@ -70,6 +70,8 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outlin
 #menu a svg { flex-shrink: 0; }
 #questions-badge { border-radius: 1rem; background: #b91c1c; color: white; padding: 0 .4rem; font-size: .8rem; }
 #questions-badge:empty { display: none; }
+.count-badge { border-radius: 1rem; background: #1d4ed8; color: white; padding: 0 .4rem; font-size: .8rem; }
+.count-badge:empty { display: none; }
 #menu-backdrop {
     display: none;
     position: fixed;
@@ -114,6 +116,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
     :root[data-menu-folded="true"] .menu-label { display: none; }
     :root[data-menu-folded="true"] #menu a,
     :root[data-menu-folded="true"] .menu-heading { justify-content: center; }
+    :root[data-menu-folded="true"] #menu a { position: relative; }
+    :root[data-menu-folded="true"] #menu a .count-badge,
+    :root[data-menu-folded="true"] #questions-badge { position: absolute; top: .2rem; right: .2rem; }
 }
 @media (max-width: 640px) {
     thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
