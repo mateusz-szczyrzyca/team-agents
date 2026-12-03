@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.218.0 · agent-core 0.203.0 — 03.12.2026 — PR #TBD
+
+### Bug fixes
+- [agent] A step check refused by the busy test lock (`another tests are running now`) is retried after 30 seconds, once each second, instead of being judged failed and sending the run back. At most 20 runs (10 minutes, the lock's stale bound) are made: when the 20th is refused too, the check is recorded as failed with the reason `the test lock stayed busy for 10 minutes`. The wait is a `tokio::time::sleep` inside the check job, never on the owner loop and never while holding the state.
+- [agent-core] New log event `plan_check_lock_busy` records each refused attempt, with `task`, `step` and `attempt`.
+
 ## agent-web 0.131.0 — 03.12.2026 — PR #549
 
 ### New features
