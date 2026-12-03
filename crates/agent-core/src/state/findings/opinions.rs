@@ -79,15 +79,12 @@ impl Findings {
     > {
         use crate::review_response::opinion::{LeadAnswer, OpenFinding};
         let fixed = self.fixed_answers(pass);
-        // A finding already answered FIXED in this pass needs no new answer; one the lead answers again takes part in
-        // this reading, so that its new answer replaces the old one instead of being refused as an unknown number.
-        let again = crate::review_response::opinion::answered_numbers(text);
         let open = self
             .entries
             .iter()
             .filter(|entry| {
                 entry.status == FindingStatus::Open
-                    && (!fixed.contains(&entry.number) || again.contains(&entry.number))
+                    && !fixed.contains(&entry.number)
                     && !self.opinions.get(&entry.number).is_some_and(|opinion| {
                         matches!(opinion.stage, OpinionStage::Waiting | OpinionStage::Assigned { .. })
                     })
@@ -115,7 +112,6 @@ impl Findings {
                     self.fixed.entry(pass).or_default().insert(*number);
                 }
                 LeadAnswer::Explained(why) => {
-                    self.unfix(pass, *number);
                     if let Some(disputes) = &mut self.disputes {
                         disputes.explanations.insert(
                             *number,
@@ -128,7 +124,6 @@ impl Findings {
                     }
                 }
                 LeadAnswer::SecondOpinion(reason) => {
-                    self.unfix(pass, *number);
                     self.opinions.insert(
                         *number,
                         SecondOpinion {
@@ -149,16 +144,6 @@ impl Findings {
             disputes.correction = None;
         }
         Ok(answers)
-    }
-
-    /// Takes back the answer FIXED of one finding in `pass`: the lead answered it again with another kind of answer.
-    fn unfix(&mut self, pass: NonZeroU32, number: NonZeroU32) {
-        if let Some(fixed) = self.fixed.get_mut(&pass) {
-            fixed.remove(&number);
-            if fixed.is_empty() {
-                self.fixed.remove(&pass);
-            }
-        }
     }
 
     /// Accepted code fixes for a particular fix pass, retained across restarts.
