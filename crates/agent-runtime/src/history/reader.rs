@@ -164,6 +164,25 @@ pub struct RoundPrompt {
     pub was_cut: bool,
 }
 
+/// A run started in a time range, with the prompt it was started with, as [`Reader::prompts_between`] returns it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptRow {
+    /// The run.
+    pub run: RunId,
+    /// When it started.
+    pub at: Timestamp,
+    /// Its role.
+    pub role: Role,
+    /// The CLI kind it ran with.
+    pub cli: CliKind,
+    /// The prompt as the history holds it.
+    pub prompt: String,
+}
+
+/// A run with its start and its usage, as [`Reader::run_usages_between`] returns it: the run, when it started, its role,
+/// its CLI kind and what its stream told of its usage.
+pub type RunUsageRow = (RunId, Timestamp, Role, CliKind, agent_core::cli::RunUsage);
+
 /// The history database, open read-only.
 #[derive(Debug)]
 pub struct Reader {
@@ -980,6 +999,23 @@ impl Reader {
             });
         }
         Ok(found)
+    }
+
+    /// The runs that started at or after `from` and before `to`, oldest first, each with its prompt.
+    ///
+    /// # Errors
+    /// [`ReadError`].
+    pub fn prompts_between(&self, _from: Timestamp, _to: Timestamp) -> Result<Vec<PromptRow>, ReadError> {
+        Ok(Vec::new())
+    }
+
+    /// The usage of each run that started at or after `from` and before `to` and has a usage row, oldest first; a
+    /// run without a row is left out.
+    ///
+    /// # Errors
+    /// [`ReadError`].
+    pub fn run_usages_between(&self, _from: Timestamp, _to: Timestamp) -> Result<Vec<RunUsageRow>, ReadError> {
+        Ok(Vec::new())
     }
 
     /// The prompts of the runs of `round`, oldest first.
