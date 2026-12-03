@@ -1399,3 +1399,51 @@ async fn answer_to_a_daemon_that_never_replies_times_out_with_the_cli_fallback()
         )
     );
 }
+
+/// Whether `clock` is a time of day as the dashboard shows one of today: `HH:MM:SS`, marked ` UTC` when the machine's
+/// zone cannot be found.
+fn is_dashboard_clock(clock: &str) -> bool {
+    let clock = clock.strip_suffix(" UTC").unwrap_or(clock);
+    clock.len() == 8
+        && clock.bytes().enumerate().all(|(index, byte)| {
+            if index == 2 || index == 5 {
+                byte == b':'
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+}
+
+#[tokio::test]
+async fn answered_line_shows_the_time_of_day_as_the_other_dashboard_times() {
+    use agent_core::protocol::{Frame, Reply, Request, Response as DaemonResponse};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    answer_fixture(&server, ANSWER_SOURCE);
+    let listener = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
+    let daemon = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut stream).read_line(&mut line).await.unwrap();
+        let request = Request::from_line(&line).unwrap();
+        let response = Frame::Response(DaemonResponse::ok(
+            request.id,
+            Reply::Applied {
+                tasks: vec![ANSWER_TASK.parse().unwrap()],
+            },
+        ));
+        stream.write_all(response.to_line().unwrap().as_bytes()).await.unwrap();
+    });
+    let (status, body) = submit_answer(&server, &format!("/answer/{ANSWER_TASK}/1"), "q1=b").await;
+    if status != StatusCode::OK {
+        daemon.abort();
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    daemon.await.unwrap();
+    server.finish().await;
+    let clock = body
+        .strip_prefix("<p class=\"answered\">Answered by alice@example.com at ")
+        .and_then(|rest| rest.strip_suffix(".</p>"))
+        .unwrap();
+    assert!(is_dashboard_clock(clock), "{clock}");
+}
