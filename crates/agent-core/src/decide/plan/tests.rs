@@ -793,3 +793,60 @@ fn decide_plan_with_mismatch_table() {
         assert_eq!(&actual, expected, "row: {name}");
     }
 }
+
+// ---- a run of another item closes the plan keeping ----------------------------------------------------------------
+
+/// The scope of a whole item `text`, or of part `part` (zero-based) of it when one is given.
+fn scope(text: &str, part: Option<usize>) -> PlanScope {
+    PlanScope {
+        item: Some(item(text)),
+        part: part.map(|position| PartKey::at_position(position).expect("a part")),
+    }
+}
+
+#[test]
+fn another_item_is_true_for_a_members_next_item() {
+    assert!(another_item(&[scope("1.1", None)], &[scope("1.2", None)]));
+}
+
+#[test]
+fn another_item_is_true_for_the_next_part_of_a_split() {
+    assert!(another_item(&[scope("4.1", Some(0))], &[scope("4.1", Some(1))]));
+}
+
+#[test]
+fn another_item_is_false_for_the_same_round() {
+    assert!(!another_item(&[scope("1.1", None)], &[scope("1.1", None)]));
+}
+
+#[test]
+fn another_item_is_false_for_a_coordinators_growing_rounds() {
+    assert!(!another_item(
+        &[scope("1.1", None)],
+        &[scope("1.1", None), scope("7.1", None)]
+    ));
+}
+
+#[test]
+fn another_item_is_false_when_rounds_shrink() {
+    assert!(!another_item(
+        &[scope("1.1", None), scope("2.1", None)],
+        &[scope("2.1", None)]
+    ));
+}
+
+#[test]
+fn another_item_is_false_for_a_first_or_legacy_run() {
+    assert!(!another_item(&[], &[scope("1.1", None)]));
+}
+
+#[test]
+fn another_item_is_false_for_a_run_without_rounds() {
+    assert!(!another_item(&[scope("1.1", None)], &[]));
+}
+
+#[test]
+fn another_item_is_false_for_an_itemless_list() {
+    let itemless = PlanScope { item: None, part: None };
+    assert!(!another_item(&[itemless], &[itemless]));
+}
