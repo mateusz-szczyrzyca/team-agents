@@ -949,12 +949,14 @@ impl Owner {
         };
         let parsed: Vec<_> = records.iter().map(|record| (record, retained_plan(record))).collect();
         let closed = self.runs_of_another_item(task, run);
-        let in_item = rows_in_item(&task_runs, &parsed, &closed, run);
+        // The history keeps a row only when it differs from the one before, so a plan read again by a run of the next
+        // item is no row of its own: it counts as the plan of the item before, left over. That is also the plan of a
+        // run that ended before it rewrote `.agent/plan.md`, the common case, which must not hold the next plan to it.
         let plans = parsed
             .iter()
-            .zip(in_item)
-            .filter(|((record, _), in_item)| record.run.as_ref() != run && *in_item)
-            .filter_map(|((_, plan), _)| plan.clone())
+            .filter(|(record, _)| record.run.as_ref() != run)
+            .filter(|(record, _)| record.run.as_ref().is_none_or(|of| !closed.contains(of)))
+            .filter_map(|(_, plan)| plan.clone())
             .collect();
         let by_run = expand_plans_by_run(&task_runs, &parsed);
         (plans, by_run)
@@ -1711,44 +1713,6 @@ fn retained_plan(record: &PlanRecord) -> Option<Plan> {
             }
         },
     }
-}
-
-/// For each of `records` (oldest first), whether its plan is one of the item of the current `run` (the runs in `closed`
-/// worked for another item): a record is kept in the history only when it differs from the one before, so it stands for
-/// every run from its own up to the run of the next record. It is left out when all of those runs, but the current one,
-/// are in `closed`. A record of no run, or of a run the task does not have, stays.
-fn rows_in_item(
-    task_runs: &[RunId],
-    records: &[(&PlanRecord, Option<Plan>)],
-    closed: &HashSet<RunId>,
-    run: Option<&RunId>,
-) -> Vec<bool> {
-    let position = |record: &PlanRecord| {
-        record
-            .run
-            .as_ref()
-            .and_then(|of| task_runs.iter().position(|candidate| candidate == of))
-    };
-    records
-        .iter()
-        .enumerate()
-        .map(|(index, (record, _))| {
-            let Some(start) = position(record) else {
-                return true;
-            };
-            let end = records
-                .iter()
-                .skip(index + 1)
-                .find_map(|(next, _)| position(next))
-                .unwrap_or(task_runs.len());
-            task_runs
-                .iter()
-                .take(end)
-                .skip(start)
-                .filter(|of| Some(*of) != run)
-                .any(|of| !closed.contains(of))
-        })
-        .collect()
 }
 
 /// Expands deduplicated plan versions across chronological runs, carrying forward the active plan.
