@@ -209,3 +209,86 @@ async fn merge_refusal_notifies_the_human_even_if_saving_state_fails() {
 
     std::fs::remove_dir(&path).unwrap();
 }
+
+#[tokio::test]
+async fn resend_only_open_rounds_once_per_member() {
+    use crate::daemon::team::BusNotice;
+    use crate::fixtures::{run, task, team_id, team_state};
+    use agent_core::state::NewRun;
+    use agent_core::status::TaskStatus;
+
+    for (ends, expected_count) in [
+        ([None, None], 1),
+        ([Some(RoundEnd::Abandoned), Some(RoundEnd::Abandoned)], 0),
+        ([Some(RoundEnd::Abandoned), None], 1),
+    ] {
+        let mut state = team_state();
+        let team_id = team_id(0);
+        let rounds: [agent_core::ids::RoundId; 2] = [
+            "round-20261119-090000-one1".parse().unwrap(),
+            "round-20261119-090001-two2".parse().unwrap(),
+        ];
+        {
+            let mut team = state.team_mut(&team_id).unwrap();
+            for (id, round) in ["1.1", "1.2"].into_iter().zip(&rounds) {
+                let item = id.parse().unwrap();
+                team.open_round(round.clone(), Some(item), at(10)).unwrap();
+                team.advance_item(
+                    item,
+                    ItemPhase::InProgress {
+                        assignee: "claude-1".parse().unwrap(),
+                        branch: format!("agents/claude-1/item-{id}").parse().unwrap(),
+                    },
+                )
+                .unwrap();
+            }
+            team.begin_run(
+                &task(2),
+                NewRun {
+                    id: run(2),
+                    at: at(11),
+                    session: None,
+                    rounds: rounds.to_vec(),
+                },
+            )
+            .unwrap();
+            {
+                let (_, mut member) = team.find_mut(&task(2)).unwrap();
+                member.transition(TaskStatus::Running).unwrap();
+                member
+                    .end_run(
+                        at(12),
+                        RunEnd::Reported {
+                            outcome: RunOutcome::Done,
+                        },
+                    )
+                    .unwrap();
+                member.transition(TaskStatus::Waiting).unwrap();
+            }
+            for (round, end) in rounds.iter().zip(ends) {
+                if let Some(end) = end {
+                    team.close_round(round, at(13), end).unwrap();
+                }
+            }
+        }
+        let daemon = Daemon::new(&state, None);
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        owner.resend_finished_members(&team_id).unwrap();
+        let expected = Outbound {
+            team: team_id,
+            job: BusJob::Tell {
+                to: "inv-opus".parse().unwrap(),
+                notice: BusNotice::MemberFinished {
+                    member: "claude-1".parse().unwrap(),
+                    item: Some("1.1".parse().unwrap()),
+                    branch: "agents/claude-1/item-1.1".parse().unwrap(),
+                },
+            },
+        };
+        assert_eq!(
+            owner.outbox.iter().cloned().collect::<Vec<_>>(),
+            vec![expected; expected_count],
+            "{ends:?}"
+        );
+    }
+}
