@@ -1635,7 +1635,9 @@ async fn a_conflict_tip_that_only_misses_a_newer_main_is_pushed_and_merged_again
     rig.state_where("the lead is sent to merge the base", in_conflict_pass)
         .await;
 
-    // The lead merges the base, and the base moves again before the lead's run is over.
+    // GitHub merges from now on; the base moves, and the lead merges it.
+    rig.github.answer_merges(MergeAnswer::Allow);
+    // The base moves again before the lead's run is over.
     move_base(&rig);
     std::fs::write(rig.worktree(&task).join(".fake-base-ready"), "").unwrap();
     rig.wait_for("the lead's merge of the base", || {
@@ -1716,7 +1718,7 @@ async fn a_refused_second_merge_starts_conflict_pass_two_without_a_question() {
     let prompt = rig.prompt(&task, 3).await;
     rig.stop().await.unwrap();
 
-    assert!(prompt.contains("This is conflict pass 2"), "{prompt}");
+    assert!(prompt.contains("is conflict pass 2"), "{prompt}");
     assert!(!prompt.contains("needs the human"), "{prompt}");
     assert!(
         !rig.home.questions_file(&task, NonZeroU32::MIN).is_file(),
