@@ -225,7 +225,6 @@ fn the_size_row_shows_the_bytes_and_the_human_size_of_a_measured_worktree() {
     );
 }
 
-
 #[test]
 fn intro_stops_before_the_first_heading() {
     let brief = "Implementation task.\n\nBaseline: main.\n\n## Facts\n- a\n";
