@@ -3452,3 +3452,84 @@ async fn a_plan_the_next_item_wrote_again_unchanged_stays_an_earlier_plan() {
 
     assert_eq!(earlier.len(), 1);
 }
+
+/// A daemon like [`daemon_of_member_in_next_item`] whose member has also been answered the question about its plan in
+/// item 1.1: the answers (the word `zebra-marker`) wait for its next run. With `in_item` the member's next run goes on
+/// with item 1.2.
+fn daemon_with_plan_answers(in_item: bool, plan: &str) -> Daemon {
+    let mut state = member_with_next_item(SpentBefore::Nothing, in_item);
+    let daemon = with_bounces(&state, 3);
+    keep_plan_of_task_2(&daemon, true, WHOLE_FIRST_PLAN);
+    if in_item {
+        keep_later_plan_of_task_2(&daemon, 2, 2, FIRST_PLAN_OF_SECOND_ITEM);
+    }
+    let file = daemon.questions_file(2, 1);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        "# Questions — x\n\n## 1. Go on?\na) go on as it is\nb) send it back once more\n\n**Recommended:** a) — x\n\n**Verdict:** zebra-marker\n",
+    )
+    .unwrap();
+    {
+        let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+        member
+            .ask_question(Question::new(
+                n(1),
+                AbsolutePath::from_str(file.to_str().unwrap()).unwrap(),
+                at(5),
+            ))
+            .unwrap();
+        member
+            .answer_question(n(1), at(6), agent_core::state::AnsweredVia::Command)
+            .unwrap();
+        member.plan_answered(n(1));
+    }
+    std::fs::write(daemon.home.state_file(), state.to_json().unwrap()).unwrap();
+    let dir = daemon.scenario(2, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(dir.join(".agent/plan.md"), plan).unwrap();
+    daemon
+}
+
+#[tokio::test]
+async fn the_first_prompt_of_the_next_item_carries_no_answers_about_the_plan_of_the_item_before() {
+    let mut daemon = daemon_with_plan_answers(false, PLAN_OF_SECOND_ITEM);
+
+    judged_run_of_member(&mut daemon, 1).await;
+
+    let told = daemon.recorded(2, ".fake-args");
+    assert!(told.contains("The plan of your previous item is closed"), "{told}");
+    assert!(!told.contains("zebra-marker"), "{told}");
+}
+
+#[tokio::test]
+async fn a_run_of_the_same_item_is_given_the_answers_about_its_plan() {
+    let mut daemon = daemon_with_plan_answers(true, FIRST_PLAN_OF_SECOND_ITEM);
+
+    judged_run_of_member(&mut daemon, 2).await;
+
+    let told = daemon.recorded(2, ".fake-args");
+    assert!(!told.contains("The plan of your previous item is closed"), "{told}");
+    assert!(told.contains("zebra-marker"), "{told}");
+}
+
+#[tokio::test]
+async fn a_plan_the_next_item_never_rewrote_is_not_a_plan_of_that_item() {
+    // Run 2 (item 1.2) ended before it rewrote `.agent/plan.md`: the history read the plan of item 1.1 again and kept
+    // no second row for it. Run 3 writes the first real plan of item 1.2, which must not be compared with it.
+    let daemon = with_bounces(&member_with_next_item(SpentBefore::Nothing, true), 3);
+    keep_plan_of_task_2(&daemon, true, WHOLE_FIRST_PLAN);
+    keep_later_plan_of_task_2(&daemon, 2, 2, WHOLE_FIRST_PLAN);
+    let dir = daemon.scenario(2, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(dir.join(".agent/plan.md"), PLAN_OF_SECOND_ITEM).unwrap();
+    let mut daemon = daemon;
+
+    let state = judged_run_of_member(&mut daemon, 2).await;
+
+    let member = state.find_task(&task(2)).unwrap().member;
+    assert_eq!(
+        member.plan().map(|keeping| (keeping.sent_back(), keeping.pending())),
+        Some((0, None))
+    );
+}
