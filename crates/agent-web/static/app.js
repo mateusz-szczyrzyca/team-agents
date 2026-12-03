@@ -51,4 +51,19 @@
     document.addEventListener('htmx:sseOpen', () => setLive(true));
     document.addEventListener('htmx:sseError', () => setLive(false));
     document.addEventListener('htmx:sseClose', () => setLive(false));
+    // htmx does not swap error answers: the refusal of an answer form (403, 409, 422, 503) is shown as text in the
+    // form, above its button, and the form keeps what was chosen and typed.
+    document.addEventListener('htmx:beforeSwap', event => {
+        const form = event.detail.elt;
+        const status = event.detail.xhr.status;
+        if (!(form instanceof HTMLFormElement) || !form.classList.contains('answer') || status < 400) return;
+        event.detail.shouldSwap = false;
+        let message = form.querySelector(':scope > p.error');
+        if (!message) {
+            message = document.createElement('p');
+            message.className = 'error';
+            form.querySelector(':scope > button[type=submit]').before(message);
+        }
+        message.textContent = event.detail.xhr.responseText || `the dashboard answered ${status}`;
+    });
 })();

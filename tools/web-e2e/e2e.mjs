@@ -73,6 +73,12 @@ async function main() {
         linkedTeam.task_list = linkedTeam.task_list.replace('[x] 1.1', '[ ] 1.1');
         linkedTeam.rounds.push(ownerRound);
         mergedRound.delivery = structuredClone(mergedPr);
+        // An answerable file for the answer-form check; its question remains open in the state.
+        const answerQuestion = linkedState.teams[1].crew.member.questions[0];
+        const answerDirectory = join(directory, 'tasks', linkedState.teams[1].crew.member.task);
+        await mkdir(answerDirectory, { recursive: true });
+        answerQuestion.file = join(answerDirectory, 'questions-1.md');
+        await writeFile(answerQuestion.file, '## 1. Choose?\n\na) First\nb) Second\n\n**Recommended:** b) — Easier.\n\n**Verdict:**\n');
         await writeFile(join(directory, 'state.json'), JSON.stringify(linkedState));
         const linkedWorktree = join(directory, 'worktrees', linkedTeam.repo, linkedTeam.crew.coordinator.task);
         await mkdir(linkedWorktree, { recursive: true });
@@ -181,6 +187,70 @@ async function main() {
                 await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
             }
         }
+        await check('answer-form', async () => {
+            await navigate('/questions');
+            const form = await evaluate(`(() => {
+                const form = document.querySelector('form.answer');
+                const recommended = form?.querySelector('label.recommended input[type=radio]');
+                const badge = form?.querySelector('.badge');
+                return form && badge ? { checked: recommended?.checked, button: form.querySelector('button').textContent,
+                    badge: getComputedStyle(badge).backgroundColor, body: getComputedStyle(document.body).backgroundColor } : null;
+            })()`);
+            assert(form?.checked, 'recommended radio is not checked');
+            assert(form.button === 'Submit answer', `unexpected button text ${form.button}`);
+            assert(form.badge !== form.body, 'recommendation badge has the body background');
+        });
+        await check('answer-form-styles', async () => {
+            await navigate('/questions');
+            const styles = await evaluate(`(() => {
+                const form = document.querySelector('form.answer');
+                const label = getComputedStyle(form.querySelector('label.recommended'));
+                const text = form.querySelector('textarea');
+                return { weight: Number(label.fontWeight), border: parseFloat(label.borderLeftWidth),
+                    textarea: text.getBoundingClientRect().width, form: form.getBoundingClientRect().width,
+                    button: form.querySelector('button').getBoundingClientRect().height,
+                    badge: getComputedStyle(form.querySelector('.badge')).backgroundColor,
+                    rem: parseFloat(getComputedStyle(document.documentElement).fontSize) };
+            })()`);
+            assert(styles.weight >= 600, `the recommended option is not bold: ${styles.weight}`);
+            assert(styles.border > 0, 'the recommended option has no left border');
+            assert(!/^rgba\(.*, 0\)$|^transparent$/.test(styles.badge), `the badge has no background: ${styles.badge}`);
+            assert(styles.textarea >= styles.form - 1, `the text field is ${styles.textarea} px of ${styles.form}`);
+            assert(styles.button >= 2.75 * styles.rem - .5, `the button is ${styles.button} px high`);
+        });
+        await check('answer-form-error', async () => {
+            // The fixture allows no login, so the dashboard refuses the answer: its text must appear in the form.
+            await navigate('/questions');
+            const refusal = await evaluate(`(async () => {
+                const form = document.querySelector('form.answer');
+                const response = await fetch(form.getAttribute('hx-post'), { method: 'POST', body: new URLSearchParams(new FormData(form)) });
+                const text = await response.text();
+                form.requestSubmit();
+                return { status: response.status, text };
+            })()`);
+            assert(refusal.status >= 400, `the answer was not refused: ${refusal.status}`);
+            await until(async () => (await evaluate(`document.querySelector('form.answer p.error')?.textContent ?? ''`)) === refusal.text);
+            const next = await evaluate(`document.querySelector('form.answer p.error').nextElementSibling?.tagName`);
+            assert(next === 'BUTTON', `the message is not above the button: ${next}`);
+        });
+        await check('answer-form-dark-contrast', async () => {
+            await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+            try {
+                await navigate('/questions');
+                const contrast = await evaluate(`(() => {
+                    const badge = document.querySelector('form.answer .badge');
+                    const style = getComputedStyle(badge);
+                    const luminance = color => color.match(/[0-9.]+/g).slice(0, 3).map(Number)
+                        .map(value => value / 255).map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
+                        .reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+                    const foreground = luminance(style.color), background = luminance(style.backgroundColor);
+                    return (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05);
+                })()`);
+                assert(contrast >= 4.5, `recommendation badge contrast is ${contrast}, expected at least 4.5`);
+            } finally {
+                await send('Emulation.setEmulatedMedia', { features: [] });
+            }
+        });
         await check('rounds-merged-link', async () => {
             await navigate('/rounds');
             const link = await evaluate(`(() => {
