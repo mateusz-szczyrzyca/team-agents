@@ -1,0 +1,225 @@
+//! The size of the prompts of the runs, per section and per day: the numbers of the `/stats` page.
+//!
+//! A prompt is measured in Unicode scalar values (what SQLite's `length()` counts for text) and in estimated
+//! tokens. The functions here do no I/O: the caller reads the prompts and passes them in.
+
+use std::collections::BTreeMap;
+
+use crate::kinds::{CliKind, Role};
+
+/// The characters of a prompt per token, used to estimate the tokens of a text the CLI did not count.
+///
+/// An estimate only: measured on 03.12.2026 on the prompts of the runs, one token was about 4.3 characters.
+pub const CHARS_PER_TOKEN: u64 = 4;
+
+/// Estimates the tokens of a text of `chars` characters: the characters divided by [`CHARS_PER_TOKEN`], rounded up.
+#[must_use]
+pub fn estimated_tokens(chars: u64) -> u64 {
+    chars.div_ceil(CHARS_PER_TOKEN)
+}
+
+/// The name of the section of the text before the first heading of a prompt.
+const BEFORE_FIRST_HEADING: &str = "(before the first heading)";
+
+/// The name of a section whose heading has no text left after the cut.
+const UNTITLED: &str = "(untitled)";
+
+// Counting characters converts a `usize` into the `u64` of the statistics; that is lossless on every target because
+// no `usize` is wider than 64 bits.
+const _: () = assert!(usize::BITS <= u64::BITS);
+
+/// The name of a section of a prompt: the heading text without its `#` marks, cut before the first ` (` and before
+/// the first `: `, trimmed. Never empty: a heading with nothing left is named `(untitled)`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SectionName(String);
+
+impl SectionName {
+    /// The name as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One section of a prompt: its name and the characters of its heading line and of every line under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    /// The name of the section; a name that occurs twice in a prompt is one section.
+    pub name: SectionName,
+    /// Characters of the section (Unicode scalar values), its heading included.
+    pub chars: u64,
+}
+
+/// Splits a prompt into its sections, in the order of their first appearance.
+///
+/// A section starts at a line beginning with `# ` or `## ` outside a fenced block. Text before the first heading is
+/// the section `(before the first heading)`. The characters of all sections add up to the characters of the prompt.
+#[must_use]
+pub fn sections(prompt: &str) -> Vec<Section> {
+    let mut current = SectionName(BEFORE_FIRST_HEADING.to_owned());
+    let mut found: Vec<Section> = Vec::new();
+    let mut in_fence = false;
+    for line in prompt.split_inclusive('\n') {
+        // A fence line opens or closes a fenced block; a heading inside a block is text.
+        let fence_line = line.starts_with("```");
+        let heading = if in_fence || fence_line {
+            None
+        } else {
+            heading_name(line)
+        };
+        if let Some(name) = heading {
+            current = name;
+        }
+        if fence_line {
+            in_fence = !in_fence;
+        }
+        add_chars(&mut found, &current, count_chars(line));
+    }
+    found
+}
+
+/// The name of the section a heading line starts, or `None` when the line is not a heading (`# ` or `## `).
+fn heading_name(line: &str) -> Option<SectionName> {
+    let text = line.trim_end_matches(['\r', '\n']);
+    if !(text.starts_with("# ") || text.starts_with("## ")) {
+        return None;
+    }
+    Some(section_name(text))
+}
+
+/// The name of a heading: its text without the leading `#`s and spaces, cut before the first ` (` and before the
+/// first `: `, trimmed.
+fn section_name(heading: &str) -> SectionName {
+    let text = heading.trim_start_matches(['#', ' ']);
+    let text = text.split_once(" (").map_or(text, |(before, _)| before);
+    let text = text.split_once(": ").map_or(text, |(before, _)| before).trim();
+    if text.is_empty() {
+        SectionName(UNTITLED.to_owned())
+    } else {
+        SectionName(text.to_owned())
+    }
+}
+
+/// Adds `chars` to the section `name`, creating it at the end of `found` when it is new.
+fn add_chars(found: &mut Vec<Section>, name: &SectionName, chars: u64) {
+    match found.iter_mut().find(|section| section.name == *name) {
+        Some(section) => section.chars = section.chars.saturating_add(chars),
+        None => found.push(Section {
+            name: name.clone(),
+            chars,
+        }),
+    }
+}
+
+/// Adds every group of `from` to `into`, keeping the totals of a group both maps hold.
+fn merge_totals<K: Ord + Clone>(into: &mut BTreeMap<K, Totals>, from: &BTreeMap<K, Totals>) {
+    for (key, totals) in from {
+        into.entry(key.clone()).or_default().combine(totals);
+    }
+}
+
+/// The number of Unicode scalar values of `text`.
+fn count_chars(text: &str) -> u64 {
+    // Infallible: see the assertion above the constants of this module.
+    u64::try_from(text.chars().count()).unwrap_or(u64::MAX)
+}
+
+/// The runs of one group (a role, a CLI kind or a section) on one day: how many, their characters, the longest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Totals {
+    /// Number of runs in the group.
+    runs: u64,
+    /// Sum of the characters of those runs (or of the section in them).
+    chars: u64,
+    /// The largest number of characters of one run (or of the section in one run).
+    longest: u64,
+}
+
+impl Totals {
+    /// Counts one more run of `chars` characters in the group.
+    fn record(&mut self, chars: u64) {
+        self.runs = self.runs.saturating_add(1);
+        self.chars = self.chars.saturating_add(chars);
+        self.longest = self.longest.max(chars);
+    }
+
+    /// Adds the runs counted in `other` to the group: the sums add up, the longest is the larger of the two.
+    fn combine(&mut self, other: &Totals) {
+        self.runs = self.runs.saturating_add(other.runs);
+        self.chars = self.chars.saturating_add(other.chars);
+        self.longest = self.longest.max(other.longest);
+    }
+
+    /// Number of runs.
+    #[must_use]
+    pub const fn runs(&self) -> u64 {
+        self.runs
+    }
+
+    /// Total characters.
+    #[must_use]
+    pub const fn chars(&self) -> u64 {
+        self.chars
+    }
+
+    /// Characters of the longest run.
+    #[must_use]
+    pub const fn longest(&self) -> u64 {
+        self.longest
+    }
+}
+
+/// The prompt statistics of the runs of one day, aggregated per role, per CLI kind and per section name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DayStats {
+    /// Totals per role; a role without runs is absent.
+    roles: BTreeMap<Role, Totals>,
+    /// Totals per CLI kind; a kind without runs is absent.
+    clis: BTreeMap<CliKind, Totals>,
+    /// Totals per section name; a section that no run holds is absent.
+    sections: BTreeMap<SectionName, Totals>,
+}
+
+impl DayStats {
+    /// Adds one run with its prompt to the statistics.
+    pub fn add(&mut self, role: Role, cli: CliKind, prompt: &str) {
+        let chars = count_chars(prompt);
+        self.roles.entry(role).or_default().record(chars);
+        self.clis.entry(cli).or_default().record(chars);
+        for section in sections(prompt) {
+            self.sections.entry(section.name).or_default().record(section.chars);
+        }
+    }
+
+    /// Adds the runs of `other` to these statistics; the result equals adding each run to one value.
+    pub fn merge(&mut self, other: &DayStats) {
+        merge_totals(&mut self.roles, &other.roles);
+        merge_totals(&mut self.clis, &other.clis);
+        merge_totals(&mut self.sections, &other.sections);
+    }
+
+    /// The totals of the runs of `role`; all zero when there is none.
+    #[must_use]
+    pub fn role(&self, role: Role) -> Totals {
+        self.roles.get(&role).copied().unwrap_or_default()
+    }
+
+    /// The totals of the runs of `cli`; all zero when there is none.
+    #[must_use]
+    pub fn cli(&self, cli: CliKind) -> Totals {
+        self.clis.get(&cli).copied().unwrap_or_default()
+    }
+
+    /// The totals of the section named `name`; all zero when no run holds it.
+    #[must_use]
+    pub fn section(&self, name: &str) -> Totals {
+        self.sections
+            .iter()
+            .find(|(found, _)| found.as_str() == name)
+            .map(|(_, totals)| *totals)
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests;
