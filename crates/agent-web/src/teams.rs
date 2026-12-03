@@ -4,7 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use agent_core::ids::{TaskId, TeamId};
+use agent_core::ids::{ItemId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
 use agent_core::round_work::DraftPull;
@@ -289,7 +289,7 @@ pub(crate) fn team_body_with_plans(
     }
     html.raw("</tbody></table><h2>Items</h2><table id=\"items\"><thead><tr><th>Item</th><th>Title</th><th>Status</th><th>Plan</th><th>Pull request</th></tr></thead><tbody>");
     for item in team.task_list().list().items() {
-        item_row(&mut html, item, team.item(item.id), facts);
+        item_row(&mut html, item, team.item(item.id), team, facts);
     }
     html.raw("</tbody></table><h2>Rounds</h2><table id=\"round-list\"><thead><tr><th>Round</th><th>Item</th><th>State</th><th>Pull request</th><th>Opened</th></tr></thead><tbody>");
     for round in team.rounds() {
@@ -349,16 +349,22 @@ fn role_label(role: Role) -> &'static str {
 }
 
 /// Writes one item of the task list: its status, its plan and its pull request when it has one.
-fn item_row(html: &mut Html, item: &Item, progress: Option<&ItemProgress>, facts: &PrFacts) {
+fn item_row(html: &mut Html, item: &Item, progress: Option<&ItemProgress>, team: &Team, facts: &PrFacts) {
     let id = item.id.to_string();
     let status = progress.map_or(ItemStatus::Pending, ItemProgress::status);
-    html.raw("<tr data-item=\"")
+    html.raw("<tr id=\"item-")
+        .attr(&id)
+        .raw("\" data-item=\"")
         .attr(&id)
         .raw("\" data-status=\"")
         .attr(status.as_str())
-        .raw("\"><td data-label=\"Item\">")
-        .text(&id)
-        .raw("</td><td data-label=\"Title\">")
+        .raw("\"><td data-label=\"Item\">");
+    if let Some(href) = item_href(team, item.id, progress) {
+        html.raw("<a href=\"").attr(&href).raw("\">").text(&id).raw("</a>");
+    } else {
+        html.text(&id);
+    }
+    html.raw("</td><td data-label=\"Title\">")
         .text(&item.title)
         .raw("</td><td data-label=\"Status\">");
     state_word(html, status.as_str());
@@ -369,6 +375,30 @@ fn item_row(html: &mut Html, item: &Item, progress: Option<&ItemProgress>, facts
         pull_request_label(html, pr.number, facts);
     }
     html.raw("</td></tr>");
+}
+
+/// The working member or worker's task takes precedence over the item's newest round.
+fn item_href(team: &Team, item: ItemId, progress: Option<&ItemProgress>) -> Option<String> {
+    let assignee = progress.and_then(|progress| match progress.phase() {
+        ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. } => Some(assignee),
+        ItemPhase::Pending | ItemPhase::InReview { .. } | ItemPhase::Approved { .. } | ItemPhase::Done { .. } => None,
+    });
+    if let Some(assignee) = assignee
+        && let Some((_, member)) = team.crew().roster().into_iter().find(|(role, member)| {
+            let eligible = match role {
+                Role::Member | Role::Worker => true,
+                Role::Solo | Role::Coordinator | Role::Reviewer | Role::Investigator => false,
+            };
+            eligible && member.agent().name() == assignee.as_str()
+        })
+    {
+        return Some(format!("/task/{}", member.task()));
+    }
+    team.rounds()
+        .iter()
+        .filter(|round| round.item() == Some(item))
+        .max_by_key(|round| (round.opened_at(), round.id()))
+        .map(|round| format!("/round/{}", round.id()))
 }
 
 /// The pull request an item phase carries, if it has one yet.
