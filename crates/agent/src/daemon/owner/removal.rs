@@ -462,7 +462,14 @@ impl Owner {
         let agent = AgentName::from_str(first.agent().name()).map_err(|error| internal("an agent name", &error))?;
         let Measure { worktrees, task_dirs } = self.measure(team, &repo).await?;
         let mut branches = branches_of(team)?;
-        if worktrees.is_empty() {
+        // With none of its own worktrees left (the cleanup after a merge takes them), the team's branches are still
+        // reached through any other worktree of the same repository: every worktree shares the repository's branches.
+        let (checkout, notes) = if worktrees.is_empty() {
+            (self.repository_checkout(&repo, &agent).await?, Vec::new())
+        } else {
+            self.removal_checkout(&worktrees, &agent).await?
+        };
+        if checkout.is_none() && worktrees.is_empty() {
             let names: Vec<&str> = branches.iter().map(BranchName::as_str).collect();
             return Err(Failure {
                 kind: FailureKind::Refused,
@@ -477,7 +484,6 @@ impl Owner {
         let mut bundled = Vec::new();
         let mut dirty = Vec::new();
         let mut heads = Vec::new();
-        let (checkout, notes) = self.removal_checkout(&worktrees, &agent).await?;
         if let Some(checkout) = &checkout {
             let git = self.git_at(checkout, &agent);
             // A branch of the team is one whose name carries one of its task IDs, also a branch the state no longer names
@@ -555,6 +561,36 @@ impl Owner {
             }
         }
         Ok((checkout, notes))
+    }
+
+    /// The checkout of `repo` reached through any worktree of it that git can read, in the order of their names; `None`
+    /// when no worktree of the repository is left. A directory git cannot read is skipped: it is another task's, and
+    /// it holds none of the branches looked for.
+    async fn repository_checkout(&self, repo: &RepoName, agent: &AgentName) -> Result<Option<AbsolutePath>, Failure> {
+        let dir = self.parts.store.home().worktrees_dir().join(repo.as_str());
+        let mut entries = match tokio::fs::read_dir(&dir).await {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(internal("cannot list the worktrees of the repository", &error)),
+        };
+        let mut dirs = Vec::new();
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .map_err(|error| internal("cannot list the worktrees of the repository", &error))?
+        {
+            dirs.push(entry.path());
+        }
+        dirs.sort();
+        for dir in dirs {
+            if !exists(&dir.join(".git")).await? {
+                continue;
+            }
+            if let Ok(found) = checkout_of(&self.git_at(&absolute(&dir)?, agent)).await {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
 
     /// The worktrees of `team` that exist and its task directories that exist, each with its bytes. The sizes are read
