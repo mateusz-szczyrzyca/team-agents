@@ -669,6 +669,13 @@ where
     }
 
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
+        if event.metadata().target() != super::calls::TARGET
+            && !locked(&self.state)
+                .level
+                .keeps(level_from_tracing(*event.metadata().level()))
+        {
+            return;
+        }
         let mut scope = SpanScope::default();
         if let Some(span_scope) = ctx.event_scope(event) {
             for span in span_scope.from_root() {
@@ -682,12 +689,6 @@ where
         scope.merge_from(&visitor.scope);
         if event.metadata().target() == super::calls::TARGET {
             self.dispatch_call(scope, &visitor);
-            return;
-        }
-        if !locked(&self.state)
-            .level
-            .keeps(level_from_tracing(*event.metadata().level()))
-        {
             return;
         }
 
