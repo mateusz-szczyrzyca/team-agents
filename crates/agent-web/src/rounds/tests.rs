@@ -213,3 +213,89 @@ fn a_pull_request_and_its_draft_mark_are_one_wrapped_value() -> Result<(), Box<d
     assert_eq!(html.finish(), "<span>PR #80 (draft)</span>");
     Ok(())
 }
+
+/// Renders the list and detail outcome of a fixture round with controlled delivery evidence.
+fn rendered_outcomes(
+    outcome: &str,
+    has_pr: bool,
+    repository: Option<&str>,
+) -> Result<(String, String), Box<dyn Error>> {
+    let mut value: serde_json::Value = serde_json::from_str(&fixture().to_json()?)?;
+    let round = &mut value["teams"][0]["rounds"][0];
+    round["state"] = if outcome == "open" {
+        serde_json::json!({"status": "open"})
+    } else {
+        serde_json::json!({"status": "closed", "at": "2026-11-11T19:38:00Z", "how": outcome})
+    };
+    if has_pr {
+        round["delivery"] = serde_json::to_value(pull_request(80)?)?;
+        // A delivery claim must name a PR owned by a different round of the team.
+        value["teams"][0]["task_list"] = serde_json::json!(
+            value["teams"][0]["task_list"]
+                .as_str()
+                .ok_or("task list missing")?
+                .replace("[x] 1.1", "[ ] 1.1")
+        );
+        let mut owner = value["teams"][0]["rounds"][0].clone();
+        owner["id"] = serde_json::json!("round-20261111-193001-a1b2");
+        owner["item"] = serde_json::json!("1.1");
+        owner.as_object_mut().ok_or("round object missing")?.remove("delivery");
+        value["teams"][0]["items"][0]["phase"] = value["teams"][0]["items"][1]["phase"].clone();
+        value["teams"][0]["rounds"]
+            .as_array_mut()
+            .ok_or("rounds missing")?
+            .push(owner);
+    }
+    let state = State::from_json(&serde_json::to_string(&value)?)?;
+    let id: RoundId = OLDEST_CLOSED.parse()?;
+    let mut links = super::PullLinks::default();
+    links.insert(
+        &id,
+        PullLink {
+            repo: repository.map(str::parse).transpose()?,
+            draft: DraftPull::Open,
+        },
+    );
+    let list = super::rounds_page_linked(&state, Zone::Utc, None, 1, PAGE_SIZE, &links);
+    let row = row_of(&list, OLDEST_CLOSED);
+    let list_outcome = row
+        .split_once("<td data-label=\"Outcome\">")
+        .and_then(|(_, tail)| tail.split_once("</td>"))
+        .ok_or("list outcome cell missing")?
+        .0
+        .to_owned();
+    let detail = super::round_body_linked(&state, &id, Zone::Utc, None, "", &links).ok_or("round detail missing")?;
+    let detail_outcome = detail
+        .split_once("<dt>Outcome</dt><dd>")
+        .and_then(|(_, tail)| tail.split_once("</dd>"))
+        .ok_or("detail outcome missing")?
+        .0
+        .to_owned();
+    Ok((list_outcome, detail_outcome))
+}
+
+#[test]
+fn merged_outcome_links_to_its_pull_request_on_list_and_detail() -> Result<(), Box<dyn Error>> {
+    let outcomes = rendered_outcomes("merged", true, Some("example/project"))?;
+    let expected = "<a href=\"https://github.com/example/project/pull/80\">merged</a>";
+    assert_eq!(outcomes, (expected.to_owned(), expected.to_owned()));
+    Ok(())
+}
+
+#[test]
+fn outcomes_without_a_merged_pull_request_link_remain_plain_on_both_pages() -> Result<(), Box<dyn Error>> {
+    for (outcome, has_pr, repository) in [
+        ("merged", true, None),
+        ("merged", false, Some("example/project")),
+        ("approved", true, Some("example/project")),
+        ("abandoned", true, Some("example/project")),
+        ("open", false, Some("example/project")),
+    ] {
+        assert_eq!(
+            rendered_outcomes(outcome, has_pr, repository)?,
+            (outcome.to_owned(), outcome.to_owned()),
+            "outcome={outcome}, has_pr={has_pr}, repository={repository:?}",
+        );
+    }
+    Ok(())
+}
