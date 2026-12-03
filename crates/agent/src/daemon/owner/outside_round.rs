@@ -10,7 +10,7 @@ use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{HarnessPrompt, Variables, VariablesError};
-use agent_core::state::{Round, ShareState, Team, Timestamp};
+use agent_core::state::{Round, Run, RunEnd, RunState, ShareState, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::outside_round_notice::{self as notice, Record};
 use agent_runtime::process::error_chain;
@@ -108,13 +108,30 @@ fn permit_of(team: &Team, task: &TaskId, rounds: &[RoundId]) -> RunPermit {
 fn first_run_in_open_team(team: &Team, task: &TaskId) -> bool {
     team.open_rounds().next().is_some()
         && team.find(task).is_some_and(|(role, member)| {
-            matches!(role, Role::Member | Role::Worker)
-                && match member.runs() {
-                    [] => true,
-                    [run] => run.is_running() && run.rounds().is_empty(),
-                    _ => false,
-                }
+            matches!(role, Role::Member | Role::Worker) && is_first_idle_run(member.runs())
         })
+}
+
+/// Whether `runs` are still the task's first idle run: none yet, or one with no round that is running or that a signal
+/// ended. A run a signal ended (a restart of the daemon kills its runs so) did not finish its work, so the run that
+/// resumes it is the same first run (#557); a run that reported, hung, hit a limit or that the human stopped ends it.
+fn is_first_idle_run(runs: &[Run]) -> bool {
+    let Some((last, earlier)) = runs.split_last() else {
+        return true;
+    };
+    earlier.iter().all(killed_idle) && ((last.is_running() && last.rounds().is_empty()) || killed_idle(last))
+}
+
+/// Whether `run` worked for no round and was ended by a signal, with no `STATUS:` line and no exit code.
+fn killed_idle(run: &Run) -> bool {
+    run.rounds().is_empty()
+        && matches!(
+            run.state(),
+            RunState::Ended {
+                end: RunEnd::NoStatus { exit_code: None },
+                ..
+            }
+        )
 }
 
 impl Owner {
