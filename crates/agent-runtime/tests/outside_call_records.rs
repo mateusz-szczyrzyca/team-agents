@@ -224,6 +224,57 @@ mod recording {
         Ok(())
     }
     #[tokio::test]
+    async fn url_user_info_with_apostrophe_is_hidden() -> TestResult {
+        let rig = rig(LogLevel::Info, 4096, Secrets::default())?;
+        let result = git(rig.dir.path())
+            .resolve_commit("https://user:sec'ret@example.com/r.git")
+            .with_subscriber(rig.dispatch.clone())
+            .await?;
+        assert_eq!(result, None);
+        let args = connection(&rig).query_row("SELECT args FROM outside_calls", [], |r| r.get::<_, String>(0))?;
+        let args: Vec<String> = serde_json::from_str(&args)?;
+        assert_eq!(args.last().unwrap(), "https://***@example.com/r.git^{commit}");
+        let text = connection(&rig).query_row(
+            "SELECT operation || args || coalesce(dir,'') || coalesce(team,'') || coalesce(task,'') || coalesce(run,'') || stdout || stderr FROM outside_calls",
+            [], |r| r.get::<_, String>(0),
+        )?;
+        assert!(!text.contains("sec'ret"));
+        rig.started.writer.close()?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn url_user_info_is_hidden_in_both_outputs() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = rig(LogLevel::Info, 4096, Secrets::default())?;
+        let bin = rig.dir.path().join("bin");
+        std::fs::create_dir(&bin)?;
+        let script = bin.join("git");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf %s \"https://user:sec'ret@example.com/out\"\nprintf %s \"https://user:sec'ret@example.com/err\" >&2\n",
+        )?;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        git(rig.dir.path())
+            .with_env(EnvName::from_str("PATH")?, bin.to_str().unwrap())
+            .merge_abort()
+            .with_subscriber(rig.dispatch.clone())
+            .await?;
+        let outputs = connection(&rig).query_row("SELECT stdout,stderr FROM outside_calls", [], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        assert_eq!(
+            outputs,
+            (
+                "https://***@example.com/out".into(),
+                "https://***@example.com/err".into()
+            )
+        );
+        rig.started.writer.close()?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn secret_is_redacted_in_output() -> TestResult {
         let rig = rig(
             LogLevel::Info,
