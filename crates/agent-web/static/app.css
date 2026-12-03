@@ -204,3 +204,22 @@ code.command {
 .state[data-state-word="paused"] { color: var(--state-paused); }
 .state[data-state-word="queued"],
 .state[data-state-word="waiting"] { color: var(--text); }
+
+/* The five gauges at the top of the start page: one row of 160px gauges, two per row on a narrow screen. */
+#gauges { display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: 1rem; }
+.gauge { box-sizing: border-box; width: 160px; display: flex; flex-direction: column; align-items: center; padding: .5rem; border: 1px solid var(--border); border-radius: .5rem; background: var(--surface); color: var(--text); text-decoration: none; }
+.gauge-dial { width: 100%; height: auto; }
+.gauge-track, .gauge-arc { fill: none; stroke-width: 10; }
+.gauge-track { stroke: #d1d5db; }
+.gauge-arc { stroke: #1d4ed8; }
+.gauge-needle { stroke: currentColor; stroke-width: 3; stroke-linecap: round; }
+.gauge-value { fill: currentColor; font-size: 20px; font-weight: 700; }
+.gauge-label { font-weight: 600; }
+.gauge-scale { font-size: .85rem; }
+@media (prefers-color-scheme: dark) {
+    .gauge-track { stroke: #374151; }
+}
+@media (max-width: 600px) {
+    #gauges { display: grid; grid-template-columns: repeat(2, minmax(0, 160px)); }
+    .gauge { width: auto; }
+}
