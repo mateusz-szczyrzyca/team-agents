@@ -243,3 +243,6 @@ fn unavailable_agents(state: &State, config: &Config, now: Timestamp) -> Vec<Age
         .map(|(name, _)| name.clone())
         .collect()
 }
+
+#[cfg(test)]
+mod tests;
