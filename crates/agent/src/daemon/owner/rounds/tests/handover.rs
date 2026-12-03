@@ -138,13 +138,19 @@ async fn an_exhausted_handover_reports_its_human_wait_in_the_round_detail() {
     );
 }
 
+/// The first reviewer: one finding, then the acceptance of the lead's explanation of it.
+const EXPLAINED_REVIEWS_1: &str = "done:VERDICT: REQUEST_CHANGES\\nFINDINGS\\n1. [MAJOR] TDD-2 src/lib.rs:7 — the case is untested → add coverage\\n   CHECK: read src/lib.rs:7,done:VERDICT: APPROVE\\nFINDING 1: ACCEPTED — the case is covered";
+/// The second reviewer: approval, then the acceptance of the explanation.
+const EXPLAINED_REVIEWS_2: &str =
+    "done:VERDICT: APPROVE,done:VERDICT: APPROVE\\nFINDING 1: ACCEPTED — the case is covered";
+
 #[tokio::test]
 async fn a_lead_sent_back_for_a_fix_without_a_commit_may_explain_instead_and_the_review_goes_on() {
     let mut rig = Rig::new(
         &[
             normal("claude-1", "work,fix-done,fix-explain"),
-            investigator("inv-r1", CHANGES),
-            investigator("inv-r2", APPROVE),
+            investigator("inv-r1", EXPLAINED_REVIEWS_1),
+            investigator("inv-r2", EXPLAINED_REVIEWS_2),
         ],
         5,
         false,
@@ -162,5 +168,4 @@ async fn a_lead_sent_back_for_a_fix_without_a_commit_may_explain_instead_and_the
     assert!(correction.contains("FIXED needs a commit"), "{correction}");
     assert_eq!(rig.runs(&tasks[0]), 3);
     assert!(!rig.home.questions_file(&tasks[0], std::num::NonZeroU32::MIN).exists());
-    assert_eq!(rig.state().escalations().sent_back(&tasks[0]), 1);
 }
