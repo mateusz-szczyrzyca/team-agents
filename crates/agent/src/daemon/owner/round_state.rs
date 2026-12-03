@@ -110,7 +110,7 @@ pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Res
             open: &open,
         },
     );
-    if rounds.is_empty() {
+    if item.is_none() {
         let waiting = waiting_item_rounds(team, role, member);
         if !waiting.is_empty() {
             return Ok(waiting);
