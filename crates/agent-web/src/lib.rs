@@ -13,6 +13,7 @@ mod current_shifts;
 mod current_teams;
 mod demon_logs;
 mod facts;
+mod gauges;
 mod html;
 mod info;
 mod instances;
