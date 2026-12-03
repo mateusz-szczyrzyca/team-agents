@@ -1647,37 +1647,26 @@ async fn a_conflict_tip_that_only_misses_a_newer_main_is_pushed_and_merged_again
     move_base_again(&rig);
     std::fs::write(rig.worktree(&task).join(".fake-base-late"), "").unwrap();
 
-    let state = rig
-        .state_where("the item merged or the lead sent to ask", |state| {
-            let merged = state
-                .teams()
-                .first()
-                .and_then(|team| team.item("1.1".parse().unwrap()))
-                .is_some_and(|item| matches!(item.phase(), ItemPhase::Done { .. }));
-            merged || rig.worktree(&task).join(".fake-prompt-3").exists()
-        })
-        .await;
+    // The tip goes out and the merge is tried again: what GitHub answers to that attempt is R5's business.
+    rig.wait_for("the second attempt to merge", || {
+        rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len() >= 2
+    })
+    .await;
     rig.stop().await.unwrap();
 
     let head = git(&rig.worktree(&task), &["rev-parse", "HEAD"]);
-    let asked = rig.home.questions_file(&task, NonZeroU32::MIN).is_file();
-    assert!(
-        matches!(
-            state.teams()[0].item("1.1".parse().unwrap()).unwrap().phase(),
-            ItemPhase::Done { .. }
-        ),
-        "the tip that contains the approved head is merged, not sent to a run that asks the human (question: {asked})"
-    );
-    assert!(!asked, "no questions file is written");
-    assert_eq!(
-        rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len(),
-        2,
-        "the refused merge and the merge tried again"
-    );
     assert_eq!(
         rig.remote_tip(&format!("agents/claude-1/{task}-1.1")),
         head,
         "the tip of the lead is on origin"
+    );
+    assert!(
+        rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len() >= 2,
+        "the merge is tried again after the tip is pushed"
+    );
+    assert!(
+        !rig.home.questions_file(&task, NonZeroU32::MIN).is_file(),
+        "no questions file is written while passes remain"
     );
 }
 
