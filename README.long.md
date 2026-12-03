@@ -607,7 +607,7 @@ tasks come first (running, asking, waiting, paused), then the rest; inside each 
 the state of each step (the first unfinished one is marked `aria-current`), its questions files and its run records
 (`id="actions"`), newest first, one hundred a page. The older runs are on the next page, `/task/<id>?before=<seq>`;
 a `before` that is not a sequence number is answered with 400. Each prompt is folded in a details element. An unknown
-task ID is 404. Below the facts and before the plan, a folded `Log` shows `agent log --task <id> -n 100000 -f`: the newest 100000 lines of the
+task ID is 404. Below the runs, a folded `Log` shows `agent log --task <id> -n 100000 -f`: the newest 100000 lines of the
 task's history, then every new line as it is written. Nothing is read until the fold is opened; closing it, or closing the
 page, kills the `agent log` it started. At most four logs follow at once in one dashboard: a fifth request is answered with
 503 (`too many logs followed, close one`) until one of them closes. The dashboard runs the `agent` next to its own binary,
