@@ -3534,3 +3534,199 @@ async fn a_plan_the_next_item_never_rewrote_is_not_a_plan_of_that_item() {
         Some((0, None))
     );
 }
+
+// ---- lock retry tests ----
+
+use super::{CheckJob, LOCK_BUSY_MESSAGE, run_command_checks};
+use crate::testing::ManualClock;
+use agent_core::plan::judge::JudgementState;
+use agent_core::plan::parse_plan;
+use agent_runtime::clock::SharedClock;
+use agent_runtime::history::History;
+use std::time::Duration;
+
+/// Creates a plan step with `command` as its `Check:` line.
+fn step_with_command(id: &str, title: &str, command: &str) -> agent_core::plan::Step {
+    let text = format!("1. Stage\n[x] {id} {title}\n    Check: {command}\n");
+    let plan = parse_plan(&text).unwrap();
+    plan.steps().next().unwrap().clone()
+}
+
+/// Builds a [`CheckJob`] with a single step and command, a short `lock_retry` for tests.
+fn check_job(
+    worktree: &std::path::Path,
+    task_dir: &std::path::Path,
+    step: agent_core::plan::Step,
+    command: String,
+    lock_retry: Duration,
+) -> CheckJob {
+    CheckJob {
+        task: task(1),
+        team: team_id(0),
+        worktree: worktree.to_path_buf(),
+        task_dir: task_dir.to_path_buf(),
+        run: None,
+        check_seconds: 30,
+        refuse: Vec::new(),
+        envs: Vec::new(),
+        commands: vec![(step, command)],
+        history: History::disabled(),
+        clock: SharedClock::new(ManualClock::new(at(0))),
+        lock_retry,
+    }
+}
+
+#[tokio::test]
+async fn lock_busy_check_is_retried_until_it_passes() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    // A script that fails with the lock message twice, then succeeds.
+    let counter = task_dir.join("attempt");
+    let script = worktree.join("check.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "count=$(cat {c} 2>/dev/null || echo 0)\n\
+             echo $((count + 1)) > {c}\n\
+             if [ \"$count\" -lt 2 ]; then\n  echo '{msg}' >&2\n  exit 2\n\
+             else\n  exit 0\nfi\n",
+            c = counter.display(),
+            msg = LOCK_BUSY_MESSAGE,
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let step = step_with_command("1.1", "Step", "./check.sh");
+    let command = "./check.sh".to_owned();
+    let job = check_job(&worktree, &task_dir, step, command, Duration::from_millis(5));
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1, "one record after retries");
+    assert_eq!(records[0].state, JudgementState::Confirmed);
+}
+
+#[tokio::test]
+async fn lock_busy_check_gives_up_after_max_retries() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    let step = step_with_command(
+        "1.1",
+        "Step",
+        "echo 'another tests are running now - please wait before you try again' >&2 && exit 2",
+    );
+    let command = step.check().unwrap().to_string();
+    let job = check_job(&worktree, &task_dir, step, command, Duration::from_millis(1));
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].state, JudgementState::Mismatch);
+    assert!(
+        records[0]
+            .reason
+            .as_ref()
+            .is_some_and(|r| r.contains("the test lock stayed busy")),
+        "expected timeout reason, got {:?}",
+        records[0].reason
+    );
+}
+
+#[tokio::test]
+async fn missing_prerequisite_is_mismatch_at_once() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    let step = step_with_command("1.1", "Step", "echo 'missing prerequisite: chromium' >&2 && exit 75");
+    let command = step.check().unwrap().to_string();
+    let job = check_job(&worktree, &task_dir, step, command, Duration::from_millis(5));
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].state, JudgementState::Mismatch);
+    // Not a lock busy message, not retried
+    assert!(
+        !records[0]
+            .reason
+            .as_ref()
+            .is_some_and(|r| r.contains("the test lock stayed busy")),
+        "should not be treated as lock busy"
+    );
+}
+
+#[tokio::test]
+async fn other_failure_is_mismatch_at_once() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    let step = step_with_command("1.1", "Step", "echo 'some other error' >&2 && exit 1");
+    let command = step.check().unwrap().to_string();
+    let job = check_job(&worktree, &task_dir, step, command, Duration::from_millis(5));
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].state, JudgementState::Mismatch);
+}
+
+/// Produces the event `plan_check_lock_busy` through the real check of a done step that the busy test lock refuses, with
+/// its level and ids checked, and records it in `observed` for the log-coverage tests. The daemon is stopped while the
+/// check waits for its next attempt.
+pub(in crate::daemon::owner) async fn record_plan_check_lock_busy(
+    observed: &mut std::collections::BTreeSet<agent_core::log::LogEvent>,
+) {
+    use agent_core::log::LogEvent;
+
+    let logged = |daemon: &Daemon| {
+        agent_runtime::history::Reader::open(&daemon.home.history_file())
+            .and_then(|reader| reader.daemon_logs())
+            .map(|rows| {
+                rows.into_iter()
+                    .filter(|row| row.event() == LogEvent::PlanCheckLockBusy)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    let mut daemon = running_with_plan(
+        &solo_state(),
+        0,
+        Some(
+            "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'echo \"another tests are running now\" >&2; exit 2'\n",
+        ),
+    )
+    .await;
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while logged(&daemon).is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the refused check was not logged");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    daemon.stop().await.unwrap();
+
+    let rows = logged(&daemon);
+    assert_eq!(rows[0].level(), LogEvent::PlanCheckLockBusy.level());
+    assert_eq!(rows[0].task(), Some(&task(1)));
+    observed.insert(LogEvent::PlanCheckLockBusy);
+}
+
+#[tokio::test]
+async fn a_check_refused_by_the_busy_test_lock_is_logged_for_its_task() {
+    let mut observed = std::collections::BTreeSet::new();
+    record_plan_check_lock_busy(&mut observed).await;
+    assert!(observed.contains(&agent_core::log::LogEvent::PlanCheckLockBusy));
+}
