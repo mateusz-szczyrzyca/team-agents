@@ -1371,8 +1371,7 @@ async fn a_done_round_waits_for_the_merge_of_the_open_pr_of_the_leads_branch() {
     let mut state = team_state();
     let team = team_id(0);
     let round: RoundId = "round-20261119-090000-wait".parse().unwrap();
-    let lead_branch: agent_core::ids::BranchName =
-        format!("agents/inv-opus/{}", task(1)).parse().unwrap();
+    let lead_branch: agent_core::ids::BranchName = format!("agents/inv-opus/{}", task(1)).parse().unwrap();
     let pr = agent_core::state::PullRequest {
         number: agent_core::state::PrNumber::new(std::num::NonZeroU32::new(7).unwrap()),
         branch: lead_branch.clone(),
@@ -1407,7 +1406,13 @@ async fn a_done_round_waits_for_the_merge_of_the_open_pr_of_the_leads_branch() {
             .unwrap();
         found.advance_item(own, in_progress()).unwrap();
         found
-            .advance_item(own, ItemPhase::InReview { pr, reviews: Vec::new() })
+            .advance_item(
+                own,
+                ItemPhase::InReview {
+                    pr,
+                    reviews: Vec::new(),
+                },
+            )
             .unwrap();
     }
     let daemon = home_with_token(&state);
@@ -1416,9 +1421,7 @@ async fn a_done_round_waits_for_the_merge_of_the_open_pr_of_the_leads_branch() {
     let found = waiting_after(&mut owner, &round, &team, |_, _, _| {}).await;
     assert_eq!(found, Some(Waiting::For(Obligation::LeadPullRequest { pr: 7 })));
     let found_team = owner.parts.state.team(&team).unwrap();
-    let line = owner
-        .wait_line(found_team, found_team.round(&round).unwrap())
-        .unwrap();
+    let line = owner.wait_line(found_team, found_team.round(&round).unwrap()).unwrap();
     assert!(
         line.starts_with("the merge of PR #7 on the lead's branch, owed by the harness"),
         "{line}"
@@ -1431,8 +1434,7 @@ async fn after_the_pr_of_the_leads_branch_merges_a_done_round_waits_for_the_lead
     let mut state = team_state();
     let team = team_id(0);
     let round: RoundId = "round-20261119-090000-wait".parse().unwrap();
-    let lead_branch: agent_core::ids::BranchName =
-        format!("agents/inv-opus/{}", task(1)).parse().unwrap();
+    let lead_branch: agent_core::ids::BranchName = format!("agents/inv-opus/{}", task(1)).parse().unwrap();
     let pr = agent_core::state::PullRequest {
         number: agent_core::state::PrNumber::new(std::num::NonZeroU32::new(7).unwrap()),
         branch: lead_branch,
@@ -1482,9 +1484,15 @@ async fn after_the_pr_of_the_leads_branch_merges_a_done_round_waits_for_the_lead
             let ItemPhase::InReview { reviews, .. } = item.phase().clone() else {
                 panic!("the lead's item is in review");
             };
-            item.advance(ItemPhase::Approved { pr: pr.clone(), reviews }).unwrap();
-            item.advance(ItemPhase::Done { completion: Completion::Merged { pr, at: at(13) } })
-                .unwrap();
+            item.advance(ItemPhase::Approved {
+                pr: pr.clone(),
+                reviews,
+            })
+            .unwrap();
+            item.advance(ItemPhase::Done {
+                completion: Completion::Merged { pr, at: at(13) },
+            })
+            .unwrap();
         }
     }
     let daemon = home_with_token(&state);
@@ -1493,11 +1501,6 @@ async fn after_the_pr_of_the_leads_branch_merges_a_done_round_waits_for_the_lead
     let found = waiting_after(&mut owner, &round, &team, |_, _, _| {}).await;
     assert_eq!(found, Some(Waiting::For(Obligation::LeadCorrection)));
     let found_team = owner.parts.state.team(&team).unwrap();
-    let line = owner
-        .wait_line(found_team, found_team.round(&round).unwrap())
-        .unwrap();
-    assert!(
-        line.starts_with("the lead's correction, owed by the lead"),
-        "{line}"
-    );
+    let line = owner.wait_line(found_team, found_team.round(&round).unwrap()).unwrap();
+    assert!(line.starts_with("the lead's correction, owed by the lead"), "{line}");
 }

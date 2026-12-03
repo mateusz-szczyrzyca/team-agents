@@ -87,7 +87,11 @@ const OWNERS: [(Obligation, WaitOwner, Told); 9] = [
     (Obligation::Human, WaitOwner::Human, Told::ByNotification),
     (Obligation::LeadCorrection, WaitOwner::Lead, Told::ByPrompt),
     (Obligation::QueuedRun, WaitOwner::Harness, Told::NoOneToTell),
-    (Obligation::LeadPullRequest { pr: 0 }, WaitOwner::Harness, Told::NoOneToTell),
+    (
+        Obligation::LeadPullRequest { pr: 0 },
+        WaitOwner::Harness,
+        Told::NoOneToTell,
+    ),
 ];
 
 #[test]
