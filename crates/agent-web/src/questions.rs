@@ -162,7 +162,7 @@ fn render_row(html: &mut Html, row: &Row, zone: Zone, now: Option<Timestamp>) {
                 .raw("</p>");
             false
         }
-        Some(Ok(_)) | Some(Err(_)) | None => false,
+        Some(Ok(_) | Err(_)) | None => false,
     };
     let open = if row.answered || form {
         "<details>"

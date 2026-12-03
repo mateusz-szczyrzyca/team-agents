@@ -1030,9 +1030,8 @@ async fn answer_route(
         Ok(answers) => answers,
         Err(error) => return (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response(),
     };
-    let login = match SIGNED_IN.try_with(Clone::clone) {
-        Ok(Some(login)) => login,
-        Ok(None) | Err(_) => return PostRefusal::NoTailscaleLogin.into_response(),
+    let Ok(Some(login)) = SIGNED_IN.try_with(Clone::clone) else {
+        return PostRefusal::NoTailscaleLogin.into_response();
     };
     let identity = match TailscaleLogin::from_str(&login) {
         Ok(login) => login,
