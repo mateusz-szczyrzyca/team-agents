@@ -221,3 +221,19 @@ async fn an_agent_answer_to_its_own_questions_is_adopted_as_before() {
     assert_eq!(questions.len(), 1);
     assert!(!questions[0].is_open());
 }
+
+/// Provokes `QuestionsSelfAnswered` through a lead that answers the checks itself, and adds it to `observed` when its
+/// row was written as a warning.
+pub(super) async fn record_questions_self_answered(observed: &mut std::collections::BTreeSet<LogEvent>) {
+    let mut rig = checking_rig("script:edit-test,checks-lead-answers").await;
+    rig.start().await;
+    let (_, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.notification_with(TOLD).await;
+    rig.stop().await.unwrap();
+
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    for row in logs.iter().filter(|row| row.event() == LogEvent::QuestionsSelfAnswered) {
+        assert_eq!(row.level(), agent_core::log::LogLevel::Warn);
+        observed.insert(LogEvent::QuestionsSelfAnswered);
+    }
+}
