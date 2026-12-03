@@ -3,6 +3,7 @@
 //! A prompt is measured in Unicode scalar values (what SQLite's `length()` counts for text) and in estimated
 //! tokens. The functions here do no I/O: the caller reads the prompts and passes them in.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::kinds::{CliKind, Role};
@@ -37,6 +38,13 @@ impl SectionName {
     /// The name as text.
     #[must_use]
     pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+// The name's order, equality and hash are those of its text, so a map keyed by names can be searched with a `&str`.
+impl Borrow<str> for SectionName {
+    fn borrow(&self) -> &str {
         &self.0
     }
 }
@@ -266,11 +274,7 @@ impl DayStats {
     /// The totals of the section named `name`; all zero when no run holds it.
     #[must_use]
     pub fn section(&self, name: &str) -> Totals {
-        self.sections
-            .iter()
-            .find(|(found, _)| found.as_str() == name)
-            .map(|(_, totals)| *totals)
-            .unwrap_or_default()
+        self.sections.get(name).copied().unwrap_or_default()
     }
 }
 
