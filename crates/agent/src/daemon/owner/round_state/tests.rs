@@ -195,3 +195,163 @@ fn a_restart_after_a_closed_delivery_starts_fresh_work_and_does_not_continue_the
 
     assert_eq!(rounds, vec![round(2)]);
 }
+
+/// Two open review rounds, each recorded by a separate completed member run.
+fn two_review_rounds() -> State {
+    let mut state = team_state();
+    for (n, item) in [(1, "1.1"), (2, "1.2")] {
+        let item = item.parse().unwrap();
+        state.open_round(&team_id(0), round(n), Some(item), at(n)).unwrap();
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: "agents/claude-1/work".parse().unwrap(),
+            },
+        )
+        .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InReview {
+                pr: crate::fixtures::pr(n),
+                reviews: vec![],
+            },
+        )
+        .unwrap();
+    }
+    completed_review_run(&mut state, 2, 20, vec![round(1)]);
+    completed_review_run(&mut state, 2, 21, vec![round(2)]);
+    state
+}
+
+/// Records an ended run without changing its round evidence.
+fn completed_review_run(state: &mut State, member: u32, n: u32, rounds: Vec<RoundId>) {
+    use agent_core::state::RunEnd;
+    use agent_core::status::{RunOutcome, TaskStatus};
+
+    state
+        .find_task_mut(&task(member))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .begin_run(
+            &task(member),
+            NewRun {
+                id: run(n),
+                at: at(n),
+                session: None,
+                rounds,
+            },
+        )
+        .unwrap();
+    let (_, mut found) = state.find_task_mut(&task(member)).unwrap();
+    found
+        .end_run(
+            at(n + 1),
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    found.transition(TaskStatus::Queued).unwrap();
+}
+
+#[test]
+fn a_member_continuation_inherits_all_earlier_open_review_rounds() {
+    let state = two_review_rounds();
+
+    let rounds = rounds_for(&state, &task(2), None).unwrap();
+
+    assert_eq!(rounds, vec![round(1), round(2)]);
+}
+
+#[test]
+fn a_woken_member_inherits_a_review_round_before_its_latest_closed_round() {
+    let mut state = two_review_rounds();
+    state.close_round(&round(2), at(30), RoundEnd::Abandoned).unwrap();
+
+    let rounds = rounds_for(&state, &task(2), Some(&Why::Woken)).unwrap();
+
+    assert_eq!(rounds, vec![round(1)]);
+}
+
+#[test]
+fn a_woken_worker_does_not_inherit_earlier_review_rounds() {
+    let mut state = two_review_rounds();
+    completed_review_run(&mut state, 3, 22, vec![round(1)]);
+
+    let rounds = rounds_for(&state, &task(3), Some(&Why::Woken)).unwrap();
+
+    assert_eq!(rounds, Vec::<RoundId>::new());
+}
+
+#[test]
+fn a_woken_reviewer_does_not_inherit_earlier_review_rounds() {
+    let mut state = two_review_rounds();
+    completed_review_run(&mut state, 4, 22, vec![round(1)]);
+
+    let rounds = rounds_for(&state, &task(4), Some(&Why::Woken)).unwrap();
+
+    assert_eq!(rounds, Vec::<RoundId>::new());
+}
+
+#[test]
+fn a_woken_member_does_not_inherit_a_round_reassigned_to_another_agent() {
+    let mut state = team_state();
+    let item = "1.1".parse().unwrap();
+    state.open_round(&team_id(0), round(1), Some(item), at(1)).unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-2".parse().unwrap(),
+                branch: "agents/claude-2/work".parse().unwrap(),
+            },
+        )
+        .unwrap();
+    completed_review_run(&mut state, 2, 20, vec![round(1)]);
+
+    let rounds = rounds_for(&state, &task(2), Some(&Why::Woken)).unwrap();
+
+    assert_eq!(rounds, Vec::<RoundId>::new());
+}
+
+#[test]
+fn a_woken_member_uses_its_assigned_round_before_earlier_review_rounds() {
+    let mut state = team_state();
+    for (n, item) in [(1, "1.1"), (2, "1.2")] {
+        let item = item.parse().unwrap();
+        state.open_round(&team_id(0), round(n), Some(item), at(n)).unwrap();
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: "agents/claude-1/work".parse().unwrap(),
+            },
+        )
+        .unwrap();
+        if n == 1 {
+            team.advance_item(
+                item,
+                ItemPhase::InReview {
+                    pr: crate::fixtures::pr(n),
+                    reviews: vec![],
+                },
+            )
+            .unwrap();
+        }
+    }
+    completed_review_run(&mut state, 2, 20, vec![round(1)]);
+
+    let rounds = rounds_for(&state, &task(2), Some(&Why::Woken)).unwrap();
+
+    assert_eq!(rounds, vec![round(2)]);
+}
