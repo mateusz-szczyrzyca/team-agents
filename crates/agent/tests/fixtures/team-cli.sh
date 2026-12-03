@@ -100,8 +100,6 @@
 #                   (`.fake-held-N` until the test creates `.fake-release-N`): a reader that reads the record while the
 #                   window is open must see the whole record or no file, never a torn one
 #   answer:K        ends with FINDING K: FIXED and STATUS: DONE, and changes nothing in the worktree
-#   fix-explain     ends with `FINDING 1: EXPLAINED — <why>` and STATUS: DONE, and changes nothing in the worktree: a lead that
-#                   corrects an answer of FIXED it could not commit
 #   clean-sleep     hides own files and ends with STATUS: SLEEPING without changing the worktree
 #   clean-done:TEXT hides own files and ends with TEXT and STATUS: DONE without changing the worktree
 #   clean-held-done:TEXT does the same after the test creates .fake-release-N for this run
@@ -1060,7 +1058,6 @@ case $action in
     result 'Finished the item.\nFINDING 1: FIXED\nSTATUS: DONE'
     ;;
   answer:*) result 'FINDING '"${action#answer:}"': FIXED\nSTATUS: DONE' ;;
-  fix-explain) result 'FINDING 1: EXPLAINED — the case is covered by an existing test\nSTATUS: DONE' ;;
   work)
     commit_work
     record_gate
