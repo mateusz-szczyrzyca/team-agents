@@ -222,6 +222,7 @@ pub(crate) fn task_markup(
     let found = state.find_task(task)?;
     let mut html = Html::new();
     html.raw("<h1>Task ").text(task.as_str()).raw("</h1>");
+    about(&mut html, &found);
     facts(
         &mut html,
         state,
@@ -452,10 +453,70 @@ pub(crate) async fn task_history(
     }
 }
 
+/// The opening of a fenced block in a brief, which is also its close.
+const FENCE: &str = "```";
+
 /// The first part of a task's brief, which tells what the task is: its lines from the start up to, not including, the
 /// first line that starts with `#` outside a fenced block.
 pub(crate) fn intro(brief: &str) -> &str {
-    brief
+    let mut fenced = false;
+    let mut offset = 0;
+    for line in brief.split_inclusive('\n') {
+        if line.starts_with(FENCE) {
+            fenced = !fenced;
+        } else if !fenced && line.starts_with('#') {
+            break;
+        }
+        offset += line.len();
+    }
+    brief.get(..offset).unwrap_or(brief)
+}
+
+/// Writes `text` with the parts between single backticks as `<code>`; a backtick that has no closing one is text.
+fn inline_code(html: &mut Html, text: &str) {
+    let mut rest = text;
+    while let Some((before, after_open)) = rest.split_once('`') {
+        match after_open.split_once('`') {
+            Some((code, after_close)) => {
+                html.text(before).raw("<code>").text(code).raw("</code>");
+                rest = after_close;
+            }
+            None => break,
+        }
+    }
+    html.text(rest);
+}
+
+/// Writes the paragraphs of `text`, which blank lines split; the lines of a paragraph are kept as they are.
+fn paragraphs(html: &mut Html, text: &str) {
+    let mut paragraph = String::new();
+    for line in text.lines().chain(std::iter::once("")) {
+        if line.trim().is_empty() {
+            if !paragraph.is_empty() {
+                html.raw("<p>");
+                inline_code(html, &paragraph);
+                html.raw("</p>");
+                paragraph.clear();
+            }
+        } else {
+            if !paragraph.is_empty() {
+                paragraph.push('\n');
+            }
+            paragraph.push_str(line);
+        }
+    }
+}
+
+/// Writes what the task is: its short description, the intro of its brief, and its whole task list folded.
+fn about(html: &mut Html, found: &TaskRef<'_>) {
+    let list = found.team.task_list();
+    html.raw("<section id=\"about\"><p class=\"short-desc\"><strong>")
+        .text(&list.list().display_short_desc())
+        .raw("</strong></p>");
+    paragraphs(html, intro(list.list().brief()));
+    html.raw("<details><summary>Whole task list</summary><pre>")
+        .text(list.text())
+        .raw("</pre></details></section>");
 }
 
 #[cfg(test)]
