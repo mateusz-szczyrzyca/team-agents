@@ -8,6 +8,7 @@ use agent_core::cli::RunUsage;
 use agent_core::history::RunStart;
 use agent_core::ids::RunId;
 use agent_core::kinds::{CliKind, Role};
+use agent_core::state::Timestamp;
 use agent_runtime::history::{HistoryDb, PromptRow, Reader, RunUsageRecord, Store};
 
 use super::support::{RunWorld, at, complete, database};
@@ -120,4 +121,151 @@ fn run_usages_leave_out_a_run_without_a_usage_row() {
             (runs[2].clone(), at(300, 0), Role::Member, CliKind::Claude, usage(3_000)),
         ]
     );
+}
+
+/// The usage written for a run in the tests below: `first_context` tokens in its first call, one more in its last.
+fn usage_of(first_context: u64) -> RunUsage {
+    RunUsage {
+        first_context: Some(first_context),
+        last_context: Some(first_context + 1),
+        tokens_written: None,
+        cost_usd: None,
+    }
+}
+
+/// Writes for each of `runs` a usage row whose first context is `1_000` times its position plus one.
+fn with_usages(db: &mut HistoryDb, runs: &[RunId]) {
+    let records = runs
+        .iter()
+        .zip(1_u64..)
+        .map(|(run, number)| RunUsageRecord {
+            run: run.clone(),
+            usage: usage_of(number * 1_000),
+        })
+        .collect::<Vec<_>>();
+    db.write_usage(&records).unwrap();
+}
+
+#[test]
+fn run_usages_keep_a_run_started_at_from_and_leave_out_the_runs_before_from_and_at_to() {
+    let (_dir, path, mut db, runs) = three_runs([100, 200, 300]);
+    with_usages(&mut db, &runs);
+    let reader = Reader::open(&path).unwrap();
+
+    let rows = reader.run_usages_between(at(200, 0), at(300, 0)).unwrap();
+
+    assert_eq!(
+        rows,
+        vec![(
+            runs[1].clone(),
+            at(200, 0),
+            Role::Coordinator,
+            CliKind::Codex,
+            usage_of(2_000)
+        )]
+    );
+}
+
+#[test]
+fn run_usages_come_oldest_first_whatever_order_the_runs_were_written_in() {
+    let (_dir, path, mut db, runs) = three_runs([300, 100, 200]);
+    with_usages(&mut db, &runs);
+    let reader = Reader::open(&path).unwrap();
+
+    let rows = reader.run_usages_between(at(0, 0), at(1_000, 0)).unwrap();
+
+    assert_eq!(
+        rows,
+        vec![
+            (
+                runs[1].clone(),
+                at(100, 0),
+                Role::Coordinator,
+                CliKind::Codex,
+                usage_of(2_000)
+            ),
+            (
+                runs[2].clone(),
+                at(200, 0),
+                Role::Member,
+                CliKind::Claude,
+                usage_of(3_000)
+            ),
+            (
+                runs[0].clone(),
+                at(300, 0),
+                Role::Member,
+                CliKind::Claude,
+                usage_of(1_000)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_range_after_every_run_an_empty_range_and_a_reversed_range_give_no_runs() {
+    let (_dir, path, mut db, runs) = three_runs([100, 200, 300]);
+    with_usages(&mut db, &runs);
+    let reader = Reader::open(&path).unwrap();
+
+    for (from, to) in [(400, 500), (100, 100), (300, 100)] {
+        assert_eq!(
+            reader.prompts_between(at(from, 0), at(to, 0)).unwrap(),
+            Vec::new(),
+            "prompts in [{from}, {to})"
+        );
+        assert_eq!(
+            reader.run_usages_between(at(from, 0), at(to, 0)).unwrap(),
+            Vec::new(),
+            "usages in [{from}, {to})"
+        );
+    }
+}
+
+#[test]
+fn the_runs_of_every_team_are_read() {
+    let (_dir, path, mut db, runs) = three_runs([100, 200, 300]);
+    let mut other = complete(8);
+    other.runs.truncate(1);
+    other.runs[0].start.at = at(150, 0);
+    let other_run = other.runs[0].start.run.clone();
+    let other_team = other.runs[0].start.team.clone();
+    db.write(&other.records()).unwrap();
+    let reader = Reader::open(&path).unwrap();
+
+    let rows = reader.prompts_between(at(0, 0), at(1_000, 0)).unwrap();
+
+    assert_ne!(other_team, complete(7).team.team);
+    assert_eq!(
+        rows.iter().map(|row| row.run.clone()).collect::<Vec<_>>(),
+        vec![runs[0].clone(), other_run, runs[1].clone(), runs[2].clone()]
+    );
+}
+
+#[test]
+fn a_history_written_before_the_usage_table_reads_its_runs_and_no_usages() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(include_str!("../fixtures/history-before-run-usage-v21-with-run.sql"))
+        .unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let from = Timestamp::from_str("2026-11-20T00:00:00Z").unwrap();
+    let to = Timestamp::from_str("2026-11-21T00:00:00Z").unwrap();
+
+    let prompts = reader.prompts_between(from, to).unwrap();
+    let usages = reader.run_usages_between(from, to).unwrap();
+
+    assert_eq!(
+        prompts,
+        vec![PromptRow {
+            run: RunId::from_str("run-20261120-100100-lg01").unwrap(),
+            at: Timestamp::from_str("2026-11-20T10:01:00Z").unwrap(),
+            role: Role::Solo,
+            cli: CliKind::Claude,
+            prompt: "Do the work.".to_owned(),
+        }]
+    );
+    assert_eq!(usages, Vec::new());
 }
