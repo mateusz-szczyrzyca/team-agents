@@ -129,7 +129,7 @@ fn axes(h: &mut Html, days: &[Date], top: u128) -> Result<(), Error> {
             .attr(&vertical)
             .raw("\" y2=\"")
             .attr(&vertical)
-            .raw("\"/><text x=\"45\" text-anchor=\"end\" y=\"")
+            .raw("\"></line><text x=\"45\" text-anchor=\"end\" y=\"")
             .attr(&vertical)
             .raw("\">")
             .text(&tick(value))
@@ -183,7 +183,7 @@ fn series(
         .attr(&slot.to_string())
         .raw("\"><path d=\"")
         .attr(&path)
-        .raw("\"/>");
+        .raw("\"></path>");
     for (i, day) in days.iter().enumerate() {
         if let Some(p) = point(stats.get(day), role, measure) {
             h.raw("<circle");
@@ -192,7 +192,7 @@ fn series(
                 .attr(&x(i, days.len())?.to_string())
                 .raw("\" cy=\"")
                 .attr(&y(u128::from(p.average), top).to_string())
-                .raw("\" r=\"2\"/>");
+                .raw("\" r=\"2\"></circle>");
         }
     }
     h.raw("</g>");
@@ -261,7 +261,7 @@ pub(super) fn chart(days: &[Date], stats: &BTreeMap<Date, DayStats>, measure: Me
     for entry in &roles {
         series(&mut h, days, stats, *entry, measure, top)?;
     }
-    h.raw("<line class=\"stats-crosshair\" hidden y1=\"20\" y2=\"230\"/></svg><div class=\"stats-tooltip\" role=\"status\" hidden></div></div>");
+    h.raw("<line class=\"stats-crosshair\" hidden y1=\"20\" y2=\"230\"></line></svg><div class=\"stats-tooltip\" role=\"status\" hidden></div></div>");
     if roles.is_empty() {
         h.raw("<p>No runs in this range.</p>");
     }
