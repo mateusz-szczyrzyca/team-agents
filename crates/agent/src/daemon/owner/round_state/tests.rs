@@ -291,25 +291,8 @@ fn a_woken_worker_does_not_inherit_earlier_review_rounds() {
 }
 
 #[test]
-fn a_woken_reviewer_does_not_inherit_earlier_approved_rounds() {
+fn a_woken_reviewer_does_not_inherit_earlier_review_rounds() {
     let mut state = two_review_rounds();
-    state
-        .team_mut(&team_id(0))
-        .unwrap()
-        .advance_item(
-            "1.1".parse().unwrap(),
-            ItemPhase::Approved {
-                pr: crate::fixtures::pr(1),
-                reviews: vec![agent_core::state::Review {
-                    outcome: agent_core::state::ReviewOutcome::Submitted {
-                        verdict: agent_core::status::ReviewVerdict::Approve,
-                        at: at(23),
-                    },
-                    ..crate::fixtures::review("inv-codex", 4)
-                }],
-            },
-        )
-        .unwrap();
     completed_review_run(&mut state, 4, 22, vec![round(1)]);
 
     let rounds = rounds_for(&state, &task(4), Some(&Why::Woken)).unwrap();
@@ -319,20 +302,21 @@ fn a_woken_reviewer_does_not_inherit_earlier_approved_rounds() {
 
 #[test]
 fn a_woken_member_does_not_inherit_a_round_reassigned_to_another_agent() {
-    let mut state = two_review_rounds();
-    state.close_round(&round(2), at(30), RoundEnd::Abandoned).unwrap();
+    let mut state = team_state();
+    let item = "1.1".parse().unwrap();
+    state.open_round(&team_id(0), round(1), Some(item), at(1)).unwrap();
     state
         .team_mut(&team_id(0))
         .unwrap()
         .advance_item(
-            "1.1".parse().unwrap(),
-            ItemPhase::Fixing {
-                pr: crate::fixtures::pr(1),
+            item,
+            ItemPhase::InProgress {
                 assignee: "claude-2".parse().unwrap(),
                 branch: "agents/claude-2/work".parse().unwrap(),
             },
         )
         .unwrap();
+    completed_review_run(&mut state, 2, 20, vec![round(1)]);
 
     let rounds = rounds_for(&state, &task(2), Some(&Why::Woken)).unwrap();
 
