@@ -124,6 +124,8 @@
 #   exclude:M       as a coordinator that excludes its member M on the bus (team_exclude), then ends with STATUS: SLEEPING
 #   report-excluded as a member that reports STATUS: EXCLUDED at once, without any bus call
 #   held-excluded  as a member that reports STATUS: EXCLUDED after the test creates .fake-release-1 in its worktree
+#   ready-excluded as held-excluded, and creates .fake-ready-N first, after its bus calls, so a test can change the bus
+#                   knowing that the run makes no more
 #   integrate       merges every other local branch of the form agents/*/task-*-N.N into the worktree's branch, records
 #                   the gate as `work` does and ends with STATUS: DONE
 #
@@ -1359,6 +1361,14 @@ case $action in
     result 'Acknowledged.\nSTATUS: EXCLUDED'
     ;;
   held-excluded)
+    while true; do
+      [[ -f ".fake-release-$n" ]] && break
+      sleep 0.05
+    done
+    result 'Acknowledged.\nSTATUS: EXCLUDED'
+    ;;
+  ready-excluded)
+    : > ".fake-ready-$n"
     while true; do
       [[ -f ".fake-release-$n" ]] && break
       sleep 0.05

@@ -156,3 +156,129 @@ async fn a_lead_that_reports_excluded_ends_with_no_status() {
         last_run.state()
     );
 }
+
+/// The four agents of a team whose lead only sleeps and whose member runs `scenario`.
+fn sleeping_lead_and_member(scenario: &'static str) -> [super::rig::Agent; 4] {
+    [
+        investigator("inv-lead", "sleep"),
+        normal("claude-1", scenario),
+        investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+    ]
+}
+
+/// The end of the last run of `task` as the history recorded it, and the daemon log rows of `excluded_not_on_bus`.
+fn recorded_end_and_rows(
+    rig: &Rig,
+    state: &agent_core::state::State,
+    task: &agent_core::ids::TaskId,
+) -> (agent_core::ids::RunId, RunEnd, Vec<agent_core::log::LogEntry>) {
+    let reader = agent_runtime::history::Reader::open(&rig.home.history_file()).unwrap();
+    let member = state.find_task(task).unwrap().member;
+    let run = member.runs().last().unwrap().id().clone();
+    let row = reader.run(&run).unwrap().expect("the run is in the history");
+    let end = row.end.expect("the run's end is in the history").value.end;
+    let rows = reader
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.event() == agent_core::log::LogEvent::ExcludedNotOnBus)
+        .collect();
+    (run, end, rows)
+}
+
+/// The text of the field `name` of a log row.
+fn text_field<'a>(entry: &'a agent_core::log::LogEntry, name: &str) -> &'a str {
+    entry
+        .fields()
+        .get(name)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("no text field {name} in {entry:?}"))
+}
+
+#[tokio::test]
+async fn a_member_that_reports_excluded_without_the_bus_ends_with_no_status() {
+    let mut rig = Rig::new(&sleeping_lead_and_member("report-excluded"), 5, true).await;
+    rig.wake_sleeping_teams();
+    rig.start().await;
+    let (_team, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+
+    let state = status_is_not_running(&rig, &tasks[1]).await;
+    rig.stop().await.unwrap();
+
+    let member = state.find_task(&tasks[1]).unwrap().member;
+    assert_ne!(member.status(), TaskStatus::Done);
+    let (run, end, rows) = recorded_end_and_rows(&rig, &state, &tasks[1]);
+    assert_eq!(end, RunEnd::NoStatus { exit_code: None });
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].run(), Some(&run));
+    let shown = text_field(&rows[0], "bus_state");
+    assert!(
+        shown != "excluded" && shown.parse::<agent_runtime::agentbus::MemberState>().is_ok(),
+        "the row names the member's state on the bus, got {shown}"
+    );
+}
+
+#[tokio::test]
+async fn a_member_the_coordinator_excluded_is_shown_excluded_by_the_bus_and_ends_done() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "exclude:claude-1"),
+            normal("claude-1", "held-excluded"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.wake_sleeping_teams();
+    rig.start().await;
+    let (_team, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+
+    status_is_not_running(&rig, &tasks[0]).await;
+    std::fs::write(rig.worktree(&tasks[1]).join(".fake-release-1"), "").unwrap();
+    let state = status_is_not_running(&rig, &tasks[1]).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(state.find_task(&tasks[1]).unwrap().member.status(), TaskStatus::Done);
+    let (_run, end, rows) = recorded_end_and_rows(&rig, &state, &tasks[1]);
+    assert_eq!(
+        end,
+        RunEnd::Reported {
+            outcome: RunOutcome::Excluded
+        }
+    );
+    assert!(rows.is_empty(), "the bus showed the member excluded: {rows:?}");
+}
+
+#[tokio::test]
+async fn a_member_whose_bus_cannot_be_read_ends_with_no_status() {
+    let mut rig = Rig::new(&sleeping_lead_and_member("ready-excluded"), 5, true).await;
+    rig.wake_sleeping_teams();
+    rig.start().await;
+    let (_team, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+
+    let worktree = rig.worktree(&tasks[1]);
+    rig.wait_for("the member to have made its bus calls", || {
+        worktree.join(".fake-ready-1").is_file()
+    })
+    .await;
+    // The member's bus calls are over: the daemon alone reads the bus from here on.
+    std::fs::write(rig.home.root().join("bus").join("state.json"), "not json").unwrap();
+    std::fs::write(worktree.join(".fake-release-1"), "").unwrap();
+    let state = status_is_not_running(&rig, &tasks[1]).await;
+    rig.stop().await.unwrap();
+
+    let (run, end, rows) = recorded_end_and_rows(&rig, &state, &tasks[1]);
+    assert_eq!(end, RunEnd::NoStatus { exit_code: None });
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].run(), Some(&run));
+    assert_eq!(text_field(&rows[0], "bus_state"), "unreadable");
+}
