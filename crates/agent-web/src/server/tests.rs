@@ -1073,3 +1073,161 @@ fn answer_home(server: &ServedAuth) -> &std::path::Path {
     } = server;
     directory.path()
 }
+
+#[tokio::test]
+async fn answer_validation_rejects_malformed_forms_and_foreign_options_before_connecting() {
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    answer_fixture(&server, ANSWER_SOURCE);
+    let path = format!("/answer/{ANSWER_TASK}/1");
+    for (fields, status, message) in [
+        ("text1=%", StatusCode::BAD_REQUEST, "invalid form encoding"),
+        ("text1=%GG", StatusCode::BAD_REQUEST, "invalid form encoding"),
+        ("text1=%FF", StatusCode::BAD_REQUEST, "form fields must be UTF-8"),
+        ("q1=a&q1=b", StatusCode::BAD_REQUEST, "duplicate answer field"),
+        (
+            "q1=z",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "question 1 has an unknown option",
+        ),
+        (
+            "q1=ab",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "question 1 has an unknown option",
+        ),
+        (
+            "text1=%23%23+2.+Injected",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "question 1 has invalid answer text",
+        ),
+    ] {
+        let (actual, body) = submit_answer(&server, &path, fields).await;
+        assert_eq!((actual, body.as_str()), (status, message), "{fields}");
+    }
+    let (status, _) = submit_answer(&server, &path, &format!("text1={}", "a".repeat(65530))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "exactly 64 KiB is allowed");
+    answer_fixture(&server, "## 1. First?\n\n## 2. Second?\n");
+    let (status, body) = submit_answer(&server, &path, "text1=First").await;
+    assert_eq!(
+        (status, body.as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, "question 2 has no answer")
+    );
+    server.finish().await;
+}
+
+#[tokio::test]
+async fn answer_without_options_sends_unicode_text_and_multiple_questions_in_order() {
+    use agent_core::protocol::{Command, Frame, Reply, Request, Response as DaemonResponse};
+    use agent_core::questions::Verdict;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    let source = "## 1. Explain?\n\n**Recommended:** Explain clearly.\n\n**Verdict:**\n\n## 2. More?\n\n**Verdict:**\n";
+    answer_fixture(&server, source);
+    let listener = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
+    let daemon = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut stream).read_line(&mut line).await.unwrap();
+        let request = Request::from_line(&line).unwrap();
+        stream
+            .write_all(
+                Frame::Response(DaemonResponse::ok(
+                    request.id,
+                    Reply::Applied {
+                        tasks: vec![ANSWER_TASK.parse().unwrap()],
+                    },
+                ))
+                .to_line()
+                .unwrap()
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        request
+    });
+    let (status, body) = submit_answer(
+        &server,
+        &format!("/answer/{ANSWER_TASK}/1"),
+        "text2=Second&text1=%C5%BB%C3%B3%C5%82w+%26+%2B",
+    )
+    .await;
+    if status != StatusCode::OK {
+        daemon.abort();
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let request = daemon.await.unwrap();
+    let Command::Answer(answer) = request.command else {
+        panic!("expected Answer")
+    };
+    let verdicts: Vec<_> = answer
+        .answers
+        .as_slice()
+        .iter()
+        .map(|input| (input.question.get(), input.verdict.clone()))
+        .collect();
+    assert_eq!(
+        verdicts,
+        vec![
+            (1, Verdict::from_text("Żółw & +").unwrap().unwrap()),
+            (2, Verdict::from_text("Second").unwrap().unwrap())
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(answer_home(&server).join(format!("tasks/{ANSWER_TASK}/questions-1.md"))).unwrap(),
+        source
+    );
+    server.finish().await;
+}
+
+#[tokio::test]
+async fn answer_rejects_incomplete_oversized_or_mismatched_daemon_replies() {
+    use agent_core::protocol::{Frame, Reply, Request, RequestId, Response as DaemonResponse};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    for kind in [
+        "closed",
+        "incomplete",
+        "oversized",
+        "wrong-id",
+        "wrong-reply",
+        "invalid",
+    ] {
+        let server = ServedAuth::start(&["alice@example.com"]).await;
+        answer_fixture(&server, ANSWER_SOURCE);
+        let listener = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
+        let daemon = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut stream).read_line(&mut line).await.unwrap();
+            let request = Request::from_line(&line).unwrap();
+            let text = match kind {
+                "closed" => String::new(),
+                "incomplete" => "{}".into(),
+                "oversized" => "x".repeat(65537),
+                "wrong-id" => Frame::Response(DaemonResponse::ok(
+                    RequestId(99),
+                    Reply::Applied {
+                        tasks: vec![ANSWER_TASK.parse().unwrap()],
+                    },
+                ))
+                .to_line()
+                .unwrap(),
+                "wrong-reply" => Frame::Response(DaemonResponse::ok(request.id, Reply::Applied { tasks: vec![] }))
+                    .to_line()
+                    .unwrap(),
+                "invalid" => "{}\n".into(),
+                _ => panic!("unknown case"),
+            };
+            stream.write_all(text.as_bytes()).await.unwrap();
+        });
+        let (status, body) = submit_answer(&server, &format!("/answer/{ANSWER_TASK}/1"), "q1=b").await;
+        daemon.await.unwrap();
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("the daemon is not running; answer with agent answer {ANSWER_TASK}")
+            ),
+            "{kind}"
+        );
+        server.finish().await;
+    }
+}
