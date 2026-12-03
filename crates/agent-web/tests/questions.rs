@@ -168,3 +168,59 @@ async fn a_recommendation_containing_only_the_option_letter_still_selects_it() -
     assert!(body.contains("value=\"b\" checked>"));
     Ok(())
 }
+
+/// The opening tag of the list on the page and in its fragment, with what makes htmx reload it on a state change.
+const LIST_TAG: &str = "<section id=\"questions-list\" hx-get=\"/fragment/questions-list\" hx-trigger=\"sse:state\" hx-swap=\"outerHTML\">";
+
+#[tokio::test]
+async fn the_questions_list_reloads_itself_on_a_state_change() -> Result<(), Box<dyn Error>> {
+    let directory = home_with_files("## 1. Split?\n\n**Verdict:**\n", "## 1. Done?\n\n**ANSWERED**\n")?;
+
+    let (status, body) = get_in(directory.path(), "/questions").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.matches(LIST_TAG).count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_list_fragment_answers_the_list_alone_with_its_reload_attributes() -> Result<(), Box<dyn Error>> {
+    let directory = home_with_files("## 1. Split?\n\n**Verdict:**\n", "## 1. Done?\n\n**ANSWERED**\n")?;
+
+    let (status, body) = get_in(directory.path(), "/fragment/questions-list").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.starts_with(LIST_TAG), "{body}");
+    assert!(body.ends_with("</section>"), "{body}");
+    assert!(!body.contains("<html"));
+    assert!(!body.contains("<h1>"));
+    assert_eq!(body.matches("<article").count(), 2);
+    assert_eq!(body.matches("<form ").count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_list_fragment_of_a_home_without_questions_says_so() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+
+    let (status, body) = get_in(directory.path(), "/fragment/questions-list").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.starts_with(LIST_TAG), "{body}");
+    assert!(body.contains("No questions are waiting for the human"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_open_answer_form_is_preserved_across_list_reloads() -> Result<(), Box<dyn Error>> {
+    let directory = home_with_files("## 1. Split?\n\n**Verdict:**\n", "## 1. Done?\n\n**ANSWERED**\n")?;
+
+    let (_, page) = get_in(directory.path(), "/questions").await?;
+    let (_, fragment) = get_in(directory.path(), "/fragment/questions-list").await?;
+
+    let slot = format!("<div id=\"answer-{OPEN_TASK}-1\" hx-preserve=\"true\"><form class=\"answer\"");
+    assert_eq!(page.matches(&slot).count(), 1);
+    assert_eq!(fragment.matches(&slot).count(), 1);
+    assert_eq!(page.matches("hx-preserve").count(), 1);
+    Ok(())
+}
