@@ -1,7 +1,7 @@
 //! The merge: reading an approved pull request, merging it in autopilot, telling the human what the team does not do by
 //! itself, and completing the items of a pull request that is merged.
 
-use super::waiting::WaitingStep;
+use super::waiting::{WaitingStep, finished_member};
 use agent_core::decide::merge_refusal::{AfterRefusal, ConflictBudget, Refusal, after_refusal};
 use agent_core::decide::merged_pull::{MergedStep, PullSeen, merged_step};
 use agent_core::history::HistoryEvent;
@@ -10,7 +10,7 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::Variables;
 use agent_core::protocol::EventKind;
 use agent_core::state::{
-    CommitId, Completion, ItemPhase, MergeConflict, PrNumber, PullRequest, RoundEnd, Run, RunEnd, RunState, Timestamp,
+    CommitId, Completion, ItemPhase, MergeConflict, PrNumber, PullRequest, RoundEnd, RunEnd, Timestamp,
 };
 use agent_core::status::RunOutcome;
 use agent_runtime::github::{
@@ -712,10 +712,6 @@ impl Owner {
         // delivery visible while a failed save can still leave the items approved.
         self.parts.state.record_activities(Timestamp::now(&self.parts.clock)?);
         self.save().await?;
-        // A member that finished on another open round while the lead's pull request was open is told DONE again: its
-        // work waited for this merge, and the lead is woken for it. The save above made the merge durable, so a failed
-        // save cannot leave the resends behind.
-        self.resend_finished_members(site.team)?;
         let announcement = Announcement::Merged {
             team: site.team.clone(),
             pr: pr.number,
@@ -735,6 +731,10 @@ impl Owner {
             now,
         );
         self.fetch_base(site.lead).await;
+        // A member that finished on another open round while the lead's pull request was open is told DONE again: its
+        // work waited for this merge, and the lead is woken for it. It comes last: a notice that cannot be built must
+        // not skip the human's announcement or the fetch of the base.
+        self.resend_finished_members(site.team)?;
         Ok(())
     }
 
@@ -769,25 +769,9 @@ impl Owner {
             else {
                 continue;
             };
-            let Some((role, member)) = team
-                .crew()
-                .roster()
-                .into_iter()
-                .find(|(_, member)| member.agent().agent_name().as_str() == assignee.as_str())
-            else {
+            let Some((role, member)) = finished_member(team, assignee) else {
                 continue;
             };
-            if !matches!(
-                member.runs().last().map(Run::state),
-                Some(RunState::Ended {
-                    end: RunEnd::Reported {
-                        outcome: RunOutcome::Done
-                    },
-                    ..
-                })
-            ) {
-                continue;
-            }
             if !members.insert(assignee) {
                 continue;
             }

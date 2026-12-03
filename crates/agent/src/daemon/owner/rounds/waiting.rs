@@ -511,7 +511,7 @@ impl Owner {
             },
             Some(ItemPhase::InProgress { assignee, .. })
                 if assignee.as_str() != lead.agent().name()
-                    && member_done(team, assignee)
+                    && finished_member(team, assignee).is_some()
                     && let Some(pr) = lead_branch_pr(team, lead) =>
             {
                 // The member finished while a pull request of the lead's branch was open: the round waits for that
@@ -540,14 +540,17 @@ impl Owner {
     }
 }
 
-/// Whether the member `assignee` of `team` ended its newest run with DONE: it finished the work of its item and waits
-/// for the lead.
-fn member_done(team: &Team, assignee: &AgentName) -> bool {
+/// The member `assignee` of `team` with its role when it ended its newest run with DONE: it finished the work of its
+/// item and waits for the lead. `None` for another member, or one whose newest run ended otherwise.
+pub(super) fn finished_member<'team>(
+    team: &'team Team,
+    assignee: &AgentName,
+) -> Option<(agent_core::kinds::Role, &'team Member)> {
     team.crew()
         .roster()
         .into_iter()
         .find(|(_, member)| member.agent().agent_name().as_str() == assignee.as_str())
-        .is_some_and(|(_, member)| {
+        .filter(|(_, member)| {
             matches!(
                 member.runs().last().map(agent_core::state::Run::state),
                 Some(agent_core::state::RunState::Ended {

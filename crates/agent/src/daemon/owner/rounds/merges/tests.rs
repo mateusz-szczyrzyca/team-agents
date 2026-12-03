@@ -292,3 +292,55 @@ async fn resend_only_open_rounds_once_per_member() {
         );
     }
 }
+
+// Rule (#555): only a member whose newest run ended DONE is told again; a run that ended otherwise, or one still going,
+// says nothing to the lead.
+#[tokio::test]
+async fn resend_skips_a_member_whose_newest_run_did_not_end_done() {
+    use crate::fixtures::{run, task, team_id, team_state};
+    use agent_core::state::NewRun;
+    use agent_core::status::TaskStatus;
+
+    for ending in [
+        Some(RunOutcome::Sleeping),
+        Some(RunOutcome::Questions),
+        Some(RunOutcome::Failed),
+        None,
+    ] {
+        let mut state = team_state();
+        let team_id = team_id(0);
+        let round: agent_core::ids::RoundId = "round-20261119-090000-one1".parse().unwrap();
+        {
+            let mut team = state.team_mut(&team_id).unwrap();
+            let item = "1.1".parse().unwrap();
+            team.open_round(round.clone(), Some(item), at(10)).unwrap();
+            team.advance_item(
+                item,
+                ItemPhase::InProgress {
+                    assignee: "claude-1".parse().unwrap(),
+                    branch: "agents/claude-1/item-1.1".parse().unwrap(),
+                },
+            )
+            .unwrap();
+            team.begin_run(
+                &task(2),
+                NewRun {
+                    id: run(2),
+                    at: at(11),
+                    session: None,
+                    rounds: vec![round.clone()],
+                },
+            )
+            .unwrap();
+            let (_, mut member) = team.find_mut(&task(2)).unwrap();
+            member.transition(TaskStatus::Running).unwrap();
+            if let Some(outcome) = ending {
+                member.end_run(at(12), RunEnd::Reported { outcome }).unwrap();
+            }
+        }
+        let daemon = Daemon::new(&state, None);
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        owner.resend_finished_members(&team_id).unwrap();
+        assert_eq!(owner.outbox.len(), 0, "newest run ended {ending:?}");
+    }
+}
