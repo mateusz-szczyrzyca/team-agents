@@ -78,6 +78,8 @@ mod plans;
 #[cfg(test)]
 mod plans_before;
 #[cfg(test)]
+mod prompts_between;
+#[cfg(test)]
 mod split_proposals;
 #[cfg(test)]
 mod wait_events;
