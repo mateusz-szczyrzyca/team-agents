@@ -533,6 +533,7 @@ fn item_number_with_no_eligible_assignee_uses_a_matching_round() {
                 });
                 if phase == "fixing" {
                     team["items"][1]["phase"]["pr"] = pr;
+                    team["items"][1]["fix_passes"] = team["items"][2]["fix_passes"].clone();
                 }
                 team["rounds"][0]["state"] = serde_json::json!({"status": "open"});
             });
