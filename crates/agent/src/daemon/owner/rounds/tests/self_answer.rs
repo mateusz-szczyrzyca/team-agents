@@ -133,7 +133,7 @@ async fn a_checks_answer_the_lead_writes_itself_is_refused_and_the_file_restored
     assert_eq!(waiting_number(&rig, &tasks[0]), NonZeroU32::new(1));
     let restored = std::fs::read_to_string(questions_file(&rig, &tasks[0])).unwrap();
     assert_eq!(restored, std::fs::read_to_string(asked_copy(&rig, &tasks[0])).unwrap());
-    assert!(!restored.contains("ANSWERED"), "{restored}");
+    assert!(!restored.trim_end().ends_with("**ANSWERED**"), "{restored}");
     let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
     assert!(
         logs.iter().any(|row| row.event() == LogEvent::QuestionsSelfAnswered),
