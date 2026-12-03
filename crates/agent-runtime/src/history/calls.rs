@@ -21,7 +21,7 @@ static METADATA: Metadata<'static> = Metadata::new(
     tracing::metadata::Kind::EVENT,
 );
 /// The tool whose process was captured.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Tool {
     /// A git command.
@@ -42,7 +42,7 @@ impl Tool {
     }
 }
 /// Whether an answer arrived and indicated success.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Outcome {
     /// Exit zero or a successful HTTP response.
@@ -101,6 +101,16 @@ pub struct CallRecord {
     /// Enclosing run, present only with a task.
     pub(super) run: Option<String>,
 }
+impl fmt::Debug for Call {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Call").finish_non_exhaustive()
+    }
+}
+impl fmt::Debug for Attempt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Attempt").finish_non_exhaustive()
+    }
+}
 impl fmt::Debug for CallRecord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CallRecord")
@@ -110,6 +120,7 @@ impl fmt::Debug for CallRecord {
 }
 /// A call insert failed without changing the wrapped process's result.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum CallWriteError {
     /// SQLite refused the row or retention query.
     #[error("cannot write outside call")]
@@ -163,7 +174,16 @@ pub(crate) fn record(attempt: Attempt, duration: Duration, result: &Result<Captu
             Some(&captured.stdout),
             Some(&captured.stderr),
         ),
-        Err(_) => (None, Outcome::Error, None, None),
+        // The caller handles the process error; the journal only classifies the attempt.
+        Err(
+            CaptureError::Spawn { .. }
+            | CaptureError::Pid(_)
+            | CaptureError::MissingPipe { .. }
+            | CaptureError::Io { .. }
+            | CaptureError::UnknownExit(_)
+            | CaptureError::Timeout { .. }
+            | CaptureError::Signal(_),
+        ) => (None, Outcome::Error, None, None),
     };
     let output = |stream: Option<&crate::process::Stream>| {
         stream.map_or_else(
@@ -198,7 +218,7 @@ pub(crate) fn record(attempt: Attempt, duration: Duration, result: &Result<Captu
     match serde_json::to_string(&call) {
         Ok(json) => {
             let fields = METADATA.fields();
-            for field in fields.iter() {
+            for field in fields {
                 let values = [(&field, Some(&json as &dyn tracing::field::Value))];
                 tracing::Event::dispatch(&METADATA, &fields.value_set(&values));
             }
@@ -208,6 +228,7 @@ pub(crate) fn record(attempt: Attempt, duration: Duration, result: &Result<Captu
 }
 impl Call {
     /// Redacts before cutting so a credential crossing the cut cannot leave a partial value.
+    /// Returns false when a replacement still contains a configured credential.
     pub(super) fn sanitize(&mut self, redactor: &super::redact::Redactor, limit: u32) -> bool {
         let text = |value: &str| redactor.text(&hide_user_info(value));
         self.operation = text(&self.operation);
@@ -229,7 +250,14 @@ impl Call {
                 .collect();
             *bytes = String::from_utf8_lossy(&prefix).into_owned().into_bytes();
         }
-        true
+        let safe = |value: &str| !redactor.contains(value);
+        safe(self.tool.as_str())
+            && safe(self.outcome.as_str())
+            && safe(&self.operation)
+            && self.args.iter().all(|arg| safe(arg))
+            && self.dir.as_deref().is_none_or(safe)
+            && safe(&String::from_utf8_lossy(&self.stdout))
+            && safe(&String::from_utf8_lossy(&self.stderr))
     }
 }
 /// Hides the last `@`-delimited user-info in each URL authority, before path, query or fragment.

@@ -324,7 +324,12 @@ impl HistoryLayer {
                 return;
             }
         };
-        call.sanitize(&state.redactor, state.call_output_bytes);
+        if !call.sanitize(&state.redactor, state.call_output_bytes) {
+            // As with daemon logs, unsafe replacements fail closed without printing the payload.
+            drop(state);
+            self.write_plain_stderr("outside call omitted: redaction cannot safely replace a credential");
+            return;
+        }
         let text = |value: &str| state.redactor.text(&super::calls::hide_user_info(value));
         let task = scope.task.map(|task| text(task.as_str()));
         let run = if task.is_some() {
@@ -332,11 +337,22 @@ impl HistoryLayer {
         } else {
             None
         };
+        let team = scope.team.map(|team| text(team.as_str()));
+        if team
+            .iter()
+            .chain(task.iter())
+            .chain(run.iter())
+            .any(|scope| state.redactor.contains(scope))
+        {
+            drop(state);
+            self.write_plain_stderr("outside call omitted: scope cannot be safely redacted");
+            return;
+        }
         let history = history.clone();
         let record = super::calls::CallRecord {
             at,
             call,
-            team: scope.team.map(|team| text(team.as_str())),
+            team,
             task,
             run,
         };

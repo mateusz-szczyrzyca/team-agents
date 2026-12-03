@@ -1002,6 +1002,20 @@ impl History {
     }
 }
 
+/// A journal failure must not stop daemon work; report it without exposing payloads.
+fn write_call(store: &mut impl Store, record: &super::CallRecord, shared: &Shared) {
+    if let Err(error) = store.write_call(record) {
+        shared.report_log(Cause::Write(super::WriteKind::Other), || error_chain(&error));
+    }
+}
+
+/// Cleanup failures leave subsequent writer jobs available.
+fn retain_calls(store: &mut impl Store, before: agent_core::state::Timestamp, shared: &Shared) {
+    if let Err(error) = store.retain_calls(before) {
+        shared.report(Cause::Retention, || error_chain(&error));
+    }
+}
+
 /// The body of the writer thread: takes what is queued, a batch at a time, and writes it until it is told to stop or every
 /// handle is gone.
 fn write_jobs(mut store: impl Store, jobs: &Receiver<Job>, shared: &Shared) {
@@ -1010,23 +1024,13 @@ fn write_jobs(mut store: impl Store, jobs: &Receiver<Job>, shared: &Shared) {
         let Ok(first) = jobs.recv() else {
             return;
         };
-        let mut batch: Vec<Record> = Vec::new();
-        let mut log_batch: Vec<LogRecord> = Vec::new();
+        let (mut batch, mut log_batch) = (Vec::new(), Vec::new());
         let mut flushes: Vec<FlushAnswer> = Vec::new();
         let mut next = Some(first);
         while let Some(job) = next.take() {
             match job {
-                Job::Call(record) => {
-                    if let Err(error) = store.write_call(&record) {
-                        // Call journal failures must not stop daemon work; report without exposing payloads.
-                        shared.report_log(Cause::Write(super::WriteKind::Other), || error_chain(&error));
-                    }
-                }
-                Job::RetainCalls(before) => {
-                    if let Err(error) = store.retain_calls(before) {
-                        shared.report(Cause::Retention, || error_chain(&error));
-                    }
-                }
+                Job::Call(record) => write_call(&mut store, &record, shared),
+                Job::RetainCalls(before) => retain_calls(&mut store, before, shared),
                 Job::Record(mut record) => {
                     if locked(&shared.redactor).record(&mut record) {
                         batch.push(record);
