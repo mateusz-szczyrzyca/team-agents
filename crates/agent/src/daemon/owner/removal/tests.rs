@@ -1212,7 +1212,7 @@ async fn a_team_without_worktrees_or_branches_is_removed_without_a_bundle() {
         .expect("branches that are gone need no worktree");
 
     assert_eq!(removal.bundle, None);
-    assert!(removal.bundled.is_empty());
+    assert_eq!(removal.bundled, Vec::<BranchName>::new());
     assert!(!daemon.home.removed_bundle(&team_id(0)).exists());
     for number in [1, 2] {
         assert!(!daemon.home.task_dir(&task(number)).exists());
