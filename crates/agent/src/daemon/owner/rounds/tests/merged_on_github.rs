@@ -504,11 +504,7 @@ fn count_done(rig: &Rig, item: &str) -> usize {
     let needle = format!("reported DONE on item {item}");
     bus_messages(rig)
         .iter()
-        .filter(|message| {
-            message["text"]
-                .as_str()
-                .is_some_and(|text| text.contains(&needle))
-        })
+        .filter(|message| message["text"].as_str().is_some_and(|text| text.contains(&needle)))
         .count()
 }
 
@@ -533,7 +529,12 @@ async fn a_member_done_while_the_lead_pr_is_open_is_told_again_when_the_pr_merge
     std::fs::write(scripts.join("lead-b.sh"), LEAD_B).unwrap();
     rig.start().await;
     let (_, tasks) = rig
-        .run(&["inv-lead", "claude-1"], PARALLEL, MergeMode::Autopilot, Some("inv-lead"))
+        .run(
+            &["inv-lead", "claude-1"],
+            PARALLEL,
+            MergeMode::Autopilot,
+            Some("inv-lead"),
+        )
         .await;
 
     // A (1.1) is open, and the member finished item 2.1 after it: B waits for A to merge, and nothing is resent yet.
@@ -597,20 +598,18 @@ git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false com
     // A (1.1) is open; both members finished their later items, and nothing is resent yet.
     rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
         .await;
-    rig.wait_for(
-        "both members to report DONE",
-        || count_done(&rig, "2.1") == 1 && count_done(&rig, "3.1") == 1,
-    )
+    rig.wait_for("both members to report DONE", || {
+        count_done(&rig, "2.1") == 1 && count_done(&rig, "3.1") == 1
+    })
     .await;
     assert_eq!(count_done(&rig, "2.1"), 1, "no resend while the pull request is open");
     assert_eq!(count_done(&rig, "3.1"), 1, "no resend while the pull request is open");
 
     // The human merges A on GitHub: both members are told DONE again, and the lead is woken once.
     rig.github.merged_by_a_human(1);
-    rig.wait_for(
-        "the resends of the DONE notices",
-        || count_done(&rig, "2.1") == 2 && count_done(&rig, "3.1") == 2,
-    )
+    rig.wait_for("the resends of the DONE notices", || {
+        count_done(&rig, "2.1") == 2 && count_done(&rig, "3.1") == 2
+    })
     .await;
     rig.wait_for("the lead's run after the merge", || rig.runs(&tasks[0]) == 4)
         .await;
@@ -637,7 +636,12 @@ async fn a_member_whose_newest_run_did_not_end_done_is_not_told_again_when_the_p
     std::fs::write(scripts.join("lead-a.sh"), LEAD_A).unwrap();
     rig.start().await;
     let (_, tasks) = rig
-        .run(&["inv-lead", "claude-1"], PARALLEL, MergeMode::Autopilot, Some("inv-lead"))
+        .run(
+            &["inv-lead", "claude-1"],
+            PARALLEL,
+            MergeMode::Autopilot,
+            Some("inv-lead"),
+        )
         .await;
 
     // A (1.1) is open, and the member's run on item 2.1 ended without DONE.
