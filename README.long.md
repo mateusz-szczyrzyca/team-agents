@@ -594,7 +594,8 @@ reviewers, with each person’s first unfinished task plan step when available. 
 worktree `.agent/plan.md`; missing, unreadable or invalid plans leave that cell empty. The item table shows every item
 of the task list with its status, description and pull request (`PR #<n>`), and its rounds with
 their state and their pull request: the one that delivers the round, or the one its item carries (`PR #<n>`, or
-`local only` when it has none). A pull request links to `https://github.com/<owner>/<repo>/pull/<n>` when the origin of
+`local only` when it has none). An item’s number links to the task working on it, or to its newest round.
+A pull request links to `https://github.com/<owner>/<repo>/pull/<n>` when the origin of
 the lead's worktree is a GitHub repository (otherwise it is plain text), and `(draft)` follows it when the history says
 it was opened as a draft. An unknown team ID is 404. The pages only read `state.json`, the origin of the worktree,
 `history.db` and task plans; they never lock them.
