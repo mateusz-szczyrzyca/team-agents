@@ -229,12 +229,12 @@ pub(crate) fn task_markup(
         history.newest.as_ref().and_then(run_start_of),
         now,
     );
+    log_fold(&mut html, task);
     if let Some(plan) = plan {
         plan_steps(&mut html, plan);
     }
     questions(&mut html, found.member, zone, now);
     actions(&mut html, &history.page, task, zone, now);
-    log_fold(&mut html, task);
     Some(html.finish())
 }
 
