@@ -446,7 +446,7 @@ and its status. A parsed unanswered file offers its options with the recommended
 answer text and a Submit answer button (Submit answers for several questions). Only an allowed Tailscale login
 may submit; answers go through the daemon socket. An accepted answer replaces the form with `Answered by <login> at
 <time>.`; a refusal — no answer chosen or typed for a question (422), a file already answered or unknown (409), no
-daemon (503), a login that may not answer (403), or the daemon's own refusal — is shown in red above the button, and
+daemon (503), a login that may not answer (403), or the daemon's own refusal — is shown above the button, and
 the form keeps what was chosen and typed. The source stays below the form in closed Questions file
 details. An unparseable file keeps its preformatted view and an `agent answer <task>` hint; answered files have
 closed source details. A file is answered when its last line is the `**ANSWERED**` marker the daemon reads; a file that cannot be read or
