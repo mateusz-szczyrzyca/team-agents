@@ -476,6 +476,33 @@ async function main() {
             const targetPath = href.slice(0, -'#items'.length);
             await until(() => evaluate(`location.pathname === ${JSON.stringify(targetPath)} && location.hash === '#items' && document.readyState === 'complete' && Boolean(document.querySelector('table#items'))`));
         });
+        await check('task-about-above-facts', async () => {
+            try {
+                for (const scheme of ['light', 'dark']) {
+                    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+                    await navigate('/task/task-20261111-193001-k3x9');
+                    const shown = await evaluate(`(() => {
+                        const desc = document.querySelector('#about .short-desc');
+                        const fact = document.querySelector('#task-facts dt');
+                        if (!desc || !fact) return null;
+                        const box = desc.getBoundingClientRect();
+                        return {
+                            text: desc.textContent.trim(),
+                            above: box.bottom <= fact.getBoundingClientRect().top,
+                            visible: box.width > 0 && box.height > 0,
+                            colour: getComputedStyle(desc).color,
+                            background: getComputedStyle(document.body).backgroundColor,
+                        };
+                    })()`);
+                    assert(shown, `${scheme}: the task page has no short description or no facts`);
+                    assert(shown.text.length > 0 && shown.visible, `${scheme}: the short description is empty or hidden`);
+                    assert(shown.above, `${scheme}: the short description is not above the facts`);
+                    assert(shown.colour !== shown.background, `${scheme}: the short description has the colour of the page ${shown.colour}`);
+                }
+            } finally {
+                await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+            }
+        });
         // The live checks need the vendored scripts back: the block above ends with this call.
         await send('Network.setBlockedURLs', { urls: [] });
         await check('live-dot-green', async () => {

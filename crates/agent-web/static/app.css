@@ -177,6 +177,12 @@ code.command {
 }
 #current-actions [data-last] { background: var(--background); border-radius: .25rem; padding: 0 .25rem; }
 
+/* What a task is: the lines of a paragraph of its brief are kept as written, and a long line wraps. */
+#about p {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+#about .short-desc { font-size: 1.1rem; }
 /* The diff page: a patch is code, each line keeps its width, and the box scrolls instead of the page. */
 #diff, #diff-stat {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

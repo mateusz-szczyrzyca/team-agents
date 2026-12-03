@@ -602,7 +602,9 @@ it was opened as a draft. An unknown team ID is 404. The pages only read `state.
 activity is the time the output of the task's runs last changed, read from their output files; `none` is a task whose
 runs wrote no output yet, and `unknown` one whose output cannot be read (the page then names no path). Active
 tasks come first (running, asking, waiting, paused), then the rest; inside each group the newest activity comes first.
-`/task/<id>` shows one task: its agent, account, team, round, worktree, branch, shift and session, its whole plan with
+`/task/<id>` opens with what the task is (`id="about"`): its short description in bold (the `Short desc:` line of its task list,
+or one derived from the brief), the part of the brief before its first `#` heading with a paragraph for each block of
+lines and `code` for the text between backticks, and the whole task list in a folded "Whole task list". It then shows its agent, account, team, round, worktree, branch, shift and session, its whole plan with
 the state of each step (the first unfinished one is marked `aria-current`), its questions files and its run records
 (`id="actions"`), newest first, one hundred a page. The older runs are on the next page, `/task/<id>?before=<seq>`;
 a `before` that is not a sequence number is answered with 400. Each prompt is folded in a details element. An unknown
