@@ -39,3 +39,15 @@ fn a_secret_in_the_replacement_marker_rejects_the_call() {
     let mut record = call(b"RED".to_vec());
     assert!(!record.sanitize(&redactor, 4096));
 }
+
+#[test]
+fn wire_metadata_does_not_encode_output_byte_arrays() {
+    let original = call((0..=u8::MAX).collect());
+    let json = serde_json::to_value(&original).unwrap();
+    assert_eq!(json.get("stdout"), None);
+    assert_eq!(json.get("stderr"), None);
+    let decoded: Call = serde_json::from_value(json).unwrap();
+    assert_eq!(decoded.stdout_bytes, 256);
+    assert_eq!(decoded.stdout, Vec::<u8>::new());
+    assert_eq!(decoded.stderr, Vec::<u8>::new());
+}
