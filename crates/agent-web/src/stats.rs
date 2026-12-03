@@ -107,18 +107,22 @@ impl SizeCache {
         };
         let to = midnight(today.next_day().ok_or(Error::Range)?, zone)?;
         let rows = load(from, to)?;
-        let mut days = (*self.days).clone();
-        if let Some(day) = replace_from {
-            days.retain(|date, _| *date < day);
-        }
+        // The reread days are built aside, so a failure leaves the snapshot as it was.
+        let mut fresh = Daily::new();
         for row in rows {
-            days.entry(local(row.at, zone)?.date())
+            fresh
+                .entry(local(row.at, zone)?.date())
                 .or_default()
                 .entry((row.role, row.cli))
                 .or_default()
                 .add(row.role, row.cli, &row.prompt);
         }
-        self.days = Arc::new(days);
+        // Copies the closed days only while a render still holds the previous snapshot.
+        let days = Arc::make_mut(&mut self.days);
+        if let Some(day) = replace_from {
+            days.retain(|date, _| *date < day);
+        }
+        days.extend(fresh);
         self.refreshed = Some(now);
         Ok(Arc::clone(&self.days))
     }
