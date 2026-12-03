@@ -3,6 +3,7 @@
 use super::rig::{ONE, PARALLEL, Rig, investigator, normal};
 use agent_core::config::Secrets;
 use agent_core::log::{LogEvent, LogLevel};
+use agent_core::protocol::{Client, Command, Reply, StatusRequest};
 use agent_core::state::{Completion, ItemPhase, MergeMode, RoundEnd};
 use agent_core::status::TaskStatus;
 use agent_runtime::history::{HistoryLayer, Reader};
@@ -467,6 +468,53 @@ for other in $(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/*
 done
 "#;
 
+/// Holds the first lead run after the test requests the merge, so its running state is observable.
+fn hold_post_merge_lead(rig: &Rig) {
+    let script = r"set -eu
+if [ ! -f 'HOME_DIR/merge-requested' ]; then
+  exit 0
+fi
+: > 'HOME_DIR/lead-started-after-merge'
+for attempt in $(seq 1 3600); do
+  if [ -f 'HOME_DIR/release-lead' ]; then
+    break
+  fi
+  sleep 0.05
+done
+test -f 'HOME_DIR/release-lead'
+"
+    .replace("HOME_DIR", &rig.home.root().display().to_string());
+    std::fs::write(
+        rig.home.root().join("fake-scripts/lead-b.sh"),
+        format!("{script}{LEAD_B}"),
+    )
+    .unwrap();
+}
+
+/// Measures the merge wake from a settled lead rather than assuming how earlier messages were combined.
+async fn assert_one_post_merge_lead_run(rig: &Rig, task: &agent_core::ids::TaskId) {
+    // Status replies arrive between daemon turns; let the earlier DONE messages reach the sleeping lead first.
+    for _ in 0..3 {
+        let reply = crate::client::Connection::connect(&rig.home.socket_file())
+            .await
+            .unwrap()
+            .request(Client::Cli, Command::Status(StatusRequest { target: None }))
+            .await
+            .unwrap();
+        assert!(matches!(reply, Reply::Teams { .. }), "{reply:?}");
+    }
+    rig.status_is(task, TaskStatus::Waiting).await;
+    let before = rig.runs(task);
+    std::fs::write(rig.home.root().join("merge-requested"), "").unwrap();
+    rig.github.merged_by_a_human(1);
+    rig.wait_for("the lead to start after the merge", || {
+        rig.home.root().join("lead-started-after-merge").exists()
+    })
+    .await;
+    rig.status_is(task, TaskStatus::Running).await;
+    assert_eq!(rig.runs(task), before + 1, "the merge wakes the lead exactly once");
+}
+
 /// A list whose later items are in features of their own, so that two members finish them while the pull request of the
 /// first feature is open.
 const LATER_FEATURES: &str = "\
@@ -514,7 +562,7 @@ fn count_done(rig: &Rig, item: &str) -> usize {
 async fn a_member_done_while_the_lead_pr_is_open_is_told_again_when_the_pr_merges() {
     let mut rig = Rig::new(
         &[
-            investigator("inv-lead", "sleep,script:lead-a,sleep,script:lead-b"),
+            investigator("inv-lead", "sleep,script:lead-a,script:lead-b"),
             normal("claude-1", "commit-clean"),
             investigator("inv-r1", "sleep"),
             investigator("inv-r2", "sleep"),
@@ -526,7 +574,7 @@ async fn a_member_done_while_the_lead_pr_is_open_is_told_again_when_the_pr_merge
     let scripts = rig.home.root().join("fake-scripts");
     std::fs::create_dir_all(&scripts).unwrap();
     std::fs::write(scripts.join("lead-a.sh"), LEAD_A).unwrap();
-    std::fs::write(scripts.join("lead-b.sh"), LEAD_B).unwrap();
+    hold_post_merge_lead(&rig);
     rig.start().await;
     let (_, tasks) = rig
         .run(
@@ -545,10 +593,8 @@ async fn a_member_done_while_the_lead_pr_is_open_is_told_again_when_the_pr_merge
     assert_eq!(count_done(&rig, "2.1"), 1, "no resend while the pull request is open");
 
     // The human merges A on GitHub: the member of B is told DONE again, and the lead is woken for B.
-    rig.github.merged_by_a_human(1);
+    assert_one_post_merge_lead_run(&rig, &tasks[0]).await;
     rig.wait_for("the resend of the DONE notice", || count_done(&rig, "2.1") == 2)
-        .await;
-    rig.wait_for("the lead's run after the merge", || rig.runs(&tasks[0]) == 4)
         .await;
     rig.stop().await.unwrap();
 }
@@ -559,7 +605,7 @@ async fn a_member_done_while_the_lead_pr_is_open_is_told_again_when_the_pr_merge
 async fn two_members_done_while_the_lead_pr_is_open_are_both_told_again_and_wake_the_lead_once() {
     let mut rig = Rig::new(
         &[
-            investigator("inv-lead", "sleep,script:lead-a,sleep,script:lead-b"),
+            investigator("inv-lead", "sleep,script:lead-a,script:lead-b"),
             normal("claude-1", "commit-clean"),
             normal("claude-2", "script:wait-then-work"),
             investigator("inv-r1", "sleep"),
@@ -572,7 +618,7 @@ async fn two_members_done_while_the_lead_pr_is_open_are_both_told_again_and_wake
     let scripts = rig.home.root().join("fake-scripts");
     std::fs::create_dir_all(&scripts).unwrap();
     std::fs::write(scripts.join("lead-a.sh"), LEAD_A).unwrap();
-    std::fs::write(scripts.join("lead-b.sh"), LEAD_B).unwrap();
+    hold_post_merge_lead(&rig);
     // The member of 2.1 works only once A is published: the script reads the saved state.
     let wait_then_work = r#"set -eu
 state="STATE_FILE"
@@ -606,13 +652,11 @@ git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false com
     assert_eq!(count_done(&rig, "3.1"), 1, "no resend while the pull request is open");
 
     // The human merges A on GitHub: both members are told DONE again, and the lead is woken once.
-    rig.github.merged_by_a_human(1);
+    assert_one_post_merge_lead_run(&rig, &tasks[0]).await;
     rig.wait_for("the resends of the DONE notices", || {
         count_done(&rig, "2.1") == 2 && count_done(&rig, "3.1") == 2
     })
     .await;
-    rig.wait_for("the lead's run after the merge", || rig.runs(&tasks[0]) == 4)
-        .await;
     rig.stop().await.unwrap();
 }
 
