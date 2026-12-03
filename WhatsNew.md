@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.213.0 — 03.12.2026 — PR #PRNUM
+## agent 0.213.0 — 03.12.2026 — PR #540
 
 ### Bug fixes
 - [agent] `agent remove` and the removal of idle teams no longer refuse a finished team whose worktrees the cleanup after a merge has already deleted ("no worktree survives to reach its local branches"): its branches are reached through another worktree of the same repository, bundled when unmerged and deleted, and the team leaves `agent status` and the dashboard.
