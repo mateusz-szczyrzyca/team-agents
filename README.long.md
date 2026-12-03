@@ -1635,7 +1635,10 @@ reviewer is replaced. A reviewer that is quiet for another reason is replaced af
 
 A merge GitHub refuses because the pull request conflicts with its base does not reach you at once: the lead of the round
 is sent to merge the base into its branch (at most `[merge] conflict_passes` times per round, default 3). Its change is
-gated and pushed, and the merge is tried again; a change to files the task does not allow is reviewed again first. When
+gated and pushed, and the merge is tried again; a change to files the task does not allow is reviewed again first. The
+lead's tip goes in when it contains the head that was approved: a tip that only misses a newer `main` — the lead merged
+the base, and the base moved again afterwards — is pushed and the merge is tried again without a question, and you are
+asked only when the tip is the approved head itself or does not contain it any more. When
 the passes are used up, the daemon asks an investigator once for that item and pull request head. A completed answer
 gives the lead one extra pass with the proposed resolution. If the request or that pass fails, the lead asks you once
 in its questions file. A new head may receive a new investigation. Set `[merge] investigator_pass = false` to keep
