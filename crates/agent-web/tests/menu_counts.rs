@@ -302,3 +302,48 @@ async fn every_detail_page_shows_the_six_count_badges_of_the_state() -> Result<(
     task.await??;
     Ok(())
 }
+
+/// Expected markup for the badge of a count that cannot be known because the state cannot be read.
+fn unknown_badge(page: &str) -> String {
+    format!(
+        "<span class=\"count-badge\" id=\"count-{page}\" data-count=\"unknown\" title=\"the state cannot be read\" hx-get=\"/fragment/count/{page}\" hx-trigger=\"load, sse:state\" hx-swap=\"outerHTML\">?</span>"
+    )
+}
+
+#[tokio::test]
+async fn an_unreadable_state_shows_unknown_state_counts_and_still_counts_the_instances() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    std::fs::write(directory.path().join("agents.toml"), CONFIG)?;
+    std::fs::write(directory.path().join("state.json"), "{ this is not a state")?;
+    let (address, stop, task) = serve(directory.path()).await?;
+
+    let response = reqwest::get(format!("http://{address}/instances")).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.text().await?;
+    for page in ["teams", "tasks", "rounds", "models", "worktrees"] {
+        let badge = unknown_badge(page);
+        assert!(body.contains(&badge), "missing unknown badge {badge}\nbody: {body}");
+        assert!(
+            !body.contains(&expected_badge(page, 0)),
+            "{page} shown as zero although the state cannot be read\nbody: {body}"
+        );
+    }
+    let instances = expected_badge("instances", 1);
+    assert!(
+        body.contains(&instances),
+        "missing instances badge {instances}\nbody: {body}"
+    );
+
+    for page in ["teams", "tasks", "rounds", "models", "worktrees"] {
+        let response = reqwest::get(format!("http://{address}/fragment/count/{page}")).await?;
+        assert_eq!(response.status(), StatusCode::OK, "fragment {page}");
+        assert_eq!(response.text().await?, unknown_badge(page));
+    }
+    let response = reqwest::get(format!("http://{address}/fragment/count/instances")).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.text().await?, expected_badge("instances", 1));
+
+    stop.send(()).map_err(|()| "the server stopped early")?;
+    task.await??;
+    Ok(())
+}
