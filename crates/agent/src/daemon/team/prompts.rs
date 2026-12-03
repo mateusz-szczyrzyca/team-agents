@@ -5,7 +5,7 @@ use agent_core::kinds::Role;
 use agent_core::prompt::{PromptError, TeamPrompt, Variables, VariablesError};
 use agent_core::state::Team;
 use agent_runtime::agentbus::DelegationRequest;
-use agent_runtime::run::compose::{ComposeError, PromptTexts, numbered_item_sections};
+use agent_runtime::run::compose::{ComposeError, PlanStart, PromptTexts, numbered_item_sections};
 use agent_runtime::team_prompts::{RenderTeamTextError, TeamPrompts};
 
 /// Why a team's task starts a run now.
@@ -108,6 +108,21 @@ pub(in crate::daemon) fn shape(
     run: &TeamRun<'_>,
     composed: String,
 ) -> Result<String, TeamPromptError> {
+    shape_for_plan(texts, harness, run, composed, PlanStart::Continued)
+}
+
+/// The prompt of `run` as [`shape`] makes it, whose `plan` is [`PlanStart::Closed`] when the run starts another item.
+///
+/// # Errors
+/// [`TeamPromptError`].
+pub(in crate::daemon) fn shape_for_plan(
+    texts: &TeamPrompts,
+    harness: &PromptTexts<'_>,
+    run: &TeamRun<'_>,
+    composed: String,
+    plan: PlanStart,
+) -> Result<String, TeamPromptError> {
+    let _ = plan;
     if !matches!(run.role, Role::Coordinator | Role::Member | Role::Worker) {
         return Ok(composed);
     }

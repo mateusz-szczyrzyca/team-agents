@@ -485,3 +485,53 @@ async fn team_replace_roster_names_the_current_coordinator_and_member() {
         "{prompt}"
     );
 }
+
+/// What a member that starts another item is told.
+const NEW_PLAN: &str = "The plan of your previous item is closed; the harness keeps it. Write `.agent/plan.md` anew for item 1.2: your step IDs start where you start them.";
+
+/// The prompt of member task 2 resumed and given item 1.2, whose plan is `plan`.
+fn assigned_with_plan(texts: &Texts, plan: PlanStart) -> String {
+    let team = crew_of(CHAIN, 1, 0);
+    let (role, _) = team.find(&task_id(2)).unwrap();
+    let work = branch("agents/claude-1/task-20261111-153002-k3x9-1.1");
+    let base = branch("main");
+    shape_for_plan(
+        &texts.team,
+        &PromptTexts {
+            harness: &texts.harness,
+            rules: &texts.rules,
+        },
+        &TeamRun {
+            team: &team,
+            role,
+            branch: &work,
+            base: &base,
+            why: Some(&Why::Assigned("1.2".parse().unwrap())),
+            new_session: false,
+        },
+        String::new(),
+        plan,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_first_run_of_another_item_is_told_to_write_a_new_plan() {
+    let texts = texts().await;
+
+    let prompt = assigned_with_plan(&texts, PlanStart::Closed);
+
+    let item = prompt.find("## Your item: 1.2 — Two").expect("the item");
+    let told = prompt.find(NEW_PLAN).expect("the new plan section");
+    assert!(item < told, "{prompt}");
+}
+
+#[tokio::test]
+async fn a_fix_pass_is_not_told_to_write_a_new_plan() {
+    let texts = texts().await;
+
+    let prompt = assigned_with_plan(&texts, PlanStart::Continued);
+
+    assert!(prompt.contains("## Your item: 1.2 — Two"), "{prompt}");
+    assert!(!prompt.contains("The plan of your previous item"), "{prompt}");
+}
