@@ -169,3 +169,35 @@ async fn a_lead_sent_back_for_a_fix_without_a_commit_may_explain_instead_and_the
     assert_eq!(rig.runs(&tasks[0]), 3);
     assert!(!rig.home.questions_file(&tasks[0], std::num::NonZeroU32::MIN).exists());
 }
+
+#[tokio::test]
+async fn a_lead_held_for_the_human_after_its_send_backs_keeps_the_answer_of_its_pass_taken() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,fix-done"),
+            investigator("inv-r1", CHANGES),
+            investigator("inv-r2", APPROVE),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.notification_with("FIXED needs a commit").await;
+    rig.stop().await.unwrap();
+
+    let state = rig.state();
+    let answered = state
+        .team(&team)
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap()
+        .findings()
+        .unwrap()
+        .disputes()
+        .unwrap()
+        .answered_pass;
+    assert_eq!(rig.runs(&tasks[0]), 5);
+    assert_ne!(answered, 0, "a lead with no run left to read a new answer must not be asked for one");
+}
