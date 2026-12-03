@@ -1761,7 +1761,11 @@ the harness returns it to the lead to commit the fix and run `agent gate`. The s
 gate record that still belongs to another commit after the harness has finished its own gate. Three automatic
 handover corrections are allowed; exhaustion sends one notice naming the round and `agent say <task> <instructions>`.
 An unchanged tip can still enter verification when every blocker is explained or closed by a second opinion.
-Legacy unanswered blockers require a committed fix too.
+Legacy unanswered blockers require a committed fix too. While the lead is sent back this way, its next run may
+answer the same fix pass again: `FINDING 3: EXPLAINED — why the deviation is right` replaces the earlier `FIXED` of
+that finding, and a repeated `FIXED` is accepted (after it the tip must carry a commit). A lead that is held for
+you instead of being sent back has no run to read a new answer, and a pass whose first answer was accepted with a
+commit does not read a second one.
 
 The first run of the lead after a verdict with findings gets the full text of every open finding, with its number, its
 reviewer and its level. Before each fix run the harness writes the findings to
