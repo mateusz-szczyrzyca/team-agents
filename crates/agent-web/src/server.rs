@@ -232,6 +232,7 @@ fn router_with_auth(
     let worktree_sizes = Arc::new(worktrees::SizeCache::default());
     let host_fragment = Arc::clone(&host);
     let info_cache = Arc::new(info::Cache::sharing(Arc::clone(&worktree_sizes)));
+    let task_sizes = Arc::clone(&worktree_sizes);
     let answer_home = home.clone();
     Router::new()
         .route("/", get(move |State(home): State<Home>| current_teams_page(home, zone)))
@@ -276,7 +277,12 @@ fn router_with_auth(
             get(|State(home): State<Home>, RawQuery(query): RawQuery| demon_logs_route(home, query, true)),
         )
         .route("/tasks", get(tasks_route))
-        .route("/task/{id}", get(task_route))
+        .route(
+            "/task/{id}",
+            get(move |State(home): State<Home>, Path(id): Path<String>, RawQuery(query): RawQuery| {
+                task_route(home, Arc::clone(&task_sizes), id, query)
+            }),
+        )
         .route(
             "/worktrees",
             get(move |State(home): State<Home>| worktrees_route(home, Arc::clone(&worktree_sizes))),
@@ -510,7 +516,7 @@ async fn tasks_route(State(home): State<Home>) -> Response {
 }
 
 /// One task of the state of `home` with its run records from the page `?before=<seq>`; 404 for an unknown task.
-async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(query): RawQuery) -> Response {
+async fn task_route(home: Home, sizes: Arc<worktrees::SizeCache>, id: String, query: Option<String>) -> Response {
     let Ok(id) = TaskId::from_str(&id) else {
         return not_found();
     };
@@ -547,6 +553,8 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
         }
         _ => None,
     };
+    // Read after the last await: the measurement of the worktree starts here and the answer is the cache's.
+    let worktree = tasks::worktree_size(&sizes, &history, std::time::Instant::now());
     match tasks::task_markup(
         &state,
         &id,
@@ -554,7 +562,10 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
         page_clock(),
         &history,
         plan.as_ref(),
-        github_link.as_deref(),
+        tasks::WorktreeFacts {
+            github_link: github_link.as_deref(),
+            size: &worktree,
+        },
     ) {
         Some(body) => page_response(StatusCode::OK, &counts, |html| {
             html.trusted(&body);

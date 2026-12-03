@@ -605,9 +605,9 @@ runs wrote no output yet, and `unknown` one whose output cannot be read (the pag
 tasks come first (running, asking, waiting, paused), then the rest; inside each group the newest activity comes first.
 `/task/<id>` opens with what the task is (`id="about"`): its short description in bold (the `Short desc:` line of its task list,
 or one derived from the brief), the part of the brief before its first `#` heading with a paragraph for each block of
-lines and `code` for the text between backticks, and the whole task list in a folded "Whole task list". It then shows its agent, account, team, round, worktree, branch, shift and session, its whole plan with
+lines and `code` for the text between backticks, and the whole task list in a folded "Whole task list". It then shows its agent, account, team, round, worktree, branch (with a `diff to main` link to `/diff/<id>` when the worktree is on disk, and an `on GitHub` link to the comparison when origin has the branch), worktree size, shift and session, its whole plan with
 the state of each step (the first unfinished one is marked `aria-current`), its questions files and its run records
-(`id="actions"`), newest first, one hundred a page. The older runs are on the next page, `/task/<id>?before=<seq>`;
+(`id="actions"`), newest first, one hundred a page. The worktree size is the size of the worktree of the newest run, measured in the background as on the worktrees page: `(measuring…)` until the first measurement is done, `(not on disk)` when the directory is gone, `none` for a task that has not run. The older runs are on the next page, `/task/<id>?before=<seq>`;
 a `before` that is not a sequence number is answered with 400. Each prompt is folded in a details element. An unknown
 task ID is 404. The pages read `state.json`, the worktree plan and `history.db` (the task's own run records only); they
 never lock them.
