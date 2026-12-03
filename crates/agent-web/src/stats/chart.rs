@@ -80,12 +80,15 @@ fn scale(maximum: u64) -> u128 {
 fn y(value: u128, top: u128) -> u128 {
     230_u128.saturating_sub(value.saturating_mul(210) / top.max(1))
 }
-/// Thousands use a compact suffix on the axis only.
+/// Thousands use a compact suffix on the axis only, with one decimal for a step of 500 (`1.5k`).
 fn tick(value: u128) -> String {
-    if value >= 1000 && value.is_multiple_of(1000) {
-        format!("{}k", value / 1000)
-    } else {
+    let (thousands, rest) = (value / 1000, value % 1000);
+    if thousands == 0 || !rest.is_multiple_of(100) {
         value.to_string()
+    } else if rest == 0 {
+        format!("{thousands}k")
+    } else {
+        format!("{thousands}.{}k", rest / 100)
     }
 }
 /// Attributes shared by table cells and hoverable points, kept in semantic order.
