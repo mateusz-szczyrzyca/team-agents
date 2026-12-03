@@ -201,6 +201,8 @@ pub enum LogEvent {
     SerenaReminded,
     /// The checks before a review send a round back to its team, ask the human, or take the human's answer.
     ChecksDecided,
+    /// A step check was refused by the busy test lock and will be run again after a wait.
+    PlanCheckLockBusy,
     /// The reviews of a pull request are asked for.
     ReviewsRequested,
     /// A reviewer's report comes when no review waits for it: it is kept or left out, and changes nothing.
@@ -397,6 +399,7 @@ impl LogEvent {
             | Self::RunOutsideRound
             | Self::SerenaReminded
             | Self::ChecksDecided
+            | Self::PlanCheckLockBusy
             | Self::GithubStepResumed
             | Self::ReviewsRequested
             | Self::ReviewReportLate
