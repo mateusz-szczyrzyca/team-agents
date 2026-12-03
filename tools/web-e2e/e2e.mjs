@@ -292,6 +292,26 @@ async function main() {
                 assert(font.includes('monospace'), `${scheme}: font-family is ${font}, expected monospace`);
             }
         });
+        await check('menu-counts', async () => {
+            await viewport(1280, 800, false);
+            await navigate('/');
+            const tasksCount = await evaluate(`document.getElementById('count-tasks')?.textContent`);
+            assert(Number(tasksCount) > 0, `expected positive Tasks badge count, got ${tasksCount}`);
+            for (const scheme of ['light', 'dark']) {
+                await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+                const bg = await evaluate(`getComputedStyle(document.getElementById('count-tasks')).backgroundColor`);
+                const color = await evaluate(`getComputedStyle(document.getElementById('count-tasks')).color`);
+                const qBg = await evaluate(`getComputedStyle(document.getElementById('questions-badge')).backgroundColor`);
+                assert(bg === 'rgb(29, 78, 216)', `${scheme}: count-tasks background is ${bg}, expected rgb(29, 78, 216)`);
+                assert(color === 'rgb(255, 255, 255)', `${scheme}: count-tasks color is ${color}, expected rgb(255, 255, 255)`);
+                assert(qBg === 'rgb(185, 28, 28)', `${scheme}: questions-badge background is ${qBg}, expected rgb(185, 28, 28)`);
+            }
+            await tap('#menu-fold', false);
+            await until(() => evaluate(`[...document.querySelectorAll('#menu a .menu-label')].every((label) => getComputedStyle(label).display === 'none')`), 500);
+            const foldedRect = await evaluate(`(() => { const r = document.getElementById('count-tasks').getBoundingClientRect(); return {w: r.width, h: r.height}; })()`);
+            assert(foldedRect.w > 0 && foldedRect.h > 0, 'count-tasks badge hidden when menu is folded');
+            await tap('#menu-fold', false);
+        });
         // The live checks need the vendored scripts back: the block above ends with this call.
         await send('Network.setBlockedURLs', { urls: [] });
         await check('live-dot-green', async () => {
