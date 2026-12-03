@@ -733,9 +733,5 @@ case $scenario in
     hold_until .fake-continue
     result false 'Finished the item.\nSTATUS: DONE'
     ;;
-  report-excluded)
-    init
-    result false 'Acknowledged.\nSTATUS: EXCLUDED'
-    ;;
   *) echo "unknown scenario: $scenario" >&2; exit 64 ;;
 esac
