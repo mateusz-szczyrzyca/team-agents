@@ -518,7 +518,18 @@ cannot be read is said above the rows, with a short reason and without its path;
 are still listed, without the agents of the accounts and without `hold_at`, and a paused task says that its account
 is not known.
 
-Below the pauses, the start page lists the current model actions: one row per running run, with its team, round,
+Below the current pauses, `Current shifts` lists each lead task of an open team (a coordinator or a solo task) that is
+not done, stopped or failed, with the time it has worked and its limit — the numbers `agent status` prints after
+`shift:` —, for example `1h55m of 2h worked`. Within the last ten minutes of the limit the row also says
+`planned: hands over at <time> to <agent>`: the moment the limit is reached if the lead works on without a break, and
+the agent the daemon would pick then, skipping the agents whose account is paused or held. It says
+`planned: no free agent` when every other agent is busy, paused or held, and `no agent chosen yet` when the daemon
+would not hand the task over: the lead's round has no pull request yet, or the lead is paused. At or past the limit
+the row says `due now, hands over to <agent>`, `due now, no free agent` or `due now, no agent chosen yet`. The section
+refreshes on `sse:tick`, and says `Shifts are off (lead_shift_minutes = 0).` when the limit is 0. It reads the same
+configuration and state as the other blocks: no daemon socket or file lock is used.
+
+Below the shifts, the start page lists the current model actions: one row per running run, with its team, round,
 item, agent, role, the time and its newest tool call (`command`, `file edit`, `bus call` or `tool call`), and that
 call's result. Rows are newest first by that call's time, or by the run's start when it has made no call yet. The
 text of the call is cut to 120 characters with `…`. A command is shown after its `command: ` label in a monospace
@@ -871,7 +882,8 @@ debug decision `round_overdue` in the history, and its hand-over the log event `
 Lead rotation has a separate worked-time limit, `[limits] lead_shift_minutes` (`0` by default,
 `1`–`1440` minutes; the example gives `120`). On its minute tick, the daemon counts each holder's completed run
 seconds and the current run, resetting the total when the task changes hands. It applies to a
-coordinator or a solo task once its round has a pull request. A round without one stays under `round_minutes`.
+coordinator or a solo task once its round has a pull request. A round without one stays under `round_minutes`. The start page lists the shifts going on and the hand-overs due
+within ten minutes (`Current shifts`).
 The round that counts is the lead's own: a newer round whose item another member is working on or fixing is
 skipped, so a member's round without a pull request does not hold back the shift of a coordinator whose own round has one.
 Team candidates follow the original `agent run` order in a circle, skipping workers, running agents and agents
