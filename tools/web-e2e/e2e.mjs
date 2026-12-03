@@ -503,6 +503,14 @@ async function main() {
                 await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
             }
         });
+        await check('team-item-link', async () => {
+            await navigate('/team/team-20261111-193000-a1b2');
+            const selector = '#items tbody td[data-label="Item"] a';
+            const href = await evaluate(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('href')`);
+            assert(href && (href.startsWith('/task/') || href.startsWith('/round/')), `unexpected item link: ${href}`);
+            const response = await fetch(`${origin}${href}`, { signal: AbortSignal.timeout(5000) });
+            assert(response.status === 200, `item link destination answered ${response.status}`);
+        });
         // The live checks need the vendored scripts back: the block above ends with this call.
         await send('Network.setBlockedURLs', { urls: [] });
         await check('live-dot-green', async () => {
