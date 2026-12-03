@@ -753,13 +753,18 @@ impl Owner {
             .team(team)
             .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
         let mut resends = Vec::new();
-        for round in team.rounds() {
+        let mut members = std::collections::HashSet::new();
+        for round in team.open_rounds() {
             let Some(assignee) = round
                 .item()
                 .and_then(|id| team.item(id))
                 .and_then(|item| match item.phase() {
                     ItemPhase::InProgress { assignee, .. } => Some(assignee),
-                    _ => None,
+                    ItemPhase::Pending
+                    | ItemPhase::InReview { .. }
+                    | ItemPhase::Fixing { .. }
+                    | ItemPhase::Approved { .. }
+                    | ItemPhase::Done { .. } => None,
                 })
             else {
                 continue;
@@ -781,6 +786,9 @@ impl Owner {
                     ..
                 })
             ) {
+                continue;
+            }
+            if !members.insert(assignee) {
                 continue;
             }
             if let Some(told) = notice_for(

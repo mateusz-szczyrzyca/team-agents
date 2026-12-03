@@ -576,8 +576,8 @@ fn lead_branch_pr(team: &Team, lead: &Member) -> Option<PrNumber> {
         }
     };
     team.items().iter().find_map(|item| match item.phase() {
-        ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } if pr.branch == branch => Some(pr.number),
-        _ => None,
+        ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } => (pr.branch == branch).then_some(pr.number),
+        ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. } | ItemPhase::Done { .. } => None,
     })
 }
 
