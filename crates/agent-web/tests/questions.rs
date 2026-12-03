@@ -156,3 +156,15 @@ async fn invalid_questions_keep_the_command_hint_and_single_questions_use_singul
     assert_eq!(body.matches("<form ").count(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_recommendation_containing_only_the_option_letter_still_selects_it() -> Result<(), Box<dyn Error>> {
+    let directory = home_with_files(
+        "## 1. Choose?\n\na) First\nb) Second\n\n**Recommended:** b)\n\n**Verdict:**\n",
+        "## 1. Done?\n\n**ANSWERED**\n",
+    )?;
+    let (status, body) = get_in(directory.path(), "/questions").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("value=\"b\" checked>"));
+    Ok(())
+}
