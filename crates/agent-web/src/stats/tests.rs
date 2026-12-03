@@ -62,3 +62,104 @@ fn current_day_is_reloaded_after_sixty_seconds_and_closed_days_are_kept() {
         vec![400, 500, 700]
     );
 }
+
+#[test]
+fn days_filter_excludes_old_roles_from_the_legend_and_scale() {
+    let now = "2026-12-03T12:00:00Z".parse().unwrap();
+    let mut daily = Daily::new();
+    let mut old = DayStats::default();
+    old.add(Role::Coordinator, CliKind::Claude, &"x".repeat(40000));
+    daily.insert(
+        Date::from_calendar_date(2026, time::Month::November, 1).unwrap(),
+        BTreeMap::from([((Role::Coordinator, CliKind::Claude), old)]),
+    );
+    let mut current = DayStats::default();
+    current.add(Role::Member, CliKind::Codex, &"x".repeat(100));
+    daily.insert(
+        Date::from_calendar_date(2026, time::Month::December, 3).unwrap(),
+        BTreeMap::from([((Role::Member, CliKind::Codex), current)]),
+    );
+    let body = render(&daily, now, Zone::Utc, &filter::Filters::parse("days=7").unwrap()).unwrap();
+    assert!(!body.contains("data-series=\"coordinator\""));
+    assert!(body.contains("data-series=\"member\" class=\"series-2\""));
+    assert!(!body.contains("40k"));
+}
+
+#[test]
+fn failed_history_refresh_preserves_the_snapshot_and_retries_when_due() {
+    let mut cache = SizeCache::default();
+    let now = "2026-12-03T12:00:00Z".parse().unwrap();
+    let first = cache
+        .refresh_with(now, Zone::Utc, |_, _| Ok(vec![row("2026-12-03T01:00:00Z", 100)]))
+        .unwrap();
+    let due = "2026-12-03T12:01:00Z".parse().unwrap();
+    let missing = std::path::PathBuf::from("missing-history.db");
+    let error = cache
+        .refresh_with(due, Zone::Utc, |_, _| Err(ReadError::Empty { path: missing.clone() }))
+        .unwrap_err();
+    assert!(matches!(error, Error::History(ReadError::Empty { path }) if path == missing));
+    assert!(Arc::ptr_eq(&first, &cache.days));
+    assert_eq!(cache.refreshed, Some(now));
+    let retried = cache
+        .refresh_with(due, Zone::Utc, |_, _| Ok(vec![row("2026-12-03T01:00:00Z", 300)]))
+        .unwrap();
+    assert_eq!(
+        retried
+            .values()
+            .flat_map(BTreeMap::values)
+            .map(|s| s.role(Role::Member).chars())
+            .collect::<Vec<_>>(),
+        vec![300]
+    );
+}
+
+#[test]
+fn empty_history_renders_two_charts_with_tables_and_no_series() {
+    let now = "2026-12-03T12:00:00Z".parse().unwrap();
+    let filters = filter::Filters::parse("").unwrap();
+    assert_eq!(filters.days, Some(14));
+    assert_eq!(filters.role, None);
+    assert_eq!(filters.cli, None);
+    let body = render(&Daily::new(), now, Zone::Utc, &filters).unwrap();
+    assert_eq!(body.matches("<svg ").count(), 2);
+    assert_eq!(body.matches("<summary>Table</summary>").count(), 2);
+    assert_eq!(body.matches("No runs in this range.").count(), 2);
+    assert!(!body.contains("data-series="));
+    let all = filter::Filters::parse("days=all&role=all&cli=all").unwrap();
+    assert_eq!(all.days, None);
+    assert_eq!(
+        dates(now.as_utc().date(), &Daily::new(), &all).unwrap(),
+        vec![now.as_utc().date()]
+    );
+}
+
+#[test]
+fn filters_reject_unknown_fields_duplicate_values_and_oversized_queries() {
+    assert!(matches!(
+        filter::Filters::parse("extra=1"),
+        Err(Error::Filter("field", "days, role, cli"))
+    ));
+    assert!(matches!(filter::Filters::parse("days=7&days=14"), Err(Error::Form(_))));
+    assert!(matches!(
+        filter::Filters::parse(&"x".repeat(4097)),
+        Err(Error::QueryLength)
+    ));
+}
+
+#[test]
+fn tables_show_daily_average_runs_and_longest_in_each_unit() {
+    let day = Date::from_calendar_date(2026, time::Month::December, 2).unwrap();
+    let mut stats = DayStats::default();
+    stats.add(Role::Coordinator, CliKind::Claude, &"é".repeat(400));
+    stats.add(Role::Coordinator, CliKind::Claude, &"é".repeat(800));
+    let daily = BTreeMap::from([(day, BTreeMap::from([((Role::Coordinator, CliKind::Claude), stats)]))]);
+    let body = render(
+        &daily,
+        "2026-12-03T12:00:00Z".parse().unwrap(),
+        Zone::Utc,
+        &filter::Filters::parse("days=all").unwrap(),
+    )
+    .unwrap();
+    assert!(body.contains("<td data-day=\"2026-12-02\" data-role=\"coordinator\" data-value=\"600\" data-runs=\"2\" data-longest=\"800\">600 / 2 / 800</td>"));
+    assert!(body.contains("<td data-day=\"2026-12-02\" data-role=\"coordinator\" data-value=\"150\" data-runs=\"2\" data-longest=\"200\">150 / 2 / 200</td>"));
+}
