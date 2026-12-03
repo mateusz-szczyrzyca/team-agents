@@ -9,13 +9,12 @@ use agent_core::ids::AgentName;
 use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
 use agent_core::state::{Member, State, Team, Timestamp};
-use agent_core::status::TaskStatus;
 use agent_runtime::settings::Settings;
 use agent_runtime::store::Home;
 use time::Duration;
 
 use crate::clock::page_clock;
-use crate::closed::is_closed;
+use crate::closed::status_is_over;
 use crate::html::{Html, Markup};
 use crate::when::shown;
 
@@ -62,17 +61,13 @@ fn body(html: &mut Html, state: &State, config: &Config, now: Timestamp, zone: Z
     let leads: Vec<(&Team, &Member)> = state
         .teams()
         .iter()
-        .filter(|team| !is_closed(team))
         .flat_map(|team| {
             team.crew()
                 .roster()
                 .into_iter()
                 .filter(|(role, lead)| {
-                    matches!(role, Role::Solo | Role::Coordinator)
-                        && !matches!(
-                            lead.status(),
-                            TaskStatus::Done | TaskStatus::Stopped | TaskStatus::Failed
-                        )
+                    // A closed team's leads are all done, stopped or failed: this filter leaves its rows out too.
+                    matches!(role, Role::Solo | Role::Coordinator) && !status_is_over(lead.status())
                 })
                 .map(move |(_, lead)| (team, lead))
         })
@@ -150,44 +145,72 @@ fn render_row(
 
 /// The hand-over of a shift within its planning window.
 struct Plan {
-    /// Whether the limit is reached already: the hand-over is due at the next tick, not planned for a moment.
-    due: bool,
-    /// When the daemon hands the task over: the moment the limit is reached, which is `now` once it is due.
-    at: Timestamp,
-    /// Who takes the task: an agent, or none is free. Never [`ShiftCheck::NotDue`], which is no plan.
-    target: ShiftCheck,
+    /// When the hand-over comes.
+    when: HandOver,
+    /// Who takes the task over.
+    successor: Successor,
+}
+
+/// When the hand-over of a shift within its planning window comes.
+enum HandOver {
+    /// The limit is reached: the daemon hands the task over at its next check.
+    DueNow,
+    /// The moment the limit is reached if the lead works on without a break.
+    At(Timestamp),
+}
+
+/// Who takes a shift over, as the daemon would choose at the limit.
+enum Successor {
+    /// The next free agent of the rotation.
+    Agent(AgentName),
+    /// Every other agent of the rotation is busy, or its account is paused or held.
+    NoneFree,
+    /// The daemon hands nothing over yet: the lead's round has no pull request, or the lead is paused.
+    NotChosen,
 }
 
 impl Plan {
-    /// Writes the plan into the row: the hand-over moment and the agent linked to its page, or the note that none is
-    /// free.
+    /// Writes the plan into the row: the hand-over moment and the agent linked to its page, or why no agent is named.
     fn write(&self, html: &mut Html, zone: Zone, now: Timestamp) {
-        let ShiftCheck::To(agent) = &self.target else {
-            html.text(if self.due {
-                "due now, no free agent"
-            } else {
-                "planned: no free agent"
-            });
-            return;
-        };
-        if self.due {
-            html.text("due now, hands over to ");
-        } else {
-            html.text(&format!(
-                "planned: hands over at {} to ",
-                shown(zone, self.at, Some(now))
-            ));
+        match (&self.when, &self.successor) {
+            (HandOver::DueNow, Successor::Agent(agent)) => {
+                html.text("due now, hands over to ");
+                agent_link(html, agent);
+            }
+            (HandOver::At(at), Successor::Agent(agent)) => {
+                html.text(&format!("planned: hands over at {} to ", shown(zone, *at, Some(now))));
+                agent_link(html, agent);
+            }
+            (HandOver::DueNow, Successor::NoneFree) => {
+                html.text("due now, no free agent");
+            }
+            (HandOver::At(_), Successor::NoneFree) => {
+                html.text("planned: no free agent");
+            }
+            (HandOver::DueNow, Successor::NotChosen) => {
+                html.text("due now, no agent chosen yet");
+            }
+            (HandOver::At(at), Successor::NotChosen) => {
+                html.text(&format!(
+                    "planned: hands over at {}, no agent chosen yet",
+                    shown(zone, *at, Some(now))
+                ));
+            }
         }
-        html.raw("<a href=\"/model/")
-            .attr(agent.as_str())
-            .raw("\">")
-            .text(agent.as_str())
-            .raw("</a>");
     }
 }
 
-/// The plan of `lead`'s shift when it is within [`PLANNING_WINDOW_SECS`] of its limit and the daemon would hand it over;
-/// `None` otherwise, and also when the hand-over moment is outside the range of the clock, which a real clock never is. The target is chosen at the moment the limit is reached, as the daemon chooses it.
+/// The name of `agent`, linked to its page.
+fn agent_link(html: &mut Html, agent: &AgentName) {
+    html.raw("<a href=\"/model/")
+        .attr(agent.as_str())
+        .raw("\">")
+        .text(agent.as_str())
+        .raw("</a>");
+}
+
+/// The plan of `lead`'s shift when its worked time is within [`PLANNING_WINDOW_SECS`] of its limit; `None` otherwise,
+/// and also when the hand-over moment is outside the range of the clock, which a real clock never is.
 fn planned(
     state: &State,
     now: Timestamp,
@@ -200,28 +223,43 @@ fn planned(
     if worked.saturating_add(PLANNING_WINDOW_SECS) < limit_secs {
         return None;
     }
-    let remaining = limit_secs.saturating_sub(worked);
-    let due = worked >= limit_secs;
-    let check_at = if due {
-        now
-    } else {
-        let seconds = i64::try_from(remaining).ok()?;
-        Timestamp::from_utc(now.as_utc() + Duration::seconds(seconds)).ok()?
+    let when = match limit_secs.checked_sub(worked) {
+        None | Some(0) => HandOver::DueNow,
+        Some(remaining) => {
+            let seconds = i64::try_from(remaining).ok()?;
+            HandOver::At(Timestamp::from_utc(now.as_utc() + Duration::seconds(seconds)).ok()?)
+        }
     };
+    let at = match when {
+        HandOver::DueNow => now,
+        HandOver::At(at) => at,
+    };
+    Some(Plan {
+        when,
+        successor: successor(state, at, limits, team, lead),
+    })
+}
+
+/// The agent the daemon would give `lead`'s task at `at`, the moment its limit is reached.
+///
+/// The daemon judges a shift on the worked time at the moment it checks. A lead that does not run now gets no nearer
+/// its limit by waiting, so the daemon's choice is asked with the limit lowered to the minutes worked at `at`: then
+/// only whether the task may be handed over and which agents are free decide. A running lead has worked its whole
+/// limit at `at`, so its limit stays as configured.
+fn successor(state: &State, at: Timestamp, limits: &Limits<'_>, team: &Team, lead: &Member) -> Successor {
+    let worked_minutes = worked_secs(lead, at) / SECS_PER_MINUTE;
+    // Worked minutes beyond `u32` are past every limit: the configured one stands.
+    let minutes = u32::try_from(worked_minutes).map_or(limits.minutes, |worked| worked.min(limits.minutes));
     let shift_limits = ShiftLimits {
-        lead_shift_minutes: limits.minutes,
-        now: check_at,
+        lead_shift_minutes: minutes,
+        now: at,
         replacement_agents: limits.replacement_agents,
     };
-    let target = shift_target_except(lead.task(), team, state, &shift_limits, limits.unavailable);
-    if target == ShiftCheck::NotDue {
-        return None;
+    match shift_target_except(lead.task(), team, state, &shift_limits, limits.unavailable) {
+        ShiftCheck::To(agent) => Successor::Agent(agent),
+        ShiftCheck::NoneFree => Successor::NoneFree,
+        ShiftCheck::NotDue => Successor::NotChosen,
     }
-    Some(Plan {
-        due,
-        at: check_at,
-        target,
-    })
 }
 
 /// The agents of the accounts that are paused or held at `now`: they take nothing new.
