@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.218.0 · agent-core 0.203.0 — 03.12.2026 — PR pending
+## agent 0.218.0 · agent-core 0.203.0 — 03.12.2026 — PR #554
 
 ### Bug fixes
 - [agent] A member woken by a message while its item waits for review or merge now runs for the round its earlier run recorded while that round is open, instead of being stopped outside every round; a round that has closed still stops the run.
