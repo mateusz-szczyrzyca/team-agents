@@ -541,20 +541,32 @@ async fn task_route(home: Home, sizes: Arc<worktrees::SizeCache>, id: String, qu
         Err(error) => return unavailable(&error),
     };
     let plan = crate::current_teams::task_plan(&home, found.team, &id).await;
-    // The GitHub comparison link of the newest run, when origin has the branch; git runs on a blocking thread as the
-    // diff page does.
-    let github_link = match history.newest.as_ref().and_then(crate::tasks::run_start_of) {
-        Some(run) if run.worktree.as_path().is_dir() => {
+    // The worktree is looked at once, on a blocking thread as the diff page runs git: whether its directory is on disk
+    // and, when it is, the GitHub comparison of its branch when origin has the branch. Every part of the page uses
+    // this one answer.
+    let (on_disk, github_link) = match history.newest.as_ref().and_then(crate::tasks::run_start_of) {
+        Some(run) => {
             let worktree_path = run.worktree.as_path().to_path_buf();
             let branch = run.branch.as_str().to_owned();
-            tokio::task::spawn_blocking(move || crate::worktrees::link_for(&worktree_path, &branch))
-                .await
-                .unwrap_or_default()
+            let probed = tokio::task::spawn_blocking(move || {
+                let on_disk = worktree_path.is_dir();
+                let link = if on_disk {
+                    crate::worktrees::link_for(&worktree_path, &branch)
+                } else {
+                    None
+                };
+                (on_disk, link)
+            })
+            .await;
+            match probed {
+                Ok(probed) => probed,
+                Err(error) => return unavailable(&error),
+            }
         }
-        _ => None,
+        None => (false, None),
     };
     // Read after the last await: the measurement of the worktree starts here and the answer is the cache's.
-    let worktree = tasks::worktree_size(&sizes, &history, std::time::Instant::now());
+    let worktree = tasks::worktree_size(&sizes, &history, on_disk, std::time::Instant::now());
     match tasks::task_markup(
         &state,
         &id,
@@ -565,6 +577,7 @@ async fn task_route(home: Home, sizes: Arc<worktrees::SizeCache>, id: String, qu
         tasks::WorktreeFacts {
             github_link: github_link.as_deref(),
             size: &worktree,
+            on_disk,
         },
     ) {
         Some(body) => page_response(StatusCode::OK, &counts, |html| {

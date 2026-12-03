@@ -219,6 +219,9 @@ pub(crate) struct WorktreeFacts<'a> {
     pub(crate) github_link: Option<&'a str>,
     /// What the size of the worktree is, as the cache holds it.
     pub(crate) size: &'a WorktreeSize,
+    /// Whether the directory of the worktree of the newest run was on disk when the request looked, once for the
+    /// whole page so that the size, the diff link and the GitHub link agree.
+    pub(crate) on_disk: bool,
 }
 
 /// The page of one task, or `None` when the state has no task with that ID. `history` is what the history gave for the
@@ -312,16 +315,22 @@ pub(crate) enum WorktreeSize {
     Failed,
 }
 
-/// The size of the worktree of the newest run of `history`, as the cache holds it. The measurement runs in the
-/// background, so the answer never waits for it: the first request for a worktree answers [`WorktreeSize::Measuring`].
-pub(crate) fn worktree_size(sizes: &Arc<worktrees::SizeCache>, history: &TaskHistory, now: Instant) -> WorktreeSize {
+/// The size of the worktree of the newest run of `history`, as the cache holds it; `on_disk` says whether its directory
+/// exists. The measurement runs in the background, so the answer never waits for it: the first request for a worktree
+/// answers [`WorktreeSize::Measuring`].
+pub(crate) fn worktree_size(
+    sizes: &Arc<worktrees::SizeCache>,
+    history: &TaskHistory,
+    on_disk: bool,
+    now: Instant,
+) -> WorktreeSize {
     let Some(run) = history.newest.as_ref().and_then(run_start_of) else {
         return WorktreeSize::NotRun;
     };
-    let path = run.worktree.as_path();
-    if !path.is_dir() {
+    if !on_disk {
         return WorktreeSize::NotOnDisk;
     }
+    let path = run.worktree.as_path();
     match worktrees::refresh_one(sizes, path, now) {
         None => WorktreeSize::Measuring,
         Some(worktrees::Outcome::Measured(measured)) => WorktreeSize::Measured(measured.bytes),
@@ -337,16 +346,16 @@ fn write_worktree_size(html: &mut Html, worktree: &WorktreeSize) {
             html.raw("none");
         }
         WorktreeSize::NotOnDisk => {
-            html.raw(" <span class=\"size\">(not on disk)</span>");
+            html.raw("<span class=\"size\">(not on disk)</span>");
         }
         WorktreeSize::Measuring => {
-            html.raw(" <span class=\"size\">(measuring…)</span>");
+            html.raw("<span class=\"size\">(measuring…)</span>");
         }
         WorktreeSize::Failed => {
-            html.raw(" <span class=\"size\">(cannot be measured)</span>");
+            html.raw("<span class=\"size\">(cannot be measured)</span>");
         }
         WorktreeSize::Measured(bytes) => {
-            html.raw(" <span class=\"size\" data-size-bytes=\"")
+            html.raw("<span class=\"size\" data-size-bytes=\"")
                 .attr(&bytes.to_string())
                 .raw("\">(")
                 .text(&crate::info::human_size(*bytes))
@@ -415,7 +424,7 @@ fn facts(
         Some(run) => {
             html.text(run.branch.as_str());
             // A worktree that exists on disk has a diff link to its task's diff page.
-            if run.worktree.as_path().is_dir() {
+            if worktree.on_disk {
                 html.raw(" <a href=\"/diff/")
                     .attr(found.member.task().as_str())
                     .raw("\">diff to main</a>");
@@ -566,16 +575,40 @@ pub(crate) fn intro(brief: &str) -> &str {
 /// Writes `text` with the parts between single backticks as `<code>`; a backtick that has no closing one is text.
 fn inline_code(html: &mut Html, text: &str) {
     let mut rest = text;
-    while let Some((before, after_open)) = rest.split_once('`') {
-        match after_open.split_once('`') {
-            Some((code, after_close)) => {
-                html.text(before).raw("<code>").text(code).raw("</code>");
-                rest = after_close;
-            }
-            None => break,
-        }
+    while let Some(open) = single_backtick(rest, 0) {
+        let after_open = open + 1;
+        let Some(close) = single_backtick(rest, after_open) else {
+            break;
+        };
+        let (before, code) = (
+            rest.get(..open).unwrap_or_default(),
+            rest.get(after_open..close).unwrap_or_default(),
+        );
+        html.text(before).raw("<code>").text(code).raw("</code>");
+        rest = rest.get(close + 1..).unwrap_or_default();
     }
     html.text(rest);
+}
+
+/// The byte offset of the first backtick of `text` at or after `from` that stands alone: a run of two or more
+/// backticks, such as a fence, is plain text and never opens or closes a span of code.
+fn single_backtick(text: &str, from: usize) -> Option<usize> {
+    let mut run_start: Option<usize> = None;
+    let tail = text.get(from..)?;
+    let mut candidate = None;
+    for (offset, character) in tail.char_indices().chain(std::iter::once((tail.len(), ' '))) {
+        if character == '`' {
+            run_start.get_or_insert(offset);
+            continue;
+        }
+        if let Some(start) = run_start.take()
+            && offset - start == 1
+        {
+            candidate = Some(from + start);
+            break;
+        }
+    }
+    candidate
 }
 
 /// Writes the paragraphs of `text`, which blank lines split; the lines of a paragraph are kept as they are.
@@ -611,172 +644,4 @@ fn about(html: &mut Html, found: &TaskRef<'_>) {
 }
 
 #[cfg(test)]
-mod intro_tests;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::str::FromStr;
-
-    use agent_core::config::AbsolutePath;
-    use agent_core::history::{AgentIdentity, Cut, RunStart, RunWhy, SequencedRecord};
-    use agent_core::ids::{BranchName, RunId, TeamId};
-    use agent_core::kinds::{CliKind, Tier};
-
-    /// The task id of the coordinator of the fixture team.
-    const TASK_ID: &str = "task-20261111-193001-k3x9";
-
-    /// An [`AbsolutePath`] that names no directory.
-    fn missing_worktree() -> AbsolutePath {
-        AbsolutePath::from_str("/tmp/no-such-worktree-directory-for-testing").expect("a valid absolute path")
-    }
-
-    /// A [`RunStart`] for `task`, in `worktree`, on `branch`.
-    fn run_start(task: TaskId, worktree: AbsolutePath, branch: &str) -> RunStart {
-        RunStart {
-            run: RunId::from_str("run-20261111-193000-c001").expect("a run id"),
-            team: TeamId::from_str("team-20261111-193000-a1b2").expect("a team id"),
-            task,
-            at: "2026-11-11T19:30:00Z".parse().expect("a timestamp"),
-            agent: AgentIdentity {
-                name: "codex-1".to_owned(),
-                tier: Tier::Normal,
-                cli: CliKind::Codex,
-                model: None,
-            },
-            role: Role::Member,
-            rounds: Vec::new(),
-            why: RunWhy::FirstRun,
-            prompt: String::new(),
-            worktree,
-            branch: BranchName::from_str(branch).expect("a branch name"),
-            session: None,
-        }
-    }
-
-    /// A [`SequencedRecord`] holding a [`Record::Run`] with `run`.
-    fn sequenced(run: RunStart) -> SequencedRecord {
-        SequencedRecord {
-            sequence: 1,
-            at: run.at,
-            team: run.team.clone(),
-            rounds: run.rounds.clone(),
-            record: agent_core::history::Record::Run(Box::new(run)),
-            cut: Cut::default(),
-        }
-    }
-
-    /// A [`TaskHistory`] with `newest` as its newest record and no page.
-    fn history(newest: Option<SequencedRecord>) -> TaskHistory {
-        TaskHistory {
-            page: Vec::new(),
-            newest,
-        }
-    }
-
-    /// The page of `task` of the fixture state, with `github_link`.
-    fn page(state: &State, task: &TaskId, history: &TaskHistory, github_link: Option<&str>) -> String {
-        let worktree = WorktreeFacts {
-            github_link,
-            size: &WorktreeSize::NotRun,
-        };
-        task_markup(state, task, Zone::Utc, None, history, None, worktree)
-            .expect("task found in state")
-            .to_string()
-    }
-
-    /// The fixture state with its teams, with the schema version updated to the current one.
-    fn fixture_state() -> State {
-        let json = include_str!("../tests/fixtures/state-teams.json");
-        // The fixture was written for an older schema; update its version to the
-        // one this build reads.
-        let adjusted = json.replace(
-            "\"schema_version\": 12",
-            &format!("\"schema_version\": {}", agent_core::state::SCHEMA_VERSION),
-        );
-        serde_json::from_str(&adjusted).expect("valid fixture state")
-    }
-
-    #[test]
-    fn branch_has_diff_link_when_worktree_is_on_disk() {
-        // Keep the temp dir alive so that is_dir() finds it.
-        let temp = tempfile::TempDir::new().expect("temp dir");
-        let worktree = AbsolutePath::from_str(temp.path().to_str().expect("UTF-8")).expect("a valid absolute path");
-        let state = fixture_state();
-        let task = TaskId::from_str(TASK_ID).expect("a task id");
-        let run = run_start(task.clone(), worktree, "agents/codex-1/task-1");
-        let history = history(Some(sequenced(run)));
-
-        let body = page(&state, &task, &history, None);
-
-        let needle = "href=\"/diff/";
-        assert!(
-            body.contains(needle),
-            "diff link expected in task page when worktree is on disk: {body}"
-        );
-        assert!(
-            body.contains("diff to main"),
-            "diff link text expected in task page when worktree is on disk: {body}"
-        );
-    }
-
-    #[test]
-    fn branch_has_no_diff_link_when_worktree_was_deleted() {
-        let worktree = missing_worktree();
-        let state = fixture_state();
-        let task = TaskId::from_str(TASK_ID).expect("a task id");
-        let run = run_start(task.clone(), worktree, "agents/codex-1/task-1");
-        let history = history(Some(sequenced(run)));
-
-        let body = page(&state, &task, &history, None);
-
-        assert!(
-            !body.contains("href=\"/diff/"),
-            "no diff link expected when worktree was deleted: {body}"
-        );
-        assert!(
-            !body.contains("diff to main"),
-            "no diff link text expected when worktree was deleted: {body}"
-        );
-    }
-
-    #[test]
-    fn branch_has_github_link_when_origin_has_it() {
-        let temp = tempfile::TempDir::new().expect("temp dir");
-        let worktree = AbsolutePath::from_str(temp.path().to_str().expect("UTF-8")).expect("a valid absolute path");
-        let state = fixture_state();
-        let task = TaskId::from_str(TASK_ID).expect("a task id");
-        let run = run_start(task.clone(), worktree, "agents/codex-1/task-1");
-        let history = history(Some(sequenced(run)));
-        let compare = "https://github.com/octo/widgets/compare/main...agents/codex-1/task-1";
-
-        let body = page(&state, &task, &history, Some(compare));
-
-        assert!(
-            body.contains(&format!("href=\"{compare}\"")),
-            "GitHub link expected in task page: {body}"
-        );
-        assert!(
-            body.contains("on GitHub"),
-            "GitHub link text expected in task page: {body}"
-        );
-    }
-
-    #[test]
-    fn branch_has_no_extra_links_when_task_never_ran() {
-        let state = fixture_state();
-        let task = TaskId::from_str(TASK_ID).expect("a task id");
-        let history = history(None);
-
-        let body = page(&state, &task, &history, None);
-
-        assert!(
-            !body.contains("href=\"/diff/"),
-            "no diff link expected when task never ran: {body}"
-        );
-        assert!(
-            !body.contains("on GitHub"),
-            "no GitHub link expected when task never ran: {body}"
-        );
-    }
-}
+mod tests;

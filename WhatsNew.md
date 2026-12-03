@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-web 0.131.0 — 03.12.2026 — PR #548
+## agent-web 0.131.0 — 03.12.2026 — PR #549
 
 ### New features
 - [agent-web] `/task/<id>` opens with what the task is: its short description in bold, the part of its brief before the first heading, and the whole task list in a fold "Whole task list".
