@@ -272,9 +272,9 @@ fn a_gauge_draws_its_track_arc_needle_value_label_and_scale() {
     let teams = parts.get(1).expect("the teams gauge");
     for expected in [
         "<svg class=\"gauge-dial\" viewBox=\"0 0 120 100\" role=\"img\" aria-label=\"Teams: 1 of 2\">",
-        "<path class=\"gauge-track\" d=\"M 10 60 A 50 50 0 0 1 110 60\"/>",
-        "<path class=\"gauge-arc\" d=\"M 10 60 A 50 50 0 0 1 60.00 10.00\"/>",
-        "<line class=\"gauge-needle\" x1=\"60\" y1=\"60\" x2=\"60.00\" y2=\"18.00\"/>",
+        "<path class=\"gauge-track\" d=\"M 10 60 A 50 50 0 0 1 110 60\"></path>",
+        "<path class=\"gauge-arc\" d=\"M 10 60 A 50 50 0 0 1 60.00 10.00\"></path>",
+        "<line class=\"gauge-needle\" x1=\"60\" y1=\"60\" x2=\"60.00\" y2=\"18.00\"></line>",
         "<text class=\"gauge-value\" x=\"60\" y=\"92\" text-anchor=\"middle\">1</text>",
         "</svg><span class=\"gauge-label\">Teams</span><span class=\"gauge-scale\">1 of 2</span></a>",
     ] {
@@ -285,7 +285,7 @@ fn a_gauge_draws_its_track_arc_needle_value_label_and_scale() {
     assert!(tasks.contains("x2=\"102.00\" y2=\"60.00\""), "{tasks}");
     for empty in [parts.first(), parts.get(3), parts.get(4)] {
         let empty = empty.expect("an empty gauge");
-        assert!(empty.contains("<path class=\"gauge-arc\" d=\"M 10 60\"/>"), "{empty}");
+        assert!(empty.contains("<path class=\"gauge-arc\" d=\"M 10 60\"></path>"), "{empty}");
         assert!(empty.contains("x2=\"18.00\" y2=\"60.00\""), "{empty}");
     }
 }
@@ -312,7 +312,7 @@ fn an_unknown_scale_is_shown_as_a_question_mark_with_its_reason() {
     let models = parts.get(3).expect("the models gauge");
     for expected in [
         "<a class=\"gauge\" href=\"/models\" data-gauge=\"models\" data-value=\"2\" data-max=\"unknown\" title=\"the scale is not known: there is no agents.toml\">",
-        "<path class=\"gauge-arc\" d=\"M 10 60\"/>",
+        "<path class=\"gauge-arc\" d=\"M 10 60\"></path>",
         "<span class=\"gauge-scale\">2 of ?</span>",
     ] {
         assert!(models.contains(expected), "missing {expected} in {models}");
