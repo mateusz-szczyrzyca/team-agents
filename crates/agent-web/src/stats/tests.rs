@@ -186,3 +186,18 @@ fn day_axis_spaces_distinct_labels_between_both_endpoints() {
         assert_eq!(labels, expected, "day count {count}");
     }
 }
+
+#[test]
+fn chart_svg_marks_have_explicit_end_tags_for_the_dashboard_crawler() {
+    let now = "2026-12-03T12:00:00Z".parse().unwrap();
+    let mut cache = SizeCache::default();
+    let daily = cache
+        .refresh_with(now, Zone::Utc, |_, _| Ok(vec![row("2026-12-03T01:00:00Z", 100)]))
+        .unwrap();
+    let body = render(&daily, now, Zone::Utc, &filter::Filters::parse("days=all").unwrap()).unwrap();
+
+    for (name, count) in [("line", 12), ("path", 2), ("circle", 2)] {
+        assert_eq!(body.matches(&format!("<{name} ")).count(), count);
+        assert_eq!(body.matches(&format!("</{name}>")).count(), count);
+    }
+}
