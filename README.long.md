@@ -513,6 +513,16 @@ one minute per repository, so a reload within the minute asks nothing. Without a
 usable, or when GitHub does not answer, one line says so for that repository and the page still answers 200. The page
 reads the disk and never writes in a repository or in the home.
 
+Above the current teams, the start page shows five gauges, in this order: **Rounds**, **Teams**, **Tasks**,
+**Models** and **Worktrees**. Each is a small speedometer drawn on the server (no script): a grey half circle, a
+blue arc and a needle for the share, the number in the middle, then the name and `N of M`; a click opens the page of
+the same name. N is the count of that page's menu badge. M, the scale, is never below N: for Rounds, every round of
+the teams that are not closed; for Teams, the teams that are not closed; for Tasks, every task of those teams
+(members, workers and reviewers, in any state); for Models, the agents plus the investigators of `agents.toml`; for
+Worktrees, the worktrees the state names for the tasks of those teams. A scale of 0 leaves the arc empty. When
+`agents.toml` cannot be read, the Models gauge says `N of ?` and its title says why. The gauges stand in one row
+(two per row on a screen under 600px) and reload from `/fragment/gauges` on each `sse:state`.
+
 Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
 come first inside each group. Closed teams are omitted: every item must be done and every crew task done,
 stopped or failed; an itemless team also needs a reported DONE from its lead. Waiting teams remain visible.
