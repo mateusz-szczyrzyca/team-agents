@@ -12,8 +12,8 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ## agent 0.218.0 · agent-core 0.203.0 — 03.12.2026 — PR #TBD
 
 ### Bug fixes
-- [agent] When a pull request of the lead's branch merges, a member that finished on another open round while it was open is told DONE again, so that the lead is woken for the work that waited for the merge.
-- [agent-core] An idle round whose member finished while a pull request of the lead's branch is in review or approved now waits for that pull request to merge (`waits for the merge of PR #<n> on the lead's branch`), instead of seeming to wait for the lead.
+- [agent] When a pull request of the lead's branch merges, each member that finished on another open round is reported to the lead once again, waking the lead for the waiting work.
+- [agent] [agent-core] An idle round whose member finished while a pull request of the lead's branch is in review or approved now waits for that pull request to merge (`waits for the merge of PR #<n> on the lead's branch`), instead of seeming to wait for the lead.
 
 ## agent-web 0.131.0 — 03.12.2026 — PR #549
 
