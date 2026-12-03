@@ -614,13 +614,18 @@ async fn an_older_page_shows_the_facts_of_the_newest_run_not_of_its_own_records(
     Ok(())
 }
 
-/// The state of the fixture with the task list of its first team replaced by `list`.
-fn fixture_with_task_list(list: &str) -> Result<String, Box<dyn Error>> {
+/// The state of the fixture with the text before the first feature of the task list of its first team replaced by
+/// `before_features`; the features stay, because the progress of the team's items must match them.
+fn fixture_with_task_list(before_features: &str) -> Result<String, Box<dyn Error>> {
     let mut state: serde_json::Value = serde_json::from_str(FIXTURE)?;
     let slot = state
         .pointer_mut("/teams/0/task_list")
         .ok_or("the fixture's first team has no task list")?;
-    *slot = serde_json::Value::String(list.to_owned());
+    let old = slot.as_str().ok_or("the task list is not a string")?;
+    let (_, features) = old
+        .split_once("1. First feature")
+        .ok_or("the fixture's list has no first feature")?;
+    *slot = serde_json::Value::String(format!("{before_features}1. First feature{features}"));
     Ok(serde_json::to_string(&state)?)
 }
 
@@ -637,7 +642,7 @@ fn about(body: &str) -> Result<&str, Box<dyn Error>> {
 
 #[tokio::test]
 async fn the_about_section_has_the_brief_up_to_its_first_heading_in_two_paragraphs() -> Result<(), Box<dyn Error>> {
-    let list = "Implementation task.\n\nBaseline: main.\n\n## Facts\n- a\n\n1. Feature\n[ ] 1.1 Item\n    Do it.\n";
+    let list = "Implementation task.\n\nBaseline: main.\n\n## Facts\n- a\n\n";
     let directory = home_with(&fixture_with_task_list(list)?)?;
 
     let (status, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
@@ -674,7 +679,7 @@ async fn the_about_section_comes_right_after_the_title_and_before_the_facts() ->
 
 #[tokio::test]
 async fn the_short_desc_line_is_written_in_bold_before_the_facts() -> Result<(), Box<dyn Error>> {
-    let list = "Short desc: Task page wishes\n\nBuild the thing.\n\n1. Feature\n[ ] 1.1 Item\n    Do it.\n";
+    let list = "Short desc: Task page wishes\n\nBuild the thing.\n\n";
     let directory = home_with(&fixture_with_task_list(list)?)?;
 
     let (_, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
@@ -701,7 +706,7 @@ async fn a_list_without_a_short_desc_line_shows_the_derived_description() -> Res
 
 #[tokio::test]
 async fn the_intro_is_escaped_and_backticks_make_code() -> Result<(), Box<dyn Error>> {
-    let list = "Run <b>x</b> with `make gate` now.\n\n1. Feature\n[ ] 1.1 Item\n    Do it.\n";
+    let list = "Run <b>x</b> with `make gate` now.\n\n";
     let directory = home_with(&fixture_with_task_list(list)?)?;
 
     let (_, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
@@ -715,7 +720,7 @@ async fn the_intro_is_escaped_and_backticks_make_code() -> Result<(), Box<dyn Er
 
 #[tokio::test]
 async fn the_whole_task_list_is_folded_after_the_intro() -> Result<(), Box<dyn Error>> {
-    let list = "Allow: some_permission\nShort desc: Task page wishes\n\nBuild.\n\n## Steps\n\n1. Feature\n[ ] 1.1 Item\n    Do it.\n";
+    let list = "Allow: some_permission\nShort desc: Task page wishes\n\nBuild.\n\n## Steps\n\n";
     let directory = home_with(&fixture_with_task_list(list)?)?;
 
     let (_, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
