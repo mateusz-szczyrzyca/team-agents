@@ -137,3 +137,30 @@ async fn an_exhausted_handover_reports_its_human_wait_in_the_round_detail() {
         .as_deref()
     );
 }
+
+#[tokio::test]
+async fn a_lead_sent_back_for_a_fix_without_a_commit_may_explain_instead_and_the_review_goes_on() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,fix-done,fix-explain"),
+            investigator("inv-r1", CHANGES),
+            investigator("inv-r2", APPROVE),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let correction = rig.prompt(&tasks[0], 3).await;
+    rig.item_where("1.1", "merged after the explanation", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert!(correction.contains("FIXED needs a commit"), "{correction}");
+    assert_eq!(rig.runs(&tasks[0]), 3);
+    assert!(!rig.home.questions_file(&tasks[0], std::num::NonZeroU32::MIN).exists());
+    assert_eq!(rig.state().escalations().sent_back(&tasks[0]), 1);
+}
