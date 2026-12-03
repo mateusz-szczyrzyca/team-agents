@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.220.0 · agent-core 0.205.0 · agent-runtime 0.167.0 — 03.12.2026 — PR #TBD
+## agent 0.220.0 · agent-core 0.205.0 · agent-runtime 0.168.0 — 03.12.2026 — PR #TBD
 
 ### Bug fixes
 - [agent] A step check refused by the busy test lock (`another tests are running now`) is run again after 30 seconds instead of being judged failed and sending the run back. At most 20 runs (10 minutes, the lock's stale bound) are made: when the 20th is refused too, the check is recorded as failed with the reason `the test lock stayed busy for 10 minutes`. The wait is a `tokio::time::sleep` inside the check job, never on the owner loop and never while holding the state.
@@ -17,6 +17,10 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent] [agent-core] A lead sent back because its fix answer `FINDING n: FIXED` has no commit may correct that answer in the same fix pass (for example `FINDING n: EXPLAINED <why>`); the corrected answer is read and the round goes on to its review instead of asking you. A repeated `FIXED` in the same pass no longer fails as an unknown number.
 - [agent] When a pull request of the lead's branch merges, each member that finished on another open round is reported to the lead once again, waking the lead for the waiting work.
 - [agent] [agent-core] An idle round whose member finished while a pull request of the lead's branch is in review or approved now waits for that pull request to merge (`waits for the merge of PR #<n> on the lead's branch`), instead of seeming to wait for the lead.
+## agent-runtime 0.167.0 — 03.12.2026 — PR #560
+
+### Enhancements
+- [agent-runtime] The history reader can list the runs that started in a time range with their prompts, roles and CLI kinds, and their recorded usage, oldest first. Nothing changes for the daemon or the CLI yet; the `/stats` page will read it.
 
 ## agent-core 0.204.0 — 03.12.2026 — PR #556
 
