@@ -13,10 +13,6 @@ mod current_shifts;
 mod current_teams;
 mod demon_logs;
 mod facts;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the start page and its fragment use it from step 32.3 on")
-)]
 mod gauges;
 mod html;
 mod info;

@@ -238,16 +238,16 @@ fn gauge_markup(html: &mut Html, gauge: &Gauge) {
         .attr(&of)
         .raw("\"><path class=\"gauge-track\" d=\"")
         .raw(TRACK)
-        .raw("\"/>");
+        .raw("\"></path>");
     let fraction = fraction(gauge.value, gauge.scale);
     let (x, y) = point(clamped(fraction), NEEDLE);
     html.raw("<path class=\"gauge-arc\" d=\"")
         .attr(&arc_path(fraction))
-        .raw("\"/><line class=\"gauge-needle\" x1=\"60\" y1=\"60\" x2=\"")
+        .raw("\"></path><line class=\"gauge-needle\" x1=\"60\" y1=\"60\" x2=\"")
         .attr(&format!("{x:.2}"))
         .raw("\" y2=\"")
         .attr(&format!("{y:.2}"))
-        .raw("\"/><text class=\"gauge-value\" x=\"60\" y=\"92\" text-anchor=\"middle\">")
+        .raw("\"></line><text class=\"gauge-value\" x=\"60\" y=\"92\" text-anchor=\"middle\">")
         .text(&value)
         .raw("</text></svg><span class=\"gauge-label\">")
         .text(label)
@@ -258,10 +258,6 @@ fn gauge_markup(html: &mut Html, gauge: &Gauge) {
 
 /// The section of the start page with the five gauges of `state`; the configuration of `home` gives the scale of
 /// the models gauge: its agents and investigators, or, when it cannot be read, an unknown scale that says why.
-#[cfg_attr(
-    test,
-    expect(dead_code, reason = "the start page and its fragment use it from step 32.3 on")
-)]
 pub(crate) async fn block(home: &Home, state: &State) -> Markup {
     let models = match Settings::load(home).await {
         Ok(settings) => Scale::Known(
