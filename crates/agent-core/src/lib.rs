@@ -68,6 +68,7 @@ pub mod log;
 pub mod notice_status;
 pub mod plan;
 pub mod prompt;
+pub mod prompt_stats;
 pub mod protocol;
 pub mod questions;
 pub mod repo_path;
