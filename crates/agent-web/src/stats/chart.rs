@@ -135,9 +135,15 @@ fn axes(h: &mut Html, days: &[Date], top: u128) -> Result<(), Error> {
             .text(&tick(value))
             .raw("</text>");
     }
-    let stride = days.len().saturating_sub(1).div_ceil(4).max(1);
-    for (i, day) in days.iter().enumerate() {
-        if i.is_multiple_of(stride) || i == days.len().saturating_sub(1) {
+    let last = days.len().saturating_sub(1);
+    let mut previous = None;
+    for tick in 0_usize..=4 {
+        let i = last.saturating_mul(tick) / 4;
+        if previous == Some(i) {
+            continue;
+        }
+        previous = Some(i);
+        if let Some(day) = days.get(i) {
             h.raw("<text y=\"258\" text-anchor=\"middle\" x=\"")
                 .attr(&x(i, days.len())?.to_string())
                 .raw("\">")
