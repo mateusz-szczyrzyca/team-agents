@@ -408,8 +408,18 @@ watch of `state.json` cannot start, the dashboard writes one warning to its stan
 agent-web`), with the system's reason, and the pages refresh on the 2 s ticks only. When the service is stopped,
 it waits at most 5 seconds for open connections, then closes them.
 
-**This first version has no login check.** Every request is answered; `[web] allowed_logins` is reserved
-for a later version and does not restrict access. Only expose it to people who may read the dashboard.
+Every `POST` request must carry a `Tailscale-User-Login` header (set by `tailscale serve`, lowercased)
+that is listed in `[web] allowed_logins` and an `Origin` header equal to `https://<Host>` or
+`http://<Host>` for the request's `Host` (including its port when present).
+A request without a header or with a login not listed answers `403 login <login> may not answer`
+(or `403 no Tailscale login`); with an empty list, `403 answering is off: [web] allowed_logins is empty`;
+and with another origin, `403 wrong origin`. `GET` requests are not checked; the menu shows
+`signed in as <login>` when the header names an allowed login, else nothing.
+`POST /answer/<task>/<number>` currently returns `501 not implemented` after these checks pass;
+the answer form and daemon socket client come in the next dashboard item. The dashboard still writes no files.
+Keep `[web] listen` on loopback and expose it with `tailscale serve --bg 8787` (replace `8787` with
+the configured listen port). Tailscale terminates HTTPS and sets the identity header before forwarding to
+the local HTTP server. Add the Tailscale account logins that may answer to `[web] allowed_logins`.
 
 The start page shows current teams and the menu: Dashboard, Teams, Tasks, Rounds, Models,
 Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.

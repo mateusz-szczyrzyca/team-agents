@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use agent_core::config::TailscaleLogin;
 use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
@@ -11,7 +12,7 @@ use axum::Router;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html as ResponseHtml, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::clock::{machine_zone, page_clock};
@@ -111,7 +112,14 @@ async fn serve_until_within(
         .map_err(|source| ServeError::Bind { address, source })?;
     let readings = Arc::new(crate::instances::Readings::default());
     let hub = Arc::new(crate::live::Hub::start(home));
-    let router = router_with_hub(home.clone(), machine_zone(), Arc::clone(&readings), Arc::clone(&hub));
+    let allowed = settings.config.web().allowed_logins.clone();
+    let router = router_with_auth(
+        home.clone(),
+        machine_zone(),
+        Arc::clone(&readings),
+        Arc::clone(&hub),
+        allowed,
+    );
     // The open event streams never end by themselves: they are stopped before the graceful shutdown waits for them.
     let streams = Arc::clone(&hub);
     let shutdown_began = Arc::new(tokio::sync::Notify::new());
@@ -205,6 +213,17 @@ fn router_with_hub(
     host: Arc<crate::instances::Readings>,
     hub: Arc<crate::live::Hub>,
 ) -> Router {
+    router_with_auth(home, zone, host, hub, Vec::new())
+}
+
+/// Builds the routes of [`router_with_hub`] with the given allowed Tailscale logins for POST requests.
+fn router_with_auth(
+    home: Home,
+    zone: Zone,
+    host: Arc<crate::instances::Readings>,
+    hub: Arc<crate::live::Hub>,
+    allowed: Vec<TailscaleLogin>,
+) -> Router {
     // The CPU sampler starts with the router when a runtime is running; otherwise the first request to the page
     // starts it.
     host.ensure_sampler();
@@ -267,7 +286,12 @@ fn router_with_hub(
         )
         .with_state(home.clone())
         .merge(models_routes(Dashboard { home, zone }))
+        .merge(Router::new().route("/answer/{task}/{number}", post(answer_route)))
         .fallback(async || not_found())
+        .layer(axum::middleware::from_fn_with_state(
+            AuthLayerState { allowed },
+            post_auth_middleware,
+        ))
 }
 
 /// The models pages, which read `dashboard.home` and show their times in `dashboard.zone`.
@@ -285,6 +309,18 @@ struct Dashboard {
     home: Home,
     /// The zone the times of the pages are shown in.
     zone: Zone,
+}
+
+/// Reads the login that should be shown in the menu from the request headers and the allowed list.
+/// Returns `None` when the header is absent, the login is not listed, or the list is empty.
+fn signed_in_display(headers: &axum::http::HeaderMap, allowed: &[TailscaleLogin]) -> Option<String> {
+    headers
+        .get("Tailscale-User-Login")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_lowercase)
+        .and_then(|s| TailscaleLogin::from_str(&s).ok())
+        .filter(|login| allowed.iter().any(|a| a.as_str() == login.as_str()))
+        .map(|l| l.to_string())
 }
 
 /// The instances page, or only its block when `fragment` is set. `readings` is shared by the requests.
@@ -750,6 +786,114 @@ fn page_number(query: Option<&str>) -> usize {
         .max(1)
 }
 
+/// Why a POST request was refused.
+///
+/// Each variant has a distinct [`std::fmt::Display`] text that is sent as the 403 body.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+enum PostRefusal {
+    /// Answering is off: `[web] allowed_logins` is empty.
+    #[error("answering is off: [web] allowed_logins is empty")]
+    AnsweringOff,
+    /// No `Tailscale-User-Login` header, or it is not valid ASCII.
+    #[error("no Tailscale login")]
+    NoTailscaleLogin,
+    /// The login in the header is not listed in the allowed logins.
+    #[error("login {0} may not answer")]
+    LoginNotAllowed(TailscaleLogin),
+    /// The `Origin` header is missing, or does not match `https://<Host>` or `http://<Host>` of the request.
+    #[error("wrong origin")]
+    WrongOrigin,
+}
+
+impl axum::response::IntoResponse for PostRefusal {
+    fn into_response(self) -> Response {
+        (StatusCode::FORBIDDEN, self.to_string()).into_response()
+    }
+}
+
+/// The state shared by the POST auth middleware and login extractor.
+#[derive(Clone)]
+struct AuthLayerState {
+    /// The allowed Tailscale logins; empty means answering is off.
+    allowed: Vec<TailscaleLogin>,
+}
+
+tokio::task_local! {
+    /// Allowed login of this request; the scope ends with the response handler.
+    static SIGNED_IN: Option<String>;
+}
+
+/// Axum middleware that checks every POST request's `Tailscale-User-Login` and `Origin` headers.
+async fn post_auth_middleware(
+    State(auth): State<AuthLayerState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if request.method() == axum::http::Method::POST
+        && let Err(refusal) = check_auth(
+            &auth.allowed,
+            request.headers(),
+            request.headers().get(axum::http::header::HOST),
+        )
+    {
+        return refusal.into_response();
+    }
+    let login = signed_in_display(request.headers(), &auth.allowed);
+    SIGNED_IN.scope(login, next.run(request)).await
+}
+
+/// Checks the Tailscale login and Origin headers against `allowed`.
+fn check_auth(
+    allowed: &[TailscaleLogin],
+    headers: &axum::http::HeaderMap,
+    host_header: Option<&axum::http::HeaderValue>,
+) -> Result<(), PostRefusal> {
+    if allowed.is_empty() {
+        return Err(PostRefusal::AnsweringOff);
+    }
+    // Tailscale-User-Login: lowercased; if not present or not valid ASCII, treat as no login.
+    let login = headers
+        .get("Tailscale-User-Login")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_lowercase);
+    let Some(login) = login else {
+        return Err(PostRefusal::NoTailscaleLogin);
+    };
+    // A Tailscale login that does not parse (e.g. non-ASCII bytes) is treated as absent:
+    // the caller cannot know that the agent expects an e-mail address.
+    let login = match TailscaleLogin::from_str(&login) {
+        Ok(login) => login,
+        // Invalid identity text has the same specified refusal as an absent identity.
+        Err(_invalid_login) => return Err(PostRefusal::NoTailscaleLogin),
+    };
+    if !allowed.iter().any(|a| a.as_str() == login.as_str()) {
+        return Err(PostRefusal::LoginNotAllowed(login));
+    }
+    // Origin: must be https://<Host> or http://<Host>. No Host or no origin → wrong origin.
+    let host = host_header
+        .and_then(|v| v.to_str().ok())
+        .ok_or(PostRefusal::WrongOrigin)?;
+    let origin = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .ok_or(PostRefusal::WrongOrigin)?;
+    let expected_https = format!("https://{host}");
+    let expected_http = format!("http://{host}");
+    if origin != expected_https && origin != expected_http {
+        return Err(PostRefusal::WrongOrigin);
+    }
+    Ok(())
+}
+
+/// Answers the question at `POST /answer/<task>/<number>` (stub; the real implementation comes in item 7.2).
+async fn answer_route(Path((task, number)): Path<(String, String)>) -> Response {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        format!("not implemented: answer {task}/{number}"),
+    )
+        .into_response()
+}
+
 fn not_found() -> Response {
     (
         StatusCode::NOT_FOUND,
@@ -789,6 +933,7 @@ fn layout(message: Option<&str>) -> String {
 }
 
 /// The dashboard page around `body`, which is trusted markup built by the pages.
+/// The menu shows the allowed login from the current request scope, when present.
 fn layout_with(body: &Markup) -> String {
     let mut html = Html::new();
     html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>")
@@ -816,6 +961,18 @@ fn layout_with(body: &Markup) -> String {
             html.trusted(&crate::questions::badge_markup(&[]));
         }
         html.raw("</a>");
+    }
+    match SIGNED_IN.try_with(Clone::clone) {
+        Ok(Some(login)) => {
+            html.raw("<span class=\"menu-label signed-in\">signed in as ")
+                .text(&login)
+                .raw("</span>");
+        }
+        Ok(None) => {}
+        Err(no_request_scope) => {
+            // Standalone layouts outside request middleware have no identity to show.
+            tracing::trace!(%no_request_scope, "rendering layout outside a request");
+        }
     }
     html.raw("</nav><main id=\"dashboard\">").trusted(body);
     html.raw("</main></body></html>");

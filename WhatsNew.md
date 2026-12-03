@@ -14,9 +14,13 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### New features
 - [agent-web] The start page lists the lead shifts going on: each lead task with the time it has worked of its limit, the same numbers `agent status` shows, for example `1h55m of 2h worked`. Shifts are off with `lead_shift_minutes = 0`, and the section says so.
 - [agent-web] Within the last ten minutes of a shift the start page says `planned: hands over at <time> to <agent>` with the agent the daemon would pick, `planned: no free agent`, or `no agent chosen yet` while the lead's round has no pull request; once the limit is reached it says `due now`.
+- [agent-web] Every dashboard POST requires an allowed Tailscale login and an Origin matching the request Host. Allowed requests to `POST /answer/<task>/<number>` return `501 not implemented` until answering is added. Pages remain open for reading and show `signed in as <login>` for allowed accounts.
 
 ### Enhancements
 - [agent-web] Task states and team activity words now share one colour across every dashboard page in both light and dark themes: green for `running`, red for `stopped` and `failed`, orange for `questions` and `asking`, blue for `done`, yellow for `paused`, and the body text colour for `queued` and `waiting`.
+
+### Configuration
+- [agent-web] changed: `[web] allowed_logins` (default `[]`) — the logins that may answer questions on the dashboard; an empty list turns answering off.
 
 ## agent-web 0.124.0 — 02.12.2026 — PR #533
 
