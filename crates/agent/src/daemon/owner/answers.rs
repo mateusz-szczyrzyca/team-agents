@@ -332,7 +332,8 @@ impl Owner {
                     error = %error_chain(&problem),
                     "the saved questions file cannot be read"
                 );
-                return Ok(Judged::Settled);
+                // The save was not looked at: the run that put the questions is not noted as judged.
+                return Ok(Judged::Unreadable);
             }
         };
         match questions::judge(&loaded.file) {

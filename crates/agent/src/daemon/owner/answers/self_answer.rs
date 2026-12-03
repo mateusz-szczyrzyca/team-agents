@@ -46,7 +46,7 @@ pub(super) enum Window {
 pub(super) enum Judged {
     /// The save was judged, or there was nothing to judge: the run that put the questions may be noted as judged.
     Settled,
-    /// The history could not be read, so a checks answer was left unjudged.
+    /// The save was not looked at: the history or the questions file could not be read. The run is not noted as judged.
     Unreadable,
 }
 
