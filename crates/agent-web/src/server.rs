@@ -296,7 +296,17 @@ fn router_with_auth(
         .merge(models_routes(Dashboard { home, zone }))
         .merge(
             Router::new()
-                .route("/answer/{task}/{number}", post(answer_route))
+                .route(
+                    "/answer/{task}/{number}",
+                    post(
+                        move |home: State<Home>,
+                              target: Path<(String, String)>,
+                              headers: axum::http::HeaderMap,
+                              body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>| {
+                            answer_route(home, target, headers, body, zone)
+                        },
+                    ),
+                )
                 .layer(axum::extract::DefaultBodyLimit::max(crate::answers::MAX_FORM_BYTES))
                 .with_state(answer_home),
         )
@@ -973,12 +983,14 @@ fn check_auth(
     Ok(())
 }
 
-/// Validates the current questions file and submits every verdict through the daemon socket.
+/// Validates the current questions file and submits every verdict through the daemon socket; the time of an accepted
+/// answer is shown in `zone`.
 async fn answer_route(
     State(home): State<Home>,
     Path((raw_task, raw_number)): Path<(String, String)>,
     headers: axum::http::HeaderMap,
     body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+    zone: Zone,
 ) -> Response {
     let task = match TaskId::from_str(&raw_task) {
         Ok(task) => task,
@@ -1055,11 +1067,12 @@ async fn answer_route(
     match crate::answers::send(&home, identity, answer).await {
         Ok(crate::answers::Submission::Accepted) => {
             let mut html = Html::new();
-            html.raw("<p class=\"answered\">Answered by ")
-                .text(&login)
-                .raw(" at ")
-                .text(&time::OffsetDateTime::now_utc().to_string())
-                .raw(".</p>");
+            html.raw("<p class=\"answered\">Answered by ").text(&login);
+            // Without a readable clock the line names the login alone: the daemon has recorded the answer anyway.
+            if let Some(now) = page_clock() {
+                html.raw(" at ").text(&crate::when::shown(zone, now, Some(now)));
+            }
+            html.raw(".</p>");
             ResponseHtml(html.finish().into_string()).into_response()
         }
         Ok(crate::answers::Submission::Refused(message)) => ResponseHtml(
