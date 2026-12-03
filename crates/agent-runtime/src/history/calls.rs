@@ -268,3 +268,6 @@ pub(super) fn retain(connection: &rusqlite::Connection, before: Timestamp) -> Re
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

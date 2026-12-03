@@ -1,0 +1,33 @@
+//! Byte-prefix and credential boundaries of recorded output.
+use super::*;
+
+fn call(bytes: Vec<u8>) -> Call {
+    Call {
+        tool: Tool::Git,
+        operation: "read".to_owned(),
+        args: vec![],
+        dir: None,
+        duration_ms: 0,
+        code: Some(0),
+        outcome: Outcome::Ok,
+        stdout_bytes: u64::try_from(bytes.len()).unwrap(),
+        stdout: bytes,
+        stderr: vec![],
+        stderr_bytes: 0,
+    }
+}
+
+#[test]
+fn invalid_utf8_is_replaced_after_cutting_original_bytes() {
+    let mut record = call(vec![0xff, b'A', b'B']);
+    record.sanitize(&super::super::redact::Redactor::default(), 2);
+    assert_eq!(String::from_utf8(record.stdout).unwrap(), "\u{fffd}A");
+    assert_eq!(record.stdout_bytes, 3);
+}
+
+#[test]
+fn utf8_character_crossing_the_cut_is_lossy() {
+    let mut record = call("éZ".as_bytes().to_vec());
+    record.sanitize(&super::super::redact::Redactor::default(), 1);
+    assert_eq!(String::from_utf8(record.stdout).unwrap(), "\u{fffd}");
+}
