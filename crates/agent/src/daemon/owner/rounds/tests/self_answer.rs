@@ -162,7 +162,6 @@ async fn a_checks_answer_saved_by_the_human_during_the_lead_run_is_taken() {
     let mut rig = checking_rig("script:edit-test,checks-lead-holds").await;
     rig.start().await;
     let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
-    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
     // The lead's second run is live: it holds until the test lets it end.
     rig.prompt(&tasks[0], 2).await;
     let file = questions_file(&rig, &tasks[0]);
