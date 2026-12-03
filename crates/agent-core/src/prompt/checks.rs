@@ -79,6 +79,12 @@ pub enum ChecksPrompt {
     WhyPassesUsed,
     /// The notification that the lead did not put the question to the human.
     NoticeNotAsked,
+    /// The notification that a run of the team wrote the answers of the checks itself, so they were not taken and the
+    /// questions file was put back.
+    NoticeSelfAnswered,
+    /// The same notification when the questions file could not be put back, because no copy of the questions as they were
+    /// asked exists.
+    NoticeSelfAnsweredKept,
 }
 
 impl ChecksPrompt {
@@ -117,6 +123,8 @@ impl ChecksPrompt {
         Self::WhyOnlyHuman,
         Self::WhyPassesUsed,
         Self::NoticeNotAsked,
+        Self::NoticeSelfAnswered,
+        Self::NoticeSelfAnsweredKept,
     ];
 
     /// Where the text is, who reads it and which variables it uses.
@@ -199,7 +207,9 @@ impl ChecksPrompt {
             | Self::QuestionRecommend
             | Self::WhyOnlyHuman
             | Self::WhyPassesUsed
-            | Self::NoticeNotAsked => self.question_spec(),
+            | Self::NoticeNotAsked
+            | Self::NoticeSelfAnswered
+            | Self::NoticeSelfAnsweredKept => self.question_spec(),
         }
     }
 
@@ -258,6 +268,16 @@ impl ChecksPrompt {
             Self::NoticeNotAsked => {
                 PromptSpec::new("harness/checks/notice-not-asked.md", Audience::Human, &["team", "task"])
             }
+            Self::NoticeSelfAnswered => PromptSpec::new(
+                "harness/checks/self-answered.md",
+                Audience::Human,
+                &["task", "number", "file", "run", "evidence"],
+            ),
+            Self::NoticeSelfAnsweredKept => PromptSpec::new(
+                "harness/checks/self-answered-kept.md",
+                Audience::Human,
+                &["task", "number", "file", "run", "evidence"],
+            ),
             Self::IssueTestDeleted
             | Self::IssueTestRenamed
             | Self::IssueTestEdited
