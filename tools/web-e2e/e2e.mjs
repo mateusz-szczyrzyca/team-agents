@@ -74,8 +74,8 @@ async function main() {
         linkedTeam.rounds.push(ownerRound);
         mergedRound.delivery = structuredClone(mergedPr);
         // An answerable file for the answer-form check; its question remains open in the state.
-        const answerQuestion = linkedState.teams[1].crew.coordinator.questions[0];
-        const answerDirectory = join(directory, 'tasks', linkedState.teams[1].crew.coordinator.task);
+        const answerQuestion = linkedState.teams[1].crew.member.questions[0];
+        const answerDirectory = join(directory, 'tasks', linkedState.teams[1].crew.member.task);
         await mkdir(answerDirectory, { recursive: true });
         answerQuestion.file = join(answerDirectory, 'questions-1.md');
         await writeFile(answerQuestion.file, '## 1. Choose?\n\na) First\nb) Second\n\n**Recommended:** b) — Easier.\n\n**Verdict:**\n');
