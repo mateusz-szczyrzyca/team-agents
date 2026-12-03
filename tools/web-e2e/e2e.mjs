@@ -385,6 +385,17 @@ async function main() {
             assert(foldedRect.w > 0 && foldedRect.h > 0, 'count-tasks badge hidden when menu is folded');
             await tap('#menu-fold', false);
         });
+        await check('gauges', async () => {
+            await viewport(1280, 800, false);
+            await navigate('/');
+            const gauges = await evaluate(`[...document.querySelectorAll('#gauges .gauge')].map((gauge) => ({ page: gauge.dataset.gauge, top: Math.round(gauge.getBoundingClientRect().top), svg: Boolean(gauge.querySelector('svg')) }))`);
+            assert(gauges.length === 5, `expected five gauges, got ${JSON.stringify(gauges)}`);
+            assert(gauges.map((gauge) => gauge.page).join() === 'rounds,teams,tasks,models,worktrees', `gauge order ${JSON.stringify(gauges)}`);
+            assert(gauges.every((gauge) => gauge.svg), `a gauge without svg: ${JSON.stringify(gauges)}`);
+            assert(new Set(gauges.map((gauge) => gauge.top)).size === 1, `gauges not in one row: ${JSON.stringify(gauges)}`);
+            const stroke = await evaluate(`getComputedStyle(document.querySelector('#gauges .gauge-arc')).stroke`);
+            assert(stroke === 'rgb(29, 78, 216)', `arc stroke is ${stroke}, expected rgb(29, 78, 216)`);
+        });
         await check('teams-items-link', async () => {
             await navigate('/teams');
             const selector = 'td[data-label="Items"] a[href$="#items"]';
