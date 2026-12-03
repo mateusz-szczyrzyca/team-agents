@@ -200,6 +200,24 @@ async function main() {
             assert(form.button === 'Submit answer', `unexpected button text ${form.button}`);
             assert(form.badge !== form.body, 'recommendation badge has the body background');
         });
+        await check('answer-form-styles', async () => {
+            await navigate('/questions');
+            const styles = await evaluate(`(() => {
+                const form = document.querySelector('form.answer');
+                const label = getComputedStyle(form.querySelector('label.recommended'));
+                const text = form.querySelector('textarea');
+                return { weight: Number(label.fontWeight), border: parseFloat(label.borderLeftWidth),
+                    textarea: text.getBoundingClientRect().width, form: form.getBoundingClientRect().width,
+                    button: form.querySelector('button').getBoundingClientRect().height,
+                    badge: getComputedStyle(form.querySelector('.badge')).backgroundColor,
+                    rem: parseFloat(getComputedStyle(document.documentElement).fontSize) };
+            })()`);
+            assert(styles.weight >= 600, `the recommended option is not bold: ${styles.weight}`);
+            assert(styles.border > 0, 'the recommended option has no left border');
+            assert(!/^rgba\(.*, 0\)$|^transparent$/.test(styles.badge), `the badge has no background: ${styles.badge}`);
+            assert(styles.textarea >= styles.form - 1, `the text field is ${styles.textarea} px of ${styles.form}`);
+            assert(styles.button >= 2.75 * styles.rem - .5, `the button is ${styles.button} px high`);
+        });
         await check('answer-form-error', async () => {
             // The fixture allows no login, so the dashboard refuses the answer: its text must appear in the form.
             await navigate('/questions');
