@@ -403,7 +403,7 @@ pub(super) struct Parked {
 /// background. The batch runs them one after another and persists each judgement before starting the next command.
 /// The text `tools/test-lock.sh` prints when the test lock is held; a check that prints this is not failed but
 /// retried.
-const LOCK_BUSY_MESSAGE: &str = "another tests are running now";
+pub(super) const LOCK_BUSY_MESSAGE: &str = "another tests are running now";
 
 /// How long a check job waits before trying a command again when the test lock is busy. 30 seconds so a check
 /// that waits for the lock does not clog the queue of the owner: a short check that queues to run again needs no
@@ -449,7 +449,7 @@ pub(super) struct CheckBatch {
 
 /// Runs the commands of `job` one after another, in the background, persisting each command's judgement before
 /// starting the next command, and returns their records.
-async fn run_command_checks(job: CheckJob) -> CheckBatch {
+pub(super) async fn run_command_checks(job: CheckJob) -> CheckBatch {
     let mut records = Vec::with_capacity(job.commands.len());
     for (step, command) in &job.commands {
         let context = CheckContext {
@@ -2049,6 +2049,42 @@ fn end_leftover_checks_in(tasks_dir: &Path) -> Result<(), PlanCheckCleanupError>
         return Err(error);
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) async fn run_lock_busy_check() {
+    use crate::fixtures::{at, task, team_id};
+    use crate::testing::ManualClock;
+    use agent_core::plan::parse_plan;
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::History;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    let text = "1. Stage\n[x] 1.1 Step\n    Check: echo 'another tests are running now - please wait before you try again' >&2 && exit 2\n";
+    let plan = parse_plan(text).unwrap();
+    let step = plan.steps().next().unwrap().clone();
+    let command = step.check().unwrap().to_string();
+
+    let job = CheckJob {
+        task: task(1),
+        team: team_id(0),
+        worktree,
+        task_dir,
+        run: None,
+        check_seconds: 30,
+        refuse: Vec::new(),
+        envs: Vec::new(),
+        commands: vec![(step, command)],
+        history: History::disabled(),
+        clock: SharedClock::new(ManualClock::new(at(0))),
+        lock_retry: Duration::from_millis(1),
+    };
+    run_command_checks(job).await;
 }
 
 #[cfg(test)]

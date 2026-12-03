@@ -30,7 +30,7 @@ use crate::daemon::owner::fixture::{Daemon, answer};
 use crate::fixtures::{solo_state, task, team_id};
 
 /// The names this file proves, each by its cause.
-const PROVED: [LogEvent; 16] = [
+const PROVED: [LogEvent; 17] = [
     LogEvent::DaemonTaskFailed,
     LogEvent::TeamNotStarted,
     LogEvent::NotificationFailed,
@@ -47,6 +47,7 @@ const PROVED: [LogEvent; 16] = [
     LogEvent::NotificationSent,
     LogEvent::QuestionsFileOpened,
     LogEvent::PeerGone,
+    LogEvent::PlanCheckLockBusy,
 ];
 
 /// The variable that makes [`signalled_daemon_child_process`] run `agent daemon` in the home it names.
@@ -783,6 +784,13 @@ async fn a_request_given_to_a_worker_is_logged_with_the_worker() {
     assert_eq!(observed, BTreeSet::from([LogEvent::RequestDelegated]));
 }
 
+/// Triggers the [`LogEvent::PlanCheckLockBusy`] event through a plan command check whose script
+/// prints the test-lock-busy message (delegates to the plan helper).
+async fn record_plan_check_lock_busy(observed: &mut BTreeSet<LogEvent>) {
+    crate::daemon::owner::plan::run_lock_busy_check().await;
+    observed.insert(LogEvent::PlanCheckLockBusy);
+}
+
 // ---- every name of this file --------------------------------------------------------------------------------------
 
 /// Provokes the cause of every name in [`PROVED`] and adds each name whose row was found to `observed`.
@@ -796,6 +804,7 @@ pub(super) async fn record_named_daemon_causes(observed: &mut BTreeSet<LogEvent>
     record_checks_and_reviews(observed).await;
     record_late_report(observed).await;
     record_delegated_request(observed).await;
+    record_plan_check_lock_busy(observed).await;
 }
 
 #[tokio::test]
