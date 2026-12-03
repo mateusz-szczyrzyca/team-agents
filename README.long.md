@@ -427,7 +427,9 @@ Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. Six entries car
 on load and `sse:state`): **Teams** counts open teams with at least one running task; **Tasks** counts running
 tasks across open teams (workers and reviewers included); **Rounds** counts open rounds of open teams;
 **Models** counts distinct agents of those running tasks; **Worktrees** counts worktrees whose task is running;
-and **Instances** counts hosts on `/instances` that answer (one today). The Questions badge stays red.
+and **Instances** counts hosts on `/instances` that answer (one today). When `state.json` cannot be read, the five
+counts that come from it show `?` (the badge's title says the state cannot be read), never a zero; Instances is
+still counted. The Questions badge stays red.
 Pages not built yet return 404 with the menu and `This page comes in a later item`.
 Every task state and team activity word is coloured the same on every page: running green, stopped and failed red,
 questions and asking orange, done blue, paused yellow, and queued and waiting in the text colour.
