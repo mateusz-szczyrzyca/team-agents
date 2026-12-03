@@ -1,0 +1,164 @@
+//! Recorded evidence of a questions file being touched by a run.
+
+use std::num::NonZeroU32;
+
+use super::*;
+use crate::cli::ActivityEvent;
+
+/// The waiting questions file used by the examples.
+const FILE: &str = "/home/x/tasks/task-1/questions-2.md";
+
+fn at() -> Timestamp {
+    "2026-12-02T20:00:00Z".parse().unwrap()
+}
+
+fn step(event: ActivityEvent) -> Step {
+    Step {
+        run: "run-20261202-195900-abcd".parse().unwrap(),
+        number: NonZeroU32::new(1).unwrap(),
+        at: at(),
+        event,
+    }
+}
+
+fn expected(step: &Step, evidence: &str) -> SelfAnswer {
+    SelfAnswer {
+        run: step.run.clone(),
+        at: step.at,
+        evidence: evidence.to_owned(),
+    }
+}
+
+#[test]
+fn a_file_edit_of_the_questions_file_is_a_self_answer() {
+    let edit = step(ActivityEvent::FileEdit { path: FILE.into() });
+    assert_eq!(
+        written_by_a_run(std::slice::from_ref(&edit), Path::new(FILE), at()),
+        Some(expected(&edit, FILE))
+    );
+}
+
+#[test]
+fn a_file_edit_named_by_task_and_file_name_is_a_self_answer() {
+    let path = "tasks/task-1/questions-2.md";
+    let edit = step(ActivityEvent::FileEdit { path: path.into() });
+    assert_eq!(
+        written_by_a_run(std::slice::from_ref(&edit), Path::new(FILE), at()),
+        Some(expected(&edit, path))
+    );
+}
+
+#[test]
+fn a_shell_command_naming_the_file_is_a_self_answer() {
+    for line in [
+        format!("python3 - <<EOF\np = '{FILE}'\nEOF"),
+        "cat task-1/questions-2.md".into(),
+    ] {
+        let command = step(ActivityEvent::Command(line.clone()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, &line))
+        );
+    }
+}
+
+#[test]
+fn a_tool_call_naming_the_file_is_a_self_answer() {
+    for summary in [format!("write {FILE}"), "write task-1/questions-2.md".into()] {
+        let call = step(ActivityEvent::ToolCall {
+            name: "edit_file".into(),
+            summary: summary.clone(),
+        });
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&call), Path::new(FILE), at()),
+            Some(expected(&call, &summary))
+        );
+    }
+}
+
+#[test]
+fn a_step_before_the_question_was_asked_is_no_self_answer() {
+    let mut edit = step(ActivityEvent::FileEdit { path: FILE.into() });
+    edit.at = "2026-12-02T19:59:59Z".parse().unwrap();
+    assert_eq!(written_by_a_run(&[edit], Path::new(FILE), at()), None);
+}
+
+#[test]
+fn another_questions_file_of_the_same_task_is_no_self_answer() {
+    for event in [
+        ActivityEvent::FileEdit {
+            path: "/home/x/tasks/task-1/questions-1.md".into(),
+        },
+        ActivityEvent::Command("cat task-1/questions-1.md".into()),
+        ActivityEvent::ToolCall {
+            name: "edit_file".into(),
+            summary: "write task-1/questions-1.md".into(),
+        },
+    ] {
+        assert_eq!(written_by_a_run(&[step(event)], Path::new(FILE), at()), None);
+    }
+}
+
+#[test]
+fn the_same_file_name_of_another_task_is_no_self_answer() {
+    for event in [
+        ActivityEvent::FileEdit {
+            path: "/home/x/tasks/task-9/questions-2.md".into(),
+        },
+        ActivityEvent::Command("cat task-9/questions-2.md".into()),
+        ActivityEvent::ToolCall {
+            name: "edit_file".into(),
+            summary: "write task-9/questions-2.md".into(),
+        },
+    ] {
+        assert_eq!(written_by_a_run(&[step(event)], Path::new(FILE), at()), None);
+    }
+}
+
+#[test]
+fn the_first_matching_step_is_the_evidence() {
+    let mut first = step(ActivityEvent::Command(format!("cat {FILE}")));
+    first.at = "2026-12-02T20:01:00Z".parse().unwrap();
+    let mut later = step(ActivityEvent::FileEdit { path: FILE.into() });
+    later.run = "run-20261202-195901-efgh".parse().unwrap();
+    let steps = [step(ActivityEvent::Info(FILE.into())), first.clone(), later];
+    assert_eq!(
+        written_by_a_run(&steps, Path::new(FILE), at()),
+        Some(expected(&first, &format!("cat {FILE}")))
+    );
+}
+
+#[test]
+fn evidence_is_limited_to_two_hundred_unicode_characters() {
+    for count in [199, 200, 201] {
+        let line = format!("{FILE} {}", "ą".repeat(count - FILE.chars().count() - 1));
+        let command = step(ActivityEvent::Command(line.clone()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, &line.chars().take(200).collect::<String>()))
+        );
+    }
+}
+
+#[test]
+fn mentions_in_non_write_events_are_not_evidence() {
+    for event in [
+        ActivityEvent::Text(FILE.into()),
+        ActivityEvent::Info(FILE.into()),
+        ActivityEvent::Error(FILE.into()),
+        ActivityEvent::BusCall {
+            tool: "read_file".into(),
+            arguments: FILE.into(),
+        },
+    ] {
+        assert_eq!(written_by_a_run(&[step(event)], Path::new(FILE), at()), None);
+    }
+}
+
+#[test]
+fn a_file_edit_requires_a_component_boundary_for_the_task_suffix() {
+    let edit = step(ActivityEvent::FileEdit {
+        path: "/home/x/tasks/other-task-1/questions-2.md".into(),
+    });
+    assert_eq!(written_by_a_run(&[edit], Path::new(FILE), at()), None);
+}

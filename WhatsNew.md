@@ -23,6 +23,20 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Configuration
 - [agent-web] changed: `[web] allowed_logins` (default `[]`) — the logins that may answer questions on the dashboard; an empty list turns answering off.
 
+## agent 0.212.0 · agent-core 0.201.0 · agent-runtime 0.165.0 — 03.12.2026 — PR #535
+
+### New features
+- [agent] A checks answer that a run of the team wrote itself (`**ANSWERED**` and `allow` saved into the questions file by an agent) is refused: it is not taken, the file is restored to the text the harness asked, and the human is told which run wrote it and how. Only the human's answer counts (`agent answer`, the dashboard, or the file saved by the human). Logged as `questions_self_answered`.
+- [agent] A run that reports `STATUS: EXCLUDED` while the bus does not show the member as excluded ends with no status instead of `Done`, and logs `excluded_not_on_bus`. A run of a non-member task (solo, reviewer, investigator) that reports `STATUS: EXCLUDED` also ends with no status.
+- [agent-core] The new log events `questions_self_answered` and `excluded_not_on_bus` (both warn).
+
+### Bug fixes
+- [agent-core] The `STATUS:` line of an agent's final message is also read after a list, quote or heading mark: `- STATUS: DONE`, `> STATUS: DONE` and `## STATUS: DONE` give `DONE`, as `- **STATUS:** DONE` does.
+
+### Enhancements
+- [agent] When the harness asks the checks, it also keeps the asked text in `questions-N.asked.md`, the time of the ask in `questions-N.checked-since` and, once the run that put the questions was looked at, `questions-N.run-judged` in the task's directory.
+- [agent-runtime] The history database is migrated to version 50: the `daemon_logs` table accepts the two new events.
+
 ## agent-web 0.125.0 — 03.12.2026 — PR #534
 
 ### New features

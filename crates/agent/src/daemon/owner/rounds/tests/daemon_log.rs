@@ -862,6 +862,8 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::FindingsUnavailable,
             LogEvent::CommitGuardOff,
             LogEvent::CommitGuardBypassed,
+            LogEvent::ExcludedNotOnBus,
+            LogEvent::QuestionsSelfAnswered,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::warn!(
@@ -1549,12 +1551,59 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     super::shares_tests::record_share_events(&mut observed).await;
     crate::daemon::owner::outside_round::tests::record_run_outside_round(&mut observed).await;
     super::commit_guard_event_tests::record_commit_guard_events(&mut observed).await;
+    record_excluded_not_on_bus(&mut observed).await;
+    super::self_answer_tests::record_questions_self_answered(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(
         observed, expected,
         "every LogEvent variant must be produced by a real production cause"
     );
+}
+
+/// Provokes the `ExcludedNotOnBus` event: a member that reports `STATUS: EXCLUDED` while the bus does not show it excluded.
+async fn record_excluded_not_on_bus(observed: &mut BTreeSet<LogEvent>) {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep"),
+            normal("claude-1", "report-excluded"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.wake_sleeping_teams();
+    rig.start().await;
+    let (_team, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+
+    // Wait for the member to finish its run.
+    rig.state_where("member to have ended run", |state| {
+        state.find_task(&tasks[1]).is_some_and(|found| {
+            found
+                .member
+                .runs()
+                .last()
+                .is_some_and(|run| matches!(run.state(), agent_core::state::RunState::Ended { .. }))
+        })
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let selected: Vec<_> = logs
+        .iter()
+        .filter(|row| matches!(row.event(), LogEvent::ExcludedNotOnBus))
+        .collect();
+    assert!(!selected.is_empty(), "ExcludedNotOnBus event was not produced");
+
+    for row in &selected {
+        assert_eq!(row.level(), LogLevel::Warn);
+        observed.insert(LogEvent::ExcludedNotOnBus);
+    }
 }
 
 /// Provokes both startup recovery events through a member's failed first run and failed fresh-session retry.

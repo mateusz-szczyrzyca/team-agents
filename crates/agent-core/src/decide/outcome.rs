@@ -264,7 +264,8 @@ const MONTHS: [(&str, Month); 12] = [
 ];
 
 /// The status line of a final message: the first line that starts with `STATUS:` once the markup characters `*` and
-/// `` ` `` are dropped, followed by a word of capital letters and `_`.
+/// `` ` ``, the leading whitespace and the marks of a heading (`#`), a quotation (`>`) or a list item (`-`) are
+/// dropped, followed by a word of capital letters and `_`.
 #[must_use]
 pub fn parse_status_line(message: &str) -> StatusLine {
     message
@@ -272,7 +273,7 @@ pub fn parse_status_line(message: &str) -> StatusLine {
         .find_map(|line| {
             let plain: String = line.chars().filter(|c| !matches!(c, '*' | '`')).collect();
             let word: String = plain
-                .trim_start()
+                .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '#' | '>' | '-'))
                 .strip_prefix("STATUS:")?
                 .trim_start()
                 .chars()
@@ -1088,6 +1089,27 @@ mod tests {
                 "{message:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_status_line_may_follow_a_list_a_quote_or_a_heading_mark() {
+        for message in [
+            "- STATUS: DONE",
+            "> STATUS: DONE",
+            "## STATUS: DONE",
+            "- **STATUS:** DONE",
+        ] {
+            assert_eq!(
+                parse_status_line(message),
+                StatusLine::Reported(RunOutcome::Done),
+                "{message:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mark_in_the_middle_of_a_line_still_hides_the_status() {
+        assert_eq!(parse_status_line("text - STATUS: DONE"), StatusLine::Absent);
     }
 
     #[test]
