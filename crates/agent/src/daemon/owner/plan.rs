@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::Duration;
 
 use agent_core::config::{AbsolutePath, InvalidValue, RepoName};
 use agent_core::decide::plan::{
@@ -38,7 +37,6 @@ use agent_runtime::plan::check::{
 use agent_runtime::process::error_chain;
 use agent_runtime::run::compose::ComposeError;
 use agent_runtime::text_file::{ReplaceError, TextFileError, read_text_file, replace_text_file};
-use tracing::instrument::WithSubscriber;
 
 use super::start::{assigned_item, next_number};
 use super::{FinishedRun, Located, Owner, OwnerError};
@@ -402,19 +400,6 @@ pub(super) struct Parked {
 
 /// What a command check batch runs: the commands of one run, with what each needs, owned so that it runs in the
 /// background. The batch runs them one after another and persists each judgement before starting the next command.
-/// The text `tools/test-lock.sh` prints when the test lock is held; a check that prints this is not failed but
-/// retried.
-const LOCK_BUSY_MESSAGE: &str = "another tests are running now";
-
-/// How long a check job waits before trying a command again when the test lock is busy. 30 seconds so a check
-/// that waits for the lock does not clog the queue of the owner: a short check that queues to run again needs no
-/// owner wake-up, and a check whose step would take tens of minutes anyway loses no extra time.
-const LOCK_RETRY: Duration = Duration::from_secs(30);
-
-/// How many times a check refused by the busy test lock is run again before it is judged failed: 20 runs at
-/// [`LOCK_RETRY`] each is 10 minutes, the stale bound of the test lock (`TEST_LOCK_STALE_MIN`).
-const LOCK_RETRY_ATTEMPTS: u32 = 20;
-
 pub(super) struct CheckJob {
     /// The task whose steps are judged.
     task: TaskId,
@@ -438,8 +423,6 @@ pub(super) struct CheckJob {
     history: History,
     /// The clock used to stamp each command check's judgement.
     clock: SharedClock,
-    /// How long to wait before retrying a check that was refused by the busy test lock.
-    lock_retry: Duration,
 }
 
 /// The results of a command check batch, one per command, in the order of the commands.
@@ -461,41 +444,13 @@ async fn run_command_checks(job: CheckJob) -> CheckBatch {
             check_refuse: &job.refuse,
             envs: &job.envs,
         };
-        let mut judged = match execute_command_check(&context, step, command).await {
+        let judged = match execute_command_check(&context, step, command).await {
             Ok(result) => result,
             Err(error) => mismatch(
                 Some(command.clone()),
                 format!("cannot run check: {}", error_chain(&error)),
             ),
         };
-        // When the check failed with the busy test lock message, retry after a wait, up to LOCK_RETRY_ATTEMPTS times.
-        if judged.state == JudgementState::Mismatch && judged.tail.contains(LOCK_BUSY_MESSAGE) {
-            for attempt in 1..LOCK_RETRY_ATTEMPTS {
-                tracing::info!(
-                    event = LogEvent::PlanCheckLockBusy.as_str(),
-                    task = %job.task,
-                    step = %step.id(),
-                    attempt = attempt,
-                    "step check refused by the busy test lock; retrying after {} s",
-                    job.lock_retry.as_secs_f64(),
-                );
-                tokio::time::sleep(job.lock_retry).await;
-                judged = match execute_command_check(&context, step, command).await {
-                    Ok(result) => result,
-                    Err(error) => mismatch(
-                        Some(command.clone()),
-                        format!("cannot run check: {}", error_chain(&error)),
-                    ),
-                };
-                if judged.state != JudgementState::Mismatch || !judged.tail.contains(LOCK_BUSY_MESSAGE) {
-                    break;
-                }
-            }
-            // After exhausting all retries, stamp the refusal with the timeout reason.
-            if judged.state == JudgementState::Mismatch && judged.tail.contains(LOCK_BUSY_MESSAGE) {
-                judged.reason = Some("the test lock stayed busy for 10 minutes".to_owned());
-            }
-        }
         let at = match Timestamp::now(&job.clock) {
             Ok(at) => at,
             Err(error) => {
@@ -1081,7 +1036,6 @@ impl Owner {
                     commands,
                     history: self.history.clone(),
                     clock: self.parts.clock.clone(),
-                    lock_retry: LOCK_RETRY,
                 });
                 Ok(Judged::Waiting {
                     inline_records,
@@ -1137,9 +1091,7 @@ impl Owner {
     /// Starts the command checks of a run in the background: the owner goes on while they run, and their batch is
     /// taken by [`Owner::check_batch_done`] when it ends.
     pub(super) fn start_command_checks(&mut self, task: &TaskId, job: CheckJob) -> tokio::task::AbortHandle {
-        // The job runs on a task of its own: without the owner's subscriber its log records (the refusals of the busy test
-        // lock among them) would reach no history.
-        let abort = self.checks.spawn(run_command_checks(job).with_current_subscriber());
+        let abort = self.checks.spawn(run_command_checks(job));
         self.checking.insert(abort.id(), task.clone());
         abort
     }
@@ -2055,4 +2007,4 @@ fn end_leftover_checks_in(tasks_dir: &Path) -> Result<(), PlanCheckCleanupError>
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+mod tests;

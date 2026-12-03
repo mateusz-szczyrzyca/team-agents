@@ -32,12 +32,6 @@ pub enum Obligation {
     LeadCorrection,
     /// A task of the round is queued, or waits for a free agent or a limit of runs, and its run starts the round.
     QueuedRun,
-    /// An item of the lead's branch is in review or approved, and the round's member is done: the round waits for
-    /// that pull request to merge.
-    LeadPullRequest {
-        /// The number of the pull request of the lead's branch.
-        pr: u32,
-    },
 }
 
 /// Who is obliged to act on an [`Obligation`].
@@ -69,9 +63,7 @@ impl Obligation {
     #[must_use]
     pub const fn owner(self) -> WaitOwner {
         match self {
-            Self::Merge | Self::Gate | Self::FreeInvestigator | Self::QueuedRun | Self::LeadPullRequest { .. } => {
-                WaitOwner::Harness
-            }
+            Self::Merge | Self::Gate | Self::FreeInvestigator | Self::QueuedRun => WaitOwner::Harness,
             Self::Review | Self::SecondOpinion => WaitOwner::Reviewers,
             Self::Human => WaitOwner::Human,
             Self::LeadCorrection => WaitOwner::Lead,
@@ -163,7 +155,6 @@ impl Waiting {
             Self::For(Obligation::Human) => include_str!("../../../../prompts/harness/pr/wait-human.md"),
             Self::For(Obligation::LeadCorrection) => include_str!("../../../../prompts/harness/pr/wait-correction.md"),
             Self::For(Obligation::QueuedRun) => include_str!("../../../../prompts/harness/pr/wait-queued.md"),
-            Self::For(Obligation::LeadPullRequest { .. }) => "the merge of PR #{{pr}} on the lead's branch",
             Self::Provider => include_str!("../../../../prompts/harness/pr/wait-provider.md"),
             Self::Resume => include_str!("../../../../prompts/harness/pr/wait-resume.md"),
             Self::Defect => include_str!("../../../../prompts/harness/pr/wait-nothing.md"),
@@ -183,13 +174,8 @@ impl Waiting {
             Some(_) => include_str!("../../../../prompts/harness/pr/wait-owned.md"),
             None => include_str!("../../../../prompts/harness/pr/wait-owned-undated.md"),
         };
-        let mut wait = self.text().to_owned();
-        if let Obligation::LeadPullRequest { pr } = obligation {
-            // The wait text carries the number of the pull request, which the static literal of `text` cannot name.
-            wait = wait.replace("{{pr}}", &pr.to_string());
-        }
         template
-            .replace("{{wait}}", &wait)
+            .replace("{{wait}}", self.text())
             .replace("{{owner}}", obligation.owner().text())
             .replace("{{since}}", since.unwrap_or_default())
     }

@@ -1,7 +1,7 @@
 //! Project the owner's queued work and the durable round state into an idle wait reason.
 
 use agent_core::decide::wait::{Activity, Obligation, Waiting, round_wait};
-use agent_core::ids::{AgentName, TaskId, TeamId};
+use agent_core::ids::{TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::Variables;
@@ -13,7 +13,6 @@ use agent_runtime::process::error_chain;
 use super::super::{Owner, OwnerError};
 use super::publish::{GATE_SEND_BACKS, OwnGate};
 use super::{Announcement, AutopilotNotice, PublishError};
-use crate::daemon::team::member_task_branch;
 
 mod github;
 mod provider;
@@ -509,15 +508,6 @@ impl Owner {
                 Some(agent_core::state::MergeConflict::MergingBase { .. }) => Some(Obligation::LeadCorrection),
                 Some(agent_core::state::MergeConflict::AskingHuman { .. }) | None => Some(Obligation::Human),
             },
-            Some(ItemPhase::InProgress { assignee, .. })
-                if assignee.as_str() != lead.agent().name()
-                    && member_done(team, assignee)
-                    && let Some(pr) = lead_branch_pr(team, lead) =>
-            {
-                // The member finished while a pull request of the lead's branch was open: the round waits for that
-                // pull request to merge, and its merge sends the member's DONE again, waking the lead for the item.
-                Some(Obligation::LeadPullRequest { pr: pr.get().get() })
-            }
             Some(ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. }) | None
                 if !matches!(
                     lead.runs().last().map(agent_core::state::Run::state),
@@ -538,47 +528,6 @@ impl Owner {
             | None => None,
         }
     }
-}
-
-/// Whether the member `assignee` of `team` ended its newest run with DONE: it finished the work of its item and waits
-/// for the lead.
-fn member_done(team: &Team, assignee: &AgentName) -> bool {
-    team.crew()
-        .roster()
-        .into_iter()
-        .find(|(_, member)| member.agent().agent_name().as_str() == assignee.as_str())
-        .is_some_and(|(_, member)| {
-            matches!(
-                member.runs().last().map(agent_core::state::Run::state),
-                Some(agent_core::state::RunState::Ended {
-                    end: agent_core::state::RunEnd::Reported {
-                        outcome: agent_core::status::RunOutcome::Done
-                    },
-                    ..
-                })
-            )
-        })
-}
-
-/// The pull request of an item of the lead's branch that is in review or approved: the branch its head is on. `None`
-/// when no item of the lead's branch is in review or approved, or when the lead's branch has no valid name.
-fn lead_branch_pr(team: &Team, lead: &Member) -> Option<PrNumber> {
-    let branch = match member_task_branch(lead) {
-        Ok(branch) => branch,
-        Err(error) => {
-            tracing::error!(
-                event = LogEvent::DaemonTaskFailed.as_str(),
-                task = %lead.task(),
-                error = %error_chain(&error),
-                "the lead's branch has no valid name: a finished round cannot be told to wait for the pull request of the lead's branch"
-            );
-            return None;
-        }
-    };
-    team.items().iter().find_map(|item| match item.phase() {
-        ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } => (pr.branch == branch).then_some(pr.number),
-        ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. } | ItemPhase::Done { .. } => None,
-    })
 }
 
 /// The tasks whose runs the work of `round` is waiting for or is done by, each once: the members that ran in it, the
