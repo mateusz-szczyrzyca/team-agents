@@ -771,7 +771,7 @@ fn page_number(query: Option<&str>) -> usize {
 
 /// Why a POST request was refused.
 ///
-/// Each variant has a distinct [`Display`] text that is sent as the 403 body.
+/// Each variant has a distinct [`std::fmt::Display`] text that is sent as the 403 body.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 enum PostRefusal {
     /// Answering is off: `[web] allowed_logins` is empty.
@@ -812,14 +812,14 @@ async fn post_auth_middleware(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if request.method() == axum::http::Method::POST {
-        if let Err(refusal) = check_auth(
+    if request.method() == axum::http::Method::POST
+        && let Err(refusal) = check_auth(
             &auth.allowed,
             request.headers(),
             request.headers().get(axum::http::header::HOST),
-        ) {
-            return refusal.into_response();
-        }
+        )
+    {
+        return refusal.into_response();
     }
     let login = signed_in_display(request.headers(), &auth.allowed);
     SIGNED_IN.scope(login, next.run(request)).await
@@ -918,11 +918,6 @@ fn layout(message: Option<&str>) -> String {
 /// The dashboard page around `body`, which is trusted markup built by the pages.
 /// The menu shows the allowed login from the current request scope, when present.
 fn layout_with(body: &Markup) -> String {
-    // Layouts rendered outside request middleware (the standalone shell) have no signed-in identity.
-    let login = match SIGNED_IN.try_with(Clone::clone) {
-        Ok(login) => login,
-        Err(_no_request_scope) => None,
-    };
     let mut html = Html::new();
     html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>")
         .text("Agent dashboard").raw("</title><link rel=\"stylesheet\" href=\"");
@@ -950,10 +945,17 @@ fn layout_with(body: &Markup) -> String {
         }
         html.raw("</a>");
     }
-    if let Some(login) = login {
-        html.raw("<span class=\"menu-label signed-in\">signed in as ")
-            .text(&login)
-            .raw("</span>");
+    match SIGNED_IN.try_with(Clone::clone) {
+        Ok(Some(login)) => {
+            html.raw("<span class=\"menu-label signed-in\">signed in as ")
+                .text(&login)
+                .raw("</span>");
+        }
+        Ok(None) => {}
+        Err(no_request_scope) => {
+            // Standalone layouts outside request middleware have no identity to show.
+            tracing::trace!(%no_request_scope, "rendering layout outside a request");
+        }
     }
     html.raw("</nav><main id=\"dashboard\">").trusted(body);
     html.raw("</main></body></html>");
