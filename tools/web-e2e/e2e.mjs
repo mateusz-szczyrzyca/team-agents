@@ -73,6 +73,12 @@ async function main() {
         linkedTeam.task_list = linkedTeam.task_list.replace('[x] 1.1', '[ ] 1.1');
         linkedTeam.rounds.push(ownerRound);
         mergedRound.delivery = structuredClone(mergedPr);
+        // An answerable file for the answer-form check; its question remains open in the state.
+        const answerQuestion = linkedState.teams[1].crew.coordinator.questions[0];
+        const answerDirectory = join(directory, 'tasks', linkedState.teams[1].crew.coordinator.task);
+        await mkdir(answerDirectory, { recursive: true });
+        answerQuestion.file = join(answerDirectory, 'questions-1.md');
+        await writeFile(answerQuestion.file, '## 1. Choose?\n\na) First\nb) Second\n\n**Recommended:** b) — Easier.\n\n**Verdict:**\n');
         await writeFile(join(directory, 'state.json'), JSON.stringify(linkedState));
         const linkedWorktree = join(directory, 'worktrees', linkedTeam.repo, linkedTeam.crew.coordinator.task);
         await mkdir(linkedWorktree, { recursive: true });
@@ -181,6 +187,19 @@ async function main() {
                 await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
             }
         }
+        await check('answer-form', async () => {
+            await navigate('/questions');
+            const form = await evaluate(`(() => {
+                const form = document.querySelector('form.answer');
+                const recommended = form?.querySelector('label.recommended input[type=radio]');
+                const badge = form?.querySelector('.badge');
+                return form && badge ? { checked: recommended?.checked, button: form.querySelector('button').textContent,
+                    badge: getComputedStyle(badge).backgroundColor, body: getComputedStyle(document.body).backgroundColor } : null;
+            })()`);
+            assert(form?.checked, 'recommended radio is not checked');
+            assert(form.button === 'Submit answer', `unexpected button text ${form.button}`);
+            assert(form.badge !== form.body, 'recommendation badge has the body background');
+        });
         await check('rounds-merged-link', async () => {
             await navigate('/rounds');
             const link = await evaluate(`(() => {

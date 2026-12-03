@@ -442,10 +442,13 @@ When the repository is known, a merged outcome links to its pull request on both
 The Questions page (`/questions`) lists the questions files of every task of every team that is not closed, and of
 the closed teams' files asked in the last seven days. Unanswered files come first, newest first, then the answered
 ones, newest first. Each file shows its task (a link to `/task/<id>`), its team, its number, the time it was asked
-and its status; its text is shown as preformatted text, open for an unanswered file and closed for an answered one.
-A file is answered when its last line is the `**ANSWERED**` marker the daemon reads; a file that cannot be read or
+and its status. A parsed unanswered file offers its options with the recommended choice selected, optional own
+answer text and a Submit answer button (Submit answers for several questions). Only an allowed Tailscale login
+may submit; answers go through the daemon socket. The source stays below the form in closed Questions file
+details. An unparseable file keeps its preformatted view and an `agent answer <task>` hint; answered files have
+closed source details. A file is answered when its last line is the `**ANSWERED**` marker the daemon reads; a file that cannot be read or
 is over the size limit is shown as unreadable, and the state decides its status. The Questions entry of the menu
-has a red badge with the number of unanswered files; it is hidden at zero and is read when a page loads; it will reload on each state change when the live stream of a later item exists.
+has a red badge with the number of unanswered files; it is hidden at zero and is read when a page loads; it reloads on each `sse:state` event with the questions list.
 `/worktrees` lists every worktree: each directory under `AGENTS_HOME/worktrees/` and each worktree the state names. A row gives
 the path, the task (`/task/<id>`), the agent (`/model/<name>`), the team, the branch checked out with a `diff` link to its diff with `main` (`/diff/<task>`) and a `GitHub` link to
 GitHub's comparison of the branch with `main` when the repository's origin is on GitHub and has the branch, as the
