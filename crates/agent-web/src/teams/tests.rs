@@ -414,15 +414,15 @@ fn nonzero_item_counts_link_to_the_team_items_table_and_zero_counts_stay_plain_t
         cell,
         concat!(
             "<div>",
-            "<span data-count=\"pending\">pending 0</span>",
+            "<span data-count=\"pending\"><span class=\"state\" data-state-word=\"pending\">pending</span> 0</span>",
             " · ",
-            "<a href=\"/team/team-20261120-120000-a1b2#items\"><span data-count=\"in_progress\">in_progress 1</span></a>",
+            "<a href=\"/team/team-20261120-120000-a1b2#items\"><span data-count=\"in_progress\"><span class=\"state\" data-state-word=\"in_progress\">in_progress</span> 1</span></a>",
             " · ",
-            "<span data-count=\"in_review\">in_review 0</span>",
+            "<span data-count=\"in_review\"><span class=\"state\" data-state-word=\"in_review\">in_review</span> 0</span>",
             " · ",
-            "<span data-count=\"approved\">approved 0</span>",
+            "<span data-count=\"approved\"><span class=\"state\" data-state-word=\"approved\">approved</span> 0</span>",
             " · ",
-            "<a href=\"/team/team-20261120-120000-a1b2#items\"><span data-count=\"done\">done 2</span></a>",
+            "<a href=\"/team/team-20261120-120000-a1b2#items\"><span data-count=\"done\"><span class=\"state\" data-state-word=\"done\">done</span> 2</span></a>",
             "</div>",
         )
     );
@@ -444,15 +444,15 @@ fn a_team_without_items_has_no_links_in_its_items_cell() {
         cell,
         concat!(
             "<div>",
-            "<span data-count=\"pending\">pending 0</span>",
+            "<span data-count=\"pending\"><span class=\"state\" data-state-word=\"pending\">pending</span> 0</span>",
             " · ",
-            "<span data-count=\"in_progress\">in_progress 0</span>",
+            "<span data-count=\"in_progress\"><span class=\"state\" data-state-word=\"in_progress\">in_progress</span> 0</span>",
             " · ",
-            "<span data-count=\"in_review\">in_review 0</span>",
+            "<span data-count=\"in_review\"><span class=\"state\" data-state-word=\"in_review\">in_review</span> 0</span>",
             " · ",
-            "<span data-count=\"approved\">approved 0</span>",
+            "<span data-count=\"approved\"><span class=\"state\" data-state-word=\"approved\">approved</span> 0</span>",
             " · ",
-            "<span data-count=\"done\">done 0</span>",
+            "<span data-count=\"done\"><span class=\"state\" data-state-word=\"done\">done</span> 0</span>",
             "</div>",
         )
     );
