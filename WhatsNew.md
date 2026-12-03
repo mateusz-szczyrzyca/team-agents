@@ -17,6 +17,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 Â
 
 ### Enhancements
 - [agent-web] Task states and team activity words now share one colour across every dashboard page in both light and dark themes: green for `running`, red for `stopped` and `failed`, orange for `questions` and `asking`, blue for `done`, yellow for `paused`, and the body text colour for `queued` and `waiting`.
+- [agent-web] On `/rounds` and each round page, a merged outcome links to its pull request when the repository is known.
 
 ### Configuration
 - [agent-web] changed: `[web] allowed_logins` (default `[]`) â€” the logins that may answer questions on the dashboard; an empty list turns answering off.
