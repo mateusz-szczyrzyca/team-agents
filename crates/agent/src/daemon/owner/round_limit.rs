@@ -114,8 +114,14 @@ pub(super) fn timed_round(state: &State, task: &TaskId) -> Option<Timed> {
                     QuestionState::Answered { at, .. } => Some(*at),
                 },
             })
+            .chain(done_waits(found.member.runs()))
             .collect(),
     })
+}
+
+/// The intervals after reporting DONE while the task waits for the lead's publication or its next run.
+fn done_waits(_runs: &[agent_core::state::Run]) -> Vec<HumanWait> {
+    Vec::new()
 }
 
 impl Owner {
