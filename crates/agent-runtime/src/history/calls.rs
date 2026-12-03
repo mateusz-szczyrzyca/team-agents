@@ -214,9 +214,17 @@ impl Call {
         self.args.iter_mut().for_each(|arg| *arg = text(arg));
         self.dir = self.dir.as_deref().map(text);
         for bytes in [&mut self.stdout, &mut self.stderr] {
-            let redacted = text(&String::from_utf8_lossy(bytes));
-            let prefix: Vec<u8> = redacted
-                .bytes()
+            let decoded = String::from_utf8_lossy(bytes);
+            let redacted = text(&decoded);
+            // Preserve original byte boundaries when redaction has not rewritten the stream.
+            let source = if redacted == decoded {
+                bytes.as_slice()
+            } else {
+                redacted.as_bytes()
+            };
+            let prefix: Vec<u8> = source
+                .iter()
+                .copied()
                 .take(usize::try_from(limit).unwrap_or(usize::MAX))
                 .collect();
             *bytes = String::from_utf8_lossy(&prefix).into_owned().into_bytes();
