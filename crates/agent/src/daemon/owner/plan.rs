@@ -1,13 +1,15 @@
 //! The owner's side of the plan of a task (`.agent/plan.md`, see `docs/plan.md`): what the daemon does with it at the
 //! end of a run.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, InvalidValue, RepoName};
-use agent_core::decide::plan::{DoneEnds, PlanFacts, PlanRead, PlanVerdict, decide_plan_for_item, done_ends_with};
+use agent_core::decide::plan::{
+    DoneEnds, PlanFacts, PlanRead, PlanVerdict, another_item, decide_plan_for_item, done_ends_with,
+};
 use agent_core::ids::RunId;
 use agent_core::ids::{AgentName, BranchName, InvalidName, ItemId, TaskId, TeamId};
 use agent_core::kinds::Role;
@@ -892,9 +894,30 @@ impl Owner {
         })
     }
 
+    /// The runs of `task` that worked for another item (or the next part of a split) than `run`: the plan of such a run
+    /// belongs to an item that is closed, and a plan of `run` is not compared with it. None when `run` is none or not
+    /// the task's.
+    fn runs_of_another_item(&self, task: &TaskId, run: Option<&RunId>) -> HashSet<RunId> {
+        let (Some(run), Some(found)) = (run, self.parts.state.find_task(task)) else {
+            return HashSet::new();
+        };
+        let Some(current) = found.member.runs().iter().find(|candidate| candidate.id() == run) else {
+            return HashSet::new();
+        };
+        let now = found.team.scopes_of(current.rounds());
+        found
+            .member
+            .runs()
+            .iter()
+            .filter(|before| another_item(&found.team.scopes_of(before.rounds()), &now))
+            .map(|before| before.id().clone())
+            .collect()
+    }
+
     /// The versions of the plan of `task` the history kept from runs other than `run`, oldest first, along with a map by
-    /// run ID; none when the history cannot be read (logged): a step lost since then is then not found. A kept version
-    /// that does not parse is left out and logged.
+    /// run ID; none when the history cannot be read (logged): a step lost since then is then not found. A version of a
+    /// run that worked for another item than `run` is left out of the first list: the plan belongs to the item; the map
+    /// and the history keep it. A kept version that does not parse is left out and logged.
     pub(super) async fn earlier_plans(&self, task: &TaskId, run: Option<&RunId>) -> (Vec<Plan>, HashMap<RunId, Plan>) {
         let path = self.parts.store.home().history_file();
         let task_id = task.clone();
@@ -925,9 +948,11 @@ impl Owner {
             }
         };
         let parsed: Vec<_> = records.iter().map(|record| (record, retained_plan(record))).collect();
+        let closed = self.runs_of_another_item(task, run);
         let plans = parsed
             .iter()
             .filter(|(record, _)| record.run.as_ref() != run)
+            .filter(|(record, _)| record.run.as_ref().is_none_or(|of| !closed.contains(of)))
             .filter_map(|(_, plan)| plan.clone())
             .collect();
         let by_run = expand_plans_by_run(&task_runs, &parsed);
