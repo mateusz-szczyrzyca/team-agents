@@ -609,6 +609,39 @@ struct Ended<'a> {
     used_tool: bool,
 }
 
+/// Where a member stands on the bus when its run reported `STATUS: EXCLUDED`.
+#[derive(Debug, PartialEq, Eq)]
+enum BusStanding {
+    /// The bus lists the member in this state.
+    Listed(MemberState),
+    /// The run is not a member's, or the bus does not list the member.
+    Absent,
+    /// The bus or the agent's name could not be read.
+    Unreadable {
+        /// Why it could not be read, for the log.
+        cause: String,
+    },
+}
+
+impl BusStanding {
+    /// The state as the log shows it: the `MemberState`, `absent` or `unreadable`.
+    fn word(&self) -> String {
+        match self {
+            Self::Listed(state) => state.to_string(),
+            Self::Absent => "absent".to_owned(),
+            Self::Unreadable { .. } => "unreadable".to_owned(),
+        }
+    }
+
+    /// Why the bus could not be read; empty when it was.
+    fn cause(&self) -> &str {
+        match self {
+            Self::Unreadable { cause } => cause,
+            Self::Listed(_) | Self::Absent => "",
+        }
+    }
+}
+
 /// How a questions file went.
 enum Asked {
     /// The questions are recorded and the human is told.
@@ -2000,8 +2033,8 @@ impl Owner {
         else {
             return end.clone();
         };
-        let (bus_state, cause) = self.bus_state_of_member(located).await;
-        if bus_state == MemberState::Excluded.to_string() {
+        let standing = self.bus_standing_of_member(located).await;
+        if standing == BusStanding::Listed(MemberState::Excluded) {
             return end.clone();
         }
         let span = self.settle_span_of(task, &located.team);
@@ -2010,29 +2043,34 @@ impl Owner {
             event = LogEvent::ExcludedNotOnBus.as_str(),
             task = %task,
             role = ?located.role,
-            bus_state = %bus_state,
-            cause = %cause,
+            bus_state = %standing.word(),
+            cause = %standing.cause(),
             "a run reported STATUS: EXCLUDED while the bus does not show the member as excluded"
         );
         RunEnd::NoStatus { exit_code: None }
     }
 
-    /// The state of the member of `located` on the bus as a word (see [`Owner::verify_excluded`]) and, when it is
-    /// `unreadable`, the cause; an empty cause otherwise.
-    async fn bus_state_of_member(&self, located: &Located) -> (String, String) {
+    /// Where the member of `located` stands on the bus (see [`Owner::verify_excluded`]).
+    async fn bus_standing_of_member(&self, located: &Located) -> BusStanding {
         if located.role != Role::Member {
-            return ("absent".to_owned(), String::new());
+            return BusStanding::Absent;
         }
         let agent_name: AgentName = match located.agent.parse() {
             Ok(name) => name,
-            Err(error) => return ("unreadable".to_owned(), error_chain(&error)),
+            Err(error) => {
+                return BusStanding::Unreadable {
+                    cause: error_chain(&error),
+                };
+            }
         };
         match self.parts.bus.team_get(&located.team).await {
             Ok(bus_team) => match bus_team.members.get(&agent_name) {
-                Some(member) => (member.state.to_string(), String::new()),
-                None => ("absent".to_owned(), String::new()),
+                Some(member) => BusStanding::Listed(member.state),
+                None => BusStanding::Absent,
             },
-            Err(error) => ("unreadable".to_owned(), error_chain(&error)),
+            Err(error) => BusStanding::Unreadable {
+                cause: error_chain(&error),
+            },
         }
     }
 
