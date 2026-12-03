@@ -955,6 +955,33 @@ async fn a_bus_woken_member_of_an_abandoned_item_round_is_stopped() {
     assert_eq!(told(&daemon).len(), 1);
 }
 
+// Rule: a member stopped with no round of its own is told with the new notice, which has no `rounds ,`, and its log
+// line says `rounds=none` rather than an empty value.
+#[tokio::test]
+async fn a_member_stopped_with_no_round_is_told_with_the_new_notice_and_logs_none() {
+    let mut state = idle_admission_state(false, false);
+    finished_idle_run(&mut state);
+    let daemon = Daemon::new(&state, None);
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+    let notices = told(&daemon);
+    assert_eq!(notices.len(), 1, "{:?}", daemon.notifications());
+    assert!(!notices[0].contains("rounds ,"), "{notices:?}");
+    assert!(
+        notices[0].contains("was to run with no round of its own"),
+        "{notices:?}"
+    );
+    let records = events.named("run_outside_round");
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["rounds"], "none");
+}
+
 #[tokio::test]
 async fn a_bus_woken_given_share_holder_starts_and_stays_running() {
     let mut state = team_with_a_share(true);
