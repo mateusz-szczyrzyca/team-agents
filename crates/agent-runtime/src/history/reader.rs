@@ -33,12 +33,13 @@ mod reminders;
 mod sequenced;
 mod stats;
 
-use super::codec::parse_time;
+use super::codec::{parse_time, time_key, time_key_sql};
 use super::error::{ReadError, ValueProblem};
 use super::judgements::JudgementRecord;
 use super::migrate::{latest, version_of};
 use super::plans::PlanRecord;
 use super::schema::{DAEMON_LOGS_VERSION, MIGRATIONS, SNAPSHOTS_VERSION};
+use super::usage::{has_table, read_count};
 
 /// How long a reader waits for the lock of a database that is being checkpointed.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -163,6 +164,25 @@ pub struct RoundPrompt {
     /// Whether the prompt was cut.
     pub was_cut: bool,
 }
+
+/// A run started in a time range, with the prompt it was started with, as [`Reader::prompts_between`] returns it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptRow {
+    /// The run.
+    pub run: RunId,
+    /// When it started.
+    pub at: Timestamp,
+    /// Its role.
+    pub role: Role,
+    /// The CLI kind it ran with.
+    pub cli: CliKind,
+    /// The prompt as the history holds it.
+    pub prompt: String,
+}
+
+/// A run with its start and its usage, as [`Reader::run_usages_between`] returns it: the run, when it started, its role,
+/// its CLI kind and what its stream told of its usage.
+pub type RunUsageRow = (RunId, Timestamp, Role, CliKind, agent_core::cli::RunUsage);
 
 /// The history database, open read-only.
 #[derive(Debug)]
@@ -978,6 +998,85 @@ impl Reader {
                 snapshot,
                 content,
             });
+        }
+        Ok(found)
+    }
+
+    /// The runs that started at or after `from` and before `to`, oldest first, each with its prompt.
+    ///
+    /// # Errors
+    /// [`ReadError`].
+    pub fn prompts_between(&self, from: Timestamp, to: Timestamp) -> Result<Vec<PromptRow>, ReadError> {
+        let snapshot = self.snapshot("runs")?;
+        let mut statement = snapshot
+            .prepare(&format!(
+                "SELECT run, at, role, cli, prompt FROM runs WHERE {at} >= ?1 AND {at} < ?2 ORDER BY {at}, rowid",
+                at = time_key_sql!("runs.at"),
+            ))
+            .map_err(query("runs"))?;
+        let mut rows = statement
+            .query(params![time_key(from), time_key(to)])
+            .map_err(query("runs"))?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next().map_err(query("runs"))? {
+            let id: String = row.get(0).map_err(query("runs"))?;
+            let here = Row_::of("runs", id.clone());
+            let at: String = row.get(1).map_err(query("runs"))?;
+            let role: String = row.get(2).map_err(query("runs"))?;
+            let cli: String = row.get(3).map_err(query("runs"))?;
+            found.push(PromptRow {
+                run: here.value("run", RunId::from_str(&id))?,
+                at: here.value("at", parse_time(&at))?,
+                role: here.value("role", Role::from_str(&role))?,
+                cli: here.value("cli", CliKind::from_str(&cli))?,
+                prompt: row.get(4).map_err(query("runs"))?,
+            });
+        }
+        Ok(found)
+    }
+
+    /// The usage of each run that started at or after `from` and before `to` and has a usage row, oldest first; a
+    /// run without a row is left out.
+    ///
+    /// # Errors
+    /// [`ReadError`].
+    pub fn run_usages_between(&self, from: Timestamp, to: Timestamp) -> Result<Vec<RunUsageRow>, ReadError> {
+        let snapshot = self.snapshot("runs")?;
+        if !has_table(&snapshot)? {
+            return Ok(Vec::new());
+        }
+        let mut statement = snapshot
+            .prepare(&format!(
+                "SELECT runs.run, runs.at, runs.role, runs.cli, run_usage.first_context, run_usage.last_context, \
+                 run_usage.tokens_written, run_usage.cost_usd FROM runs JOIN run_usage ON run_usage.run = runs.run \
+                 WHERE {at} >= ?1 AND {at} < ?2 ORDER BY {at}, runs.rowid",
+                at = time_key_sql!("runs.at"),
+            ))
+            .map_err(query("run_usage"))?;
+        let mut rows = statement
+            .query(params![time_key(from), time_key(to)])
+            .map_err(query("run_usage"))?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next().map_err(query("run_usage"))? {
+            let id: String = row.get(0).map_err(query("runs"))?;
+            let here = Row_::of("runs", id.clone());
+            let run = here.value("run", RunId::from_str(&id))?;
+            let at: String = row.get(1).map_err(query("runs"))?;
+            let role: String = row.get(2).map_err(query("runs"))?;
+            let cli: String = row.get(3).map_err(query("runs"))?;
+            let usage = agent_core::cli::RunUsage {
+                first_context: read_count(&run, row.get(4).map_err(query("run_usage"))?)?,
+                last_context: read_count(&run, row.get(5).map_err(query("run_usage"))?)?,
+                tokens_written: read_count(&run, row.get(6).map_err(query("run_usage"))?)?,
+                cost_usd: row.get(7).map_err(query("run_usage"))?,
+            };
+            found.push((
+                run,
+                here.value("at", parse_time(&at))?,
+                here.value("role", Role::from_str(&role))?,
+                here.value("cli", CliKind::from_str(&cli))?,
+                usage,
+            ));
         }
         Ok(found)
     }

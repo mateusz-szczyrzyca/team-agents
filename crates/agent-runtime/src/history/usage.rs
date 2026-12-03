@@ -69,7 +69,7 @@ pub(super) fn read(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<Run
 ///
 /// # Errors
 /// [`ReadError::Query`] when the schema cannot be read.
-fn has_table(snapshot: &Transaction<'_>) -> Result<bool, ReadError> {
+pub(super) fn has_table(snapshot: &Transaction<'_>) -> Result<bool, ReadError> {
     let tables: i64 = snapshot
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'run_usage'",
@@ -121,7 +121,7 @@ fn read_row(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<RunUsage>,
 ///
 /// # Errors
 /// [`ReadError::Value`] for a negative count.
-fn read_count(run: &RunId, value: Option<i64>) -> Result<Option<u64>, ReadError> {
+pub(super) fn read_count(run: &RunId, value: Option<i64>) -> Result<Option<u64>, ReadError> {
     value
         .map(|value| {
             u64::try_from(value).map_err(|source| ReadError::Value {

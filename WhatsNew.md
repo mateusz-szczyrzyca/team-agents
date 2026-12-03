@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.220.0 · agent-core 0.204.0 · agent-runtime 0.167.0 — 03.12.2026 — PR pending
+## agent 0.220.0 · agent-core 0.205.0 · agent-runtime 0.168.0 — 03.12.2026 — PR pending
 
 ### New features
 - [agent] [agent-runtime] The history now records every daemon git call and agentbus subcommand, with arguments, scope, outcome and bounded, redacted output, even at the default log level.
@@ -17,6 +17,20 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Configuration
 - [agent-core] new: `[log] call_output_bytes` (default `4096`, range `0`–`65536`) — bytes kept from each output of a daemon call; `0` keeps only arguments and full output lengths.
 - [agent-core] new: `[log] calls_keep_days` (default `14`, range `1`–`365`) — days to keep daemon calls, including those of open rounds.
+## agent-runtime 0.167.0 — 03.12.2026 — PR #560
+
+### Enhancements
+- [agent-runtime] The history reader can list the runs that started in a time range with their prompts, roles and CLI kinds, and their recorded usage, oldest first. Nothing changes for the daemon or the CLI yet; the `/stats` page will read it.
+
+## agent-core 0.204.0 — 03.12.2026 — PR #556
+
+### Enhancements
+- [agent-core] A new prompt statistics module counts the characters of a prompt per Markdown section and per day (runs, characters, longest, per role, per CLI kind and per section), with an estimate of the tokens (characters divided by four). Nothing changes for the daemon or the CLI yet; the `/stats` page will read it.
+
+## agent 0.219.0 — 03.12.2026 — PR #558
+
+### Bug fixes
+- [agent] A member or worker that started working with no round of its own while its team had an open round is no longer stopped when a daemon restart resumes it. Before, the restart left it `stopped`, its work sat in its worktree, and only `agent resume` brought it back.
 
 ## agent 0.218.0 · agent-core 0.203.0 — 03.12.2026 — PR #554
 
