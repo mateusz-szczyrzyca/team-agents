@@ -9,15 +9,15 @@ use agent_core::ids::RoundId;
 use agent_core::log::{LogEvent, LogLevel};
 use agent_core::protocol::{Command, ControlRequest, Reply, StatusRequest, Target};
 use agent_core::state::{
-    Crew, InvestigationRecord, ItemPhase, MergeMode, NewRun, PrNumber, RoundEnd, RunEnd, State, TaskListText, Team,
-    TeamMembers,
+    Crew, InvestigationRecord, ItemPhase, MergeMode, NewRun, PrNumber, Review, ReviewOutcome, RoundEnd, RunEnd, State,
+    TaskListText, Team, TeamMembers,
 };
-use agent_core::status::{RunOutcome, TaskStatus};
+use agent_core::status::{ReviewVerdict, RunOutcome, TaskStatus};
 use agent_runtime::history::Reader;
 use tracing_subscriber::layer::SubscriberExt;
 
 use crate::daemon::owner::fixture::{Daemon, agentbus_binary, pair_state};
-use crate::fixtures::{at, investigator, member, normal, repo, run, task, team_id};
+use crate::fixtures::{at, investigator, member, normal, pr, repo, run, task, team_id};
 
 /// The structured fields of the events a test looks at, as the subscriber receives them.
 #[derive(Clone, Default)]
@@ -118,6 +118,87 @@ fn pair_with_abandoned_item_round() -> State {
         .transition(TaskStatus::Stopped)
         .unwrap();
     state.close_round(&round(), at(4), RoundEnd::Abandoned).unwrap();
+    state
+}
+
+/// What a woken-member test leaves the item of the round as.
+#[derive(Clone, Copy)]
+enum Waiting {
+    /// The pull request is open and waits for its reviews.
+    InReview,
+    /// Both reviews approved and the pull request waits to be merged.
+    Approved,
+    /// The round was abandoned.
+    Abandoned,
+}
+
+/// The pair of the fixture (coordinator task 1, member task 2) whose earlier run recorded the round of item 1.2, with
+/// the item in review or approved — or its round abandoned; the coordinator is stopped.
+fn pair_with_waiting_item(waiting: Waiting) -> State {
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, normal("claude-1")),
+        members: vec![member(2, normal("claude-2"))],
+        workers: vec![],
+    })
+    .unwrap();
+    let mut state = State::new();
+    state
+        .insert_team(Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(LIST.to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    let item: agent_core::ids::ItemId = "1.2".parse().unwrap();
+    state.open_round(&team_id(0), round(), Some(item), at(1)).unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-2".parse().unwrap(),
+                branch: "agents/claude-2/work".parse().unwrap(),
+            },
+        )
+        .unwrap();
+    worked_for(&mut state, 2, &round());
+    let pr = pr(7);
+    let reviews = vec![Review {
+        reviewer: "inv-1".parse().unwrap(),
+        task: task(3),
+        requested_at: at(20),
+        outcome: ReviewOutcome::Submitted {
+            verdict: ReviewVerdict::Approve,
+            at: at(30),
+        },
+    }];
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InReview {
+                pr: pr.clone(),
+                reviews: reviews.clone(),
+            },
+        )
+        .unwrap();
+        if matches!(waiting, Waiting::Approved) {
+            team.advance_item(item, ItemPhase::Approved { pr, reviews }).unwrap();
+        }
+    }
+    if matches!(waiting, Waiting::Abandoned) {
+        state.close_round(&round(), at(4), RoundEnd::Abandoned).unwrap();
+    }
+    state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Stopped)
+        .unwrap();
     state
 }
 
@@ -797,6 +878,109 @@ async fn a_bus_woken_member_of_an_abandoned_round_is_stopped_without_a_new_run()
     assert_eq!(told(&daemon).len(), 1);
 }
 
+// Rule: a member woken by a bus message while its item's round is open with the pull request in review runs for that
+// round: the run starts, records the round, and no notice is made.
+#[tokio::test]
+async fn a_bus_woken_member_of_an_item_in_review_runs_for_its_round() {
+    let mut state = pair_with_waiting_item(Waiting::InReview);
+    for next in [TaskStatus::Running, TaskStatus::Waiting] {
+        state.find_task_mut(&task(2)).unwrap().1.transition(next).unwrap();
+    }
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    wake_on_bus(&owner, &daemon, 2).await;
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Queued);
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    let run = owner
+        .parts
+        .state
+        .find_task(&task(2))
+        .unwrap()
+        .member
+        .current_run()
+        .expect("a run started");
+    assert_eq!(run.rounds(), std::slice::from_ref(&round()));
+    assert_eq!(told(&daemon), Vec::<String>::new());
+    release(&daemon, 2);
+}
+
+// Rule: the same with the item approved.
+#[tokio::test]
+async fn a_bus_woken_member_of_an_approved_item_runs_for_its_round() {
+    let mut state = pair_with_waiting_item(Waiting::Approved);
+    for next in [TaskStatus::Running, TaskStatus::Waiting] {
+        state.find_task_mut(&task(2)).unwrap().1.transition(next).unwrap();
+    }
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    wake_on_bus(&owner, &daemon, 2).await;
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Queued);
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    let run = owner
+        .parts
+        .state
+        .find_task(&task(2))
+        .unwrap()
+        .member
+        .current_run()
+        .expect("a run started");
+    assert_eq!(run.rounds(), std::slice::from_ref(&round()));
+    assert_eq!(told(&daemon), Vec::<String>::new());
+    release(&daemon, 2);
+}
+
+// Rule: the same with the round abandoned: a round that is not open still stops the run.
+#[tokio::test]
+async fn a_bus_woken_member_of_an_abandoned_item_round_is_stopped() {
+    let mut state = pair_with_waiting_item(Waiting::Abandoned);
+    for next in [TaskStatus::Running, TaskStatus::Waiting] {
+        state.find_task_mut(&task(2)).unwrap().1.transition(next).unwrap();
+    }
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    wake_on_bus(&owner, &daemon, 2).await;
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Queued);
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+    assert_eq!(owner.parts.state.find_task(&task(2)).unwrap().member.runs().len(), 1);
+    assert_eq!(told(&daemon).len(), 1);
+}
+
+// Rule: a member stopped with no round of its own is told with the new notice, which has no `rounds ,`, and its log
+// line says `rounds=none` rather than an empty value.
+#[tokio::test]
+async fn a_member_stopped_with_no_round_is_told_with_the_new_notice_and_logs_none() {
+    let mut state = idle_admission_state(false, false);
+    finished_idle_run(&mut state);
+    let daemon = Daemon::new(&state, None);
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+    let notices = told(&daemon);
+    assert_eq!(notices.len(), 1, "{:?}", daemon.notifications());
+    assert!(!notices[0].contains("rounds ,"), "{notices:?}");
+    assert!(
+        notices[0].contains("was to run with no round of its own"),
+        "{notices:?}"
+    );
+    let records = events.named("run_outside_round");
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["rounds"], "none");
+}
+
 #[tokio::test]
 async fn a_bus_woken_given_share_holder_starts_and_stays_running() {
     let mut state = team_with_a_share(true);
@@ -1155,4 +1339,52 @@ async fn a_broken_first_notice_does_not_leave_another_outsider_running() {
         }
         assert_eq!(told(&daemon).len(), 2 - broken.len());
     }
+}
+
+#[tokio::test]
+async fn a_bus_woken_member_inherits_a_review_round_before_its_latest_empty_run() {
+    let mut state = pair_with_waiting_item(Waiting::InReview);
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .begin_run(
+            &task(2),
+            NewRun {
+                id: run(20),
+                at: at(40),
+                session: None,
+                rounds: vec![],
+            },
+        )
+        .unwrap();
+    {
+        let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+        member
+            .end_run(
+                at(41),
+                RunEnd::Reported {
+                    outcome: RunOutcome::Done,
+                },
+            )
+            .unwrap();
+        member.transition(TaskStatus::Waiting).unwrap();
+    }
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    wake_on_bus(&owner, &daemon, 2).await;
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Queued);
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.current_run().unwrap().rounds(), std::slice::from_ref(&round()));
+    assert_eq!(told(&daemon), Vec::<String>::new());
+    release(&daemon, 2);
 }

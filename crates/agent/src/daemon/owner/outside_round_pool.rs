@@ -7,7 +7,7 @@ use agent_core::state::Timestamp;
 use agent_runtime::agentbus::DelegationRequest;
 use agent_runtime::outside_round_notice::{self as notice, Record};
 
-use super::super::outside_round::{When, in_open_round};
+use super::super::outside_round::{When, in_open_round, rounds_text};
 use super::super::{Owner, OwnerError, round_state};
 use super::{Outbound, Served, answer_jobs};
 use crate::daemon::control::Halt;
@@ -168,12 +168,7 @@ impl Owner {
 
     /// The event is per stopped attempt; the durable human notification is per admitted task epoch.
     async fn note_pool_outside_round(&mut self, stop: &StoppedPool, when: When) -> Result<(), OwnerError> {
-        let rounds = stop
-            .rounds
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
+        let rounds = rounds_text(&stop.rounds);
         let when = match when {
             When::Start => "start",
             When::Running => "running",
@@ -199,7 +194,7 @@ impl Owner {
             },
         )
         .await?;
-        self.tell_outside_round(&stop.task, &stop.team, stop.served.worker.as_str(), &rounds)
+        self.tell_outside_round(&stop.task, &stop.team, stop.served.worker.as_str(), &stop.rounds)
             .await;
         Ok(())
     }

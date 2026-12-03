@@ -14,6 +14,12 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Enhancements
 - [agent-core] A new prompt statistics module counts the characters of a prompt per Markdown section and per day (runs, characters, longest, per role, per CLI kind and per section), with an estimate of the tokens (characters divided by four). Nothing changes for the daemon or the CLI yet; the `/stats` page will read it.
 
+## agent 0.218.0 · agent-core 0.203.0 — 03.12.2026 — PR #554
+
+### Bug fixes
+- [agent] A member woken by a message while its item waits for review or merge now runs for the round its earlier run recorded while that round is open, instead of being stopped outside every round; a round that has closed still stops the run.
+- [agent] [agent-core] A run stopped with no round of its own is told with a notice of its own, and `run_outside_round` logs `rounds=none` instead of the empty value.
+
 ## agent-web 0.131.0 — 03.12.2026 — PR #549
 
 ### New features

@@ -11,7 +11,7 @@ use agent_core::ids::{ItemId, RoundId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::EventKind;
-use agent_core::state::{ItemPhase, Participant, ReviewOutcome, RoundEnd, State, Team, Timestamp};
+use agent_core::state::{ItemPhase, Member, Participant, ReviewOutcome, RoundEnd, State, Team, Timestamp};
 use agent_core::status::TaskStatus;
 
 use super::start::assigned_item;
@@ -102,14 +102,55 @@ pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Res
         | None => RunStart::Work,
     };
     let item = member_item_round(team, role, member.agent());
-    Ok(rounds_of_run(
+    let rounds = rounds_of_run(
         role,
         start,
         &TaskRounds {
             item: item.as_ref(),
             open: &open,
         },
-    ))
+    );
+    if item.is_none() {
+        let waiting = waiting_item_rounds(team, role, member);
+        if !waiting.is_empty() {
+            return Ok(waiting);
+        }
+    }
+    Ok(rounds)
+}
+
+/// The open rounds a member already worked for and whose item now waits for review or merge: a member woken while its
+/// item is in review or approved still works for the round its earlier run recorded, though no phase assigns it an item
+/// then. Empty for a role whose rounds are not its item's.
+fn waiting_item_rounds(team: &Team, role: Role, member: &Member) -> Vec<RoundId> {
+    if !matches!(role, Role::Member | Role::Solo) {
+        return Vec::new();
+    }
+    let mut rounds: Vec<RoundId> = Vec::new();
+    for run in member.runs() {
+        for id in run.rounds() {
+            if rounds.contains(id) || !round_waits_for_review(team, id) {
+                continue;
+            }
+            rounds.push(id.clone());
+        }
+    }
+    rounds
+}
+
+/// Whether round `id` is open and its item is in review or approved.
+fn round_waits_for_review(team: &Team, id: &RoundId) -> bool {
+    team.round(id).is_some_and(|round| {
+        round.is_open()
+            && round.item().is_some_and(|item| {
+                team.item(item).is_some_and(|progress| {
+                    matches!(
+                        progress.phase(),
+                        ItemPhase::InReview { .. } | ItemPhase::Approved { .. }
+                    )
+                })
+            })
+    })
 }
 
 /// The rounds the latest run of `requester`, a task of `team`, works for: the rounds a worker asked by it works for.
