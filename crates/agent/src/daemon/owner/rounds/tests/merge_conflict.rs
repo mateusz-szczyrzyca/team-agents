@@ -1571,3 +1571,234 @@ async fn a_failed_conflict_investigation_ends_with_a_run_ended_checkpoint() {
     .await;
     rig.stop().await.unwrap();
 }
+
+/// Moves the base on `origin` a second time, with a content of its own so that the second move is a commit of its own:
+/// a base that moves again after the lead merged it, GitHub #546.
+fn move_base_again(rig: &Rig) {
+    std::fs::write(rig.repo.join("base-file.txt"), "moved again\n").unwrap();
+    git(&rig.repo, &["add", "base-file.txt"]);
+    git(&rig.repo, &["commit", "-q", "-m", "Move the base again"]);
+    let origin = rig.origin.to_str().unwrap();
+    git(&rig.repo, &["push", "-q", origin, "HEAD:refs/heads/main"]);
+}
+
+/// The script of the lead's conflict pass run: it merges the base like `merge-base`, tells the test when the merge
+/// commit is there, waits until the test moved the base once more and fetches it again, the way an agent that looks at
+/// the base once more leaves its branch without the new tip of `main` (GitHub #546).
+const LATE_MERGE_SCRIPT: &str = "\
+printf '%s\\n' '.fake-*' >> \"$(git rev-parse --git-path info/exclude)\"
+for _ in $(seq 300); do [[ -e .fake-base-ready ]] && break; sleep 0.1; done
+rm -f .fake-base-ready
+git fetch -q origin main
+git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false merge -q --no-ff --no-edit origin/main
+touch .fake-lead-merged
+for _ in $(seq 300); do [[ -e .fake-base-late ]] && break; sleep 0.1; done
+rm -f .fake-base-late
+git fetch -q origin main
+";
+
+/// The script of a conflict pass run of a lead that rewrites its branch: the tip it leaves does not contain the
+/// approved head any more.
+const REWRITE_SCRIPT: &str = "\
+printf '%s\\n' '.fake-*' >> \"$(git rev-parse --git-path info/exclude)\"
+git reset -q --hard HEAD~1
+";
+
+/// Writes the fake CLI script `name` into the home of `rig`, for a scenario line `script:name`.
+fn write_script(rig: &Rig, name: &str, script: &str) {
+    let dir = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{name}.sh")), script).unwrap();
+}
+
+#[tokio::test]
+async fn a_conflict_tip_that_only_misses_a_newer_main_is_pushed_and_merged_again() {
+    use std::num::NonZeroU32;
+
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,script:late-merge,clean-done:run three"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    write_script(&rig, "late-merge", LATE_MERGE_SCRIPT);
+    rig.github.answer_merges(MergeAnswer::Refuse(405));
+    rig.start().await;
+
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks[0].clone();
+    rig.state_where("the lead is sent to merge the base", in_conflict_pass)
+        .await;
+
+    // GitHub merges from now on; the base moves, and the lead merges it.
+    rig.github.answer_merges(MergeAnswer::Allow);
+    // The base moves again before the lead's run is over.
+    move_base(&rig);
+    std::fs::write(rig.worktree(&task).join(".fake-base-ready"), "").unwrap();
+    rig.wait_for("the lead's merge of the base", || {
+        rig.worktree(&task).join(".fake-lead-merged").exists()
+    })
+    .await;
+    move_base_again(&rig);
+    std::fs::write(rig.worktree(&task).join(".fake-base-late"), "").unwrap();
+
+    // The tip goes out and the merge is tried again: what GitHub answers to that attempt is R5's business.
+    rig.wait_for("the second attempt to merge", || {
+        rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len() >= 2
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    let head = git(&rig.worktree(&task), &["rev-parse", "HEAD"]);
+    assert_eq!(
+        rig.remote_tip(&format!("agents/claude-1/{task}-1.1")),
+        head,
+        "the tip of the lead is on origin"
+    );
+    assert!(
+        rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len() >= 2,
+        "the merge is tried again after the tip is pushed"
+    );
+    assert!(
+        !rig.home.questions_file(&task, NonZeroU32::MIN).is_file(),
+        "no questions file is written while passes remain"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_second_merge_starts_conflict_pass_two_without_a_question() {
+    use std::num::NonZeroU32;
+
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,script:late-merge,clean-done:pass two"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    write_script(&rig, "late-merge", LATE_MERGE_SCRIPT);
+    rig.github.answer_merges(MergeAnswer::Refuse(405));
+    rig.start().await;
+
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks[0].clone();
+    rig.state_where("the lead is sent to merge the base", in_conflict_pass)
+        .await;
+
+    move_base(&rig);
+    std::fs::write(rig.worktree(&task).join(".fake-base-ready"), "").unwrap();
+    rig.wait_for("the lead's merge of the base", || {
+        rig.worktree(&task).join(".fake-lead-merged").exists()
+    })
+    .await;
+    move_base_again(&rig);
+    std::fs::write(rig.worktree(&task).join(".fake-base-late"), "").unwrap();
+
+    // GitHub refuses the merge of the pushed tip as well, and the passes of the round are not used up.
+    let prompt = rig.prompt(&task, 3).await;
+    rig.stop().await.unwrap();
+
+    assert!(prompt.contains("is conflict pass 2"), "{prompt}");
+    assert!(!prompt.contains("needs the human"), "{prompt}");
+    assert!(
+        !rig.home.questions_file(&task, NonZeroU32::MIN).is_file(),
+        "no questions file is written while passes remain"
+    );
+    let head = git(&rig.worktree(&task), &["rev-parse", "HEAD"]);
+    assert_eq!(
+        rig.remote_tip(&format!("agents/claude-1/{task}-1.1")),
+        head,
+        "the tip of the lead is on origin before the second attempt"
+    );
+    assert_eq!(
+        rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len(),
+        2,
+        "the first refusal and the second one"
+    );
+}
+
+#[tokio::test]
+async fn a_lead_that_left_the_branch_at_the_approved_head_is_asked() {
+    use agent_core::status::TaskStatus;
+    use std::num::NonZeroU32;
+
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,clean-done:no change,ask-here"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    rig.github.answer_merges(MergeAnswer::Refuse(405));
+    rig.start().await;
+
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks[0].clone();
+    rig.state_where("the lead is sent to merge the base", in_conflict_pass)
+        .await;
+
+    // The conflict pass run ends without touching the branch: its tip is the approved head.
+    let prompt = rig.prompt(&task, 3).await;
+    rig.status_is(&task, TaskStatus::Questions).await;
+    rig.stop().await.unwrap();
+
+    assert!(prompt.contains("needs the human"), "{prompt}");
+    assert!(rig.home.questions_file(&task, NonZeroU32::MIN).is_file());
+    assert_eq!(
+        rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len(),
+        1,
+        "a branch at the approved head is never pushed"
+    );
+}
+
+#[tokio::test]
+async fn a_lead_whose_tip_does_not_contain_the_approved_head_is_asked() {
+    use agent_core::status::TaskStatus;
+    use std::num::NonZeroU32;
+
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,script:rewrite,ask-here"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    write_script(&rig, "rewrite", REWRITE_SCRIPT);
+    rig.github.answer_merges(MergeAnswer::Refuse(405));
+    rig.start().await;
+
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks[0].clone();
+    rig.state_where("the lead is sent to merge the base", in_conflict_pass)
+        .await;
+
+    // The conflict pass run rewrites the branch: the tip it leaves does not contain the approved head.
+    let prompt = rig.prompt(&task, 3).await;
+    assert!(prompt.contains("needs the human"), "{prompt}");
+    rig.status_is(&task, TaskStatus::Questions).await;
+    rig.stop().await.unwrap();
+
+    assert!(rig.home.questions_file(&task, NonZeroU32::MIN).is_file());
+    assert_eq!(
+        rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len(),
+        1,
+        "a branch that lacks the approved head is never pushed"
+    );
+}

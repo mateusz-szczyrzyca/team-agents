@@ -1019,14 +1019,19 @@ impl Owner {
         }
     }
 
-    /// Whether the lead's tip of `pr` is the commit to push: it merged the base, and the gate of the harness or of the
-    /// lead passed at it.
+    /// What to do with the lead's tip after its conflict pass: ask the human, wait for the gate, or take the tip as the
+    /// commit to push.
+    ///
+    /// Three cases: the tip is the approved head itself, so the lead gave no new result; the tip differs but the approved
+    /// head is not in it, so its history was rewritten — the human is asked for both. Third, the tip contains the
+    /// approved head and differs from it: it merged the base, and the base may have moved again since (it is then no
+    /// ancestor of the tip, which this no longer asks about). The gate below decides — `Wait` while the harness's own
+    /// gate runs, `Ask` when no gate record passed at the tip, `Tip` when one did.
     ///
     /// The tip is the tip of the branch of the pull request the pass is for, whatever the worktree has out; the worktree's
     /// own `HEAD` is read only when no item of the lead's team has a pass for `approved_head`.
     async fn judge_tip(&mut self, lead: &Lead, approved_head: &CommitId) -> Result<Judgement, PublishError> {
         let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
-        let base = self.base_branch(&lead.repo)?;
         let branch = self.parts.state.find_task(&lead.task).and_then(|found| {
             found.team.items().iter().find_map(|item| {
                 if let ItemPhase::Approved { pr, .. } = item.phase()
@@ -1047,7 +1052,7 @@ impl Owner {
         };
         if &tip == approved_head
             || !git
-                .is_ancestor(&Revision::RemoteBranch(base), &Revision::Commit(tip.clone()))
+                .is_ancestor(&Revision::Commit(approved_head.clone()), &Revision::Commit(tip.clone()))
                 .await?
         {
             return Ok(Judgement::Ask);
