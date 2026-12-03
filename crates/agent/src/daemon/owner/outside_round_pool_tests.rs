@@ -131,7 +131,7 @@ async fn rejected(requester: u32) {
     assert_eq!(events[0]["when"], "start");
     assert_eq!(events[0]["agent"], "glm-1");
     assert_eq!(events[0]["team"], team_id(0).to_string());
-    assert_eq!(events[0]["rounds"], "");
+    assert_eq!(events[0]["rounds"], "none");
     assert_eq!(events[0].len(), 7);
 }
 
