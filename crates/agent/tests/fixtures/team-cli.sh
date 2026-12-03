@@ -109,11 +109,25 @@
 #   checks-lead     what a coordinator does under the checks before a review: puts the question the prompt says the harness wrote
 #                   (ends with STATUS: QUESTIONS and writes no file), ends at once when the prompt says the human answered, and
 #                   otherwise integrates like `integrate`
+#   checks-lead-answers  like `checks-lead`, and when the prompt says the round waits for the human's word, the run answers the
+#                   questions itself: it streams a `Write` of the questions file the prompt names, puts `allow` into the file
+#                   and marks it **ANSWERED**, then ends with STATUS: QUESTIONS
+#   checks-lead-holds  like `checks-lead`, and when the prompt says the round waits for the human's word, the run holds until
+#                   `.fake-continue` exists, writes nothing and ends with STATUS: QUESTIONS: the test saves the answer meanwhile
+#   checks-lead-answers-holds  like `checks-lead-answers`, but after it saved the answers it holds until `.fake-continue`
+#                   exists: the test works on the daemon while the run's write is recorded and the run is live
+#   ask-answered    writes questions-1.md in this task's directory with its own verdict and the marker **ANSWERED**, as an agent
+#                   that answers its own questions does, and ends with STATUS: QUESTIONS
 #   return:M:TEXT   as a lead that sends the work of its member M back: tells M TEXT on the bus (TEXT has no quotes), then ends
 #                   with the line `RETURNED: 1.1` and STATUS: SLEEPING
 #   return-silent   as a lead that sends the work back with the line `RETURNED: 1.1` and no message to the member
 #   say:M:TEXT      as a lead that only answers its member M: tells M TEXT on the bus and ends with STATUS: SLEEPING, with no
 #                   RETURNED line
+#   exclude:M       as a coordinator that excludes its member M on the bus (team_exclude), then ends with STATUS: SLEEPING
+#   report-excluded as a member that reports STATUS: EXCLUDED at once, without any bus call
+#   held-excluded  as a member that reports STATUS: EXCLUDED after the test creates .fake-release-1 in its worktree
+#   ready-excluded as held-excluded, and creates .fake-ready-N first, after its bus calls, so a test can change the bus
+#                   knowing that the run makes no more
 #   integrate       merges every other local branch of the form agents/*/task-*-N.N into the worktree's branch, records
 #                   the gate as `work` does and ends with STATUS: DONE
 #
@@ -226,6 +240,15 @@ send_to() {
   team=$(grep -o 'team-[0-9]\{8\}-[0-9]\{6\}-[a-z0-9]\{4\}' <<< "$prompt" | head -n 1)
   task=$(grep -o 'task-[0-9]\{8\}-[0-9]\{6\}-[a-z0-9]\{4\}' <<< "$prompt" | head -n 1)
   printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"to":"%s","text":"%s"}}}\n' "$1" "$2" |
+    "$bus_bin" serve --agent "$name" --task "$task" --team "$team" --dir "$bus_dir" --home "$home" > /dev/null
+}
+
+# Excludes the member NAME from the team on the bus, as the coordinator does with team_exclude.
+exclude_member() {
+  local team task
+  team=$(grep -o 'team-[0-9]\{8\}-[0-9]\{6\}-[a-z0-9]\{4\}' <<< "$prompt" | head -n 1)
+  task=$(grep -o 'task-[0-9]\{8\}-[0-9]\{6\}-[a-z0-9]\{4\}' <<< "$prompt" | head -n 1)
+  printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"team_exclude","arguments":{"agent":"%s","reason":"excluded by the test"}}}\n' "$1" |
     "$bus_bin" serve --agent "$name" --task "$task" --team "$team" --dir "$bus_dir" --home "$home" > /dev/null
 }
 
@@ -1245,6 +1268,12 @@ case $action in
     printf '# Questions — fake\n\n## 1. Continue the part?\na) continue — finish the document\nb) stop — leave it open\n\n**Recommended:** a) — finish the independent part (fake)\n\n**Verdict:**\n' > "$file"
     result 'I have to ask.\nSTATUS: QUESTIONS'
     ;;
+  ask-answered)
+    file="$home/tasks/$(basename "$PWD")/questions-1.md"
+    mkdir -p "$(dirname "$file")"
+    printf '# Questions — fake\n\n## 1. Continue the part?\na) continue — finish the document\nb) stop — leave it open\n\n**Recommended:** a) — finish the independent part (fake)\n\n**Verdict:** a\n\n**ANSWERED**\n' > "$file"
+    result 'I answered myself.\nSTATUS: QUESTIONS'
+    ;;
   ask)
     file=$(grep -o '/[^`[:space:]]*questions-[0-9]*\.md' <<< "$prompt" | head -n 1)
     mkdir -p "$(dirname "$file")"
@@ -1253,6 +1282,51 @@ case $action in
     ;;
   checks-lead)
     if grep -q "THE ROUND WAITS FOR THE HUMAN'S WORD" <<< "$prompt"; then
+      result 'I put the question.\nSTATUS: QUESTIONS'
+    elif grep -q 'THE HUMAN ANSWERED THE QUESTIONS OF THE ROUND CHECKS' <<< "$prompt"; then
+      result 'Nothing to change.\nSTATUS: DONE'
+    else
+      current=$(git rev-parse --abbrev-ref HEAD)
+      for other in $(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/*/task-*-*.*'); do
+        [[ $other == "$current" ]] || git "${GIT_FIXTURE[@]}" merge --no-edit "$other" > /dev/null
+      done
+      record_gate
+      result 'Integrated.\nSTATUS: DONE'
+    fi
+    ;;
+  checks-lead-answers | checks-lead-holds)
+    if grep -q "THE ROUND WAITS FOR THE HUMAN'S WORD" <<< "$prompt"; then
+      file=$(grep -o '/[^`[:space:]]*questions-[0-9]*\.md' <<< "$prompt" | head -n 1)
+      if [[ $action == checks-lead-answers ]]; then
+        printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"w1","name":"Write","input":{"file_path":"%s"}}]}}\n' "$file"
+        sed -i 's/^\*\*Verdict:\*\*.*$/**Verdict:** allow/' "$file"
+        printf '\n**ANSWERED**\n' >> "$file"
+      else
+        while [[ ! -f .fake-continue ]]; do
+          sleep 0.05
+        done
+      fi
+      result 'I put the question.\nSTATUS: QUESTIONS'
+    elif grep -q 'THE HUMAN ANSWERED THE QUESTIONS OF THE ROUND CHECKS' <<< "$prompt"; then
+      result 'Nothing to change.\nSTATUS: DONE'
+    else
+      current=$(git rev-parse --abbrev-ref HEAD)
+      for other in $(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/*/task-*-*.*'); do
+        [[ $other == "$current" ]] || git "${GIT_FIXTURE[@]}" merge --no-edit "$other" > /dev/null
+      done
+      record_gate
+      result 'Integrated.\nSTATUS: DONE'
+    fi
+    ;;
+  checks-lead-answers-holds)
+    if grep -q "THE ROUND WAITS FOR THE HUMAN'S WORD" <<< "$prompt"; then
+      file=$(grep -o '/[^`[:space:]]*questions-[0-9]*\.md' <<< "$prompt" | head -n 1)
+      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"w1","name":"Write","input":{"file_path":"%s"}}]}}\n' "$file"
+      sed -i 's/^\*\*Verdict:\*\*.*$/**Verdict:** allow/' "$file"
+      printf '\n**ANSWERED**\n' >> "$file"
+      while [[ ! -f .fake-continue ]]; do
+        sleep 0.05
+      done
       result 'I put the question.\nSTATUS: QUESTIONS'
     elif grep -q 'THE HUMAN ANSWERED THE QUESTIONS OF THE ROUND CHECKS' <<< "$prompt"; then
       result 'Nothing to change.\nSTATUS: DONE'
@@ -1305,6 +1379,28 @@ case $action in
     done
     record_gate
     result 'Integrated.\nSTATUS: DONE'
+    ;;
+  report-excluded)
+    result 'Acknowledged.\nSTATUS: EXCLUDED'
+    ;;
+  held-excluded)
+    while true; do
+      [[ -f ".fake-release-$n" ]] && break
+      sleep 0.05
+    done
+    result 'Acknowledged.\nSTATUS: EXCLUDED'
+    ;;
+  ready-excluded)
+    : > ".fake-ready-$n"
+    while true; do
+      [[ -f ".fake-release-$n" ]] && break
+      sleep 0.05
+    done
+    result 'Acknowledged.\nSTATUS: EXCLUDED'
+    ;;
+  exclude:*)
+    exclude_member "${action#exclude:}"
+    result 'Excluded.\nSTATUS: SLEEPING'
     ;;
   *) echo "unknown action: $action" >&2; exit 64 ;;
 esac

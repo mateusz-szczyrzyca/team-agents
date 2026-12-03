@@ -112,7 +112,7 @@ use agent_core::state::{
     SessionId, State, StateOpenRoundError, Team, Timestamp,
 };
 use agent_core::status::{InvalidTransition, RunOutcome, TaskStatus};
-use agent_runtime::agentbus::{AgentBus, AgentBusError, InvTransition, Outgoing, Recipient};
+use agent_runtime::agentbus::{AgentBus, AgentBusError, InvTransition, MemberState, Outgoing, Recipient};
 use agent_runtime::clock::SharedClock;
 use agent_runtime::disk::GIBIBYTE;
 use agent_runtime::harness_prompts::HarnessPrompts;
@@ -607,6 +607,39 @@ struct Ended<'a> {
     end: RunEnd,
     /// Whether the run recorded a step that calls a tool.
     used_tool: bool,
+}
+
+/// Where a member stands on the bus when its run reported `STATUS: EXCLUDED`.
+#[derive(Debug, PartialEq, Eq)]
+enum BusStanding {
+    /// The bus lists the member in this state.
+    Listed(MemberState),
+    /// The run is not a member's, or the bus does not list the member.
+    Absent,
+    /// The bus or the agent's name could not be read.
+    Unreadable {
+        /// Why it could not be read, for the log.
+        cause: String,
+    },
+}
+
+impl BusStanding {
+    /// The state as the log shows it: the `MemberState`, `absent` or `unreadable`.
+    fn word(&self) -> String {
+        match self {
+            Self::Listed(state) => state.to_string(),
+            Self::Absent => "absent".to_owned(),
+            Self::Unreadable { .. } => "unreadable".to_owned(),
+        }
+    }
+
+    /// Why the bus could not be read; empty when it was.
+    fn cause(&self) -> &str {
+        match self {
+            Self::Unreadable { cause } => cause,
+            Self::Listed(_) | Self::Absent => "",
+        }
+    }
 }
 
 /// How a questions file went.
@@ -1988,13 +2021,68 @@ impl Owner {
         Ok(())
     }
 
+    /// When a run reported `STATUS: EXCLUDED`, verifies on the bus that the member is indeed excluded. Returns the
+    /// corrected `RunEnd`: the original when the bus shows `Excluded`, or `NoStatus` when it does not, the task is
+    /// not a member, or the bus cannot be read. A correction is logged as `excluded_not_on_bus` in the span of the
+    /// settled run, with the member's state on the bus as `bus_state`: its `MemberState`, `absent` for a run that is
+    /// not a member's or a member the bus does not list, `unreadable` when the bus or the agent's name cannot be read.
+    async fn verify_excluded(&mut self, task: &TaskId, located: &Located, end: &RunEnd) -> RunEnd {
+        let RunEnd::Reported {
+            outcome: RunOutcome::Excluded,
+        } = end
+        else {
+            return end.clone();
+        };
+        let standing = self.bus_standing_of_member(located).await;
+        if standing == BusStanding::Listed(MemberState::Excluded) {
+            return end.clone();
+        }
+        let span = self.settle_span_of(task, &located.team);
+        let _entered = span.enter();
+        tracing::warn!(
+            event = LogEvent::ExcludedNotOnBus.as_str(),
+            task = %task,
+            role = ?located.role,
+            bus_state = %standing.word(),
+            cause = %standing.cause(),
+            "a run reported STATUS: EXCLUDED while the bus does not show the member as excluded"
+        );
+        RunEnd::NoStatus { exit_code: None }
+    }
+
+    /// Where the member of `located` stands on the bus (see [`Owner::verify_excluded`]).
+    async fn bus_standing_of_member(&self, located: &Located) -> BusStanding {
+        if located.role != Role::Member {
+            return BusStanding::Absent;
+        }
+        let agent_name: AgentName = match located.agent.parse() {
+            Ok(name) => name,
+            Err(error) => {
+                return BusStanding::Unreadable {
+                    cause: error_chain(&error),
+                };
+            }
+        };
+        match self.parts.bus.team_get(&located.team).await {
+            Ok(bus_team) => match bus_team.members.get(&agent_name) {
+                Some(member) => BusStanding::Listed(member.state),
+                None => BusStanding::Absent,
+            },
+            Err(error) => BusStanding::Unreadable {
+                cause: error_chain(&error),
+            },
+        }
+    }
+
     /// A run that went to its end: its task goes where the end says. The end waits for the command checks of the plan
     /// when there are some: the run is then parked, and [`Owner::check_batch_done`] finishes it.
-    async fn finished(&mut self, task: &TaskId, run: FinishedRun) -> Result<(), OwnerError> {
+    async fn finished(&mut self, task: &TaskId, mut run: FinishedRun) -> Result<(), OwnerError> {
         let located = self.locate(task)?;
         self.keep_plan_out_of_delivery(task, &located).await;
         self.attach_session(task, run.session.clone())?;
         self.remember_fix_message(task, &located, run.final_message.as_deref())?;
+        let reported_end = run.classified.end.clone();
+        run.classified.end = self.verify_excluded(task, &located, &reported_end).await;
         let settled = settle(
             located.role,
             &run.classified.end,
