@@ -778,3 +778,43 @@ async fn each_removed_team_gets_exactly_one_notice_naming_it() {
     assert_eq!(owner.parts.state.teams().len(), 0);
     assert_eq!(daemon.notifications().len(), 8);
 }
+
+#[tokio::test]
+async fn minute_scans_reach_untried_teams_despite_three_older_refusals() {
+    let daemon = Daemon::new(&idle_solo_teams(4), None);
+    idle_worktree(&daemon, 1);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7300));
+
+    for _ in 0..5 {
+        owner.check_idle_teams().await.unwrap();
+        daemon.clock.advance(time::Duration::seconds(60));
+    }
+
+    let remaining: Vec<_> = owner.parts.state.teams().iter().map(|team| team.id().clone()).collect();
+    assert_eq!(remaining, [1u32, 2, 3].into_iter().map(team_id).collect::<Vec<_>>());
+    assert!(!daemon.home.worktree_dir(&repo(), &task(1)).exists());
+    assert_eq!(daemon.notifications().len(), 4);
+}
+
+#[tokio::test]
+async fn persisted_refusals_leave_a_slot_for_an_untried_team() {
+    let mut state = idle_solo_teams(4);
+    for n in 1..=3 {
+        let mut team = state.team_mut(&team_id(n)).unwrap();
+        let mut watch =
+            agent_core::state::IdleWatch::observe(None, team.created_at(), at(0), std::collections::BTreeMap::new());
+        watch.refusal = Some("no worktree survives to reach its local branches".to_owned());
+        team.record_idle_watch(watch);
+    }
+    let daemon = Daemon::new(&state, None);
+    idle_worktree(&daemon, 1);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7300));
+    owner.check_idle_teams().await.unwrap();
+
+    let remaining: Vec<_> = owner.parts.state.teams().iter().map(|team| team.id().clone()).collect();
+    assert_eq!(remaining, [1u32, 2, 3].into_iter().map(team_id).collect::<Vec<_>>());
+    assert!(!daemon.home.worktree_dir(&repo(), &task(1)).exists());
+    assert_eq!(daemon.notifications().len(), 1);
+}
