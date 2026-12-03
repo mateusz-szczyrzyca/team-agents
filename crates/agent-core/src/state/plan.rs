@@ -337,7 +337,19 @@ impl PlanKeeping {
 
     /// The task starts another item: its send-backs, grants, stage, waiting reasons and answers start again, as a
     /// first run's do. Whether the task was created under step judging and whether its requirements are tied are kept.
-    pub(super) fn close_for_next_item(&mut self) {}
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "wired into the team begin_run in the next commit")
+    )]
+    pub(super) fn close_for_next_item(&mut self) {
+        self.sent_back = 0;
+        self.granted = 0;
+        self.stage = PlanStage::Open;
+        self.pending = None;
+        self.unread_answers = None;
+        self.refused_gate.clear();
+        self.running_check = None;
+    }
 }
 
 #[cfg(test)]
