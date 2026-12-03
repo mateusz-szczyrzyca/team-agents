@@ -166,3 +166,24 @@ fn merge_equals_adding_the_runs_of_both() {
 
     assert_eq!(one, all);
 }
+
+#[test]
+fn a_heading_after_a_closed_fence_starts_a_section() {
+    let prompt = "# Top\n```\n## Inside\n```\n## After\nxy\n";
+
+    let found = sections(prompt);
+
+    assert_eq!(
+        found,
+        vec![
+            Section {
+                name: SectionName("Top".to_owned()),
+                chars: 24,
+            },
+            Section {
+                name: SectionName("After".to_owned()),
+                chars: 12,
+            },
+        ]
+    );
+}
