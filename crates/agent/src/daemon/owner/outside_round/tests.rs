@@ -1340,3 +1340,51 @@ async fn a_broken_first_notice_does_not_leave_another_outsider_running() {
         assert_eq!(told(&daemon).len(), 2 - broken.len());
     }
 }
+
+#[tokio::test]
+async fn a_bus_woken_member_inherits_a_review_round_before_its_latest_empty_run() {
+    let mut state = pair_with_waiting_item(Waiting::InReview);
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .begin_run(
+            &task(2),
+            NewRun {
+                id: run(20),
+                at: at(40),
+                session: None,
+                rounds: vec![],
+            },
+        )
+        .unwrap();
+    {
+        let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+        member
+            .end_run(
+                at(41),
+                RunEnd::Reported {
+                    outcome: RunOutcome::Done,
+                },
+            )
+            .unwrap();
+        member.transition(TaskStatus::Waiting).unwrap();
+    }
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    wake_on_bus(&owner, &daemon, 2).await;
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Queued);
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.current_run().unwrap().rounds(), std::slice::from_ref(&round()));
+    assert_eq!(told(&daemon), Vec::<String>::new());
+    release(&daemon, 2);
+}
