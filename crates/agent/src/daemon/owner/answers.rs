@@ -20,7 +20,7 @@ use agent_core::status::TaskStatus;
 use agent_runtime::process::error_chain;
 use agent_runtime::text_file::replace_text_file;
 
-use self::self_answer::{SaveJudged, Window};
+use self::self_answer::{Judged, SaveJudged, Window};
 use super::{Located, Owner, OwnerError};
 use crate::daemon::notice::Notice;
 use crate::daemon::questions::watch::{Report, Saved};
@@ -190,14 +190,19 @@ impl Owner {
             return Ok(());
         };
         self.watch_task(task);
-        self.adopt_file(
-            Saved {
-                task: task.clone(),
-                number: open.number,
-            },
-            Window::SinceTheAsk,
-        )
-        .await
+        let judged = self
+            .adopt_file(
+                Saved {
+                    task: task.clone(),
+                    number: open.number,
+                },
+                Window::SinceTheAsk,
+            )
+            .await?;
+        if judged == Judged::Settled {
+            self.note_run_judged(task, &open).await;
+        }
+        Ok(())
     }
 
     // ---- the answers ----------------------------------------------------------------------------------------
@@ -299,20 +304,21 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved.
     pub(super) async fn adopt_saved_file(&mut self, saved: Saved) -> Result<(), OwnerError> {
-        self.adopt_file(saved, Window::SinceQuestioned).await
+        let window = self.window_of_a_save(&saved).await;
+        self.adopt_file(saved, window).await.map(drop)
     }
 
     /// The same as [`Self::adopt_saved_file`], judging a checks file by the steps of `window`.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved.
-    async fn adopt_file(&mut self, saved: Saved, window: Window) -> Result<(), OwnerError> {
+    async fn adopt_file(&mut self, saved: Saved, window: Window) -> Result<Judged, OwnerError> {
         let Ok(open) = self.waiting_questions(&saved.task) else {
             // A task that does not wait for answers: the save is the file's own change or a late one.
-            return Ok(());
+            return Ok(Judged::Settled);
         };
         if open.number != saved.number {
-            return Ok(());
+            return Ok(Judged::Settled);
         }
         let loaded = match questions::read(&open.path).await {
             Ok(loaded) => loaded,
@@ -326,11 +332,11 @@ impl Owner {
                     error = %error_chain(&problem),
                     "the saved questions file cannot be read"
                 );
-                return Ok(());
+                return Ok(Judged::Settled);
             }
         };
         match questions::judge(&loaded.file) {
-            Judgement::NotYet => Ok(()),
+            Judgement::NotYet => Ok(Judged::Settled),
             Judgement::MarkerWithoutStars => {
                 {
                     let span = tracing::error_span!("task", team = %open.located.team, task = %saved.task);
@@ -342,18 +348,20 @@ impl Owner {
                     );
                 }
                 self.tell_about_save(&saved.task, &open, &SaveProblem::MarkerWithoutStars);
-                Ok(())
+                Ok(Judged::Settled)
             }
             Judgement::Answered => {
                 // A checks file that a run of the team wrote is not answered by the human, whatever it says.
-                if loaded.file.is_checks()
-                    && self.judge_saved_checks(&saved.task, &open, loaded.mode, window).await == SaveJudged::Refused
-                {
-                    return Ok(());
+                if loaded.file.is_checks() {
+                    match self.judge_saved_checks(&saved.task, &open, loaded.mode, window).await {
+                        SaveJudged::Human => {}
+                        SaveJudged::Refused => return Ok(Judged::Settled),
+                        SaveJudged::Unreadable => return Ok(Judged::Unreadable),
+                    }
                 }
                 self.record_answer(&saved.task, &open, AnsweredVia::SavedFile, &loaded.file)
                     .await
-                    .map(drop)
+                    .map(|_| Judged::Settled)
             }
             Judgement::Incomplete { problems } => {
                 let text = questions::describe(&loaded.file, &problems);
@@ -368,7 +376,7 @@ impl Owner {
                     );
                 }
                 self.tell_about_save(&saved.task, &open, &SaveProblem::Incomplete(text));
-                Ok(())
+                Ok(Judged::Settled)
             }
         }
     }

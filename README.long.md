@@ -597,7 +597,10 @@ does, topic by topic; [`docs/architecture.md`](docs/architecture.md) has the des
 
 A run is one start of an agent's CLI for a task; a session is the CLI's conversation, which later runs of the task
 resume. A run ends with a `STATUS:` line in the agent's final message — `DONE`, `QUESTIONS`, `FAILED` or `SLEEPING`
-(a coordinator or member waiting for the bus) — and the daemon acts on it.
+(a coordinator or member waiting for the bus) — and the daemon acts on it. The line may follow a list, quote or heading
+mark (`- STATUS: DONE`, `> STATUS: DONE`, `## STATUS: DONE`); a mark in the middle of a line hides it. A member's
+`STATUS: EXCLUDED` ends its task only when the bus shows the member excluded (`team_exclude` by the coordinator); any
+other run that reports it, or a member the bus does not show excluded, ends with no status and logs `excluded_not_on_bus`.
 
 A run that resumes its session after a report receives only what happened since that report: answers, checks, a fix pass and other continuation notices. Its working context, rules and brief are already in the conversation. The assigned item is repeated only if it changed (or the previous run had no round); a coordinator still receives the team items. A coordinator also receives its role section (`# Your role: coordinator`) on its reported resume when its previous run of this daemon did not start as coordinator: a solo that `agent add` made a coordinator gets it once, on its first reported resume after the growth. After a daemon restart, the first reported resume of each coordinator gets the role section again, so a restart can repeat the role once. A follow-up run records only rounds that are open then: a coordinator's records every open round of its team, and a member's or solo agent's takes the round of its item if its previous round closed while waiting. Every new session keeps its complete first prompt in `tasks/<task>/session-prompt.md`, overwritten when another new session starts, so the agent can read it after context compaction. A new session, including one replacing a session above its bound, and a session resumed after a human stop receive the whole prompt.
 
@@ -1496,7 +1499,8 @@ left as it is, and the notification says so), `questions_self_answered` is logge
 the `evidence`, and you are told which run wrote them. Answer in the file again or with `agent answer`, which is never
 checked. Reading the file counts as touching it, since the daemon cannot tell a read from a write in a command; a history that
 cannot be read refuses the save the same way, without a notification. The harness keeps the time of the ask in
-`questions-<n>.checked-since`.
+`questions-<n>.checked-since`, and `questions-<n>.run-judged` once the run that put the questions has been looked at, so
+that a daemon that went down in between still judges a save from the ask.
 
 VS Code server discovery skips plain files beside builds (such as `cli/servers/lru.json`) and in place of a build's
 `remote-cli` directory in either server layout. Directory symlinks are followed; other listing errors are reported.

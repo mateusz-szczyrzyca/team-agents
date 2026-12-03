@@ -41,13 +41,25 @@ pub(super) enum Window {
     SinceQuestioned,
 }
 
+/// Whether a save was judged, as far as the run that put the questions is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Judged {
+    /// The save was judged, or there was nothing to judge: the run that put the questions may be noted as judged.
+    Settled,
+    /// The history could not be read, so a checks answer was left unjudged.
+    Unreadable,
+}
+
 /// What was judged of a save of a checks questions file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SaveJudged {
     /// No run of the team wrote the file after the questions were asked: the answers are the human's.
     Human,
-    /// A run of the team wrote the answers, or the history cannot tell: they are not taken.
+    /// A run of the team wrote the answers: they are not taken.
     Refused,
+    /// The history cannot tell: the answers are not taken, and the run that put the questions stays unjudged, so that
+    /// the next look is from the ask again.
+    Unreadable,
 }
 
 /// Whether the questions file was put back after a refusal.
@@ -112,7 +124,7 @@ impl Owner {
                     error = %error,
                     "the answers saved in the checks questions file are not taken: the history cannot be read"
                 );
-                return SaveJudged::Refused;
+                return SaveJudged::Unreadable;
             }
         };
         let restored = self.restore_asked_text(task, open, mode).await;
@@ -130,6 +142,45 @@ impl Owner {
         }
         self.tell_self_answered(task, open, &written, restored);
         SaveJudged::Refused
+    }
+
+    /// The window a save of a checks file is judged in: from the ask while the run that put the questions has not been
+    /// judged (a crash may have come between its end and its judgement), from the moment the human was asked after.
+    /// Questions asked by an earlier version have neither note, and the two windows are the same for them.
+    pub(super) async fn window_of_a_save(&self, saved: &super::Saved) -> Window {
+        let marker = self
+            .parts
+            .store
+            .home()
+            .questions_run_judged_file(&saved.task, saved.number);
+        match tokio::fs::try_exists(&marker).await {
+            Ok(true) => Window::SinceQuestioned,
+            Ok(false) => Window::SinceTheAsk,
+            Err(error) => {
+                // The longer window is the safe side: it can only refuse more.
+                tracing::warn!(task = %saved.task, error = %error, "the note of the judged run cannot be looked at");
+                Window::SinceTheAsk
+            }
+        }
+    }
+
+    /// Notes that the run that put the questions has been judged, when the questions were asked with a note of their
+    /// time (an earlier version's were not, and are judged from their own time in both windows).
+    pub(super) async fn note_run_judged(&self, task: &TaskId, open: &WaitingQuestions) {
+        let home = self.parts.store.home();
+        match tokio::fs::try_exists(&home.questions_checked_since_file(task, open.number)).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                tracing::warn!(task = %task, error = %error, "the note of the time the checks were asked cannot be looked at");
+                return;
+            }
+        }
+        let marker = home.questions_run_judged_file(task, open.number);
+        if let Err(error) = replace_text_file(&marker, "judged\n", RESTORED_MODE).await {
+            // Without the marker the next save is judged from the ask: it can only refuse more.
+            tracing::warn!(task = %task, error = %error_chain(&error), "the note of the judged run cannot be kept");
+        }
     }
 
     /// The time from which the steps of the runs count in `window`. The harness notes the time it wrote the questions

@@ -236,3 +236,87 @@ pub(super) async fn record_questions_self_answered(observed: &mut std::collectio
         observed.insert(LogEvent::QuestionsSelfAnswered);
     }
 }
+
+/// How many notices of a refused self-answer were sent.
+fn self_answer_notices(rig: &Rig) -> usize {
+    rig.notifications().iter().filter(|text| text.contains(TOLD)).count()
+}
+
+#[tokio::test]
+async fn a_self_answer_left_saved_by_a_crash_before_the_run_was_judged_is_refused_after_the_restart() {
+    let mut rig = checking_rig("script:edit-test,checks-lead-answers").await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.notification_with(TOLD).await;
+    rig.stop().await.unwrap();
+
+    // As the home of a daemon that went down after the questions were recorded and before the run was judged: no note
+    // of the judgement, the time of the ask in the note, the lead's answer saved in the file.
+    let number = NonZeroU32::MIN;
+    std::fs::remove_file(rig.home.questions_run_judged_file(&tasks[0], number)).unwrap();
+    std::fs::write(
+        rig.home.questions_checked_since_file(&tasks[0], number),
+        "2000-01-01T00:00:00Z",
+    )
+    .unwrap();
+    let file = questions_file(&rig, &tasks[0]);
+    let asked = std::fs::read_to_string(asked_copy(&rig, &tasks[0])).unwrap();
+    std::fs::write(&file, answered(&asked)).unwrap();
+    let told = self_answer_notices(&rig);
+
+    rig.start().await;
+    rig.wait_for("the saved answer to be refused again", || {
+        self_answer_notices(&rig) > told
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(waiting_number(&rig, &tasks[0]), Some(number));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), asked);
+}
+
+/// A version of the history's schema that no daemon of this build knows.
+const NEWER_HISTORY_VERSION: u32 = 9_999;
+
+/// Sets the schema version of the history at `path` and returns the one it had.
+fn set_history_version(path: &std::path::Path, version: u32) -> u32 {
+    let connection = rusqlite::Connection::open(path).unwrap();
+    let before: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    connection.pragma_update(None, "user_version", version).unwrap();
+    before
+}
+
+#[tokio::test]
+async fn an_answer_is_not_taken_while_the_history_cannot_be_read() {
+    let mut rig = checking_rig("script:edit-test,checks-lead-holds").await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    // The lead's second run is live: it holds until the test lets it end.
+    rig.prompt(&tasks[0], 2).await;
+    let file = questions_file(&rig, &tasks[0]);
+    let asked = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, answered(&asked)).unwrap();
+    // A history of a newer version cannot be read by this daemon; its writer, already open, goes on.
+    let history = rig.home.history_file();
+    let version = set_history_version(&history, NEWER_HISTORY_VERSION);
+    std::fs::write(rig.worktree(&tasks[0]).join(".fake-continue"), "").unwrap();
+
+    // The run ends with its questions and is judged in the same step of the daemon, which a stop waits for.
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+    rig.stop().await.unwrap();
+    set_history_version(&history, version);
+
+    assert_eq!(waiting_number(&rig, &tasks[0]), NonZeroU32::new(1));
+    let logs = Reader::open(&history).unwrap().daemon_logs().unwrap();
+    let row = logs
+        .iter()
+        .find(|row| row.event() == LogEvent::QuestionsSelfAnswered)
+        .unwrap_or_else(|| panic!("no questions_self_answered row in {logs:?}"));
+    assert_eq!(
+        row.fields().get("evidence").and_then(serde_json::Value::as_str),
+        Some("history unreadable")
+    );
+    assert_eq!(self_answer_notices(&rig), 0, "{:?}", rig.notifications());
+}

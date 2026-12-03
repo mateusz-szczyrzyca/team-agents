@@ -290,6 +290,14 @@ impl Home {
         self.task_dir(task).join(format!("questions-{number}.checked-since"))
     }
 
+    /// The note of `task` for the questions number `number` that exists once the run that put the checks to the human
+    /// has been judged: a save found before it is judged from the ask, one found after it from the moment the human was
+    /// asked, so that a crash between the end of that run and its judgement does not let the run's own answer through.
+    #[must_use]
+    pub fn questions_run_judged_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
+        self.task_dir(task).join(format!("questions-{number}.run-judged"))
+    }
+
     /// The complete first prompt of the task's current session, overwritten when a new session starts.
     #[must_use]
     pub fn session_prompt_file(&self, task: &TaskId) -> PathBuf {
