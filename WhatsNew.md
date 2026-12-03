@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.125.0 — 03.12.2026 — PR #TBD
+
+### New features
+- [agent-web] The navigation menu shows round blue count badges next to Teams (open teams with a running task), Tasks (running tasks of open teams, workers included), Rounds (open rounds of open teams), Models (distinct running agents), Worktrees (worktrees of running tasks) and Instances (answering hosts). Zero badges stay hidden, the badges stay visible on the icons when the menu is folded, and the Questions badge stays red.
+
 ## agent-web 0.124.0 — 02.12.2026 — PR #533
 
 ### Enhancements

@@ -412,7 +412,12 @@ it waits at most 5 seconds for open connections, then closes them.
 for a later version and does not restrict access. Only expose it to people who may read the dashboard.
 
 The start page shows current teams and the menu: Dashboard, Teams, Tasks, Rounds, Models,
-Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
+Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. Six entries carry a round blue badge
+(hidden at zero, kept visible on the icon when the menu is folded, and refreshed via `/fragment/count/<page>`
+on load and `sse:state`): **Teams** counts open teams with at least one running task; **Tasks** counts running
+tasks across open teams (workers and reviewers included); **Rounds** counts open rounds of open teams;
+**Models** counts distinct agents of those running tasks; **Worktrees** counts worktrees whose task is running;
+and **Instances** counts hosts on `/instances` that answer (one today). The Questions badge stays red.
 Pages not built yet return 404 with the menu and `This page comes in a later item`.
 The Rounds page (`/rounds`) lists every round of every team: open rounds first, then closed ones, newest first.
 It shows fifty rounds a page; `/rounds?page=2` is the next page. Each row gives the round, its item, its team, the
