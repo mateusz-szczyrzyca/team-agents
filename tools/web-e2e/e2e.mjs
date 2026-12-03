@@ -78,6 +78,11 @@ async function main() {
         insertLog.run(1, '2026-11-20T10:00:00Z', '2026-11-20T10:00:00Z', 'info', 'daemon_started', null, null, 'the daemon started', 1);
         insertLog.run(2, '2026-11-20T10:01:00Z', '2026-11-20T10:03:00Z', 'warn', 'bus_down', fixtureTeams[0], null, 'the bus is down', 3);
         insertLog.run(3, '2026-11-20T10:04:00Z', '2026-11-20T10:04:00Z', 'error', 'state_save_failed', null, null, `${'a long message '.repeat(40)}${'unbroken'.repeat(60)}`, 1);
+        // A running run with a command step, so / shows a command in current actions.
+        const insertRun = history.prepare("INSERT INTO runs (run, team, task, at, agent, tier, cli, model, role, why, prompt, worktree, branch, cut) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'first_run', ?, ?, ?, '')");
+        insertRun.run('run-20261111-193000-c001', fixtureTeams[0], 'task-20261111-193001-k3x9', '2026-11-20T10:05:00Z', 'ann-claude-1', 'normal', 'claude', null, 'coordinator', 'the prompt', '/tmp/a', 'agents/ann-claude-1/task');
+        const insertStep = history.prepare("INSERT INTO steps (run, n, at, kind, text, cut) VALUES (?, ?, ?, 'command', ?, '')");
+        insertStep.run('run-20261111-193000-c001', 1, '2026-11-20T10:06:00Z', 'ls -la');
         history.close();
         let server = start(resolve('target/debug/agent-web'), ['serve'], {
             env: { ...process.env, AGENTS_HOME: directory },
@@ -272,6 +277,20 @@ async function main() {
         await check('phone-tables-become-cards', async () => {
             await evaluate(`document.querySelector('main').innerHTML='<table><thead><tr><th>Name</th></tr></thead><tbody><tr><td data-label="Name">Example</td></tr></tbody></table>'`);
             assert(await evaluate(`getComputedStyle(document.querySelector('tbody tr')).display === 'block' && getComputedStyle(document.querySelector('td'), '::before').content.includes('Name')`), 'table rows or labels are not cards');
+        });
+        await check('command-colours', async () => {
+            await navigate('/');
+            const code = await evaluate(`document.querySelector('code.command')?.outerHTML`);
+            assert(code, 'no code.command on /');
+            for (const scheme of ['light', 'dark']) {
+                await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+                const color = await evaluate(`getComputedStyle(document.querySelector('code.command')).color`);
+                const bg = await evaluate(`getComputedStyle(document.querySelector('code.command')).backgroundColor`);
+                const font = await evaluate(`getComputedStyle(document.querySelector('code.command')).fontFamily`);
+                assert(color === 'rgb(255, 255, 255)', `${scheme}: color is ${color}, expected rgb(255, 255, 255)`);
+                assert(bg === 'rgb(0, 0, 0)', `${scheme}: background-color is ${bg}, expected rgb(0, 0, 0)`);
+                assert(font.includes('monospace'), `${scheme}: font-family is ${font}, expected monospace`);
+            }
         });
         // The live checks need the vendored scripts back: the block above ends with this call.
         await send('Network.setBlockedURLs', { urls: [] });

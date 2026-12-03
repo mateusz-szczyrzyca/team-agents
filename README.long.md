@@ -521,7 +521,8 @@ is not known.
 Below the pauses, the start page lists the current model actions: one row per running run, with its team, round,
 item, agent, role, the time and its newest tool call (`command`, `file edit`, `bus call` or `tool call`), and that
 call's result. Rows are newest first by that call's time, or by the run's start when it has made no call yet. The
-text of the call is cut to 120 characters with `…`. The result is the next step's error as `error: <text>`, `no error`
+text of the call is cut to 120 characters with `…`. A command is shown after its `command: ` label in a monospace
+font, white on black, in both colour schemes. The result is the next step's error as `error: <text>`, `no error`
 when the next step is not an error, and `pending` when nothing followed. A run with no call yet shows `starting`.
 The agent name links to `/model/<name>` and the time to `/task/<task>#actions`. The block is also at
 `/fragment/current-actions`, and it is refreshed when the event stream is added. A home with no open team is not
@@ -569,7 +570,8 @@ A page that reads the state or the history of the home and cannot (a state file 
 
 **Models** (`/models`) lists every configured agent and investigator: CLI, model, tier, account, the task it works
 on now (a link to `/task/<id>`) and its account's limits line, `5h 62% (resets 15:30:00, read 3 min ago), 7d —`, with a
-dash for a window without a live reading. The agents with a run going come first, the others follow in the order of
+dash for a window without a live reading. An opencode model without a live reading shows
+`pay per use, no 5h/7d windows`. The agents with a run going come first, the others follow in the order of
 their names. Each name links to `/model/<name>` (404 for a name the configuration does not have), which shows the
 configuration, the account (`max_runs`, `hold_at`, both windows, any pause or hold), the shifts worked by its lead
 tasks, its current tasks and its last 20 finished ones, and whether its provider refuses it now. The pages read

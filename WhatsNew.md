@@ -23,6 +23,16 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent] When the harness asks the checks, it also keeps the asked text in `questions-N.asked.md` and the time of the ask in `questions-N.checked-since` in the task's directory.
 - [agent-runtime] The history database is migrated to version 50: the `daemon_logs` table accepts the two new events.
 
+## agent-web 0.124.0 — 02.12.2026 — PR #533
+
+### Enhancements
+- [agent-web] A command a model ran is shown in a monospace font, white on black, in "Current model actions" on `/` and on the team pages.
+
+## agent-web 0.123.0 — 02.12.2026 — PR #530
+
+### Enhancements
+- [agent-web] An opencode model without a live reading shows `pay per use, no 5h/7d windows` on `/models` and `/model/<name>` instead of `5h —, 7d —`.
+
 ## agent 0.211.0 · agent-core 0.200.0 · agent-runtime 0.164.0 — 02.12.2026 — PR #528
 
 ### New features
