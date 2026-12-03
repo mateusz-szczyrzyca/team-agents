@@ -9,7 +9,9 @@ use agent_core::ids::{ItemId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::Variables;
 use agent_core::protocol::EventKind;
-use agent_core::state::{CommitId, Completion, ItemPhase, MergeConflict, PrNumber, PullRequest, RoundEnd, Run, RunEnd, RunState, Timestamp};
+use agent_core::state::{
+    CommitId, Completion, ItemPhase, MergeConflict, PrNumber, PullRequest, RoundEnd, Run, RunEnd, RunState, Timestamp,
+};
 use agent_core::status::RunOutcome;
 use agent_runtime::github::{
     GitHub, GitHubError, MergeMethod, MergeRefusalKind, MergeRequest, PullState, merge_refusal_kind,
@@ -714,19 +716,19 @@ impl Owner {
         // work waited for this merge, and the lead is woken for it. The save above made the merge durable, so a failed
         // save cannot leave the resends behind.
         let resends = {
-            let team = self
-                .parts
-                .state
-                .team(site.team)
-                .ok_or_else(|| OwnerError::LostTeam {
-                    team: site.team.clone(),
-                })?;
+            let team = self.parts.state.team(site.team).ok_or_else(|| OwnerError::LostTeam {
+                team: site.team.clone(),
+            })?;
             let mut resends = Vec::new();
             for round in team.rounds() {
-                let Some(assignee) = round.item().and_then(|id| team.item(id)).and_then(|item| match item.phase() {
-                    ItemPhase::InProgress { assignee, .. } => Some(assignee),
-                    _ => None,
-                }) else {
+                let Some(assignee) = round
+                    .item()
+                    .and_then(|id| team.item(id))
+                    .and_then(|item| match item.phase() {
+                        ItemPhase::InProgress { assignee, .. } => Some(assignee),
+                        _ => None,
+                    })
+                else {
                     continue;
                 };
                 let Some((role, member)) = team
@@ -748,8 +750,15 @@ impl Owner {
                 ) {
                     continue;
                 }
-                if let Some(told) = notice_for(&team, role, member, &RunEnd::Reported { outcome: RunOutcome::Done }, None)?
-                {
+                if let Some(told) = notice_for(
+                    &team,
+                    role,
+                    member,
+                    &RunEnd::Reported {
+                        outcome: RunOutcome::Done,
+                    },
+                    None,
+                )? {
                     resends.push((told.to, told.notice));
                 }
             }
