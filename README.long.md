@@ -408,17 +408,37 @@ watch of `state.json` cannot start, the dashboard writes one warning to its stan
 agent-web`), with the system's reason, and the pages refresh on the 2 s ticks only. When the service is stopped,
 it waits at most 5 seconds for open connections, then closes them.
 
-**This first version has no login check.** Every request is answered; `[web] allowed_logins` is reserved
-for a later version and does not restrict access. Only expose it to people who may read the dashboard.
+Every `POST` request must carry a `Tailscale-User-Login` header (set by `tailscale serve`, lowercased)
+that is listed in `[web] allowed_logins` and an `Origin` header equal to `https://<Host>` or
+`http://<Host>` for the request's `Host` (including its port when present).
+A request without a header or with a login not listed answers `403 login <login> may not answer`
+(or `403 no Tailscale login`); with an empty list, `403 answering is off: [web] allowed_logins is empty`;
+and with another origin, `403 wrong origin`. `GET` requests are not checked; the menu shows
+`signed in as <login>` when the header names an allowed login, else nothing.
+`POST /answer/<task>/<number>` currently returns `501 not implemented` after these checks pass;
+the answer form and daemon socket client come in the next dashboard item. The dashboard still writes no files.
+Keep `[web] listen` on loopback and expose it with `tailscale serve --bg 8787` (replace `8787` with
+the configured listen port). Tailscale terminates HTTPS and sets the identity header before forwarding to
+the local HTTP server. Add the Tailscale account logins that may answer to `[web] allowed_logins`.
 
 The start page shows current teams and the menu: Dashboard, Teams, Tasks, Rounds, Models,
-Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
+Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. Six entries carry a round blue badge
+(hidden at zero, kept visible on the icon when the menu is folded, and refreshed via `/fragment/count/<page>`
+on load and `sse:state`): **Teams** counts open teams with at least one running task; **Tasks** counts running
+tasks across open teams (workers and reviewers included); **Rounds** counts open rounds of open teams;
+**Models** counts distinct agents of those running tasks; **Worktrees** counts worktrees whose task is running;
+and **Instances** counts hosts on `/instances` that answer (one today). When `state.json` cannot be read, the five
+counts that come from it show `?` (the badge's title says the state cannot be read), never a zero; Instances is
+still counted. The Questions badge stays red.
 Pages not built yet return 404 with the menu and `This page comes in a later item`.
+Every task state and team activity word is coloured the same on every page: running green, stopped and failed red,
+questions and asking orange, done blue, paused yellow, and queued and waiting in the text colour.
 The Rounds page (`/rounds`) lists every round of every team: open rounds first, then closed ones, newest first.
 It shows fifty rounds a page; `/rounds?page=2` is the next page. Each row gives the round, its item, its team, the
 member working on the item, its start, its duration, its pull request and its outcome. `/round/<id>` shows the same
 facts with links to the team, and the story of the round as `agent log --round` prints it. A round shows `PR #<n>`
 as a link to the pull request on GitHub, with `(draft)` when it is a draft, and `local only` when no pull request delivers it.
+When the repository is known, a merged outcome links to its pull request on both pages.
 The Questions page (`/questions`) lists the questions files of every task of every team that is not closed, and of
 the closed teams' files asked in the last seven days. Unanswered files come first, newest first, then the answered
 ones, newest first. Each file shows its task (a link to `/task/<id>`), its team, its number, the time it was asked
@@ -546,7 +566,7 @@ a stored value failed), never the path of the file.
 `/teams` lists every team of the state: whether it is open or closed and the status of its busiest member, the counts of
 its items by status, its newest open round, its members and when it was created. A team is `closed` when all its items are done and every member is done, stopped or failed; a
 team without items is closed when its lead's last run ended with `DONE`. A team that waits for a message stays open.
-Each member links to its model page (`/model/<name>`), the open round to `/round/<id>`. Open teams come first and
+Each member links to its model page (`/model/<name>`), the open round to `/round/<id>`, and the item counts link to the team's items (`/team/<id>#items`). Open teams come first and
 closed teams last; inside each group the team whose busiest member runs, asks, waits or is paused comes first, then
 the newest. The times are in the machine's zone: a moment of today is shown as its clock (`HH:MM:SS`), any other
 moment in full (`YYYY-MM-DD HH:MM:SS`).
@@ -608,7 +628,10 @@ does, topic by topic; [`docs/architecture.md`](docs/architecture.md) has the des
 
 A run is one start of an agent's CLI for a task; a session is the CLI's conversation, which later runs of the task
 resume. A run ends with a `STATUS:` line in the agent's final message — `DONE`, `QUESTIONS`, `FAILED` or `SLEEPING`
-(a coordinator or member waiting for the bus) — and the daemon acts on it.
+(a coordinator or member waiting for the bus) — and the daemon acts on it. The line may follow a list, quote or heading
+mark (`- STATUS: DONE`, `> STATUS: DONE`, `## STATUS: DONE`); a mark in the middle of a line hides it. A member's
+`STATUS: EXCLUDED` ends its task only when the bus shows the member excluded (`team_exclude` by the coordinator); any
+other run that reports it, or a member the bus does not show excluded, ends with no status and logs `excluded_not_on_bus`.
 
 A run that resumes its session after a report receives only what happened since that report: answers, checks, a fix pass and other continuation notices. Its working context, rules and brief are already in the conversation. The assigned item is repeated only if it changed (or the previous run had no round); a coordinator still receives the team items. A coordinator also receives its role section (`# Your role: coordinator`) on its reported resume when its previous run of this daemon did not start as coordinator: a solo that `agent add` made a coordinator gets it once, on its first reported resume after the growth. After a daemon restart, the first reported resume of each coordinator gets the role section again, so a restart can repeat the role once. A follow-up run records only rounds that are open then: a coordinator's records every open round of its team, and a member's or solo agent's takes the round of its item if its previous round closed while waiting. Every new session keeps its complete first prompt in `tasks/<task>/session-prompt.md`, overwritten when another new session starts, so the agent can read it after context compaction. A new session, including one replacing a session above its bound, and a session resumed after a human stop receive the whole prompt.
 
@@ -1499,6 +1522,17 @@ the right form, once for each saved version. Answers saved in the file while the
 moment the agent wrote it — are taken up when that run ends with its questions; `agent answer` refuses a task that is still
 running and says so. A task that waits for answers is not stopped, paused or resumed: answer it first. Every
 control is written to the activity log of each task it reached, with who did it, and `agent status` shows the new status.
+
+Only the human answers the questions of the checks before a review. When the answers of such a file are found marked
+`**ANSWERED**` and a recorded step of a run of the team — an edit, a shell command or a tool call that names the file — wrote
+it after the checks asked, the answers are not taken: the task stays on the same questions, the file is put back as the
+checks asked it (from `questions-<n>.asked.md` in the task's directory; a file asked by an earlier version has no copy and is
+left as it is, and the notification says so), `questions_self_answered` is logged as a warning with the `run`, the `at` and
+the `evidence`, and you are told which run wrote them. Answer in the file again or with `agent answer`, which is never
+checked. Reading the file counts as touching it, since the daemon cannot tell a read from a write in a command; a history that
+cannot be read refuses the save the same way, without a notification. The harness keeps the time of the ask in
+`questions-<n>.checked-since`, and `questions-<n>.run-judged` once the run that put the questions has been looked at, so
+that a daemon that went down in between still judges a save from the ask.
 
 VS Code server discovery skips plain files beside builds (such as `cli/servers/lru.json`) and in place of a build's
 `remote-cli` directory in either server layout. Directory symlinks are followed; other listing errors are reported.

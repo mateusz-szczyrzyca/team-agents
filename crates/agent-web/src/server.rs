@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use agent_core::config::TailscaleLogin;
 use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
@@ -11,7 +12,7 @@ use axum::Router;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html as ResponseHtml, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::clock::{machine_zone, page_clock};
@@ -111,7 +112,14 @@ async fn serve_until_within(
         .map_err(|source| ServeError::Bind { address, source })?;
     let readings = Arc::new(crate::instances::Readings::default());
     let hub = Arc::new(crate::live::Hub::start(home));
-    let router = router_with_hub(home.clone(), machine_zone(), Arc::clone(&readings), Arc::clone(&hub));
+    let allowed = settings.config.web().allowed_logins.clone();
+    let router = router_with_auth(
+        home.clone(),
+        machine_zone(),
+        Arc::clone(&readings),
+        Arc::clone(&hub),
+        allowed,
+    );
     // The open event streams never end by themselves: they are stopped before the graceful shutdown waits for them.
     let streams = Arc::clone(&hub);
     let shutdown_began = Arc::new(tokio::sync::Notify::new());
@@ -205,6 +213,17 @@ fn router_with_hub(
     host: Arc<crate::instances::Readings>,
     hub: Arc<crate::live::Hub>,
 ) -> Router {
+    router_with_auth(home, zone, host, hub, Vec::new())
+}
+
+/// Builds the routes of [`router_with_hub`] with the given allowed Tailscale logins for POST requests.
+fn router_with_auth(
+    home: Home,
+    zone: Zone,
+    host: Arc<crate::instances::Readings>,
+    hub: Arc<crate::live::Hub>,
+    allowed: Vec<TailscaleLogin>,
+) -> Router {
     // The CPU sampler starts with the router when a runtime is running; otherwise the first request to the page
     // starts it.
     host.ensure_sampler();
@@ -241,6 +260,7 @@ fn router_with_hub(
         .route("/round/{id}", get(round_route))
         .route("/questions", get(questions_route))
         .route("/fragment/questions-badge", get(questions_badge_fragment))
+        .route("/fragment/count/{page}", get(count_badge_fragment))
         .route("/bus-logs", get(bus_logs_route))
         .route(
             "/demon-logs",
@@ -271,7 +291,12 @@ fn router_with_hub(
         )
         .with_state(home.clone())
         .merge(models_routes(Dashboard { home, zone }))
+        .merge(Router::new().route("/answer/{task}/{number}", post(answer_route)))
         .fallback(async || not_found())
+        .layer(axum::middleware::from_fn_with_state(
+            AuthLayerState { allowed },
+            post_auth_middleware,
+        ))
 }
 
 /// The models pages, which read `dashboard.home` and show their times in `dashboard.zone`.
@@ -291,13 +316,28 @@ struct Dashboard {
     zone: Zone,
 }
 
+/// Reads the login that should be shown in the menu from the request headers and the allowed list.
+/// Returns `None` when the header is absent, the login is not listed, or the list is empty.
+fn signed_in_display(headers: &axum::http::HeaderMap, allowed: &[TailscaleLogin]) -> Option<String> {
+    headers
+        .get("Tailscale-User-Login")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_lowercase)
+        .and_then(|s| TailscaleLogin::from_str(&s).ok())
+        .filter(|login| allowed.iter().any(|a| a.as_str() == login.as_str()))
+        .map(|l| l.to_string())
+}
+
 /// The instances page, or only its block when `fragment` is set. `readings` is shared by the requests.
 async fn instances_route(home: Home, readings: Arc<crate::instances::Readings>, fragment: bool) -> Response {
     match crate::instances::block(&home, &readings).await {
         Ok(block) if fragment => ResponseHtml(block.into_string()).into_response(),
-        Ok(block) => page_response(StatusCode::OK, |html| {
-            html.trusted(&block);
-        }),
+        Ok(block) => {
+            let counts = menu_counts_for(&home).await;
+            page_response(StatusCode::OK, counts, |html| {
+                html.trusted(&block);
+            })
+        }
         Err(error) => unavailable(&error),
     }
 }
@@ -306,11 +346,12 @@ async fn instances_route(home: Home, readings: Arc<crate::instances::Readings>, 
 async fn current_teams_page(home: Home, zone: Zone) -> Response {
     match read_state(&home).await {
         Ok(state) => {
+            let counts = counts_from(&state);
             let block = crate::current_teams::block(&home, &state).await;
             let pauses = crate::current_pauses::block(&home, &state, zone).await;
             let shifts = crate::current_shifts::block(&home, &state, zone).await;
             let actions = crate::current_actions::block(&home, &state).await;
-            page_response(StatusCode::OK, |html| {
+            page_response(StatusCode::OK, &counts, |html| {
                 html.trusted(&block);
                 html.trusted(&pauses);
                 html.trusted(&shifts);
@@ -370,9 +411,12 @@ async fn current_actions_fragment(State(home): State<Home>, RawQuery(query): Raw
 /// The list of the teams of the state of `home`.
 async fn teams_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
-        Ok(state) => page_response(StatusCode::OK, |html| {
-            html.trusted(&teams::teams_markup(&state, machine_zone(), page_clock()));
-        }),
+        Ok(state) => {
+            let counts = counts_from(&state);
+            page_response(StatusCode::OK, &counts, |html| {
+                html.trusted(&teams::teams_markup(&state, machine_zone(), page_clock()));
+            })
+        }
         Err(error) => unavailable(&error),
     }
 }
@@ -387,11 +431,12 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
             let Some(team) = state.team(&id) else {
                 return not_found();
             };
+            let counts = counts_from(&state);
             let facts = teams::pr_facts(&home, team).await;
             let plans = teams::task_plans(&home, team).await;
             let actions = crate::current_actions::team_block(&home, &state, &id).await;
             match teams::team_body_with_plans(&state, &id, machine_zone(), crate::clock::page_clock(), &facts, &plans) {
-                Some(body) => page_response(StatusCode::OK, |html| {
+                Some(body) => page_response(StatusCode::OK, &counts, |html| {
                     html.trusted(&body);
                     html.trusted(&actions);
                 }),
@@ -407,11 +452,12 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
 async fn bus_logs_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Response {
     match read_state(&home).await {
         Ok(state) => {
+            let counts = counts_from(&state);
             let filter = crate::bus_logs::team_filter(query.as_deref());
             let page = page_number(query.as_deref());
             let scope = crate::bus_logs::Scope::new(&state, filter, machine_zone(), page);
             let logs = crate::bus_logs::load(&home, &scope).await;
-            page_response(StatusCode::OK, |html| {
+            page_response(StatusCode::OK, &counts, |html| {
                 html.trusted(&crate::bus_logs::page_markup(&scope, &logs, page, page_clock()));
             })
         }
@@ -423,8 +469,9 @@ async fn bus_logs_route(State(home): State<Home>, RawQuery(query): RawQuery) -> 
 async fn tasks_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => {
+            let counts = counts_from(&state);
             let activity = tasks::task_activity(&home, &state).await;
-            page_response(StatusCode::OK, |html| {
+            page_response(StatusCode::OK, &counts, |html| {
                 html.trusted(&tasks::tasks_markup(&state, machine_zone(), page_clock(), &activity));
             })
         }
@@ -440,7 +487,7 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
     let before = match before_sequence(query.as_deref()) {
         Ok(before) => before,
         Err(error) => {
-            return page_response(StatusCode::BAD_REQUEST, |html| {
+            return page_response(StatusCode::BAD_REQUEST, &crate::menu_counts::MenuCounts::ZERO, |html| {
                 html.raw("<p>").text(&error.to_string()).raw("</p>");
             });
         }
@@ -452,13 +499,14 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
     let Some(found) = state.find_task(&id) else {
         return not_found();
     };
+    let counts = counts_from(&state);
     let history = match tasks::task_history(&home, &id, before).await {
         Ok(history) => history,
         Err(error) => return unavailable(&error),
     };
     let plan = crate::current_teams::task_plan(&home, found.team, &id).await;
     match tasks::task_markup(&state, &id, machine_zone(), page_clock(), &history, plan.as_ref()) {
-        Some(body) => page_response(StatusCode::OK, |html| {
+        Some(body) => page_response(StatusCode::OK, &counts, |html| {
             html.trusted(&body);
         }),
         None => not_found(),
@@ -516,7 +564,8 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
     let paths: Vec<_> = disk.iter().map(|checkout| checkout.path.clone()).collect();
     worktrees::refresh(&sizes, &paths, now);
     let listing = worktrees::listing(&home, worktrees::named(&state), disk, &sizes);
-    page_response(StatusCode::OK, |html| {
+    let counts = counts_from(&state);
+    page_response(StatusCode::OK, &counts, |html| {
         html.trusted(&worktrees::markup_linked(
             &listing,
             machine_zone(),
@@ -534,8 +583,12 @@ async fn diff_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
     let Ok(task) = agent_core::ids::TaskId::from_str(&id) else {
         return diff_not_found(&format!("no worktree for {id}"));
     };
+    let counts = menu_counts_for(&home).await;
     match tokio::task::spawn_blocking(move || worktrees::diff_markup(&home, &task)).await {
-        Ok(result) => diff_response(result),
+        Ok(Ok(markup)) => page_response(StatusCode::OK, counts, |html| {
+            html.trusted(&markup);
+        }),
+        Ok(result @ Err(_)) => diff_response(result),
         Err(error) => unavailable(&error),
     }
 }
@@ -544,23 +597,27 @@ async fn diff_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
 /// or a `503` that names the kind of failure and never the path inside the error.
 fn diff_response(result: Result<Markup, worktrees::DiffError>) -> Response {
     match result {
-        Ok(markup) => page_response(StatusCode::OK, |html| {
+        Ok(markup) => page_response(StatusCode::OK, &crate::menu_counts::MenuCounts::ZERO, |html| {
             html.trusted(&markup);
         }),
         Err(error) => match error.failure() {
             None => diff_not_found(&error.to_string()),
-            Some(failure) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
-                html.raw("<h1>Diff unavailable</h1><p>")
-                    .text(failure.text())
-                    .raw("</p>");
-            }),
+            Some(failure) => page_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &crate::menu_counts::MenuCounts::ZERO,
+                |html| {
+                    html.raw("<h1>Diff unavailable</h1><p>")
+                        .text(failure.text())
+                        .raw("</p>");
+                },
+            ),
         },
     }
 }
 
 /// The page of a diff that does not exist, saying `why`.
 fn diff_not_found(why: &str) -> Response {
-    page_response(StatusCode::NOT_FOUND, |html| {
+    page_response(StatusCode::NOT_FOUND, &crate::menu_counts::MenuCounts::ZERO, |html| {
         html.raw("<h1>Not found</h1><p>").text(why).raw("</p>");
     })
 }
@@ -583,17 +640,42 @@ async fn info_route(home: Home, cache: Arc<info::Cache>) -> Response {
         Ok((_, Err(error))) => return unavailable(&error),
         Err(error) => return unavailable(&error),
     };
+    let counts = menu_counts_for(&home).await;
     let views = info::views(&home, found, &disk, &links, &cache, std::time::Instant::now()).await;
-    page_response(StatusCode::OK, |html| {
+    page_response(StatusCode::OK, counts, |html| {
         html.trusted(&info::markup(&views, machine_zone(), page_clock()));
     })
 }
 
+/// The menu counts derived from an already loaded `state`.
+fn counts_from(state: &agent_core::state::State) -> crate::menu_counts::MenuCounts {
+    crate::menu_counts::menu_counts(state, crate::menu_counts::ANSWERING_HOSTS)
+}
+
+/// Reads `state.json` for pages that do not load it themselves. A state that cannot be read leaves the page as it is
+/// and shows its five counts as unknown, never as zero; the answering hosts are still counted.
+async fn menu_counts_for(home: &Home) -> crate::menu_counts::MenuBadges {
+    match read_state(home).await {
+        Ok(state) => crate::menu_counts::MenuBadges::Counted(counts_from(&state)),
+        Err(error) => {
+            // The page says what it is about without the state; the badges say that the state is unreadable.
+            tracing::debug!(%error, "state unreadable while building menu counts; showing unknown state counts");
+            crate::menu_counts::MenuBadges::StateUnreadable {
+                instances: crate::menu_counts::ANSWERING_HOSTS,
+            }
+        }
+    }
+}
+
 /// A page of the dashboard in the layout, answered with `status`.
-fn page_response(status: StatusCode, body: impl FnOnce(&mut Html)) -> Response {
+fn page_response(
+    status: StatusCode,
+    counts: impl Into<crate::menu_counts::MenuBadges>,
+    body: impl FnOnce(&mut Html),
+) -> Response {
     let mut html = Html::new();
     body(&mut html);
-    (status, ResponseHtml(layout_with(&html.finish()))).into_response()
+    (status, ResponseHtml(layout_with(&html.finish(), counts))).into_response()
 }
 
 /// Builds the dashboard routes without opening or writing harness files.
@@ -613,6 +695,7 @@ async fn rounds_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Re
     let page = page_number(query.as_deref());
     match read_state(&home).await {
         Ok(state) => {
+            let counts = counts_from(&state);
             let links = pull_links(&home, &state, None).await;
             let mut html = Html::new();
             html.raw("<h1>").text("Rounds").raw("</h1>");
@@ -624,7 +707,7 @@ async fn rounds_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Re
                 PAGE_SIZE,
                 &links,
             ));
-            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish(), &counts))).into_response()
         }
         Err(error) => unavailable(&error),
     }
@@ -655,9 +738,10 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
     };
     match round_body_linked(&state, &id, zone, page_clock(), &story, &links) {
         Some(body) => {
+            let counts = counts_from(&state);
             let mut html = Html::new();
             html.trusted(&body);
-            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish(), &counts))).into_response()
         }
         None => not_found(),
     }
@@ -666,11 +750,14 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
 /// The models page: every configured agent and investigator, the running ones first.
 async fn models_route(State(dashboard): State<Dashboard>) -> Response {
     match Facts::load(&dashboard.home, dashboard.zone).await {
-        Ok(facts) => (
-            StatusCode::OK,
-            ResponseHtml(layout_with(&models::models_page(&facts).finish())),
-        )
-            .into_response(),
+        Ok(facts) => {
+            let counts = counts_from(&facts.state);
+            (
+                StatusCode::OK,
+                ResponseHtml(layout_with(&models::models_page(&facts).finish(), &counts)),
+            )
+                .into_response()
+        }
         Err(error) => unavailable(&error),
     }
 }
@@ -679,7 +766,10 @@ async fn models_route(State(dashboard): State<Dashboard>) -> Response {
 async fn model_route(State(dashboard): State<Dashboard>, Path(name): Path<String>) -> Response {
     match Facts::load(&dashboard.home, dashboard.zone).await {
         Ok(facts) => match models::model_page(&facts, &name) {
-            Some(page) => (StatusCode::OK, ResponseHtml(layout_with(&page.finish()))).into_response(),
+            Some(page) => {
+                let counts = counts_from(&facts.state);
+                (StatusCode::OK, ResponseHtml(layout_with(&page.finish(), &counts))).into_response()
+            }
             None => not_found(),
         },
         Err(error) => unavailable(&error),
@@ -696,17 +786,21 @@ async fn demon_logs_route(home: Home, query: Option<String>, fragment: bool) -> 
                 ResponseHtml(crate::demon_logs::rows_markup(&request, &entries, zone, now).into_string())
                     .into_response()
             } else {
-                page_response(StatusCode::OK, |html| {
+                let counts = menu_counts_for(&home).await;
+                page_response(StatusCode::OK, counts, |html| {
                     html.trusted(&crate::demon_logs::page_markup(&request, &entries, zone, now));
                 })
             }
         }
-        Err(error) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
-            html.raw("<p>")
-                .text("history unavailable: ")
-                .text(&error.to_string())
-                .raw("</p>");
-        }),
+        Err(error) => {
+            let counts = menu_counts_for(&home).await;
+            page_response(StatusCode::SERVICE_UNAVAILABLE, counts, |html| {
+                html.raw("<p>")
+                    .text("history unavailable: ")
+                    .text(&error.to_string())
+                    .raw("</p>");
+            })
+        }
     }
 }
 
@@ -714,11 +808,12 @@ async fn demon_logs_route(home: Home, query: Option<String>, fragment: bool) -> 
 async fn questions_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => {
+            let counts = counts_from(&state);
             let now = page_clock();
             let rows = crate::questions::load(&state, now).await;
             let mut html = Html::new();
             html.trusted(&crate::questions::page_markup(&rows, machine_zone(), now));
-            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish(), &counts))).into_response()
         }
         Err(error) => unavailable(&error),
     }
@@ -735,15 +830,28 @@ async fn questions_badge_fragment(State(home): State<Home>) -> Response {
     }
 }
 
+/// One live count badge of the menu; htmx swaps it on load and on each state change. An unknown page name returns 404.
+async fn count_badge_fragment(State(home): State<Home>, Path(page): Path<String>) -> Response {
+    let Some(page) = crate::menu_counts::CountPage::from_segment(&page) else {
+        return not_found();
+    };
+    let badges = menu_counts_for(&home).await;
+    ResponseHtml(badges.badge(page).into_string()).into_response()
+}
+
 /// The page that says a part of the state or of the history cannot be read; the error's text names no path and no
 /// value of it.
 fn unavailable(error: &dyn std::error::Error) -> Response {
-    page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
-        html.raw("<p>")
-            .text("The data of the harness cannot be read: ")
-            .text(&error.to_string())
-            .raw("</p>");
-    })
+    page_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &crate::menu_counts::MenuCounts::ZERO,
+        |html| {
+            html.raw("<p>")
+                .text("The data of the harness cannot be read: ")
+                .text(&error.to_string())
+                .raw("</p>");
+        },
+    )
 }
 
 /// The page asked for by the query string `page=N`. A page is counted from one: a missing or non-numeric value, or
@@ -756,6 +864,114 @@ fn page_number(query: Option<&str>) -> usize {
         .and_then(|number| number.parse::<usize>().ok())
         .unwrap_or(1)
         .max(1)
+}
+
+/// Why a POST request was refused.
+///
+/// Each variant has a distinct [`std::fmt::Display`] text that is sent as the 403 body.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+enum PostRefusal {
+    /// Answering is off: `[web] allowed_logins` is empty.
+    #[error("answering is off: [web] allowed_logins is empty")]
+    AnsweringOff,
+    /// No `Tailscale-User-Login` header, or it is not valid ASCII.
+    #[error("no Tailscale login")]
+    NoTailscaleLogin,
+    /// The login in the header is not listed in the allowed logins.
+    #[error("login {0} may not answer")]
+    LoginNotAllowed(TailscaleLogin),
+    /// The `Origin` header is missing, or does not match `https://<Host>` or `http://<Host>` of the request.
+    #[error("wrong origin")]
+    WrongOrigin,
+}
+
+impl axum::response::IntoResponse for PostRefusal {
+    fn into_response(self) -> Response {
+        (StatusCode::FORBIDDEN, self.to_string()).into_response()
+    }
+}
+
+/// The state shared by the POST auth middleware and login extractor.
+#[derive(Clone)]
+struct AuthLayerState {
+    /// The allowed Tailscale logins; empty means answering is off.
+    allowed: Vec<TailscaleLogin>,
+}
+
+tokio::task_local! {
+    /// Allowed login of this request; the scope ends with the response handler.
+    static SIGNED_IN: Option<String>;
+}
+
+/// Axum middleware that checks every POST request's `Tailscale-User-Login` and `Origin` headers.
+async fn post_auth_middleware(
+    State(auth): State<AuthLayerState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if request.method() == axum::http::Method::POST
+        && let Err(refusal) = check_auth(
+            &auth.allowed,
+            request.headers(),
+            request.headers().get(axum::http::header::HOST),
+        )
+    {
+        return refusal.into_response();
+    }
+    let login = signed_in_display(request.headers(), &auth.allowed);
+    SIGNED_IN.scope(login, next.run(request)).await
+}
+
+/// Checks the Tailscale login and Origin headers against `allowed`.
+fn check_auth(
+    allowed: &[TailscaleLogin],
+    headers: &axum::http::HeaderMap,
+    host_header: Option<&axum::http::HeaderValue>,
+) -> Result<(), PostRefusal> {
+    if allowed.is_empty() {
+        return Err(PostRefusal::AnsweringOff);
+    }
+    // Tailscale-User-Login: lowercased; if not present or not valid ASCII, treat as no login.
+    let login = headers
+        .get("Tailscale-User-Login")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_lowercase);
+    let Some(login) = login else {
+        return Err(PostRefusal::NoTailscaleLogin);
+    };
+    // A Tailscale login that does not parse (e.g. non-ASCII bytes) is treated as absent:
+    // the caller cannot know that the agent expects an e-mail address.
+    let login = match TailscaleLogin::from_str(&login) {
+        Ok(login) => login,
+        // Invalid identity text has the same specified refusal as an absent identity.
+        Err(_invalid_login) => return Err(PostRefusal::NoTailscaleLogin),
+    };
+    if !allowed.iter().any(|a| a.as_str() == login.as_str()) {
+        return Err(PostRefusal::LoginNotAllowed(login));
+    }
+    // Origin: must be https://<Host> or http://<Host>. No Host or no origin → wrong origin.
+    let host = host_header
+        .and_then(|v| v.to_str().ok())
+        .ok_or(PostRefusal::WrongOrigin)?;
+    let origin = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .ok_or(PostRefusal::WrongOrigin)?;
+    let expected_https = format!("https://{host}");
+    let expected_http = format!("http://{host}");
+    if origin != expected_https && origin != expected_http {
+        return Err(PostRefusal::WrongOrigin);
+    }
+    Ok(())
+}
+
+/// Answers the question at `POST /answer/<task>/<number>` (stub; the real implementation comes in item 7.2).
+async fn answer_route(Path((task, number)): Path<(String, String)>) -> Response {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        format!("not implemented: answer {task}/{number}"),
+    )
+        .into_response()
 }
 
 fn not_found() -> Response {
@@ -794,11 +1010,13 @@ fn layout(message: Option<&str>) -> String {
     if let Some(message) = message {
         body.raw("<p>").text(message).raw("</p>");
     }
-    layout_with(&body.finish())
+    layout_with(&body.finish(), &crate::menu_counts::MenuCounts::ZERO)
 }
 
 /// The dashboard page around `body`, which is trusted markup built by the pages.
-fn layout_with(body: &Markup) -> String {
+/// The menu shows the allowed login from the current request scope, when present.
+fn layout_with(body: &Markup, counts: impl Into<crate::menu_counts::MenuBadges>) -> String {
+    let badges = counts.into();
     let mut html = Html::new();
     html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>")
         .text("Agent dashboard").raw("</title><link rel=\"icon\" type=\"image/png\" href=\"/static/favicon.png\"><link rel=\"stylesheet\" href=\"");
@@ -823,8 +1041,22 @@ fn layout_with(body: &Markup) -> String {
             .raw("\"></use></svg><span class=\"menu-label\">").text(label).raw("</span>");
         if path == "/questions" {
             html.trusted(&crate::questions::badge_markup(&[]));
+        } else if let Some(page) = crate::menu_counts::CountPage::from_menu_path(path) {
+            html.trusted(&badges.badge(page));
         }
         html.raw("</a>");
+    }
+    match SIGNED_IN.try_with(Clone::clone) {
+        Ok(Some(login)) => {
+            html.raw("<span class=\"menu-label signed-in\">signed in as ")
+                .text(&login)
+                .raw("</span>");
+        }
+        Ok(None) => {}
+        Err(no_request_scope) => {
+            // Standalone layouts outside request middleware have no identity to show.
+            tracing::trace!(%no_request_scope, "rendering layout outside a request");
+        }
     }
     html.raw("</nav><main id=\"dashboard\">").trusted(body);
     html.raw("</main></body></html>");

@@ -9,6 +9,34 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.126.0 — 03.12.2026 — PR #537
+
+### New features
+- [agent-web] Every dashboard POST requires an allowed Tailscale login and an Origin matching the request Host. Allowed requests to `POST /answer/<task>/<number>` return `501 not implemented` until answering is added. Pages remain open for reading and show `signed in as <login>` for allowed accounts.
+- [agent-web] The navigation menu shows round blue count badges next to Teams (open teams with a running task), Tasks (running tasks of open teams, workers included), Rounds (open rounds of open teams), Models (distinct running agents), Worktrees (worktrees of running tasks) and Instances (answering hosts). Zero badges stay hidden, the badges stay visible on the icons when the menu is folded, and the Questions badge stays red. When `state.json` cannot be read, the counts that come from it show `?` instead of a zero.
+
+### Enhancements
+- [agent-web] Task states and team activity words now share one colour across every dashboard page in both light and dark themes: green for `running`, red for `stopped` and `failed`, orange for `questions` and `asking`, blue for `done`, yellow for `paused`, and the body text colour for `queued` and `waiting`.
+- [agent-web] On `/rounds` and each round page, a merged outcome links to its pull request when the repository is known.
+- [agent-web] On `/teams`, each item count above zero links to the team's items table; zero counts stay plain text.
+
+### Configuration
+- [agent-web] changed: `[web] allowed_logins` (default `[]`) — the logins that may answer questions on the dashboard; an empty list turns answering off.
+
+## agent 0.212.0 · agent-core 0.201.0 · agent-runtime 0.165.0 — 03.12.2026 — PR #535
+
+### New features
+- [agent] A checks answer that a run of the team wrote itself (`**ANSWERED**` and `allow` saved into the questions file by an agent) is refused: it is not taken, the file is restored to the text the harness asked, and the human is told which run wrote it and how. Only the human's answer counts (`agent answer`, the dashboard, or the file saved by the human). Logged as `questions_self_answered`.
+- [agent] A run that reports `STATUS: EXCLUDED` while the bus does not show the member as excluded ends with no status instead of `Done`, and logs `excluded_not_on_bus`. A run of a non-member task (solo, reviewer, investigator) that reports `STATUS: EXCLUDED` also ends with no status.
+- [agent-core] The new log events `questions_self_answered` and `excluded_not_on_bus` (both warn).
+
+### Bug fixes
+- [agent-core] The `STATUS:` line of an agent's final message is also read after a list, quote or heading mark: `- STATUS: DONE`, `> STATUS: DONE` and `## STATUS: DONE` give `DONE`, as `- **STATUS:** DONE` does.
+
+### Enhancements
+- [agent] When the harness asks the checks, it also keeps the asked text in `questions-N.asked.md`, the time of the ask in `questions-N.checked-since` and, once the run that put the questions was looked at, `questions-N.run-judged` in the task's directory.
+- [agent-runtime] The history database is migrated to version 50: the `daemon_logs` table accepts the two new events.
+
 ## agent-web 0.125.0 — 03.12.2026 — PR #534
 
 ### New features

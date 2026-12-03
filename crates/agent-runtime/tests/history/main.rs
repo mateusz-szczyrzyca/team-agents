@@ -125,6 +125,7 @@ mod itemless_work;
 mod outside_round;
 #[cfg(test)]
 mod plan_unreadable;
+mod self_answer_events;
 #[cfg(test)]
 mod share_events;
 #[cfg(test)]
