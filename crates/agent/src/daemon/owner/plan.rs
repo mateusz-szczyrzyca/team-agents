@@ -460,13 +460,41 @@ async fn run_command_checks(job: CheckJob) -> CheckBatch {
             check_refuse: &job.refuse,
             envs: &job.envs,
         };
-        let judged = match execute_command_check(&context, step, command).await {
+        let mut judged = match execute_command_check(&context, step, command).await {
             Ok(result) => result,
             Err(error) => mismatch(
                 Some(command.clone()),
                 format!("cannot run check: {}", error_chain(&error)),
             ),
         };
+        // When the check failed with the busy test lock message, retry after a wait, up to LOCK_RETRY_ATTEMPTS times.
+        if judged.state == JudgementState::Mismatch && judged.tail.contains(LOCK_BUSY_MESSAGE) {
+            for attempt in 1..LOCK_RETRY_ATTEMPTS {
+                tracing::info!(
+                    event = LogEvent::PlanCheckLockBusy.as_str(),
+                    task = %job.task,
+                    step = %step.id(),
+                    attempt = attempt,
+                    "step check refused by the busy test lock; retrying after {} s",
+                    job.lock_retry.as_secs_f64(),
+                );
+                tokio::time::sleep(job.lock_retry).await;
+                judged = match execute_command_check(&context, step, command).await {
+                    Ok(result) => result,
+                    Err(error) => mismatch(
+                        Some(command.clone()),
+                        format!("cannot run check: {}", error_chain(&error)),
+                    ),
+                };
+                if judged.state != JudgementState::Mismatch || !judged.tail.contains(LOCK_BUSY_MESSAGE) {
+                    break;
+                }
+            }
+            // After exhausting all retries, stamp the refusal with the timeout reason.
+            if judged.state == JudgementState::Mismatch && judged.tail.contains(LOCK_BUSY_MESSAGE) {
+                judged.reason = Some("the test lock stayed busy for 10 minutes".to_owned());
+            }
+        }
         let at = match Timestamp::now(&job.clock) {
             Ok(at) => at,
             Err(error) => {
