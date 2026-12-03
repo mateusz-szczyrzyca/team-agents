@@ -66,7 +66,7 @@ Top-level key and tables:
 | `[commit_reminder]` | table | `lines = 300`, `minutes = 30`, `cut_after = 20`, `context_percent = 80` | when a run that holds uncommitted work is reminded to commit it: it must hold at least `lines` uncommitted lines (added plus removed) and have made no commit for `minutes` minutes (counted from the later of its last commit and its start); a key at `0` turns the reminder off. `cut_after` (minutes, default `20`) is how long after the reminder a run that has not committed goes on: then the daemon stops it, never while a gate of `agent gate` or a test run started in its worktree holds the machine's test lock, and resumes the same session with the order to commit first; the cut counts as no retry, turn, rejection or replacement of the task, and `0` turns it off. `context_percent` (`0` to `100`; above `100` is refused) is the percent of its bound (`[session] max_context`, or the agent's own) at which a session is told once to commit and to write down where it is; `0` turns that reminder off, and so does a session with no bound or a CLI that tells no context (Codex) |
 | `[merge]` | table | `conflict_passes = 3` | what happens when GitHub refuses an approved pull request for a conflict |
 | `[publish]` | table | `tries = 3` | what happens when a branch cannot be published to GitHub |
-| `[web]` | table | loopback, no login check | the read-only dashboard |
+| `[web]` | table | loopback, answering off | the dashboard and the logins that may answer |
 | `[repos.NAME]` | table | none | per repository: base branch, gate and the checks before a review |
 
 ### `[agents.NAME]` and `[investigators.NAME]`
