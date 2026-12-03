@@ -157,7 +157,8 @@ fn selected(daily: &Daily, filters: &filter::Filters) -> BTreeMap<Date, DayStats
 fn render(daily: &Daily, now: Timestamp, zone: Zone, filters: &filter::Filters) -> Result<Markup, Error> {
     let here = local(now, zone)?;
     let days = dates(here.date(), daily, filters)?;
-    let selected = selected(daily, filters);
+    let mut selected = selected(daily, filters);
+    selected.retain(|day, _| days.first().is_some_and(|first| day >= first) && day <= &here.date());
     let mut h = Html::new();
     h.raw("<h1>Stats</h1>");
     filters.form(&mut h);
