@@ -234,7 +234,16 @@ pub(crate) fn task_markup(
     }
     questions(&mut html, found.member, zone, now);
     actions(&mut html, &history.page, task, zone, now);
+    log_fold(&mut html, task);
     Some(html.finish())
+}
+
+/// The folded Log of a task: the `agent log` of the task, read only while the fold is open (the page script starts
+/// the stream on its `data-log` URL).
+fn log_fold(html: &mut Html, task: &TaskId) {
+    html.raw("<section id=\"log\"><details data-log=\"/task/")
+        .attr(task.as_str())
+        .raw("/log\"><summary>Log</summary><pre></pre></details></section>");
 }
 
 /// The text of the state of a plan step, as the page's `data-state` names it.
