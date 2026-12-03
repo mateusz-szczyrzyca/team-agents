@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
 use agent_core::config::{AbsolutePath, InvalidValue, RepoName};
 use agent_core::decide::plan::{
@@ -400,6 +401,19 @@ pub(super) struct Parked {
 
 /// What a command check batch runs: the commands of one run, with what each needs, owned so that it runs in the
 /// background. The batch runs them one after another and persists each judgement before starting the next command.
+/// The text `tools/test-lock.sh` prints when the test lock is held; a check that prints this is not failed but
+/// retried.
+const LOCK_BUSY_MESSAGE: &str = "another tests are running now";
+
+/// How long a check job waits before trying a command again when the test lock is busy. 30 seconds so a check
+/// that waits for the lock does not clog the queue of the owner: a short check that queues to run again needs no
+/// owner wake-up, and a check whose step would take tens of minutes anyway loses no extra time.
+const LOCK_RETRY: Duration = Duration::from_secs(30);
+
+/// How many times a check refused by the busy test lock is run again before it is judged failed: 20 runs at
+/// [`LOCK_RETRY`] each is 10 minutes, the stale bound of the test lock (`TEST_LOCK_STALE_MIN`).
+const LOCK_RETRY_ATTEMPTS: u32 = 20;
+
 pub(super) struct CheckJob {
     /// The task whose steps are judged.
     task: TaskId,
@@ -423,6 +437,8 @@ pub(super) struct CheckJob {
     history: History,
     /// The clock used to stamp each command check's judgement.
     clock: SharedClock,
+    /// How long to wait before retrying a check that was refused by the busy test lock.
+    lock_retry: Duration,
 }
 
 /// The results of a command check batch, one per command, in the order of the commands.
@@ -1036,6 +1052,7 @@ impl Owner {
                     commands,
                     history: self.history.clone(),
                     clock: self.parts.clock.clone(),
+                    lock_retry: LOCK_RETRY,
                 });
                 Ok(Judged::Waiting {
                     inline_records,
