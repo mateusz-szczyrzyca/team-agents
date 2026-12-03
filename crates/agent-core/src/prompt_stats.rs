@@ -14,9 +14,19 @@ pub const CHARS_PER_TOKEN: u64 = 4;
 
 /// Estimates the tokens of a text of `chars` characters: the characters divided by [`CHARS_PER_TOKEN`], rounded up.
 #[must_use]
-pub fn estimated_tokens(_chars: u64) -> u64 {
-    0
+pub fn estimated_tokens(chars: u64) -> u64 {
+    chars.div_ceil(CHARS_PER_TOKEN)
 }
+
+/// The name of the section of the text before the first heading of a prompt.
+const BEFORE_FIRST_HEADING: &str = "(before the first heading)";
+
+/// The name of a section whose heading has no text left after the cut.
+const UNTITLED: &str = "(untitled)";
+
+// Counting characters converts a `usize` into the `u64` of the statistics; that is lossless on every target because
+// no `usize` is wider than 64 bits.
+const _: () = assert!(usize::BITS <= u64::BITS);
 
 /// The name of a section of a prompt: the heading text without its `#` marks, cut before the first ` (` and before
 /// the first `: `, trimmed. Never empty: a heading with nothing left is named `(untitled)`.
@@ -45,8 +55,63 @@ pub struct Section {
 /// A section starts at a line beginning with `# ` or `## ` outside a fenced block. Text before the first heading is
 /// the section `(before the first heading)`. The characters of all sections add up to the characters of the prompt.
 #[must_use]
-pub fn sections(_prompt: &str) -> Vec<Section> {
-    Vec::new()
+pub fn sections(prompt: &str) -> Vec<Section> {
+    let mut current = SectionName(BEFORE_FIRST_HEADING.to_owned());
+    let mut found: Vec<Section> = Vec::new();
+    let mut in_fence = false;
+    for line in prompt.split_inclusive('\n') {
+        // A fence line opens or closes a fenced block; a heading inside a block is text.
+        let fence_line = line.starts_with("```");
+        if !in_fence && !fence_line {
+            if let Some(name) = heading_name(line) {
+                current = name;
+            }
+        }
+        if fence_line {
+            in_fence = !in_fence;
+        }
+        add_chars(&mut found, &current, count_chars(line));
+    }
+    found
+}
+
+/// The name of the section a heading line starts, or `None` when the line is not a heading (`# ` or `## `).
+fn heading_name(line: &str) -> Option<SectionName> {
+    let text = line.trim_end_matches(['\r', '\n']);
+    if !(text.starts_with("# ") || text.starts_with("## ")) {
+        return None;
+    }
+    Some(section_name(text))
+}
+
+/// The name of a heading: its text without the leading `#`s and spaces, cut before the first ` (` and before the
+/// first `: `, trimmed.
+fn section_name(heading: &str) -> SectionName {
+    let text = heading.trim_start_matches(['#', ' ']);
+    let text = text.split_once(" (").map_or(text, |(before, _)| before);
+    let text = text.split_once(": ").map_or(text, |(before, _)| before).trim();
+    if text.is_empty() {
+        SectionName(UNTITLED.to_owned())
+    } else {
+        SectionName(text.to_owned())
+    }
+}
+
+/// Adds `chars` to the section `name`, creating it at the end of `found` when it is new.
+fn add_chars(found: &mut Vec<Section>, name: &SectionName, chars: u64) {
+    match found.iter_mut().find(|section| section.name == *name) {
+        Some(section) => section.chars = section.chars.saturating_add(chars),
+        None => found.push(Section {
+            name: name.clone(),
+            chars,
+        }),
+    }
+}
+
+/// The number of Unicode scalar values of `text`.
+fn count_chars(text: &str) -> u64 {
+    // Infallible: see the assertion above the constants of this module.
+    u64::try_from(text.chars().count()).unwrap_or(u64::MAX)
 }
 
 /// The runs of one group (a role, a CLI kind or a section) on one day: how many, their characters, the longest.
