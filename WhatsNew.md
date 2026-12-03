@@ -23,6 +23,12 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent] When the harness asks the checks, it also keeps the asked text in `questions-N.asked.md`, the time of the ask in `questions-N.checked-since` and, once the run that put the questions was looked at, `questions-N.run-judged` in the task's directory.
 - [agent-runtime] The history database is migrated to version 50: the `daemon_logs` table accepts the two new events.
 
+## agent-web 0.125.0 — 03.12.2026 — PR #534
+
+### New features
+- [agent-web] The start page lists the lead shifts going on: each lead task with the time it has worked of its limit, the same numbers `agent status` shows, for example `1h55m of 2h worked`. Shifts are off with `lead_shift_minutes = 0`, and the section says so.
+- [agent-web] Within the last ten minutes of a shift the start page says `planned: hands over at <time> to <agent>` with the agent the daemon would pick, `planned: no free agent`, or `no agent chosen yet` while the lead's round has no pull request; once the limit is reached it says `due now`.
+
 ## agent-web 0.124.0 — 02.12.2026 — PR #533
 
 ### Enhancements

@@ -105,7 +105,7 @@ pub(crate) async fn block(home: &Home, state: &State, zone: Zone) -> Markup {
 }
 
 /// Why the configuration could not be read, without the path of the home: the page may be read from another machine.
-fn settings_reason(error: &SettingsError) -> &'static str {
+pub(crate) fn settings_reason(error: &SettingsError) -> &'static str {
     match error {
         SettingsError::MissingConfig { .. } => "there is no agents.toml",
         SettingsError::Read { .. } => "a configuration file cannot be read",
