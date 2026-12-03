@@ -18,6 +18,13 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Enhancements
 - [agent] [agent-runtime] The prompt of the first run for another item says that the plan of the item before is closed and that `.agent/plan.md` is written anew; the plan rule says that a step is never deleted or given another ID within one item.
 
+## agent-web 0.129.0 — 03.12.2026 — PR #544
+
+### New features
+- [agent-web] The start page shows five gauges above Current teams — Rounds, Teams, Tasks, Models and Worktrees: each
+  is a small speedometer with the number of its menu badge against a scale (for example `2 of 7` tasks of the open
+  teams), links to its page and refreshes live.
+
 ## agent-web 0.128.0 — 03.12.2026 — PR #539
 
 ### New features
