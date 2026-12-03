@@ -3068,6 +3068,8 @@ enum SpentBefore {
     SendBacks,
     /// The human said "go on": the plan is released.
     Released,
+    /// A send-back whose correction no run has been given yet, and a refused gate check that waits for a run.
+    Pending,
 }
 
 /// Records for the member (task 2) the run `n`, which worked for round `round` and has ended.
@@ -3207,6 +3209,12 @@ fn member_with_next_item(spent: SpentBefore, in_item: bool) -> State {
                         steps: vec!["1.1".parse().unwrap()],
                     });
                 }
+            }
+            SpentBefore::Pending => {
+                member.send_back(PlanReason::Unfinished {
+                    steps: vec!["1.1".parse().unwrap()],
+                });
+                member.add_plan_refused_gate("1.1".parse().unwrap(), "make gate".to_owned());
             }
             SpentBefore::Released => {
                 for _ in 0..3 {
@@ -3404,4 +3412,43 @@ async fn a_fix_pass_of_the_same_item_keeps_comparing_with_its_plan() {
 
     let told = daemon.recorded(2, ".fake-args");
     assert!(told.contains("## Your plan lost a step"), "{told}");
+}
+
+#[tokio::test]
+async fn the_first_prompt_of_the_next_item_carries_no_correction_of_the_item_before() {
+    let mut daemon = daemon_of_member_in_next_item(SpentBefore::Pending, false, PLAN_OF_SECOND_ITEM);
+
+    judged_run_of_member(&mut daemon, 1).await;
+
+    let told = daemon.recorded(2, ".fake-args");
+    assert!(told.contains("The plan of your previous item is closed"), "{told}");
+    assert!(!told.contains("## Your plan is not finished"), "{told}");
+    assert!(!told.contains("check was refused"), "{told}");
+}
+
+#[tokio::test]
+async fn a_plan_the_next_item_wrote_again_unchanged_stays_an_earlier_plan() {
+    let mut state = member_with_next_item(SpentBefore::Nothing, true);
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .begin_run(
+            &task(2),
+            agent_core::state::NewRun {
+                id: crate::fixtures::run(3),
+                at: at(13),
+                session: None,
+                rounds: vec![round_n(2)],
+            },
+        )
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    // Run 1 (item 1.1) kept the text; run 2 (item 1.2) wrote it again, which the history does not keep twice.
+    keep_plan_of_task_2(&daemon, true, WHOLE_FIRST_PLAN);
+    keep_later_plan_of_task_2(&daemon, 2, 2, WHOLE_FIRST_PLAN);
+    let (owner, _sinks) = daemon.bare_owner().await;
+
+    let (earlier, _) = owner.earlier_plans(&task(2), Some(&crate::fixtures::run(3))).await;
+
+    assert_eq!(earlier.len(), 1);
 }

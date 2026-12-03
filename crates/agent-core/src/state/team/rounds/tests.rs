@@ -766,3 +766,24 @@ fn a_run_of_the_next_part_closes_the_plan_keeping() {
     assert_eq!(keeping_of(&team, 2).sent_back(), 0);
     assert_eq!(keeping_of(&team, 2).stage(), PlanStage::Open);
 }
+
+#[test]
+fn scopes_of_skips_a_round_the_team_does_not_have() {
+    let team = team_with_round();
+
+    assert_eq!(
+        team.scopes_of(&[round_id(9), round_id(1)]),
+        team.scopes_of(&[round_id(1)])
+    );
+    assert_eq!(team.scopes_of(&[round_id(9)]), Vec::new());
+}
+
+#[test]
+fn an_unknown_round_does_not_make_a_run_another_item() {
+    let mut team = team_with_round();
+    team.begin_run(&task(1), new_run(1, &[1])).unwrap();
+    end_run_of(&mut team, 1);
+
+    assert!(!team.starts_another_item(&task(1), &[round_id(9)]));
+    assert!(!team.starts_another_item(&task(1), &[round_id(1), round_id(9)]));
+}
