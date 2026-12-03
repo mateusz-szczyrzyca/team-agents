@@ -4,6 +4,8 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::time::Instant;
 
 use agent_core::decide::shift::worked_secs;
 use agent_core::history::{Record, RunStart, SequencedRecord};
@@ -21,6 +23,7 @@ use crate::html::{Html, Markup};
 use crate::state_word::state_word;
 use crate::teams::rank;
 use crate::when::shown;
+use crate::worktrees;
 
 /// How many run records one page of the actions of a task shows.
 pub(crate) const ACTIONS_PAGE: usize = 100;
@@ -218,6 +221,7 @@ pub(crate) fn task_markup(
     now: Option<Timestamp>,
     history: &TaskHistory,
     plan: Option<&Plan>,
+    worktree: &WorktreeSize,
 ) -> Option<Markup> {
     let found = state.find_task(task)?;
     let mut html = Html::new();
@@ -228,6 +232,7 @@ pub(crate) fn task_markup(
         &found,
         history.newest.as_ref().and_then(run_start_of),
         now,
+        worktree,
     );
     if let Some(plan) = plan {
         plan_steps(&mut html, plan);
@@ -282,9 +287,74 @@ fn run_start_of(record: &SequencedRecord) -> Option<&RunStart> {
     }
 }
 
+/// What the Worktree fact of a task page says about the size of the worktree of the newest run.
+#[derive(Debug, Clone)]
+pub(crate) enum WorktreeSize {
+    /// The task has not run, so it has no worktree and the fact shows `none`.
+    NotRun,
+    /// The directory of the worktree is not on disk any more.
+    NotOnDisk,
+    /// The directory is on disk and its first measurement has not finished yet.
+    Measuring,
+    /// The last finished measurement found this many bytes.
+    Measured(u64),
+    /// The last measurement failed; the page says so rather than measuring for ever.
+    Failed,
+}
+
+/// The size of the worktree of the newest run of `history`, as the cache holds it. The measurement runs in the
+/// background, so the answer never waits for it: the first request for a worktree answers [`WorktreeSize::Measuring`].
+pub(crate) fn worktree_size(sizes: &Arc<worktrees::SizeCache>, history: &TaskHistory, now: Instant) -> WorktreeSize {
+    let Some(run) = history.newest.as_ref().and_then(run_start_of) else {
+        return WorktreeSize::NotRun;
+    };
+    let path = run.worktree.as_path();
+    if !path.is_dir() {
+        return WorktreeSize::NotOnDisk;
+    }
+    match worktrees::refresh_one(sizes, path, now) {
+        None => WorktreeSize::Measuring,
+        Some(worktrees::Outcome::Measured(measured)) => WorktreeSize::Measured(measured.bytes),
+        Some(worktrees::Outcome::Failed(_)) => WorktreeSize::Failed,
+    }
+}
+
+/// Writes the value of the Worktree size fact: the byte count in a `data-size-bytes` attribute for a measured size,
+/// and the state of the measurement otherwise.
+fn write_worktree_size(html: &mut Html, worktree: &WorktreeSize) {
+    match worktree {
+        WorktreeSize::NotRun => {
+            html.raw("none");
+        }
+        WorktreeSize::NotOnDisk => {
+            html.raw(" <span class=\"size\">(not on disk)</span>");
+        }
+        WorktreeSize::Measuring => {
+            html.raw(" <span class=\"size\">(measuring…)</span>");
+        }
+        WorktreeSize::Failed => {
+            html.raw(" <span class=\"size\">(cannot be measured)</span>");
+        }
+        WorktreeSize::Measured(bytes) => {
+            html.raw(" <span class=\"size\" data-size-bytes=\"")
+                .attr(&bytes.to_string())
+                .raw("\">(")
+                .text(&crate::info::human_size(*bytes))
+                .raw(")</span>");
+        }
+    }
+}
+
 /// Writes the facts of a task: its agent, account, team, round, worktree, branch, shift and session. `newest` is the
 /// newest run of the task, when it has run.
-fn facts(html: &mut Html, state: &State, found: &TaskRef<'_>, newest: Option<&RunStart>, now: Option<Timestamp>) {
+fn facts(
+    html: &mut Html,
+    state: &State,
+    found: &TaskRef<'_>,
+    newest: Option<&RunStart>,
+    now: Option<Timestamp>,
+    worktree: &WorktreeSize,
+) {
     let member = found.member;
     let task = member.task();
     html.raw("<section id=\"task-facts\"><dl><dt>Agent</dt><dd><a href=\"/model/")
@@ -339,6 +409,8 @@ fn facts(html: &mut Html, state: &State, found: &TaskRef<'_>, newest: Option<&Ru
             html.raw("none");
         }
     }
+    html.raw("</dd><dt>Worktree size</dt><dd>");
+    write_worktree_size(html, worktree);
     html.raw("</dd><dt>Shift</dt><dd>");
     match now {
         Some(now) => {
