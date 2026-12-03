@@ -428,7 +428,6 @@ pub(super) async fn plan(
     };
     let item = assigned_item(team, participant);
     let item_changed = assigned_item_changed(member, team, item);
-    let plan_start = plan_start_of(ctx, &found)?;
     let session_prompt = ctx.home.session_prompt_file(task);
     let team_items = if role == Role::Coordinator {
         items_of_team(team)
@@ -461,7 +460,7 @@ pub(super) async fn plan(
         harness: ctx.texts,
         rules: ctx.rules,
     };
-    let prompt = compose_with_due_role(&texts, &input, previous_role, plan_start)?;
+    let prompt = compose_with_due_role(&texts, &input, previous_role, plan_start_of(ctx, &found)?)?;
     let prompt = with_commit_order(ctx, kind, prompt)?;
     let (prompt, addition) = compose_run_prompt(ctx, &texts, &found, &working, kind, prompt, zone).await?;
     let prompt = with_run_sections(ctx, &found, kind, prompt, briefing, last_message, zone).await?;
