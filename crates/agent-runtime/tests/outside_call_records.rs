@@ -231,7 +231,7 @@ mod recording {
             .await?;
         let output = connection(&rig).query_row("SELECT stdout FROM outside_calls", [], |r| r.get::<_, String>(0))?;
         assert!(!output.contains("configured-secret"));
-        assert!(!output.is_empty());
+        assert_ne!(output, "");
         rig.started.writer.close()?;
         Ok(())
     }
