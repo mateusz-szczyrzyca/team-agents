@@ -369,6 +369,8 @@ async function main() {
                 assert(color === 'rgb(255, 255, 255)', `${scheme}: count-tasks color is ${color}, expected rgb(255, 255, 255)`);
                 assert(qBg === 'rgb(185, 28, 28)', `${scheme}: questions-badge background is ${qBg}, expected rgb(185, 28, 28)`);
             }
+            // The checks after this one run in the light scheme, as they did before it.
+            await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
             await tap('#menu-fold', false);
             await until(() => evaluate(`[...document.querySelectorAll('#menu a .menu-label')].every((label) => getComputedStyle(label).display === 'none')`), 500);
             const foldedRect = await evaluate(`(() => { const r = document.getElementById('count-tasks').getBoundingClientRect(); return {w: r.width, h: r.height}; })()`);
