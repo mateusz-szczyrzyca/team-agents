@@ -1388,3 +1388,104 @@ async fn a_bus_woken_member_inherits_a_review_round_before_its_latest_empty_run(
     assert_eq!(told(&daemon), Vec::<String>::new());
     release(&daemon, 2);
 }
+
+/// Records an earlier idle run, with no round, that ended with `end` (#557).
+fn ended_idle_run(state: &mut State, n: u32, end: RunEnd) {
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .begin_run(
+            &task(2),
+            NewRun {
+                id: run(n),
+                at: at(n),
+                session: None,
+                rounds: vec![],
+            },
+        )
+        .unwrap();
+    let (_, mut found) = state.find_task_mut(&task(2)).unwrap();
+    found.end_run(at(n + 1), end).unwrap();
+    found.transition(TaskStatus::Queued).unwrap();
+}
+
+/// The end a restart of the daemon gives the run it kills: no `STATUS:` line and no exit code.
+const fn killed_by_restart() -> RunEnd {
+    RunEnd::NoStatus { exit_code: None }
+}
+
+#[tokio::test]
+async fn a_first_idle_run_ended_by_a_restart_is_resumed_under_the_same_admission() {
+    for worker in [false, true] {
+        let mut state = idle_admission_state(worker, false);
+        ended_idle_run(&mut state, 2, killed_by_restart());
+        let daemon = Daemon::new(&state, None);
+        let (owner, _sinks) = daemon.bare_owner().await;
+        assert_eq!(
+            owner.run_permitted(&task(2), &[]).unwrap(),
+            RunPermit::Allowed,
+            "worker={worker}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_first_idle_run_killed_by_two_restarts_is_still_resumed() {
+    let mut state = idle_admission_state(false, false);
+    ended_idle_run(&mut state, 2, killed_by_restart());
+    ended_idle_run(&mut state, 4, killed_by_restart());
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    assert_eq!(owner.run_permitted(&task(2), &[]).unwrap(), RunPermit::Allowed);
+}
+
+#[tokio::test]
+async fn a_resumed_first_idle_run_starts_and_is_not_stopped_while_the_round_is_open() {
+    let mut state = idle_admission_state(false, false);
+    ended_idle_run(&mut state, 2, killed_by_restart());
+    let daemon = Daemon::new(&state, None);
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    assert_eq!(
+        events.named("run_outside_round"),
+        Vec::<BTreeMap<String, String>>::new()
+    );
+}
+
+#[tokio::test]
+async fn an_idle_run_after_a_reported_end_is_not_resumed_by_a_later_restart_kill() {
+    let mut state = idle_admission_state(false, false);
+    ended_idle_run(
+        &mut state,
+        2,
+        RunEnd::Reported {
+            outcome: RunOutcome::Done,
+        },
+    );
+    ended_idle_run(&mut state, 4, killed_by_restart());
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    assert_eq!(owner.run_permitted(&task(2), &[]).unwrap(), RunPermit::OutsideRound);
+}
+
+#[tokio::test]
+async fn an_idle_run_the_human_stopped_is_not_resumed_outside_a_round() {
+    let mut state = idle_admission_state(false, false);
+    ended_idle_run(&mut state, 2, RunEnd::Stopped);
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    assert_eq!(owner.run_permitted(&task(2), &[]).unwrap(), RunPermit::OutsideRound);
+}

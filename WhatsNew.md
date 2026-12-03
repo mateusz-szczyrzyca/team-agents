@@ -14,6 +14,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Enhancements
 - [agent-core] A new prompt statistics module counts the characters of a prompt per Markdown section and per day (runs, characters, longest, per role, per CLI kind and per section), with an estimate of the tokens (characters divided by four). Nothing changes for the daemon or the CLI yet; the `/stats` page will read it.
 
+## agent 0.219.0 — 03.12.2026 — PR #558
+
+### Bug fixes
+- [agent] A member or worker that started working with no round of its own while its team had an open round is no longer stopped when a daemon restart resumes it. Before, the restart left it `stopped`, its work sat in its worktree, and only `agent resume` brought it back.
+
 ## agent 0.218.0 · agent-core 0.203.0 — 03.12.2026 — PR #554
 
 ### Bug fixes
