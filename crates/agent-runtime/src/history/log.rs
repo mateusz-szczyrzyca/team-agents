@@ -316,7 +316,9 @@ impl HistoryLayer {
                 return;
             }
         };
-        let at = match Timestamp::now(&state.clock) {
+        // A journal row is an observation: reading the injected clock here would move a clock that advances with every
+        // reading, and with it the daemon's own deadlines.
+        let at = match Timestamp::now(&crate::clock::SystemClock) {
             Ok(at) => at,
             Err(error) => {
                 drop(state);

@@ -90,7 +90,7 @@ pub(super) struct Call {
 }
 /// A sanitized call ready for the single history writer.
 pub struct CallRecord {
-    /// Completion time from the history's injected clock.
+    /// Completion time from the system clock, never the daemon's injected one.
     pub(super) at: Timestamp,
     /// Sanitized and bounded call payload.
     pub(super) call: Call,
