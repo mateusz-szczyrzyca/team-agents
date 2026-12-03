@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.204.0 — 03.12.2026 — PR #556
+
+### Enhancements
+- [agent-core] A new prompt statistics module counts the characters of a prompt per Markdown section and per day (runs, characters, longest, per role, per CLI kind and per section), with an estimate of the tokens (characters divided by four). Nothing changes for the daemon or the CLI yet; the `/stats` page will read it.
+
 ## agent 0.219.0 — 03.12.2026 — PR #558
 
 ### Bug fixes
