@@ -778,6 +778,14 @@ impl Member {
         }
     }
 
+    /// The task starts another item than its last run worked on: its plan keeping starts again, as a first run's does.
+    /// Nothing for a task created before plans.
+    pub fn close_plan_for_next_item(&mut self) {
+        if let Some(keeping) = &mut self.plan {
+            keeping.close_for_next_item();
+        }
+    }
+
     /// The finished run whose command checks or plan settlement are in progress, when one is.
     #[must_use]
     pub fn plan_running_check(&self) -> Option<&RunningPlanCheck> {
