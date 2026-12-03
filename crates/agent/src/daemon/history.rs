@@ -204,11 +204,8 @@ fn cutoff(now: agent_core::state::Timestamp, days: u32) -> Option<agent_core::st
 }
 
 /// Outside-call retention is independent of completed rounds and daemon-log retention.
-pub(super) fn calls_cutoff(
-    _config: &Config,
-    _now: agent_core::state::Timestamp,
-) -> Option<agent_core::state::Timestamp> {
-    None
+pub(super) fn calls_cutoff(config: &Config, now: agent_core::state::Timestamp) -> Option<agent_core::state::Timestamp> {
+    cutoff(now, config.log().calls_keep_days())
 }
 
 #[cfg(test)]

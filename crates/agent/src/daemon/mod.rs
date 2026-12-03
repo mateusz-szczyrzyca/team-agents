@@ -464,6 +464,7 @@ fn daemon_log_layer(settings: &Settings, setup: &DaemonSetup, installed: Option<
         setup.clock.clone(),
         settings.secrets.clone(),
     );
+    layer.configure_calls(*settings.config.log());
     layer
 }
 
