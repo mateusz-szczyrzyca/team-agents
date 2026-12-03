@@ -723,5 +723,11 @@ async fn a_member_whose_newest_run_did_not_end_done_is_not_told_again_when_the_p
     );
     assert_eq!(count_done(&rig, "1.1"), 1);
     assert_eq!(count_done(&rig, "2.1"), 0);
+    // A resend would be queued after the item turned Done, so it is looked for only once the daemon has stopped.
     rig.stop().await.unwrap();
+    assert_eq!(
+        count_done(&rig, "2.1"),
+        0,
+        "a member that did not end DONE is not told again after the daemon settled"
+    );
 }
