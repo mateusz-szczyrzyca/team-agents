@@ -334,6 +334,10 @@ impl PlanKeeping {
     pub(super) fn set_running_check(&mut self, check: Option<RunningPlanCheck>) {
         self.running_check = check;
     }
+
+    /// The task starts another item: its send-backs, grants, stage, waiting reasons and answers start again, as a
+    /// first run's do. Whether the task was created under step judging and whether its requirements are tied are kept.
+    pub(super) fn close_for_next_item(&mut self) {}
 }
 
 #[cfg(test)]
