@@ -1142,3 +1142,81 @@ async fn removal_drops_what_was_told_about_the_split_of_its_solo_tasks_only() {
         .collect();
     assert_eq!(told, vec![false, false, true, true]);
 }
+
+/// Takes the worktrees of tasks `first` and `first + 1` away as the cleanup after a merge does, keeping their branches.
+fn drop_worktrees(daemon: &Daemon, checkout: &Path, first: u32) {
+    for number in [first, first + 1] {
+        let dir = daemon.home.worktree_dir(&repo(), &task(number));
+        git(checkout, &["worktree", "remove", "--force", dir.to_str().unwrap()]);
+    }
+}
+
+#[tokio::test]
+async fn a_team_without_worktrees_is_removed_through_another_worktree_of_its_repository() {
+    let state = two_teams();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let (unmerged, merged) = make_team_files(&daemon, dir.path(), &state, 1);
+    make_team_files(&daemon, dir.path(), &state, 3);
+    let tip = git(dir.path(), &["rev-parse", unmerged.as_str()]).trim().to_owned();
+    drop_worktrees(&daemon, dir.path(), 1);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("a worktree of another team reaches the branches");
+
+    assert_eq!(removal.bundled, vec![unmerged.clone()]);
+    let bundle = daemon.home.removed_bundle(&team_id(0));
+    let heads = git(dir.path(), &["bundle", "list-heads", bundle.to_str().unwrap()]);
+    assert!(heads.contains(&format!("{tip} refs/heads/{unmerged}")), "{heads}");
+    assert_eq!(git(dir.path(), &["branch", "--list", unmerged.as_str()]).trim(), "");
+    assert_eq!(git(dir.path(), &["branch", "--list", merged.as_str()]).trim(), "");
+    for number in [1, 2] {
+        assert!(!daemon.home.task_dir(&task(number)).exists());
+    }
+    assert!(daemon.home.worktree_dir(&repo(), &task(3)).join("work.txt").is_file());
+    assert!(daemon.state().team(&team_id(0)).is_none());
+    assert!(daemon.state().team(&team_id(1)).is_some());
+}
+
+#[tokio::test]
+async fn a_team_without_worktrees_or_branches_is_removed_without_a_bundle() {
+    let state = two_teams();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let (unmerged, merged) = make_team_files(&daemon, dir.path(), &state, 1);
+    make_team_files(&daemon, dir.path(), &state, 3);
+    drop_worktrees(&daemon, dir.path(), 1);
+    git(dir.path(), &["branch", "-D", unmerged.as_str(), merged.as_str()]);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("branches that are gone need no worktree");
+
+    assert_eq!(removal.bundle, None);
+    assert_eq!(removal.bundled, Vec::<BranchName>::new());
+    assert!(!daemon.home.removed_bundle(&team_id(0)).exists());
+    for number in [1, 2] {
+        assert!(!daemon.home.task_dir(&task(number)).exists());
+    }
+    assert!(daemon.state().team(&team_id(0)).is_none());
+    assert!(daemon.state().team(&team_id(1)).is_some());
+}

@@ -14,6 +14,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Enhancements
 - [agent-web] Team item numbers link to the member or worker task working on them, or to their newest round. Each item row also has its own anchor for direct links.
 
+## agent 0.213.0 — 03.12.2026 — PR #540
+
+### Bug fixes
+- [agent] `agent remove` and the removal of idle teams no longer refuse a finished team whose worktrees the cleanup after a merge has already deleted ("no worktree survives to reach its local branches"): its branches are reached through another worktree of the same repository, bundled when unmerged and deleted, and the team leaves `agent status` and the dashboard.
+
 ## agent-web 0.127.0 — 03.12.2026 — PR #538
 
 ### Enhancements
