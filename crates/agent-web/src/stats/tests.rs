@@ -220,3 +220,22 @@ fn a_day_without_runs_breaks_the_line_and_has_no_dot() {
     assert_eq!(body.matches("<circle ").count(), 3);
     assert!(!body.contains("data-day=\"2026-12-03\" data-role=\"member\" data-value="));
 }
+
+#[test]
+fn y_axis_writes_thousands_with_one_decimal_when_a_step_is_half_a_thousand() {
+    let day = Date::from_calendar_date(2026, time::Month::December, 3).unwrap();
+    let mut coordinator = DayStats::default();
+    coordinator.add(Role::Coordinator, CliKind::Claude, &"x".repeat(1800));
+    let body = chart::chart(
+        &[day],
+        &BTreeMap::from([(day, coordinator)]),
+        chart::Measure::Characters,
+    )
+    .unwrap();
+    let ticks: Vec<_> = body
+        .split("<text x=\"45\" text-anchor=\"end\" ")
+        .skip(1)
+        .map(|part| part.split_once('>').unwrap().1.split_once("</text>").unwrap().0)
+        .collect();
+    assert_eq!(ticks, vec!["0", "500", "1k", "1.5k", "2k"]);
+}
