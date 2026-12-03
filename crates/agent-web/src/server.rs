@@ -230,6 +230,7 @@ fn router_with_auth(
     let worktree_sizes = Arc::new(worktrees::SizeCache::default());
     let host_fragment = Arc::clone(&host);
     let info_cache = Arc::new(info::Cache::sharing(Arc::clone(&worktree_sizes)));
+    let answer_home = home.clone();
     Router::new()
         .route("/", get(move |State(home): State<Home>| current_teams_page(home, zone)))
         .route(
@@ -291,7 +292,12 @@ fn router_with_auth(
         )
         .with_state(home.clone())
         .merge(models_routes(Dashboard { home, zone }))
-        .merge(Router::new().route("/answer/{task}/{number}", post(answer_route)))
+        .merge(
+            Router::new()
+                .route("/answer/{task}/{number}", post(answer_route))
+                .layer(axum::extract::DefaultBodyLimit::max(crate::answers::MAX_FORM_BYTES))
+                .with_state(answer_home),
+        )
         .fallback(async || not_found())
         .layer(axum::middleware::from_fn_with_state(
             AuthLayerState { allowed },
@@ -965,13 +971,108 @@ fn check_auth(
     Ok(())
 }
 
-/// Answers the question at `POST /answer/<task>/<number>` (stub; the real implementation comes in item 7.2).
-async fn answer_route(Path((task, number)): Path<(String, String)>) -> Response {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        format!("not implemented: answer {task}/{number}"),
-    )
-        .into_response()
+/// Validates the current questions file and submits every verdict through the daemon socket.
+async fn answer_route(
+    State(home): State<Home>,
+    Path((raw_task, raw_number)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Response {
+    let task = match TaskId::from_str(&raw_task) {
+        Ok(task) => task,
+        Err(_invalid_id) => return (StatusCode::CONFLICT, "unknown task").into_response(),
+    };
+    let number = match raw_number.parse::<std::num::NonZeroU32>() {
+        Ok(number) => number,
+        Err(_invalid_number) => return (StatusCode::CONFLICT, "unknown questions number").into_response(),
+    };
+    let state = match read_state(&home).await {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::warn!(%error, "cannot read state for a dashboard answer");
+            return (StatusCode::CONFLICT, "cannot read the current questions state").into_response();
+        }
+    };
+    let Some(found) = state.find_task(&task) else {
+        return (StatusCode::CONFLICT, "unknown task").into_response();
+    };
+    let Some(question) = found
+        .member
+        .questions()
+        .iter()
+        .find(|question| question.number() == number)
+    else {
+        return (StatusCode::CONFLICT, "unknown questions number").into_response();
+    };
+    if !question.is_open() {
+        return (StatusCode::CONFLICT, "questions file is already answered").into_response();
+    }
+    let text = match crate::answers::read(&home, &task, number).await {
+        Ok(text) => text,
+        Err(error) => {
+            tracing::warn!(%error, "cannot read questions for a dashboard answer");
+            return (StatusCode::CONFLICT, "questions file cannot be read").into_response();
+        }
+    };
+    let file = match agent_core::questions::QuestionsFile::parse(&text) {
+        Ok(file) => file,
+        Err(_invalid_file) => return (StatusCode::CONFLICT, "questions file cannot be parsed").into_response(),
+    };
+    if file.is_answered() {
+        return (StatusCode::CONFLICT, "questions file is already answered").into_response();
+    }
+    let body = match body {
+        Ok(body) => body,
+        Err(error) => return error.into_response(),
+    };
+    if !headers.get(header::CONTENT_TYPE).is_some_and(|value| {
+        value.as_bytes().split(|byte| *byte == b';').next() == Some(b"application/x-www-form-urlencoded")
+    }) {
+        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "expected form-encoded answers").into_response();
+    }
+    let fields = match crate::answers::fields(&body) {
+        Ok(fields) => fields,
+        Err(error) => return (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+    };
+    let answers = match crate::answers::verdicts(&file, &fields) {
+        Ok(answers) => answers,
+        Err(error) => return (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response(),
+    };
+    let Ok(Some(login)) = SIGNED_IN.try_with(Clone::clone) else {
+        return PostRefusal::NoTailscaleLogin.into_response();
+    };
+    let identity = match TailscaleLogin::from_str(&login) {
+        Ok(login) => login,
+        Err(_invalid_login) => return PostRefusal::NoTailscaleLogin.into_response(),
+    };
+    let answer = agent_core::protocol::AnswerRequest {
+        task: task.clone(),
+        number,
+        answers,
+    };
+    match crate::answers::send(&home, identity, answer).await {
+        Ok(crate::answers::Submission::Accepted) => {
+            let mut html = Html::new();
+            html.raw("<p class=\"answered\">Answered by ")
+                .text(&login)
+                .raw(" at ")
+                .text(&time::OffsetDateTime::now_utc().to_string())
+                .raw(".</p>");
+            ResponseHtml(html.finish().into_string()).into_response()
+        }
+        Ok(crate::answers::Submission::Refused(message)) => ResponseHtml(
+            crate::answer_form::render(task.as_str(), number, &file, Some(&fields), Some(&message)).into_string(),
+        )
+        .into_response(),
+        Err(error) => {
+            tracing::warn!(%error, "dashboard answer could not reach the daemon");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("the daemon is not running; answer with agent answer {task}"),
+            )
+                .into_response()
+        }
+    }
 }
 
 fn not_found() -> Response {

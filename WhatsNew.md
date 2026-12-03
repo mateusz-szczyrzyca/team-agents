@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.128.0 — 03.12.2026 — PR pending
+
+### New features
+- [agent-web] Answer dashboard questions with recommended options or your own text. Allowed Tailscale logins submit through the daemon; refusals keep the form filled for correction.
+
 ## agent-web 0.127.0 — 03.12.2026 — PR #538
 
 ### Enhancements

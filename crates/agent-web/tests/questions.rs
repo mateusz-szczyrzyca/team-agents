@@ -67,7 +67,7 @@ async fn the_page_lists_the_unanswered_file_first_and_escapes_its_text() -> Resu
     let open = body.find(OPEN_TASK).ok_or("the open file is not on the page")?;
     let answered = body.find(ANSWERED_TASK).ok_or("the answered file is not on the page")?;
     assert!(open < answered);
-    assert_eq!(body.matches("<details open>").count(), 1);
+    assert_eq!(body.matches("<details open>").count(), 0);
     assert!(body.contains("Split &lt;b&gt;now&lt;/b&gt;?"));
     assert!(!body.contains("Split <b>now</b>?"));
     Ok(())
@@ -119,5 +119,52 @@ async fn a_home_without_state_lists_no_questions() -> Result<(), Box<dyn Error>>
 
     assert_eq!(status, StatusCode::OK);
     assert!(!body.contains("<article"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn parsed_questions_offer_recommended_options_and_closed_source() -> Result<(), Box<dyn Error>> {
+    let source = "## 1. Choose <safe>?\n\nSome context.\na) First\nb) Second\n\n**Recommended:** b) — Easier <choice>.\n\n**Verdict:**\n\n## 2. Explain?\n\n**Recommended:** Describe it.\n\n**Verdict:**\n";
+    let directory = home_with_files(source, "## 1. Done?\n\n**ANSWERED**\n")?;
+    let (status, body) = get_in(directory.path(), "/questions").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(&format!(
+        "<form class=\"answer\" hx-post=\"/answer/{OPEN_TASK}/1\" hx-swap=\"outerHTML\">"
+    )));
+    assert!(body.contains("<h3>1. Choose &lt;safe&gt;?</h3>"));
+    assert!(body.contains("<label><input type=\"radio\" name=\"q1\" value=\"a\">"));
+    assert!(body.contains("<label class=\"recommended\"><input type=\"radio\" name=\"q1\" value=\"b\" checked>"));
+    assert_eq!(body.matches("<span class=\"badge\">Recommended</span>").count(), 1);
+    assert!(body.contains("Easier &lt;choice&gt;."));
+    assert!(body.contains("<textarea name=\"text2\" placeholder=\"Own answer (optional)\" rows=\"3\"></textarea>"));
+    assert!(!body.contains("name=\"q2\""));
+    assert!(body.contains("<button type=\"submit\">Submit answers</button>"));
+    assert_eq!(body.matches("<form ").count(), 1);
+    assert_eq!(body.matches("<details open>").count(), 0);
+    assert!(body.contains("<summary>Questions file</summary><pre>"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_questions_keep_the_command_hint_and_single_questions_use_singular_button() -> Result<(), Box<dyn Error>>
+{
+    let directory = home_with_files("not a questions file", "## 1. Your thoughts?\n")?;
+    let (status, body) = get_in(directory.path(), "/questions").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(&format!("Answer it with agent answer {OPEN_TASK}.")));
+    assert!(body.contains("<button type=\"submit\">Submit answer</button>"));
+    assert_eq!(body.matches("<form ").count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_recommendation_containing_only_the_option_letter_still_selects_it() -> Result<(), Box<dyn Error>> {
+    let directory = home_with_files(
+        "## 1. Choose?\n\na) First\nb) Second\n\n**Recommended:** b)\n\n**Verdict:**\n",
+        "## 1. Done?\n\n**ANSWERED**\n",
+    )?;
+    let (status, body) = get_in(directory.path(), "/questions").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("value=\"b\" checked>"));
     Ok(())
 }
