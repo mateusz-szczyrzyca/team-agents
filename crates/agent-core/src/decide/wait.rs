@@ -183,8 +183,13 @@ impl Waiting {
             Some(_) => include_str!("../../../../prompts/harness/pr/wait-owned.md"),
             None => include_str!("../../../../prompts/harness/pr/wait-owned-undated.md"),
         };
+        let mut wait = self.text().to_owned();
+        if let Obligation::LeadPullRequest { pr } = obligation {
+            // The wait text carries the number of the pull request, which the static literal of `text` cannot name.
+            wait = wait.replace("{{pr}}", &pr.to_string());
+        }
         template
-            .replace("{{wait}}", self.text())
+            .replace("{{wait}}", &wait)
             .replace("{{owner}}", obligation.owner().text())
             .replace("{{since}}", since.unwrap_or_default())
     }
