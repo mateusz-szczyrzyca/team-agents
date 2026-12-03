@@ -38,6 +38,7 @@ use agent_runtime::plan::check::{
 use agent_runtime::process::error_chain;
 use agent_runtime::run::compose::ComposeError;
 use agent_runtime::text_file::{ReplaceError, TextFileError, read_text_file, replace_text_file};
+use tracing::instrument::WithSubscriber;
 
 use super::start::{assigned_item, next_number};
 use super::{FinishedRun, Located, Owner, OwnerError};
@@ -1136,7 +1137,9 @@ impl Owner {
     /// Starts the command checks of a run in the background: the owner goes on while they run, and their batch is
     /// taken by [`Owner::check_batch_done`] when it ends.
     pub(super) fn start_command_checks(&mut self, task: &TaskId, job: CheckJob) -> tokio::task::AbortHandle {
-        let abort = self.checks.spawn(run_command_checks(job));
+        // The job runs on a task of its own: without the owner's subscriber its log records (the refusals of the busy test
+        // lock among them) would reach no history.
+        let abort = self.checks.spawn(run_command_checks(job).with_current_subscriber());
         self.checking.insert(abort.id(), task.clone());
         abort
     }
