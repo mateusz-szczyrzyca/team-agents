@@ -3537,13 +3537,13 @@ async fn a_plan_the_next_item_never_rewrote_is_not_a_plan_of_that_item() {
 
 // ---- lock retry tests ----
 
+use super::{CheckJob, LOCK_BUSY_MESSAGE, run_command_checks};
 use crate::testing::ManualClock;
 use agent_core::plan::judge::JudgementState;
 use agent_core::plan::parse_plan;
 use agent_runtime::clock::SharedClock;
 use agent_runtime::history::History;
 use std::time::Duration;
-use super::{CheckJob, LOCK_BUSY_MESSAGE, run_command_checks};
 
 /// Creates a plan step with `command` as its `Check:` line.
 fn step_with_command(id: &str, title: &str, command: &str) -> agent_core::plan::Step {
@@ -3631,10 +3631,11 @@ async fn lock_busy_check_gives_up_after_max_retries() {
     let records = batch.records.unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].state, JudgementState::Mismatch);
-    assert!(records[0]
-        .reason
-        .as_ref()
-        .is_some_and(|r| r.contains("the test lock stayed busy")),
+    assert!(
+        records[0]
+            .reason
+            .as_ref()
+            .is_some_and(|r| r.contains("the test lock stayed busy")),
         "expected timeout reason, got {:?}",
         records[0].reason
     );
@@ -3648,11 +3649,7 @@ async fn missing_prerequisite_is_mismatch_at_once() {
     std::fs::create_dir_all(&worktree).unwrap();
     std::fs::create_dir_all(&task_dir).unwrap();
 
-    let step = step_with_command(
-        "1.1",
-        "Step",
-        "echo 'missing prerequisite: chromium' >&2 && exit 75",
-    );
+    let step = step_with_command("1.1", "Step", "echo 'missing prerequisite: chromium' >&2 && exit 75");
     let command = step.check().unwrap().to_string();
     let job = check_job(&worktree, &task_dir, step, command, Duration::from_millis(5));
 
@@ -3661,10 +3658,11 @@ async fn missing_prerequisite_is_mismatch_at_once() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].state, JudgementState::Mismatch);
     // Not a lock busy message, not retried
-    assert!(!records[0]
-        .reason
-        .as_ref()
-        .is_some_and(|r| r.contains("the test lock stayed busy")),
+    assert!(
+        !records[0]
+            .reason
+            .as_ref()
+            .is_some_and(|r| r.contains("the test lock stayed busy")),
         "should not be treated as lock busy"
     );
 }
@@ -3677,11 +3675,7 @@ async fn other_failure_is_mismatch_at_once() {
     std::fs::create_dir_all(&worktree).unwrap();
     std::fs::create_dir_all(&task_dir).unwrap();
 
-    let step = step_with_command(
-        "1.1",
-        "Step",
-        "echo 'some other error' >&2 && exit 1",
-    );
+    let step = step_with_command("1.1", "Step", "echo 'some other error' >&2 && exit 1");
     let command = step.check().unwrap().to_string();
     let job = check_job(&worktree, &task_dir, step, command, Duration::from_millis(5));
 
