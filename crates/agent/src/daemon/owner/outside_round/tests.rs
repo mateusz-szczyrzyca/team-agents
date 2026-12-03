@@ -187,8 +187,7 @@ fn pair_with_waiting_item(waiting: Waiting) -> State {
         )
         .unwrap();
         if matches!(waiting, Waiting::Approved) {
-            team.advance_item(item, ItemPhase::Approved { pr, reviews })
-                .unwrap();
+            team.advance_item(item, ItemPhase::Approved { pr, reviews }).unwrap();
         }
     }
     if matches!(waiting, Waiting::Abandoned) {
