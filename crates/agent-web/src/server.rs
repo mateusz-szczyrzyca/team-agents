@@ -263,6 +263,7 @@ fn router_with_auth(
         .route("/round/{id}", get(round_route))
         .route("/questions", get(questions_route))
         .route("/fragment/questions-badge", get(questions_badge_fragment))
+        .route("/fragment/questions-list", get(questions_list_fragment))
         .route("/fragment/count/{page}", get(count_badge_fragment))
         .route("/bus-logs", get(bus_logs_route))
         .route(
@@ -832,6 +833,18 @@ async fn questions_route(State(home): State<Home>) -> Response {
             let mut html = Html::new();
             html.trusted(&crate::questions::page_markup(&rows, machine_zone(), now));
             (StatusCode::OK, ResponseHtml(layout_with(&html.finish(), &counts))).into_response()
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// The list of the questions page alone, with its reload attributes; htmx swaps it on each state change.
+async fn questions_list_fragment(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => {
+            let now = page_clock();
+            let rows = crate::questions::load(&state, now).await;
+            ResponseHtml(crate::questions::list_markup(&rows, machine_zone(), now).into_string()).into_response()
         }
         Err(error) => unavailable(&error),
     }
