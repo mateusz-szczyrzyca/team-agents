@@ -294,6 +294,7 @@ fn router_with_logs(
             "/favicon.ico",
             get(async || static_file(Path("favicon.png".to_owned()))),
         )
+        .route("/stats", get(async || ResponseHtml("")))
         .route("/teams", get(teams_route))
         .route("/team/{id}", get(team_route))
         .route("/rounds", get(rounds_route))
