@@ -322,3 +322,36 @@ fn a_woken_member_does_not_inherit_a_round_reassigned_to_another_agent() {
 
     assert_eq!(rounds, Vec::<RoundId>::new());
 }
+
+#[test]
+fn a_woken_member_uses_its_assigned_round_before_earlier_review_rounds() {
+    let mut state = team_state();
+    for (n, item) in [(1, "1.1"), (2, "1.2")] {
+        let item = item.parse().unwrap();
+        state.open_round(&team_id(0), round(n), Some(item), at(n)).unwrap();
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: "agents/claude-1/work".parse().unwrap(),
+            },
+        )
+        .unwrap();
+        if n == 1 {
+            team.advance_item(
+                item,
+                ItemPhase::InReview {
+                    pr: crate::fixtures::pr(n),
+                    reviews: vec![],
+                },
+            )
+            .unwrap();
+        }
+    }
+    completed_review_run(&mut state, 2, 20, vec![round(1)]);
+
+    let rounds = rounds_for(&state, &task(2), Some(&Why::Woken)).unwrap();
+
+    assert_eq!(rounds, vec![round(2)]);
+}
