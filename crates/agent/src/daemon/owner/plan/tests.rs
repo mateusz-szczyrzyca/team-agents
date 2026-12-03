@@ -2846,3 +2846,203 @@ async fn pre_judging_task_with_plan_keeping_is_judged_and_never_sent_back_for_mi
         JudgementState::Mismatch
     );
 }
+
+// ---- the plan belongs to the item ---------------------------------------------------------------------------------
+
+/// The first plan of item 1.1: steps 1.1 to 1.2, as an agent keeps them.
+const PLAN_OF_FIRST_ITEM: &str = "Do it.\n\n1. Work\n[x] 1.1 Find it\n[x] 1.2 Fix it\n";
+
+/// A team of a coordinator (task 1) and a member (task 2) whose task listed `before` as the rounds of its first run,
+/// then `now` as those of its second; round 1 is of item 1.1 and round 2 of item 1.2, and `now` has `second_run`
+/// begun. Round `n` is `round-20261111-15300n-test`.
+fn member_of_two_runs(before: &[u32], now: &[u32]) -> State {
+    let round = |n: u32| -> agent_core::ids::RoundId { format!("round-20261111-15300{n}-test").parse().unwrap() };
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(LIST.to_owned()).unwrap(),
+        Crew::team(agent_core::state::TeamMembers {
+            coordinator: Member::new(task(1), normal("lead")),
+            members: vec![Member::new(task(2), normal("claude-1"))],
+            workers: vec![],
+        })
+        .unwrap(),
+    );
+    team.open_round(round(1), Some("1.1".parse().unwrap()), at(1)).unwrap();
+    team.open_round(round(2), Some("1.2".parse().unwrap()), at(2)).unwrap();
+    team.begin_run(
+        &task(2),
+        agent_core::state::NewRun {
+            id: crate::fixtures::run(1),
+            at: at(3),
+            session: None,
+            rounds: before.iter().map(|&n| round(n)).collect(),
+        },
+    )
+    .unwrap();
+    {
+        let (_, mut member) = team.find_mut(&task(2)).unwrap();
+        member
+            .end_run(at(4), agent_core::state::RunEnd::NoStatus { exit_code: Some(0) })
+            .unwrap();
+    }
+    team.begin_run(
+        &task(2),
+        agent_core::state::NewRun {
+            id: crate::fixtures::run(2),
+            at: at(5),
+            session: None,
+            rounds: now.iter().map(|&n| round(n)).collect(),
+        },
+    )
+    .unwrap();
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+}
+
+/// Writes into the history of `daemon` the team of `member_of_two_runs`, its two rounds and the run `n` of task 2, which
+/// worked for round `round`, so that a plan version can be kept for the run.
+fn keep_run_of_task_2(daemon: &Daemon, n: u32, round: u32) {
+    use agent_core::history::{
+        AgentIdentity, HowChosen, ItemText, PlanEntry, Record, RoundOpening, RoundSubject, RunStart, RunWhy, TeamStart,
+    };
+    use agent_runtime::history::Store;
+    let round_id = |n: u32| -> agent_core::ids::RoundId { format!("round-20261111-15300{n}-test").parse().unwrap() };
+    let item_of = |n: u32| ItemText {
+        item: format!("1.{n}").parse().unwrap(),
+        title: "An item".to_owned(),
+        description: "Do it.".to_owned(),
+        expected_result: None,
+        checks: None,
+    };
+    let mut records = vec![Record::Team(Box::new(TeamStart {
+        team: team_id(0),
+        at: at(0),
+        repo: "demo".to_owned(),
+        base_branch: "main".parse().unwrap(),
+        merge: MergeMode::Autopilot,
+        task_list: "Build.\n".to_owned(),
+        plan: vec![PlanEntry {
+            agent: "claude-1".parse().unwrap(),
+            position: std::num::NonZeroU32::new(1).unwrap(),
+            role: agent_core::kinds::Role::Member,
+            how: HowChosen::Named,
+        }],
+    }))];
+    for n in [1, 2] {
+        records.push(Record::Round(Box::new(RoundOpening {
+            round: round_id(n),
+            team: team_id(0),
+            at: at(n),
+            subject: RoundSubject::Item(item_of(n)),
+        })));
+    }
+    records.push(Record::Run(Box::new(RunStart {
+        run: crate::fixtures::run(n),
+        team: team_id(0),
+        task: task(2),
+        at: at(10 + n),
+        agent: AgentIdentity {
+            name: "claude-1".to_owned(),
+            tier: agent_core::kinds::Tier::Normal,
+            cli: agent_core::kinds::CliKind::Claude,
+            model: None,
+        },
+        role: agent_core::kinds::Role::Member,
+        rounds: vec![round_id(round)],
+        why: RunWhy::FirstRun,
+        prompt: "Work.".to_owned(),
+        worktree: "/work/tree".parse().unwrap(),
+        branch: "agents/claude-1/1".parse().unwrap(),
+        session: None,
+    })));
+    let mut db = agent_runtime::history::HistoryDb::open(
+        &daemon.home.history_file(),
+        agent_core::history::MaxTextBytes::default(),
+    )
+    .unwrap();
+    db.write(&records).unwrap();
+}
+
+/// Keeps `text` as the plan version of task 2, written by run 1 (none: by no run), in the history of `daemon`, whose
+/// run 1 worked for round 1.
+fn keep_plan_of_task_2(daemon: &Daemon, by_run: bool, text: &str) {
+    use agent_runtime::history::Store;
+    keep_run_of_task_2(daemon, 1, 1);
+    let mut db = agent_runtime::history::HistoryDb::open(
+        &daemon.home.history_file(),
+        agent_core::history::MaxTextBytes::default(),
+    )
+    .unwrap();
+    db.write_plans(&[agent_runtime::history::PlanRecord {
+        task: task(2),
+        team: team_id(0),
+        run: by_run.then(|| crate::fixtures::run(1)),
+        at: agent_core::state::Timestamp::now(&daemon.clock).unwrap(),
+        read: agent_runtime::history::PlanRead::Version { text: text.to_owned() },
+    }])
+    .unwrap();
+}
+
+#[tokio::test]
+async fn the_plan_of_the_item_before_is_not_an_earlier_plan_of_the_next_item() {
+    let daemon = Daemon::new(&member_of_two_runs(&[1], &[2]), None);
+    keep_plan_of_task_2(&daemon, true, PLAN_OF_FIRST_ITEM);
+    let (owner, _sinks) = daemon.bare_owner().await;
+
+    let (earlier, by_run) = owner.earlier_plans(&task(2), Some(&crate::fixtures::run(2))).await;
+
+    assert_eq!(earlier, Vec::new());
+    assert_eq!(by_run.keys().collect::<Vec<_>>(), [&crate::fixtures::run(1)]);
+}
+
+#[tokio::test]
+async fn the_plan_of_the_same_item_stays_an_earlier_plan() {
+    let daemon = Daemon::new(&member_of_two_runs(&[1], &[1]), None);
+    keep_plan_of_task_2(&daemon, true, PLAN_OF_FIRST_ITEM);
+    let (owner, _sinks) = daemon.bare_owner().await;
+
+    let (earlier, _) = owner.earlier_plans(&task(2), Some(&crate::fixtures::run(2))).await;
+
+    assert_eq!(earlier.len(), 1);
+}
+
+#[tokio::test]
+async fn the_plan_of_a_coordinator_whose_rounds_grow_stays_an_earlier_plan() {
+    let daemon = Daemon::new(&member_of_two_runs(&[1], &[1, 2]), None);
+    keep_plan_of_task_2(&daemon, true, PLAN_OF_FIRST_ITEM);
+    let (owner, _sinks) = daemon.bare_owner().await;
+
+    let (earlier, _) = owner.earlier_plans(&task(2), Some(&crate::fixtures::run(2))).await;
+
+    assert_eq!(earlier.len(), 1);
+}
+
+#[tokio::test]
+async fn a_plan_of_no_run_stays_an_earlier_plan_of_the_next_item() {
+    let daemon = Daemon::new(&member_of_two_runs(&[1], &[2]), None);
+    keep_plan_of_task_2(&daemon, false, PLAN_OF_FIRST_ITEM);
+    let (owner, _sinks) = daemon.bare_owner().await;
+
+    let (earlier, _) = owner.earlier_plans(&task(2), Some(&crate::fixtures::run(2))).await;
+
+    assert_eq!(earlier.len(), 1);
+}
+
+#[tokio::test]
+async fn the_plan_of_the_item_before_stays_in_the_history() {
+    let daemon = Daemon::new(&member_of_two_runs(&[1], &[2]), None);
+    keep_plan_of_task_2(&daemon, true, PLAN_OF_FIRST_ITEM);
+    let (owner, _sinks) = daemon.bare_owner().await;
+
+    let (earlier, _) = owner.earlier_plans(&task(2), Some(&crate::fixtures::run(2))).await;
+
+    let kept = agent_runtime::history::Reader::open(&daemon.home.history_file())
+        .unwrap()
+        .plan_versions(&task(2))
+        .unwrap();
+    assert_eq!((earlier.len(), kept.len()), (0, 1));
+}
