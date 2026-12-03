@@ -396,14 +396,18 @@ async fn post_requires_allowed_login() {
     let allowed = vec![alice()];
     let host = "dashboard.example.com";
 
-    // Allowed login + right origin → 501.
+    // Allowed login + right origin reaches the real handler → 409 for this empty home.
     let (status, _body) = post_with_headers(
         &path,
         auth_headers("alice@example.com", "https://dashboard.example.com", host),
         allowed.clone(),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "allowed login must reach the stub");
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "allowed login must reach the answer handler"
+    );
 
     // Unlisted login → 403.
     let (status, body) = post_with_headers(
@@ -459,7 +463,7 @@ async fn post_requires_allowed_login() {
         allowed,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "case-insensitive login must pass");
+    assert_eq!(status, StatusCode::CONFLICT, "case-insensitive login must pass");
 
     // GET without a header must pass (not checked).
     let (status, _headers, body) = get("/").await;
@@ -618,8 +622,8 @@ async fn serve_with_allowed_logins_in_config_allows_post() {
         .unwrap();
     assert_eq!(
         response.status(),
-        StatusCode::NOT_IMPLEMENTED,
-        "allowed login must reach stub"
+        StatusCode::CONFLICT,
+        "allowed login must reach the answer handler"
     );
 
     stop.send(()).unwrap();
@@ -770,14 +774,14 @@ async fn served_answer_route_checks_configured_login_and_origin() {
             (
                 Some("alice@example.com"),
                 Some(origin.as_str()),
-                StatusCode::NOT_IMPLEMENTED,
-                "not implemented",
+                StatusCode::CONFLICT,
+                "unknown task",
             ),
             (
                 Some("ALICE@EXAMPLE.COM"),
                 Some(secure_origin.as_str()),
-                StatusCode::NOT_IMPLEMENTED,
-                "not implemented",
+                StatusCode::CONFLICT,
+                "unknown task",
             ),
             (
                 Some("bob@example.com"),
