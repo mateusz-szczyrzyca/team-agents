@@ -603,8 +603,8 @@ it was opened as a draft. An unknown team ID is 404. The pages only read `state.
 activity is the time the output of the task's runs last changed, read from their output files; `none` is a task whose
 runs wrote no output yet, and `unknown` one whose output cannot be read (the page then names no path). Active
 tasks come first (running, asking, waiting, paused), then the rest; inside each group the newest activity comes first.
-`/task/<id>` shows one task: its agent, account, team, round, worktree, branch, shift and session, its whole plan with
-the state of each step (the first unfinished one is marked `aria-current`), its questions files and its run records
+`/task/<id>` shows one task: its agent, account, team, round, worktree, branch, worktree size, shift and session, its whole plan with
+the state of each step (the first unfinished one is marked `aria-current`), its questions files and its run records. The worktree size is the size of the worktree of the newest run, measured in the background as on the worktrees page: `(measuring…)` until the first measurement is done, `(not on disk)` when the directory is gone, `none` for a task that has not run
 (`id="actions"`), newest first, one hundred a page. The older runs are on the next page, `/task/<id>?before=<seq>`;
 a `before` that is not a sequence number is answered with 400. Each prompt is folded in a details element. An unknown
 task ID is 404. The pages read `state.json`, the worktree plan and `history.db` (the task's own run records only); they
