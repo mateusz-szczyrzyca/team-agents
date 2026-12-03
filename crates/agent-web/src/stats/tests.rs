@@ -201,3 +201,22 @@ fn chart_svg_marks_have_explicit_end_tags_for_the_dashboard_crawler() {
         assert_eq!(body.matches(&format!("</{name}>")).count(), count);
     }
 }
+
+#[test]
+fn a_day_without_runs_breaks_the_line_and_has_no_dot() {
+    let days: Vec<_> = (1..=4)
+        .map(|day| Date::from_calendar_date(2026, time::Month::December, day).unwrap())
+        .collect();
+    let mut stats = BTreeMap::new();
+    for day in [days[0], days[1], days[3]] {
+        let mut member = DayStats::default();
+        member.add(Role::Member, CliKind::Codex, &"x".repeat(100));
+        stats.insert(day, member);
+    }
+    let body = chart::chart(&days, &stats, chart::Measure::Characters).unwrap();
+    let path = body.split_once("<path d=\"").unwrap().1.split_once('"').unwrap().0;
+    let commands: String = path.chars().filter(char::is_ascii_alphabetic).collect();
+    assert_eq!(commands, "MLM", "path {path}");
+    assert_eq!(body.matches("<circle ").count(), 3);
+    assert!(!body.contains("data-day=\"2026-12-03\" data-role=\"member\" data-value="));
+}
