@@ -715,61 +715,7 @@ impl Owner {
         // A member that finished on another open round while the lead's pull request was open is told DONE again: its
         // work waited for this merge, and the lead is woken for it. The save above made the merge durable, so a failed
         // save cannot leave the resends behind.
-        let resends = {
-            let team = self.parts.state.team(site.team).ok_or_else(|| OwnerError::LostTeam {
-                team: site.team.clone(),
-            })?;
-            let mut resends = Vec::new();
-            for round in team.rounds() {
-                let Some(assignee) = round
-                    .item()
-                    .and_then(|id| team.item(id))
-                    .and_then(|item| match item.phase() {
-                        ItemPhase::InProgress { assignee, .. } => Some(assignee),
-                        _ => None,
-                    })
-                else {
-                    continue;
-                };
-                let Some((role, member)) = team
-                    .crew()
-                    .roster()
-                    .into_iter()
-                    .find(|(_, member)| member.agent().agent_name().as_str() == assignee.as_str())
-                else {
-                    continue;
-                };
-                if !matches!(
-                    member.runs().last().map(Run::state),
-                    Some(RunState::Ended {
-                        end: RunEnd::Reported {
-                            outcome: RunOutcome::Done
-                        },
-                        ..
-                    })
-                ) {
-                    continue;
-                }
-                if let Some(told) = notice_for(
-                    &team,
-                    role,
-                    member,
-                    &RunEnd::Reported {
-                        outcome: RunOutcome::Done,
-                    },
-                    None,
-                )? {
-                    resends.push((told.to, told.notice));
-                }
-            }
-            resends
-        };
-        for (to, notice) in resends {
-            self.outbox.push_back(Outbound {
-                team: site.team.clone(),
-                job: BusJob::Tell { to, notice },
-            });
-        }
+        self.resend_finished_members(site.team)?;
         let announcement = Announcement::Merged {
             team: site.team.clone(),
             pr: pr.number,
@@ -789,6 +735,72 @@ impl Owner {
             now,
         );
         self.fetch_base(site.lead).await;
+        Ok(())
+    }
+
+    /// Queues `MemberFinished` notices again after the pull request of the lead's branch of `team` merged: one per
+    /// member of an open round whose item is in progress and whose newest run ended DONE — the same notice as at the
+    /// member's DONE, so that the lead is woken for the work that waited for the merge. The merged pull request's own
+    /// rounds are already closed and their items done, so they are not among them.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTeam`] if the team is gone, or the error of [`notice_for`].
+    fn resend_finished_members(&mut self, team: &TeamId) -> Result<(), OwnerError> {
+        let team_id = team;
+        let team = self
+            .parts
+            .state
+            .team(team)
+            .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
+        let mut resends = Vec::new();
+        for round in team.rounds() {
+            let Some(assignee) = round
+                .item()
+                .and_then(|id| team.item(id))
+                .and_then(|item| match item.phase() {
+                    ItemPhase::InProgress { assignee, .. } => Some(assignee),
+                    _ => None,
+                })
+            else {
+                continue;
+            };
+            let Some((role, member)) = team
+                .crew()
+                .roster()
+                .into_iter()
+                .find(|(_, member)| member.agent().agent_name().as_str() == assignee.as_str())
+            else {
+                continue;
+            };
+            if !matches!(
+                member.runs().last().map(Run::state),
+                Some(RunState::Ended {
+                    end: RunEnd::Reported {
+                        outcome: RunOutcome::Done
+                    },
+                    ..
+                })
+            ) {
+                continue;
+            }
+            if let Some(told) = notice_for(
+                team,
+                role,
+                member,
+                &RunEnd::Reported {
+                    outcome: RunOutcome::Done,
+                },
+                None,
+            )? {
+                resends.push((told.to, told.notice));
+            }
+        }
+        for (to, notice) in resends {
+            self.outbox.push_back(Outbound {
+                team: team_id.clone(),
+                job: BusJob::Tell { to, notice },
+            });
+        }
         Ok(())
     }
 
