@@ -3,7 +3,7 @@
 //! A prompt is measured in Unicode scalar values (what SQLite's `length()` counts for text) and in estimated
 //! tokens. The functions here do no I/O: the caller reads the prompts and passes them in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::kinds::{CliKind, Role};
 
@@ -56,8 +56,9 @@ pub struct Section {
 /// the section `(before the first heading)`. The characters of all sections add up to the characters of the prompt.
 #[must_use]
 pub fn sections(prompt: &str) -> Vec<Section> {
-    let mut current = SectionName(BEFORE_FIRST_HEADING.to_owned());
-    let mut found: Vec<Section> = Vec::new();
+    let mut totals = SectionTotals::default();
+    // The section the lines are counted into; `None` until the first line.
+    let mut current: Option<Section> = None;
     let mut in_fence = false;
     for line in prompt.split_inclusive('\n') {
         // A fence line opens or closes a fenced block; a heading inside a block is text.
@@ -67,15 +68,78 @@ pub fn sections(prompt: &str) -> Vec<Section> {
         } else {
             heading_name(line)
         };
-        if let Some(name) = heading {
-            current = name;
-        }
         if fence_line {
             in_fence = !in_fence;
         }
-        add_chars(&mut found, &current, count_chars(line));
+        let open = match (heading, current.take()) {
+            (Some(name), finished) => {
+                if let Some(finished) = finished {
+                    totals.add(finished);
+                }
+                Section { name, chars: 0 }
+            }
+            (None, Some(open)) => open,
+            (None, None) => Section {
+                name: SectionName(BEFORE_FIRST_HEADING.to_owned()),
+                chars: 0,
+            },
+        };
+        current = Some(Section {
+            chars: open.chars.saturating_add(count_chars(line)),
+            ..open
+        });
     }
-    found
+    if let Some(finished) = current {
+        totals.add(finished);
+    }
+    totals.into_sections()
+}
+
+/// The sections of one prompt keyed by name, so that adding a section costs the same however many came before.
+#[derive(Debug, Default)]
+struct SectionTotals {
+    /// Each name with the place of its first appearance and its characters so far.
+    by_name: HashMap<SectionName, FirstSeen>,
+}
+
+/// A section name's place among the names of a prompt and its characters.
+#[derive(Debug)]
+struct FirstSeen {
+    /// How many distinct names appeared before this one.
+    position: usize,
+    /// Characters of every part of the prompt under this name.
+    chars: u64,
+}
+
+impl SectionTotals {
+    /// Adds the characters of `section` to its name, which takes the next place when it is new.
+    fn add(&mut self, section: Section) {
+        let position = self.by_name.len();
+        let seen = self
+            .by_name
+            .entry(section.name)
+            .or_insert(FirstSeen { position, chars: 0 });
+        seen.chars = seen.chars.saturating_add(section.chars);
+    }
+
+    /// The sections in the order of their first appearance.
+    fn into_sections(self) -> Vec<Section> {
+        let mut found: Vec<(usize, Section)> = self
+            .by_name
+            .into_iter()
+            .map(|(name, seen)| {
+                (
+                    seen.position,
+                    Section {
+                        name,
+                        chars: seen.chars,
+                    },
+                )
+            })
+            .collect();
+        found.sort_unstable_by_key(|(position, _)| *position);
+        found.into_iter().map(|(_, section)| section).collect()
+    }
 }
 
 /// The name of the section a heading line starts, or `None` when the line is not a heading (`# ` or `## `).
@@ -97,17 +161,6 @@ fn section_name(heading: &str) -> SectionName {
         SectionName(UNTITLED.to_owned())
     } else {
         SectionName(text.to_owned())
-    }
-}
-
-/// Adds `chars` to the section `name`, creating it at the end of `found` when it is new.
-fn add_chars(found: &mut Vec<Section>, name: &SectionName, chars: u64) {
-    match found.iter_mut().find(|section| section.name == *name) {
-        Some(section) => section.chars = section.chars.saturating_add(chars),
-        None => found.push(Section {
-            name: name.clone(),
-            chars,
-        }),
     }
 }
 
