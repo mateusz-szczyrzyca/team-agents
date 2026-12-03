@@ -199,7 +199,7 @@ impl Owner {
             },
         )
         .await?;
-        self.tell_outside_round(&stop.task, &stop.team, stop.served.worker.as_str(), &rounds)
+        self.tell_outside_round(&stop.task, &stop.team, stop.served.worker.as_str(), &stop.rounds)
             .await;
         Ok(())
     }

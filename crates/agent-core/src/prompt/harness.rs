@@ -170,6 +170,8 @@ pub enum HarnessPrompt {
     NoticeTeamRemoved,
     /// A run of a task outside an open round was refused or stopped.
     NoticeRunOutsideRound,
+    /// A run stopped with no round of its own: its item was delivered, taken by the lead, or never given.
+    NoticeRunOutsideRoundNone,
     /// A team on a list without items closed with commits on its lead's branch, which nothing publishes.
     NoticeItemlessWorkUnpublished,
     /// An idle team could not safely be removed.
@@ -296,6 +298,7 @@ impl HarnessPrompt {
         Self::NoticeLowDisk,
         Self::NoticeTeamRemoved,
         Self::NoticeRunOutsideRound,
+        Self::NoticeRunOutsideRoundNone,
         Self::NoticeItemlessWorkUnpublished,
         Self::NoticeIdleRefused,
         Self::NoticeSoloSplit,
@@ -590,6 +593,11 @@ impl HarnessPrompt {
                 "harness/run/notice-outside-round.md",
                 Audience::Human,
                 &["task", "team", "agent", "rounds"],
+            ),
+            Self::NoticeRunOutsideRoundNone => PromptSpec::new(
+                "harness/run/notice-outside-round-none.md",
+                Audience::Human,
+                &["agent", "team"],
             ),
             Self::NoticeItemlessWorkUnpublished => PromptSpec::new(
                 "harness/run/notice-itemless-work.md",

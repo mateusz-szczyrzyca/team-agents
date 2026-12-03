@@ -9,7 +9,7 @@ use agent_core::decide::visible::{RunPermit, RunRole, run_permit};
 use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
-use agent_core::prompt::{HarnessPrompt, Variables};
+use agent_core::prompt::{HarnessPrompt, Variables, VariablesError};
 use agent_core::state::{Round, ShareState, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::outside_round_notice::{self as notice, Record};
@@ -35,6 +35,38 @@ impl When {
             Self::Running => "running",
         }
     }
+}
+
+/// The value of the `rounds` field of the log event: the rounds a run was to work for, or `none` when it had none of
+/// its own.
+fn rounds_text(rounds: &[RoundId]) -> String {
+    if rounds.is_empty() {
+        return "none".to_owned();
+    }
+    rounds.iter().map(RoundId::as_str).collect::<Vec<_>>().join(",")
+}
+
+/// The prompt and the variables of the notice of a run stopped outside an open round: the one naming the rounds, or —
+/// for a run with no round of its own — the one for an item that was delivered, taken by the lead or never given.
+///
+/// # Errors
+/// [`VariablesError`] when a name or a value of the notice is not valid.
+fn outside_round_notice(
+    task: &TaskId,
+    team: &TeamId,
+    agent: &str,
+    rounds: &[RoundId],
+) -> Result<(HarnessPrompt, Variables), VariablesError> {
+    if rounds.is_empty() {
+        let values = Variables::new().with("agent", agent)?.with("team", team.to_string())?;
+        return Ok((HarnessPrompt::NoticeRunOutsideRoundNone, values));
+    }
+    let values = Variables::new()
+        .with("task", task.to_string())?
+        .with("team", team.to_string())?
+        .with("agent", agent)?
+        .with("rounds", rounds_text(rounds))?;
+    Ok((HarnessPrompt::NoticeRunOutsideRound, values))
 }
 
 /// Whether `task` of `team` is in an open round: a round of `rounds`, the ones its run works for, is open, or it holds
@@ -206,7 +238,6 @@ impl Owner {
         when: When,
     ) -> Result<(), OwnerError> {
         let located = self.locate(task)?;
-        let rounds_text = rounds.iter().map(RoundId::as_str).collect::<Vec<_>>().join(",");
         {
             let span = tracing::error_span!("task", team = %located.team, task = %task);
             let _entered = span.enter();
@@ -215,7 +246,7 @@ impl Owner {
                 task = %task,
                 team = %located.team,
                 agent = %located.agent,
-                rounds = %rounds_text,
+                rounds = %rounds_text(rounds),
                 when = when.as_str(),
                 "a run outside an open round was stopped"
             );
@@ -229,7 +260,7 @@ impl Owner {
                 },
             )
             .await?;
-            self.tell_outside_round(task, &located.team, &located.agent, &rounds_text)
+            self.tell_outside_round(task, &located.team, &located.agent, rounds)
                 .await;
         }
         Ok(())
@@ -260,18 +291,15 @@ impl Owner {
         self.after_move(task, team, Steer::Stop)
     }
 
-    /// Tells the human that the run of `task` was stopped; a notice that cannot be made is logged and dropped.
-    pub(super) async fn tell_outside_round(&mut self, task: &TaskId, team: &TeamId, agent: &str, rounds: &str) {
-        let rendered = Variables::new()
-            .with("task", task.to_string())
-            .and_then(|values| values.with("team", team.to_string()))
-            .and_then(|values| values.with("agent", agent))
-            .and_then(|values| values.with("rounds", rounds))
+    /// Tells the human that the run of `task` was stopped: the notice for its rounds, or the one for a run with no
+    /// round of its own. A notice that cannot be made is logged and dropped.
+    pub(super) async fn tell_outside_round(&mut self, task: &TaskId, team: &TeamId, agent: &str, rounds: &[RoundId]) {
+        let rendered = outside_round_notice(task, team, agent, rounds)
             .map_err(|error| error.to_string())
-            .and_then(|values| {
+            .and_then(|(prompt, values)| {
                 self.parts
                     .texts
-                    .render(HarnessPrompt::NoticeRunOutsideRound, &values)
+                    .render(prompt, &values)
                     .map_err(|error| error.to_string())
             });
         match rendered {
