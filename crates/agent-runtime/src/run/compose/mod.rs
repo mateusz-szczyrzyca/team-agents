@@ -163,9 +163,8 @@ pub fn compose_with_plan(
     input: &PromptInput<'_>,
     plan: PlanStart,
 ) -> Result<String, ComposeError> {
-    let _ = plan;
     let mut sections = match input.kind {
-        PromptKind::First => first_sections(texts, input)?,
+        PromptKind::First => first_sections(texts, input, plan)?,
         PromptKind::Resume(reason) => vec![resume_section(texts, reason, input.session_prompt)?],
     };
     if input.kind == PromptKind::Resume(ResumeReason::Reported) {
@@ -173,6 +172,7 @@ pub fn compose_with_plan(
             && let Some(item) = input.item
         {
             sections.extend(numbered_item_sections(texts, item)?);
+            sections.extend(new_plan_section(texts, item, plan)?);
         }
         if input.role == Role::Coordinator {
             sections.extend(team_item_sections(texts, input.team_items)?);
@@ -195,7 +195,11 @@ pub fn compose_with_plan(
 const SECTION_SEPARATOR: &str = "\n\n";
 
 /// The sections of a first run, except the checkpoint.
-fn first_sections(texts: &PromptTexts<'_>, input: &PromptInput<'_>) -> Result<Vec<String>, ComposeError> {
+fn first_sections(
+    texts: &PromptTexts<'_>,
+    input: &PromptInput<'_>,
+    plan: PlanStart,
+) -> Result<Vec<String>, ComposeError> {
     let context = Variables::new()
         .with("agent", input.agent)?
         .with("task", input.task.as_str())?
@@ -219,9 +223,24 @@ fn first_sections(texts: &PromptTexts<'_>, input: &PromptInput<'_>) -> Result<Ve
     }
     if let Some(item) = input.item {
         sections.extend(numbered_item_sections(texts, item)?);
+        sections.extend(new_plan_section(texts, item, plan)?);
     }
     sections.extend(team_item_sections(texts, input.team_items)?);
     Ok(sections)
+}
+
+/// What a run of `item` is told when its `plan` is closed: the plan starts anew; none when the plan goes on.
+///
+/// # Errors
+/// [`ComposeError`] when the text does not take the item's number.
+pub fn new_plan_section(texts: &PromptTexts<'_>, item: &Item, plan: PlanStart) -> Result<Option<String>, ComposeError> {
+    match plan {
+        PlanStart::Continued => Ok(None),
+        PlanStart::Closed => {
+            let values = Variables::new().with("item_id", item.id.to_string())?;
+            Ok(Some(texts.harness.render(HarnessPrompt::PlanNewItem, &values)?))
+        }
+    }
 }
 
 /// The sections of the items of a team, for its coordinator: none when there are no items.
