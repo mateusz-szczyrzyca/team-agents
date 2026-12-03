@@ -18,6 +18,13 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Enhancements
 - [agent] [agent-runtime] The prompt of the first run for another item says that the plan of the item before is closed and that `.agent/plan.md` is written anew; the plan rule says that a step is never deleted or given another ID within one item.
 
+## agent-web 0.128.0 — 03.12.2026 — PR #539
+
+### New features
+- [agent-web] Answer dashboard questions with recommended options or your own text. Allowed Tailscale logins submit through the daemon; refusals keep the form filled for correction.
+- [agent-web] The questions list refreshes by itself when the state changes; a form you are filling in keeps your choices and text until its file is answered.
+- [agent-web] When an answer cannot be sent (nothing chosen for a question, the file already answered, the daemon not running, a login that may not answer), the reason appears in the form above the button.
+
 ## agent 0.213.0 — 03.12.2026 — PR #540
 
 ### Bug fixes

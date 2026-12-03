@@ -1,5 +1,5 @@
 //! The questions page `/questions` and its menu badge: the questions files of the teams, unanswered ones first.
-//! Read-only; the text of a file goes through the escaping builder of this crate.
+//! Parsed unanswered files offer answer forms; source text goes through the escaping builder.
 
 use std::cmp::Reverse;
 use std::num::NonZeroU32;
@@ -106,17 +106,28 @@ pub(crate) fn unanswered(rows: &[Row]) -> usize {
     rows.iter().filter(|row| !row.answered).count()
 }
 
-/// The questions page: one `<article>` per file, its `<details>` open for an unanswered one, with the text as
-/// preformatted text.
+/// The questions page: its heading, then the list of [`list_markup`].
 pub(crate) fn page_markup(rows: &[Row], zone: Zone, now: Option<Timestamp>) -> Markup {
     let mut html = Html::new();
     html.raw("<h1>").text("Questions").raw("</h1>");
+    html.trusted(&list_markup(rows, zone, now));
+    html.finish()
+}
+
+/// The list of the questions page: one article per file, forms for parsed unanswered questions and escaped source
+/// details. htmx reloads it from its fragment on each state change; an open form keeps what is typed in it, because its
+/// slot is preserved across the reload while the file stays unanswered.
+pub(crate) fn list_markup(rows: &[Row], zone: Zone, now: Option<Timestamp>) -> Markup {
+    let mut html = Html::new();
+    html.raw(
+        "<section id=\"questions-list\" hx-get=\"/fragment/questions-list\" hx-trigger=\"sse:state\" \
+         hx-swap=\"outerHTML\">",
+    );
     if rows.is_empty() {
         html.raw("<p>")
             .text("No questions are waiting for the human, and no team closed in the last week asked any.")
             .raw("</p>");
     }
-    html.raw("<section id=\"questions-list\">");
     for row in rows {
         render_row(&mut html, row, zone, now);
     }
@@ -144,7 +155,39 @@ fn render_row(html: &mut Html, row: &Row, zone: Zone, now: Option<Timestamp>) {
         .raw(" · ")
         .text(status)
         .raw("</p>");
-    let open = if row.answered { "<details>" } else { "<details open>" };
+    let parsed = row.text.as_deref().map(QuestionsFile::parse);
+    let form = match parsed {
+        Some(Ok(ref file)) if !row.answered => {
+            // The slot's id names the file, so htmx keeps the form, with what is typed in it, across list reloads
+            // until the file is answered and the slot is no longer sent.
+            html.raw("<div id=\"answer-")
+                .attr(row.task.as_str())
+                .raw("-")
+                .attr(&row.number.to_string())
+                .raw("\" hx-preserve=\"true\">");
+            html.trusted(&crate::answer_form::render(
+                row.task.as_str(),
+                row.number,
+                file,
+                None,
+                None,
+            ));
+            html.raw("</div>");
+            true
+        }
+        Some(Err(_)) if !row.answered => {
+            html.raw("<p>")
+                .text(&format!("Answer it with agent answer {}.", row.task))
+                .raw("</p>");
+            false
+        }
+        Some(Ok(_) | Err(_)) | None => false,
+    };
+    let open = if row.answered || form {
+        "<details>"
+    } else {
+        "<details open>"
+    };
     html.raw(open).raw("<summary>").text("Questions file").raw("</summary>");
     match &row.text {
         Some(text) => {
