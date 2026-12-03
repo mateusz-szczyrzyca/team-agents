@@ -417,5 +417,8 @@ async fn a_second_answer_of_a_fix_pass_whose_first_answer_was_taken_is_not_read(
 
     assert_eq!(ledgers(&owner), before_second, "the second answer changed the ledger");
     assert_ne!(before, before_second, "the second answer was set up");
-    assert_eq!(explanation_of(&owner.parts.state, "1.1", 20), Some(ExplanationStatus::Pending));
+    assert_eq!(
+        explanation_of(&owner.parts.state, "1.1", 20),
+        Some(ExplanationStatus::Pending)
+    );
 }

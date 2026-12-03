@@ -199,5 +199,8 @@ async fn a_lead_held_for_the_human_after_its_send_backs_keeps_the_answer_of_its_
         .unwrap()
         .answered_pass;
     assert_eq!(rig.runs(&tasks[0]), 5);
-    assert_ne!(answered, 0, "a lead with no run left to read a new answer must not be asked for one");
+    assert_ne!(
+        answered, 0,
+        "a lead with no run left to read a new answer must not be asked for one"
+    );
 }
