@@ -14,6 +14,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Bug fixes
 - [agent] A step check refused by the busy test lock (`another tests are running now`) is retried after 30 seconds, once each second, instead of being judged failed and sending the run back. At most 20 runs (10 minutes, the lock's stale bound) are made: when the 20th is refused too, the check is recorded as failed with the reason `the test lock stayed busy for 10 minutes`. The wait is a `tokio::time::sleep` inside the check job, never on the owner loop and never while holding the state.
 - [agent-core] New log event `plan_check_lock_busy` records each refused attempt, with `task`, `step` and `attempt`.
+- [agent] [agent-core] A lead sent back because its fix answer `FINDING n: FIXED` has no commit may correct that answer in the same fix pass (for example `FINDING n: EXPLAINED <why>`); the corrected answer is read and the round goes on to its review instead of asking you. A repeated `FIXED` in the same pass no longer fails as an unknown number.
 
 ## agent-web 0.131.0 — 03.12.2026 — PR #549
 
