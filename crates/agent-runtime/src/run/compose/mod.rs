@@ -168,10 +168,11 @@ pub fn compose_with_plan(
         PromptKind::Resume(reason) => vec![resume_section(texts, reason, input.session_prompt)?],
     };
     if input.kind == PromptKind::Resume(ResumeReason::Reported) {
-        if input.item_changed
-            && let Some(item) = input.item
-        {
-            sections.extend(numbered_item_sections(texts, item)?);
+        if let Some(item) = input.item {
+            if input.item_changed {
+                sections.extend(numbered_item_sections(texts, item)?);
+            }
+            // The next part of a split is the same item: its plan starts anew all the same.
             sections.extend(new_plan_section(texts, item, plan)?);
         }
         if input.role == Role::Coordinator {

@@ -224,7 +224,7 @@ async fn compose_run_prompt(
         } else {
             (None, prompt)
         };
-        let answers = answers_text(ctx, found.member).await?;
+        let answers = answers_text(ctx, found.member, plan_start_of(ctx, found)?).await?;
         let prompt = team_prompt(ctx, texts, found, prompt, answers.as_deref())?;
         let (prompt, addition) = match ctx.autopilot {
             Some(autopilot) => match sections_for_in(ctx, autopilot, found, working, ctx.why, zone).await? {
@@ -258,7 +258,7 @@ async fn with_run_sections(
     zone: agent_core::local_time::Zone,
 ) -> Result<String, StartProblem> {
     let (team, role, member, task) = (found.team, found.role, found.member, found.member.task());
-    let prompt = with_plan(ctx, role, member, kind, prompt)?;
+    let prompt = with_plan(ctx, role, member, kind, prompt, plan_start_of(ctx, found)?)?;
     let prompt = super::split::with_correction(ctx.team_texts, team, role, prompt)?;
     // A run retried after its session reported FAILED without a tool call is told why, before its briefing.
     let prompt = match no_tool_call_note(ctx, member, member.agent())? {
@@ -460,7 +460,7 @@ pub(super) async fn plan(
         harness: ctx.texts,
         rules: ctx.rules,
     };
-    let prompt = compose_with_due_role(&texts, &input, previous_role, plan_start_of(ctx, &found)?)?;
+    let prompt = compose_with_due_role(&texts, &input, previous_role, composed_plan_start(ctx, &found, kind)?)?;
     let prompt = with_commit_order(ctx, kind, prompt)?;
     let (prompt, addition) = compose_run_prompt(ctx, &texts, &found, &working, kind, prompt, zone).await?;
     let prompt = with_run_sections(ctx, &found, kind, prompt, briefing, last_message, zone).await?;
@@ -508,6 +508,7 @@ fn with_plan(
     member: &Member,
     kind: PromptKind,
     prompt: String,
+    plan: PlanStart,
 ) -> Result<String, ComposeError> {
     let policy = ctx.settings.config.plan();
     let keeping = member.plan();
@@ -515,10 +516,13 @@ fn with_plan(
     if kind == PromptKind::First && keeping.is_some() && policy.bounces() > 0 && policy.roles().contains(&role) {
         sections.push(ctx.texts.render(HarnessPrompt::Plan, &Variables::new())?);
     }
-    if let Some(reason) = keeping.and_then(PlanKeeping::pending) {
+    // A run that starts another item is told nothing of the item before: its corrections and notices belong to a plan
+    // that is closed, and the keeping is only reset when the run begins, after this prompt is made.
+    let carried = plan == PlanStart::Continued;
+    if let Some(reason) = keeping.and_then(PlanKeeping::pending).filter(|_| carried) {
         sections.push(super::plan::correction(ctx.texts, reason)?);
     }
-    for (step, command) in member.plan_refused_gate() {
+    for (step, command) in member.plan_refused_gate().iter().filter(|_| carried) {
         let variables = Variables::new()
             .with("step", step.to_string())?
             .with("command", command.as_str())?;
@@ -577,7 +581,7 @@ fn answered_questions(member: &Member) -> Option<&Question> {
 
 /// What the human answered to the questions the last run asked, the way the run is told; `None` when there are no
 /// such questions.
-async fn answers_text(ctx: &Context<'_>, member: &Member) -> Result<Option<String>, StartProblem> {
+async fn answers_text(ctx: &Context<'_>, member: &Member, plan: PlanStart) -> Result<Option<String>, StartProblem> {
     let pending_split = ctx.state.find_task(member.task()).and_then(|found| {
         let question = member.questions().last().filter(|q| !q.is_open())?;
         let unread = member.runs().last().is_some_and(|run| run.started_at() <= question.asked_at());
@@ -585,7 +589,14 @@ async fn answers_text(ctx: &Context<'_>, member: &Member) -> Result<Option<Strin
             found.team.split_proposal(item.id()).is_some_and(|saved| matches!(saved.stage(), agent_core::state::split::keeping::ProposalStage::Asked { question: number } if *number == question.number()))
         })).then_some(question)
     });
-    let Some(question) = answered_questions(member).or(pending_split) else {
+    // The answers about the plan of the item before are not told to the first run of the next one.
+    let about_closed_plan = |question: &&Question| {
+        plan == PlanStart::Closed && member.plan().and_then(PlanKeeping::unread_answers) == Some(question.number())
+    };
+    let Some(question) = answered_questions(member)
+        .filter(|question| !about_closed_plan(question))
+        .or(pending_split)
+    else {
         return Ok(None);
     };
     let loaded = questions::read(question.file().as_path()).await?;
@@ -643,6 +654,20 @@ fn plan_start_of(ctx: &Context<'_>, found: &TaskRef<'_>) -> Result<PlanStart, St
     } else {
         PlanStart::Continued
     })
+}
+
+/// The plan start the composed prompt of a run of `kind` is told: a resumed run that is given its item anew is told by
+/// the team's assignment section, which names it, so that the notice is not made twice.
+///
+/// # Errors
+/// [`StartProblem::Rounds`] when the rounds of the run cannot be told.
+fn composed_plan_start(ctx: &Context<'_>, found: &TaskRef<'_>, kind: PromptKind) -> Result<PlanStart, StartProblem> {
+    let assignment_tells =
+        kind == PromptKind::Resume(ResumeReason::Reported) && matches!(ctx.why, Some(Why::Assigned(_)));
+    if assignment_tells {
+        return Ok(PlanStart::Continued);
+    }
+    plan_start_of(ctx, found)
 }
 
 /// Checks that `path` is a directory.
