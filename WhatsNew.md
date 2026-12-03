@@ -17,6 +17,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Configuration
 - [agent-web] changed: `[web] allowed_logins` — `POST` requests to `/answer/<task>/<number>` from logins not listed here are refused with `403` via a middleware; an empty list turns answering off.
 
+## agent-web 0.124.0 — 02.12.2026 — PR #533
+
+### Enhancements
+- [agent-web] A command a model ran is shown in a monospace font, white on black, in "Current model actions" on `/` and on the team pages.
+
 ## agent-web 0.123.0 — 02.12.2026 — PR #530
 
 ### Enhancements

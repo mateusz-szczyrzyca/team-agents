@@ -133,6 +133,17 @@ dd { margin: 0; overflow-wrap: anywhere; }
     overflow-wrap: anywhere;
 }
 
+/* A command a model ran: white on black, monospace. */
+code.command {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color: #fff;
+    background: #000;
+    padding: 0 .3rem;
+    border-radius: .25rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 /* The level of a daemon log row is shown by its colour. */
 #log-rows tr[data-level="error"] td:nth-child(2) { color: var(--level-error); font-weight: 650; }
 #log-rows tr[data-level="warn"] td:nth-child(2) { color: var(--level-warn); font-weight: 650; }
