@@ -1261,6 +1261,10 @@ Set `[limits] idle_team_minutes = 0` to keep idle teams. Idle time counts from t
 commit and the current daemon startup, so downtime never counts and an old team gets a full interval after a restart.
 Observations and a reported refusal survive restarts.
 
+One scan attempts at most three removals, the idlest teams first, and leaves the other due teams to the scans that
+follow; a refused removal counts like a successful one. A burst of idle teams after a restart is therefore worked
+through over several minutes instead of holding the daemon's socket and every decision while removals run.
+
 Before automatic deletion, enabled history must acknowledge a snapshot of the last activity, items, split parts,
 rounds and branches. If history or removal fails, the team stays and one notification names the refusal and its
 branches. While the team remains idle, the daemon retries once a minute without repeating that notice. Each

@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.214.0 — 03.12.2026 — PR #PRNUM
+
+### Bug fixes
+- [agent] A daemon restart with many idle teams no longer removes all of them in one sweep: each scan removes at most three teams, the idlest first, and leaves the others to the following scans, so `agent status` and every decision keep answering while the removals run.
+
 ## agent-web 0.129.0 — 03.12.2026 — PR #544
 
 ### New features
