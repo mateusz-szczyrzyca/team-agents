@@ -14,7 +14,7 @@ use agent_core::ids::{ItemId, RoundId, TaskId};
 use agent_core::log::LogEvent;
 use agent_core::protocol::EventKind;
 use agent_core::state::{ItemPhase, QuestionState, Round, RunEnd, RunState, State, Timestamp};
-use agent_core::status::TaskStatus;
+use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::process::error_chain;
 
 use super::takeover::Takeover;
@@ -47,7 +47,8 @@ pub(super) struct Timed {
     pub(super) held_since: Option<Timestamp>,
     /// The task's runs, oldest first.
     pub(super) runs: Vec<RunMark>,
-    /// Every interval waiting for a human answer, including check questions.
+    /// Every question wait, including check questions, and wait for the lead's publication.
+    /// `HumanWait` also carries each DONE-to-next-run gap; `None` leaves that wait open.
     pub(super) waits: Vec<HumanWait>,
 }
 
@@ -114,8 +115,30 @@ pub(super) fn timed_round(state: &State, task: &TaskId) -> Option<Timed> {
                     QuestionState::Answered { at, .. } => Some(*at),
                 },
             })
+            .chain(done_waits(found.member.runs()))
             .collect(),
     })
+}
+
+/// The intervals after reporting DONE while the task waits for the lead's publication or its next run.
+fn done_waits(mut runs: &[agent_core::state::Run]) -> Vec<HumanWait> {
+    let mut waits = Vec::new();
+    while let Some((run, rest)) = runs.split_first() {
+        if let RunState::Ended {
+            at,
+            end: RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        } = run.state()
+        {
+            waits.push(HumanWait {
+                asked_at: *at,
+                answered_at: rest.first().map(agent_core::state::Run::started_at),
+            });
+        }
+        runs = rest;
+    }
+    waits
 }
 
 impl Owner {
