@@ -1459,8 +1459,8 @@ async fn after_the_pr_of_the_leads_branch_merges_a_done_round_waits_for_the_lead
         member.transition(TaskStatus::Running).unwrap();
         member.end_run(at(12), LEAD_DONE).unwrap();
         member.transition(TaskStatus::Waiting).unwrap();
-        // The pull request of the lead's branch merged: item 1.2 is done, and the lead is queued for the work that
-        // waited for it.
+        // The pull request of the lead's branch merged: item 1.2 went through review and approval to done, and the
+        // lead is queued for the work that waited for it.
         let own = "1.2".parse().unwrap();
         found
             .open_round("round-20261119-090001-ownr".parse().unwrap(), Some(own), at(10))
@@ -1469,11 +1469,23 @@ async fn after_the_pr_of_the_leads_branch_merges_a_done_round_waits_for_the_lead
         found
             .advance_item(
                 own,
-                ItemPhase::Done {
-                    completion: Completion::Merged { pr, at: at(13) },
+                ItemPhase::InReview {
+                    pr: pr.clone(),
+                    reviews: vec![crate::fixtures::review("inv-codex", 4)],
                 },
             )
             .unwrap();
+        {
+            let mut item = found.item_mut(own).unwrap();
+            item.submit_review(&task(4), agent_core::status::ReviewVerdict::Approve, at(21))
+                .unwrap();
+            let ItemPhase::InReview { reviews, .. } = item.phase().clone() else {
+                panic!("the lead's item is in review");
+            };
+            item.advance(ItemPhase::Approved { pr: pr.clone(), reviews }).unwrap();
+            item.advance(ItemPhase::Done { completion: Completion::Merged { pr, at: at(13) } })
+                .unwrap();
+        }
     }
     let daemon = home_with_token(&state);
     let (mut owner, _sinks) = daemon.bare_owner().await;
