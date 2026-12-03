@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.131.0 — 03.12.2026 — PR #TBD
+
+### New features
+- [agent-web] The task page has a folded `Log` below its runs. Opening it shows `agent log --task <id> -n 100000 -f` and follows the new lines while the fold stays open; closing it, or leaving the page, stops the log. At most four logs follow at once: a fifth one waits with a 503 answer (`too many logs followed, close one`) until one closes.
+
 ## agent-web 0.130.0 — 03.12.2026 — PR #547
 
 ### Enhancements
