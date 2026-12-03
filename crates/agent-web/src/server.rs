@@ -1,4 +1,5 @@
-//! Read-only HTTP routes for the dashboard.
+//! HTTP routes for the dashboard: pages that read `AGENTS_HOME`, and the one POST route that asks the daemon to
+//! record an answer.
 
 use std::net::SocketAddr;
 use std::str::FromStr;
@@ -188,13 +189,14 @@ const ICONS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" hidden>
 <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v2M12 11v7"></path></symbol>
 </svg>"#;
 
-/// Builds the dashboard routes that read the state of `home`; nothing is written to it.
+/// Builds the dashboard routes that read the state of `home`. The dashboard never writes to it: the answer route sends
+/// the verdicts to the daemon's socket, and the daemon writes them.
 pub fn router_with_home(home: Home) -> Router {
     router_for(home, machine_zone())
 }
 
-/// Builds the dashboard routes that read the state of `home` and show the models' times in `zone`; nothing is written
-/// to it.
+/// Builds the dashboard routes that read the state of `home` and show the models' times in `zone`. The dashboard never
+/// writes to it: the answer route sends the verdicts to the daemon's socket, and the daemon writes them.
 pub fn router_for(home: Home, zone: Zone) -> Router {
     router_with_readings(home, zone, Arc::new(crate::instances::Readings::default()))
 }
