@@ -77,7 +77,8 @@ With `[limits] lead_shift_minutes` enabled, a team's coordinator task passes bet
 The outgoing coordinator takes the incoming agent's member task; each task keeps its worktree, branch and
 checkpoint, and both agents continue in new sessions. See lead rotation below for eligibility and timing.
 
-The documents: [`docs/architecture.md`](docs/architecture.md) (the layout and the process model),
+The documents: [`docs/concepts.md`](docs/concepts.md) (what task, item, round, plan, run and the other words mean,
+and how they relate), [`docs/architecture.md`](docs/architecture.md) (the layout and the process model),
 [`docs/configuration.md`](docs/configuration.md), [`docs/state.md`](docs/state.md) (what is kept and how old states
 are read), [`docs/history.md`](docs/history.md), [`docs/log.md`](docs/log.md), [`docs/task-list.md`](docs/task-list.md),
 [`docs/plan.md`](docs/plan.md) (the form and verification of a task's plan of steps), [`docs/tdd.md`](docs/tdd.md),
@@ -922,6 +923,8 @@ starts its clock again. The daemon's cut of a run that did not commit (`[commit_
 session and does not start the clock again, so an agent that keeps its work uncommitted is still stopped at the limit.
 The time the task waits for your answer to its questions is left out of the clock, so a round you answer late is not
 stopped for it.
+Time between a task reporting DONE and its next run is also left out, including its wait for the lead to publish.
+Overlapping question and DONE waits count only once.
 A round in review, approved or being fixed after a review
 is never stopped by this limit, nor a worker or a reviewer. The cut counts as no retry, turn or rejection. Each cut is the
 debug decision `round_overdue` in the history, and its hand-over the log event `task_handed_over` with
@@ -1638,7 +1641,10 @@ reviewer is replaced. A reviewer that is quiet for another reason is replaced af
 
 A merge GitHub refuses because the pull request conflicts with its base does not reach you at once: the lead of the round
 is sent to merge the base into its branch (at most `[merge] conflict_passes` times per round, default 3). Its change is
-gated and pushed, and the merge is tried again; a change to files the task does not allow is reviewed again first. When
+gated and pushed, and the merge is tried again; a change to files the task does not allow is reviewed again first. The
+lead's tip goes in when it contains the head that was approved: a tip that only misses a newer `main` — the lead merged
+the base, and the base moved again afterwards — is pushed and the merge is tried again without a question, and you are
+asked only when the tip is the approved head itself or does not contain it any more. When
 the passes are used up, the daemon asks an investigator once for that item and pull request head. A completed answer
 gives the lead one extra pass with the proposed resolution. If the request or that pass fails, the lead asks you once
 in its questions file. A new head may receive a new investigation. Set `[merge] investigator_pass = false` to keep
