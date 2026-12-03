@@ -195,6 +195,13 @@ pub fn router_with_home(home: Home) -> Router {
     router_for(home, machine_zone())
 }
 
+/// Builds the dashboard routes of [`router_with_home`] with `program` as the `agent` that the task logs run.
+///
+/// Stub for the RED commit of the log stream: the route is not built yet.
+pub fn router_with_log_program(home: Home, _program: std::path::PathBuf) -> Router {
+    router_with_home(home)
+}
+
 /// Builds the dashboard routes that read the state of `home` and show the models' times in `zone`. The dashboard never
 /// writes to it: the answer route sends the verdicts to the daemon's socket, and the daemon writes them.
 pub fn router_for(home: Home, zone: Zone) -> Router {
