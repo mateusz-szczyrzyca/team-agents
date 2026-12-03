@@ -195,6 +195,8 @@ pub enum HarnessPrompt {
     /// What a run sent back because steps of its plan name no requirement of its item, or one it does not have, is
     /// told.
     PlanNoRequirement,
+    /// What a run that starts another item than its task's previous run worked on is told: its plan starts anew.
+    PlanNewItem,
     /// What a run sent back because a step check failed is told.
     PlanMismatch,
     /// What a run whose step check was refused because it ran the gate is told on its next run.
@@ -306,6 +308,7 @@ impl HarnessPrompt {
         Self::PlanUnfinished,
         Self::PlanLostStep,
         Self::PlanNoRequirement,
+        Self::PlanNewItem,
         Self::PlanMismatch,
         Self::PlanGateRefused,
         Self::NoticePlanQuestion,
@@ -619,6 +622,7 @@ impl HarnessPrompt {
                 Audience::Model,
                 &["known", "unknown", "without"],
             ),
+            Self::PlanNewItem => PromptSpec::new("harness/run/plan-new-item.md", Audience::Model, &["item_id"]),
             Self::PlanMismatch => PromptSpec::new(
                 "harness/run/plan-mismatch.md",
                 Audience::Model,

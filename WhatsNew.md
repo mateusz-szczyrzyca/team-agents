@@ -9,10 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.214.0 — 03.12.2026 — PR #PRNUM
+## agent 0.214.0 · agent-core 0.202.0 · agent-runtime 0.166.0 — 03.12.2026 — PR #541
 
 ### Bug fixes
-- [agent] A daemon restart with many idle teams no longer removes all of them in one sweep: each scan removes at most three teams, the idlest first, and leaves the others to the following scans, so `agent status` and every decision keep answering while the removals run.
+- [agent] [agent-core] The first plan of a task's next item (or the next part of a split item) is judged as a first plan: it is no longer sent back three times for the steps of the item before and then handed to you. The send-backs already spent and a "go on" you gave in the item before start again from zero, so the plan of the third item is judged again.
+- [agent-core] A step restored to its original title after a send-back for renaming it is no longer reported as renamed again: a step is renamed only when no earlier version of the item gave its ID that title.
+
+### Enhancements
+- [agent] [agent-runtime] The prompt of the first run for another item says that the plan of the item before is closed and that `.agent/plan.md` is written anew; the plan rule says that a step is never deleted or given another ID within one item.
 
 ## agent-web 0.129.0 — 03.12.2026 — PR #544
 

@@ -1617,6 +1617,7 @@ impl Owner {
                         | StartProblem::Branch(_)
                         | StartProblem::Session(_)
                         | StartProblem::Autopilot(_)
+                        | StartProblem::Rounds(_)
                         | StartProblem::Split(_) => {}
                     }
                 }

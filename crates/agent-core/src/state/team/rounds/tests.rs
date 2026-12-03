@@ -1,6 +1,7 @@
 use super::*;
-use crate::state::fixtures::{at, drive, inv, member, round_id, task, team, team_id};
-use crate::state::{ItemPhase, RoundLife, RunState};
+use crate::state::fixtures::{at, drive, inv, member, pr, round_id, task, team, team_id};
+use crate::state::split::{PartDefinition, SplitPlan};
+use crate::state::{ItemPhase, PlanKeeping, PlanReason, PlanStage, RoundLife, RunEnd, RunState};
 
 /// The item `text` of the sample task list: 1.1 is done as listed, 1.2 and 2.1 are open.
 fn item(text: &str) -> ItemId {
@@ -660,4 +661,129 @@ fn a_run_naming_a_round_its_team_does_not_have_is_refused_when_read_for_a_member
             }
         );
     }
+}
+
+// ---- a run of another item closes the plan keeping of its task ------------------------------------------------------
+
+/// Gives task `n` of `team` `sent_back` send-backs of its plan, and releases it when `released`.
+fn send_backs(team: &mut Team, n: u32, sent_back: u32, released: bool) {
+    let (_, mut member) = team.find_mut(&task(n)).unwrap();
+    for _ in 0..sent_back {
+        member.send_back(PlanReason::Missing);
+    }
+    if released {
+        member.release_plan();
+    }
+}
+
+/// The plan keeping task `n` of `team` keeps.
+fn keeping_of(team: &Team, n: u32) -> PlanKeeping {
+    let (_, member) = team.find(&task(n)).unwrap();
+    member.plan().cloned().expect("the task keeps a plan")
+}
+
+/// Records that the run of task `n` that is going ended, with no status line.
+fn end_run_of(team: &mut Team, n: u32) {
+    let (_, mut member) = team.find_mut(&task(n)).unwrap();
+    member.end_run(at(6), RunEnd::NoStatus { exit_code: Some(0) }).unwrap();
+}
+
+/// A split of item `parent` into two parts without dependencies.
+fn split_of(parent: &str) -> SplitPlan {
+    let parts = ["Draft", "Publish"]
+        .into_iter()
+        .map(|title| PartDefinition {
+            title: title.into(),
+            delivers: "A document".into(),
+            checks: "A reviewer approves it".into(),
+            depends_on: vec![],
+        })
+        .collect();
+    SplitPlan::new(item(parent), parts).unwrap()
+}
+
+#[test]
+fn a_run_of_another_item_closes_a_released_plan_keeping() {
+    let mut team = team_with_round();
+    team.open_round(round_id(2), Some(item("2.1")), at(2)).unwrap();
+    team.begin_run(&task(2), new_run(1, &[1])).unwrap();
+    end_run_of(&mut team, 2);
+    send_backs(&mut team, 2, 3, true);
+    assert_eq!(keeping_of(&team, 2).stage(), PlanStage::Released);
+
+    team.begin_run(&task(2), new_run(2, &[2])).unwrap();
+
+    let keeping = keeping_of(&team, 2);
+    assert_eq!(keeping.sent_back(), 0);
+    assert_eq!(keeping.stage(), PlanStage::Open);
+    assert!(
+        keeping.requirements_tied(),
+        "the requirements of the task's first run stay tied"
+    );
+}
+
+#[test]
+fn a_run_of_the_same_round_keeps_the_count_of_send_backs() {
+    let mut team = team_with_round();
+    team.begin_run(&task(2), new_run(1, &[1])).unwrap();
+    end_run_of(&mut team, 2);
+    send_backs(&mut team, 2, 2, false);
+
+    team.begin_run(&task(2), new_run(2, &[1])).unwrap();
+
+    assert_eq!(keeping_of(&team, 2).sent_back(), 2);
+}
+
+#[test]
+fn a_coordinator_run_for_more_rounds_keeps_the_count() {
+    let mut team = team_with_round();
+    team.open_round(round_id(2), Some(item("2.1")), at(2)).unwrap();
+    team.begin_run(&task(1), new_run(1, &[1])).unwrap();
+    end_run_of(&mut team, 1);
+    send_backs(&mut team, 1, 2, false);
+
+    team.begin_run(&task(1), new_run(2, &[1, 2])).unwrap();
+
+    assert_eq!(keeping_of(&team, 1).sent_back(), 2);
+}
+
+#[test]
+fn a_run_of_the_next_part_closes_the_plan_keeping() {
+    let mut team = team(1);
+    drive(&mut team, "1.2", PhaseKind::InProgress);
+    team.open_round(round_id(1), Some(item("1.2")), at(1)).unwrap();
+    team.activate_split(split_of("1.2")).unwrap();
+    // The first part is delivered, so the round of the second part is the next one of the split.
+    let first = team.rounds.iter_mut().find(|round| round.id() == &round_id(1)).unwrap();
+    first.merge_part(pr(7));
+    team.begin_run(&task(2), new_run(1, &[1])).unwrap();
+    end_run_of(&mut team, 2);
+    send_backs(&mut team, 2, 3, true);
+    team.open_round(round_id(2), Some(item("1.2")), at(3)).unwrap();
+
+    team.begin_run(&task(2), new_run(2, &[2])).unwrap();
+
+    assert_eq!(keeping_of(&team, 2).sent_back(), 0);
+    assert_eq!(keeping_of(&team, 2).stage(), PlanStage::Open);
+}
+
+#[test]
+fn scopes_of_skips_a_round_the_team_does_not_have() {
+    let team = team_with_round();
+
+    assert_eq!(
+        team.scopes_of(&[round_id(9), round_id(1)]),
+        team.scopes_of(&[round_id(1)])
+    );
+    assert_eq!(team.scopes_of(&[round_id(9)]), Vec::new());
+}
+
+#[test]
+fn an_unknown_round_does_not_make_a_run_another_item() {
+    let mut team = team_with_round();
+    team.begin_run(&task(1), new_run(1, &[1])).unwrap();
+    end_run_of(&mut team, 1);
+
+    assert!(!team.starts_another_item(&task(1), &[round_id(9)]));
+    assert!(!team.starts_another_item(&task(1), &[round_id(1), round_id(9)]));
 }

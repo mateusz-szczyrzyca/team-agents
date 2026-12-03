@@ -156,8 +156,9 @@ impl PlanReason {
 /// What a task keeps of its plan: the count of its send-backs, what the human granted, the stage, and a reason that
 /// waits for the run it goes to.
 ///
-/// Made only by this module (private fields), through the operations below, so the counts never go back and a released
-/// plan keeps no reason.
+/// Made only by this module (private fields), through the operations below, so that within one item the counts never go
+/// back and a released plan keeps no reason. The plan belongs to the item: when a run starts another item, the keeping
+/// is closed and the counts, the stage and what waits for a run start again (`close_for_next_item`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct PlanKeeping {
@@ -333,6 +334,18 @@ impl PlanKeeping {
     /// Sets or clears the record of a finished run whose command checks or plan settlement are in progress.
     pub(super) fn set_running_check(&mut self, check: Option<RunningPlanCheck>) {
         self.running_check = check;
+    }
+
+    /// The task starts another item: its send-backs, grants, stage, waiting reasons and answers start again, as a
+    /// first run's do. Whether the task was created under step judging and whether its requirements are tied are kept.
+    pub(super) fn close_for_next_item(&mut self) {
+        self.sent_back = 0;
+        self.granted = 0;
+        self.stage = PlanStage::Open;
+        self.pending = None;
+        self.unread_answers = None;
+        self.refused_gate.clear();
+        self.running_check = None;
     }
 }
 
