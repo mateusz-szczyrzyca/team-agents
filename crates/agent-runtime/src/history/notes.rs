@@ -248,6 +248,14 @@ fn once_each(rounds: &[RoundId]) -> Vec<RoundId> {
 }
 
 impl<S: Store> Store for Noting<S> {
+    fn write_call(&mut self, record: &super::CallRecord) -> Result<(), super::CallWriteError> {
+        self.inner.write_call(record)
+    }
+
+    fn retain_calls(&mut self, before: agent_core::state::Timestamp) -> Result<(), super::RetainError> {
+        self.inner.retain_calls(before)
+    }
+
     fn retain(&mut self, request: &super::Retention) -> Result<(), super::RetainError> {
         self.inner.retain(request)
     }
