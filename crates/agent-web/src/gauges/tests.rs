@@ -285,7 +285,10 @@ fn a_gauge_draws_its_track_arc_needle_value_label_and_scale() {
     assert!(tasks.contains("x2=\"102.00\" y2=\"60.00\""), "{tasks}");
     for empty in [parts.first(), parts.get(3), parts.get(4)] {
         let empty = empty.expect("an empty gauge");
-        assert!(empty.contains("<path class=\"gauge-arc\" d=\"M 10 60\"></path>"), "{empty}");
+        assert!(
+            empty.contains("<path class=\"gauge-arc\" d=\"M 10 60\"></path>"),
+            "{empty}"
+        );
         assert!(empty.contains("x2=\"18.00\" y2=\"60.00\""), "{empty}");
     }
 }
