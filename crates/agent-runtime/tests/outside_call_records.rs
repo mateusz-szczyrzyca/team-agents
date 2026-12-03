@@ -215,6 +215,11 @@ mod recording {
         let args = connection(&rig).query_row("SELECT args FROM outside_calls", [], |r| r.get::<_, String>(0))?;
         assert!(args.contains("https://***@example.com/r.git"));
         assert!(!args.contains("abc123"));
+        let text = connection(&rig).query_row(
+            "SELECT operation || args || coalesce(dir,'') || coalesce(team,'') || coalesce(task,'') || coalesce(run,'') || stdout || stderr FROM outside_calls",
+            [], |r| r.get::<_, String>(0),
+        )?;
+        assert!(!text.contains("abc123"));
         rig.started.writer.close()?;
         Ok(())
     }
