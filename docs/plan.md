@@ -143,6 +143,16 @@ its title says, and a title it takes on is reported on its own. `Plan::compare` 
 of the plan, as written, when it differs from the task's last one; a missing file; a file that does not parse, with the
 error. An unchanged plan makes no new record.
 
+**The plan belongs to the item.** A task that works through several items one after the other keeps one
+`.agent/plan.md`, but the plan is judged within one item. The first run of a task for another item — the next item of a
+member, or the next part of a split item — is a first plan: the daemon does not compare it with the versions of the
+item before, so a step that item had and this one does not is not a lost step, and the send-backs already spent and a
+"go on" the human gave in the item before start again from zero. The versions of the item before stay in the history.
+The run is told so in its prompt. A run that goes on with the same item keeps the count: a fix pass, a send-back, a run
+after an answer, a new session, a take-over and a restart of the daemon. A coordinator, whose runs list all the rounds it
+has open, is never taken to start another item while its rounds only grow. A step is also not reported as renamed when
+an earlier version of the same item gave its ID that title: restoring the title a send-back asked to change is no rename.
+
 ## Judging done steps
 
 After reading the plan at every run's end, the daemon judges steps marked done, for every role and outcome,

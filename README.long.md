@@ -809,10 +809,10 @@ The daemon reads the file at the end of every run and keeps each new version in 
 `[plan] roles` that ends `STATUS: DONE` while its plan is missing, does not parse, has a step still to do or in hand,
 lost a step of its last version, or has a done step whose check failed (`mismatch`, sent back with the step, its check,
 the reason and up to 40 trailing lines of output) goes back to the same agent with the reason, at most `[plan] bounces`
-times per task (default 3; `0` only records); after that you are asked once, in the task's questions file, whether to go
+times per item (default 3; `0` only records); after that you are asked once, in the task's questions file, whether to go
 on as it is or send it back once more. A step whose check matches `[plan] check_refuse` stays `declared`, and the task's
 next run is told once in its prompt that the gate is never a step's check. Tasks created before plans were checked are never
-sent back. The plan is kept out of git and out of the pull request: a plan an agent commits by mistake is taken out of
+sent back. The plan belongs to the item: a task's first run for another item (the next item of a member, the next part of a split) is judged as a first plan, with the send-backs and the "go on" of the item before closed, and is told in its prompt that its plan starts anew ([`docs/plan.md`](docs/plan.md)). A step counts as renamed only when no earlier version gave its ID that title. The plan is kept out of git and out of the pull request: a plan an agent commits by mistake is taken out of
 its branch by a commit "Keep the plan out of the delivery". See [configuration](docs/configuration.md#plan).
 
 An agent whose plan does not read (a member, a coordinator or a solo task) is not left to learn it when it says DONE: the checkpoint that finds the
