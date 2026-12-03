@@ -320,3 +320,43 @@ async fn an_answer_is_not_taken_while_the_history_cannot_be_read() {
     );
     assert_eq!(self_answer_notices(&rig), 0, "{:?}", rig.notifications());
 }
+
+/// Whether the note that the run that put the questions was judged exists for `task`'s questions number 1.
+fn run_judged_note_exists(rig: &Rig, task: &TaskId) -> bool {
+    rig.home.questions_run_judged_file(task, NonZeroU32::MIN).exists()
+}
+
+#[tokio::test]
+async fn a_run_is_not_noted_as_judged_while_the_history_cannot_be_read_and_its_answer_is_refused_after_the_restart() {
+    let mut rig = checking_rig("script:edit-test,checks-lead-answers-holds").await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    // The lead's second run is live: it has written its answers itself and holds until the test lets it end.
+    rig.prompt(&tasks[0], 2).await;
+    let file = questions_file(&rig, &tasks[0]);
+    let asked = std::fs::read_to_string(asked_copy(&rig, &tasks[0])).unwrap();
+    // A history of a newer version cannot be read by this daemon; its writer, already open, goes on.
+    let history = rig.home.history_file();
+    let version = set_history_version(&history, NEWER_HISTORY_VERSION);
+    std::fs::write(rig.worktree(&tasks[0]).join(".fake-continue"), "").unwrap();
+
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+    rig.stop().await.unwrap();
+    set_history_version(&history, version);
+
+    assert!(
+        !run_judged_note_exists(&rig, &tasks[0]),
+        "the run was noted as judged although its save was never looked at"
+    );
+    assert_eq!(self_answer_notices(&rig), 0, "{:?}", rig.notifications());
+
+    rig.start().await;
+    rig.wait_for("the lead's answer to be refused after the restart", || {
+        self_answer_notices(&rig) > 0
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(waiting_number(&rig, &tasks[0]), NonZeroU32::new(1));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), asked);
+}

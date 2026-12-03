@@ -114,6 +114,8 @@
 #                   and marks it **ANSWERED**, then ends with STATUS: QUESTIONS
 #   checks-lead-holds  like `checks-lead`, and when the prompt says the round waits for the human's word, the run holds until
 #                   `.fake-continue` exists, writes nothing and ends with STATUS: QUESTIONS: the test saves the answer meanwhile
+#   checks-lead-answers-holds  like `checks-lead-answers`, but after it saved the answers it holds until `.fake-continue`
+#                   exists: the test works on the daemon while the run's write is recorded and the run is live
 #   ask-answered    writes questions-1.md in this task's directory with its own verdict and the marker **ANSWERED**, as an agent
 #                   that answers its own questions does, and ends with STATUS: QUESTIONS
 #   return:M:TEXT   as a lead that sends the work of its member M back: tells M TEXT on the bus (TEXT has no quotes), then ends
@@ -1304,6 +1306,27 @@ case $action in
           sleep 0.05
         done
       fi
+      result 'I put the question.\nSTATUS: QUESTIONS'
+    elif grep -q 'THE HUMAN ANSWERED THE QUESTIONS OF THE ROUND CHECKS' <<< "$prompt"; then
+      result 'Nothing to change.\nSTATUS: DONE'
+    else
+      current=$(git rev-parse --abbrev-ref HEAD)
+      for other in $(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/*/task-*-*.*'); do
+        [[ $other == "$current" ]] || git "${GIT_FIXTURE[@]}" merge --no-edit "$other" > /dev/null
+      done
+      record_gate
+      result 'Integrated.\nSTATUS: DONE'
+    fi
+    ;;
+  checks-lead-answers-holds)
+    if grep -q "THE ROUND WAITS FOR THE HUMAN'S WORD" <<< "$prompt"; then
+      file=$(grep -o '/[^`[:space:]]*questions-[0-9]*\.md' <<< "$prompt" | head -n 1)
+      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"w1","name":"Write","input":{"file_path":"%s"}}]}}\n' "$file"
+      sed -i 's/^\*\*Verdict:\*\*.*$/**Verdict:** allow/' "$file"
+      printf '\n**ANSWERED**\n' >> "$file"
+      while [[ ! -f .fake-continue ]]; do
+        sleep 0.05
+      done
       result 'I put the question.\nSTATUS: QUESTIONS'
     elif grep -q 'THE HUMAN ANSWERED THE QUESTIONS OF THE ROUND CHECKS' <<< "$prompt"; then
       result 'Nothing to change.\nSTATUS: DONE'
