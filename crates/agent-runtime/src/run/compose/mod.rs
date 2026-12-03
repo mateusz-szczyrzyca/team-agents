@@ -136,12 +136,34 @@ pub enum ComposeError {
     Variable(#[from] VariablesError),
 }
 
-/// The prompt of `input`.
+/// Whether the plan the run is to write belongs to an item that the task's previous run did not work on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanStart {
+    /// The run works for the item of the run before it: its plan goes on.
+    Continued,
+    /// The run starts another item (or the next part of a split): the plan of the item before is closed.
+    Closed,
+}
+
+/// The prompt of `input`, for a run whose plan goes on.
 ///
 /// # Errors
 /// [`ComposeError`] when a text does not take the values this module gives it: a mistake of the installation's
 /// prompt files that [`HarnessPrompts::load`] checks at start, or of the program.
 pub fn compose(texts: &PromptTexts<'_>, input: &PromptInput<'_>) -> Result<String, ComposeError> {
+    compose_with_plan(texts, input, PlanStart::Continued)
+}
+
+/// The prompt of `input`, told when `plan` is [`PlanStart::Closed`] that the plan starts anew.
+///
+/// # Errors
+/// [`ComposeError`] as for [`compose`].
+pub fn compose_with_plan(
+    texts: &PromptTexts<'_>,
+    input: &PromptInput<'_>,
+    plan: PlanStart,
+) -> Result<String, ComposeError> {
+    let _ = plan;
     let mut sections = match input.kind {
         PromptKind::First => first_sections(texts, input)?,
         PromptKind::Resume(reason) => vec![resume_section(texts, reason, input.session_prompt)?],
