@@ -243,6 +243,7 @@ fn router_with_auth(
             }),
         )
         .route("/fragment/current-teams", get(current_teams_fragment))
+        .route("/fragment/gauges", get(gauges_fragment))
         .route("/fragment/current-actions", get(current_actions_fragment))
         .route(
             "/fragment/current-pauses",
@@ -366,11 +367,13 @@ async fn current_teams_page(home: Home, zone: Zone) -> Response {
     match read_state(&home).await {
         Ok(state) => {
             let counts = counts_from(&state);
+            let gauges = crate::gauges::block(&home, &state).await;
             let block = crate::current_teams::block(&home, &state).await;
             let pauses = crate::current_pauses::block(&home, &state, zone).await;
             let shifts = crate::current_shifts::block(&home, &state, zone).await;
             let actions = crate::current_actions::block(&home, &state).await;
             page_response(StatusCode::OK, &counts, |html| {
+                html.trusted(&gauges);
                 html.trusted(&block);
                 html.trusted(&pauses);
                 html.trusted(&shifts);
@@ -385,6 +388,14 @@ async fn current_teams_page(home: Home, zone: Zone) -> Response {
 async fn current_teams_fragment(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => ResponseHtml(crate::current_teams::block(&home, &state).await.into_string()).into_response(),
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// Only the gauges section is returned to htmx, retaining its refresh attributes after replacement.
+async fn gauges_fragment(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => ResponseHtml(crate::gauges::block(&home, &state).await.into_string()).into_response(),
         Err(error) => unavailable(&error),
     }
 }

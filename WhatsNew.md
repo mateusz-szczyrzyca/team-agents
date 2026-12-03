@@ -9,6 +9,13 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.129.0 — 03.12.2026 — PR #544
+
+### New features
+- [agent-web] The start page shows five gauges above Current teams — Rounds, Teams, Tasks, Models and Worktrees: each
+  is a small speedometer with the number of its menu badge against a scale (for example `2 of 7` tasks of the open
+  teams), links to its page and refreshes live.
+
 ## agent-web 0.128.0 — 03.12.2026 — PR #539
 
 ### New features
