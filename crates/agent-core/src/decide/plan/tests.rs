@@ -820,7 +820,7 @@ fn a_step_restored_to_its_first_title_after_a_send_back_is_not_renamed() {
 
 /// A title no earlier version had for that ID is renamed and reported as a lost step.
 ///
-/// v1: 1.1 Find it → now: 1.1 Something else → LostStep [1.1]
+/// v1: 1.1 Find it → now: 1.1 Something else → `LostStep` [1.1]
 #[test]
 fn a_title_no_earlier_version_had_is_renamed() {
     let end = ended(RunOutcome::Done);
