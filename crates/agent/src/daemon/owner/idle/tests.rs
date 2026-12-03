@@ -599,3 +599,182 @@ async fn persisted_idle_refusal_does_not_prevent_removal_after_restart() {
     assert_eq!(daemon.notifications().len(), 2);
     assert_eq!(daemon.notifications()[0], notices[0]);
 }
+
+/// A state of `count` solo idle teams of one member each: team `n` was created `count - 1 - n` seconds after the
+/// daemon's start, so the highest-numbered team is the idlest and the state's insertion order is not the idle order.
+fn idle_solo_teams(count: u32) -> agent_core::state::State {
+    use agent_core::state::{Crew, Member, MergeMode, State, TaskListText, Team};
+    let mut state = State::new();
+    for n in 0..count {
+        let crew = Crew::solo(Member::new(task(n + 1), crate::fixtures::normal("claude-1"))).unwrap();
+        let team = Team::new(
+            team_id(n),
+            repo(),
+            at(count - 1 - n),
+            MergeMode::Autopilot,
+            TaskListText::new(crate::fixtures::LIST.to_owned()).unwrap(),
+            crew,
+        );
+        state.insert_team(team).unwrap();
+    }
+    // A queued member holds its team; end the initial work so the teams are idle rather than waiting to start.
+    for n in 1..=count {
+        if let Some((_, mut member)) = state.find_task_mut(&task(n)) {
+            member.transition(TaskStatus::Running).unwrap();
+            member.transition(TaskStatus::Waiting).unwrap();
+        }
+    }
+    state
+}
+
+/// A plain worktree directory for task `n` of [`idle_solo_teams`], without a Git repository.
+fn idle_worktree(daemon: &Daemon, n: u32) {
+    let path = daemon.home.worktree_dir(&repo(), &task(n));
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("draft.txt"), "work").unwrap();
+}
+
+#[tokio::test]
+async fn one_scan_removes_at_most_three_teams_idlest_first() {
+    let daemon = Daemon::new(&idle_solo_teams(8), None);
+    for n in 1..=8 {
+        idle_worktree(&daemon, n);
+    }
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7300));
+
+    owner.check_idle_teams().await.unwrap();
+    let remaining: Vec<_> = owner.parts.state.teams().iter().map(|team| team.id().clone()).collect();
+    assert_eq!(
+        remaining,
+        [0u32, 1, 2, 3, 4].into_iter().map(team_id).collect::<Vec<_>>()
+    );
+    for removed in [7u32, 6, 5] {
+        assert!(
+            !daemon.home.worktree_dir(&repo(), &task(removed + 1)).exists(),
+            "team {removed} is gone"
+        );
+    }
+    assert_eq!(daemon.notifications().len(), 3);
+
+    owner.check_idle_teams().await.unwrap();
+    let remaining: Vec<_> = owner.parts.state.teams().iter().map(|team| team.id().clone()).collect();
+    assert_eq!(remaining, [0u32, 1].into_iter().map(team_id).collect::<Vec<_>>());
+    for removed in [4u32, 3, 2] {
+        assert!(
+            !daemon.home.worktree_dir(&repo(), &task(removed + 1)).exists(),
+            "team {removed} is gone"
+        );
+    }
+    assert_eq!(daemon.notifications().len(), 6);
+
+    owner.check_idle_teams().await.unwrap();
+    assert_eq!(owner.parts.state.teams().len(), 0);
+    for removed in [1u32, 0] {
+        assert!(
+            !daemon.home.worktree_dir(&repo(), &task(removed + 1)).exists(),
+            "team {removed} is gone"
+        );
+    }
+    assert_eq!(daemon.state().teams().len(), 0);
+    assert_eq!(daemon.notifications().len(), 8);
+}
+
+#[tokio::test]
+async fn two_due_teams_are_both_removed_in_one_scan() {
+    let daemon = Daemon::new(&idle_solo_teams(2), None);
+    for n in 1..=2 {
+        idle_worktree(&daemon, n);
+    }
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7300));
+
+    owner.check_idle_teams().await.unwrap();
+
+    assert_eq!(owner.parts.state.teams().len(), 0);
+    assert_eq!(daemon.notifications().len(), 2);
+}
+
+#[tokio::test]
+async fn a_refused_removal_counts_against_the_scan_cap() {
+    // The idlest team (team 3, task 4) has no worktree on disk, so its removal is refused. The refusal still counts
+    // as one of the three attempts, so the newest of the four due teams waits for the next scan.
+    let daemon = Daemon::new(&idle_solo_teams(4), None);
+    for n in 1..=3 {
+        idle_worktree(&daemon, n);
+    }
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7300));
+
+    owner.check_idle_teams().await.unwrap();
+    let remaining: Vec<_> = owner.parts.state.teams().iter().map(|team| team.id().clone()).collect();
+    assert_eq!(remaining, [0u32, 3].into_iter().map(team_id).collect::<Vec<_>>());
+    assert!(daemon.home.worktree_dir(&repo(), &task(1)).exists());
+    assert!(!daemon.home.worktree_dir(&repo(), &task(2)).exists());
+    assert!(!daemon.home.worktree_dir(&repo(), &task(3)).exists());
+    assert_eq!(daemon.notifications().len(), 3);
+
+    // The refused idlest team is not retried within the minute, so the next scan reaches the team the cap left.
+    owner.check_idle_teams().await.unwrap();
+    assert_eq!(owner.parts.state.teams().len(), 1);
+    assert!(owner.parts.state.team(&team_id(3)).is_some());
+    assert!(!daemon.home.worktree_dir(&repo(), &task(1)).exists());
+    assert_eq!(daemon.notifications().len(), 4);
+}
+
+#[tokio::test]
+async fn every_team_is_observed_even_when_the_cap_defers_its_removal() {
+    let daemon = Daemon::new(&idle_solo_teams(8), None);
+    for n in 1..=8 {
+        idle_worktree(&daemon, n);
+    }
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7300));
+
+    // The teams start unobserved; the scan observes all eight although it removes only the three idlest.
+    assert!(owner.parts.state.teams().iter().all(|team| team.idle_watch().is_none()));
+    owner.check_idle_teams().await.unwrap();
+
+    for n in 0..5u32 {
+        let watched = owner
+            .parts
+            .state
+            .team(&team_id(n))
+            .and_then(agent_core::state::Team::idle_watch);
+        assert!(watched.is_some(), "team {n} was observed in this scan");
+    }
+    // The observation of a deferred team is persisted, not only held in memory.
+    let saved = daemon.state();
+    let persisted = saved.team(&team_id(0)).and_then(agent_core::state::Team::idle_watch);
+    assert!(persisted.is_some(), "team 0's observation was saved");
+}
+
+#[tokio::test]
+async fn each_removed_team_gets_exactly_one_notice_naming_it() {
+    let daemon = Daemon::new(&idle_solo_teams(8), None);
+    for n in 1..=8 {
+        idle_worktree(&daemon, n);
+    }
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7300));
+
+    // Each scan removes the three idlest due teams then the rest; every removal writes one notice naming its team.
+    let mut removed: Vec<u32> = Vec::new();
+    for batch in [vec![7u32, 6, 5], vec![4, 3, 2], vec![1, 0]] {
+        owner.check_idle_teams().await.unwrap();
+        removed.extend(batch);
+        let notices = daemon.notifications();
+        assert_eq!(notices.len(), removed.len());
+        for n in 0..8u32 {
+            let id = team_id(n).to_string();
+            let named = notices.iter().filter(|text| text.contains(&id)).count();
+            if removed.contains(&n) {
+                assert_eq!(named, 1, "team {n} has exactly one notice");
+            } else {
+                assert_eq!(named, 0, "team {n} has no notice before its removal");
+            }
+        }
+    }
+    assert_eq!(owner.parts.state.teams().len(), 0);
+    assert_eq!(daemon.notifications().len(), 8);
+}
