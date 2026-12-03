@@ -518,11 +518,15 @@ cannot be read is said above the rows, with a short reason and without its path;
 are still listed, without the agents of the accounts and without `hold_at`, and a paused task says that its account
 is not known.
 
-Below the current pauses, `Current shifts` lists each lead task of an open team (a coordinator or a solo task) with
-the time it has worked and its limit, as `agent status` prints them: `shift: 1h55m of 2h worked`. Within the last
-ten minutes of the limit the row also says `planned: hands over at <time> to <agent>`, the agent the daemon would
-pick at that moment, or `planned: no free agent`; past the limit it says `due now`. The section refreshes on
-`sse:tick`, and says `Shifts are off (lead_shift_minutes = 0).` when the limit is 0. It reads the same
+Below the current pauses, `Current shifts` lists each lead task of an open team (a coordinator or a solo task) that is
+not done, stopped or failed, with the time it has worked and its limit — the numbers `agent status` prints after
+`shift:` —, for example `1h55m of 2h worked`. Within the last ten minutes of the limit the row also says
+`planned: hands over at <time> to <agent>`: the moment the limit is reached if the lead works on without a break, and
+the agent the daemon would pick then, skipping the agents whose account is paused or held. It says
+`planned: no free agent` when every other agent is busy, paused or held, and `no agent chosen yet` when the daemon
+would not hand the task over: the lead's round has no pull request yet, or the lead is paused. At or past the limit
+the row says `due now, hands over to <agent>`, `due now, no free agent` or `due now, no agent chosen yet`. The section
+refreshes on `sse:tick`, and says `Shifts are off (lead_shift_minutes = 0).` when the limit is 0. It reads the same
 configuration and state as the other blocks: no daemon socket or file lock is used.
 
 Below the shifts, the start page lists the current model actions: one row per running run, with its team, round,
