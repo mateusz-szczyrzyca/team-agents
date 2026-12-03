@@ -9,11 +9,9 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-web 0.125.0 — 03.12.2026 — PR #534
+## agent-web 0.126.0 — 03.12.2026 — PR #537
 
 ### New features
-- [agent-web] The start page lists the lead shifts going on: each lead task with the time it has worked of its limit, the same numbers `agent status` shows, for example `1h55m of 2h worked`. Shifts are off with `lead_shift_minutes = 0`, and the section says so.
-- [agent-web] Within the last ten minutes of a shift the start page says `planned: hands over at <time> to <agent>` with the agent the daemon would pick, `planned: no free agent`, or `no agent chosen yet` while the lead's round has no pull request; once the limit is reached it says `due now`.
 - [agent-web] Every dashboard POST requires an allowed Tailscale login and an Origin matching the request Host. Allowed requests to `POST /answer/<task>/<number>` return `501 not implemented` until answering is added. Pages remain open for reading and show `signed in as <login>` for allowed accounts.
 - [agent-web] The navigation menu shows round blue count badges next to Teams (open teams with a running task), Tasks (running tasks of open teams, workers included), Rounds (open rounds of open teams), Models (distinct running agents), Worktrees (worktrees of running tasks) and Instances (answering hosts). Zero badges stay hidden, the badges stay visible on the icons when the menu is folded, and the Questions badge stays red.
 
@@ -22,6 +20,12 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Configuration
 - [agent-web] changed: `[web] allowed_logins` (default `[]`) — the logins that may answer questions on the dashboard; an empty list turns answering off.
+
+## agent-web 0.125.0 — 03.12.2026 — PR #534
+
+### New features
+- [agent-web] The start page lists the lead shifts going on: each lead task with the time it has worked of its limit, the same numbers `agent status` shows, for example `1h55m of 2h worked`. Shifts are off with `lead_shift_minutes = 0`, and the section says so.
+- [agent-web] Within the last ten minutes of a shift the start page says `planned: hands over at <time> to <agent>` with the agent the daemon would pick, `planned: no free agent`, or `no agent chosen yet` while the lead's round has no pull request; once the limit is reached it says `due now`.
 
 ## agent-web 0.124.0 — 02.12.2026 — PR #533
 
