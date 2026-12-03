@@ -1,5 +1,5 @@
 //! The questions page `/questions` and its menu badge: the questions files of the teams, unanswered ones first.
-//! Read-only; the text of a file goes through the escaping builder of this crate.
+//! Parsed unanswered files offer answer forms; source text goes through the escaping builder.
 
 use std::cmp::Reverse;
 use std::num::NonZeroU32;
@@ -144,7 +144,31 @@ fn render_row(html: &mut Html, row: &Row, zone: Zone, now: Option<Timestamp>) {
         .raw(" · ")
         .text(status)
         .raw("</p>");
-    let open = if row.answered { "<details>" } else { "<details open>" };
+    let parsed = row.text.as_deref().map(QuestionsFile::parse);
+    let form = match parsed {
+        Some(Ok(ref file)) if !row.answered => {
+            html.trusted(&crate::answer_form::render(
+                row.task.as_str(),
+                row.number,
+                file,
+                None,
+                None,
+            ));
+            true
+        }
+        Some(Err(_)) if !row.answered => {
+            html.raw("<p>")
+                .text(&format!("Answer it with agent answer {}.", row.task))
+                .raw("</p>");
+            false
+        }
+        Some(Ok(_)) | Some(Err(_)) | None => false,
+    };
+    let open = if row.answered || form {
+        "<details>"
+    } else {
+        "<details open>"
+    };
     html.raw(open).raw("<summary>").text("Questions file").raw("</summary>");
     match &row.text {
         Some(text) => {
