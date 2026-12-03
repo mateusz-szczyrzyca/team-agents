@@ -865,6 +865,11 @@ async fn an_answer_for_a_share_given_to_another_member_is_ignored() {
     .await;
     rig.prompt(&holder, 2).await;
     rig.status_is(&holder, TaskStatus::Waiting).await;
+    // The chat goes out before the daemon saves the state that records the answer: the state is waited for, not read at once.
+    rig.state_where("share 1.1#1 to be answered", |state| {
+        matches!(rig_share(state, "1.1#1"), Some(ShareState::Answered { .. }))
+    })
+    .await;
     let passed: Vec<_> = rig_chats(&rig)
         .into_iter()
         .filter(|(_, text)| text.contains("Answer of 1.1#1."))
