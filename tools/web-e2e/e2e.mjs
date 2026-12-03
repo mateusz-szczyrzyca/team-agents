@@ -178,6 +178,14 @@ async function main() {
             for (const path of links) if (!pages.has(path)) { pages.add(path); queue.push(path); }
             assert(pages.size <= 100, 'crawler exceeded 100 pages');
         }
+        await check('favicon', async () => {
+            await navigate('/');
+            const status = await evaluate(`(async () => {
+                const link = document.querySelector('link[rel="icon"]');
+                return link ? (await fetch(link.href)).status : null;
+            })()`);
+            assert(status === 200, `favicon returned ${status}`);
+        });
         for (const [name, width, height, touch] of [
             ['phone-portrait', 390, 844, true], ['phone-landscape', 844, 390, true], ['desktop', 1280, 800, false],
         ]) {
