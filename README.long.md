@@ -1226,9 +1226,13 @@ The byte count covers successfully deleted directories; cleanup failures are lis
 causes. Removal saves the new state before deleting local files; a failed state save preserves those files and
 the live team, although a pull request already closed stays closed.
 
-**Current limitations:** removal requires a surviving worktree to locate a Git repository. If none remains,
-it refuses without deleting state or files and names the known local branches: keep one worktree, or bundle and
-delete the branches by hand.
+Removal reaches the team's Git repository through one of its own worktrees or, when the cleanup after a merge has
+taken them all, through any other worktree of the same repository under `worktrees/<repo>/`: every worktree shares
+the repository's branches, so the team's branches are bundled and deleted as usual, and a team whose branches are
+gone too is removed without a bundle.
+
+**Current limitations:** when no worktree of the repository is left at all, removal refuses without deleting state
+or files and names the known local branches: keep one worktree, or bundle and delete the branches by hand.
 The command marks the team done on the bus, but **the bus itself is neither read for wake-ups nor cleaned**.
 The output reports known reservations with their paths and each removed task's persisted wake-up budget
 (task, message number, count and state-file path). Bus unread messages and reservations remain; reservations

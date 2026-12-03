@@ -16,6 +16,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent-web] The questions list refreshes by itself when the state changes; a form you are filling in keeps your choices and text until its file is answered.
 - [agent-web] When an answer cannot be sent (nothing chosen for a question, the file already answered, the daemon not running, a login that may not answer), the reason appears in the form above the button.
 
+## agent 0.213.0 — 03.12.2026 — PR #540
+
+### Bug fixes
+- [agent] `agent remove` and the removal of idle teams no longer refuse a finished team whose worktrees the cleanup after a merge has already deleted ("no worktree survives to reach its local branches"): its branches are reached through another worktree of the same repository, bundled when unmerged and deleted, and the team leaves `agent status` and the dashboard.
+
 ## agent-web 0.127.0 — 03.12.2026 — PR #538
 
 ### Enhancements
