@@ -320,3 +320,238 @@ async fn a_stop_of_the_human_still_starts_the_clock_of_the_round_again() {
         })
     );
 }
+
+/// A member's round opened at zero, with its first run ended at `ended_at`.
+fn ended_member_round(ended_at: u32, end: RunEnd) -> State {
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, investigator("inv-opus")),
+        members: vec![member(2, normal("claude-1"))],
+        workers: vec![],
+    })
+    .unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new("Brief.\n\n1. Feature\n[ ] 1.1 Item\n".into()).unwrap(),
+        crew,
+    );
+    team.open_round(round(), Some(item()), at(0)).unwrap();
+    team.advance_item(item(), in_progress("claude-1")).unwrap();
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    resume_member_round(&mut state, 2, 0);
+    let (_, mut found) = state.find_task_mut(&task(2)).unwrap();
+    found.end_run(at(ended_at), end).unwrap();
+    state
+}
+
+/// Starts the member's next run for the same round at a specified second.
+fn resume_member_round(state: &mut State, id: u32, started_at: u32) {
+    state
+        .begin_run(
+            &task(2),
+            NewRun {
+                id: run(id),
+                at: at(started_at),
+                session: None,
+                rounds: vec![round()],
+            },
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_done_gap_until_a_bus_wake_does_not_count_toward_the_round_limit() {
+    use agent_core::decide::round_limit::HumanWait;
+    use agent_core::status::RunOutcome;
+
+    let mut state = ended_member_round(
+        49 * 60,
+        RunEnd::Reported {
+            outcome: RunOutcome::Done,
+        },
+    );
+    resume_member_round(&mut state, 4, 121 * 60);
+
+    let timed = timed_round(&state, &task(2)).unwrap();
+    assert_eq!(
+        timed.waits,
+        vec![HumanWait {
+            asked_at: at(49 * 60),
+            answered_at: Some(at(121 * 60))
+        }]
+    );
+    assert_eq!(cut_of(&state, 122).await, None);
+}
+
+#[tokio::test]
+async fn a_stopped_commit_cut_adds_no_done_wait_and_remains_overdue() {
+    let mut state = ended_member_round(49 * 60, RunEnd::Stopped);
+    state.record_commit_cut(task(2), run(2));
+    resume_member_round(&mut state, 4, 121 * 60);
+
+    assert_eq!(timed_round(&state, &task(2)).unwrap().waits, vec![]);
+    assert_eq!(
+        cut_of(&state, 122).await,
+        Some(OverdueCut {
+            round: round(),
+            item: item(),
+            minutes: 122,
+            limit: 120
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_done_send_back_leaves_only_the_five_second_gap_out_of_the_clock() {
+    use agent_core::decide::round_limit::HumanWait;
+    use agent_core::status::RunOutcome;
+
+    let mut state = ended_member_round(
+        10 * 60,
+        RunEnd::Reported {
+            outcome: RunOutcome::Done,
+        },
+    );
+    resume_member_round(&mut state, 4, 10 * 60 + 5);
+
+    assert_eq!(
+        timed_round(&state, &task(2)).unwrap().waits,
+        vec![HumanWait {
+            asked_at: at(10 * 60),
+            answered_at: Some(at(10 * 60 + 5))
+        }]
+    );
+    assert_eq!(
+        cut_of(&state, 125).await,
+        Some(OverdueCut {
+            round: round(),
+            item: item(),
+            minutes: 124,
+            limit: 120
+        })
+    );
+}
+
+#[tokio::test]
+async fn overlapping_human_and_done_waits_are_subtracted_once() {
+    use agent_core::state::{AnsweredVia, Question};
+    use agent_core::status::RunOutcome;
+    use std::num::NonZeroU32;
+
+    let mut state = ended_member_round(
+        50 * 60,
+        RunEnd::Reported {
+            outcome: RunOutcome::Done,
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (_, mut found) = state.find_task_mut(&task(2)).unwrap();
+        let number = NonZeroU32::new(1).unwrap();
+        found
+            .ask_question(Question::new(
+                number,
+                dir.path().join("questions-1.md").to_str().unwrap().parse().unwrap(),
+                at(30 * 60),
+            ))
+            .unwrap();
+        found
+            .answer_question(number, at(60 * 60), AnsweredVia::Command)
+            .unwrap();
+    }
+    resume_member_round(&mut state, 4, 90 * 60);
+
+    // The union is 30..90 minutes: 60 minutes excluded, not 70.
+    assert_eq!(cut_of(&state, 179).await, None);
+    assert_eq!(
+        cut_of(&state, 180).await,
+        Some(OverdueCut {
+            round: round(),
+            item: item(),
+            minutes: 120,
+            limit: 120
+        })
+    );
+}
+
+#[test]
+fn every_done_run_has_its_own_wait_until_the_next_run() {
+    use agent_core::decide::round_limit::HumanWait;
+    use agent_core::status::RunOutcome;
+
+    let mut state = ended_member_round(
+        600,
+        RunEnd::Reported {
+            outcome: RunOutcome::Done,
+        },
+    );
+    resume_member_round(&mut state, 4, 900);
+    {
+        let (_, mut found) = state.find_task_mut(&task(2)).unwrap();
+        found
+            .end_run(
+                at(1200),
+                RunEnd::Reported {
+                    outcome: RunOutcome::Done,
+                },
+            )
+            .unwrap();
+    }
+    resume_member_round(&mut state, 5, 1800);
+
+    assert_eq!(
+        timed_round(&state, &task(2)).unwrap().waits,
+        vec![
+            HumanWait {
+                asked_at: at(600),
+                answered_at: Some(at(900))
+            },
+            HumanWait {
+                asked_at: at(1200),
+                answered_at: Some(at(1800))
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_final_done_run_has_an_open_publication_wait() {
+    use agent_core::decide::round_limit::HumanWait;
+    use agent_core::status::RunOutcome;
+
+    let state = ended_member_round(
+        600,
+        RunEnd::Reported {
+            outcome: RunOutcome::Done,
+        },
+    );
+    let found = state.find_task(&task(2)).unwrap();
+
+    assert_eq!(
+        super::done_waits(found.member.runs()),
+        vec![HumanWait {
+            asked_at: at(600),
+            answered_at: None
+        }]
+    );
+}
+
+#[test]
+fn reports_other_than_done_add_no_publication_wait() {
+    use agent_core::status::RunOutcome;
+
+    for outcome in [
+        RunOutcome::Questions,
+        RunOutcome::Failed,
+        RunOutcome::Sleeping,
+        RunOutcome::Excluded,
+    ] {
+        let mut state = ended_member_round(600, RunEnd::Reported { outcome });
+        resume_member_round(&mut state, 4, 900);
+
+        assert_eq!(timed_round(&state, &task(2)).unwrap().waits, vec![], "{outcome:?}");
+    }
+}
