@@ -167,7 +167,6 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::ControlUsed, "control_used", LogLevel::Info),
         (LogEvent::SerenaReminded, "serena_reminded", LogLevel::Info),
         (LogEvent::ChecksDecided, "checks_decided", LogLevel::Info),
-        (LogEvent::PlanCheckLockBusy, "plan_check_lock_busy", LogLevel::Info),
         (LogEvent::ReviewsRequested, "reviews_requested", LogLevel::Info),
         (LogEvent::ReviewReportLate, "review_report_late", LogLevel::Info),
         (LogEvent::NotificationSent, "notification_sent", LogLevel::Info),

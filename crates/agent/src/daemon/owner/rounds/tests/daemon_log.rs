@@ -966,7 +966,6 @@ fn emit_the_names_of_the_daemon_causes(daemon: &Daemon) {
         LogEvent::QuestionsAnswered,
         LogEvent::ControlUsed,
         LogEvent::ChecksDecided,
-        LogEvent::PlanCheckLockBusy,
         LogEvent::ReviewsRequested,
         LogEvent::ReviewReportLate,
         LogEvent::NotificationSent,
@@ -1531,7 +1530,6 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_shift_no_free_agent(&mut observed).await;
     super::solo_split_tests::record_split_refused_solo(&mut observed).await;
     super::plan_told_tests::record_plan_unreadable_told(&mut observed).await;
-    crate::daemon::owner::plan::tests::record_plan_check_lock_busy(&mut observed).await;
     record_gate_plan_unreadable(&mut observed).await;
     super::itemless_work_tests::record_itemless_work_unpublished(&mut observed).await;
     crate::daemon::owner::shift::bus_tests::record_members_traded(&mut observed).await;
