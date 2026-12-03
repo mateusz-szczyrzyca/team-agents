@@ -448,6 +448,17 @@ pub(crate) fn github_links(disk: &[Checkout]) -> Links {
     links
 }
 
+/// The comparison of the worktree at `path` on `branch` with `main` on GitHub, when origin is on GitHub and has
+/// the branch; `None` otherwise, or when git cannot answer.
+pub(crate) fn link_for(path: &Path, branch: &str) -> Option<String> {
+    let (slug, pushed) = origin_branches(path)?;
+    if pushed.contains(branch) {
+        Some(compare_url(&slug, branch))
+    } else {
+        None
+    }
+}
+
 /// The GitHub repository of the origin of the checkout at `path` and the branches origin has, as the checkout last
 /// fetched them; `None` when the origin is not on GitHub or git cannot answer.
 fn origin_branches(path: &Path) -> Option<(agent_runtime::github::RepoSlug, BTreeSet<String>)> {
