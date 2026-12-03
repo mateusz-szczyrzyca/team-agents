@@ -335,3 +335,54 @@ fn a_count_too_large_for_the_arc_still_fills_it() {
         assert_eq!(arc_path(fraction(value, scale)), expected, "{value} of {scale:?}");
     }
 }
+
+/// One open solo team with a running member and a stopped reviewer: the reviewer is a task of the open team but not
+/// a running one.
+const OPEN_TEAM_WITH_REVIEWER_FIXTURE: &str = r#"{
+            "schema_version": 12,
+            "teams": [
+                {
+                    "id": "team-20261202-110000-revw",
+                    "repo": "toy",
+                    "created_at": "2026-12-02T11:00:00Z",
+                    "merge": "autopilot",
+                    "task_list": "1. Review\n[ ] 1.1 Solo\n    Run.\n",
+                    "items": [
+                        {"id": "1.1", "phase": {"phase": "in_progress", "assignee": "ann-claude-1", "branch": "agents/ann-claude-1/solo"}}
+                    ],
+                    "rounds": [
+                        {"id": "round-20261202-110100-r005", "item": "1.1", "opened_at": "2026-12-02T11:01:00Z", "state": {"status": "open"}}
+                    ],
+                    "reviewers": [
+                        {
+                            "task": "task-20261202-110009-rev2",
+                            "agent": {"tier": "investigator", "name": "rev-agent-2"},
+                            "status": "stopped",
+                            "lead_worked_secs": 0,
+                            "runs": [],
+                            "questions": []
+                        }
+                    ],
+                    "crew": {
+                        "kind": "solo",
+                        "member": {
+                            "task": "task-20261202-110001-s003",
+                            "agent": {"tier": "normal", "name": "ann-claude-1"},
+                            "status": "running",
+                            "lead_worked_secs": 0,
+                            "runs": [],
+                            "questions": []
+                        }
+                    }
+                }
+            ]
+        }"#;
+
+#[test]
+fn a_stopped_reviewer_of_an_open_team_raises_the_tasks_scale_but_not_its_value() {
+    let state = state_from(OPEN_TEAM_WITH_REVIEWER_FIXTURE);
+
+    let gauges = gauges(&state, Scale::Known(5));
+
+    assert_eq!(gauges.get(2), Some(&known(GaugePage::Tasks, 1, 2)));
+}
