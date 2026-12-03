@@ -24,6 +24,7 @@ use crate::models;
 use crate::rounds::story::{StoryError, story_of};
 use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_page_linked};
 use crate::state_view::read_state;
+use crate::task_log::{self, TaskLogs};
 use crate::tasks;
 use crate::teams;
 use crate::worktrees;
@@ -195,6 +196,20 @@ pub fn router_with_home(home: Home) -> Router {
     router_for(home, machine_zone())
 }
 
+/// Builds the dashboard routes of [`router_with_home`] with `program` as the `agent` that the task logs run. Tests
+/// give a fake program here; the dashboard uses the `agent` next to its own binary.
+pub fn router_with_log_program(home: Home, program: std::path::PathBuf) -> Router {
+    let hub = Arc::new(crate::live::Hub::start(&home));
+    router_with_logs(
+        home,
+        machine_zone(),
+        Arc::new(crate::instances::Readings::default()),
+        hub,
+        Vec::new(),
+        TaskLogs::new(program),
+    )
+}
+
 /// Builds the dashboard routes that read the state of `home` and show the models' times in `zone`. The dashboard never
 /// writes to it: the answer route sends the verdicts to the daemon's socket, and the daemon writes them.
 pub fn router_for(home: Home, zone: Zone) -> Router {
@@ -218,13 +233,33 @@ fn router_with_hub(
     router_with_auth(home, zone, host, hub, Vec::new())
 }
 
-/// Builds the routes of [`router_with_hub`] with the given allowed Tailscale logins for POST requests.
+/// Builds the routes of [`router_with_hub`] with the given allowed Tailscale logins for POST requests, and the task logs
+/// started by the `agent` of this binary.
 fn router_with_auth(
     home: Home,
     zone: Zone,
     host: Arc<crate::instances::Readings>,
     hub: Arc<crate::live::Hub>,
     allowed: Vec<TailscaleLogin>,
+) -> Router {
+    router_with_logs(
+        home,
+        zone,
+        host,
+        hub,
+        allowed,
+        TaskLogs::new(task_log::default_program()),
+    )
+}
+
+/// Builds the routes of [`router_with_auth`] with the task logs started by `logs`.
+fn router_with_logs(
+    home: Home,
+    zone: Zone,
+    host: Arc<crate::instances::Readings>,
+    hub: Arc<crate::live::Hub>,
+    allowed: Vec<TailscaleLogin>,
+    logs: TaskLogs,
 ) -> Router {
     // The CPU sampler starts with the router when a runtime is running; otherwise the first request to the page
     // starts it.
@@ -282,6 +317,10 @@ fn router_with_auth(
             get(move |State(home): State<Home>, Path(id): Path<String>, RawQuery(query): RawQuery| {
                 task_route(home, Arc::clone(&task_sizes), id, query)
             }),
+        )
+        .route(
+            "/task/{id}/log",
+            get(move |State(home): State<Home>, Path(id): Path<String>| task_log_route(home, logs.clone(), id)),
         )
         .route(
             "/worktrees",
@@ -585,6 +624,21 @@ async fn task_route(home: Home, sizes: Arc<worktrees::SizeCache>, id: String, qu
         }),
         None => not_found(),
     }
+}
+
+/// `GET /task/<id>/log`: the log of a task the state has, followed as events; 404 for any other ID.
+async fn task_log_route(home: Home, logs: TaskLogs, id: String) -> Response {
+    let Ok(id) = TaskId::from_str(&id) else {
+        return not_found();
+    };
+    let state = match read_state(&home).await {
+        Ok(state) => state,
+        Err(error) => return unavailable(&error),
+    };
+    if state.find_task(&id).is_none() {
+        return not_found();
+    }
+    task_log::stream(&home, &logs, &id)
 }
 
 /// Why a query string of a task page is refused.
