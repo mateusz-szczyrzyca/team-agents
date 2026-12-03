@@ -511,7 +511,7 @@ impl Owner {
             },
             Some(ItemPhase::InProgress { assignee, .. })
                 if assignee.as_str() != lead.agent().name()
-                    && member_done(team, &assignee)
+                    && member_done(team, assignee)
                     && let Some(pr) = lead_branch_pr(team, lead) =>
             {
                 // The member finished while a pull request of the lead's branch was open: the round waits for that
