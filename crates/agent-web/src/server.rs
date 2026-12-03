@@ -535,7 +535,15 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
         Err(error) => return unavailable(&error),
     };
     let plan = crate::current_teams::task_plan(&home, found.team, &id).await;
-    match tasks::task_markup(&state, &id, machine_zone(), page_clock(), &history, plan.as_ref()) {
+    match tasks::task_markup(
+        &state,
+        &id,
+        machine_zone(),
+        page_clock(),
+        &history,
+        plan.as_ref(),
+        None,
+    ) {
         Some(body) => page_response(StatusCode::OK, &counts, |html| {
             html.trusted(&body);
         }),
