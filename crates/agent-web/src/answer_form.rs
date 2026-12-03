@@ -22,7 +22,9 @@ pub(crate) fn option(line: &str) -> Option<(char, &str)> {
 
 /// The leading option in the recommendation, when there is one.
 pub(crate) fn recommended(entry: &Entry) -> Option<char> {
-    entry.recommendation().and_then(option).map(|(letter, _)| letter)
+    let mut chars = entry.recommendation()?.chars();
+    let letter = chars.next()?;
+    (letter.is_ascii_lowercase() && chars.next()? == ')').then_some(letter)
 }
 
 /// A form for a parsed file; absent fields choose the recommendation, present fields retain the submission.
