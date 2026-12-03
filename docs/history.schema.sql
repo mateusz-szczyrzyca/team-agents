@@ -1,4 +1,4 @@
-PRAGMA user_version = 50;
+PRAGMA user_version = 51;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -359,7 +359,7 @@ CREATE TABLE daemon_logs (
         'request_refused', 'daemon_panicked', 'daemon_task_failed', 'team_not_started', 'notification_failed',
         'history_record_incomplete', 'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed',
         'run_started', 'run_ended', 'daemon_started', 'daemon_stop_requested', 'daemon_stopped', 'request_delegated',
-        'questions_answered', 'control_used', 'serena_reminded', 'checks_decided', 'reviews_requested', 'review_report_late',
+        'questions_answered', 'control_used', 'serena_reminded', 'checks_decided', 'plan_check_lock_busy', 'reviews_requested', 'review_report_late',
         'notification_sent', 'questions_file_opened', 'build_directory_removed', 'decision_taken',
         'outside_call_completed', 'peer_gone', 'github_step_waiting', 'github_step_resumed', 'snapshot_failed', 'snapshot_large', 'delivery_closed',
         'task_handed_over', 'task_waits_for_agent', 'worker_request_damaged', 'run_no_tool_retry',
@@ -391,7 +391,7 @@ CREATE TABLE daemon_logs (
         OR (level = 'info' AND event IN (
             'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed', 'run_started', 'run_ended',
             'daemon_started', 'daemon_stop_requested', 'daemon_stopped', 'request_delegated', 'questions_answered',
-            'control_used', 'serena_reminded', 'checks_decided', 'reviews_requested', 'review_report_late', 'notification_sent',
+            'control_used', 'serena_reminded', 'checks_decided', 'plan_check_lock_busy', 'reviews_requested', 'review_report_late', 'notification_sent',
             'questions_file_opened', 'build_directory_removed', 'github_step_resumed', 'task_handed_over',
             'task_waits_for_agent', 'run_no_tool_retry', 'commit_reminded', 'commit_followed', 'context_reminded', 'commit_cut', 'worker_request_returned', 'worker_request_requeued', 'worker_wait_returned', 'worker_request_ended', 'task_agent_changed', 'task_wait_for_free_agent', 'worktree_switched', 'investigation_started', 'investigation_answered', 'investigation_requeued', 'investigation_failed', 'merge_conflict_investigated', 'findings_shown', 'shift_no_free_agent', 'publish_skipped', 'members_traded', 'share_given', 'share_reminded', 'share_dropped', 'run_outside_round'
         ))
