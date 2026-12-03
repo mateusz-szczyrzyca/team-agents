@@ -81,17 +81,17 @@ pub struct PlanScope {
 ///
 /// | before → now | result | case |
 /// |---|---|---|
-/// | [1.1] → [1.2] | true | a member's next item |
-/// | [4.1 part 1] → [4.1 part 2] | true | the next part of a split |
-/// | [1.1] → [1.1] | false | fix pass, send-back, run after an answer, new session, take-over, daemon restart |
-/// | [1.1] → [1.1, 7.1] | false | a coordinator whose rounds grow |
-/// | [1.1, 2.1] → [2.1] | false | rounds shrink |
-/// | [] → [1.1] | false | first run, or a legacy run without rounds |
-/// | [1.1] → [] | false | a run without rounds |
-/// | [no item] → [no item] | false | itemless list |
+/// | `[1.1] → [1.2]` | true | a member's next item |
+/// | `[4.1 part 1] → [4.1 part 2]` | true | the next part of a split |
+/// | `[1.1] → [1.1]` | false | fix pass, send-back, run after an answer, new session, take-over, daemon restart |
+/// | `[1.1] → [1.1, 7.1]` | false | a coordinator whose rounds grow |
+/// | `[1.1, 2.1] → [2.1]` | false | rounds shrink |
+/// | `[] → [1.1]` | false | first run, or a legacy run without rounds |
+/// | `[1.1] → []` | false | a run without rounds |
+/// | `[no item] → [no item]` | false | itemless list |
 #[must_use]
-pub fn another_item(_before: &[PlanScope], _now: &[PlanScope]) -> bool {
-    false
+pub fn another_item(before: &[PlanScope], now: &[PlanScope]) -> bool {
+    !before.is_empty() && !now.is_empty() && !before.iter().any(|scope| now.contains(scope))
 }
 
 /// What the decision looks at: the run, the role of its task, the plan it read and what the task kept.
