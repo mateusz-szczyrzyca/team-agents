@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.213.0 · agent-core 0.202.0 · agent-runtime 0.166.0 — 03.12.2026 — PR #pending
+
+### Bug fixes
+- [agent-core] A team member that starts the next item of its list no longer carries the send-backs and the release of its plan from the item before: the plan of the new item is judged afresh, so it is not sent back for the steps of the item before and a plan the human released for one item no longer goes unjudged in the next. A run for the same item, a fix pass, or a coordinator whose rounds grow keeps the count as before.
+
 ## agent 0.212.0 · agent-core 0.201.0 · agent-runtime 0.165.0 — 03.12.2026 — PR #535
 
 ### New features
