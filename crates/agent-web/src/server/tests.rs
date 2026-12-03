@@ -912,3 +912,156 @@ fn check_auth_passes_the_same_headers_with_a_host_and_a_utf8_login() {
 
     assert!(matches!(passed, Ok(())), "{passed:?}");
 }
+
+/// Installs questions inside the temporary served home; no live state is read or written.
+fn answer_fixture(server: &ServedAuth, source: &str) {
+    let root = server._directory.path();
+    let state =
+        include_str!("../../tests/fixtures/state-teams.json").replace("/home/dev/agents-test", root.to_str().unwrap());
+    std::fs::write(root.join("state.json"), state).unwrap();
+    let dir = root.join("tasks/task-20261111-193011-k3x9");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("questions-1.md"), source).unwrap();
+}
+
+/// A parsed file with two options, the second recommended.
+const ANSWER_SOURCE: &str = "## 1. Choose?\n\na) First\nb) Second\n\n**Recommended:** b) — Easier.\n\n**Verdict:**\n";
+/// The task named by the open-question fixture.
+const ANSWER_TASK: &str = "task-20261111-193011-k3x9";
+
+/// Posts encoded fields with the login and origin used by an allowed browser.
+async fn submit_answer(server: &ServedAuth, path: &str, body: &str) -> (StatusCode, String) {
+    let response = reqwest::Client::new()
+        .post(server.url(path))
+        .header("Tailscale-User-Login", "ALICE@EXAMPLE.COM")
+        .header("Origin", format!("http://{}", server.address))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(body.to_owned())
+        .send()
+        .await
+        .unwrap();
+    (response.status(), response.text().await.unwrap())
+}
+
+#[tokio::test]
+async fn answer_submissions_send_typed_verdicts_and_show_the_authenticated_login() {
+    use agent_core::protocol::{Client, Command, Frame, Reply, Request, Response as DaemonResponse};
+    use agent_core::questions::Verdict;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    for (fields, expected) in [
+        ("q1=b", "ok"),
+        ("q1=a", "a)"),
+        ("q1=a&text1=Extra+%3Csafe%3E", "a) — Extra <safe>"),
+        ("text1=Own+answer", "Own answer"),
+    ] {
+        let server = ServedAuth::start(&["alice@example.com"]).await;
+        answer_fixture(&server, ANSWER_SOURCE);
+        let listener = tokio::net::UnixListener::bind(server._directory.path().join("agent.sock")).unwrap();
+        let daemon = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut stream).read_line(&mut line).await.unwrap();
+            let request = Request::from_line(&line).unwrap();
+            let response = Frame::Response(DaemonResponse::ok(
+                request.id,
+                Reply::Applied {
+                    tasks: vec![ANSWER_TASK.parse().unwrap()],
+                },
+            ));
+            stream.write_all(response.to_line().unwrap().as_bytes()).await.unwrap();
+            request
+        });
+        let (status, body) = submit_answer(&server, &format!("/answer/{ANSWER_TASK}/1"), fields).await;
+        // Joining a failed assertion must not leave the fake daemon waiting for a request.
+        if status != StatusCode::OK {
+            daemon.abort();
+        }
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let request = daemon.await.unwrap();
+        server.finish().await;
+        assert_eq!(request.client, Client::Dashboard { login: alice() });
+        let Command::Answer(answer) = request.command else {
+            panic!("expected Answer")
+        };
+        assert_eq!(answer.task.as_str(), ANSWER_TASK);
+        assert_eq!(answer.number.get(), 1);
+        assert_eq!(answer.answers.as_slice().len(), 1);
+        let input = answer.answers.as_slice().first().unwrap();
+        assert_eq!(input.question.get(), 1);
+        assert_eq!(input.verdict, Verdict::from_text(expected).unwrap().unwrap());
+        assert!(body.starts_with("<p class=\"answered\">Answered by alice@example.com at "));
+        assert!(body.ends_with(".</p>"));
+    }
+}
+
+#[tokio::test]
+async fn answer_refusal_keeps_submitted_fields_and_escapes_the_message() {
+    use agent_core::protocol::{Failure, FailureKind, Frame, Request, Response as DaemonResponse};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    answer_fixture(&server, ANSWER_SOURCE);
+    let listener = tokio::net::UnixListener::bind(server._directory.path().join("agent.sock")).unwrap();
+    let daemon = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut stream).read_line(&mut line).await.unwrap();
+        let request = Request::from_line(&line).unwrap();
+        let response = Frame::Response(DaemonResponse::error(
+            request.id,
+            Failure {
+                kind: FailureKind::Invalid,
+                message: "Choose <again>".into(),
+            },
+        ));
+        stream.write_all(response.to_line().unwrap().as_bytes()).await.unwrap();
+    });
+    let (status, body) = submit_answer(&server, &format!("/answer/{ANSWER_TASK}/1"), "q1=a&text1=%3Cmine%3E").await;
+    if status != StatusCode::OK {
+        daemon.abort();
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    daemon.await.unwrap();
+    server.finish().await;
+    assert!(body.contains("value=\"a\" checked>"));
+    assert!(!body.contains("value=\"b\" checked>"));
+    assert!(body.contains("rows=\"3\">&lt;mine&gt;</textarea>"));
+    assert!(body.contains("<p class=\"error\">Choose &lt;again&gt;</p><button"));
+}
+
+#[tokio::test]
+async fn answer_rejects_empty_unknown_and_answered_files_without_contacting_the_daemon() {
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    answer_fixture(&server, ANSWER_SOURCE);
+    let listener = tokio::net::UnixListener::bind(server._directory.path().join("agent.sock")).unwrap();
+    let path = format!("/answer/{ANSWER_TASK}/1");
+    let (status, body) = submit_answer(&server, &path, "text1=++").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body, "question 1 has no answer");
+    let (status, _) = submit_answer(&server, &format!("/answer/{ANSWER_TASK}/99"), "q1=b").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = submit_answer(&server, "/answer/task-unknown/1", "q1=b").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    answer_fixture(&server, &format!("{ANSWER_SOURCE}\n**ANSWERED**\n"));
+    let (status, _) = submit_answer(&server, &path, "q1=b").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // Polling accept once distinguishes an unused socket from a queued request without a wall-clock sleep.
+    let mut accept = Box::pin(listener.accept());
+    assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(accept.as_mut().poll(cx).is_pending())).await);
+    server.finish().await;
+}
+
+#[tokio::test]
+async fn answer_without_a_daemon_returns_the_cli_fallback_and_bounds_the_body() {
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    answer_fixture(&server, ANSWER_SOURCE);
+    let path = format!("/answer/{ANSWER_TASK}/1");
+    let (status, body) = submit_answer(&server, &path, "q1=b").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        body,
+        format!("the daemon is not running; answer with agent answer {ANSWER_TASK}")
+    );
+    let (status, _) = submit_answer(&server, &path, &format!("text1={}", "a".repeat(65536))).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    server.finish().await;
+}
