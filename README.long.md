@@ -1187,6 +1187,12 @@ size, table counts and the oldest timestamp. A scoped `--show` selects `tasks`, 
 `changes`, `reviews`, `log` or `usage`. `[history] keep_days` removes expired closed rounds and their gate output;
 `[log] keep_days` removes old rows of no round. Both default to `0` (keep all), and open rounds always stay.
 
+The daemon records its git calls and agentbus subcommands in `history.db`'s `outside_calls` table at every log
+level: arguments, working directory, task/run scope, duration, exit code and outcome. Each output keeps its first
+`[log] call_output_bytes` bytes (default `4096`), with its full byte length. Text is redacted using configured
+secrets, and URL user information becomes `***`. Environment variables are never recorded. Calls are retained
+for `[log] calls_keep_days` days (default `14`), independently of round retention, and cleaned up daily.
+
 The text of `agent log` shows times in the zone of this machine, as `date` does, without the offset written after them (`2026-11-21 17:29:53`; a time that cannot be shown locally is written in UTC with `UTC` after it); `agent log --utc` shows
 them in UTC, as the files hold them, and `--json` is always UTC. A `--since` or `--until` without a zone is read in the
 zone of this machine.
