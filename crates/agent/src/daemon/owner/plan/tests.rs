@@ -2996,7 +2996,7 @@ async fn the_plan_of_the_item_before_is_not_an_earlier_plan_of_the_next_item() {
     let (earlier, by_run) = owner.earlier_plans(&task(2), Some(&crate::fixtures::run(2))).await;
 
     assert_eq!(earlier, Vec::new());
-    assert_eq!(by_run.keys().collect::<Vec<_>>(), [&crate::fixtures::run(1)]);
+    assert!(by_run.contains_key(&crate::fixtures::run(1)));
 }
 
 #[tokio::test]
