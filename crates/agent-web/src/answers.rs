@@ -15,6 +15,9 @@ use tokio::net::UnixStream;
 
 use crate::answer_form::{Fields, option, recommended};
 
+/// Maximum encoded form size accepted by the answer route.
+pub(crate) const MAX_FORM_BYTES: usize = 65536;
+
 /// Maximum time spent connecting to the daemon.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum time spent writing the request and receiving its answer.
@@ -91,6 +94,15 @@ pub(crate) fn verdicts(file: &QuestionsFile, fields: &Fields) -> Result<AnswerLi
     Ok(AnswerList::try_from(answers)?)
 }
 
+/// The daemon either accepted the answer or gave a user-facing refusal.
+#[derive(Debug)]
+pub(crate) enum Submission {
+    /// All verdicts were recorded by the daemon.
+    Accepted,
+    /// The form must remain editable with this message.
+    Refused(String),
+}
+
 /// The daemon socket did not produce a valid answer acknowledgement.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DaemonError {
@@ -115,11 +127,7 @@ pub(crate) enum DaemonError {
 ///
 /// # Errors
 /// [`DaemonError`] for socket, timeout, encoding or response-protocol failures.
-pub(crate) async fn send(
-    home: &Home,
-    login: TailscaleLogin,
-    answer: AnswerRequest,
-) -> Result<Result<(), String>, DaemonError> {
+pub(crate) async fn send(home: &Home, login: TailscaleLogin, answer: AnswerRequest) -> Result<Submission, DaemonError> {
     let task = answer.task.clone();
     let request = Request::new(RequestId(1), Client::Dashboard { login }, Command::Answer(answer));
     let line = request.to_line()?;
@@ -140,9 +148,9 @@ pub(crate) async fn send(
         match response.result {
             Outcome::Ok {
                 reply: Reply::Applied { tasks },
-            } if tasks.contains(&task) => Ok(Ok(())),
+            } if tasks.contains(&task) => Ok(Submission::Accepted),
             Outcome::Ok { .. } => Err(DaemonError::Unexpected),
-            Outcome::Error { error } => Ok(Err(error.message)),
+            Outcome::Error { error } => Ok(Submission::Refused(error.message)),
         }
     })
     .await?

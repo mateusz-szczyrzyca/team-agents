@@ -291,7 +291,7 @@ fn router_with_auth(
         .merge(
             Router::new()
                 .route("/answer/{task}/{number}", post(answer_route))
-                .layer(axum::extract::DefaultBodyLimit::max(65536))
+                .layer(axum::extract::DefaultBodyLimit::max(crate::answers::MAX_FORM_BYTES))
                 .with_state(answer_home),
         )
         .fallback(async || not_found())
@@ -1043,7 +1043,7 @@ async fn answer_route(
         answers,
     };
     match crate::answers::send(&home, identity, answer).await {
-        Ok(Ok(())) => {
+        Ok(crate::answers::Submission::Accepted) => {
             let mut html = Html::new();
             html.raw("<p class=\"answered\">Answered by ")
                 .text(&login)
@@ -1052,7 +1052,7 @@ async fn answer_route(
                 .raw(".</p>");
             ResponseHtml(html.finish().into_string()).into_response()
         }
-        Ok(Err(message)) => ResponseHtml(
+        Ok(crate::answers::Submission::Refused(message)) => ResponseHtml(
             crate::answer_form::render(task.as_str(), number, &file, Some(&fields), Some(&message)).into_string(),
         )
         .into_response(),

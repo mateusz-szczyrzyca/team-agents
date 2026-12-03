@@ -1,4 +1,4 @@
-//! Read-only dashboard routes and the version shown by `agent status`.
+//! Dashboard pages, daemon-backed answers and the version shown by `agent status`.
 
 #![forbid(unsafe_code)]
 

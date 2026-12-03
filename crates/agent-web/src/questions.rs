@@ -106,8 +106,7 @@ pub(crate) fn unanswered(rows: &[Row]) -> usize {
     rows.iter().filter(|row| !row.answered).count()
 }
 
-/// The questions page: one `<article>` per file, its `<details>` open for an unanswered one, with the text as
-/// preformatted text.
+/// The questions page: one article per file, forms for parsed unanswered questions and escaped source details.
 pub(crate) fn page_markup(rows: &[Row], zone: Zone, now: Option<Timestamp>) -> Markup {
     let mut html = Html::new();
     html.raw("<h1>").text("Questions").raw("</h1>");
