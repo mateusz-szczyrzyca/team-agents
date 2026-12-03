@@ -850,3 +850,61 @@ fn router_with_allowed(allowed: Vec<TailscaleLogin>) -> Router {
         // Keep the isolated home alive for all requests on this router.
         .layer(axum::Extension(Arc::new(directory)))
 }
+
+/// The allowed logins of the direct `check_auth` tests.
+fn allowed_ann() -> Vec<TailscaleLogin> {
+    vec![TailscaleLogin::from_str("ann@example.com").expect("a valid login")]
+}
+
+#[test]
+fn check_auth_refuses_an_allowed_login_without_a_host() {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        "Tailscale-User-Login",
+        axum::http::HeaderValue::from_static("ann@example.com"),
+    );
+    headers.insert(
+        axum::http::header::ORIGIN,
+        axum::http::HeaderValue::from_static("https://dash.example.com"),
+    );
+
+    let refusal = check_auth(&allowed_ann(), &headers, None);
+
+    assert!(matches!(refusal, Err(PostRefusal::WrongOrigin)), "{refusal:?}");
+}
+
+#[test]
+fn check_auth_takes_a_login_header_that_is_not_utf8_for_no_login() {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        "Tailscale-User-Login",
+        axum::http::HeaderValue::from_bytes(b"ann\xff@example.com").expect("bytes a header may hold"),
+    );
+    headers.insert(
+        axum::http::header::ORIGIN,
+        axum::http::HeaderValue::from_static("https://dash.example.com"),
+    );
+    let host = axum::http::HeaderValue::from_static("dash.example.com");
+
+    let refusal = check_auth(&allowed_ann(), &headers, Some(&host));
+
+    assert!(matches!(refusal, Err(PostRefusal::NoTailscaleLogin)), "{refusal:?}");
+}
+
+#[test]
+fn check_auth_passes_the_same_headers_with_a_host_and_a_utf8_login() {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        "Tailscale-User-Login",
+        axum::http::HeaderValue::from_static("Ann@Example.com"),
+    );
+    headers.insert(
+        axum::http::header::ORIGIN,
+        axum::http::HeaderValue::from_static("https://dash.example.com"),
+    );
+    let host = axum::http::HeaderValue::from_static("dash.example.com");
+
+    let passed = check_auth(&allowed_ann(), &headers, Some(&host));
+
+    assert!(matches!(passed, Ok(())), "{passed:?}");
+}
