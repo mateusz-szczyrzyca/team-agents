@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.214.0 — 03.12.2026 — PR #PRNUM
+
+### Bug fixes
+- [agent] A question about a merge conflict no longer stops a lead whose branch holds the approved work when `main` moved on after the lead merged it: the lead's tip is pushed and the merge is tried again while passes remain, and you are asked only when the tip is the tip that was approved itself, or its history was rewritten.
+
 ## agent-web 0.129.0 — 03.12.2026 — PR #544
 
 ### New features
