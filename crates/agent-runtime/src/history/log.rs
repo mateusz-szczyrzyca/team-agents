@@ -96,6 +96,8 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 struct LayerState {
     /// Minimum severity threshold kept by the layer.
     level: LogLevel,
+    /// Maximum bytes retained per outside-call stream.
+    call_output_bytes: u32,
     /// Clock used to timestamp events.
     clock: SharedClock,
     /// Credential redactor applied before writing to `history.db` or `stderr`.
@@ -137,6 +139,7 @@ impl HistoryLayer {
         Self {
             state: Arc::new(Mutex::new(LayerState {
                 level,
+                call_output_bytes: agent_core::config::Log::default().call_output_bytes(),
                 clock,
                 redactor,
                 history,
@@ -148,7 +151,9 @@ impl HistoryLayer {
     }
 
     /// Configures the retained size of outside-call output.
-    pub fn configure_calls(&self, _log: agent_core::config::Log) {}
+    pub fn configure_calls(&self, log: agent_core::config::Log) {
+        locked(&self.state).call_output_bytes = log.call_output_bytes();
+    }
 
     /// Creates a layer whose `history.db` handle will be attached once opened.
     #[must_use]
@@ -293,6 +298,50 @@ impl HistoryLayer {
         if let Some(history) = history {
             history.record_log(record);
         }
+    }
+
+    /// Routes call payloads only to the journal, before daemon-log filtering.
+    fn dispatch_call(&self, scope: SpanScope, visitor: &EventVisitor) {
+        let state = locked(&self.state);
+        let Some(history) = &state.history else { return };
+        let Some(Value::String(json)) = visitor.fields.get("call") else {
+            return;
+        };
+        let mut call: super::calls::Call = match serde_json::from_str(json) {
+            Ok(call) => call,
+            Err(error) => {
+                // A malformed internal event cannot be stored; never print its raw payload.
+                drop(state);
+                self.write_plain_stderr(&format!("cannot decode outside call: {error}"));
+                return;
+            }
+        };
+        let at = match Timestamp::now(&state.clock) {
+            Ok(at) => at,
+            Err(error) => {
+                drop(state);
+                self.write_plain_stderr(&format!("cannot timestamp outside call: {error}"));
+                return;
+            }
+        };
+        call.sanitize(&state.redactor, state.call_output_bytes);
+        let text = |value: &str| state.redactor.text(&super::calls::hide_user_info(value));
+        let task = scope.task.map(|task| text(task.as_str()));
+        let run = if task.is_some() {
+            scope.run.map(|run| text(run.as_str()))
+        } else {
+            None
+        };
+        let history = history.clone();
+        let record = super::calls::CallRecord {
+            at,
+            call,
+            team: scope.team.map(|team| text(team.as_str())),
+            task,
+            run,
+        };
+        drop(state);
+        history.record_call(record);
     }
 
     /// Keeps diagnostics outside the fixed event vocabulary visible on `stderr` without inventing history rows.
@@ -542,7 +591,7 @@ where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     fn enabled(&self, metadata: &Metadata<'_>, _ctx: Context<'_, S>) -> bool {
-        if metadata.is_span() {
+        if metadata.is_span() || metadata.target() == super::calls::TARGET {
             return true;
         }
         let state = locked(&self.state);
@@ -602,10 +651,6 @@ where
     }
 
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
-        let level = level_from_tracing(*event.metadata().level());
-        if !locked(&self.state).level.keeps(level) {
-            return;
-        }
         let mut scope = SpanScope::default();
         if let Some(span_scope) = ctx.event_scope(event) {
             for span in span_scope.from_root() {
@@ -617,6 +662,16 @@ where
         let mut visitor = EventVisitor::default();
         event.record(&mut visitor);
         scope.merge_from(&visitor.scope);
+        if event.metadata().target() == super::calls::TARGET {
+            self.dispatch_call(scope, &visitor);
+            return;
+        }
+        if !locked(&self.state)
+            .level
+            .keeps(level_from_tracing(*event.metadata().level()))
+        {
+            return;
+        }
 
         let Some(event_name) = visitor.event_name.clone() else {
             self.write_unrecognized_event(event.metadata(), None, &visitor);

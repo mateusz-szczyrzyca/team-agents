@@ -1618,12 +1618,16 @@ impl Git {
                 }),
                 max_bytes: self.limits.max_output_bytes,
             };
+            let process = self.command(args);
+            let attempt =
+                crate::history::calls::Attempt::new(crate::history::calls::Tool::Git, operation.to_string(), &process);
             let started = std::time::Instant::now();
             let captured = match self.deadline {
-                Some(deadline) => capture_until(self.command(args), limits, deadline).await,
-                None => capture(self.command(args), limits).await,
+                Some(deadline) => capture_until(process, limits, deadline).await,
+                None => capture(process, limits).await,
             };
             let duration = started.elapsed();
+            crate::history::calls::record(attempt, duration, &captured);
             match captured {
                 Ok(captured) => {
                     let code = match captured.exit {

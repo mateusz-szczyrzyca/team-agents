@@ -1,0 +1,270 @@
+//! Independent outside-call events and their SQLite rows; payloads never enter daemon logs.
+use crate::process::{CaptureError, Captured, ExitReport};
+use agent_core::state::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::{fmt, time::Duration};
+use tracing::{Level, Metadata};
+
+/// Private routing target, excluded from standard-error logging.
+pub(super) const TARGET: &str = "agent_runtime::calls";
+/// Callsite for events that bypass cached subscriber interest.
+static CALLSITE: tracing::callsite::DefaultCallsite = tracing::callsite::DefaultCallsite::new(&METADATA);
+/// One serialized, typed payload keeps the event's schema independent of daemon-log fields.
+static METADATA: Metadata<'static> = Metadata::new(
+    "outside_call_recorded",
+    TARGET,
+    Level::INFO,
+    Some(file!()),
+    Some(line!()),
+    Some(module_path!()),
+    tracing::field::FieldSet::new(&["call"], tracing::callsite::Identifier(&CALLSITE)),
+    tracing::metadata::Kind::EVENT,
+);
+/// The tool whose process was captured.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Tool {
+    /// A git command.
+    Git,
+    /// A bus subcommand, never the run's MCP server.
+    Agentbus,
+    /// A GitHub request.
+    Github,
+}
+impl Tool {
+    /// Stable database spelling.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Git => "git",
+            Self::Agentbus => "agentbus",
+            Self::Github => "github",
+        }
+    }
+}
+/// Whether an answer arrived and indicated success.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Outcome {
+    /// Exit zero or a successful HTTP response.
+    Ok,
+    /// A completed process or request failed.
+    Failed,
+    /// No answer arrived.
+    Error,
+}
+impl Outcome {
+    /// Stable database spelling.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Failed => "failed",
+            Self::Error => "error",
+        }
+    }
+}
+/// Wire payload. Output bytes stay bytes until the layer redacts and cuts them.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Call {
+    /// Tool category.
+    tool: Tool,
+    /// Existing operation label.
+    operation: String,
+    /// Exact arguments after the program name, with lossy OS-string conversion.
+    args: Vec<String>,
+    /// Explicit working directory; absent when inherited.
+    dir: Option<String>,
+    /// Elapsed milliseconds, saturating at SQLite's signed bound.
+    duration_ms: u64,
+    /// Exit code or status, absent for signals and failed starts.
+    code: Option<i32>,
+    /// Completion category.
+    outcome: Outcome,
+    /// Captured stdout prefix, sanitized before enqueueing.
+    stdout: Vec<u8>,
+    /// Full original stdout length, including bytes dropped by capture.
+    stdout_bytes: u64,
+    /// Captured stderr prefix, sanitized before enqueueing.
+    stderr: Vec<u8>,
+    /// Full original stderr length, including bytes dropped by capture.
+    stderr_bytes: u64,
+}
+/// A sanitized call ready for the single history writer.
+pub struct CallRecord {
+    /// Completion time from the history's injected clock.
+    pub(super) at: Timestamp,
+    /// Sanitized and bounded call payload.
+    pub(super) call: Call,
+    /// Enclosing team, redacted before storage.
+    pub(super) team: Option<String>,
+    /// Enclosing task, redacted before storage.
+    pub(super) task: Option<String>,
+    /// Enclosing run, present only with a task.
+    pub(super) run: Option<String>,
+}
+impl fmt::Debug for CallRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CallRecord")
+            .field("at", &self.at)
+            .finish_non_exhaustive()
+    }
+}
+/// A call insert failed without changing the wrapped process's result.
+#[derive(Debug, thiserror::Error)]
+pub enum CallWriteError {
+    /// SQLite refused the row or retention query.
+    #[error("cannot write outside call")]
+    Database(#[from] rusqlite::Error),
+    /// The argument list could not be encoded.
+    #[error("cannot encode outside call arguments")]
+    Json(#[from] serde_json::Error),
+    /// An original byte count exceeds SQLite's integer range.
+    #[error("outside call byte count is out of range")]
+    Number(#[from] std::num::TryFromIntError),
+}
+/// Arguments and working directory captured before process ownership passes to capture.
+pub(crate) struct Attempt {
+    /// Tool category.
+    tool: Tool,
+    /// Existing operation label.
+    operation: String,
+    /// Arguments as passed to the process, with lossy OS-string conversion.
+    args: Vec<String>,
+    /// Explicit working directory, if any.
+    dir: Option<String>,
+}
+impl Attempt {
+    /// Snapshots command metadata without environment variables or standard input.
+    pub(crate) fn new(tool: Tool, operation: String, process: &tokio::process::Command) -> Self {
+        let command = process.as_std();
+        Self {
+            tool,
+            operation,
+            args: command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect(),
+            dir: command.get_current_dir().map(|dir| dir.to_string_lossy().into_owned()),
+        }
+    }
+}
+/// Records one attempt without changing its diagnostics or result.
+pub(crate) fn record(attempt: Attempt, duration: Duration, result: &Result<Captured, CaptureError>) {
+    let (code, outcome, stdout, stderr) = match result {
+        Ok(captured) => (
+            match captured.exit {
+                ExitReport::Exited { code } => Some(code),
+                ExitReport::Signaled { .. } => None,
+            },
+            if captured.exit.succeeded() {
+                Outcome::Ok
+            } else {
+                Outcome::Failed
+            },
+            Some(&captured.stdout),
+            Some(&captured.stderr),
+        ),
+        Err(_) => (None, Outcome::Error, None, None),
+    };
+    let output = |stream: Option<&crate::process::Stream>| {
+        stream.map_or_else(
+            || (Vec::new(), 0),
+            |stream| {
+                (
+                    stream.bytes.clone(),
+                    u64::try_from(stream.bytes.len())
+                        .unwrap_or(u64::MAX)
+                        .saturating_add(stream.dropped),
+                )
+            },
+        )
+    };
+    let (stdout, stdout_bytes) = output(stdout);
+    let (stderr, stderr_bytes) = output(stderr);
+    let call = Call {
+        tool: attempt.tool,
+        operation: attempt.operation,
+        args: attempt.args,
+        dir: attempt.dir,
+        duration_ms: u64::try_from(duration.as_millis())
+            .unwrap_or(u64::MAX)
+            .min(i64::MAX.unsigned_abs()),
+        code,
+        outcome,
+        stdout,
+        stdout_bytes,
+        stderr,
+        stderr_bytes,
+    };
+    match serde_json::to_string(&call) {
+        Ok(json) => {
+            let fields = METADATA.fields();
+            for field in fields.iter() {
+                let values = [(&field, Some(&json as &dyn tracing::field::Value))];
+                tracing::Event::dispatch(&METADATA, &fields.value_set(&values));
+            }
+        }
+        Err(error) => tracing::warn!(%error, "cannot encode outside call"),
+    }
+}
+impl Call {
+    /// Redacts before cutting so a credential crossing the cut cannot leave a partial value.
+    pub(super) fn sanitize(&mut self, redactor: &super::redact::Redactor, limit: u32) {
+        let text = |value: &str| redactor.text(&hide_user_info(value));
+        self.operation = text(&self.operation);
+        self.args.iter_mut().for_each(|arg| *arg = text(arg));
+        self.dir = self.dir.as_deref().map(text);
+        for bytes in [&mut self.stdout, &mut self.stderr] {
+            let redacted = text(&String::from_utf8_lossy(bytes));
+            let prefix: Vec<u8> = redacted
+                .bytes()
+                .take(usize::try_from(limit).unwrap_or(usize::MAX))
+                .collect();
+            *bytes = String::from_utf8_lossy(&prefix).into_owned().into_bytes();
+        }
+    }
+}
+/// Hides the last `@`-delimited user-info in each URL authority, before path, query or fragment.
+pub(super) fn hide_user_info(text: &str) -> String {
+    let mut result = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("://") {
+        result.push_str(before);
+        result.push_str("://");
+        let end = after
+            .find(|c: char| matches!(c, '/' | '?' | '#' | '"' | '\'') || c.is_whitespace())
+            .unwrap_or(after.len());
+        let (authority, tail) = after.split_at(end);
+        if let Some((_, host)) = authority.rsplit_once('@') {
+            result.push_str("***@");
+            result.push_str(host);
+        } else {
+            result.push_str(authority);
+        }
+        rest = tail;
+    }
+    result.push_str(rest);
+    result
+}
+/// Writes one already sanitized record through the sole writer connection.
+pub(super) fn insert(connection: &rusqlite::Connection, record: &CallRecord) -> Result<(), CallWriteError> {
+    let call = &record.call;
+    connection.execute(
+        "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,stdout,stdout_bytes,stderr,stderr_bytes) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+        rusqlite::params![record.at.to_string(), call.tool.as_str(), call.operation, serde_json::to_string(&call.args)?, call.dir,
+            record.team, record.task, record.run, i64::try_from(call.duration_ms)?, call.code, call.outcome.as_str(),
+            String::from_utf8_lossy(&call.stdout), i64::try_from(call.stdout_bytes)?, String::from_utf8_lossy(&call.stderr), i64::try_from(call.stderr_bytes)?],
+    )?;
+    Ok(())
+}
+/// Deletes calls strictly before a normalized timestamp cutoff, independently of round ownership.
+pub(super) fn retain(connection: &rusqlite::Connection, before: Timestamp) -> Result<(), super::RetainError> {
+    connection.execute(
+        concat!(
+            "DELETE FROM outside_calls WHERE (",
+            super::codec::time_key_sql!("at"),
+            ") < ?1"
+        ),
+        [super::codec::time_key(before)],
+    )?;
+    Ok(())
+}

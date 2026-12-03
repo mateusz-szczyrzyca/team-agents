@@ -1872,12 +1872,18 @@ impl AgentBus {
                 timeout: self.timeout,
                 max_bytes: MAX_OUTPUT_BYTES,
             };
+            let attempt = crate::history::calls::Attempt::new(
+                crate::history::calls::Tool::Agentbus,
+                command.to_string(),
+                &process,
+            );
             let started = std::time::Instant::now();
             let captured = match input {
                 Some(bytes) => capture_with_input(process, limits, bytes).await,
                 None => capture(process, limits).await,
             };
             let duration = started.elapsed();
+            crate::history::calls::record(attempt, duration, &captured);
             let captured = match captured {
                 Ok(captured) => {
                     let code = match captured.exit {

@@ -23,6 +23,22 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Where records are written: the database, or whatever stands in for it where a test needs the writer to stall or
 /// fail.
 pub trait Store: Send + 'static {
+    /// Writes a sanitized outside call.
+    ///
+    /// # Errors
+    /// [`super::CallWriteError`] if the row cannot be stored.
+    fn write_call(&mut self, _record: &super::CallRecord) -> Result<(), super::CallWriteError> {
+        Ok(())
+    }
+
+    /// Removes outside calls strictly before the cutoff.
+    ///
+    /// # Errors
+    /// [`super::RetainError`] if cleanup fails.
+    fn retain_calls(&mut self, _before: agent_core::state::Timestamp) -> Result<(), super::RetainError> {
+        Ok(())
+    }
+
     /// Deletes expired records on the writer connection.
     ///
     /// # Errors
@@ -185,6 +201,14 @@ impl HistoryDb {
 }
 
 impl Store for HistoryDb {
+    fn write_call(&mut self, record: &super::CallRecord) -> Result<(), super::CallWriteError> {
+        super::calls::insert(&self.connection, record)
+    }
+
+    fn retain_calls(&mut self, before: agent_core::state::Timestamp) -> Result<(), super::RetainError> {
+        super::calls::retain(&self.connection, before)
+    }
+
     fn retain(&mut self, request: &super::Retention) -> Result<(), super::RetainError> {
         Self::retain(self, request)
     }
