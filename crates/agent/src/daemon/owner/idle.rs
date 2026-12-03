@@ -1,5 +1,5 @@
 //! Automatic idle removal uses the same safeguards as the human command.
-use super::{IDLE_SCAN_SECONDS, Owner, OwnerError};
+use super::{IDLE_REMOVALS_PER_SCAN, IDLE_SCAN_SECONDS, Owner, OwnerError};
 use agent_core::decide::idle::{Decision, Hold, decide};
 use agent_core::decide::wait::Obligation;
 use agent_core::ids::TeamId;
@@ -23,6 +23,8 @@ impl Owner {
         let started_at = Timestamp::from_utc(self.started_at)?;
         self.idle_attempts.retain(|id, _| self.parts.state.team(id).is_some());
         let teams: Vec<_> = self.parts.state.teams().iter().map(|team| team.id().clone()).collect();
+        // Observe every team first: the observations of a scan do not depend on which removals the cap allows.
+        let mut due: Vec<(Timestamp, TeamId)> = Vec::new();
         for id in teams {
             let Some(team) = self.parts.state.team(&id) else {
                 continue;
@@ -43,32 +45,43 @@ impl Owner {
             };
             let idle_since = watch.last_activity.max(started_at);
             let decision = decide(now, idle_since, limit, hold);
-            let reason = format!("idle since {idle_since} (limit {} seconds)", limit.as_secs());
             if let Some(mut team) = self.parts.state.team_mut(&id) {
                 team.record_idle_watch(watch);
             }
             self.save().await?;
             if decision == Decision::Remove {
-                if self
-                    .idle_attempts
-                    .get(&id)
-                    .is_some_and(|last| (now.as_utc() - last.as_utc()).whole_seconds() < IDLE_SCAN_SECONDS)
-                {
-                    continue;
-                }
-                // Persisted refusal deduplicates notices; each retry still needs its own history acknowledgement.
-                self.idle_attempts.insert(id.clone(), now);
-                if let Err(failure) = self.journal_idle(&id, Outcome::Attempt, &reason).await {
-                    self.idle_refusal(&id, failure).await?;
-                    continue;
-                }
-                let request = RemoveRequest {
-                    team: id.clone(),
-                    force: false,
-                };
-                if let Err(failure) = self.remove_for(&Client::Cli, request, &reason).await? {
-                    self.idle_refusal(&id, failure).await?;
-                }
+                due.push((idle_since, id));
+            }
+        }
+        // The idlest team is removed first, so a burst of due teams is worked through without starving the oldest.
+        due.sort_by_key(|(idle_since, _)| *idle_since);
+        let mut attempted = 0usize;
+        for (idle_since, id) in due {
+            if attempted >= IDLE_REMOVALS_PER_SCAN {
+                break;
+            }
+            if self
+                .idle_attempts
+                .get(&id)
+                .is_some_and(|last| (now.as_utc() - last.as_utc()).whole_seconds() < IDLE_SCAN_SECONDS)
+            {
+                continue;
+            }
+            let reason = format!("idle since {idle_since} (limit {} seconds)", limit.as_secs());
+            // Persisted refusal deduplicates notices; each retry still needs its own history acknowledgement.
+            self.idle_attempts.insert(id.clone(), now);
+            // A refused removal costs as much as a successful one, so both count against the cap.
+            attempted += 1;
+            if let Err(failure) = self.journal_idle(&id, Outcome::Attempt, &reason).await {
+                self.idle_refusal(&id, failure).await?;
+                continue;
+            }
+            let request = RemoveRequest {
+                team: id.clone(),
+                force: false,
+            };
+            if let Err(failure) = self.remove_for(&Client::Cli, request, &reason).await? {
+                self.idle_refusal(&id, failure).await?;
             }
         }
         Ok(())

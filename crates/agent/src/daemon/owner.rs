@@ -157,6 +157,13 @@ pub(super) const INBOX: usize = 64;
 /// Scan activity once a minute, avoiding Git queries on every owner message.
 const IDLE_SCAN_SECONDS: i64 = 60;
 
+/// How many idle removals one scan may attempt, successful or refused.
+///
+/// Each removal stops runs, deletes worktrees and talks to the bus while the owner loop, the socket and every
+/// decision wait on it; after a burst of idle teams (a restart) the rest of the due teams are left to the scans
+/// that follow, the idlest first.
+pub(super) const IDLE_REMOVALS_PER_SCAN: usize = 3;
+
 /// How many events a subscriber may fall behind before it is let go.
 pub(super) const EVENT_BACKLOG: usize = 1024;
 
