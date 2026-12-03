@@ -7,10 +7,9 @@ fn state_from(json: &str) -> State {
     State::from_json(json).expect("fixture JSON is valid state")
 }
 
-#[test]
-fn counts_open_team_running_tasks_distinct_models_open_rounds_and_ignores_closed_team() {
-    let state = state_from(
-        r#"{
+/// Fixture with two open teams (sharing one running agent, plus a worker and a stopped member) and one closed team
+/// (whose running reviewer and open round must not be counted).
+const MIXED_TEAMS_FIXTURE: &str = r#"{
             "schema_version": 12,
             "teams": [
                 {
@@ -120,8 +119,11 @@ fn counts_open_team_running_tasks_distinct_models_open_rounds_and_ignores_closed
                     }
                 }
             ]
-        }"#,
-    );
+        }"#;
+
+#[test]
+fn counts_open_team_running_tasks_distinct_models_open_rounds_and_ignores_closed_team() {
+    let state = state_from(MIXED_TEAMS_FIXTURE);
 
     let counts = menu_counts(&state, 2);
 
