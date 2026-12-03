@@ -256,6 +256,7 @@ fn router_with_auth(
         .route("/round/{id}", get(round_route))
         .route("/questions", get(questions_route))
         .route("/fragment/questions-badge", get(questions_badge_fragment))
+        .route("/fragment/count/{page}", get(count_badge_fragment))
         .route("/bus-logs", get(bus_logs_route))
         .route(
             "/demon-logs",
@@ -327,9 +328,12 @@ fn signed_in_display(headers: &axum::http::HeaderMap, allowed: &[TailscaleLogin]
 async fn instances_route(home: Home, readings: Arc<crate::instances::Readings>, fragment: bool) -> Response {
     match crate::instances::block(&home, &readings).await {
         Ok(block) if fragment => ResponseHtml(block.into_string()).into_response(),
-        Ok(block) => page_response(StatusCode::OK, |html| {
-            html.trusted(&block);
-        }),
+        Ok(block) => {
+            let counts = menu_counts_for(&home).await;
+            page_response(StatusCode::OK, &counts, |html| {
+                html.trusted(&block);
+            })
+        }
         Err(error) => unavailable(&error),
     }
 }
@@ -338,11 +342,12 @@ async fn instances_route(home: Home, readings: Arc<crate::instances::Readings>, 
 async fn current_teams_page(home: Home, zone: Zone) -> Response {
     match read_state(&home).await {
         Ok(state) => {
+            let counts = counts_from(&state);
             let block = crate::current_teams::block(&home, &state).await;
             let pauses = crate::current_pauses::block(&home, &state, zone).await;
             let shifts = crate::current_shifts::block(&home, &state, zone).await;
             let actions = crate::current_actions::block(&home, &state).await;
-            page_response(StatusCode::OK, |html| {
+            page_response(StatusCode::OK, &counts, |html| {
                 html.trusted(&block);
                 html.trusted(&pauses);
                 html.trusted(&shifts);
@@ -402,9 +407,12 @@ async fn current_actions_fragment(State(home): State<Home>, RawQuery(query): Raw
 /// The list of the teams of the state of `home`.
 async fn teams_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
-        Ok(state) => page_response(StatusCode::OK, |html| {
-            html.trusted(&teams::teams_markup(&state, machine_zone(), page_clock()));
-        }),
+        Ok(state) => {
+            let counts = counts_from(&state);
+            page_response(StatusCode::OK, &counts, |html| {
+                html.trusted(&teams::teams_markup(&state, machine_zone(), page_clock()));
+            })
+        }
         Err(error) => unavailable(&error),
     }
 }
@@ -419,11 +427,12 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
             let Some(team) = state.team(&id) else {
                 return not_found();
             };
+            let counts = counts_from(&state);
             let facts = teams::pr_facts(&home, team).await;
             let plans = teams::task_plans(&home, team).await;
             let actions = crate::current_actions::team_block(&home, &state, &id).await;
             match teams::team_body_with_plans(&state, &id, machine_zone(), crate::clock::page_clock(), &facts, &plans) {
-                Some(body) => page_response(StatusCode::OK, |html| {
+                Some(body) => page_response(StatusCode::OK, &counts, |html| {
                     html.trusted(&body);
                     html.trusted(&actions);
                 }),
@@ -439,11 +448,12 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
 async fn bus_logs_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Response {
     match read_state(&home).await {
         Ok(state) => {
+            let counts = counts_from(&state);
             let filter = crate::bus_logs::team_filter(query.as_deref());
             let page = page_number(query.as_deref());
             let scope = crate::bus_logs::Scope::new(&state, filter, machine_zone(), page);
             let logs = crate::bus_logs::load(&home, &scope).await;
-            page_response(StatusCode::OK, |html| {
+            page_response(StatusCode::OK, &counts, |html| {
                 html.trusted(&crate::bus_logs::page_markup(&scope, &logs, page, page_clock()));
             })
         }
@@ -455,8 +465,9 @@ async fn bus_logs_route(State(home): State<Home>, RawQuery(query): RawQuery) -> 
 async fn tasks_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => {
+            let counts = counts_from(&state);
             let activity = tasks::task_activity(&home, &state).await;
-            page_response(StatusCode::OK, |html| {
+            page_response(StatusCode::OK, &counts, |html| {
                 html.trusted(&tasks::tasks_markup(&state, machine_zone(), page_clock(), &activity));
             })
         }
@@ -472,7 +483,7 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
     let before = match before_sequence(query.as_deref()) {
         Ok(before) => before,
         Err(error) => {
-            return page_response(StatusCode::BAD_REQUEST, |html| {
+            return page_response(StatusCode::BAD_REQUEST, &crate::menu_counts::MenuCounts::ZERO, |html| {
                 html.raw("<p>").text(&error.to_string()).raw("</p>");
             });
         }
@@ -484,13 +495,14 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
     let Some(found) = state.find_task(&id) else {
         return not_found();
     };
+    let counts = counts_from(&state);
     let history = match tasks::task_history(&home, &id, before).await {
         Ok(history) => history,
         Err(error) => return unavailable(&error),
     };
     let plan = crate::current_teams::task_plan(&home, found.team, &id).await;
     match tasks::task_markup(&state, &id, machine_zone(), page_clock(), &history, plan.as_ref()) {
-        Some(body) => page_response(StatusCode::OK, |html| {
+        Some(body) => page_response(StatusCode::OK, &counts, |html| {
             html.trusted(&body);
         }),
         None => not_found(),
@@ -548,7 +560,8 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
     let paths: Vec<_> = disk.iter().map(|checkout| checkout.path.clone()).collect();
     worktrees::refresh(&sizes, &paths, now);
     let listing = worktrees::listing(&home, worktrees::named(&state), disk, &sizes);
-    page_response(StatusCode::OK, |html| {
+    let counts = counts_from(&state);
+    page_response(StatusCode::OK, &counts, |html| {
         html.trusted(&worktrees::markup_linked(
             &listing,
             machine_zone(),
@@ -566,8 +579,12 @@ async fn diff_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
     let Ok(task) = agent_core::ids::TaskId::from_str(&id) else {
         return diff_not_found(&format!("no worktree for {id}"));
     };
+    let counts = menu_counts_for(&home).await;
     match tokio::task::spawn_blocking(move || worktrees::diff_markup(&home, &task)).await {
-        Ok(result) => diff_response(result),
+        Ok(Ok(markup)) => page_response(StatusCode::OK, &counts, |html| {
+            html.trusted(&markup);
+        }),
+        Ok(result @ Err(_)) => diff_response(result),
         Err(error) => unavailable(&error),
     }
 }
@@ -576,23 +593,27 @@ async fn diff_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
 /// or a `503` that names the kind of failure and never the path inside the error.
 fn diff_response(result: Result<Markup, worktrees::DiffError>) -> Response {
     match result {
-        Ok(markup) => page_response(StatusCode::OK, |html| {
+        Ok(markup) => page_response(StatusCode::OK, &crate::menu_counts::MenuCounts::ZERO, |html| {
             html.trusted(&markup);
         }),
         Err(error) => match error.failure() {
             None => diff_not_found(&error.to_string()),
-            Some(failure) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
-                html.raw("<h1>Diff unavailable</h1><p>")
-                    .text(failure.text())
-                    .raw("</p>");
-            }),
+            Some(failure) => page_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &crate::menu_counts::MenuCounts::ZERO,
+                |html| {
+                    html.raw("<h1>Diff unavailable</h1><p>")
+                        .text(failure.text())
+                        .raw("</p>");
+                },
+            ),
         },
     }
 }
 
 /// The page of a diff that does not exist, saying `why`.
 fn diff_not_found(why: &str) -> Response {
-    page_response(StatusCode::NOT_FOUND, |html| {
+    page_response(StatusCode::NOT_FOUND, &crate::menu_counts::MenuCounts::ZERO, |html| {
         html.raw("<h1>Not found</h1><p>").text(why).raw("</p>");
     })
 }
@@ -615,17 +636,42 @@ async fn info_route(home: Home, cache: Arc<info::Cache>) -> Response {
         Ok((_, Err(error))) => return unavailable(&error),
         Err(error) => return unavailable(&error),
     };
+    let counts = menu_counts_for(&home).await;
     let views = info::views(&home, found, &disk, &links, &cache, std::time::Instant::now()).await;
-    page_response(StatusCode::OK, |html| {
+    page_response(StatusCode::OK, &counts, |html| {
         html.trusted(&info::markup(&views, machine_zone(), page_clock()));
     })
 }
 
+/// The menu counts derived from an already loaded `state`.
+fn counts_from(state: &agent_core::state::State) -> crate::menu_counts::MenuCounts {
+    crate::menu_counts::menu_counts(state, crate::menu_counts::ANSWERING_HOSTS)
+}
+
+/// Reads `state.json` for pages that do not load it themselves, falling back to zeroed state counts with the
+/// answering hosts count when the state cannot be read.
+async fn menu_counts_for(home: &Home) -> crate::menu_counts::MenuCounts {
+    match read_state(home).await {
+        Ok(state) => counts_from(&state),
+        Err(error) => {
+            tracing::debug!(%error, "state unreadable while building menu counts; showing zero state counts");
+            crate::menu_counts::MenuCounts {
+                instances: crate::menu_counts::ANSWERING_HOSTS,
+                ..crate::menu_counts::MenuCounts::ZERO
+            }
+        }
+    }
+}
+
 /// A page of the dashboard in the layout, answered with `status`.
-fn page_response(status: StatusCode, body: impl FnOnce(&mut Html)) -> Response {
+fn page_response(
+    status: StatusCode,
+    counts: &crate::menu_counts::MenuCounts,
+    body: impl FnOnce(&mut Html),
+) -> Response {
     let mut html = Html::new();
     body(&mut html);
-    (status, ResponseHtml(layout_with(&html.finish()))).into_response()
+    (status, ResponseHtml(layout_with(&html.finish(), counts))).into_response()
 }
 
 /// Builds the dashboard routes without opening or writing harness files.
@@ -641,6 +687,7 @@ async fn rounds_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Re
     let page = page_number(query.as_deref());
     match read_state(&home).await {
         Ok(state) => {
+            let counts = counts_from(&state);
             let links = pull_links(&home, &state, None).await;
             let mut html = Html::new();
             html.raw("<h1>").text("Rounds").raw("</h1>");
@@ -652,7 +699,7 @@ async fn rounds_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Re
                 PAGE_SIZE,
                 &links,
             ));
-            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish(), &counts))).into_response()
         }
         Err(error) => unavailable(&error),
     }
@@ -683,9 +730,10 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
     };
     match round_body_linked(&state, &id, zone, page_clock(), &story, &links) {
         Some(body) => {
+            let counts = counts_from(&state);
             let mut html = Html::new();
             html.trusted(&body);
-            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish(), &counts))).into_response()
         }
         None => not_found(),
     }
@@ -694,11 +742,14 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
 /// The models page: every configured agent and investigator, the running ones first.
 async fn models_route(State(dashboard): State<Dashboard>) -> Response {
     match Facts::load(&dashboard.home, dashboard.zone).await {
-        Ok(facts) => (
-            StatusCode::OK,
-            ResponseHtml(layout_with(&models::models_page(&facts).finish())),
-        )
-            .into_response(),
+        Ok(facts) => {
+            let counts = counts_from(&facts.state);
+            (
+                StatusCode::OK,
+                ResponseHtml(layout_with(&models::models_page(&facts).finish(), &counts)),
+            )
+                .into_response()
+        }
         Err(error) => unavailable(&error),
     }
 }
@@ -707,7 +758,10 @@ async fn models_route(State(dashboard): State<Dashboard>) -> Response {
 async fn model_route(State(dashboard): State<Dashboard>, Path(name): Path<String>) -> Response {
     match Facts::load(&dashboard.home, dashboard.zone).await {
         Ok(facts) => match models::model_page(&facts, &name) {
-            Some(page) => (StatusCode::OK, ResponseHtml(layout_with(&page.finish()))).into_response(),
+            Some(page) => {
+                let counts = counts_from(&facts.state);
+                (StatusCode::OK, ResponseHtml(layout_with(&page.finish(), &counts))).into_response()
+            }
             None => not_found(),
         },
         Err(error) => unavailable(&error),
@@ -724,17 +778,21 @@ async fn demon_logs_route(home: Home, query: Option<String>, fragment: bool) -> 
                 ResponseHtml(crate::demon_logs::rows_markup(&request, &entries, zone, now).into_string())
                     .into_response()
             } else {
-                page_response(StatusCode::OK, |html| {
+                let counts = menu_counts_for(&home).await;
+                page_response(StatusCode::OK, &counts, |html| {
                     html.trusted(&crate::demon_logs::page_markup(&request, &entries, zone, now));
                 })
             }
         }
-        Err(error) => page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
-            html.raw("<p>")
-                .text("history unavailable: ")
-                .text(&error.to_string())
-                .raw("</p>");
-        }),
+        Err(error) => {
+            let counts = menu_counts_for(&home).await;
+            page_response(StatusCode::SERVICE_UNAVAILABLE, &counts, |html| {
+                html.raw("<p>")
+                    .text("history unavailable: ")
+                    .text(&error.to_string())
+                    .raw("</p>");
+            })
+        }
     }
 }
 
@@ -742,11 +800,12 @@ async fn demon_logs_route(home: Home, query: Option<String>, fragment: bool) -> 
 async fn questions_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => {
+            let counts = counts_from(&state);
             let now = page_clock();
             let rows = crate::questions::load(&state, now).await;
             let mut html = Html::new();
             html.trusted(&crate::questions::page_markup(&rows, machine_zone(), now));
-            (StatusCode::OK, ResponseHtml(layout_with(&html.finish()))).into_response()
+            (StatusCode::OK, ResponseHtml(layout_with(&html.finish(), &counts))).into_response()
         }
         Err(error) => unavailable(&error),
     }
@@ -763,15 +822,37 @@ async fn questions_badge_fragment(State(home): State<Home>) -> Response {
     }
 }
 
+/// One live count badge of the menu; htmx swaps it on load and on each state change. An unknown page name returns 404.
+async fn count_badge_fragment(State(home): State<Home>, Path(page): Path<String>) -> Response {
+    let Some(page) = crate::menu_counts::CountPage::from_segment(&page) else {
+        return not_found();
+    };
+    if page == crate::menu_counts::CountPage::Instances {
+        return ResponseHtml(crate::menu_counts::badge_markup(page, crate::menu_counts::ANSWERING_HOSTS).into_string())
+            .into_response();
+    }
+    match read_state(&home).await {
+        Ok(state) => {
+            let counts = counts_from(&state);
+            ResponseHtml(crate::menu_counts::badge_markup(page, page.count(&counts)).into_string()).into_response()
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
 /// The page that says a part of the state or of the history cannot be read; the error's text names no path and no
 /// value of it.
 fn unavailable(error: &dyn std::error::Error) -> Response {
-    page_response(StatusCode::SERVICE_UNAVAILABLE, |html| {
-        html.raw("<p>")
-            .text("The data of the harness cannot be read: ")
-            .text(&error.to_string())
-            .raw("</p>");
-    })
+    page_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &crate::menu_counts::MenuCounts::ZERO,
+        |html| {
+            html.raw("<p>")
+                .text("The data of the harness cannot be read: ")
+                .text(&error.to_string())
+                .raw("</p>");
+        },
+    )
 }
 
 /// The page asked for by the query string `page=N`. A page is counted from one: a missing or non-numeric value, or
@@ -929,12 +1010,12 @@ fn layout(message: Option<&str>) -> String {
     if let Some(message) = message {
         body.raw("<p>").text(message).raw("</p>");
     }
-    layout_with(&body.finish())
+    layout_with(&body.finish(), &crate::menu_counts::MenuCounts::ZERO)
 }
 
 /// The dashboard page around `body`, which is trusted markup built by the pages.
 /// The menu shows the allowed login from the current request scope, when present.
-fn layout_with(body: &Markup) -> String {
+fn layout_with(body: &Markup, counts: &crate::menu_counts::MenuCounts) -> String {
     let mut html = Html::new();
     html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>")
         .text("Agent dashboard").raw("</title><link rel=\"stylesheet\" href=\"");
@@ -959,6 +1040,8 @@ fn layout_with(body: &Markup) -> String {
             .raw("\"></use></svg><span class=\"menu-label\">").text(label).raw("</span>");
         if path == "/questions" {
             html.trusted(&crate::questions::badge_markup(&[]));
+        } else if let Some(page) = crate::menu_counts::CountPage::from_menu_path(path) {
+            html.trusted(&crate::menu_counts::badge_markup(page, page.count(counts)));
         }
         html.raw("</a>");
     }

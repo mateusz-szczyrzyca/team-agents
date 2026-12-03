@@ -422,7 +422,12 @@ the configured listen port). Tailscale terminates HTTPS and sets the identity he
 the local HTTP server. Add the Tailscale account logins that may answer to `[web] allowed_logins`.
 
 The start page shows current teams and the menu: Dashboard, Teams, Tasks, Rounds, Models,
-Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
+Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. Six entries carry a round blue badge
+(hidden at zero, kept visible on the icon when the menu is folded, and refreshed via `/fragment/count/<page>`
+on load and `sse:state`): **Teams** counts open teams with at least one running task; **Tasks** counts running
+tasks across open teams (workers and reviewers included); **Rounds** counts open rounds of open teams;
+**Models** counts distinct agents of those running tasks; **Worktrees** counts worktrees whose task is running;
+and **Instances** counts hosts on `/instances` that answer (one today). The Questions badge stays red.
 Pages not built yet return 404 with the menu and `This page comes in a later item`.
 Every task state and team activity word is coloured the same on every page: running green, stopped and failed red,
 questions and asking orange, done blue, paused yellow, and queued and waiting in the text colour.
