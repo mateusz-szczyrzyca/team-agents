@@ -234,8 +234,25 @@ pub(crate) fn refresh_with(cache: &Arc<SizeCache>, paths: &[PathBuf], now: Insta
         .cloned()
         .collect();
     let started = due.len();
+    measure_in_background(cache, due, gauge);
+    started
+}
+
+/// Starts the measurement of the one directory `path` when it is due at `now`, and answers the last finished outcome
+/// the cache holds for it. Unlike [`refresh`] it prunes nothing: the task page measures one worktree and must not drop
+/// the measurements of the others, which the worktrees page shows.
+pub(crate) fn refresh_one(cache: &Arc<SizeCache>, path: &Path, now: Instant) -> Option<Outcome> {
+    if cache.try_begin(path, now) {
+        measure_in_background(cache, vec![path.to_owned()], measure);
+    }
+    cache.outcome(path)
+}
+
+/// Measures the directories of `due` one after another in a background task, storing every outcome in `cache`. The
+/// caller has recorded each of them as running with [`SizeCache::try_begin`].
+fn measure_in_background(cache: &Arc<SizeCache>, due: Vec<PathBuf>, gauge: Measurer) {
     if due.is_empty() {
-        return started;
+        return;
     }
     let cache = Arc::clone(cache);
     // The task is detached on purpose: every outcome, a panic of the measurement too, is stored in the cache, so no
@@ -252,7 +269,6 @@ pub(crate) fn refresh_with(cache: &Arc<SizeCache>, paths: &[PathBuf], now: Insta
             cache.finish(&path, outcome);
         }
     }));
-    started
 }
 
 /// The worktrees the state names: one per member and reviewer of every team, in the repository of its team.
@@ -446,6 +462,17 @@ pub(crate) fn github_links(disk: &[Checkout]) -> Links {
         }
     }
     links
+}
+
+/// The comparison of the worktree at `path` on `branch` with `main` on GitHub, when origin is on GitHub and has
+/// the branch; `None` otherwise, or when git cannot answer.
+pub(crate) fn link_for(path: &Path, branch: &str) -> Option<String> {
+    let (slug, pushed) = origin_branches(path)?;
+    if pushed.contains(branch) {
+        Some(compare_url(&slug, branch))
+    } else {
+        None
+    }
 }
 
 /// The GitHub repository of the origin of the checkout at `path` and the branches origin has, as the checkout last

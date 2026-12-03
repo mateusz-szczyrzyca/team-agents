@@ -15,6 +15,14 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent] A member woken by a message while its item waits for review or merge now runs for the round its earlier run recorded while that round is open, instead of being stopped outside every round; a round that has closed still stops the run.
 - [agent] [agent-core] A run stopped with no round of its own is told with a notice of its own, and `run_outside_round` logs `rounds=none` instead of the empty value.
 
+## agent-web 0.131.0 — 03.12.2026 — PR #549
+
+### New features
+- [agent-web] `/task/<id>` opens with what the task is: its short description in bold, the part of its brief before the first heading, and the whole task list in a fold "Whole task list".
+- [agent-web] The Branch fact of a task page links to the diff page (`/diff/<id>`) when the worktree of its newest run is on disk. When origin has the branch, an "on GitHub" link points to the GitHub comparison with `main`.
+- [agent-web] The Worktree size fact on a task page shows the size of the task's worktree, as the worktrees page does: `(measuring…)` while the first measurement runs, `(not on disk)` when the directory is gone, and `none` for a task that has not run. The page does not wait for the measurement.
+- [agent-web] The task page has a folded `Log` below its runs. Opening it shows `agent log --task <id> -n 100000 -f` and follows the new lines while the fold stays open; closing it, or leaving the page, stops the log. At most four logs follow at once: a fifth one waits with a 503 answer (`too many logs followed, close one`) until one closes.
+
 ## agent 0.217.0 — 03.12.2026 — PR #552
 
 ### Bug fixes

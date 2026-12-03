@@ -66,4 +66,45 @@
         }
         message.textContent = event.detail.xhr.responseText || `the dashboard answered ${status}`;
     });
+    // The folded log of a task page: opening the fold starts the event stream of its URL and each line is appended as
+    // text; closing it closes the stream. The view follows the newest line only while the reader is at the bottom.
+    const logStreams = new Map();
+    document.addEventListener('toggle', event => {
+        const fold = event.target;
+        if (!(fold instanceof HTMLDetailsElement) || !fold.dataset.log) return;
+        if (fold.open) startLog(fold);
+        else stopLog(fold);
+    }, true);
+    const startLog = fold => {
+        const pre = fold.querySelector('pre');
+        pre.textContent = '';
+        const stream = new EventSource(fold.dataset.log);
+        logStreams.set(fold, stream);
+        stream.onmessage = event => appendLogLine(pre, event.data, false);
+        // The `end` event is the last one: the stream is closed, so the browser does not start the log again.
+        stream.addEventListener('end', event => {
+            stopLog(fold);
+            appendLogLine(pre, event.data, true);
+        });
+        // A stream the dashboard refused (503, 404) or that cannot be reached is closed by the browser and not retried.
+        stream.onerror = () => {
+            if (stream.readyState !== EventSource.CLOSED) return;
+            stopLog(fold);
+            appendLogLine(pre, 'the log stream is closed: refused by the dashboard or not reachable', true);
+        };
+    };
+    const stopLog = fold => {
+        const stream = logStreams.get(fold);
+        if (!stream) return;
+        stream.close();
+        logStreams.delete(fold);
+    };
+    const appendLogLine = (pre, text, dimmed) => {
+        const atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 4;
+        const line = document.createElement('span');
+        if (dimmed) line.className = 'log-end';
+        line.textContent = text + '\n';
+        pre.append(line);
+        if (atBottom) pre.scrollTop = pre.scrollHeight;
+    };
 })();
