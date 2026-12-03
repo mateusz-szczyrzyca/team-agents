@@ -658,3 +658,177 @@ async fn get_with_login_headers(
     task.await.unwrap();
     (status, headers, body)
 }
+
+/// The configured server used by authentication regressions; its home lives until shutdown.
+struct ServedAuth {
+    /// Isolated files read by the dashboard.
+    _directory: tempfile::TempDir,
+    /// Ephemeral loopback endpoint selected for this server.
+    address: std::net::SocketAddr,
+    /// Requests graceful shutdown after the assertions have collected their responses.
+    stop: tokio::sync::oneshot::Sender<()>,
+    /// Owned server task, joined before asserting results.
+    task: tokio::task::JoinHandle<Result<(), ServeError>>,
+}
+
+impl ServedAuth {
+    async fn start(allowed: &[&str]) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_str().unwrap().parse().unwrap();
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = probe.local_addr().unwrap();
+        drop(probe);
+        std::fs::write(
+            directory.path().join("agents.toml"),
+            format!("[web]\nlisten = \"{address}\"\nallowed_logins = {allowed:?}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            directory.path().join("state.json"),
+            agent_core::state::State::new().to_json().unwrap(),
+        )
+        .unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            serve_until_within(
+                &Home::new(&root),
+                async move {
+                    stopped.await.unwrap();
+                },
+                std::time::Duration::from_secs(5),
+            )
+            .await
+        });
+        assert!(wait_until_listening(address).await);
+        Self {
+            _directory: directory,
+            address,
+            stop,
+            task,
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://{}{path}", self.address)
+    }
+
+    async fn finish(self) {
+        self.stop.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(6), self.task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn served_pages_show_only_the_current_allowed_login() {
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    let client = reqwest::Client::new();
+    let mut results = Vec::new();
+    for path in ["/", "/tasks", "/teams", "/rounds", "/models", "/questions", "/missing"] {
+        // Reuse connections with alternating identities: a previous request must never leak its login.
+        for login in [Some("ALICE@EXAMPLE.COM"), Some("bob@example.com"), None] {
+            let mut request = client.get(server.url(path));
+            if let Some(login) = login {
+                request = request.header("Tailscale-User-Login", login);
+            }
+            let response = request.send().await.unwrap();
+            results.push((path, login, response.status(), response.text().await.unwrap()));
+        }
+    }
+    server.finish().await;
+    for (path, login, status, body) in results {
+        assert_eq!(
+            status,
+            if path == "/missing" {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::OK
+            },
+            "{path}"
+        );
+        assert_eq!(
+            body.contains("signed in as alice@example.com"),
+            login == Some("ALICE@EXAMPLE.COM"),
+            "{path}, {login:?}"
+        );
+        assert!(!body.contains("signed in as bob@example.com"), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn served_answer_route_checks_configured_login_and_origin() {
+    let client = reqwest::Client::new();
+    let mut results = Vec::new();
+    for allowed in [vec!["alice@example.com"], Vec::new()] {
+        let server = ServedAuth::start(&allowed).await;
+        let origin = format!("http://{}", server.address);
+        let secure_origin = format!("https://{}", server.address);
+        for (login, origin, expected, reason) in [
+            (
+                Some("alice@example.com"),
+                Some(origin.as_str()),
+                StatusCode::NOT_IMPLEMENTED,
+                "not implemented",
+            ),
+            (
+                Some("ALICE@EXAMPLE.COM"),
+                Some(secure_origin.as_str()),
+                StatusCode::NOT_IMPLEMENTED,
+                "not implemented",
+            ),
+            (
+                Some("bob@example.com"),
+                Some(origin.as_str()),
+                StatusCode::FORBIDDEN,
+                "login bob@example.com may not answer",
+            ),
+            (None, Some(origin.as_str()), StatusCode::FORBIDDEN, "no Tailscale login"),
+            (
+                Some("alice@example.com"),
+                Some("https://other.example.com"),
+                StatusCode::FORBIDDEN,
+                "wrong origin",
+            ),
+            (Some("alice@example.com"), None, StatusCode::FORBIDDEN, "wrong origin"),
+        ] {
+            let mut request = client.post(server.url("/answer/task-1/1"));
+            if let Some(login) = login {
+                request = request.header("Tailscale-User-Login", login);
+            }
+            if let Some(origin) = origin {
+                request = request.header("Origin", origin);
+            }
+            let response = request.send().await.unwrap();
+            let (expected, reason) = if allowed.is_empty() {
+                (StatusCode::FORBIDDEN, "answering is off: [web] allowed_logins is empty")
+            } else {
+                (expected, reason)
+            };
+            results.push((response.status(), response.text().await.unwrap(), expected, reason));
+        }
+        server.finish().await;
+    }
+    for (status, body, expected, reason) in results {
+        assert_eq!(status, expected, "{reason}");
+        assert!(body.contains(reason), "{body:?} must contain {reason:?}");
+    }
+}
+
+#[tokio::test]
+async fn served_post_checks_run_before_method_and_fallback_handlers() {
+    let server = ServedAuth::start(&[]).await;
+    let client = reqwest::Client::new();
+    let mut results = Vec::new();
+    for path in ["/tasks", "/missing", "/answer/task-1/1"] {
+        let response = client.post(server.url(path)).send().await.unwrap();
+        results.push((path, response.status(), response.text().await.unwrap()));
+    }
+    server.finish().await;
+    for (path, status, body) in results {
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(body, "answering is off: [web] allowed_logins is empty", "{path}");
+    }
+}
