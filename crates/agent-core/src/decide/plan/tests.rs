@@ -793,3 +793,77 @@ fn decide_plan_with_mismatch_table() {
         assert_eq!(&actual, expected, "row: {name}");
     }
 }
+
+/// A step restored to its original title after a send-back that renamed it is not considered renamed.
+///
+/// v1: 1.1 Find it → v2: 1.1 Look around (sent back) → now: [x] 1.1 Find it → Accept
+#[test]
+fn a_step_restored_to_its_first_title_after_a_send_back_is_not_renamed() {
+    let end = ended(RunOutcome::Done);
+    let v1 = plan("1. Work\n[ ] 1.1 Find it\n");
+    let v2 = plan("1. Work\n[ ] 1.1 Look around\n");
+    let now = read("1. Work\n[x] 1.1 Find it\n");
+    let sent_back = keeping(1, PlanStage::Open);
+
+    let verdict = decide_plan(PlanFacts {
+        role: Role::Member,
+        end: &end,
+        read: &now,
+        earlier: &[v1, v2],
+        keeping: Some(&sent_back),
+        policy: &policy(),
+    });
+
+    // The step is done and not renamed: Accept.
+    assert_eq!(verdict, PlanVerdict::Accept);
+}
+
+/// A title no earlier version had for that ID is renamed and reported as a lost step.
+///
+/// v1: 1.1 Find it → now: 1.1 Something else → LostStep [1.1]
+#[test]
+fn a_title_no_earlier_version_had_is_renamed() {
+    let end = ended(RunOutcome::Done);
+    let v1 = plan("1. Work\n[ ] 1.1 Find it\n");
+    let now = read("1. Work\n[ ] 1.1 Something else\n");
+    let sent_back = keeping(1, PlanStage::Open);
+
+    let verdict = decide_plan(PlanFacts {
+        role: Role::Member,
+        end: &end,
+        read: &now,
+        earlier: &[v1],
+        keeping: Some(&sent_back),
+        policy: &policy(),
+    });
+
+    assert_eq!(
+        verdict,
+        PlanVerdict::SendBack(PlanReason::LostStep {
+            steps: vec![item("1.1")]
+        })
+    );
+}
+
+/// A step whose title is the same as in every earlier version is not renamed.
+///
+/// v1: A, v2: A, now: A → Accept
+#[test]
+fn the_title_of_the_newest_version_is_not_renamed() {
+    let end = ended(RunOutcome::Done);
+    let v1 = plan("1. Work\n[ ] 1.1 A\n");
+    let v2 = plan("1. Work\n[ ] 1.1 A\n");
+    let now = read("1. Work\n[x] 1.1 A\n");
+    let keeping = PlanKeeping::default();
+
+    let verdict = decide_plan(PlanFacts {
+        role: Role::Member,
+        end: &end,
+        read: &now,
+        earlier: &[v1, v2],
+        keeping: Some(&keeping),
+        policy: &policy(),
+    });
+
+    assert_eq!(verdict, PlanVerdict::Accept);
+}
