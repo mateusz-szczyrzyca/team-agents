@@ -1,4 +1,5 @@
-//! Read-only HTTP routes for the dashboard.
+//! HTTP routes for the dashboard: pages that read `AGENTS_HOME`, and the one POST route that asks the daemon to
+//! record an answer.
 
 use std::net::SocketAddr;
 use std::str::FromStr;
@@ -188,13 +189,14 @@ const ICONS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" hidden>
 <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v2M12 11v7"></path></symbol>
 </svg>"#;
 
-/// Builds the dashboard routes that read the state of `home`; nothing is written to it.
+/// Builds the dashboard routes that read the state of `home`. The dashboard never writes to it: the answer route sends
+/// the verdicts to the daemon's socket, and the daemon writes them.
 pub fn router_with_home(home: Home) -> Router {
     router_for(home, machine_zone())
 }
 
-/// Builds the dashboard routes that read the state of `home` and show the models' times in `zone`; nothing is written
-/// to it.
+/// Builds the dashboard routes that read the state of `home` and show the models' times in `zone`. The dashboard never
+/// writes to it: the answer route sends the verdicts to the daemon's socket, and the daemon writes them.
 pub fn router_for(home: Home, zone: Zone) -> Router {
     router_with_readings(home, zone, Arc::new(crate::instances::Readings::default()))
 }
@@ -230,6 +232,7 @@ fn router_with_auth(
     let worktree_sizes = Arc::new(worktrees::SizeCache::default());
     let host_fragment = Arc::clone(&host);
     let info_cache = Arc::new(info::Cache::sharing(Arc::clone(&worktree_sizes)));
+    let answer_home = home.clone();
     Router::new()
         .route("/", get(move |State(home): State<Home>| current_teams_page(home, zone)))
         .route(
@@ -261,6 +264,7 @@ fn router_with_auth(
         .route("/round/{id}", get(round_route))
         .route("/questions", get(questions_route))
         .route("/fragment/questions-badge", get(questions_badge_fragment))
+        .route("/fragment/questions-list", get(questions_list_fragment))
         .route("/fragment/count/{page}", get(count_badge_fragment))
         .route("/bus-logs", get(bus_logs_route))
         .route(
@@ -292,7 +296,22 @@ fn router_with_auth(
         )
         .with_state(home.clone())
         .merge(models_routes(Dashboard { home, zone }))
-        .merge(Router::new().route("/answer/{task}/{number}", post(answer_route)))
+        .merge(
+            Router::new()
+                .route(
+                    "/answer/{task}/{number}",
+                    post(
+                        move |home: State<Home>,
+                              target: Path<(String, String)>,
+                              headers: axum::http::HeaderMap,
+                              body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>| {
+                            answer_route(home, target, headers, body, zone)
+                        },
+                    ),
+                )
+                .layer(axum::extract::DefaultBodyLimit::max(crate::answers::MAX_FORM_BYTES))
+                .with_state(answer_home),
+        )
         .fallback(async || not_found())
         .layer(axum::middleware::from_fn_with_state(
             AuthLayerState { allowed },
@@ -830,6 +849,18 @@ async fn questions_route(State(home): State<Home>) -> Response {
     }
 }
 
+/// The list of the questions page alone, with its reload attributes; htmx swaps it on each state change.
+async fn questions_list_fragment(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => {
+            let now = page_clock();
+            let rows = crate::questions::load(&state, now).await;
+            ResponseHtml(crate::questions::list_markup(&rows, machine_zone(), now).into_string()).into_response()
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
 /// The menu badge with the number of unanswered questions files; htmx swaps it on load and on each state change.
 async fn questions_badge_fragment(State(home): State<Home>) -> Response {
     match read_state(&home).await {
@@ -976,13 +1007,111 @@ fn check_auth(
     Ok(())
 }
 
-/// Answers the question at `POST /answer/<task>/<number>` (stub; the real implementation comes in item 7.2).
-async fn answer_route(Path((task, number)): Path<(String, String)>) -> Response {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        format!("not implemented: answer {task}/{number}"),
-    )
-        .into_response()
+/// Validates the current questions file and submits every verdict through the daemon socket; the time of an accepted
+/// answer is shown in `zone`.
+async fn answer_route(
+    State(home): State<Home>,
+    Path((raw_task, raw_number)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+    zone: Zone,
+) -> Response {
+    let task = match TaskId::from_str(&raw_task) {
+        Ok(task) => task,
+        Err(_invalid_id) => return (StatusCode::CONFLICT, "unknown task").into_response(),
+    };
+    let number = match raw_number.parse::<std::num::NonZeroU32>() {
+        Ok(number) => number,
+        Err(_invalid_number) => return (StatusCode::CONFLICT, "unknown questions number").into_response(),
+    };
+    let state = match read_state(&home).await {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::warn!(%error, "cannot read state for a dashboard answer");
+            return (StatusCode::CONFLICT, "cannot read the current questions state").into_response();
+        }
+    };
+    let Some(found) = state.find_task(&task) else {
+        return (StatusCode::CONFLICT, "unknown task").into_response();
+    };
+    let Some(question) = found
+        .member
+        .questions()
+        .iter()
+        .find(|question| question.number() == number)
+    else {
+        return (StatusCode::CONFLICT, "unknown questions number").into_response();
+    };
+    if !question.is_open() {
+        return (StatusCode::CONFLICT, "questions file is already answered").into_response();
+    }
+    let text = match crate::answers::read(&home, &task, number).await {
+        Ok(text) => text,
+        Err(error) => {
+            tracing::warn!(%error, "cannot read questions for a dashboard answer");
+            return (StatusCode::CONFLICT, "questions file cannot be read").into_response();
+        }
+    };
+    let file = match agent_core::questions::QuestionsFile::parse(&text) {
+        Ok(file) => file,
+        Err(_invalid_file) => return (StatusCode::CONFLICT, "questions file cannot be parsed").into_response(),
+    };
+    if file.is_answered() {
+        return (StatusCode::CONFLICT, "questions file is already answered").into_response();
+    }
+    let body = match body {
+        Ok(body) => body,
+        Err(error) => return error.into_response(),
+    };
+    if !headers.get(header::CONTENT_TYPE).is_some_and(|value| {
+        value.as_bytes().split(|byte| *byte == b';').next() == Some(b"application/x-www-form-urlencoded")
+    }) {
+        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "expected form-encoded answers").into_response();
+    }
+    let fields = match crate::answers::fields(&body) {
+        Ok(fields) => fields,
+        Err(error) => return (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+    };
+    let answers = match crate::answers::verdicts(&file, &fields) {
+        Ok(answers) => answers,
+        Err(error) => return (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response(),
+    };
+    let Ok(Some(login)) = SIGNED_IN.try_with(Clone::clone) else {
+        return PostRefusal::NoTailscaleLogin.into_response();
+    };
+    let identity = match TailscaleLogin::from_str(&login) {
+        Ok(login) => login,
+        Err(_invalid_login) => return PostRefusal::NoTailscaleLogin.into_response(),
+    };
+    let answer = agent_core::protocol::AnswerRequest {
+        task: task.clone(),
+        number,
+        answers,
+    };
+    match crate::answers::send(&home, identity, answer).await {
+        Ok(crate::answers::Submission::Accepted) => {
+            let mut html = Html::new();
+            html.raw("<p class=\"answered\">Answered by ").text(&login);
+            // Without a readable clock the line names the login alone: the daemon has recorded the answer anyway.
+            if let Some(now) = page_clock() {
+                html.raw(" at ").text(&crate::when::shown(zone, now, Some(now)));
+            }
+            html.raw(".</p>");
+            ResponseHtml(html.finish().into_string()).into_response()
+        }
+        Ok(crate::answers::Submission::Refused(message)) => ResponseHtml(
+            crate::answer_form::render(task.as_str(), number, &file, Some(&fields), Some(&message)).into_string(),
+        )
+        .into_response(),
+        Err(error) => {
+            tracing::warn!(%error, "dashboard answer could not reach the daemon");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("the daemon is not running; answer with agent answer {task}"),
+            )
+                .into_response()
+        }
+    }
 }
 
 fn not_found() -> Response {

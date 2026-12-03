@@ -9,12 +9,19 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-web 0.128.0 — 03.12.2026 — PR #PRNUM
+## agent-web 0.129.0 — 03.12.2026 — PR #544
 
 ### New features
 - [agent-web] The start page shows five gauges above Current teams — Rounds, Teams, Tasks, Models and Worktrees: each
   is a small speedometer with the number of its menu badge against a scale (for example `2 of 7` tasks of the open
   teams), links to its page and refreshes live.
+
+## agent-web 0.128.0 — 03.12.2026 — PR #539
+
+### New features
+- [agent-web] Answer dashboard questions with recommended options or your own text. Allowed Tailscale logins submit through the daemon; refusals keep the form filled for correction.
+- [agent-web] The questions list refreshes by itself when the state changes; a form you are filling in keeps your choices and text until its file is answered.
+- [agent-web] When an answer cannot be sent (nothing chosen for a question, the file already answered, the daemon not running, a login that may not answer), the reason appears in the form above the button.
 
 ## agent 0.213.0 — 03.12.2026 — PR #540
 
