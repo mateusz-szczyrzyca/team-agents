@@ -818,3 +818,31 @@ async fn persisted_refusals_leave_a_slot_for_an_untried_team() {
     assert!(!daemon.home.worktree_dir(&repo(), &task(1)).exists());
     assert_eq!(daemon.notifications().len(), 1);
 }
+
+#[tokio::test]
+async fn minute_scans_retry_every_team_when_four_removals_keep_being_refused() {
+    let daemon = Daemon::new(&idle_solo_teams(4), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7300));
+
+    for _ in 0..2 {
+        owner.check_idle_teams().await.unwrap();
+        daemon.clock.advance(time::Duration::seconds(60));
+    }
+    let first_attempts = owner.idle_attempts.clone();
+    assert_eq!(first_attempts.len(), 4);
+
+    for _ in 0..2 {
+        owner.check_idle_teams().await.unwrap();
+        daemon.clock.advance(time::Duration::seconds(60));
+    }
+
+    for (team, first_attempt) in first_attempts {
+        assert!(
+            owner.idle_attempts.get(&team).unwrap() > &first_attempt,
+            "{team} must be retried after every team has had its first attempt"
+        );
+    }
+    assert_eq!(owner.parts.state.teams().len(), 4);
+    assert_eq!(daemon.notifications().len(), 4);
+}
