@@ -61,6 +61,28 @@ async function main() {
         await writeFile(join(directory, 'agents.toml'), `[web]\nlisten = "127.0.0.1:${port}"\n\n[accounts.work]\nowner = "ann"\nmax_runs = 2\n[accounts.work.env]\nCLAUDE_CONFIG_DIR = "/secret/value"\n\n[agents.ann-claude-1]\ncli = "claude"\nmodel = "sonnet"\naccount = "work"\n\n[tiers]\nnormal = ["ann-claude-1"]\n`);
         // The teams fixture of the Rust tests: the crawl reaches /teams and the pages of its teams.
         await copyFile(resolve('crates/agent-web/tests/fixtures/state-teams.json'), join(directory, 'state.json'));
+        // A delivery claim for the merged outcome, backed by another round that owns the same PR.
+        const linkedState = JSON.parse(await readFile(join(directory, 'state.json'), 'utf8'));
+        const linkedTeam = linkedState.teams[0];
+        const mergedRound = linkedTeam.rounds[0];
+        const mergedPr = linkedTeam.items[1].phase.completion.pr;
+        const ownerRound = structuredClone(mergedRound);
+        ownerRound.id = 'round-20261111-193001-a1b2';
+        ownerRound.item = '1.1';
+        linkedTeam.items[0].phase = structuredClone(linkedTeam.items[1].phase);
+        linkedTeam.task_list = linkedTeam.task_list.replace('[x] 1.1', '[ ] 1.1');
+        linkedTeam.rounds.push(ownerRound);
+        mergedRound.delivery = structuredClone(mergedPr);
+        await writeFile(join(directory, 'state.json'), JSON.stringify(linkedState));
+        const linkedWorktree = join(directory, 'worktrees', linkedTeam.repo, linkedTeam.crew.coordinator.task);
+        await mkdir(linkedWorktree, { recursive: true });
+        for (const args of [
+            ['init', '--quiet', linkedWorktree],
+            ['-C', linkedWorktree, 'remote', 'add', 'origin', 'https://github.com/example/project.git'],
+        ]) {
+            const result = spawnSync('git', args, { encoding: 'utf8', timeout: 5000 });
+            if (result.error || result.status !== 0) throw result.error ?? new Error(result.stderr);
+        }
         // A long, unbroken bus message for each team of the fixture: /bus-logs must wrap it, not widen the page.
         await mkdir(join(directory, 'bus'), { recursive: true });
         const fixtureTeams = JSON.parse(await readFile(join(directory, 'state.json'), 'utf8')).teams.map(team => team.id);
@@ -159,6 +181,16 @@ async function main() {
                 await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
             }
         }
+        await check('rounds-merged-link', async () => {
+            await navigate('/rounds');
+            const link = await evaluate(`(() => {
+                const cell = document.querySelector('tr[data-round="${mergedRound.id}"] td[data-label="Outcome"]');
+                const anchor = cell?.querySelector('a');
+                return anchor ? { text: anchor.textContent, href: anchor.getAttribute('href') } : null;
+            })()`);
+            assert(link?.text === 'merged', 'merged outcome is not a link');
+            assert(link.href === `https://github.com/example/project/pull/${mergedPr.number}`, `unexpected merged link ${link.href}`);
+        });
         const hidden = `(() => { const menu=document.querySelector('#menu'); if(!menu) return false; const r=menu.getBoundingClientRect(); return r.right<=0 || r.left>=innerWidth; })()`;
         const visible = `(() => { const menu=document.querySelector('#menu'); if(!menu) return false; const r=menu.getBoundingClientRect(); return r.left>=0 && r.right<=innerWidth; })()`;
         const noScroll = 'document.documentElement.scrollWidth <= innerWidth';
