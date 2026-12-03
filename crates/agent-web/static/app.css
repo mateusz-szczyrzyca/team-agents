@@ -204,3 +204,36 @@ code.command {
 .state[data-state-word="paused"] { color: var(--state-paused); }
 .state[data-state-word="queued"],
 .state[data-state-word="waiting"] { color: var(--text); }
+
+/* Answer form styles */
+.answer .recommended {
+    font-weight: bold;
+    border-left: 4px solid var(--state-running);
+    padding-left: .5rem;
+    margin-left: -.5rem;
+}
+
+.answer .badge {
+    font-size: .75rem;
+    background: var(--state-running);
+    color: white;
+    padding: .1rem .4rem;
+    border-radius: .2rem;
+    font-weight: 600;
+}
+
+.answer textarea {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 4rem;
+    padding: .5rem;
+    border: 1px solid var(--border);
+    border-radius: .4rem;
+    background: var(--surface);
+    color: var(--text);
+    font-family: inherit;
+}
+
+.answer button {
+    min-height: 2.75rem;
+}
