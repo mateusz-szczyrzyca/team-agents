@@ -39,7 +39,7 @@ impl When {
 
 /// The value of the `rounds` field of the log event: the rounds a run was to work for, or `none` when it had none of
 /// its own.
-fn rounds_text(rounds: &[RoundId]) -> String {
+pub(super) fn rounds_text(rounds: &[RoundId]) -> String {
     if rounds.is_empty() {
         return "none".to_owned();
     }
