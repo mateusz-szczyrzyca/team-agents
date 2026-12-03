@@ -211,9 +211,13 @@ fn pump_stdout(
     loop {
         match next_line(&mut reader, &mut buffer) {
             Ok(Some(line)) => {
-                // The receiver is gone: the stream ended, and its owner kills the child.
+                // The receiver is gone: the stream ended. The child is killed here and then waited for below, so it
+                // does not stay a zombie; the owner's drop only kills a child that this thread has not reaped yet.
                 if events.blocking_send(Event::Line(line)).is_err() {
-                    return;
+                    if let Err(error) = locked(child).kill() {
+                        tracing::warn!(%error, "agent log could not be stopped after the client went");
+                    }
+                    break;
                 }
             }
             Ok(None) => break,
@@ -276,7 +280,10 @@ fn next_line<R: BufRead>(reader: &mut R, buffer: &mut Vec<u8>) -> io::Result<Opt
     if reader.read_until(b'\n', buffer)? == 0 {
         return Ok(None);
     }
-    Ok(Some(String::from_utf8_lossy(trim_line_break(buffer)).into_owned()))
+    // A carriage return inside the line would end the line of a server-sent event in the browser and lose the rest.
+    Ok(Some(
+        String::from_utf8_lossy(trim_line_break(buffer)).replace('\r', " "),
+    ))
 }
 
 /// `line` without its `\n` or `\r\n` ending.
