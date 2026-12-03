@@ -281,12 +281,13 @@ fn router_with_auth(
             get(move |State(home): State<Home>| info_route(home, Arc::clone(&info_cache))),
         )
         .with_state(home.clone())
-        .with_state(AuthLayerState {
-            allowed: allowed.clone(),
-        })
         .merge(models_routes(Dashboard { home, zone }))
-        .merge(answer_router(AuthLayerState { allowed }))
+        .merge(Router::new().route("/answer/{task}/{number}", post(answer_route)))
         .fallback(async || not_found())
+        .layer(axum::middleware::from_fn_with_state(
+            AuthLayerState { allowed },
+            post_auth_middleware,
+        ))
 }
 
 /// The models pages, which read `dashboard.home` and show their times in `dashboard.zone`.
@@ -909,24 +910,28 @@ struct AuthLayerState {
     allowed: Vec<TailscaleLogin>,
 }
 
+tokio::task_local! {
+    /// Allowed login of this request; the scope ends with the response handler.
+    static SIGNED_IN: Option<String>;
+}
+
 /// Axum middleware that checks every POST request's `Tailscale-User-Login` and `Origin` headers.
 async fn post_auth_middleware(
     State(auth): State<AuthLayerState>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    // Only check POST requests; GET passes untouched.
-    if request.method() != axum::http::Method::POST {
-        return next.run(request).await;
+    if request.method() == axum::http::Method::POST {
+        if let Err(refusal) = check_auth(
+            &auth.allowed,
+            request.headers(),
+            request.headers().get(axum::http::header::HOST),
+        ) {
+            return refusal.into_response();
+        }
     }
-    match check_auth(
-        &auth.allowed,
-        request.headers(),
-        request.headers().get(axum::http::header::HOST),
-    ) {
-        Ok(()) => next.run(request).await,
-        Err(refusal) => refusal.into_response(),
-    }
+    let login = signed_in_display(request.headers(), &auth.allowed);
+    SIGNED_IN.scope(login, next.run(request)).await
 }
 
 /// Checks the Tailscale login and Origin headers against `allowed`.
@@ -1028,6 +1033,12 @@ fn layout(message: Option<&str>) -> String {
 /// The dashboard page around `body`, which is trusted markup built by the pages.
 /// When `login` is given, the menu shows "signed in as <login>".
 fn layout_with(body: &Markup, login: Option<&str>) -> String {
+    // Layouts rendered outside request middleware (the standalone shell) have no signed-in identity.
+    let scoped_login = match SIGNED_IN.try_with(Clone::clone) {
+        Ok(login) => login,
+        Err(_no_request_scope) => None,
+    };
+    let login = login.or(scoped_login.as_deref());
     let mut html = Html::new();
     html.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>")
         .text("Agent dashboard").raw("</title><link rel=\"stylesheet\" href=\"");
