@@ -24,6 +24,7 @@ use crate::models;
 use crate::rounds::story::{StoryError, story_of};
 use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_page_linked};
 use crate::state_view::read_state;
+use crate::task_log::{self, TaskLogs};
 use crate::tasks;
 use crate::teams;
 use crate::worktrees;
@@ -195,6 +196,20 @@ pub fn router_with_home(home: Home) -> Router {
     router_for(home, machine_zone())
 }
 
+/// Builds the dashboard routes of [`router_with_home`] with `program` as the `agent` that the task logs run. Tests
+/// give a fake program here; the dashboard uses the `agent` next to its own binary.
+pub fn router_with_log_program(home: Home, program: std::path::PathBuf) -> Router {
+    let hub = Arc::new(crate::live::Hub::start(&home));
+    router_with_logs(
+        home,
+        machine_zone(),
+        Arc::new(crate::instances::Readings::default()),
+        hub,
+        Vec::new(),
+        TaskLogs::new(program),
+    )
+}
+
 /// Builds the dashboard routes that read the state of `home` and show the models' times in `zone`. The dashboard never
 /// writes to it: the answer route sends the verdicts to the daemon's socket, and the daemon writes them.
 pub fn router_for(home: Home, zone: Zone) -> Router {
@@ -218,7 +233,8 @@ fn router_with_hub(
     router_with_auth(home, zone, host, hub, Vec::new())
 }
 
-/// Builds the routes of [`router_with_hub`] with the given allowed Tailscale logins for POST requests.
+/// Builds the routes of [`router_with_hub`] with the given allowed Tailscale logins for POST requests, and the task logs
+/// started by the `agent` of this binary.
 fn router_with_auth(
     home: Home,
     zone: Zone,
@@ -226,12 +242,32 @@ fn router_with_auth(
     hub: Arc<crate::live::Hub>,
     allowed: Vec<TailscaleLogin>,
 ) -> Router {
+    router_with_logs(
+        home,
+        zone,
+        host,
+        hub,
+        allowed,
+        TaskLogs::new(task_log::default_program()),
+    )
+}
+
+/// Builds the routes of [`router_with_auth`] with the task logs started by `logs`.
+fn router_with_logs(
+    home: Home,
+    zone: Zone,
+    host: Arc<crate::instances::Readings>,
+    hub: Arc<crate::live::Hub>,
+    allowed: Vec<TailscaleLogin>,
+    logs: TaskLogs,
+) -> Router {
     // The CPU sampler starts with the router when a runtime is running; otherwise the first request to the page
     // starts it.
     host.ensure_sampler();
     let worktree_sizes = Arc::new(worktrees::SizeCache::default());
     let host_fragment = Arc::clone(&host);
     let info_cache = Arc::new(info::Cache::sharing(Arc::clone(&worktree_sizes)));
+    let task_sizes = Arc::clone(&worktree_sizes);
     let answer_home = home.clone();
     Router::new()
         .route("/", get(move |State(home): State<Home>| current_teams_page(home, zone)))
@@ -276,7 +312,16 @@ fn router_with_auth(
             get(|State(home): State<Home>, RawQuery(query): RawQuery| demon_logs_route(home, query, true)),
         )
         .route("/tasks", get(tasks_route))
-        .route("/task/{id}", get(task_route))
+        .route(
+            "/task/{id}",
+            get(move |State(home): State<Home>, Path(id): Path<String>, RawQuery(query): RawQuery| {
+                task_route(home, Arc::clone(&task_sizes), id, query)
+            }),
+        )
+        .route(
+            "/task/{id}/log",
+            get(move |State(home): State<Home>, Path(id): Path<String>| task_log_route(home, logs.clone(), id)),
+        )
         .route(
             "/worktrees",
             get(move |State(home): State<Home>| worktrees_route(home, Arc::clone(&worktree_sizes))),
@@ -510,7 +555,7 @@ async fn tasks_route(State(home): State<Home>) -> Response {
 }
 
 /// One task of the state of `home` with its run records from the page `?before=<seq>`; 404 for an unknown task.
-async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(query): RawQuery) -> Response {
+async fn task_route(home: Home, sizes: Arc<worktrees::SizeCache>, id: String, query: Option<String>) -> Response {
     let Ok(id) = TaskId::from_str(&id) else {
         return not_found();
     };
@@ -535,12 +580,65 @@ async fn task_route(State(home): State<Home>, Path(id): Path<String>, RawQuery(q
         Err(error) => return unavailable(&error),
     };
     let plan = crate::current_teams::task_plan(&home, found.team, &id).await;
-    match tasks::task_markup(&state, &id, machine_zone(), page_clock(), &history, plan.as_ref()) {
+    // The worktree is looked at once, on a blocking thread as the diff page runs git: whether its directory is on disk
+    // and, when it is, the GitHub comparison of its branch when origin has the branch. Every part of the page uses
+    // this one answer.
+    let (on_disk, github_link) = match history.newest.as_ref().and_then(crate::tasks::run_start_of) {
+        Some(run) => {
+            let worktree_path = run.worktree.as_path().to_path_buf();
+            let branch = run.branch.as_str().to_owned();
+            let probed = tokio::task::spawn_blocking(move || {
+                let on_disk = worktree_path.is_dir();
+                let link = if on_disk {
+                    crate::worktrees::link_for(&worktree_path, &branch)
+                } else {
+                    None
+                };
+                (on_disk, link)
+            })
+            .await;
+            match probed {
+                Ok(probed) => probed,
+                Err(error) => return unavailable(&error),
+            }
+        }
+        None => (false, None),
+    };
+    // Read after the last await: the measurement of the worktree starts here and the answer is the cache's.
+    let worktree = tasks::worktree_size(&sizes, &history, on_disk, std::time::Instant::now());
+    match tasks::task_markup(
+        &state,
+        &id,
+        machine_zone(),
+        page_clock(),
+        &history,
+        plan.as_ref(),
+        tasks::WorktreeFacts {
+            github_link: github_link.as_deref(),
+            size: &worktree,
+            on_disk,
+        },
+    ) {
         Some(body) => page_response(StatusCode::OK, &counts, |html| {
             html.trusted(&body);
         }),
         None => not_found(),
     }
+}
+
+/// `GET /task/<id>/log`: the log of a task the state has, followed as events; 404 for any other ID.
+async fn task_log_route(home: Home, logs: TaskLogs, id: String) -> Response {
+    let Ok(id) = TaskId::from_str(&id) else {
+        return not_found();
+    };
+    let state = match read_state(&home).await {
+        Ok(state) => state,
+        Err(error) => return unavailable(&error),
+    };
+    if state.find_task(&id).is_none() {
+        return not_found();
+    }
+    task_log::stream(&home, &logs, &id)
 }
 
 /// Why a query string of a task page is refused.

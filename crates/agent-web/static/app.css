@@ -177,6 +177,12 @@ code.command {
 }
 #current-actions [data-last] { background: var(--background); border-radius: .25rem; padding: 0 .25rem; }
 
+/* What a task is: the lines of a paragraph of its brief are kept as written, and a long line wraps. */
+#about p {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+#about .short-desc { font-size: 1.1rem; }
 /* The diff page: a patch is code, each line keeps its width, and the box scrolls instead of the page. */
 #diff, #diff-stat {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -192,6 +198,22 @@ code.command {
     #diff .del { background: #7f1d1d; color: #fee2e2; }
     #diff .hunk { background: #374151; color: #e5e7eb; }
 }
+
+/* The folded log of a task: the lines of `agent log` in a box that scrolls, so the page does not grow with the log. The
+   colours are the theme's, in light and dark; the last line of a stream, the end, is dimmed with the debug colour. */
+#log pre {
+    max-height: 70vh;
+    overflow: auto;
+    margin: .5rem 0 0;
+    padding: .5rem;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+#log .log-end { color: var(--level-debug); }
 
 /* Every task state and team activity word shares one colour across all pages. */
 .state[data-state-word] { font-weight: 600; }

@@ -4,6 +4,8 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::time::Instant;
 
 use agent_core::decide::shift::worked_secs;
 use agent_core::history::{Record, RunStart, SequencedRecord};
@@ -21,6 +23,7 @@ use crate::html::{Html, Markup};
 use crate::state_word::state_word;
 use crate::teams::rank;
 use crate::when::shown;
+use crate::worktrees;
 
 /// How many run records one page of the actions of a task shows.
 pub(crate) const ACTIONS_PAGE: usize = 100;
@@ -209,8 +212,20 @@ fn task_row(html: &mut Html, listed: &ListedTask<'_>, last: Activity, zone: Zone
         .raw("</a></td></tr>");
 }
 
+/// What the page of a task shows about its worktree and branch beyond what the history tells.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WorktreeFacts<'a> {
+    /// The GitHub comparison of the branch with `main`, when origin has the branch.
+    pub(crate) github_link: Option<&'a str>,
+    /// What the size of the worktree is, as the cache holds it.
+    pub(crate) size: &'a WorktreeSize,
+    /// Whether the directory of the worktree of the newest run was on disk when the request looked, once for the
+    /// whole page so that the size, the diff link and the GitHub link agree.
+    pub(crate) on_disk: bool,
+}
+
 /// The page of one task, or `None` when the state has no task with that ID. `history` is what the history gave for the
-/// task; `plan` is the task's plan when its file can be read.
+/// task; `plan` is the task's plan when its file can be read; `worktree` says what is known of its worktree and branch.
 pub(crate) fn task_markup(
     state: &State,
     task: &TaskId,
@@ -218,23 +233,35 @@ pub(crate) fn task_markup(
     now: Option<Timestamp>,
     history: &TaskHistory,
     plan: Option<&Plan>,
+    worktree: WorktreeFacts<'_>,
 ) -> Option<Markup> {
     let found = state.find_task(task)?;
     let mut html = Html::new();
     html.raw("<h1>Task ").text(task.as_str()).raw("</h1>");
+    about(&mut html, &found);
     facts(
         &mut html,
         state,
         &found,
         history.newest.as_ref().and_then(run_start_of),
         now,
+        worktree,
     );
     if let Some(plan) = plan {
         plan_steps(&mut html, plan);
     }
     questions(&mut html, found.member, zone, now);
     actions(&mut html, &history.page, task, zone, now);
+    log_fold(&mut html, task);
     Some(html.finish())
+}
+
+/// The folded Log of a task: the `agent log` of the task, read only while the fold is open (the page script starts
+/// the stream on its `data-log` URL).
+fn log_fold(html: &mut Html, task: &TaskId) {
+    html.raw("<section id=\"log\"><details data-log=\"/task/")
+        .attr(task.as_str())
+        .raw("/log\"><summary>Log</summary><pre></pre></details></section>");
 }
 
 /// The text of the state of a plan step, as the page's `data-state` names it.
@@ -267,7 +294,7 @@ fn plan_steps(html: &mut Html, plan: &Plan) {
 }
 
 /// The run a record starts, when the record is a run record; any other record is not a run.
-fn run_start_of(record: &SequencedRecord) -> Option<&RunStart> {
+pub(crate) fn run_start_of(record: &SequencedRecord) -> Option<&RunStart> {
     match &record.record {
         Record::Run(run) => Some(run.as_ref()),
         Record::Team(_)
@@ -282,9 +309,80 @@ fn run_start_of(record: &SequencedRecord) -> Option<&RunStart> {
     }
 }
 
+/// What the Worktree fact of a task page says about the size of the worktree of the newest run.
+#[derive(Debug, Clone)]
+pub(crate) enum WorktreeSize {
+    /// The task has not run, so it has no worktree and the fact shows `none`.
+    NotRun,
+    /// The directory of the worktree is not on disk any more.
+    NotOnDisk,
+    /// The directory is on disk and its first measurement has not finished yet.
+    Measuring,
+    /// The last finished measurement found this many bytes.
+    Measured(u64),
+    /// The last measurement failed; the page says so rather than measuring for ever.
+    Failed,
+}
+
+/// The size of the worktree of the newest run of `history`, as the cache holds it; `on_disk` says whether its directory
+/// exists. The measurement runs in the background, so the answer never waits for it: the first request for a worktree
+/// answers [`WorktreeSize::Measuring`].
+pub(crate) fn worktree_size(
+    sizes: &Arc<worktrees::SizeCache>,
+    history: &TaskHistory,
+    on_disk: bool,
+    now: Instant,
+) -> WorktreeSize {
+    let Some(run) = history.newest.as_ref().and_then(run_start_of) else {
+        return WorktreeSize::NotRun;
+    };
+    if !on_disk {
+        return WorktreeSize::NotOnDisk;
+    }
+    let path = run.worktree.as_path();
+    match worktrees::refresh_one(sizes, path, now) {
+        None => WorktreeSize::Measuring,
+        Some(worktrees::Outcome::Measured(measured)) => WorktreeSize::Measured(measured.bytes),
+        Some(worktrees::Outcome::Failed(_)) => WorktreeSize::Failed,
+    }
+}
+
+/// Writes the value of the Worktree size fact: the byte count in a `data-size-bytes` attribute for a measured size,
+/// and the state of the measurement otherwise.
+fn write_worktree_size(html: &mut Html, worktree: &WorktreeSize) {
+    match worktree {
+        WorktreeSize::NotRun => {
+            html.raw("none");
+        }
+        WorktreeSize::NotOnDisk => {
+            html.raw("<span class=\"size\">(not on disk)</span>");
+        }
+        WorktreeSize::Measuring => {
+            html.raw("<span class=\"size\">(measuring…)</span>");
+        }
+        WorktreeSize::Failed => {
+            html.raw("<span class=\"size\">(cannot be measured)</span>");
+        }
+        WorktreeSize::Measured(bytes) => {
+            html.raw("<span class=\"size\" data-size-bytes=\"")
+                .attr(&bytes.to_string())
+                .raw("\">(")
+                .text(&crate::info::human_size(*bytes))
+                .raw(")</span>");
+        }
+    }
+}
+
 /// Writes the facts of a task: its agent, account, team, round, worktree, branch, shift and session. `newest` is the
-/// newest run of the task, when it has run.
-fn facts(html: &mut Html, state: &State, found: &TaskRef<'_>, newest: Option<&RunStart>, now: Option<Timestamp>) {
+/// newest run of the task, when it has run. `worktree` holds the GitHub comparison of the branch and the worktree size.
+fn facts(
+    html: &mut Html,
+    state: &State,
+    found: &TaskRef<'_>,
+    newest: Option<&RunStart>,
+    now: Option<Timestamp>,
+    worktree: WorktreeFacts<'_>,
+) {
     let member = found.member;
     let task = member.task();
     html.raw("<section id=\"task-facts\"><dl><dt>Agent</dt><dd><a href=\"/model/")
@@ -334,11 +432,23 @@ fn facts(html: &mut Html, state: &State, found: &TaskRef<'_>, newest: Option<&Ru
     match newest {
         Some(run) => {
             html.text(run.branch.as_str());
+            // A worktree that exists on disk has a diff link to its task's diff page.
+            if worktree.on_disk {
+                html.raw(" <a href=\"/diff/")
+                    .attr(found.member.task().as_str())
+                    .raw("\">diff to main</a>");
+            }
+            // When origin has the branch, a link to the comparison on GitHub.
+            if let Some(url) = worktree.github_link {
+                html.raw(" <a href=\"").attr(url).raw("\">on GitHub</a>");
+            }
         }
         None => {
             html.raw("none");
         }
     }
+    html.raw("</dd><dt>Worktree size</dt><dd>");
+    write_worktree_size(html, worktree.size);
     html.raw("</dd><dt>Shift</dt><dd>");
     match now {
         Some(now) => {
@@ -451,3 +561,96 @@ pub(crate) async fn task_history(
         Err(source) => Err(HistoryReadError::Task { source }),
     }
 }
+
+/// The opening of a fenced block in a brief, which is also its close.
+const FENCE: &str = "```";
+
+/// The first part of a task's brief, which tells what the task is: its lines from the start up to, not including, the
+/// first line that starts with `#` outside a fenced block.
+pub(crate) fn intro(brief: &str) -> &str {
+    let mut fenced = false;
+    let mut offset = 0;
+    for line in brief.split_inclusive('\n') {
+        if line.starts_with(FENCE) {
+            fenced = !fenced;
+        } else if !fenced && line.starts_with('#') {
+            break;
+        }
+        offset += line.len();
+    }
+    brief.get(..offset).unwrap_or(brief)
+}
+
+/// Writes `text` with the parts between single backticks as `<code>`; a backtick that has no closing one is text.
+fn inline_code(html: &mut Html, text: &str) {
+    let mut rest = text;
+    while let Some(open) = single_backtick(rest, 0) {
+        let after_open = open + 1;
+        let Some(close) = single_backtick(rest, after_open) else {
+            break;
+        };
+        let (before, code) = (
+            rest.get(..open).unwrap_or_default(),
+            rest.get(after_open..close).unwrap_or_default(),
+        );
+        html.text(before).raw("<code>").text(code).raw("</code>");
+        rest = rest.get(close + 1..).unwrap_or_default();
+    }
+    html.text(rest);
+}
+
+/// The byte offset of the first backtick of `text` at or after `from` that stands alone: a run of two or more
+/// backticks, such as a fence, is plain text and never opens or closes a span of code.
+fn single_backtick(text: &str, from: usize) -> Option<usize> {
+    let mut run_start: Option<usize> = None;
+    let tail = text.get(from..)?;
+    let mut candidate = None;
+    for (offset, character) in tail.char_indices().chain(std::iter::once((tail.len(), ' '))) {
+        if character == '`' {
+            run_start.get_or_insert(offset);
+            continue;
+        }
+        if let Some(start) = run_start.take()
+            && offset - start == 1
+        {
+            candidate = Some(from + start);
+            break;
+        }
+    }
+    candidate
+}
+
+/// Writes the paragraphs of `text`, which blank lines split; the lines of a paragraph are kept as they are.
+fn paragraphs(html: &mut Html, text: &str) {
+    let mut paragraph = String::new();
+    for line in text.lines().chain(std::iter::once("")) {
+        if line.trim().is_empty() {
+            if !paragraph.is_empty() {
+                html.raw("<p>");
+                inline_code(html, &paragraph);
+                html.raw("</p>");
+                paragraph.clear();
+            }
+        } else {
+            if !paragraph.is_empty() {
+                paragraph.push('\n');
+            }
+            paragraph.push_str(line);
+        }
+    }
+}
+
+/// Writes what the task is: its short description, the intro of its brief, and its whole task list folded.
+fn about(html: &mut Html, found: &TaskRef<'_>) {
+    let list = found.team.task_list();
+    html.raw("<section id=\"about\"><p class=\"short-desc\"><strong>")
+        .text(&list.list().display_short_desc())
+        .raw("</strong></p>");
+    paragraphs(html, intro(list.list().brief()));
+    html.raw("<details><summary>Whole task list</summary><pre>")
+        .text(list.text())
+        .raw("</pre></details></section>");
+}
+
+#[cfg(test)]
+mod tests;

@@ -112,7 +112,14 @@ async function main() {
         const insertStep = history.prepare("INSERT INTO steps (run, n, at, kind, text, cut) VALUES (?, ?, ?, 'command', ?, '')");
         insertStep.run('run-20261111-193000-c001', 1, '2026-11-20T10:06:00Z', 'ls -la');
         history.close();
-        let server = start(resolve('target/debug/agent-web'), ['serve'], {
+        // The task log runs the `agent` beside the dashboard's binary. The fixture's history is not enough for the real
+        // `agent log`, so the dashboard runs from a copy of its binary with a stand-in `agent` beside it that prints one
+        // line of text and one line of markup.
+        const binary = join(directory, 'bin');
+        await mkdir(binary);
+        await copyFile(resolve('target/debug/agent-web'), join(binary, 'agent-web'));
+        await writeFile(join(binary, 'agent'), "#!/bin/sh\necho 'log line one'\necho '<b>x</b>'\n", { mode: 0o755 });
+        let server = start(join(binary, 'agent-web'), ['serve'], {
             env: { ...process.env, AGENTS_HOME: directory },
         });
         await until(async () => {
@@ -476,6 +483,33 @@ async function main() {
             const targetPath = href.slice(0, -'#items'.length);
             await until(() => evaluate(`location.pathname === ${JSON.stringify(targetPath)} && location.hash === '#items' && document.readyState === 'complete' && Boolean(document.querySelector('table#items'))`));
         });
+        await check('task-about-above-facts', async () => {
+            try {
+                for (const scheme of ['light', 'dark']) {
+                    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+                    await navigate('/task/task-20261111-193001-k3x9');
+                    const shown = await evaluate(`(() => {
+                        const desc = document.querySelector('#about .short-desc');
+                        const fact = document.querySelector('#task-facts dt');
+                        if (!desc || !fact) return null;
+                        const box = desc.getBoundingClientRect();
+                        return {
+                            text: desc.textContent.trim(),
+                            above: box.bottom <= fact.getBoundingClientRect().top,
+                            visible: box.width > 0 && box.height > 0,
+                            colour: getComputedStyle(desc).color,
+                            background: getComputedStyle(document.body).backgroundColor,
+                        };
+                    })()`);
+                    assert(shown, `${scheme}: the task page has no short description or no facts`);
+                    assert(shown.text.length > 0 && shown.visible, `${scheme}: the short description is empty or hidden`);
+                    assert(shown.above, `${scheme}: the short description is not above the facts`);
+                    assert(shown.colour !== shown.background, `${scheme}: the short description has the colour of the page ${shown.colour}`);
+                }
+            } finally {
+                await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+            }
+        });
         await check('team-item-link', async () => {
             await navigate('/team/team-20261111-193000-a1b2');
             const selector = '#items tbody td[data-label="Item"] a';
@@ -495,10 +529,21 @@ async function main() {
             server.child.kill('SIGTERM');
             await server.done;
             await until(() => evaluate(`document.getElementById('live')?.dataset.live === 'off'`), 5000);
-            server = start(resolve('target/debug/agent-web'), ['serve'], {
+            server = start(join(binary, 'agent-web'), ['serve'], {
                 env: { ...process.env, AGENTS_HOME: directory },
             });
             await until(() => evaluate(`document.getElementById('live')?.dataset.live === 'on'`), 10000);
+        });
+        await check('task-log-fold', async () => {
+            await navigate('/task/task-20261111-193001-k3x9');
+            // The fold reads nothing until it is opened: its box is empty.
+            assert(await evaluate(`document.querySelector('#log pre').textContent === ''`), 'the log is read before the fold is opened');
+            await evaluate(`document.querySelector('#log details').open = true`);
+            await until(() => evaluate(`document.querySelector('#log pre').textContent.trim() !== ''`), 10000);
+            const text = await evaluate(`document.querySelector('#log pre').textContent`);
+            assert(!text.includes('the log stream is closed'), `the log did not run: ${text}`);
+            assert(await evaluate(`document.querySelectorAll('#log pre b').length === 0`), 'a log line is shown as HTML');
+            assert(text.includes('log line one') && text.includes('<b>x</b>'), `the log lines are not shown as text: ${text}`);
         });
         await check('no-browser-exceptions', async () => assert(browserErrors.length === 0, browserErrors.join('; ')));
     } catch (error) {
