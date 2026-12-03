@@ -62,10 +62,13 @@ pub fn sections(prompt: &str) -> Vec<Section> {
     for line in prompt.split_inclusive('\n') {
         // A fence line opens or closes a fenced block; a heading inside a block is text.
         let fence_line = line.starts_with("```");
-        if !in_fence && !fence_line {
-            if let Some(name) = heading_name(line) {
-                current = name;
-            }
+        let heading = if in_fence || fence_line {
+            None
+        } else {
+            heading_name(line)
+        };
+        if let Some(name) = heading {
+            current = name;
         }
         if fence_line {
             in_fence = !in_fence;
@@ -108,6 +111,13 @@ fn add_chars(found: &mut Vec<Section>, name: &SectionName, chars: u64) {
     }
 }
 
+/// Adds every group of `from` to `into`, keeping the totals of a group both maps hold.
+fn merge_totals<K: Ord + Clone>(into: &mut BTreeMap<K, Totals>, from: &BTreeMap<K, Totals>) {
+    for (key, totals) in from {
+        into.entry(key.clone()).or_default().combine(totals);
+    }
+}
+
 /// The number of Unicode scalar values of `text`.
 fn count_chars(text: &str) -> u64 {
     // Infallible: see the assertion above the constants of this module.
@@ -126,6 +136,20 @@ pub struct Totals {
 }
 
 impl Totals {
+    /// Counts one more run of `chars` characters in the group.
+    fn record(&mut self, chars: u64) {
+        self.runs = self.runs.saturating_add(1);
+        self.chars = self.chars.saturating_add(chars);
+        self.longest = self.longest.max(chars);
+    }
+
+    /// Adds the runs counted in `other` to the group: the sums add up, the longest is the larger of the two.
+    fn combine(&mut self, other: &Totals) {
+        self.runs = self.runs.saturating_add(other.runs);
+        self.chars = self.chars.saturating_add(other.chars);
+        self.longest = self.longest.max(other.longest);
+    }
+
     /// Number of runs.
     #[must_use]
     pub const fn runs(&self) -> u64 {
@@ -158,10 +182,21 @@ pub struct DayStats {
 
 impl DayStats {
     /// Adds one run with its prompt to the statistics.
-    pub fn add(&mut self, _role: Role, _cli: CliKind, _prompt: &str) {}
+    pub fn add(&mut self, role: Role, cli: CliKind, prompt: &str) {
+        let chars = count_chars(prompt);
+        self.roles.entry(role).or_default().record(chars);
+        self.clis.entry(cli).or_default().record(chars);
+        for section in sections(prompt) {
+            self.sections.entry(section.name).or_default().record(section.chars);
+        }
+    }
 
     /// Adds the runs of `other` to these statistics; the result equals adding each run to one value.
-    pub fn merge(&mut self, _other: &DayStats) {}
+    pub fn merge(&mut self, other: &DayStats) {
+        merge_totals(&mut self.roles, &other.roles);
+        merge_totals(&mut self.clis, &other.clis);
+        merge_totals(&mut self.sections, &other.sections);
+    }
 
     /// The totals of the runs of `role`; all zero when there is none.
     #[must_use]
