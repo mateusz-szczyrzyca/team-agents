@@ -8,6 +8,11 @@
     --level-error: #b3261e;
     --level-warn: #8a5a00;
     --level-debug: #5d6b82;
+    --state-running: #15803d;
+    --state-failed: #b91c1c;
+    --state-asking: #c2410c;
+    --state-done: #1d4ed8;
+    --state-paused: #a16207;
     --menu-width: 16rem;
     font: 14px/1.45 system-ui, sans-serif;
     color: var(--text);
@@ -70,6 +75,8 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outlin
 #menu a svg { flex-shrink: 0; }
 #questions-badge { border-radius: 1rem; background: #b91c1c; color: white; padding: 0 .4rem; font-size: .8rem; }
 #questions-badge:empty { display: none; }
+.count-badge { border-radius: 1rem; background: #1d4ed8; color: white; padding: 0 .4rem; font-size: .8rem; }
+.count-badge:empty { display: none; }
 #menu-backdrop {
     display: none;
     position: fixed;
@@ -114,6 +121,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
     :root[data-menu-folded="true"] .menu-label { display: none; }
     :root[data-menu-folded="true"] #menu a,
     :root[data-menu-folded="true"] .menu-heading { justify-content: center; }
+    :root[data-menu-folded="true"] #menu a { position: relative; }
+    :root[data-menu-folded="true"] #menu a .count-badge,
+    :root[data-menu-folded="true"] #questions-badge { position: absolute; top: .2rem; right: .2rem; }
 }
 @media (max-width: 640px) {
     thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -124,7 +134,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
     td:last-child { border-bottom: 0; }
 }
 @media (prefers-color-scheme: dark) {
-    :root { --background: #101723; --surface: #192334; --text: #e7edf5; --border: #435069; --accent: #94beff; --level-error: #ff8a80; --level-warn: #ffc857; --level-debug: #9aa7bd; }
+    :root { --background: #101723; --surface: #192334; --text: #e7edf5; --border: #435069; --accent: #94beff; --level-error: #ff8a80; --level-warn: #ffc857; --level-debug: #9aa7bd; --state-running: #4ade80; --state-failed: #f87171; --state-asking: #fb923c; --state-done: #60a5fa; --state-paused: #facc15; }
 }
 
 /* A bus message is free text: it wraps instead of widening the page. */
@@ -182,3 +192,15 @@ code.command {
     #diff .del { background: #7f1d1d; color: #fee2e2; }
     #diff .hunk { background: #374151; color: #e5e7eb; }
 }
+
+/* Every task state and team activity word shares one colour across all pages. */
+.state[data-state-word] { font-weight: 600; }
+.state[data-state-word="running"] { color: var(--state-running); }
+.state[data-state-word="stopped"],
+.state[data-state-word="failed"] { color: var(--state-failed); }
+.state[data-state-word="questions"],
+.state[data-state-word="asking"] { color: var(--state-asking); }
+.state[data-state-word="done"] { color: var(--state-done); }
+.state[data-state-word="paused"] { color: var(--state-paused); }
+.state[data-state-word="queued"],
+.state[data-state-word="waiting"] { color: var(--text); }

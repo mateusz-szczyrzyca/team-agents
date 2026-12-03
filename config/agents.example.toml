@@ -383,7 +383,8 @@ tries = 3
 
 # --- Dashboard -----------------------------------------------------------------------------------------------------
 # It listens on loopback only; remote access goes through `tailscale serve`.
-# This read-only version has no login check: allowed_logins is reserved and does not restrict access yet.
+# Only these Tailscale logins may answer; an empty allowed_logins list turns answering off.
+# Reading pages stays open. POST requests also require an Origin matching the request Host.
 
 [web]
 listen = "127.0.0.1:8787"

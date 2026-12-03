@@ -9,6 +9,20 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.126.0 — 03.12.2026 — PR #537
+
+### New features
+- [agent-web] Every dashboard POST requires an allowed Tailscale login and an Origin matching the request Host. Allowed requests to `POST /answer/<task>/<number>` return `501 not implemented` until answering is added. Pages remain open for reading and show `signed in as <login>` for allowed accounts.
+- [agent-web] The navigation menu shows round blue count badges next to Teams (open teams with a running task), Tasks (running tasks of open teams, workers included), Rounds (open rounds of open teams), Models (distinct running agents), Worktrees (worktrees of running tasks) and Instances (answering hosts). Zero badges stay hidden, the badges stay visible on the icons when the menu is folded, and the Questions badge stays red. When `state.json` cannot be read, the counts that come from it show `?` instead of a zero.
+
+### Enhancements
+- [agent-web] Task states and team activity words now share one colour across every dashboard page in both light and dark themes: green for `running`, red for `stopped` and `failed`, orange for `questions` and `asking`, blue for `done`, yellow for `paused`, and the body text colour for `queued` and `waiting`.
+- [agent-web] On `/rounds` and each round page, a merged outcome links to its pull request when the repository is known.
+- [agent-web] On `/teams`, each item count above zero links to the team's items table; zero counts stay plain text.
+
+### Configuration
+- [agent-web] changed: `[web] allowed_logins` (default `[]`) — the logins that may answer questions on the dashboard; an empty list turns answering off.
+
 ## agent 0.212.0 · agent-core 0.201.0 · agent-runtime 0.165.0 — 03.12.2026 — PR #535
 
 ### New features

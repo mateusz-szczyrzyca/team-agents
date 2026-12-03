@@ -61,6 +61,28 @@ async function main() {
         await writeFile(join(directory, 'agents.toml'), `[web]\nlisten = "127.0.0.1:${port}"\n\n[accounts.work]\nowner = "ann"\nmax_runs = 2\n[accounts.work.env]\nCLAUDE_CONFIG_DIR = "/secret/value"\n\n[agents.ann-claude-1]\ncli = "claude"\nmodel = "sonnet"\naccount = "work"\n\n[tiers]\nnormal = ["ann-claude-1"]\n`);
         // The teams fixture of the Rust tests: the crawl reaches /teams and the pages of its teams.
         await copyFile(resolve('crates/agent-web/tests/fixtures/state-teams.json'), join(directory, 'state.json'));
+        // A delivery claim for the merged outcome, backed by another round that owns the same PR.
+        const linkedState = JSON.parse(await readFile(join(directory, 'state.json'), 'utf8'));
+        const linkedTeam = linkedState.teams[0];
+        const mergedRound = linkedTeam.rounds[0];
+        const mergedPr = linkedTeam.items[1].phase.completion.pr;
+        const ownerRound = structuredClone(mergedRound);
+        ownerRound.id = 'round-20261111-193001-a1b2';
+        ownerRound.item = '1.1';
+        linkedTeam.items[0].phase = structuredClone(linkedTeam.items[1].phase);
+        linkedTeam.task_list = linkedTeam.task_list.replace('[x] 1.1', '[ ] 1.1');
+        linkedTeam.rounds.push(ownerRound);
+        mergedRound.delivery = structuredClone(mergedPr);
+        await writeFile(join(directory, 'state.json'), JSON.stringify(linkedState));
+        const linkedWorktree = join(directory, 'worktrees', linkedTeam.repo, linkedTeam.crew.coordinator.task);
+        await mkdir(linkedWorktree, { recursive: true });
+        for (const args of [
+            ['init', '--quiet', linkedWorktree],
+            ['-C', linkedWorktree, 'remote', 'add', 'origin', 'https://github.com/example/project.git'],
+        ]) {
+            const result = spawnSync('git', args, { encoding: 'utf8', timeout: 5000 });
+            if (result.error || result.status !== 0) throw result.error ?? new Error(result.stderr);
+        }
         // A long, unbroken bus message for each team of the fixture: /bus-logs must wrap it, not widen the page.
         await mkdir(join(directory, 'bus'), { recursive: true });
         const fixtureTeams = JSON.parse(await readFile(join(directory, 'state.json'), 'utf8')).teams.map(team => team.id);
@@ -159,6 +181,16 @@ async function main() {
                 await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
             }
         }
+        await check('rounds-merged-link', async () => {
+            await navigate('/rounds');
+            const link = await evaluate(`(() => {
+                const cell = document.querySelector('tr[data-round="${mergedRound.id}"] td[data-label="Outcome"]');
+                const anchor = cell?.querySelector('a');
+                return anchor ? { text: anchor.textContent, href: anchor.getAttribute('href') } : null;
+            })()`);
+            assert(link?.text === 'merged', 'merged outcome is not a link');
+            assert(link.href === `https://github.com/example/project/pull/${mergedPr.number}`, `unexpected merged link ${link.href}`);
+        });
         const hidden = `(() => { const menu=document.querySelector('#menu'); if(!menu) return false; const r=menu.getBoundingClientRect(); return r.right<=0 || r.left>=innerWidth; })()`;
         const visible = `(() => { const menu=document.querySelector('#menu'); if(!menu) return false; const r=menu.getBoundingClientRect(); return r.left>=0 && r.right<=innerWidth; })()`;
         const noScroll = 'document.documentElement.scrollWidth <= innerWidth';
@@ -256,6 +288,37 @@ async function main() {
             await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
             assert(light !== await evaluate('getComputedStyle(document.body).backgroundColor'), 'background did not change');
         });
+        await check('state-colours', async () => {
+            const statePath = join(directory, 'state.json');
+            const originalState = await readFile(statePath, 'utf8');
+            const patched = JSON.parse(originalState);
+            const queued = patched.teams[0]?.crew?.workers?.find(member => member.status === 'queued');
+            assert(queued, 'fixture has no queued worker to mark failed');
+            queued.status = 'failed';
+            try {
+                await writeFile(statePath, JSON.stringify(patched));
+                for (const scheme of ['light', 'dark']) {
+                    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+                    await navigate('/tasks');
+                    const colours = await evaluate(`(() => {
+                        const running = document.querySelector('[data-state-word="running"]');
+                        const failed = document.querySelector('[data-state-word="failed"]');
+                        return {
+                            body: getComputedStyle(document.body).color,
+                            running: running ? getComputedStyle(running).color : null,
+                            failed: failed ? getComputedStyle(failed).color : null,
+                        };
+                    })()`);
+                    assert(colours.running && colours.failed, `${scheme}: missing running or failed state word on /tasks`);
+                    assert(colours.running !== colours.failed, `${scheme}: running and failed share colour ${colours.running}`);
+                    assert(colours.running !== colours.body, `${scheme}: running matches body colour ${colours.body}`);
+                    assert(colours.failed !== colours.body, `${scheme}: failed matches body colour ${colours.body}`);
+                }
+            } finally {
+                await writeFile(statePath, originalState);
+                await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+            }
+        });
         await check('storage-disabled-menu-works', async () => {
             const script = await send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(window, 'localStorage', {get() {throw new DOMException('storage disabled', 'SecurityError')}})` });
             await navigate('/');
@@ -291,6 +354,38 @@ async function main() {
                 assert(bg === 'rgb(0, 0, 0)', `${scheme}: background-color is ${bg}, expected rgb(0, 0, 0)`);
                 assert(font.includes('monospace'), `${scheme}: font-family is ${font}, expected monospace`);
             }
+        });
+        await check('menu-counts', async () => {
+            await viewport(1280, 800, false);
+            await navigate('/');
+            const tasksCount = await evaluate(`document.getElementById('count-tasks')?.textContent`);
+            assert(Number(tasksCount) > 0, `expected positive Tasks badge count, got ${tasksCount}`);
+            for (const scheme of ['light', 'dark']) {
+                await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+                const bg = await evaluate(`getComputedStyle(document.getElementById('count-tasks')).backgroundColor`);
+                const color = await evaluate(`getComputedStyle(document.getElementById('count-tasks')).color`);
+                const qBg = await evaluate(`getComputedStyle(document.getElementById('questions-badge')).backgroundColor`);
+                assert(bg === 'rgb(29, 78, 216)', `${scheme}: count-tasks background is ${bg}, expected rgb(29, 78, 216)`);
+                assert(color === 'rgb(255, 255, 255)', `${scheme}: count-tasks color is ${color}, expected rgb(255, 255, 255)`);
+                assert(qBg === 'rgb(185, 28, 28)', `${scheme}: questions-badge background is ${qBg}, expected rgb(185, 28, 28)`);
+            }
+            // The checks after this one run in the light scheme, as they did before it.
+            await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+            await tap('#menu-fold', false);
+            await until(() => evaluate(`[...document.querySelectorAll('#menu a .menu-label')].every((label) => getComputedStyle(label).display === 'none')`), 500);
+            const foldedRect = await evaluate(`(() => { const r = document.getElementById('count-tasks').getBoundingClientRect(); return {w: r.width, h: r.height}; })()`);
+            assert(foldedRect.w > 0 && foldedRect.h > 0, 'count-tasks badge hidden when menu is folded');
+            await tap('#menu-fold', false);
+        });
+        await check('teams-items-link', async () => {
+            await navigate('/teams');
+            const selector = 'td[data-label="Items"] a[href$="#items"]';
+            const href = await evaluate(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('href')`);
+            assert(href && href.startsWith('/team/') && href.endsWith('#items'), `unexpected item count link: ${href}`);
+            await evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: 'center' })`);
+            await tap(selector);
+            const targetPath = href.slice(0, -'#items'.length);
+            await until(() => evaluate(`location.pathname === ${JSON.stringify(targetPath)} && location.hash === '#items' && document.readyState === 'complete' && Boolean(document.querySelector('table#items'))`));
         });
         // The live checks need the vendored scripts back: the block above ends with this call.
         await send('Network.setBlockedURLs', { urls: [] });
