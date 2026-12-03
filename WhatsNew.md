@@ -17,6 +17,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent] [agent-core] A lead sent back because its fix answer `FINDING n: FIXED` has no commit may correct that answer in the same fix pass (for example `FINDING n: EXPLAINED <why>`); the corrected answer is read and the round goes on to its review instead of asking you. A repeated `FIXED` in the same pass no longer fails as an unknown number.
 - [agent] When a pull request of the lead's branch merges, each member that finished on another open round is reported to the lead once again, waking the lead for the waiting work.
 - [agent] [agent-core] An idle round whose member finished while a pull request of the lead's branch is in review or approved now waits for that pull request to merge (`waits for the merge of PR #<n> on the lead's branch`), instead of seeming to wait for the lead.
+
 ## agent-runtime 0.167.0 — 03.12.2026 — PR #560
 
 ### Enhancements
