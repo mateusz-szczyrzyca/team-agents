@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.216.0 — 03.12.2026 — PR pending
+## agent 0.216.0 — 03.12.2026 — PR #550
 
 ### Bug fixes
 - [agent] A member's round clock leaves out the wait after reporting DONE until its next run, so a late message from the lead no longer stops it for time spent waiting for publication.
