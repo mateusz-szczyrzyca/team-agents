@@ -546,7 +546,7 @@ a stored value failed), never the path of the file.
 `/teams` lists every team of the state: whether it is open or closed and the status of its busiest member, the counts of
 its items by status, its newest open round, its members and when it was created. A team is `closed` when all its items are done and every member is done, stopped or failed; a
 team without items is closed when its lead's last run ended with `DONE`. A team that waits for a message stays open.
-Each member links to its model page (`/model/<name>`), the open round to `/round/<id>`. Open teams come first and
+Each member links to its model page (`/model/<name>`), the open round to `/round/<id>`, and the item counts link to the team's items (`/team/<id>#items`). Open teams come first and
 closed teams last; inside each group the team whose busiest member runs, asks, waits or is paused comes first, then
 the newest. The times are in the machine's zone: a moment of today is shown as its clock (`HH:MM:SS`), any other
 moment in full (`YYYY-MM-DD HH:MM:SS`).
