@@ -1776,7 +1776,7 @@ An ordinary item assigned to the coordinator opens its pull request from its ite
 (`agents/<lead>/<task>-<item>`), including after earlier items merged from the task branch. Member work
 is published from the coordinator's integration branch. A branch has one pull request at a time: while an
 item of the team is in review or approved on it, an item whose member finished waits for it to merge, and
-the member is told DONE again when it merges, waking the lead. Split parts and returned deliveries keep their
+the lead is told again that the member finished when it merges, which wakes it. Split parts and returned deliveries keep their
 separate publication branches.
 
 Before publishing a lead's completed work, the harness fetches the configured base from `origin` and
