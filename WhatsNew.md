@@ -13,6 +13,10 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### New features
 - [agent-web] The task page has a folded `Log` below its runs. Opening it shows `agent log --task <id> -n 100000 -f` and follows the new lines while the fold stays open; closing it, or leaving the page, stops the log. At most four logs follow at once: a fifth one waits with a 503 answer (`too many logs followed, close one`) until one closes.
+## agent 0.215.0 — 03.12.2026 — PR #548
+
+### Bug fixes
+- [agent] After a restart with many idle teams, each scan attempts at most three removals, the idlest untried teams first. Refused teams take turns retrying so they cannot block other teams. The remaining teams wait for later scans, shortening the time that `agent status` and other decisions wait for cleanup.
 
 ## agent-web 0.130.0 — 03.12.2026 — PR #547
 
