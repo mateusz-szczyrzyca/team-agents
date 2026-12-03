@@ -13,6 +13,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Bug fixes
 - [agent-core] A step restored to its original title after a send-back for renaming it is no longer reported as renamed again. Before this fix, the plan judge compared a step's title only against the newest earlier version: when a version sent back for renaming (e.g. "Find things" → "Look around") was the newest, restoring the original title "Find things" was seen as another rename. Now a step is renamed only when no earlier version ever had its ID with that title.
+- [agent-core] A team member that starts the next item of its list no longer carries the send-backs and the release of its plan from the item before: the plan of the new item is judged afresh, so it is not sent back for the steps of the item before and a plan the human released for one item no longer goes unjudged in the next. A run for the same item, a fix pass, or a coordinator whose rounds grow keeps the count as before.
 
 ## agent 0.212.0 · agent-core 0.201.0 · agent-runtime 0.165.0 — 03.12.2026 — PR #535
 

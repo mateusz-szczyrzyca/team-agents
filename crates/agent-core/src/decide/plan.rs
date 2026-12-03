@@ -14,6 +14,7 @@ use crate::config::Plan as Policy;
 use crate::ids::{AgentName, ItemId};
 use crate::kinds::Role;
 use crate::plan::{Plan, PlanError, Step, StepState};
+use crate::state::split::PartKey;
 use crate::state::{ItemPhase, PlanFault, PlanKeeping, PlanReason, PlanStage, RunEnd, StepMismatch};
 use crate::status::RunOutcome;
 use crate::task_list::requirements::RequirementId;
@@ -62,6 +63,35 @@ impl PlanRead {
             Self::Missing | Self::Unreadable { .. } => None,
         }
     }
+}
+
+/// One round a run works for, as the plan keeping sees it: the item and the part of a split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanScope {
+    /// The item the round works on; `None` for a round of a list without items.
+    pub item: Option<ItemId>,
+    /// The part of a split item the round works on; `None` for the whole item.
+    pub part: Option<PartKey>,
+}
+
+/// Whether a run for the rounds `now` is the first run of another item than the runs for the rounds `before`, which
+/// the task ran last. Only then does the task's plan keeping close, and its send-backs and release start again.
+///
+/// Both lists must be non-empty and share no [`PlanScope`]:
+///
+/// | before → now | result | case |
+/// |---|---|---|
+/// | `[1.1] → [1.2]` | true | a member's next item |
+/// | `[4.1 part 1] → [4.1 part 2]` | true | the next part of a split |
+/// | `[1.1] → [1.1]` | false | fix pass, send-back, run after an answer, new session, take-over, daemon restart |
+/// | `[1.1] → [1.1, 7.1]` | false | a coordinator whose rounds grow |
+/// | `[1.1, 2.1] → [2.1]` | false | rounds shrink |
+/// | `[] → [1.1]` | false | first run, or a legacy run without rounds |
+/// | `[1.1] → []` | false | a run without rounds |
+/// | `[no item] → [no item]` | false | itemless list |
+#[must_use]
+pub fn another_item(before: &[PlanScope], now: &[PlanScope]) -> bool {
+    !before.is_empty() && !now.is_empty() && !before.iter().any(|scope| now.contains(scope))
 }
 
 /// What the decision looks at: the run, the role of its task, the plan it read and what the task kept.

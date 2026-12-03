@@ -14,12 +14,13 @@
 use std::collections::HashSet;
 
 use super::{Team, TeamError};
+use crate::decide::plan::{PlanScope, another_item};
 use crate::ids::{ItemId, RoundId, RunId, TaskId};
 use crate::kinds::Role;
 use crate::state::item::{AdvanceError, Completion, ItemPhase, ItemProgress, PhaseKind};
 use crate::state::member::Member;
 use crate::state::round::{ClosedBeforeOpened, Round, RoundEnd};
-use crate::state::run::RunError;
+use crate::state::run::{Run, RunError};
 use crate::state::values::{SessionId, Timestamp};
 
 /// What a run that starts is given, besides the task it starts for.
@@ -534,6 +535,30 @@ impl Team {
         Ok(())
     }
 
+    /// The scopes of the rounds the team has among `rounds`, in the order given; unknown rounds are skipped.
+    #[must_use]
+    pub fn scopes_of(&self, rounds: &[RoundId]) -> Vec<PlanScope> {
+        rounds
+            .iter()
+            .filter_map(|id| self.round(id))
+            .map(|round| PlanScope {
+                item: round.item(),
+                part: round.part(),
+            })
+            .collect()
+    }
+
+    /// Whether a run of `task` for `rounds` starts another item (or the next part of a split) than the task's last run
+    /// worked on; see [`another_item`]. A task without a run yet starts no other item.
+    #[must_use]
+    pub fn starts_another_item(&self, task: &TaskId, rounds: &[RoundId]) -> bool {
+        let last = self
+            .find(task)
+            .and_then(|(_, member)| member.runs().last())
+            .map_or(&[][..], Run::rounds);
+        another_item(&self.scopes_of(last), &self.scopes_of(rounds))
+    }
+
     /// Records that a run of task `task` has started, working for the rounds of `run`.
     ///
     /// # Errors
@@ -572,10 +597,14 @@ impl Team {
                 }
             })
             .collect();
+        let another_item = self.starts_another_item(task, &rounds);
         let (_, member) = self
             .find_mut(task)
             .ok_or_else(|| BeginRunError::UnknownTask { task: task.clone() })?;
         member.value.begin_run_for(id, at, session, rounds)?;
+        if another_item {
+            member.value.close_plan_for_next_item();
+        }
         for (id, agent) in assignments {
             self.part_assignments.insert(id, agent);
         }
