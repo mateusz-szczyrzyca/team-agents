@@ -27,7 +27,7 @@ struct Cli {
 /// Operations supported by the dashboard binary.
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Serve the read-only dashboard using `AGENTS_HOME` and `[web] listen`.
+    /// Serve the dashboard using `AGENTS_HOME` and `[web] listen`; answers go to the daemon's socket.
     Serve,
 }
 
