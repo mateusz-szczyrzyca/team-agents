@@ -5,7 +5,7 @@ use agent_core::kinds::Role;
 use agent_core::prompt::{PromptError, TeamPrompt, Variables, VariablesError};
 use agent_core::state::Team;
 use agent_runtime::agentbus::DelegationRequest;
-use agent_runtime::run::compose::{ComposeError, PromptTexts, numbered_item_sections};
+use agent_runtime::run::compose::{ComposeError, PlanStart, PromptTexts, new_plan_section, numbered_item_sections};
 use agent_runtime::team_prompts::{RenderTeamTextError, TeamPrompts};
 
 /// Why a team's task starts a run now.
@@ -102,11 +102,32 @@ const NOBODY: &str = "none";
 ///
 /// # Errors
 /// [`TeamPromptError`].
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the run starts go through shape_for_plan; the prompt tests use the plan-less form"
+    )
+)]
 pub(in crate::daemon) fn shape(
     texts: &TeamPrompts,
     harness: &PromptTexts<'_>,
     run: &TeamRun<'_>,
     composed: String,
+) -> Result<String, TeamPromptError> {
+    shape_for_plan(texts, harness, run, composed, PlanStart::Continued)
+}
+
+/// The prompt of `run` as [`shape`] makes it, whose `plan` is [`PlanStart::Closed`] when the run starts another item.
+///
+/// # Errors
+/// [`TeamPromptError`].
+pub(in crate::daemon) fn shape_for_plan(
+    texts: &TeamPrompts,
+    harness: &PromptTexts<'_>,
+    run: &TeamRun<'_>,
+    composed: String,
+    plan: PlanStart,
 ) -> Result<String, TeamPromptError> {
     if !matches!(run.role, Role::Coordinator | Role::Member | Role::Worker) {
         return Ok(composed);
@@ -130,7 +151,7 @@ pub(in crate::daemon) fn shape(
         Some(Why::Woken) => vec![wake(texts, run)?],
         // The prompt of a session that starts names the item its member has; only a resumed one is told of a new item.
         Some(Why::Assigned(_)) if run.new_session => Vec::new(),
-        Some(Why::Assigned(item)) => assignment(texts, harness, run, *item)?,
+        Some(Why::Assigned(item)) => assignment(texts, harness, run, *item, plan)?,
         Some(Why::Delegated(request)) => vec![delegation(texts, request)?],
     };
     let mut sections = Vec::new();
@@ -158,6 +179,13 @@ pub(in crate::daemon) fn shape(
 ///
 /// # Errors
 /// [`TeamPromptError`].
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the run starts go through shape_with_answers_for_plan; the prompt tests use the plan-less form"
+    )
+)]
 pub(in crate::daemon) fn shape_with_answers(
     texts: &TeamPrompts,
     harness: &PromptTexts<'_>,
@@ -165,15 +193,31 @@ pub(in crate::daemon) fn shape_with_answers(
     composed: String,
     answers: Option<&str>,
 ) -> Result<String, TeamPromptError> {
+    shape_with_answers_for_plan(texts, harness, run, composed, answers, PlanStart::Continued)
+}
+
+/// The prompt of `run` as [`shape_with_answers`] makes it, whose `plan` is [`PlanStart::Closed`] when the run starts
+/// another item.
+///
+/// # Errors
+/// [`TeamPromptError`].
+pub(in crate::daemon) fn shape_with_answers_for_plan(
+    texts: &TeamPrompts,
+    harness: &PromptTexts<'_>,
+    run: &TeamRun<'_>,
+    composed: String,
+    answers: Option<&str>,
+    plan: PlanStart,
+) -> Result<String, TeamPromptError> {
     let Some(answers) = answers else {
-        let shaped = shape(texts, harness, run, composed)?;
+        let shaped = shape_for_plan(texts, harness, run, composed, plan)?;
         return with_assignment(texts, run, shaped);
     };
     if run.new_session {
-        let shaped = shape(texts, harness, run, composed)?;
+        let shaped = shape_for_plan(texts, harness, run, composed, plan)?;
         return with_assignment(texts, run, join_sections(&shaped, answers));
     }
-    let reason = shape(texts, harness, run, String::new())?;
+    let reason = shape_for_plan(texts, harness, run, String::new(), plan)?;
     with_assignment(texts, run, join_sections(answers, &reason))
 }
 
@@ -329,6 +373,7 @@ fn assignment(
     harness: &PromptTexts<'_>,
     run: &TeamRun<'_>,
     item: ItemId,
+    plan: PlanStart,
 ) -> Result<Vec<String>, TeamPromptError> {
     let listed = run
         .team
@@ -342,6 +387,7 @@ fn assignment(
         .with("base", run.base.as_str())?;
     let mut sections = vec![texts.render(TeamPrompt::Assignment, &values)?];
     sections.extend(numbered_item_sections(harness, listed)?);
+    sections.extend(new_plan_section(harness, listed, plan)?);
     Ok(sections)
 }
 

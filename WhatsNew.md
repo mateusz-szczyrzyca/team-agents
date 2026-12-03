@@ -9,10 +9,24 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.214.0 — 03.12.2026 — PR #PRNUM
+## agent 0.215.0 — 03.12.2026 — PR #PRNUM
 
 ### Bug fixes
-- [agent] A question about a merge conflict no longer stops a lead whose branch holds the approved work when `main` moved on after the lead merged it: the lead's tip is pushed and the merge is tried again while passes remain, and you are asked only when the tip is the tip that was approved itself, or its history was rewritten.
+- [agent] A conflict pass that preserves the approved work and passes its gate is pushed for another merge attempt even when `main` moved again. A repeated conflict starts the next pass while passes remain; unchanged or rewritten tips still require your answer.
+
+## agent-web 0.130.0 — 03.12.2026 — PR #547
+
+### Enhancements
+- [agent-web] Team item numbers link to the member or worker task working on them, or to their newest round. Each item row also has its own anchor for direct links.
+
+## agent 0.214.0 · agent-core 0.202.0 · agent-runtime 0.166.0 — 03.12.2026 — PR #541
+
+### Bug fixes
+- [agent] [agent-core] The first plan of a task's next item (or the next part of a split item) is judged as a first plan: it is no longer sent back three times for the steps of the item before and then handed to you. The send-backs already spent and a "go on" you gave in the item before start again from zero, so the plan of the third item is judged again.
+- [agent-core] A step restored to its original title after a send-back for renaming it is no longer reported as renamed again: a step is renamed only when no earlier version of the item gave its ID that title.
+
+### Enhancements
+- [agent] [agent-runtime] The prompt of the first run for another item says that the plan of the item before is closed and that `.agent/plan.md` is written anew; the plan rule says that a step is never deleted or given another ID within one item.
 
 ## agent-web 0.129.0 — 03.12.2026 — PR #544
 

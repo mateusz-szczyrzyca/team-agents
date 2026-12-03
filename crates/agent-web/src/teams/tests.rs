@@ -457,3 +457,122 @@ fn a_team_without_items_has_no_links_in_its_items_cell() {
         )
     );
 }
+
+/// Renders the open team after changing only this test's in-memory fixture.
+fn item_number_page(change: impl FnOnce(&mut serde_json::Value)) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(FIXTURE).expect("valid JSON fixture");
+    change(&mut value["teams"][0]);
+    let state = State::from_json(&value.to_string()).expect("valid changed fixture");
+    team_body(&state, &OPEN.parse().expect("valid team ID"), Zone::Utc).expect("team exists")
+}
+
+/// Extracts an item's number cell so links elsewhere on the page cannot satisfy its assertion.
+fn item_number_cell<'a>(body: &'a str, id: &str) -> &'a str {
+    let marker = format!("data-item=\"{id}\"");
+    let row = body.split_once(&marker).expect("item has a row").1;
+    let cell = row
+        .split_once("<td data-label=\"Item\">")
+        .expect("number cell exists")
+        .1;
+    cell.split_once("</td>").expect("number cell closes").0
+}
+
+#[test]
+fn item_number_links_active_member_and_worker_tasks_before_rounds() {
+    for (phase, agent, task) in [
+        ("in_progress", "codex-1", "task-20261111-193002-k3x9"),
+        ("fixing", "codex-1", "task-20261111-193002-k3x9"),
+        ("in_progress", "worker-1", "task-20261111-193003-k3x9"),
+        ("fixing", "worker-1", "task-20261111-193003-k3x9"),
+    ] {
+        let body = item_number_page(|team| {
+            let pr = team["items"][1]["phase"]["completion"]["pr"].clone();
+            team["items"][1]["phase"] = serde_json::json!({
+                "phase": phase, "assignee": agent, "branch": "agents/test/item"
+            });
+            if phase == "fixing" {
+                team["items"][1]["phase"]["pr"] = pr;
+                team["items"][1]["fix_passes"] = team["items"][2]["fix_passes"].clone();
+            }
+            team["rounds"][0]["state"] = serde_json::json!({"status": "open"});
+        });
+        assert_eq!(
+            item_number_cell(&body, "1.2"),
+            format!("<a href=\"/task/{task}\">1.2</a>")
+        );
+    }
+}
+
+#[test]
+fn item_number_in_review_links_the_newest_matching_round_by_opening_time() {
+    let body = item_number_page(|team| {
+        let mut newer = team["rounds"][1].clone();
+        newer["id"] = serde_json::json!("round-20261111-195000-n3w4");
+        newer["opened_at"] = serde_json::json!("2026-11-11T19:50:00Z");
+        team["rounds"][1]["state"] = serde_json::json!({
+            "status": "closed", "how": "abandoned", "at": "2026-11-11T19:49:00Z"
+        });
+        team["rounds"][1]["delivery"] = team["items"][2]["phase"]["pr"].clone();
+        team["rounds"][1]["delivery_closed_at"] = serde_json::json!("2026-11-11T19:49:00Z");
+        team["rounds"].as_array_mut().expect("rounds array").insert(0, newer);
+    });
+    assert_eq!(
+        item_number_cell(&body, "1.3"),
+        "<a href=\"/round/round-20261111-195000-n3w4\">1.3</a>"
+    );
+}
+
+#[test]
+fn item_number_with_no_eligible_assignee_uses_a_matching_round() {
+    for agent in ["absent-agent", "inv-opus", "inv-codex"] {
+        for phase in ["in_progress", "fixing"] {
+            let body = item_number_page(|team| {
+                let pr = team["items"][1]["phase"]["completion"]["pr"].clone();
+                team["items"][1]["phase"] = serde_json::json!({
+                    "phase": phase, "assignee": agent, "branch": "agents/test/item"
+                });
+                if phase == "fixing" {
+                    team["items"][1]["phase"]["pr"] = pr;
+                    team["items"][1]["fix_passes"] = team["items"][2]["fix_passes"].clone();
+                }
+                team["rounds"][0]["state"] = serde_json::json!({"status": "open"});
+            });
+            assert_eq!(
+                item_number_cell(&body, "1.2"),
+                "<a href=\"/round/round-20261111-193005-m4k2\">1.2</a>"
+            );
+        }
+    }
+}
+
+#[test]
+fn item_number_pending_without_rounds_is_plain_text() {
+    assert_eq!(item_number_cell(&page(OPEN), "2.1"), "2.1");
+}
+
+#[test]
+fn item_number_rows_have_unique_anchors_and_keep_their_status_attributes() {
+    let body = page(OPEN);
+    for (id, status) in [
+        ("1.1", "done"),
+        ("1.2", "done"),
+        ("1.3", "in_review"),
+        ("2.1", "pending"),
+    ] {
+        assert_eq!(body.matches(&format!("id=\"item-{id}\"")).count(), 1);
+        assert_eq!(
+            body.matches(&format!("data-item=\"{id}\" data-status=\"{status}\""))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn item_number_completed_item_links_its_closed_round() {
+    assert_eq!(
+        item_number_cell(&page(OPEN), "1.2"),
+        "<a href=\"/round/round-20261111-193005-m4k2\">1.2</a>"
+    );
+    assert_eq!(item_number_cell(&page(OPEN), "1.1"), "1.1");
+}

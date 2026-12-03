@@ -6,7 +6,7 @@ step still to do or in hand, or lost a step of its last version.
 
 - Write the plan before your first change: what the task is for, its stages and its steps.
 - Keep one step in hand (`[>]`) while you work on it, and mark it done (`[x]`) when it is done.
-- Never delete a step or give its ID to another one: give a step up (`[-]`) with its reason on the line below.
+- Within one item, never delete a step or give its ID to another one: give a step up (`[-]`) with its reason on the line below.
 - Do not commit the file: it is your working file, not part of what you deliver.
 
 The form:
