@@ -9,7 +9,7 @@ use agent_core::decide::visible::{RunPermit, RunRole, run_permit};
 use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
-use agent_core::prompt::{HarnessPrompt, Variables};
+use agent_core::prompt::{HarnessPrompt, Variables, VariablesError};
 use agent_core::state::{Round, ShareState, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::outside_round_notice::{self as notice, Record};
@@ -48,26 +48,25 @@ fn rounds_text(rounds: &[RoundId]) -> String {
 
 /// The prompt and the variables of the notice of a run stopped outside an open round: the one naming the rounds, or —
 /// for a run with no round of its own — the one for an item that was delivered, taken by the lead or never given.
+///
+/// # Errors
+/// [`VariablesError`] when a name or a value of the notice is not valid.
 fn outside_round_notice(
     task: &TaskId,
     team: &TeamId,
     agent: &str,
     rounds: &[RoundId],
-) -> (HarnessPrompt, Result<Variables, String>) {
+) -> Result<(HarnessPrompt, Variables), VariablesError> {
     if rounds.is_empty() {
-        let values = Variables::new()
-            .with("agent", agent)
-            .and_then(|values| values.with("team", team.to_string()))
-            .map_err(|error| error.to_string());
-        return (HarnessPrompt::NoticeRunOutsideRoundNone, values);
+        let values = Variables::new().with("agent", agent)?.with("team", team.to_string())?;
+        return Ok((HarnessPrompt::NoticeRunOutsideRoundNone, values));
     }
     let values = Variables::new()
-        .with("task", task.to_string())
-        .and_then(|values| values.with("team", team.to_string()))
-        .and_then(|values| values.with("agent", agent))
-        .and_then(|values| values.with("rounds", rounds_text(rounds)))
-        .map_err(|error| error.to_string());
-    (HarnessPrompt::NoticeRunOutsideRound, values)
+        .with("task", task.to_string())?
+        .with("team", team.to_string())?
+        .with("agent", agent)?
+        .with("rounds", rounds_text(rounds))?;
+    Ok((HarnessPrompt::NoticeRunOutsideRound, values))
 }
 
 /// Whether `task` of `team` is in an open round: a round of `rounds`, the ones its run works for, is open, or it holds
@@ -295,13 +294,14 @@ impl Owner {
     /// Tells the human that the run of `task` was stopped: the notice for its rounds, or the one for a run with no
     /// round of its own. A notice that cannot be made is logged and dropped.
     pub(super) async fn tell_outside_round(&mut self, task: &TaskId, team: &TeamId, agent: &str, rounds: &[RoundId]) {
-        let (prompt, values) = outside_round_notice(task, team, agent, rounds);
-        let rendered = values.and_then(|values| {
-            self.parts
-                .texts
-                .render(prompt, &values)
-                .map_err(|error| error.to_string())
-        });
+        let rendered = outside_round_notice(task, team, agent, rounds)
+            .map_err(|error| error.to_string())
+            .and_then(|(prompt, values)| {
+                self.parts
+                    .texts
+                    .render(prompt, &values)
+                    .map_err(|error| error.to_string())
+            });
         match rendered {
             Ok(text) => {
                 let (title, body) = text.split_once('\n').unwrap_or((text.as_str(), ""));
