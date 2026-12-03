@@ -12,6 +12,7 @@ use agent_core::status::TaskStatus;
 
 use crate::facts::Facts;
 use crate::html::Html;
+use crate::state_word::state_word;
 use crate::when::shown;
 
 /// How many finished tasks the page of a model lists after its current ones.
@@ -416,18 +417,18 @@ fn tasks(html: &mut Html, works: &[Work<'_>]) {
     let finished = works.iter().filter(|work| !work.is_active()).take(FINISHED_TASKS);
     for work in active.chain(finished) {
         let task = work.member.task().as_str();
-        let status = work.member.status().to_string();
+        let status = work.member.status().as_str();
         html.raw("<tr data-task=\"")
             .attr(task)
             .raw("\" data-status=\"")
-            .attr(&status)
+            .attr(status)
             .raw("\"><td data-label=\"Task\"><a href=\"/task/")
             .attr(task)
             .raw("\">")
             .text(task)
-            .raw("</a></td><td data-label=\"Status\">")
-            .text(&status)
-            .raw("</td></tr>");
+            .raw("</a></td><td data-label=\"Status\">");
+        state_word(html, status);
+        html.raw("</td></tr>");
     }
     html.raw("</tbody></table></section>");
 }

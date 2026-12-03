@@ -408,17 +408,37 @@ watch of `state.json` cannot start, the dashboard writes one warning to its stan
 agent-web`), with the system's reason, and the pages refresh on the 2 s ticks only. When the service is stopped,
 it waits at most 5 seconds for open connections, then closes them.
 
-**This first version has no login check.** Every request is answered; `[web] allowed_logins` is reserved
-for a later version and does not restrict access. Only expose it to people who may read the dashboard.
+Every `POST` request must carry a `Tailscale-User-Login` header (set by `tailscale serve`, lowercased)
+that is listed in `[web] allowed_logins` and an `Origin` header equal to `https://<Host>` or
+`http://<Host>` for the request's `Host` (including its port when present).
+A request without a header or with a login not listed answers `403 login <login> may not answer`
+(or `403 no Tailscale login`); with an empty list, `403 answering is off: [web] allowed_logins is empty`;
+and with another origin, `403 wrong origin`. `GET` requests are not checked; the menu shows
+`signed in as <login>` when the header names an allowed login, else nothing.
+`POST /answer/<task>/<number>` currently returns `501 not implemented` after these checks pass;
+the answer form and daemon socket client come in the next dashboard item. The dashboard still writes no files.
+Keep `[web] listen` on loopback and expose it with `tailscale serve --bg 8787` (replace `8787` with
+the configured listen port). Tailscale terminates HTTPS and sets the identity header before forwarding to
+the local HTTP server. Add the Tailscale account logins that may answer to `[web] allowed_logins`.
 
 The start page shows current teams and the menu: Dashboard, Teams, Tasks, Rounds, Models,
-Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. The questions badge is empty for now.
+Questions, Worktrees, Instances, Daemon logs, Bus logs and Info. Six entries carry a round blue badge
+(hidden at zero, kept visible on the icon when the menu is folded, and refreshed via `/fragment/count/<page>`
+on load and `sse:state`): **Teams** counts open teams with at least one running task; **Tasks** counts running
+tasks across open teams (workers and reviewers included); **Rounds** counts open rounds of open teams;
+**Models** counts distinct agents of those running tasks; **Worktrees** counts worktrees whose task is running;
+and **Instances** counts hosts on `/instances` that answer (one today). When `state.json` cannot be read, the five
+counts that come from it show `?` (the badge's title says the state cannot be read), never a zero; Instances is
+still counted. The Questions badge stays red.
 Pages not built yet return 404 with the menu and `This page comes in a later item`.
+Every task state and team activity word is coloured the same on every page: running green, stopped and failed red,
+questions and asking orange, done blue, paused yellow, and queued and waiting in the text colour.
 The Rounds page (`/rounds`) lists every round of every team: open rounds first, then closed ones, newest first.
 It shows fifty rounds a page; `/rounds?page=2` is the next page. Each row gives the round, its item, its team, the
 member working on the item, its start, its duration, its pull request and its outcome. `/round/<id>` shows the same
 facts with links to the team, and the story of the round as `agent log --round` prints it. A round shows `PR #<n>`
 as a link to the pull request on GitHub, with `(draft)` when it is a draft, and `local only` when no pull request delivers it.
+When the repository is known, a merged outcome links to its pull request on both pages.
 The Questions page (`/questions`) lists the questions files of every task of every team that is not closed, and of
 the closed teams' files asked in the last seven days. Unanswered files come first, newest first, then the answered
 ones, newest first. Each file shows its task (a link to `/task/<id>`), its team, its number, the time it was asked
@@ -546,7 +566,7 @@ a stored value failed), never the path of the file.
 `/teams` lists every team of the state: whether it is open or closed and the status of its busiest member, the counts of
 its items by status, its newest open round, its members and when it was created. A team is `closed` when all its items are done and every member is done, stopped or failed; a
 team without items is closed when its lead's last run ended with `DONE`. A team that waits for a message stays open.
-Each member links to its model page (`/model/<name>`), the open round to `/round/<id>`. Open teams come first and
+Each member links to its model page (`/model/<name>`), the open round to `/round/<id>`, and the item counts link to the team's items (`/team/<id>#items`). Open teams come first and
 closed teams last; inside each group the team whose busiest member runs, asks, waits or is paused comes first, then
 the newest. The times are in the machine's zone: a moment of today is shown as its clock (`HH:MM:SS`), any other
 moment in full (`YYYY-MM-DD HH:MM:SS`).
@@ -1198,9 +1218,13 @@ The byte count covers successfully deleted directories; cleanup failures are lis
 causes. Removal saves the new state before deleting local files; a failed state save preserves those files and
 the live team, although a pull request already closed stays closed.
 
-**Current limitations:** removal requires a surviving worktree to locate a Git repository. If none remains,
-it refuses without deleting state or files and names the known local branches: keep one worktree, or bundle and
-delete the branches by hand.
+Removal reaches the team's Git repository through one of its own worktrees or, when the cleanup after a merge has
+taken them all, through any other worktree of the same repository under `worktrees/<repo>/`: every worktree shares
+the repository's branches, so the team's branches are bundled and deleted as usual, and a team whose branches are
+gone too is removed without a bundle.
+
+**Current limitations:** when no worktree of the repository is left at all, removal refuses without deleting state
+or files and names the known local branches: keep one worktree, or bundle and delete the branches by hand.
 The command marks the team done on the bus, but **the bus itself is neither read for wake-ups nor cleaned**.
 The output reports known reservations with their paths and each removed task's persisted wake-up budget
 (task, message number, count and state-file path). Bus unread messages and reservations remain; reservations

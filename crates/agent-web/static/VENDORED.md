@@ -8,4 +8,5 @@
   Zero-Clause BSD, copyright 2023 Alexander Petros. Full licence: `sse.LICENSE`.
 
 These files are embedded unchanged; clients need no CDN or build step.
+`favicon.png`: the avatar of the ms-ai-agents GitHub account, copied unchanged from a local file supplied with the task.
 The inline SVG icons in `src/server.rs` are original drawings under this repository's licence.

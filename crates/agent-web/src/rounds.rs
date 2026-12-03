@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use agent_core::ids::RoundId;
 use agent_core::local_time::Zone;
 use agent_core::round_work::DraftPull;
-use agent_core::state::{ItemPhase, PullRequest, Round, RoundLife, State, Team, Timestamp};
+use agent_core::state::{ItemPhase, PullRequest, Round, RoundEnd, RoundLife, State, Team, Timestamp};
 use agent_runtime::github::RepoSlug;
 use agent_runtime::store::Home;
 
@@ -154,9 +154,9 @@ fn row(html: &mut Html, entry: &Listed<'_>, zone: Zone, now: Option<Timestamp>, 
         .text(&duration_text(round, now))
         .raw("</td><td data-label=\"PR\">");
     pull_request_html(html, pull_request(round), links.get(round.id()));
-    html.raw("</td><td data-label=\"Outcome\">")
-        .text(outcome_text(round))
-        .raw("</td></tr>");
+    html.raw("</td><td data-label=\"Outcome\">");
+    outcome_html(html, round, links.get(round.id()));
+    html.raw("</td></tr>");
 }
 
 /// The page of `round` with the pull-request link of the round, when it has one.
@@ -187,9 +187,9 @@ pub(crate) fn round_body_linked(
         .text(&duration_text(entry.round, now))
         .raw("</dd><dt>PR</dt><dd>");
     pull_request_html(&mut html, pull_request(entry.round), links.get(entry.round.id()));
-    html.raw("</dd><dt>Outcome</dt><dd>")
-        .text(outcome_text(entry.round))
-        .raw("</dd></dl><h2>Story</h2><pre id=\"story\">")
+    html.raw("</dd><dt>Outcome</dt><dd>");
+    outcome_html(&mut html, entry.round, links.get(entry.round.id()));
+    html.raw("</dd></dl><h2>Story</h2><pre id=\"story\">")
         .text(story)
         .raw("</pre>");
     Some(html.finish())
@@ -239,6 +239,29 @@ fn outcome_text(round: &Round) -> &'static str {
     }
 }
 
+/// Writes a merged outcome as a pull-request link when its repository is known; other outcomes stay plain.
+fn outcome_html(html: &mut Html, round: &Round, link: Option<&PullLink>) {
+    if matches!(
+        round.life(),
+        RoundLife::Closed {
+            how: RoundEnd::Merged,
+            ..
+        }
+    ) && let Some(url) = pull_request_url(pull_request(round), link)
+    {
+        html.raw("<a href=\"").attr(&url).raw("\">merged</a>");
+        return;
+    }
+    html.text(outcome_text(round));
+}
+
+/// The GitHub URL shared by a round's PR label and merged outcome, when both PR and repository are known.
+fn pull_request_url(pr: Option<&PullRequest>, link: Option<&PullLink>) -> Option<String> {
+    let pr = pr?;
+    let repo = link?.repo.as_ref()?;
+    Some(format!("https://github.com/{repo}/pull/{}", pr.number))
+}
+
 /// The pull-request links of the rounds of `state`, or of the round `only` alone: the repository of each team from its
 /// local origin and the draft mark from the history. A round without a pull request gets no entry. Unavailable origins
 /// and histories leave the links plain, as the current teams page does.
@@ -275,9 +298,8 @@ fn pull_request_html(html: &mut Html, pr: Option<&PullRequest>, link: Option<&Pu
     };
     let label = format!("PR #{}", pr.number);
     html.raw("<span>");
-    match link.and_then(|link| link.repo.as_ref()) {
-        Some(repo) => {
-            let url = format!("https://github.com/{repo}/pull/{}", pr.number);
+    match pull_request_url(Some(pr), link) {
+        Some(url) => {
             html.raw("<a href=\"").attr(&url).raw("\">").text(&label).raw("</a>");
         }
         None => {
