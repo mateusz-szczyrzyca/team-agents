@@ -135,7 +135,11 @@ pub(crate) async fn send(home: &Home, login: TailscaleLogin, answer: AnswerReque
     tokio::time::timeout(ANSWER_TIMEOUT, async {
         stream.write_all(line.as_bytes()).await?;
         let mut line = String::new();
-        BufReader::new(stream).take(65537).read_line(&mut line).await?;
+        // One byte past the limit tells an oversized reply from one exactly at it.
+        let limit = u64::try_from(MAX_REPLY_BYTES)
+            .map_err(std::io::Error::other)?
+            .saturating_add(1);
+        BufReader::new(stream).take(limit).read_line(&mut line).await?;
         if line.len() > MAX_REPLY_BYTES || !line.ends_with('\n') {
             return Err(DaemonError::Unexpected);
         }
