@@ -275,6 +275,165 @@ mod recording {
     }
 
     #[tokio::test]
+    async fn binary_call_outputs_keep_original_byte_prefixes() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = rig(LogLevel::Info, 1, Secrets::default())?;
+        let bin = rig.dir.path().join("bin");
+        std::fs::create_dir(&bin)?;
+        let script = bin.join("git");
+        std::fs::write(&script, "#!/bin/sh\nprintf '\\377AB'\nprintf '\\303\\251Z' >&2\n")?;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        git(rig.dir.path())
+            .with_env(EnvName::from_str("PATH")?, bin.to_str().unwrap())
+            .merge_abort()
+            .with_subscriber(rig.dispatch.clone())
+            .await?;
+        let outputs = connection(&rig).query_row(
+            "SELECT stdout,stdout_bytes,stderr,stderr_bytes FROM outside_calls",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )?;
+        assert_eq!(outputs, ("\u{fffd}".into(), 3, "\u{fffd}".into(), 3));
+        rig.started.writer.close()?;
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timed_out_git_keeps_partial_streams_and_lengths() -> TestResult {
+        use agent_runtime::{
+            git::{GitError, GitLimits},
+            process::CaptureError,
+        };
+        use std::{os::unix::fs::PermissionsExt, time::Duration};
+        for kept in [1024, 4] {
+            let rig = rig(LogLevel::Info, 4096, Secrets::default())?;
+            let bin = rig.dir.path().join("bin");
+            std::fs::create_dir(&bin)?;
+            let script = bin.join("git");
+            // Close both streams before announcing readiness: all output is already available to the reader.
+            std::fs::write(
+                &script,
+                "#!/bin/sh\nprintf %s partial-output\nprintf %s partial-error >&2\nexec 1>&- 2>&-\n: > ready\nwhile :; do :; done\n",
+            )?;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+            let git = git(rig.dir.path())
+                .with_env(EnvName::from_str("PATH")?, bin.to_str().unwrap())
+                .with_limits(GitLimits {
+                    local_timeout: Duration::from_secs(120),
+                    max_output_bytes: kept,
+                    ..GitLimits::default()
+                });
+            let ready = rig.dir.path().join("ready");
+            let clock = async {
+                // Keep the paused runtime runnable until the external process has produced its evidence.
+                while !ready.exists() {
+                    tokio::task::yield_now().await;
+                }
+                tokio::time::sleep(Duration::from_secs(120)).await;
+            };
+            let (result, ()) = tokio::join!(git.local_branches().with_subscriber(rig.dispatch.clone()), clock);
+            assert!(matches!(
+                result,
+                Err(GitError::Run {
+                    source: CaptureError::Timeout { .. },
+                    ..
+                })
+            ));
+            let row = connection(&rig).query_row(
+                "SELECT outcome,code,stdout,stdout_bytes,stderr,stderr_bytes FROM outside_calls",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<i32>>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ))
+                },
+            )?;
+            let out = if kept == 4 { "part" } else { "partial-output" };
+            let err = if kept == 4 { "part" } else { "partial-error" };
+            assert_eq!(row, ("error".into(), None, out.into(), 14, err.into(), 13));
+            rig.started.writer.close()?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timed_out_agentbus_keeps_partial_streams() -> TestResult {
+        use agent_runtime::{
+            agentbus::{AgentBus, AgentBusError},
+            process::CaptureError,
+        };
+        use std::{os::unix::fs::PermissionsExt, time::Duration};
+        let rig = rig(LogLevel::Info, 4096, Secrets::default())?;
+        let script = rig.dir.path().join("agentbus");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf %s partial-output\nprintf %s partial-error >&2\nexec 1>&- 2>&-\n: > \"$AGENTS_HOME/ready\"\nwhile :; do :; done\n",
+        )?;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        let bus = AgentBus::new(
+            Program::from_str(script.to_str().unwrap())?,
+            AbsolutePath::from_str(rig.dir.path().to_str().unwrap())?,
+        )
+        .with_timeout(Duration::from_secs(120));
+        let ready = rig.dir.path().join("ready");
+        let clock = async {
+            while !ready.exists() {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::sleep(Duration::from_secs(120)).await;
+        };
+        let (result, ()) = tokio::join!(bus.helper_list(false).with_subscriber(rig.dispatch.clone()), clock);
+        assert!(matches!(
+            result,
+            Err(AgentBusError::Run {
+                source: CaptureError::Timeout { .. },
+                ..
+            })
+        ));
+        let row = connection(&rig).query_row(
+            "SELECT tool,outcome,code,stdout,stdout_bytes,stderr,stderr_bytes FROM outside_calls",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i32>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            },
+        )?;
+        assert_eq!(
+            row,
+            (
+                "agentbus".into(),
+                "error".into(),
+                None,
+                "partial-output".into(),
+                14,
+                "partial-error".into(),
+                13
+            )
+        );
+        rig.started.writer.close()?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn secret_is_redacted_in_output() -> TestResult {
         let rig = rig(
             LogLevel::Info,
