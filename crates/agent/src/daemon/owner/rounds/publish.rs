@@ -536,7 +536,10 @@ impl Owner {
                         .await?;
                 }
                 Ok(Attempt::Uncommitted { tip, reason }) => {
-                    if let Publish::Update { fixing, .. } = &publication.publish {
+                    // Only a lead that is really sent back may answer again: one held for the human has no run to read it.
+                    if self.parts.state.escalations().sent_back(&lead.task) < GATE_SEND_BACKS
+                        && let Publish::Update { fixing, .. } = &publication.publish
+                    {
                         self.reopen_fix_answers(team_id, fixing);
                     }
                     let back = Back {

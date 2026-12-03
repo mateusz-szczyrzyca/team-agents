@@ -2052,4 +2052,4 @@ fn end_leftover_checks_in(tasks_dir: &Path) -> Result<(), PlanCheckCleanupError>
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -3684,3 +3684,49 @@ async fn other_failure_is_mismatch_at_once() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].state, JudgementState::Mismatch);
 }
+
+/// Produces the event `plan_check_lock_busy` through the real check of a done step that the busy test lock refuses, with
+/// its level and ids checked, and records it in `observed` for the log-coverage tests. The daemon is stopped while the
+/// check waits for its next attempt.
+pub(in crate::daemon::owner) async fn record_plan_check_lock_busy(
+    observed: &mut std::collections::BTreeSet<agent_core::log::LogEvent>,
+) {
+    use agent_core::log::LogEvent;
+
+    let logged = |daemon: &Daemon| {
+        agent_runtime::history::Reader::open(&daemon.home.history_file())
+            .and_then(|reader| reader.daemon_logs())
+            .map(|rows| {
+                rows.into_iter()
+                    .filter(|row| row.event() == LogEvent::PlanCheckLockBusy)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    let mut daemon = running_with_plan(
+        &solo_state(),
+        0,
+        Some(
+            "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'echo \"another tests are running now\" >&2; exit 2'\n",
+        ),
+    )
+    .await;
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while logged(&daemon).is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the refused check was not logged");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    daemon.stop().await.unwrap();
+
+    let rows = logged(&daemon);
+    assert_eq!(rows[0].level(), LogEvent::PlanCheckLockBusy.level());
+    assert_eq!(rows[0].task(), Some(&task(1)));
+    observed.insert(LogEvent::PlanCheckLockBusy);
+}
+
+#[tokio::test]
+async fn a_check_refused_by_the_busy_test_lock_is_logged_for_its_task() {
+    let mut observed = std::collections::BTreeSet::new();
+    record_plan_check_lock_busy(&mut observed).await;
+    assert!(observed.contains(&agent_core::log::LogEvent::PlanCheckLockBusy));
+}
