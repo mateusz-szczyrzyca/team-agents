@@ -721,7 +721,7 @@ fn coordinator_role_due(kind: PromptKind, role: Role, previous: Option<Role>) ->
         && previous != Some(Role::Coordinator)
 }
 
-/// The prompt of a run: [`compose`]d, with the coordinator's role section when the run is due it.
+/// The prompt of a run, made by [`compose_with_plan`], with the coordinator's role section when the run is due it.
 ///
 /// # Errors
 /// [`ComposeError`] when a text does not render.
