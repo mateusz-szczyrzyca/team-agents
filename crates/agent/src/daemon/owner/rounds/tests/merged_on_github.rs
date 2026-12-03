@@ -470,7 +470,7 @@ done
 
 /// Holds the first lead run after the test requests the merge, so its running state is observable.
 fn hold_post_merge_lead(rig: &Rig) {
-    let script = r#"set -eu
+    let script = r"set -eu
 if [ ! -f 'HOME_DIR/merge-requested' ]; then
   exit 0
 fi
@@ -482,7 +482,7 @@ for attempt in $(seq 1 3600); do
   sleep 0.05
 done
 test -f 'HOME_DIR/release-lead'
-"#
+"
     .replace("HOME_DIR", &rig.home.root().display().to_string());
     std::fs::write(
         rig.home.root().join("fake-scripts/lead-b.sh"),
