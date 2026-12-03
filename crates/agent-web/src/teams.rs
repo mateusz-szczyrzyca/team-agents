@@ -137,7 +137,8 @@ fn activity(html: &mut Html, status: Option<TaskStatus>) {
     }
 }
 
-/// Writes how many items of the task list are in each status; an item without progress is pending.
+/// Writes how many items of the task list are in each status; an item without progress is pending. Non-zero counts
+/// link to the team's items table.
 fn item_counts(html: &mut Html, team: &Team) {
     let statuses: Vec<ItemStatus> = team
         .task_list()
@@ -150,11 +151,17 @@ fn item_counts(html: &mut Html, team: &Team) {
         if index > 0 {
             html.raw(" · ");
         }
+        if count > 0 {
+            html.raw("<a href=\"/team/").attr(team.id().as_str()).raw("#items\">");
+        }
         html.raw("<span data-count=\"")
             .attr(status.as_str())
             .raw("\">")
             .text(&format!("{} {count}", status.as_str()))
             .raw("</span>");
+        if count > 0 {
+            html.raw("</a>");
+        }
     }
 }
 
