@@ -25,7 +25,8 @@ time = { workspace = true, features = ["local-offset"] }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["process"] }
+# `test-util` for the paused clock of the answer timeout test.
+tokio = { workspace = true, features = ["process", "test-util"] }
 reqwest.workspace = true
 tempfile.workspace = true
 

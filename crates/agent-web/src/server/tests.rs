@@ -1313,3 +1313,89 @@ async fn favicon_link_appears_once_in_each_dashboard_page_head() -> Result<(), B
     }
     Ok(())
 }
+
+/// A parsed file of `count` questions without options, each answered by its text field.
+fn many_questions(count: u32) -> (String, String) {
+    let source = (1..=count)
+        .map(|n| format!("## {n}. Question {n}?\n\nWhy.\n\n**Recommended:** yes — simpler.\n\n**Verdict:**\n\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let fields: Vec<String> = (1..=count).map(|n| format!("text{n}=yes")).collect();
+    (source, fields.join("&"))
+}
+
+#[tokio::test]
+async fn answer_sends_256_answers_and_refuses_257_without_contacting_the_daemon() {
+    use agent_core::protocol::{Command, Frame, Reply, Request, Response as DaemonResponse};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    let path = format!("/answer/{ANSWER_TASK}/1");
+    let listener = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
+
+    let (source, fields) = many_questions(257);
+    answer_fixture(&server, &source);
+    let (status, body) = submit_answer(&server, &path, &fields).await;
+    assert_eq!(
+        (status, body.as_str()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the questions file cannot be answered in one request"
+        )
+    );
+    {
+        // Polling accept once distinguishes an unused socket from a queued request without a wall-clock sleep.
+        let mut accept = Box::pin(listener.accept());
+        assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(accept.as_mut().poll(cx).is_pending())).await);
+    }
+
+    let (source, fields) = many_questions(256);
+    answer_fixture(&server, &source);
+    let daemon = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut stream).read_line(&mut line).await.unwrap();
+        let request = Request::from_line(&line).unwrap();
+        let response = Frame::Response(DaemonResponse::ok(
+            request.id,
+            Reply::Applied {
+                tasks: vec![ANSWER_TASK.parse().unwrap()],
+            },
+        ));
+        stream.write_all(response.to_line().unwrap().as_bytes()).await.unwrap();
+        request
+    });
+    let (status, body) = submit_answer(&server, &path, &fields).await;
+    if status != StatusCode::OK {
+        daemon.abort();
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let request = daemon.await.unwrap();
+    server.finish().await;
+    let Command::Answer(answer) = request.command else {
+        panic!("expected Answer")
+    };
+    assert_eq!(answer.answers.as_slice().len(), 256);
+}
+
+#[tokio::test(start_paused = true)]
+async fn answer_to_a_daemon_that_never_replies_times_out_with_the_cli_fallback() {
+    let server = ServedAuth::start(&["alice@example.com"]).await;
+    answer_fixture(&server, ANSWER_SOURCE);
+    // The daemon's socket takes the connection into its backlog and never answers it.
+    let _silent = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
+    // The paused clock runs ahead to each deadline; the answer's own 30 s deadline must come before this one.
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        submit_answer(&server, &format!("/answer/{ANSWER_TASK}/1"), "q1=b"),
+    )
+    .await
+    .expect("the dashboard answers before 60 s");
+    server.finish().await;
+    assert_eq!(
+        answered,
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("the daemon is not running; answer with agent answer {ANSWER_TASK}")
+        )
+    );
+}
