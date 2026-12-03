@@ -37,6 +37,39 @@ impl When {
     }
 }
 
+/// The value of the `rounds` field of the log event: the rounds a run was to work for, or `none` when it had none of
+/// its own.
+fn rounds_text(rounds: &[RoundId]) -> String {
+    if rounds.is_empty() {
+        return "none".to_owned();
+    }
+    rounds.iter().map(RoundId::as_str).collect::<Vec<_>>().join(",")
+}
+
+/// The prompt and the variables of the notice of a run stopped outside an open round: the one naming the rounds, or —
+/// for a run with no round of its own — the one for an item that was delivered, taken by the lead or never given.
+fn outside_round_notice(
+    task: &TaskId,
+    team: &TeamId,
+    agent: &str,
+    rounds: &[RoundId],
+) -> (HarnessPrompt, Result<Variables, String>) {
+    if rounds.is_empty() {
+        let values = Variables::new()
+            .with("agent", agent)
+            .and_then(|values| values.with("team", team.to_string()))
+            .map_err(|error| error.to_string());
+        return (HarnessPrompt::NoticeRunOutsideRoundNone, values);
+    }
+    let values = Variables::new()
+        .with("task", task.to_string())
+        .and_then(|values| values.with("team", team.to_string()))
+        .and_then(|values| values.with("agent", agent))
+        .and_then(|values| values.with("rounds", rounds_text(rounds)))
+        .map_err(|error| error.to_string());
+    (HarnessPrompt::NoticeRunOutsideRound, values)
+}
+
 /// Whether `task` of `team` is in an open round: a round of `rounds`, the ones its run works for, is open, or it holds
 /// a share of an item whose round is open. An itemless open round covers every non-reviewer task.
 pub(super) fn in_open_round(team: &Team, task: &TaskId, rounds: &[RoundId]) -> bool {
@@ -206,7 +239,6 @@ impl Owner {
         when: When,
     ) -> Result<(), OwnerError> {
         let located = self.locate(task)?;
-        let rounds_text = rounds.iter().map(RoundId::as_str).collect::<Vec<_>>().join(",");
         {
             let span = tracing::error_span!("task", team = %located.team, task = %task);
             let _entered = span.enter();
@@ -215,7 +247,7 @@ impl Owner {
                 task = %task,
                 team = %located.team,
                 agent = %located.agent,
-                rounds = %rounds_text,
+                rounds = %rounds_text(rounds),
                 when = when.as_str(),
                 "a run outside an open round was stopped"
             );
@@ -229,7 +261,7 @@ impl Owner {
                 },
             )
             .await?;
-            self.tell_outside_round(task, &located.team, &located.agent, &rounds_text)
+            self.tell_outside_round(task, &located.team, &located.agent, rounds)
                 .await;
         }
         Ok(())
@@ -260,20 +292,16 @@ impl Owner {
         self.after_move(task, team, Steer::Stop)
     }
 
-    /// Tells the human that the run of `task` was stopped; a notice that cannot be made is logged and dropped.
-    pub(super) async fn tell_outside_round(&mut self, task: &TaskId, team: &TeamId, agent: &str, rounds: &str) {
-        let rendered = Variables::new()
-            .with("task", task.to_string())
-            .and_then(|values| values.with("team", team.to_string()))
-            .and_then(|values| values.with("agent", agent))
-            .and_then(|values| values.with("rounds", rounds))
-            .map_err(|error| error.to_string())
-            .and_then(|values| {
-                self.parts
-                    .texts
-                    .render(HarnessPrompt::NoticeRunOutsideRound, &values)
-                    .map_err(|error| error.to_string())
-            });
+    /// Tells the human that the run of `task` was stopped: the notice for its rounds, or the one for a run with no
+    /// round of its own. A notice that cannot be made is logged and dropped.
+    pub(super) async fn tell_outside_round(&mut self, task: &TaskId, team: &TeamId, agent: &str, rounds: &[RoundId]) {
+        let (prompt, values) = outside_round_notice(task, team, agent, rounds);
+        let rendered = values.and_then(|values| {
+            self.parts
+                .texts
+                .render(prompt, &values)
+                .map_err(|error| error.to_string())
+        });
         match rendered {
             Ok(text) => {
                 let (title, body) = text.split_once('\n').unwrap_or((text.as_str(), ""));
