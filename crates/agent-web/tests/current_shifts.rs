@@ -7,8 +7,7 @@ use std::net::SocketAddr;
 use agent_core::config::AbsolutePath;
 use agent_core::decide::limit::Limit;
 use agent_core::local_time::Zone;
-use agent_core::state::{AccountPause, State, Timestamp};
-use agent_runtime::clock::SystemClock;
+use agent_core::state::{AccountPause, State};
 use agent_runtime::store::Home;
 use reqwest::StatusCode;
 
@@ -45,24 +44,17 @@ normal = ["ann-claude-1", "ann-codex-1"]
 /// The task of the lead in the fixtures below.
 const LEAD: &str = "task-20261202-100000-k3x9";
 
-/// The time `seconds` before now, as the state writes it.
-fn ago(seconds: i64) -> Result<String, Box<dyn Error>> {
-    let now = Timestamp::now(&SystemClock)?;
-    Ok(Timestamp::from_utc(now.as_utc() - time::Duration::seconds(seconds))?.to_string())
-}
-
-/// A solo team of `ann-claude-1` whose task has worked `lead_worked_secs` before its run, and whose run has been going
-/// for `running_secs`, with an open pull request, so that a shift is due for it.
-fn solo_lead(lead_worked_secs: u64, running_secs: i64) -> Result<String, Box<dyn Error>> {
-    let started = ago(running_secs)?;
-    Ok(format!(
+/// A solo team of `ann-claude-1` whose task waits between runs after working `lead_worked_secs`, with an open pull
+/// request, so that a shift is due for it. No run is going, so the worked time does not move with the clock: the
+/// fixture and the dashboard need not share one.
+fn solo_lead(lead_worked_secs: u64) -> String {
+    format!(
         r#"{{"id":"team-20261202-100000-t1m1","repo":"toy","created_at":"2026-12-02T10:00:00Z","merge":"autopilot",
 "task_list":"1. First feature\n[ ] 1.2 The next item\n    Do it.\n","items":[{{"id":"1.2","phase":{{"phase":"done","completion":{{"how":"merged","at":"2026-12-02T10:02:00Z","pr":{{"number":7,"branch":"agents/ann-claude-1/item-1-2","opened_at":"2026-12-02T10:01:00Z"}}}}}}}}],
 "rounds":[{{"id":"round-20261202-100100-r7q2","item":"1.2","opened_at":"2026-12-02T10:01:00Z","state":{{"status":"open"}}}}],
 "reviewers":[],"crew":{{"kind":"solo","member":{{"task":"{LEAD}","agent":{{"tier":"normal","name":"ann-claude-1"}},
-"status":"running","lead_worked_secs":{lead_worked_secs},"runs":[{{"id":"run-20261202-100000-r7q2","started_at":"{started}",
-"rounds":["round-20261202-100100-r7q2"],"state":{{"status":"running"}}}}],"questions":[]}}}}}}"#
-    ))
+"status":"waiting","lead_worked_secs":{lead_worked_secs},"runs":[],"questions":[]}}}}}}"#
+    )
 }
 
 /// A team of `ann-claude-1` as coordinator, with `ann-codex-1` as a member that has worked `worked_secs`.
@@ -145,13 +137,19 @@ async fn fragment(directory: &std::path::Path) -> Result<String, Box<dyn Error>>
 
 #[tokio::test]
 async fn a_lead_thirty_minutes_into_its_shift_has_a_row_without_a_plan() -> Result<(), Box<dyn Error>> {
-    let directory = home(CONFIG, &[solo_lead(0, 30 * 60)?], false)?;
+    let directory = home(CONFIG, &[solo_lead(30 * 60)], false)?;
 
     let body = fragment(directory.path()).await?;
 
     assert!(body.contains(&format!("<li data-shift=\"{LEAD}\">")), "{body}");
     assert!(
         body.contains("<a href=\"/model/ann-claude-1\">ann-claude-1</a> leads"),
+        "{body}"
+    );
+    assert!(
+        body.contains(
+            "leads <a href=\"/team/team-20261202-100000-t1m1\">team-20261202-100000-t1m1</a> (<a href=\"/task/task-20261202-100000-k3x9\">task-20261202-100000-k3x9</a>): 30m of 2h worked"
+        ),
         "{body}"
     );
     assert!(body.contains("30m of 2h worked"), "{body}");
@@ -162,7 +160,7 @@ async fn a_lead_thirty_minutes_into_its_shift_has_a_row_without_a_plan() -> Resu
 
 #[tokio::test]
 async fn a_lead_due_within_ten_minutes_names_the_hand_over_and_its_target() -> Result<(), Box<dyn Error>> {
-    let directory = home(CONFIG, &[solo_lead(0, 115 * 60)?], false)?;
+    let directory = home(CONFIG, &[solo_lead(115 * 60)], false)?;
 
     let body = fragment(directory.path()).await?;
 
@@ -180,8 +178,9 @@ async fn a_lead_due_within_ten_minutes_names_the_hand_over_and_its_target() -> R
 }
 
 #[tokio::test]
-async fn a_lead_due_within_ten_minutes_with_every_other_agent_busy_says_no_free_agent() -> Result<(), Box<dyn Error>> {
-    let directory = home(CONFIG, &[solo_lead(0, 115 * 60)?], true)?;
+async fn a_lead_due_within_ten_minutes_with_the_account_of_every_other_agent_paused_says_no_free_agent()
+-> Result<(), Box<dyn Error>> {
+    let directory = home(CONFIG, &[solo_lead(115 * 60)], true)?;
 
     let body = fragment(directory.path()).await?;
 
@@ -197,7 +196,7 @@ async fn a_lead_due_within_ten_minutes_with_every_other_agent_busy_says_no_free_
 #[tokio::test]
 async fn a_zero_shift_limit_says_that_shifts_are_off() -> Result<(), Box<dyn Error>> {
     let config = CONFIG.replace("lead_shift_minutes = 120", "lead_shift_minutes = 0");
-    let directory = home(&config, &[solo_lead(0, 115 * 60)?], false)?;
+    let directory = home(&config, &[solo_lead(115 * 60)], false)?;
 
     let body = fragment(directory.path()).await?;
 
@@ -229,7 +228,7 @@ async fn no_lead_at_all_says_no_lead_is_working() -> Result<(), Box<dyn Error>> 
 
 #[tokio::test]
 async fn the_fragment_answers_the_section_alone_with_its_refresh_attributes() -> Result<(), Box<dyn Error>> {
-    let directory = home(CONFIG, &[solo_lead(0, 30 * 60)?], false)?;
+    let directory = home(CONFIG, &[solo_lead(30 * 60)], false)?;
 
     let body = fragment(directory.path()).await?;
 
@@ -246,7 +245,7 @@ async fn the_fragment_answers_the_section_alone_with_its_refresh_attributes() ->
 
 #[tokio::test]
 async fn the_start_page_places_current_shifts_between_pauses_and_actions() -> Result<(), Box<dyn Error>> {
-    let directory = home(CONFIG, &[solo_lead(0, 30 * 60)?], false)?;
+    let directory = home(CONFIG, &[solo_lead(30 * 60)], false)?;
 
     let (status, body) = get_from(directory.path(), "/").await?;
 
@@ -264,7 +263,7 @@ async fn the_start_page_places_current_shifts_between_pauses_and_actions() -> Re
 
 #[tokio::test]
 async fn planned_hand_over_time_uses_the_routers_zone_on_start_page_and_fragment() -> Result<(), Box<dyn Error>> {
-    let directory = home(CONFIG, &[solo_lead(0, 115 * 60)?], false)?;
+    let directory = home(CONFIG, &[solo_lead(115 * 60)], false)?;
 
     let (page_status, page_body) = get_from(directory.path(), "/").await?;
     assert_eq!(page_status, StatusCode::OK);
@@ -281,7 +280,7 @@ async fn planned_hand_over_time_uses_the_routers_zone_on_start_page_and_fragment
 
 #[tokio::test]
 async fn an_unreadable_configuration_is_said_without_the_path_of_the_home() -> Result<(), Box<dyn Error>> {
-    let directory = home("[limits\n", &[solo_lead(0, 30 * 60)?], false)?;
+    let directory = home("[limits\n", &[solo_lead(30 * 60)], false)?;
 
     let body = fragment(directory.path()).await?;
 
