@@ -721,3 +721,60 @@ async fn a_refused_removal_counts_against_the_scan_cap() {
     assert!(!daemon.home.worktree_dir(&repo(), &task(1)).exists());
     assert_eq!(daemon.notifications().len(), 4);
 }
+
+#[tokio::test]
+async fn every_team_is_observed_even_when_the_cap_defers_its_removal() {
+    let daemon = Daemon::new(&idle_solo_teams(8), None);
+    for n in 1..=8 {
+        idle_worktree(&daemon, n);
+    }
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7300));
+
+    // The teams start unobserved; the scan observes all eight although it removes only the three idlest.
+    assert!(owner.parts.state.teams().iter().all(|team| team.idle_watch().is_none()));
+    owner.check_idle_teams().await.unwrap();
+
+    for n in 0..5u32 {
+        let watched = owner
+            .parts
+            .state
+            .team(&team_id(n))
+            .and_then(agent_core::state::Team::idle_watch);
+        assert!(watched.is_some(), "team {n} was observed in this scan");
+    }
+    // The observation of a deferred team is persisted, not only held in memory.
+    let saved = daemon.state();
+    let persisted = saved.team(&team_id(0)).and_then(agent_core::state::Team::idle_watch);
+    assert!(persisted.is_some(), "team 0's observation was saved");
+}
+
+#[tokio::test]
+async fn each_removed_team_gets_exactly_one_notice_naming_it() {
+    let daemon = Daemon::new(&idle_solo_teams(8), None);
+    for n in 1..=8 {
+        idle_worktree(&daemon, n);
+    }
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7300));
+
+    // Each scan removes the three idlest due teams then the rest; every removal writes one notice naming its team.
+    let mut removed: Vec<u32> = Vec::new();
+    for batch in [vec![7u32, 6, 5], vec![4, 3, 2], vec![1, 0]] {
+        owner.check_idle_teams().await.unwrap();
+        removed.extend(batch);
+        let notices = daemon.notifications();
+        assert_eq!(notices.len(), removed.len());
+        for n in 0..8u32 {
+            let id = team_id(n).to_string();
+            let named = notices.iter().filter(|text| text.contains(&id)).count();
+            if removed.contains(&n) {
+                assert_eq!(named, 1, "team {n} has exactly one notice");
+            } else {
+                assert_eq!(named, 0, "team {n} has no notice before its removal");
+            }
+        }
+    }
+    assert_eq!(owner.parts.state.teams().len(), 0);
+    assert_eq!(daemon.notifications().len(), 8);
+}
