@@ -832,3 +832,21 @@ async fn served_post_checks_run_before_method_and_fallback_handlers() {
         assert_eq!(body, "answering is off: [web] allowed_logins is empty", "{path}");
     }
 }
+
+/// Routes old authentication assertions through the same handlers as the served dashboard.
+fn router_with_allowed(allowed: Vec<TailscaleLogin>) -> Router {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().to_str().unwrap().parse().unwrap();
+    std::fs::write(directory.path().join("agents.toml"), "[web]\n").unwrap();
+    std::fs::write(
+        directory.path().join("state.json"),
+        agent_core::state::State::new().to_json().unwrap(),
+    )
+    .unwrap();
+    let home = Home::new(&root);
+    let readings = Arc::new(crate::instances::Readings::default());
+    let hub = Arc::new(crate::live::Hub::start(&home));
+    router_with_auth(home, machine_zone(), readings, hub, allowed)
+        // Keep the isolated home alive for all requests on this router.
+        .layer(axum::Extension(Arc::new(directory)))
+}
