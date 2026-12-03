@@ -451,3 +451,12 @@ pub(crate) async fn task_history(
         Err(source) => Err(HistoryReadError::Task { source }),
     }
 }
+
+/// The first part of a task's brief, which tells what the task is: its lines from the start up to, not including, the
+/// first line that starts with `#` outside a fenced block.
+pub(crate) fn intro(brief: &str) -> &str {
+    brief
+}
+
+#[cfg(test)]
+mod tests;

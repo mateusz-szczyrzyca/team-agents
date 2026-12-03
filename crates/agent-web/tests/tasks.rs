@@ -613,3 +613,131 @@ async fn an_older_page_shows_the_facts_of_the_newest_run_not_of_its_own_records(
     );
     Ok(())
 }
+
+/// The state of the fixture with the task list of its first team replaced by `list`.
+fn fixture_with_task_list(list: &str) -> Result<String, Box<dyn Error>> {
+    let mut state: serde_json::Value = serde_json::from_str(FIXTURE)?;
+    let slot = state
+        .pointer_mut("/teams/0/task_list")
+        .ok_or("the fixture's first team has no task list")?;
+    *slot = serde_json::Value::String(list.to_owned());
+    Ok(serde_json::to_string(&state)?)
+}
+
+/// The block of the page that tells what the task is.
+fn about(body: &str) -> Result<&str, Box<dyn Error>> {
+    let (_, after) = body
+        .split_once("<section id=\"about\">")
+        .ok_or("the page has no about section")?;
+    let (inside, _) = after
+        .split_once("</section>")
+        .ok_or("the about section is not closed")?;
+    Ok(inside)
+}
+
+#[tokio::test]
+async fn the_about_section_has_the_brief_up_to_its_first_heading_in_two_paragraphs() -> Result<(), Box<dyn Error>> {
+    let list = "Implementation task.\n\nBaseline: main.\n\n## Facts\n- a\n\n1. Feature\n[ ] 1.1 Item\n    Do it.\n";
+    let directory = home_with(&fixture_with_task_list(list)?)?;
+
+    let (status, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
+
+    assert_eq!(status, StatusCode::OK);
+    let section = about(&body)?;
+    assert_eq!(
+        section.matches("<p>").count(),
+        2,
+        "two paragraphs of the intro: {section}"
+    );
+    assert!(section.contains("<p>Implementation task.</p>"));
+    assert!(section.contains("<p>Baseline: main.</p>"));
+    let intro_part = section.split("<details>").next().ok_or("no intro part")?;
+    assert!(
+        !intro_part.contains("Facts"),
+        "the heading and what follows are not in the intro"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_about_section_comes_right_after_the_title_and_before_the_facts() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+
+    let (_, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
+
+    let title = body.find("<h1>Task ").ok_or("no title")?;
+    let about_at = body.find("<section id=\"about\">").ok_or("no about section")?;
+    let first_fact = body.find("<dt>").ok_or("no facts")?;
+    assert!(title < about_at && about_at < first_fact);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_short_desc_line_is_written_in_bold_before_the_facts() -> Result<(), Box<dyn Error>> {
+    let list = "Short desc: Task page wishes\n\nBuild the thing.\n\n1. Feature\n[ ] 1.1 Item\n    Do it.\n";
+    let directory = home_with(&fixture_with_task_list(list)?)?;
+
+    let (_, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
+
+    let wanted = "<p class=\"short-desc\"><strong>Task page wishes</strong></p>";
+    let at = body.find(wanted).ok_or("the short description is not on the page")?;
+    assert!(at < body.find("<dt>").ok_or("no facts")?);
+    assert!(about(&body)?.contains("<p>Build the thing.</p>"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_list_without_a_short_desc_line_shows_the_derived_description() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+    let state = agent_core::state::State::from_json(FIXTURE)?;
+    let team = state.team(&TeamId::from_str(TEAM)?).ok_or("fixture team missing")?;
+    let derived = team.task_list().list().display_short_desc();
+
+    let (_, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
+
+    assert!(body.contains(&format!("<p class=\"short-desc\"><strong>{derived}</strong></p>")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_intro_is_escaped_and_backticks_make_code() -> Result<(), Box<dyn Error>> {
+    let list = "Run <b>x</b> with `make gate` now.\n\n1. Feature\n[ ] 1.1 Item\n    Do it.\n";
+    let directory = home_with(&fixture_with_task_list(list)?)?;
+
+    let (_, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
+
+    let section = about(&body)?;
+    assert!(section.contains("&lt;b&gt;x&lt;/b&gt;"), "{section}");
+    assert!(section.contains("<code>make gate</code>"), "{section}");
+    assert!(!section.contains("<b>x</b>"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_whole_task_list_is_folded_after_the_intro() -> Result<(), Box<dyn Error>> {
+    let list = "Allow: some_permission\nShort desc: Task page wishes\n\nBuild.\n\n## Steps\n\n1. Feature\n[ ] 1.1 Item\n    Do it.\n";
+    let directory = home_with(&fixture_with_task_list(list)?)?;
+
+    let (_, body) = get_in(directory.path(), &format!("/task/{RUNNING}")).await?;
+
+    let section = about(&body)?;
+    let (_, fold) = section
+        .split_once("<details><summary>Whole task list</summary><pre>")
+        .ok_or("no fold of the whole task list")?;
+    assert!(fold.contains("Allow: some_permission"), "{fold}");
+    assert!(fold.contains("Short desc: Task page wishes"), "{fold}");
+    assert!(fold.contains("## Steps"), "{fold}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_solo_task_has_the_about_section_with_its_task() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(FIXTURE)?;
+
+    let (status, body) = get_in(directory.path(), "/task/task-20261111-193031-k3x9").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    let section = about(&body)?;
+    assert!(section.contains("<p>Tidy the notes directory.</p>"), "{section}");
+    Ok(())
+}
