@@ -34,9 +34,16 @@ const SIZE_MARKER: &str = "data-size-bytes=\"";
 /// [`TASK`] whose worktree is that directory.
 fn home_with_run(worktree: Option<&Path>) -> Result<tempfile::TempDir, Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
-    std::fs::write(directory.path().join("state.json"), FIXTURE)?;
+    write_home(directory.path(), worktree)?;
+    Ok(directory)
+}
+
+/// Writes the fixture state into `home` and, when `worktree` is given, one run of [`TASK`] whose worktree is that
+/// directory.
+fn write_home(home: &Path, worktree: Option<&Path>) -> Result<(), Box<dyn Error>> {
+    std::fs::write(home.join("state.json"), FIXTURE)?;
     if let Some(worktree) = worktree {
-        let mut db = HistoryDb::open(&directory.path().join("history.db"), MaxTextBytes::default())?;
+        let mut db = HistoryDb::open(&home.join("history.db"), MaxTextBytes::default())?;
         db.write(&[Record::Run(Box::new(RunStart {
             run: RunId::from_str("run-20261111-190100-0001")?,
             team: TeamId::from_str(TEAM)?,
@@ -59,7 +66,7 @@ fn home_with_run(worktree: Option<&Path>) -> Result<tempfile::TempDir, Box<dyn E
             session: None,
         }))])?;
     }
-    Ok(directory)
+    Ok(())
 }
 
 /// The values of the size marker of a page: the byte counts shown by the page, in the order of the page.
@@ -178,6 +185,59 @@ async fn the_worktree_fact_is_none_without_a_size_when_the_task_has_not_run() ->
         assert!(
             !body.contains("(not on disk)"),
             "no worktree means nothing to be on disk"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// The task of the fixture that has no run and no worktree of its own; its directory is an orphan of the worktrees page.
+const ORPHAN: &str = "task-20261111-000000-zzzz";
+
+#[tokio::test]
+async fn the_worktrees_page_keeps_its_sizes_when_a_task_page_measures_its_worktree() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let store = Home::new(&AbsolutePath::from_str(
+        directory.path().to_str().ok_or("temporary path is not UTF-8")?,
+    )?);
+    let team_agents = "team-agents".parse()?;
+    let orphan = store.worktree_dir(&team_agents, &ORPHAN.parse()?);
+    std::fs::create_dir_all(&orphan)?;
+    std::fs::write(orphan.join("big.txt"), vec![b'x'; 10 * 1024])?;
+    let worktree = store.worktree_dir(&team_agents, &TASK.parse()?);
+    std::fs::create_dir_all(&worktree)?;
+    std::fs::write(worktree.join("file.bin"), vec![b'x'; 4096])?;
+    write_home(directory.path(), Some(&worktree))?;
+
+    with_dashboard(directory.path(), |base| async move {
+        // The worktrees page measures the orphan; the answer shows its size once the measurement is cached.
+        let mut orphan_shown = false;
+        for _ in 0..100 {
+            let (_, body) = get(&base, "/worktrees").await?;
+            orphan_shown = body
+                .split("data-bytes=\"")
+                .skip(1)
+                .filter_map(|rest| rest.split('"').next()?.parse::<u64>().ok())
+                .any(|bytes| bytes >= 10 * 1024);
+            if orphan_shown {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(orphan_shown, "the orphan's size reaches the worktrees page within 10 s");
+
+        // The task page measures its own worktree; the orphan's measurement must survive that request.
+        let (status, _) = get(&base, &format!("/task/{TASK}")).await?;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = get(&base, "/worktrees").await?;
+        let kept = body
+            .split("data-bytes=\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next()?.parse::<u64>().ok())
+            .any(|bytes| bytes >= 10 * 1024);
+        assert!(
+            kept,
+            "the worktrees page still shows the size measured before the task page request"
         );
         Ok(())
     })
