@@ -77,7 +77,8 @@ With `[limits] lead_shift_minutes` enabled, a team's coordinator task passes bet
 The outgoing coordinator takes the incoming agent's member task; each task keeps its worktree, branch and
 checkpoint, and both agents continue in new sessions. See lead rotation below for eligibility and timing.
 
-The documents: [`docs/architecture.md`](docs/architecture.md) (the layout and the process model),
+The documents: [`docs/concepts.md`](docs/concepts.md) (what task, item, round, plan, run and the other words mean,
+and how they relate), [`docs/architecture.md`](docs/architecture.md) (the layout and the process model),
 [`docs/configuration.md`](docs/configuration.md), [`docs/state.md`](docs/state.md) (what is kept and how old states
 are read), [`docs/history.md`](docs/history.md), [`docs/log.md`](docs/log.md), [`docs/task-list.md`](docs/task-list.md),
 [`docs/plan.md`](docs/plan.md) (the form and verification of a task's plan of steps), [`docs/tdd.md`](docs/tdd.md),
