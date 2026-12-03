@@ -268,3 +268,37 @@ async fn count_fragment_returns_one_badge_and_404_for_unknown_page() -> Result<(
     task.await??;
     Ok(())
 }
+
+#[tokio::test]
+async fn every_detail_page_shows_the_six_count_badges_of_the_state() -> Result<(), Box<dyn Error>> {
+    let directory = home_with_state(FIXTURE_STATE)?;
+    let (address, stop, task) = serve(directory.path()).await?;
+
+    let expected = [
+        expected_badge("teams", 1),
+        expected_badge("tasks", 2),
+        expected_badge("rounds", 1),
+        expected_badge("models", 2),
+        expected_badge("worktrees", 2),
+        expected_badge("instances", 1),
+    ];
+
+    for path in [
+        "/team/team-20261202-100000-open",
+        "/task/task-20261202-100001-c001",
+        "/round/round-20261202-100100-r001",
+        "/model/ann-claude-1",
+    ] {
+        let response = reqwest::get(format!("http://{address}{path}")).await?;
+        let status = response.status();
+        let body = response.text().await?;
+        assert_eq!(status, StatusCode::OK, "unexpected status on {path}\nbody: {body}");
+        for badge in &expected {
+            assert!(body.contains(badge), "{path} missing {badge}\nbody: {body}");
+        }
+    }
+
+    stop.send(()).map_err(|()| "the server stopped early")?;
+    task.await??;
+    Ok(())
+}
