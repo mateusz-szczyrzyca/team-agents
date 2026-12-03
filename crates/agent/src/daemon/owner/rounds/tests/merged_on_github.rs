@@ -1,9 +1,10 @@
 //! Tests for pull requests merged or closed on GitHub outside the daemon's regular merge flow.
 
-use super::rig::{ONE, Rig, investigator, normal};
+use super::rig::{ONE, PARALLEL, Rig, investigator, normal};
 use agent_core::config::Secrets;
 use agent_core::log::{LogEvent, LogLevel};
 use agent_core::state::{Completion, ItemPhase, MergeMode, RoundEnd};
+use agent_core::status::TaskStatus;
 use agent_runtime::history::{HistoryLayer, Reader};
 
 #[tokio::test]
@@ -450,4 +451,218 @@ pub(in crate::daemon::owner) async fn record_publish_skipped(observed: &mut std:
             observed.insert(entry.event());
         }
     }
+}
+
+/// Integrate the finished item of the first feature on the task branch, so that the lead publishes its own pull request.
+const LEAD_A: &str = r#"set -eu
+for other in $(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/*/*-1.1'); do
+  git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false merge --no-edit "$other"
+done
+"#;
+
+/// Integrate the finished items that waited for the lead's pull request to merge.
+const LEAD_B: &str = r#"set -eu
+for other in $(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/*/*-2.1' 'refs/heads/agents/*/*-3.1'); do
+  git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false merge --no-edit "$other"
+done
+"#;
+
+/// A list whose later items are in features of their own, so that two members finish them while the pull request of the
+/// first feature is open.
+const LATER_FEATURES: &str = "\
+Build the things.
+
+1. First
+[ ] 1.1 One
+    Do one.
+
+2. Second
+[ ] 2.1 Two
+    Do two.
+
+3. Third
+[ ] 3.1 Three
+    Do three.
+";
+
+/// The messages the bus of `rig` has written, one JSON object per line of `messages.jsonl`. A missing file means no
+/// message yet; any other I/O error fails the test rather than hiding a message.
+fn bus_messages(rig: &Rig) -> Vec<serde_json::Value> {
+    let path = rig.home.root().join("bus/messages.jsonl");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => panic!("cannot read the bus messages {}: {error}", path.display()),
+    };
+    text.lines()
+        .map(|line| serde_json::from_str(line).expect("a bus message is one JSON object per line"))
+        .collect()
+}
+
+/// How many times a DONE notice for `item` was written to the bus.
+fn count_done(rig: &Rig, item: &str) -> usize {
+    let needle = format!("reported DONE on item {item}");
+    bus_messages(rig)
+        .iter()
+        .filter(|message| message["text"].as_str().is_some_and(|text| text.contains(&needle)))
+        .count()
+}
+
+// Rule (#555): a member that finished on another open round while the lead's pull request was open is told DONE again
+// when the pull request merges, so that the lead is woken for the work that waited for the merge.
+#[tokio::test]
+async fn a_member_done_while_the_lead_pr_is_open_is_told_again_when_the_pr_merges() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep,script:lead-a,sleep,script:lead-b"),
+            normal("claude-1", "commit-clean"),
+            investigator("inv-r1", "sleep"),
+            investigator("inv-r2", "sleep"),
+        ],
+        1,
+        true,
+    )
+    .await;
+    let scripts = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(scripts.join("lead-a.sh"), LEAD_A).unwrap();
+    std::fs::write(scripts.join("lead-b.sh"), LEAD_B).unwrap();
+    rig.start().await;
+    let (_, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            PARALLEL,
+            MergeMode::Autopilot,
+            Some("inv-lead"),
+        )
+        .await;
+
+    // A (1.1) is open, and the member finished item 2.1 after it: B waits for A to merge, and nothing is resent yet.
+    rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
+        .await;
+    rig.wait_for("the member to report DONE on item 2.1", || count_done(&rig, "2.1") == 1)
+        .await;
+    assert_eq!(count_done(&rig, "2.1"), 1, "no resend while the pull request is open");
+
+    // The human merges A on GitHub: the member of B is told DONE again, and the lead is woken for B.
+    rig.github.merged_by_a_human(1);
+    rig.wait_for("the resend of the DONE notice", || count_done(&rig, "2.1") == 2)
+        .await;
+    rig.wait_for("the lead's run after the merge", || rig.runs(&tasks[0]) == 4)
+        .await;
+    rig.stop().await.unwrap();
+}
+
+// Rule (#555): two members finished while the lead's pull request was open are both told DONE again when it merges, and
+// the lead is woken once for them.
+#[tokio::test]
+async fn two_members_done_while_the_lead_pr_is_open_are_both_told_again_and_wake_the_lead_once() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep,script:lead-a,sleep,script:lead-b"),
+            normal("claude-1", "commit-clean"),
+            normal("claude-2", "script:wait-then-work"),
+            investigator("inv-r1", "sleep"),
+            investigator("inv-r2", "sleep"),
+        ],
+        1,
+        true,
+    )
+    .await;
+    let scripts = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(scripts.join("lead-a.sh"), LEAD_A).unwrap();
+    std::fs::write(scripts.join("lead-b.sh"), LEAD_B).unwrap();
+    // The member of 2.1 works only once A is published: the script reads the saved state.
+    let wait_then_work = r#"set -eu
+state="STATE_FILE"
+while ! grep -q '"in_review"' "$state" 2>/dev/null; do
+  sleep 0.05
+done
+echo 'two' > two.txt
+git add two.txt
+git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit -q -m 'Work the second item'
+"#
+    .replace("STATE_FILE", &rig.home.state_file().display().to_string());
+    std::fs::write(scripts.join("wait-then-work.sh"), wait_then_work).unwrap();
+    rig.start().await;
+    let (_, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1", "claude-2"],
+            LATER_FEATURES,
+            MergeMode::Autopilot,
+            Some("inv-lead"),
+        )
+        .await;
+
+    // A (1.1) is open; both members finished their later items, and nothing is resent yet.
+    rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
+        .await;
+    rig.wait_for("both members to report DONE", || {
+        count_done(&rig, "2.1") == 1 && count_done(&rig, "3.1") == 1
+    })
+    .await;
+    assert_eq!(count_done(&rig, "2.1"), 1, "no resend while the pull request is open");
+    assert_eq!(count_done(&rig, "3.1"), 1, "no resend while the pull request is open");
+
+    // The human merges A on GitHub: both members are told DONE again, and the lead is woken once.
+    rig.github.merged_by_a_human(1);
+    rig.wait_for("the resends of the DONE notices", || {
+        count_done(&rig, "2.1") == 2 && count_done(&rig, "3.1") == 2
+    })
+    .await;
+    rig.wait_for("the lead's run after the merge", || rig.runs(&tasks[0]) == 4)
+        .await;
+    rig.stop().await.unwrap();
+}
+
+// Rule (#555): a member whose newest run did not end DONE is not told again when the lead's pull request merges: its
+// round did not wait for the merge, and nobody is woken.
+#[tokio::test]
+async fn a_member_whose_newest_run_did_not_end_done_is_not_told_again_when_the_pr_merges() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep,script:lead-a"),
+            normal("claude-1", "commit-clean,sleep"),
+            investigator("inv-r1", "sleep"),
+            investigator("inv-r2", "sleep"),
+        ],
+        1,
+        true,
+    )
+    .await;
+    let scripts = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(scripts.join("lead-a.sh"), LEAD_A).unwrap();
+    rig.start().await;
+    let (_, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            PARALLEL,
+            MergeMode::Autopilot,
+            Some("inv-lead"),
+        )
+        .await;
+
+    // A (1.1) is open, and the member's run on item 2.1 ended without DONE.
+    rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
+        .await;
+    rig.wait_for("the member's run on item 2.1", || rig.runs(&tasks[1]) == 2)
+        .await;
+    assert_eq!(count_done(&rig, "1.1"), 1);
+    assert_eq!(count_done(&rig, "2.1"), 0);
+
+    // The human merges A on GitHub: no DONE notice is resent, and the lead is not woken.
+    rig.github.merged_by_a_human(1);
+    rig.item_where("1.1", "done", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    rig.status_is(&tasks[0], TaskStatus::Waiting).await;
+    assert_eq!(
+        rig.runs(&tasks[0]),
+        2,
+        "a member that did not end DONE wakes nobody after the merge"
+    );
+    assert_eq!(count_done(&rig, "1.1"), 1);
+    assert_eq!(count_done(&rig, "2.1"), 0);
+    rig.stop().await.unwrap();
 }
