@@ -136,21 +136,44 @@ pub enum ComposeError {
     Variable(#[from] VariablesError),
 }
 
-/// The prompt of `input`.
+/// Whether the plan the run is to write belongs to an item that the task's previous run did not work on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanStart {
+    /// The run works for the item of the run before it: its plan goes on.
+    Continued,
+    /// The run starts another item (or the next part of a split): the plan of the item before is closed.
+    Closed,
+}
+
+/// The prompt of `input`, for a run whose plan goes on.
 ///
 /// # Errors
 /// [`ComposeError`] when a text does not take the values this module gives it: a mistake of the installation's
 /// prompt files that [`HarnessPrompts::load`] checks at start, or of the program.
 pub fn compose(texts: &PromptTexts<'_>, input: &PromptInput<'_>) -> Result<String, ComposeError> {
+    compose_with_plan(texts, input, PlanStart::Continued)
+}
+
+/// The prompt of `input`, told when `plan` is [`PlanStart::Closed`] that the plan starts anew.
+///
+/// # Errors
+/// [`ComposeError`] as for [`compose`].
+pub fn compose_with_plan(
+    texts: &PromptTexts<'_>,
+    input: &PromptInput<'_>,
+    plan: PlanStart,
+) -> Result<String, ComposeError> {
     let mut sections = match input.kind {
-        PromptKind::First => first_sections(texts, input)?,
+        PromptKind::First => first_sections(texts, input, plan)?,
         PromptKind::Resume(reason) => vec![resume_section(texts, reason, input.session_prompt)?],
     };
     if input.kind == PromptKind::Resume(ResumeReason::Reported) {
-        if input.item_changed
-            && let Some(item) = input.item
-        {
-            sections.extend(numbered_item_sections(texts, item)?);
+        if let Some(item) = input.item {
+            if input.item_changed {
+                sections.extend(numbered_item_sections(texts, item)?);
+            }
+            // The next part of a split is the same item: its plan starts anew all the same.
+            sections.extend(new_plan_section(texts, item, plan)?);
         }
         if input.role == Role::Coordinator {
             sections.extend(team_item_sections(texts, input.team_items)?);
@@ -173,7 +196,11 @@ pub fn compose(texts: &PromptTexts<'_>, input: &PromptInput<'_>) -> Result<Strin
 const SECTION_SEPARATOR: &str = "\n\n";
 
 /// The sections of a first run, except the checkpoint.
-fn first_sections(texts: &PromptTexts<'_>, input: &PromptInput<'_>) -> Result<Vec<String>, ComposeError> {
+fn first_sections(
+    texts: &PromptTexts<'_>,
+    input: &PromptInput<'_>,
+    plan: PlanStart,
+) -> Result<Vec<String>, ComposeError> {
     let context = Variables::new()
         .with("agent", input.agent)?
         .with("task", input.task.as_str())?
@@ -197,9 +224,24 @@ fn first_sections(texts: &PromptTexts<'_>, input: &PromptInput<'_>) -> Result<Ve
     }
     if let Some(item) = input.item {
         sections.extend(numbered_item_sections(texts, item)?);
+        sections.extend(new_plan_section(texts, item, plan)?);
     }
     sections.extend(team_item_sections(texts, input.team_items)?);
     Ok(sections)
+}
+
+/// What a run of `item` is told when its `plan` is closed: the plan starts anew; none when the plan goes on.
+///
+/// # Errors
+/// [`ComposeError`] when the text does not take the item's number.
+pub fn new_plan_section(texts: &PromptTexts<'_>, item: &Item, plan: PlanStart) -> Result<Option<String>, ComposeError> {
+    match plan {
+        PlanStart::Continued => Ok(None),
+        PlanStart::Closed => {
+            let values = Variables::new().with("item_id", item.id.to_string())?;
+            Ok(Some(texts.harness.render(HarnessPrompt::PlanNewItem, &values)?))
+        }
+    }
 }
 
 /// The sections of the items of a team, for its coordinator: none when there are no items.

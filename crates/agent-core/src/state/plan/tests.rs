@@ -196,3 +196,41 @@ fn fault_and_mismatch_rejects_meaningless_fault_and_legacy_member_persists_refus
     assert_eq!(loaded.take_plan_refused_gate(), vec![(step1, "make gate".to_owned())]);
     assert_eq!(loaded.plan_refused_gate(), &[]);
 }
+
+#[test]
+fn close_for_next_item_starts_the_plan_keeping_again_and_keeps_its_tied_requirements() {
+    use crate::status::RunOutcome;
+
+    let mut keeping = PlanKeeping::new();
+    keeping.tie_requirements();
+    for _ in 0..3 {
+        keeping.send_back(PlanReason::Missing);
+    }
+    keeping.grant_another();
+    keeping.release();
+    keeping.send_back(PlanReason::Missing);
+    keeping.answered(NonZeroU32::new(2).unwrap());
+    keeping.add_refused_gate(ItemId::from_str("1.1").unwrap(), "agent gate".to_owned());
+    keeping.set_running_check(Some(RunningPlanCheck {
+        run: "run-20261122-060000-abcd".parse().unwrap(),
+        end: RunEnd::Reported {
+            outcome: RunOutcome::Done,
+        },
+        pause: None,
+        made_progress: true,
+        final_message: None,
+        ended_at: None,
+    }));
+
+    keeping.close_for_next_item();
+
+    assert_eq!(keeping.sent_back(), 0);
+    assert_eq!(keeping.granted(), 0);
+    assert_eq!(keeping.stage(), PlanStage::Open);
+    assert_eq!(keeping.pending(), None);
+    assert_eq!(keeping.unread_answers(), None);
+    assert_eq!(keeping.refused_gate(), []);
+    assert_eq!(keeping.running_check(), None);
+    assert!(keeping.judging());
+    assert!(keeping.requirements_tied());
+}
