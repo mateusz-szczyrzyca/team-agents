@@ -13,6 +13,8 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### New features
 - [agent-web] Answer dashboard questions with recommended options or your own text. Allowed Tailscale logins submit through the daemon; refusals keep the form filled for correction.
+- [agent-web] The questions list refreshes by itself when the state changes; a form you are filling in keeps your choices and text until its file is answered.
+- [agent-web] When an answer cannot be sent (nothing chosen for a question, the file already answered, the daemon not running, a login that may not answer), the reason appears in the form above the button.
 
 ## agent-web 0.127.0 — 03.12.2026 — PR #538
 
