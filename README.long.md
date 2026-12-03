@@ -1262,15 +1262,17 @@ Set `[limits] idle_team_minutes = 0` to keep idle teams. Idle time counts from t
 commit and the current daemon startup, so downtime never counts and an old team gets a full interval after a restart.
 Observations and a reported refusal survive restarts.
 
-One scan attempts at most three removals, the idlest teams first, and leaves the other due teams to the scans that
-follow; a refused removal counts like a successful one. A burst of idle teams after a restart is therefore worked
-through over several minutes instead of holding the daemon's socket and every decision while removals run.
+One scan attempts at most three removals and leaves the other due teams to the scans that follow; a refused removal
+counts like a successful one. Teams not yet tried go first, idlest first; previously refused teams, including saved
+refusals after a restart, follow in order of least recent attempt. Refusals therefore cannot block other due teams.
+A burst of idle teams is worked through over several scans, limiting how long removals hold the daemon's socket
+and every decision.
 
 Before automatic deletion, enabled history must acknowledge a snapshot of the last activity, items, split parts,
 rounds and branches. If history or removal fails, the team stays and one notification names the refusal and its
-branches. While the team remains idle, the daemon retries once a minute without repeating that notice. Each
-retry requires the history acknowledgement and removal safeguards again. Disabling history is an explicit
-opt-out from the history requirement; bundles and removal safeguards still apply.
+branches. While the team remains idle, the daemon retries in later minute scans without repeating that notice;
+the scan cap can defer retries. Each retry requires the history acknowledgement and removal safeguards again.
+Disabling history is an explicit opt-out from the history requirement; bundles and removal safeguards still apply.
 
 ### Swapping the agent of a task
 

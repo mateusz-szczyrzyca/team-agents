@@ -53,8 +53,18 @@ impl Owner {
                 due.push((idle_since, id));
             }
         }
-        // The idlest team is removed first, so a burst of due teams is worked through without starving the oldest.
-        due.sort_by_key(|(idle_since, _)| *idle_since);
+        // Untried teams go first, idlest first; refusals must not consume the cap before every team is reached.
+        // Retry the least recently attempted teams first, including persisted refusals after a restart.
+        due.sort_by_key(|(idle_since, id)| {
+            let last_attempt = self.idle_attempts.get(id).copied();
+            let refused = self
+                .parts
+                .state
+                .team(id)
+                .and_then(Team::idle_watch)
+                .is_some_and(|watch| watch.refusal.is_some());
+            (last_attempt.is_some() || refused, last_attempt, *idle_since)
+        });
         let mut attempted = 0usize;
         for (idle_since, id) in due {
             if attempted >= IDLE_REMOVALS_PER_SCAN {
