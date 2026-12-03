@@ -101,14 +101,32 @@ fn branch_has_diff_link_when_worktree_is_on_disk() {
 
     let body = page(&state, &task, &history, None);
 
-    let needle = format!(" <a href=\"/diff/{TASK_ID}\">diff to main</a>");
+    let needle = "href=\"/diff/";
     assert!(
-        body.contains(&needle),
+        body.contains(needle),
         "diff link expected in task page when worktree is on disk: {body}"
     );
     assert!(
         body.contains("diff to main"),
         "diff link text expected in task page when worktree is on disk: {body}"
+    );
+}
+
+#[test]
+fn the_diff_link_names_the_task_in_full() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let worktree = AbsolutePath::from_str(temp.path().to_str().expect("UTF-8")).expect("a valid absolute path");
+    let state = fixture_state();
+    let task = TaskId::from_str(TASK_ID).expect("a task id");
+    let run = run_start(task.clone(), worktree, "agents/codex-1/task-1");
+    let history = history(Some(sequenced(run)));
+
+    let body = page(&state, &task, &history, None);
+
+    let needle = format!(" <a href=\"/diff/{TASK_ID}\">diff to main</a>");
+    assert!(
+        body.contains(&needle),
+        "diff link expected in task page when worktree is on disk: {body}"
     );
 }
 
