@@ -400,21 +400,20 @@ pub(super) struct Parked {
     pub(super) abort: tokio::task::AbortHandle,
 }
 
-/// What a command check batch runs: the commands of one run, with what each needs, owned so that it runs in the
-/// background. The batch runs them one after another and persists each judgement before starting the next command.
 /// The text `tools/test-lock.sh` prints when the test lock is held; a check that prints this is not failed but
-/// retried.
+/// run again.
 const LOCK_BUSY_MESSAGE: &str = "another tests are running now";
 
-/// How long a check job waits before trying a command again when the test lock is busy. 30 seconds so a check
-/// that waits for the lock does not clog the queue of the owner: a short check that queues to run again needs no
-/// owner wake-up, and a check whose step would take tens of minutes anyway loses no extra time.
+/// How long a check job waits before it runs a command again when the test lock is busy. The lock is held by
+/// another test run of the machine, which takes minutes: a shorter wait only fills the log with refusals.
 const LOCK_RETRY: Duration = Duration::from_secs(30);
 
-/// How many times a check refused by the busy test lock is run again before it is judged failed: 20 runs at
-/// [`LOCK_RETRY`] each is 10 minutes, the stale bound of the test lock (`TEST_LOCK_STALE_MIN`).
+/// How many runs a check refused by the busy test lock gets in all, the first included, before it is judged
+/// failed: 20 runs [`LOCK_RETRY`] apart are 10 minutes, the stale bound of the test lock (`TEST_LOCK_STALE_MIN`).
 const LOCK_RETRY_ATTEMPTS: u32 = 20;
 
+/// What a command check batch runs: the commands of one run, with what each needs, owned so that it runs in the
+/// background. The batch runs them one after another and persists each judgement before starting the next command.
 pub(super) struct CheckJob {
     /// The task whose steps are judged.
     task: TaskId,
@@ -448,6 +447,49 @@ pub(super) struct CheckBatch {
     records: Result<Vec<JudgementRecord>, agent_core::state::InvalidTimestamp>,
 }
 
+/// Runs one command check and judges it; a check that cannot run at all is a `Mismatch` with the reason.
+async fn run_check_once(context: &CheckContext<'_>, step: &Step, command: &str) -> JudgementResult {
+    match execute_command_check(context, step, command).await {
+        Ok(result) => result,
+        Err(error) => mismatch(
+            Some(command.to_owned()),
+            format!("cannot run check: {}", error_chain(&error)),
+        ),
+    }
+}
+
+/// Runs a command check, and again after [`CheckJob::lock_retry`] while the test lock refuses it, at most
+/// [`LOCK_RETRY_ATTEMPTS`] runs in all. Any other result, a failure without the lock message included, is
+/// returned at once; when the last run is refused too the result is a `Mismatch` that says so.
+async fn run_check_until_the_lock_is_free(
+    job: &CheckJob,
+    context: &CheckContext<'_>,
+    step: &Step,
+    command: &str,
+) -> JudgementResult {
+    let mut judged = run_check_once(context, step, command).await;
+    for attempt in 1..=LOCK_RETRY_ATTEMPTS {
+        if judged.state != JudgementState::Mismatch || !judged.tail.contains(LOCK_BUSY_MESSAGE) {
+            return judged;
+        }
+        tracing::info!(
+            event = LogEvent::PlanCheckLockBusy.as_str(),
+            task = %job.task,
+            step = %step.id(),
+            attempt,
+            retry_seconds = job.lock_retry.as_secs_f64(),
+            "step check refused by the busy test lock",
+        );
+        if attempt == LOCK_RETRY_ATTEMPTS {
+            judged.reason = Some("the test lock stayed busy for 10 minutes".to_owned());
+            return judged;
+        }
+        tokio::time::sleep(job.lock_retry).await;
+        judged = run_check_once(context, step, command).await;
+    }
+    judged
+}
+
 /// Runs the commands of `job` one after another, in the background, persisting each command's judgement before
 /// starting the next command, and returns their records.
 async fn run_command_checks(job: CheckJob) -> CheckBatch {
@@ -461,41 +503,7 @@ async fn run_command_checks(job: CheckJob) -> CheckBatch {
             check_refuse: &job.refuse,
             envs: &job.envs,
         };
-        let mut judged = match execute_command_check(&context, step, command).await {
-            Ok(result) => result,
-            Err(error) => mismatch(
-                Some(command.clone()),
-                format!("cannot run check: {}", error_chain(&error)),
-            ),
-        };
-        // When the check failed with the busy test lock message, retry after a wait, up to LOCK_RETRY_ATTEMPTS times.
-        if judged.state == JudgementState::Mismatch && judged.tail.contains(LOCK_BUSY_MESSAGE) {
-            for attempt in 1..LOCK_RETRY_ATTEMPTS {
-                tracing::info!(
-                    event = LogEvent::PlanCheckLockBusy.as_str(),
-                    task = %job.task,
-                    step = %step.id(),
-                    attempt = attempt,
-                    "step check refused by the busy test lock; retrying after {} s",
-                    job.lock_retry.as_secs_f64(),
-                );
-                tokio::time::sleep(job.lock_retry).await;
-                judged = match execute_command_check(&context, step, command).await {
-                    Ok(result) => result,
-                    Err(error) => mismatch(
-                        Some(command.clone()),
-                        format!("cannot run check: {}", error_chain(&error)),
-                    ),
-                };
-                if judged.state != JudgementState::Mismatch || !judged.tail.contains(LOCK_BUSY_MESSAGE) {
-                    break;
-                }
-            }
-            // After exhausting all retries, stamp the refusal with the timeout reason.
-            if judged.state == JudgementState::Mismatch && judged.tail.contains(LOCK_BUSY_MESSAGE) {
-                judged.reason = Some("the test lock stayed busy for 10 minutes".to_owned());
-            }
-        }
+        let judged = run_check_until_the_lock_is_free(&job, &context, step, command).await;
         let at = match Timestamp::now(&job.clock) {
             Ok(at) => at,
             Err(error) => {

@@ -3730,3 +3730,123 @@ async fn a_check_refused_by_the_busy_test_lock_is_logged_for_its_task() {
     record_plan_check_lock_busy(&mut observed).await;
     assert!(observed.contains(&agent_core::log::LogEvent::PlanCheckLockBusy));
 }
+
+// ---- lock retry: how many runs, and which refusals are logged ----
+
+/// The `attempt` field of every `plan_check_lock_busy` event a test's check job logs, in order.
+#[derive(Clone, Default)]
+struct LockBusyAttempts(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LockBusyAttempts {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        /// The `event` and `attempt` fields of one event.
+        #[derive(Default)]
+        struct Fields {
+            event: String,
+            attempt: String,
+        }
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "event" {
+                    value.clone_into(&mut self.event);
+                }
+            }
+            fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                if field.name() == "attempt" {
+                    self.attempt = value.to_string();
+                }
+            }
+        }
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        if fields.event == agent_core::log::LogEvent::PlanCheckLockBusy.as_str() {
+            self.0.lock().unwrap().push(fields.attempt);
+        }
+    }
+}
+
+/// What a check that is run until `lines` runs are counted left behind.
+struct CountedCheck {
+    /// The records of the batch.
+    records: Vec<agent_runtime::history::JudgementRecord>,
+    /// How many times the check's command was started.
+    runs: usize,
+    /// The `attempt` of each `plan_check_lock_busy` event, in order.
+    refusals: Vec<String>,
+}
+
+/// Runs a one-step batch whose check is `body`, a shell script that first appends a line to the file named
+/// `$COUNTER`, and tells how often it ran and which refusals were logged.
+async fn run_counted_check(body: &str) -> CountedCheck {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+    let counter = dir.path().join("runs");
+    let command =
+        format!("echo run >> {c}; {body}", c = counter.display()).replace("$COUNTER", &counter.display().to_string());
+    let step = step_with_command("1.1", "Step", &command);
+    let job = check_job(&worktree, &task_dir, step, command, Duration::from_millis(1));
+
+    let logged = LockBusyAttempts::default();
+    let batch = {
+        let _installed = tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+        run_command_checks(job).await
+    };
+    let runs = std::fs::read_to_string(&counter).unwrap().lines().count();
+    let refusals = logged.0.lock().unwrap().clone();
+    CountedCheck {
+        records: batch.records.unwrap(),
+        runs,
+        refusals,
+    }
+}
+
+/// The text a refused check prints, as `tools/test-lock.sh` words it.
+const REFUSED: &str = "echo 'another tests are running now - please wait before you try again' >&2";
+
+#[tokio::test]
+async fn a_check_refused_twice_runs_three_times_and_logs_two_refusals() {
+    let checked = run_counted_check(&format!("if [ $(wc -l < $COUNTER) -lt 3 ]; then {REFUSED}; exit 2; fi")).await;
+
+    assert_eq!(checked.runs, 3);
+    assert_eq!(checked.refusals, vec!["1".to_owned(), "2".to_owned()]);
+    assert_eq!(checked.records.len(), 1);
+    assert_eq!(checked.records[0].state, JudgementState::Confirmed);
+}
+
+#[tokio::test]
+async fn a_check_the_lock_always_refuses_runs_twenty_times_and_logs_every_refusal() {
+    let checked = run_counted_check(&format!("{REFUSED}; exit 2")).await;
+
+    assert_eq!(checked.runs, 20);
+    assert_eq!(checked.refusals, (1..=20).map(|n| n.to_string()).collect::<Vec<_>>());
+    assert_eq!(checked.records.len(), 1);
+    assert_eq!(checked.records[0].state, JudgementState::Mismatch);
+    assert_eq!(
+        checked.records[0].reason.as_deref(),
+        Some("the test lock stayed busy for 10 minutes")
+    );
+}
+
+#[tokio::test]
+async fn a_missing_prerequisite_runs_once_and_logs_no_refusal() {
+    let checked = run_counted_check("echo 'missing prerequisite: chromium' >&2; exit 75").await;
+
+    assert_eq!(checked.runs, 1);
+    assert_eq!(checked.refusals, Vec::<String>::new());
+    assert_eq!(checked.records[0].state, JudgementState::Mismatch);
+}
+
+#[tokio::test]
+async fn a_failure_without_the_lock_message_runs_once_and_logs_no_refusal() {
+    let checked = run_counted_check("echo 'some other error' >&2; exit 1").await;
+
+    assert_eq!(checked.runs, 1);
+    assert_eq!(checked.refusals, Vec::<String>::new());
+    assert_eq!(checked.records[0].state, JudgementState::Mismatch);
+}
