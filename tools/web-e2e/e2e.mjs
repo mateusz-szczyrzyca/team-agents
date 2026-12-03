@@ -200,6 +200,21 @@ async function main() {
             assert(form.button === 'Submit answer', `unexpected button text ${form.button}`);
             assert(form.badge !== form.body, 'recommendation badge has the body background');
         });
+        await check('answer-form-error', async () => {
+            // The fixture allows no login, so the dashboard refuses the answer: its text must appear in the form.
+            await navigate('/questions');
+            const refusal = await evaluate(`(async () => {
+                const form = document.querySelector('form.answer');
+                const response = await fetch(form.getAttribute('hx-post'), { method: 'POST', body: new URLSearchParams(new FormData(form)) });
+                const text = await response.text();
+                form.requestSubmit();
+                return { status: response.status, text };
+            })()`);
+            assert(refusal.status >= 400, `the answer was not refused: ${refusal.status}`);
+            await until(async () => (await evaluate(`document.querySelector('form.answer p.error')?.textContent ?? ''`)) === refusal.text);
+            const next = await evaluate(`document.querySelector('form.answer p.error').nextElementSibling?.tagName`);
+            assert(next === 'BUTTON', `the message is not above the button: ${next}`);
+        });
         await check('answer-form-dark-contrast', async () => {
             await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
             try {
