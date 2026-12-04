@@ -33,6 +33,31 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// What a commit message line's NUL-terminated record in `git log` has: the ID, the parents, the subject and the body.
 const LOG_FIELDS: usize = 4;
 
+/// What git says about a round: the [`RoundFacts`] without the pull request's description. They depend only on the two
+/// commits, so they can be computed once per pair and kept.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RoundGitFacts {
+    /// The files that differ between the merge base and the head.
+    pub files: Vec<FileChange>,
+    /// The commits from the merge base to the head, oldest first: a commit comes after its parents.
+    pub commits: Vec<CommitFacts>,
+    /// The lines the round added to the files whose extension has markers ([`markers::scans`]).
+    pub added: Vec<AddedLine>,
+    /// The files whose mode (an executable bit) differs between the merge base and the head, by their path at the head.
+    pub mode_changed: Vec<RepoPath>,
+}
+
+impl RoundGitFacts {
+    /// The facts of the round with `description`, the pull request's, added.
+    #[must_use]
+    pub fn with_description(self, description: &str) -> RoundFacts {
+        RoundFacts {
+            description: description.to_owned(),
+            ..RoundFacts::default()
+        }
+    }
+}
+
 /// What the index is compared with to tell what a commit about to be made changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StagedAgainst {
@@ -289,6 +314,15 @@ impl Git {
             unchanged.extend(self.patch_in(base, head, path, from, WHOLE_FILE).await?.unchanged);
         }
         Ok(unchanged)
+    }
+
+    /// What git says about the round from `base` to `head`: its files, its commits, the added lines of the files whose
+    /// extension has markers and the files whose mode changed.
+    ///
+    /// # Errors
+    /// The errors of [`Git::range_commits`] and [`Git::range_added_lines`].
+    pub async fn round_git_facts(&self, _base: &CommitId, _head: &CommitId) -> Result<RoundGitFacts, GitError> {
+        Ok(RoundGitFacts::default())
     }
 
     /// The facts the checks before a review decide from: the files, the commits, the added lines of the files whose

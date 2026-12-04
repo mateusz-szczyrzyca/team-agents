@@ -689,6 +689,32 @@ mod git_range {
         assert_eq!(facts.description, "text");
     }
 
+    // Rule: what git says of a round, with the description added, is the facts of the round: the description is the only
+    // part that does not come from the two commits.
+    #[tokio::test]
+    async fn round_git_facts_with_a_description_are_the_round_facts() {
+        let (_tmp, repo) = repository();
+        write(&repo, "src/lib.rs", b"fn a() {}\n");
+        write(&repo, "old.txt", b"one\ntwo\nthree\n");
+        write(&repo, "run.sh", b"#!/bin/sh\n");
+        let base = commit_all(&repo, "base");
+        write(&repo, "src/lib.rs", b"fn a() {}\n#[allow(dead_code)]\nfn b() {}\n");
+        std::fs::rename(repo.join("old.txt"), repo.join("new.txt")).unwrap();
+        chmod(&repo, "run.sh", 0o755);
+        let head = commit_all(&repo, "head");
+        let git = handle(&repo);
+
+        let facts = git.round_git_facts(&base, &head).await.unwrap().with_description("d");
+
+        let expected = git.round_facts(&base, &head, "d").await.unwrap();
+        assert_eq!(facts.files, expected.files);
+        assert_eq!(facts.commits, expected.commits);
+        assert_eq!(facts.added, expected.added);
+        assert_eq!(facts.description, expected.description);
+        assert_eq!(facts.mode_changed, expected.mode_changed);
+        assert_eq!(facts, expected);
+    }
+
     /// Sets the permission bits of `name` in `repo` to `mode`.
     fn chmod(repo: &Path, name: &str, mode: u32) {
         use std::os::unix::fs::PermissionsExt;
