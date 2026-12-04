@@ -281,6 +281,9 @@ impl Owner {
         if let (Waiting::Resume, Some(stopped)) = (waiting, Self::stopped_task(team, round)) {
             return Some(self.resume_line(&stopped, self.now_for_line(round)));
         }
+        if let (Waiting::Unpause, Some(paused)) = (waiting, self.paused_task(team, round)) {
+            return Some(self.unpause_line(&paused, self.now_for_line(round)));
+        }
         // A queued run whose agent runs another task at its limit goes after that run: the line names it.
         let holder = (waiting == Waiting::For(Obligation::QueuedRun))
             .then(|| {
@@ -366,6 +369,9 @@ impl Owner {
         }
         if activity == Activity::Idle && Self::stopped_task(team, round).is_some() {
             return Some(Waiting::Resume);
+        }
+        if activity == Activity::Idle && self.paused_task(team, round).is_some() {
+            return Some(Waiting::Unpause);
         }
         let obligation = if self.pulls.is_none() {
             self.stuck_obligation(team, round)

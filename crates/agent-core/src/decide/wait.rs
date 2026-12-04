@@ -153,8 +153,16 @@ pub fn resume_line(task: &TaskId, stopped_at: Option<&str>) -> String {
 
 /// The wait line of a round whose `task` the human paused, at `paused_at` as the reader is shown it when it is known.
 #[must_use]
-pub fn unpause_line(task: &TaskId, _paused_at: Option<&str>) -> String {
-    resume_line(task, None)
+pub fn unpause_line(task: &TaskId, paused_at: Option<&str>) -> String {
+    match paused_at {
+        Some(at) => Waiting::Unpause
+            .text()
+            .replace("{{task}}", task.as_str())
+            .replace("{{at}}", at),
+        None => {
+            include_str!("../../../../prompts/harness/pr/wait-unpause-undated.md").replace("{{task}}", task.as_str())
+        }
+    }
 }
 
 impl Waiting {
