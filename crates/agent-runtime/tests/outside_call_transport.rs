@@ -48,7 +48,12 @@ mod transport {
                 capacity: NonZeroUsize::new(256).unwrap(),
             },
         )?;
-        let layer = HistoryLayer::new(LogLevel::Info, SharedClock::new(Fixed), secrets, Some(started.history.clone()));
+        let layer = HistoryLayer::new(
+            LogLevel::Info,
+            SharedClock::new(Fixed),
+            secrets,
+            Some(started.history.clone()),
+        );
         let config = Config::from_toml_str(&format!("[log]\ncall_output_bytes={bytes}"))?;
         layer.configure_calls(*config.log());
         let dispatch = tracing_subscriber::registry().with(layer).into();
