@@ -316,23 +316,22 @@ fn a_split_part_is_published_from_the_branch_of_its_member() {
 #[test]
 fn the_publisher_of_a_per_item_pull_request_is_the_task_named_in_its_branch() {
     let team = per_item(LIST);
+    let head = format!("agents/claude-1/{}-1.1", task(2));
+    let part = format!("agents/claude-1/{}-b", task(2));
 
-    assert_eq!(
-        publisher_of_pr(&team, &pr(7, "agents/claude-1/task-2-1.1")),
-        Some(task(2))
-    );
-    assert_eq!(
-        publisher_of_pr(&team, &pr(7, "agents/claude-1/task-2-b")),
-        Some(task(2))
-    );
+    assert_eq!(publisher_of_pr(&team, &pr(7, &head)), Some(task(2)));
+    assert_eq!(publisher_of_pr(&team, &pr(7, &part)), Some(task(2)));
 }
 
 #[test]
 fn a_per_item_pull_request_whose_task_is_not_in_the_crew_has_no_publisher() {
     let team = per_item(LIST);
+    let stranger = format!("agents/claude-9/{}-1.1", task(9));
+    // The task of the crew is `task(2)` and the one named here only starts with it: it is another task.
+    let longer = format!("agents/claude-1/{}0-1.1", task(2));
 
-    assert_eq!(publisher_of_pr(&team, &pr(7, "agents/claude-9/task-9-1.1")), None);
-    assert_eq!(publisher_of_pr(&team, &pr(7, "agents/claude-1/task-20-1.1")), None);
+    assert_eq!(publisher_of_pr(&team, &pr(7, &stranger)), None);
+    assert_eq!(publisher_of_pr(&team, &pr(7, &longer)), None);
 }
 
 #[test]
