@@ -4070,6 +4070,8 @@ impl Owner {
         final_message: Option<&str>,
         events: &mut Vec<EventKind>,
     ) -> Result<(), OwnerError> {
+        // The exemption is for the run that was started with it; every ending of a run, normal or not, ends it.
+        self.done_exempt.remove(task);
         let (_, mut member) = self.member_mut(task)?;
         let (run, started_at, rounds) = member
             .current_run()
