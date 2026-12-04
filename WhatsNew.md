@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.228.0 · agent-core 0.212.0 · agent-runtime 0.174.0 — 04.12.2026 — PR pending
+
+### Bug fixes
+- [agent] [agent-runtime] A pull request now lists the items whose work its branch carries as equivalent commits, not only as merged branches.
+- [agent] [agent-core] A member's item whose work went into main with another round's pull request is closed as merged with it; the lead is no longer sent back and held for you with nothing to publish.
+
 ## agent 0.227.0 · agent-core 0.211.0 — 04.12.2026 — PR #584
 
 ### Bug fixes
