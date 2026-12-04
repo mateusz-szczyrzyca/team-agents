@@ -26,8 +26,10 @@ const ROLES: [Role; 6] = [
 const OVERVIEW_SECTIONS: usize = 8;
 /// Sections with a card of their own, the largest first.
 const SECTION_CARDS: usize = 24;
+/// Values per local day, separated by both filter dimensions.
+type Grouped<T> = BTreeMap<Date, BTreeMap<(Role, CliKind), T>>;
 /// Daily summaries separated by both filter dimensions, including section totals for later charts.
-type Daily = BTreeMap<Date, BTreeMap<(Role, CliKind), DayStats>>;
+type Daily = Grouped<DayStats>;
 /// Failure to read or render daily statistics; internal causes never reach remote clients.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -92,17 +94,52 @@ impl SizeCache {
         zone: Zone,
         load: impl FnOnce(Timestamp, Timestamp) -> Result<Vec<PromptRow>, ReadError>,
     ) -> Result<Arc<Daily>, Error> {
+        let mut cached = Cached {
+            days: &mut self.days,
+            refreshed: &mut self.refreshed,
+        };
+        cached.refresh(
+            now,
+            zone,
+            load,
+            |row| (row.at, row.role, row.cli),
+            |stats, row| {
+                stats.add(row.role, row.cli, &row.prompt);
+            },
+        )
+    }
+}
+/// One day-grouped snapshot of a [`SizeCache`] and the clock value of its last successful refresh.
+struct Cached<'a, T> {
+    /// Closed days are retained; the last current day is replaced on refresh.
+    days: &'a mut Arc<Grouped<T>>,
+    /// Injected clock value of the last successful refresh.
+    refreshed: &'a mut Option<Timestamp>,
+}
+impl<T: Clone + Default> Cached<'_, T> {
+    /// Reloads the current day at most every 60 seconds and, on a rollover, the previous current day once.
+    ///
+    /// `place` gives a row's start and group, `add` counts the row into its group. A failed load leaves both the old
+    /// data and the refresh time intact.
+    fn refresh<R>(
+        &mut self,
+        now: Timestamp,
+        zone: Zone,
+        load: impl FnOnce(Timestamp, Timestamp) -> Result<Vec<R>, ReadError>,
+        place: impl Fn(&R) -> (Timestamp, Role, CliKind),
+        add: impl Fn(&mut T, R),
+    ) -> Result<Arc<Grouped<T>>, Error> {
         let today = local(now, zone)?.date();
         let previous = self
             .refreshed
             .map(|at| local(at, zone).map(OffsetDateTime::date))
             .transpose()?;
-        if let Some(at) = self.refreshed
+        if let Some(at) = *self.refreshed
             && previous == Some(today)
             && now >= at
             && (now.as_utc() - at.as_utc()).whole_seconds() < 60
         {
-            return Ok(Arc::clone(&self.days));
+            return Ok(Arc::clone(self.days));
         }
         // On rollover reread the previous current day once, including runs added since its last refresh.
         let replace_from = previous.map(|day| day.min(today));
@@ -113,23 +150,26 @@ impl SizeCache {
         let to = midnight(today.next_day().ok_or(Error::Range)?, zone)?;
         let rows = load(from, to)?;
         // The reread days are built aside, so a failure leaves the snapshot as it was.
-        let mut fresh = Daily::new();
+        let mut fresh = Grouped::<T>::new();
         for row in rows {
-            fresh
-                .entry(local(row.at, zone)?.date())
-                .or_default()
-                .entry((row.role, row.cli))
-                .or_default()
-                .add(row.role, row.cli, &row.prompt);
+            let (at, role, cli) = place(&row);
+            add(
+                fresh
+                    .entry(local(at, zone)?.date())
+                    .or_default()
+                    .entry((role, cli))
+                    .or_default(),
+                row,
+            );
         }
         // Copies the closed days only while a render still holds the previous snapshot.
-        let days = Arc::make_mut(&mut self.days);
+        let days = Arc::make_mut(self.days);
         if let Some(day) = replace_from {
             days.retain(|date, _| *date < day);
         }
         days.extend(fresh);
-        self.refreshed = Some(now);
-        Ok(Arc::clone(&self.days))
+        *self.refreshed = Some(now);
+        Ok(Arc::clone(self.days))
     }
 }
 /// Inclusive local-day range, with empty days retained for line gaps and table rows.
