@@ -1943,7 +1943,7 @@ mod github_calls {
     };
     use agent_runtime::{
         clock::SharedClock,
-        github::{ApiBase, GitHub, GitHubSettings, Jitter, NewPullRequest, Readiness, RetryPolicy},
+        github::{ApiBase, GitHub, GitHubOperation, GitHubSettings, Jitter, NewPullRequest, Readiness, RetryPolicy},
         history::{History, HistoryDb, HistoryLayer, Setup, Started, TracingReporter},
     };
     use serde_json::{Value, json};
@@ -1997,28 +1997,62 @@ mod github_calls {
         Ok(Rig { dir, started, dispatch })
     }
 
-    /// Every row of `outside_calls`, flushed to disk first, as (tool, operation, args, code, outcome, stdout, stderr).
-    type Row = (String, String, String, Option<i64>, String, String, String);
+    /// One row of `outside_calls`, with the columns the tests check.
+    struct Row {
+        /// The tool column: `git`, `agentbus` or `github`.
+        tool: String,
+        /// The operation label, with the ` #<attempt>` suffix from the second attempt on.
+        operation: String,
+        /// The argument list as stored, JSON text.
+        args: String,
+        /// The status code; absent when no answer came.
+        code: Option<i64>,
+        /// The outcome: `ok`, `failed` or `error`.
+        outcome: String,
+        /// The stored response body.
+        stdout: String,
+        /// The stored request body.
+        stderr: String,
+        /// The task of the enclosing span; absent when the call was made outside a task.
+        task: Option<String>,
+        /// The run of the enclosing span; absent when the call was made outside a run.
+        run: Option<String>,
+    }
 
+    /// Every row of `outside_calls`, flushed to disk first, oldest first.
     fn rows(rig: &Rig) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
         rig.started.history.flush();
         let db = rusqlite::Connection::open(rig.dir.path().join("history.db"))?;
-        let mut statement =
-            db.prepare("SELECT tool, operation, args, code, outcome, stdout, stderr FROM outside_calls ORDER BY id")?;
+        let mut statement = db.prepare(
+            "SELECT tool, operation, args, code, outcome, stdout, stderr, task, run FROM outside_calls ORDER BY id",
+        )?;
         let found = statement
             .query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                ))
+                Ok(Row {
+                    tool: r.get(0)?,
+                    operation: r.get(1)?,
+                    args: r.get(2)?,
+                    code: r.get(3)?,
+                    outcome: r.get(4)?,
+                    stdout: r.get(5)?,
+                    stderr: r.get(6)?,
+                    task: r.get(7)?,
+                    run: r.get(8)?,
+                })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(found)
+    }
+
+    /// Runs `future` under the rig's subscriber, inside a run span that is created there, so the span reaches the rows.
+    async fn in_run<F: std::future::Future>(rig: &Rig, future: F) -> F::Output {
+        async {
+            future
+                .instrument(tracing::info_span!("run", task = TASK, run = RUN))
+                .await
+        }
+        .with_subscriber(rig.dispatch.clone())
+        .await
     }
 
     /// Every text column of every row, joined, so a test can look for a value anywhere in the table.
@@ -2092,23 +2126,22 @@ mod github_calls {
         let rig = rig()?;
         let client = github(&server.url());
 
-        let pr = async { client.get_pull_request(number(7)).await }
-            .instrument(tracing::info_span!("run", task = TASK, run = RUN))
-            .with_subscriber(rig.dispatch.clone())
-            .await?;
+        let pr = in_run(&rig, client.get_pull_request(number(7))).await?;
 
         assert_eq!(pr.number, number(7));
         let found = rows(&rig)?;
         assert_eq!(found.len(), 1, "one row per attempt");
-        let (tool, operation, args, code, outcome, stdout, _stderr) = found.first().unwrap();
-        assert_eq!(tool, "github");
-        assert_ne!(operation, "");
-        assert!(args.starts_with("[\"GET\""), "args begin with the method: {args}");
-        assert_eq!(*code, Some(200));
-        assert_eq!(outcome, "ok");
+        let row = &found[0];
+        assert_eq!(row.tool, "github");
+        assert_eq!(row.operation, GitHubOperation::GetPullRequest.to_string());
+        assert_eq!(row.args, r#"["GET","repos/octo/widgets/pulls/7"]"#);
+        assert_eq!(row.code, Some(200));
+        assert_eq!(row.outcome, "ok");
+        assert_eq!((row.task.as_deref(), row.run.as_deref()), (Some(TASK), Some(RUN)));
         assert!(
-            stdout.starts_with(&pr_json(7).to_string()),
-            "stdout is the response body: {stdout}"
+            row.stdout.starts_with(&pr_json(7).to_string()),
+            "stdout is the response body: {}",
+            row.stdout
         );
         Ok(())
     }
@@ -2126,18 +2159,16 @@ mod github_calls {
             readiness: Readiness::Draft,
         };
 
-        async { client.create_pull_request(&new).await }
-            .instrument(tracing::info_span!("run", task = TASK, run = RUN))
-            .with_subscriber(rig.dispatch.clone())
-            .await?;
+        in_run(&rig, client.create_pull_request(&new)).await?;
 
         let found = rows(&rig)?;
         assert_eq!(found.len(), 1, "one row per attempt");
-        let (_tool, _operation, args, code, outcome, _stdout, stderr) = found.first().unwrap();
-        assert!(args.contains("\"POST\""), "args name the method: {args}");
-        assert_eq!(*code, Some(201));
-        assert_eq!(outcome, "ok");
-        let sent: Value = serde_json::from_str(stderr)?;
+        let row = &found[0];
+        assert_eq!(row.args, r#"["POST","repos/octo/widgets/pulls"]"#);
+        assert_eq!(row.code, Some(201));
+        assert_eq!(row.outcome, "ok");
+        assert_eq!((row.task.as_deref(), row.run.as_deref()), (Some(TASK), Some(RUN)));
+        let sent: Value = serde_json::from_str(&row.stderr)?;
         assert_eq!(sent["title"], "Add the thing");
         assert_eq!(sent["head"], "agents/team/item-1");
         assert_eq!(sent["draft"], true);
@@ -2150,22 +2181,28 @@ mod github_calls {
         let rig = rig()?;
         let client = github(&server.url());
 
-        async { client.get_pull_request(number(7)).await }
-            .instrument(tracing::info_span!("run", task = TASK, run = RUN))
-            .with_subscriber(rig.dispatch.clone())
-            .await?;
+        in_run(&rig, client.get_pull_request(number(7))).await?;
 
         let found = rows(&rig)?;
         assert_eq!(found.len(), 2, "one row per attempt");
-        let (first, second) = (found.first().unwrap(), found.get(1).unwrap());
+        let (first, second) = (&found[0], &found[1]);
         assert!(
-            !first.1.ends_with(" #2"),
+            !first.operation.ends_with(" #2"),
             "the first attempt has no suffix: {}",
-            first.1
+            first.operation
         );
-        assert!(second.1.ends_with(" #2"), "the second attempt ends in #2: {}", second.1);
-        assert_eq!((first.3, first.4.as_str()), (Some(502), "failed"));
-        assert_eq!((second.3, second.4.as_str()), (Some(200), "ok"));
+        assert!(
+            second.operation.ends_with(" #2"),
+            "the second attempt ends in #2: {}",
+            second.operation
+        );
+        assert_eq!((first.code, first.outcome.as_str()), (Some(502), "failed"));
+        assert_eq!((second.code, second.outcome.as_str()), (Some(200), "ok"));
+        assert!(
+            found
+                .iter()
+                .all(|row| (row.task.as_deref(), row.run.as_deref()) == (Some(TASK), Some(RUN)))
+        );
         Ok(())
     }
 
@@ -2175,10 +2212,7 @@ mod github_calls {
         let rig = rig()?;
         let client = github(&server.url());
 
-        async { client.get_pull_request(number(7)).await }
-            .instrument(tracing::info_span!("run", task = TASK, run = RUN))
-            .with_subscriber(rig.dispatch.clone())
-            .await?;
+        in_run(&rig, client.get_pull_request(number(7))).await?;
 
         assert_eq!(rows(&rig)?.len(), 1, "one row, so the check below covers it");
         let text = all_text(&rig)?;
