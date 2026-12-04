@@ -98,17 +98,17 @@ impl Owner {
         for Aimed { task, .. } in &aimed {
             if steer != Steer::Stop {
                 if reached.contains(task) {
-                    self.parts.state.record_lasting_stop(task.clone(), false);
+                    self.parts.state.clear_lasting_stop(task);
                 }
                 continue;
             }
             let directory = self.parts.store.home().task_dir(task);
             match notice::remove(&directory).await {
                 Ok(()) => {
-                    self.parts.state.record_lasting_stop(task.clone(), false);
+                    self.parts.state.clear_lasting_stop(task);
                 }
                 Err(error) => {
-                    self.parts.state.record_lasting_stop(task.clone(), true);
+                    self.parts.state.add_lasting_stop(task.clone());
                     kept = true;
                     tracing::warn!(
                         event = LogEvent::RunOutsideRound.as_str(),
@@ -121,7 +121,7 @@ impl Owner {
                             event = LogEvent::RunOutsideRound.as_str(),
                             task = %task,
                             error = %error_chain(&error),
-                            "the outside-round notice of a stopped task cannot be rewritten: the task is kept stopped until the daemon restarts"
+                            "the outside-round notice of a stopped task cannot be rewritten: the task is kept stopped by its entry in the state's lasting stops"
                         );
                     }
                 }

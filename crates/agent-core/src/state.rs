@@ -58,6 +58,8 @@ mod held_account_tests;
 #[cfg(test)]
 mod human_session_tests;
 #[cfg(test)]
+mod lasting_stop_tests;
+#[cfg(test)]
 mod limit_tests;
 mod renewal;
 #[cfg(test)]
@@ -819,13 +821,23 @@ impl State {
         self.lasting_stops.contains(task)
     }
 
+    /// Records that the human's stop of `task` is lasting although its outside-round notice record cannot say so.
+    pub fn add_lasting_stop(&mut self, task: TaskId) {
+        self.lasting_stops.insert(task);
+    }
+
     /// Records the lasting stop of `task`, or forgets it when `lasting` is false.
     pub fn record_lasting_stop(&mut self, task: TaskId, lasting: bool) {
         if lasting {
-            self.lasting_stops.insert(task);
+            self.add_lasting_stop(task);
         } else {
-            self.lasting_stops.remove(&task);
+            self.clear_lasting_stop(&task);
         }
+    }
+
+    /// Forgets the lasting stop of `task`; nothing changes when there is none.
+    pub fn clear_lasting_stop(&mut self, task: &TaskId) {
+        self.lasting_stops.remove(task);
     }
 
     /// A state without teams.

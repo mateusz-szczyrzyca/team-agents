@@ -102,3 +102,33 @@ async fn a_stop_whose_notice_is_read_only_survives_a_restart() {
         TaskStatus::Stopped
     );
 }
+
+/// A resume the task accepts ends its lasting stop: the stop of the harness that follows is resumed by the next item.
+#[tokio::test]
+async fn an_accepted_resume_ends_a_lasting_stop() {
+    let daemon = Daemon::new(&team_with_open_round_and_pending_item(), None);
+    prepare_b(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.stop_outside_round(&task(3), &[], When::Start).await.unwrap();
+    owner.parts.state.add_lasting_stop(task(3));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(
+        status(&owner, 3),
+        TaskStatus::Stopped,
+        "the lasting stop holds before the resume"
+    );
+
+    let resumed = owner
+        .control_request(
+            &agent_core::protocol::Client::Cli,
+            crate::daemon::control::Steer::Resume,
+            &agent_core::protocol::Target::Task(task(3)),
+        )
+        .await;
+
+    assert!(resumed.is_ok(), "the resume is answered: {resumed:?}");
+    assert!(!owner.parts.state.lasting_stop(&task(3)));
+    owner.stop_outside_round(&task(3), &[], When::Start).await.unwrap();
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 3), TaskStatus::Queued);
+}
