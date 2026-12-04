@@ -1522,8 +1522,7 @@ impl Git {
         let captured = self
             .run_ok(operation, Reach::Local, &[arg("cherry"), arg(&upstream), arg(&head)])
             .await?;
-        let output = text(operation, &captured.stdout)?;
-        parse_cherry(operation, output.as_bytes())
+        parse_cherry(operation, &captured.stdout.bytes)
     }
 
     /// Refreshes every branch of origin and removes tracking refs for deleted branches.
