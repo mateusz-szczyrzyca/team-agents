@@ -239,6 +239,8 @@ pub struct DayStats {
     clis: BTreeMap<CliKind, Totals>,
     /// Totals per section name; a section that no run holds is absent.
     sections: BTreeMap<SectionName, Totals>,
+    /// The number of runs per set of section names a run holds; tells how many runs hold any of several sections.
+    layouts: BTreeMap<BTreeSet<SectionName>, u64>,
 }
 
 impl DayStats {
@@ -247,9 +249,16 @@ impl DayStats {
         let chars = count_chars(prompt);
         self.roles.entry(role).or_default().record(chars);
         self.clis.entry(cli).or_default().record(chars);
+        let mut layout = BTreeSet::new();
         for section in sections(prompt) {
-            self.sections.entry(section.name).or_default().record(section.chars);
+            self.sections
+                .entry(section.name.clone())
+                .or_default()
+                .record(section.chars);
+            layout.insert(section.name);
         }
+        let runs = self.layouts.entry(layout).or_default();
+        *runs = runs.saturating_add(1);
     }
 
     /// Adds the runs of `other` to these statistics; the result equals adding each run to one value.
@@ -257,6 +266,10 @@ impl DayStats {
         merge_totals(&mut self.roles, &other.roles);
         merge_totals(&mut self.clis, &other.clis);
         merge_totals(&mut self.sections, &other.sections);
+        for (layout, runs) in &other.layouts {
+            let into = self.layouts.entry(layout.clone()).or_default();
+            *into = into.saturating_add(*runs);
+        }
     }
 
     /// The totals of the runs of `role`; all zero when there is none.
@@ -284,8 +297,11 @@ impl DayStats {
 
     /// The number of runs of the day that hold at least one of the sections in `names`, each run counted once.
     #[must_use]
-    pub fn runs_holding_any(&self, _names: &BTreeSet<SectionName>) -> u64 {
-        0
+    pub fn runs_holding_any(&self, names: &BTreeSet<SectionName>) -> u64 {
+        self.layouts
+            .iter()
+            .filter(|(layout, _)| !layout.is_disjoint(names))
+            .fold(0, |sum, (_, runs)| sum.saturating_add(*runs))
     }
 }
 
