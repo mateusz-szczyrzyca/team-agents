@@ -9,6 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.222.0 · agent-core 0.208.0 · agent-runtime 0.169.0 — 04.12.2026 — PR pending
+
+### New features
+- [agent] [agent-runtime] The history now records every daemon git call and agentbus subcommand, with arguments, scope, outcome and bounded, redacted output, even at the default log level.
+
+### Configuration
+- [agent-core] new: `[log] call_output_bytes` (default `4096`, range `0`–`65536`) — bytes kept from each output of a daemon call; `0` keeps only arguments and full output lengths.
+- [agent-core] new: `[log] calls_keep_days` (default `14`, range `1`–`365`) — days to keep daemon calls, including those of open rounds.
+
 ## agent-core 0.207.0 · agent-web 0.133.0 — 04.12.2026 — PR #570
 
 ### New features
