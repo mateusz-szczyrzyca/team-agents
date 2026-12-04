@@ -1313,3 +1313,7 @@ mod solo_split_tests;
 #[cfg(test)]
 #[path = "rounds/tests/excluded_on_bus.rs"]
 mod excluded_on_bus_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/publisher.rs"]
+mod publisher_tests;
