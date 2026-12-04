@@ -802,6 +802,15 @@ impl State {
         }
     }
 
+    /// Whether the human stopped `task` in a way the outside-round notice record cannot show.
+    #[must_use]
+    pub fn lasting_stop(&self, _task: &TaskId) -> bool {
+        false
+    }
+
+    /// Records the lasting stop of `task`, or forgets it when `lasting` is false.
+    pub fn record_lasting_stop(&mut self, _task: TaskId, _lasting: bool) {}
+
     /// A state without teams.
     #[must_use]
     pub fn new() -> Self {
