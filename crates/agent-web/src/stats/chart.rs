@@ -403,9 +403,12 @@ pub(super) fn plot(days: &[Date], stats: &BTreeMap<Date, DayStats>, spec: &Spec<
         .attr(&id)
         .raw("-title\">")
         .text(&title);
-    if let (Place::Roles | Place::Overview, [line]) = (spec.place, spec.series) {
-        h.text(&format!(" ({})", line.key.name()));
-    }
+    // A chart with one series has no legend: its title names the series.
+    match (spec.place, spec.series) {
+        (Place::Roles, [line]) => h.text(&format!(" ({})", line.key.name())),
+        (Place::Overview, [line]) => h.text(&format!(": {}", line.key.name())),
+        (Place::Roles | Place::Overview | Place::Card, _) => &mut h,
+    };
     h.raw("</").raw(heading).raw(">");
     legend(&mut h, spec.series);
     h.raw("<div class=\"stats-canvas\"><svg class=\"")
