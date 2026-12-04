@@ -963,21 +963,11 @@ impl Owner {
         let resumed = self.resumed_stopped_members(team).await?;
         // When stopped-by-harness members exist, dispatch on a team clone where they are
         // Queued; the real state is changed only for the assignments that actually happen.
-        let mut team_for_dispatch: Team;
+        let team_for_dispatch: Team;
         let dispatch_team: &Team = if resumed.is_empty() {
             team
         } else {
-            team_for_dispatch = team.clone();
-            for task in &resumed {
-                if let Some((_, mut member)) = team_for_dispatch.find_mut(task) {
-                    member
-                        .transition(TaskStatus::Queued)
-                        .map_err(|source| OwnerError::Status {
-                            task: task.clone(),
-                            source,
-                        })?;
-                }
-            }
+            team_for_dispatch = Self::queue_stopped_members(team, &resumed)?;
             &team_for_dispatch
         };
         let replacement = self.parts.settings.config.replacement();
@@ -1062,6 +1052,22 @@ impl Owner {
             }
         }
         Ok(())
+    }
+
+    /// Prepares an assignment-only team copy without changing the saved stopped members.
+    fn queue_stopped_members(team: &Team, resumed: &BTreeSet<TaskId>) -> Result<Team, OwnerError> {
+        let mut queued = team.clone();
+        for task in resumed {
+            if let Some((_, mut member)) = queued.find_mut(task) {
+                member
+                    .transition(TaskStatus::Queued)
+                    .map_err(|source| OwnerError::Status {
+                        task: task.clone(),
+                        source,
+                    })?;
+            }
+        }
+        Ok(queued)
     }
 
     /// The tasks of crew members the harness stopped for being outside every round.
