@@ -184,8 +184,8 @@ pub(super) fn plan_publications(team: &Team) -> Result<Vec<Publication>, PlanErr
 /// The task whose worktree publishes `pr` in `team`, if the team has one.
 ///
 /// In integration mode every pull request is published from the lead's worktree.
-pub(super) fn publisher_of_pr(_team: &Team, _pr: &PullRequest) -> Option<TaskId> {
-    None
+pub(super) fn publisher_of_pr(team: &Team, _pr: &PullRequest) -> Option<TaskId> {
+    team.crew().roster().first().map(|(_, lead)| lead.task().clone())
 }
 
 /// Whether an observed closed claim requires independent publication of this item's replacement round.
