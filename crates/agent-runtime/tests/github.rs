@@ -1762,6 +1762,26 @@ mod github_client {
         assert!(matches!(error, GitHubError::Status { status: 503, .. }), "{error:?}");
         assert_eq!(server.requests().len(), 3);
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_stopped_during_its_attempt_logs_no_failure_row() {
+        let server = FakeServer::always(Reply::Hang).await.unwrap();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let (lines, dispatch) = logging_dispatch();
+        let client = github(&server).with_stop(stop.clone());
+        let call = tokio::spawn(tracing::instrument::WithSubscriber::with_subscriber(
+            async move { client.get_pull_request(number(7)).await },
+            dispatch,
+        ));
+
+        wait_for_requests(&server, 1).await;
+        stop.cancel();
+        let error = call.await.unwrap().unwrap_err();
+
+        assert!(matches!(error, GitHubError::Stopped { attempts: 1, .. }), "{error:?}");
+        let joined = lines.lock().unwrap().join("\n");
+        assert!(!joined.contains("event=github_call_failed"), "{joined}");
+    }
 }
 
 #[cfg(test)]

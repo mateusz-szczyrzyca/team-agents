@@ -386,3 +386,40 @@ async fn a_refused_control_does_not_end_a_stop_whose_notice_stays() {
 
     assert_eq!(status(&owner, 3), TaskStatus::Stopped);
 }
+
+/// An unpause of the whole team refuses a stopped member, and the refusal leaves a lasting stop as it was.
+#[tokio::test]
+async fn a_refused_team_unpause_does_not_end_a_stop_whose_notice_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let daemon = Daemon::new(&team_with_open_round_and_pending_item(), None);
+    prepare_b(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.stop_outside_round(&task(3), &[], When::Start).await.unwrap();
+    let directory = daemon.home.task_dir(&task(3));
+    std::fs::set_permissions(
+        directory.join("outside-round-notice.json"),
+        std::fs::Permissions::from_mode(0o444),
+    )
+    .unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let stopped = owner
+        .control_request(
+            &agent_core::protocol::Client::Cli,
+            crate::daemon::control::Steer::Stop,
+            &agent_core::protocol::Target::Task(task(3)),
+        )
+        .await;
+    let unpaused = owner
+        .control_request(
+            &agent_core::protocol::Client::Cli,
+            crate::daemon::control::Steer::Unpause,
+            &agent_core::protocol::Target::Team(team_id(0)),
+        )
+        .await;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(stopped.is_ok(), "the stop is answered: {stopped:?}");
+    assert!(unpaused.is_ok(), "the unpause is answered: {unpaused:?}");
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    assert_eq!(status(&owner, 3), TaskStatus::Stopped);
+}
