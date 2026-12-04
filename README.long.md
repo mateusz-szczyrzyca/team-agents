@@ -715,6 +715,13 @@ nothing. `output` (tokens, at most `context`) is the model's output limit, writt
 configuration; without it opencode is told `0`, which makes it use its fallback of 32000 output tokens instead of
 the model catalogue's, so set it for a model whose output limit is below that. Other CLIs ignore `output`.
 
+**Git results per commit.** The daemon remembers in memory what git says of the commits of a pull request — the merge
+base with the base branch, the round's files, commits and added lines, the size of the pull request outside its tests,
+the origin URL and the files of a commit's tree — until it restarts. Looking again at a pull
+request whose head and base branch did not move starts no git process for them; a new commit of the branch or a moved
+base branch is computed anew. A failed git call is not remembered: the next look tries it again. Each kind of result
+holds at most 256 entries, the oldest dropped first.
+
 ### Agents, workers and busy hand-overs
 
 An agent has one run at a time, over all its teams and solo tasks (`[limits] runs_per_agent`, default `1`; the agents
@@ -2483,11 +2490,15 @@ new member is an ordinary team for an older `agentbus`, which rejects only the `
 ```sh
 make gate        # the gate of a change: the Rust workspace's fmt, clippy, tests and docs, with short output
 make gate-full   # the gate plus the lints and the tests of agentbus (Go): for a change of agentbus/ or tools/
-make tools       # installs the pinned linters (golangci-lint, staticcheck, shellcheck) into ~/.local/bin
+make tools       # installs the pinned linters (golangci-lint, staticcheck, shellcheck) into ~/.local/bin and cargo-nextest into ~/.cargo/bin
 ```
 
 The tests need no network and no accounts: they run the daemon against a temporary `AGENTS_HOME` with fake CLIs and a
-fake GitHub (`crates/*/tests/`), and build `agentbus` from its source. One test run at a time on the machine
+fake GitHub (`crates/*/tests/`), and build `agentbus` from its source. The gate builds `agentbus` once, runs the tests of
+the whole workspace in one pool with [cargo-nextest](https://nexte.st) (one process per test; `make tools` installs
+it, `.config/nextest.toml` configures it) and runs the doctests with `cargo test --doc`; the tests that need a bus use
+the one named in `AGENTBUS_UNDER_TEST` and build their own when it is not set. A single crate's tests (`make test-one`)
+still use `cargo test`. One test run at a time on the machine
 (`tools/test-lock.sh`); `GATE_WAIT=1 make gate` waits in line. In the worktree of a task, run the gate as
 `agent gate`, which records its result.
 

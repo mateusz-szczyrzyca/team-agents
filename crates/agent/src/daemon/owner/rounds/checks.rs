@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use std::collections::BTreeMap;
 
+use agent_core::config::RepoName;
 use agent_core::decide::checks::commits::{self, CommitFinding, Said, Settled};
 use agent_core::decide::checks::versions;
 use agent_core::decide::checks::{
@@ -442,13 +443,51 @@ impl Owner {
         ready: &Ready,
         description: &str,
     ) -> Result<String, PublishError> {
-        let base = self.base_branch(&lead.repo)?;
-        let merge_base = ready
-            .git
-            .merge_base(&Revision::RemoteBranch(base), &Revision::Commit(ready.tip.clone()))
+        let round = self
+            .round_facts_of(&lead.repo, &ready.git, &ready.tip, description)
             .await?;
-        let facts = ready.git.round_facts(&merge_base, &ready.tip, description).await?;
-        Ok(with_section(description, test_fix_section(&facts.commits).as_deref()))
+        Ok(with_section(
+            description,
+            test_fix_section(&round.facts.commits).as_deref(),
+        ))
+    }
+
+    /// The facts of the round from the base branch of `repo` to `head`, whose pull request is described as `description`,
+    /// with the merge base they start from. The merge base and the git facts are computed once per pair of commits while
+    /// the daemon runs; a failed git call is not kept, so the next look tries it again.
+    async fn round_facts_of(
+        &self,
+        repo: &RepoName,
+        git: &Git,
+        head: &CommitId,
+        description: &str,
+    ) -> Result<RoundOf, PublishError> {
+        let base = self.base_branch(repo)?;
+        let base_tip = git.rev_parse(&Revision::RemoteBranch(base)).await?;
+        let pair = (repo.clone(), base_tip, head.clone());
+        let merge_base = if let Some(found) = self.git_memo.merge_bases.get(&pair) {
+            found
+        } else {
+            // The merge base is computed from the commit the key names, not from the branch, which may move meanwhile.
+            let (_, base_tip, _) = &pair;
+            let computed = git
+                .merge_base(&Revision::Commit(base_tip.clone()), &Revision::Commit(head.clone()))
+                .await?;
+            self.git_memo.merge_bases.insert(pair, computed.clone());
+            computed
+        };
+        let range = (repo.clone(), merge_base.clone(), head.clone());
+        let facts = if let Some(found) = self.git_memo.round_facts.get(&range) {
+            found
+        } else {
+            let computed = git.round_git_facts(&merge_base, head).await?;
+            self.git_memo.round_facts.insert(range, computed.clone());
+            computed
+        };
+        Ok(RoundOf {
+            merge_base,
+            facts: facts.with_description(description),
+        })
     }
 
     /// What git says about the round of `reviewing`, whose pull request somebody described as `description`.
@@ -462,10 +501,7 @@ impl Owner {
         let tip = &reviewing.ready.tip;
         let base = self.base_branch(&lead.repo)?;
         git.fetch(&base).await?;
-        let merge_base = git
-            .merge_base(&Revision::RemoteBranch(base.clone()), &Revision::Commit(tip.clone()))
-            .await?;
-        let mut facts = git.round_facts(&merge_base, tip, description).await?;
+        let RoundOf { merge_base, mut facts } = self.round_facts_of(&lead.repo, git, tip, description).await?;
         // The harness lists the `TEST-FIX:` commits in the description itself (see `disclosed`): the round is judged with
         // the description it is about to have, not the one an agent could not edit.
         facts.description = with_section(&facts.description, test_fix_section(&facts.commits).as_deref());
@@ -668,6 +704,15 @@ fn told_to_team(refused: &[Subject], issues: &[Issue]) -> Vec<Subject> {
         .filter(|subject| issues.iter().any(|issue| issue.subject() == **subject))
         .cloned()
         .collect()
+}
+
+/// A round's facts with the merge base they start from.
+#[derive(Debug)]
+struct RoundOf {
+    /// Where the round's branch left the base branch.
+    merge_base: CommitId,
+    /// The files, the commits, the added lines and the description of the round.
+    facts: RoundFacts,
 }
 
 /// What git says about a round.

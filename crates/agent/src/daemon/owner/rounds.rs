@@ -650,12 +650,38 @@ impl Owner {
         Ok(client)
     }
 
+    /// The URL of the `origin` remote of `repo`, read with `git` once while the daemon runs. A failed read is not
+    /// remembered: the next call tries again.
+    ///
+    /// # Errors
+    /// The [`GitError`] of the read.
+    pub(super) async fn origin_url_of(&self, repo: &RepoName, git: &Git) -> Result<String, GitError> {
+        if let Some(url) = self.git_memo.origins.get(repo) {
+            return Ok(url);
+        }
+        let url = git.origin_url().await?;
+        self.git_memo.origins.insert(repo.clone(), url.clone());
+        Ok(url)
+    }
+
+    /// The paths of the files in the tree of `commit`, listed with `git` once for each commit while the daemon runs. A
+    /// failed listing is not remembered.
+    async fn tree_blobs_of(&self, repo: &RepoName, git: &Git, commit: &CommitId) -> Result<HashSet<String>, GitError> {
+        let key = (repo.clone(), commit.clone());
+        if let Some(blobs) = self.git_memo.trees.get(&key) {
+            return Ok(blobs);
+        }
+        let blobs = git.tree_blobs(commit).await?;
+        self.git_memo.trees.insert(key, blobs.clone());
+        Ok(blobs)
+    }
+
     /// Rewrites commit IDs and file paths in `text` into markdown links to GitHub.
     ///
     /// If commit resolution, tree listing or origin URL lookup fails, the failure is logged with [`LogEvent::GitCallFailed`](agent_core::log::LogEvent::GitCallFailed) and `text`
     /// is returned unchanged.
-    pub(super) async fn link_commits(&self, git: &Git, commit: &CommitId, text: &str) -> String {
-        let origin_url = match git.origin_url().await {
+    pub(super) async fn link_commits(&self, repo: &RepoName, git: &Git, commit: &CommitId, text: &str) -> String {
+        let origin_url = match self.origin_url_of(repo, git).await {
             Ok(url) => url,
             Err(error) => {
                 tracing::warn!(
@@ -678,7 +704,7 @@ impl Owner {
             }
         };
 
-        let tree_blobs = match git.tree_blobs(commit).await {
+        let tree_blobs = match self.tree_blobs_of(repo, git, commit).await {
             Ok(blobs) => blobs,
             Err(error) => {
                 tracing::warn!(
@@ -838,6 +864,12 @@ mod continuation_rounds_tests;
 #[cfg(test)]
 #[path = "rounds/tests/fake_github.rs"]
 mod fake_github;
+#[cfg(test)]
+#[path = "rounds/tests/git_memo_facts.rs"]
+mod git_memo_facts_tests;
+#[cfg(test)]
+#[path = "rounds/tests/git_memo_reads.rs"]
+mod git_memo_reads_tests;
 #[cfg(test)]
 #[path = "rounds/tests/github_git_reads.rs"]
 mod github_git_reads_tests;
