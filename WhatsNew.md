@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.223.0 · agent-runtime 0.170.0 — 04.12.2026 — PR #pending
+
+### Bug fixes
+- [agent] [agent-runtime] When the daemon is told to stop, it no longer waits for GitHub calls and their retries; the steps they were for are tried again after the next start.
+
 ## agent 0.222.0 · agent-core 0.208.0 · agent-runtime 0.169.0 — 04.12.2026 — PR #563
 
 ### New features
