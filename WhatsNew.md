@@ -15,6 +15,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent] A lead that ends DONE is no longer sent back, and held for you, for an item a member is still doing; it waits for the member's delivery.
 - [agent] agent say to a lead held for you after its send-backs now ends the hold and wakes the lead.
 
+## agent-runtime 0.170.0 — 04.12.2026 — PR #573
+
+### New features
+- [agent-runtime] The history now records every GitHub API attempt the daemon makes in `outside_calls`, one row per attempt (a retry is its own row): the method and path, the HTTP status, the response body and the request body, with the same redaction and cut as the git calls. The base URL, the token and the headers are never recorded.
+
 ## agent-web 0.134.0 — 04.12.2026 — PR #572
 
 ### New features

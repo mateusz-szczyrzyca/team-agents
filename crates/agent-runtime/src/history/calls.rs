@@ -44,7 +44,7 @@ impl Tool {
 /// Whether an answer arrived and indicated success.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Outcome {
+pub(crate) enum Outcome {
     /// Exit zero or a successful HTTP response.
     Ok,
     /// A completed process or request failed.
@@ -196,9 +196,7 @@ pub(crate) fn record(
         operation: attempt.operation,
         args: attempt.args,
         dir: attempt.dir,
-        duration_ms: u64::try_from(duration.as_millis())
-            .unwrap_or(u64::MAX)
-            .min(i64::MAX.unsigned_abs()),
+        duration_ms: duration_ms(duration),
         code,
         outcome,
         stdout: Vec::new(),
@@ -206,12 +204,62 @@ pub(crate) fn record(
         stderr: Vec::new(),
         stderr_bytes: total(stderr),
     };
-    match serde_json::to_string(&call) {
-        // The streams travel whole: the layer redacts them before it cuts them to the kept prefix, so a secret that
-        // straddles the kept length cannot leave a partial value behind.
-        Ok(json) => dispatch(&json, &stdout.bytes, &stderr.bytes),
+    // The streams travel whole: the layer redacts them before it cuts them to the kept prefix, so a secret that
+    // straddles the kept length cannot leave a partial value behind.
+    emit(&call, &stdout.bytes, &stderr.bytes);
+}
+
+/// Milliseconds of `duration` for a row, saturating at SQLite's signed bound.
+fn duration_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis())
+        .unwrap_or(u64::MAX)
+        .min(i64::MAX.unsigned_abs())
+}
+
+/// Emits the event of one finished call: its metadata as JSON, and its two outputs as byte fields of the same event.
+/// `call` carries no output bytes; its `*_bytes` are the full lengths the caller measured.
+fn emit(call: &Call, stdout: &[u8], stderr: &[u8]) {
+    match serde_json::to_string(call) {
+        Ok(json) => dispatch(&json, stdout, stderr),
         Err(error) => tracing::warn!(%error, "cannot encode outside call"),
     }
+}
+
+/// One finished HTTP attempt of the GitHub client. Its streams are the response body and the request body; they are
+/// borrowed, so the client keeps its own copies and nothing is cloned for the record.
+pub(crate) struct HttpAttempt<'a> {
+    /// Existing operation label, with ` #<attempt>` from the second attempt on.
+    pub(crate) operation: String,
+    /// The HTTP method and the path with its query; never the base URL or the headers.
+    pub(crate) args: Vec<String>,
+    /// Time from sending the request to the end of its answer.
+    pub(crate) duration: Duration,
+    /// The HTTP status, absent when no status was read.
+    pub(crate) code: Option<i32>,
+    /// Success, a status that is not a success, or no answer.
+    pub(crate) outcome: Outcome,
+    /// The response body as read, at most the client's limit.
+    pub(crate) stdout: &'a [u8],
+    /// The request body as sent; empty when the request has none.
+    pub(crate) stderr: &'a [u8],
+}
+
+/// Records one HTTP attempt, redacted and cut by the layer like a process call.
+pub(crate) fn record_http(attempt: HttpAttempt<'_>) {
+    let call = Call {
+        tool: Tool::Github,
+        operation: attempt.operation,
+        args: attempt.args,
+        dir: None,
+        duration_ms: duration_ms(attempt.duration),
+        code: attempt.code,
+        outcome: attempt.outcome,
+        stdout: Vec::new(),
+        stdout_bytes: u64::try_from(attempt.stdout.len()).unwrap_or(u64::MAX),
+        stderr: Vec::new(),
+        stderr_bytes: u64::try_from(attempt.stderr.len()).unwrap_or(u64::MAX),
+    };
+    emit(&call, attempt.stdout, attempt.stderr);
 }
 
 /// Emits the call event once, with its JSON and both outputs as byte fields in the same event.
