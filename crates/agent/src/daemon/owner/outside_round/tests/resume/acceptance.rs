@@ -308,6 +308,32 @@ async fn a_stop_whose_notice_stays_is_not_resumed_after_the_daemon_forgot_it() {
     prepare_b(&daemon);
     let (mut owner, _sinks) = daemon.bare_owner().await;
     owner.stop_outside_round(&task(3), &[], When::Start).await.unwrap();
+    // The member has run before: a record can only be disarmed by naming a run the task has.
+    let earlier: agent_core::ids::RunId = "run-20261204-010003-b3b3".parse().unwrap();
+    owner
+        .parts
+        .state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .begin_run(
+            &task(3),
+            agent_core::state::NewRun {
+                id: earlier.clone(),
+                at: at(3),
+                session: None,
+                rounds: vec![],
+            },
+        )
+        .unwrap();
+    agent_runtime::outside_round_notice::write(
+        &daemon.home.task_dir(&task(3)),
+        &agent_runtime::outside_round_notice::Record {
+            after: Some(earlier),
+            rearmed_by: None,
+        },
+    )
+    .await
+    .unwrap();
     let directory = daemon.home.task_dir(&task(3));
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o555)).unwrap();
 
