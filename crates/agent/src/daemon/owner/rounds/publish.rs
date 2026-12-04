@@ -836,8 +836,13 @@ impl Owner {
                 } => None,
             })
         });
-        // Without a merged team PR the ordinary publication lists remain responsible for these items.
-        let Some(pr) = pr else { return Ok(()) };
+        // The classifier puts an item in the base only when the team has a merged PR, so this is not expected.
+        let Some(pr) = pr else {
+            tracing::warn!(event = LogEvent::RoundChanged.as_str(), change = "delivered_in_base_refused",
+                team = %team_id, items = ?items, reason = "the team has no merged pull request",
+                "member work already carried by the base was not delivered");
+            return Ok(());
+        };
         for item in items {
             let mut team = self
                 .parts
@@ -851,8 +856,15 @@ impl Owner {
                     team: team_id.clone(),
                     item: *item,
                 })?;
-            team.deliver_round_with_pr(&round, pr.clone())
-                .map_err(super::DeliveryDaemonError::from)?;
+            if let Err(refused) = team.deliver_round_with_pr(&round, pr.clone()) {
+                // The state refused the close and changed nothing: the item stays with the ordinary lists, and one
+                // team's round must not end the daemon for every team.
+                tracing::warn!(event = LogEvent::RoundChanged.as_str(), change = "delivered_in_base_refused",
+                    team = %team_id, %round, %item, pr = pr.number.get().get(),
+                    error = %error_chain(&refused),
+                    "member work already carried by the base was not delivered");
+                continue;
+            }
             self.finish_delivery(team_id, &round, now, look)?;
             self.save().await?;
             tracing::info!(event = LogEvent::RoundChanged.as_str(), change = "delivered_in_base",
@@ -973,9 +985,14 @@ impl Owner {
                 .and_then(|task| team.find(&task))
                 .map(|(_, member)| member);
             let done = holder.is_some_and(reported_done);
+            // Only a round that still works on the item can be delivered: one a stop of the team abandoned stays as it is.
+            let working = team
+                .round_of(joining.item)
+                .is_some_and(agent_core::state::Round::is_open);
             if done
                 && holder.is_some_and(|member| member.task() != &lead.task)
                 && has_merged_pr
+                && working
                 && comparison
                     .0
                     .cherry(comparison.1, &Revision::Branch(joining.branch.clone()))
