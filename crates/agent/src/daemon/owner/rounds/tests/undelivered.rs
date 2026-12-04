@@ -36,8 +36,45 @@ async fn team(lead: &'static str, member: &'static str) -> (Rig, Vec<TaskId>) {
     let tree = rig.worktree(&tasks[0]);
     rig.wait_for("the held lead", || tree.join(".fake-prompt-1").exists())
         .await;
+    looks(&rig).await;
+    read_lead_messages(&rig, &tasks[0]).await;
     std::fs::write(tree.join(".fake-release-1"), "").unwrap();
     (rig, tasks)
+}
+
+/// A held lead consumes the member's completion notice before reporting its own delivery.
+async fn read_lead_messages(rig: &Rig, task: &TaskId) {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt as _;
+
+    let state = rig.state();
+    let team = state.find_task(task).unwrap().team.id();
+    let mut child = tokio::process::Command::new(super::super::fixture::agentbus_binary())
+        .args([
+            "serve",
+            "--agent",
+            "inv-lead",
+            "--task",
+            task.as_str(),
+            "--team",
+            team.as_str(),
+            "--dir",
+        ])
+        .arg(rig.home.root().join("bus"))
+        .arg("--home")
+        .arg(rig.home.root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"read_messages\",\"arguments\":{}}}\n",
+    ).await.unwrap();
+    let output = child.wait_with_output().await.unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
 }
 
 /// Makes three requests between owner turns so pending publication decisions have been considered.
