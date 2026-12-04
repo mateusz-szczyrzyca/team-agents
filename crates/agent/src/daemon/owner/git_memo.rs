@@ -10,10 +10,13 @@ mod tests;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use agent_core::config::RepoName;
+use agent_core::state::CommitId;
+use agent_runtime::git::RoundGitFacts;
+
 /// How many entries each map of [`GitMemo`] holds. One entry is kept per open pull request and pair of commits (its base
 /// and its head); a daemon has far fewer open pull requests than this, and an entry of a head that moved on is never
 /// asked for again, so dropping the oldest entry first only drops results nobody needs.
-#[expect(dead_code, reason = "used by the maps of items 2.1 and 3.1")]
 pub(crate) const MEMO_CAPACITY: usize = 256;
 
 /// A map from a key to a value that holds at most `capacity` keys, dropping the oldest inserted one first.
@@ -21,7 +24,6 @@ pub(crate) const MEMO_CAPACITY: usize = 256;
 /// The lock is held only inside [`Memo::get`] and [`Memo::insert`], never across an `.await`: a caller gets, computes
 /// outside on a miss, then inserts.
 #[derive(Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the maps of items 2.1 and 3.1"))]
 pub(crate) struct Memo<K: Ord + Clone, V: Clone> {
     /// The entries and the order they were inserted in.
     entries: Mutex<Entries<K, V>>,
@@ -38,7 +40,6 @@ struct Entries<K, V> {
     order: VecDeque<K>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the maps of items 2.1 and 3.1"))]
 impl<K: Ord + Clone, V: Clone> Memo<K, V> {
     /// An empty memo that holds at most `capacity` keys.
     pub(crate) fn new(capacity: usize) -> Self {
@@ -82,6 +83,18 @@ impl<K: Ord + Clone, V: Clone> Memo<K, V> {
     }
 }
 
+impl<K: Ord + Clone, V: Clone> Default for Memo<K, V> {
+    /// An empty memo of [`MEMO_CAPACITY`] keys.
+    fn default() -> Self {
+        Self::new(MEMO_CAPACITY)
+    }
+}
+
 /// The git results the daemon remembers, one [`Memo`] of at most [`MEMO_CAPACITY`] entries for each kind of result.
 #[derive(Debug, Default)]
-pub(crate) struct GitMemo {}
+pub(crate) struct GitMemo {
+    /// The merge base of a head with the base branch, by repository, tip of the base branch and head.
+    pub(crate) merge_bases: Memo<(RepoName, CommitId, CommitId), CommitId>,
+    /// What git says of a round, by repository, merge base and head.
+    pub(crate) round_facts: Memo<(RepoName, CommitId, CommitId), RoundGitFacts>,
+}

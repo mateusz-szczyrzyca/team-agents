@@ -815,7 +815,6 @@ pub(super) struct Owner {
     watch: rounds::PullWatch,
     /// The git results that depend only on commits, computed once per commit while the daemon runs; empty after a
     /// restart.
-    #[expect(dead_code, reason = "read by the memo of items 2.1 and 3.1")]
     git_memo: git_memo::GitMemo,
     /// Where what happens is recorded for good; off for an owner that runs without one.
     history: History,
