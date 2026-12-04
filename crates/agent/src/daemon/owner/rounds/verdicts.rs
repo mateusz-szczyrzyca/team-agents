@@ -659,7 +659,7 @@ impl Owner {
                 .with("commit", head.as_str())?
                 .with("report", &stripped_report)?,
         )?;
-        let body = self.link_commits(&git, &head, &body).await;
+        let body = self.link_commits(&lead.repo, &git, &head, &body).await;
         github
             .post_comment_review(
                 asked.pr.number,

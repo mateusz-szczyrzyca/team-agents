@@ -1220,3 +1220,32 @@ async fn a_team_without_worktrees_or_branches_is_removed_without_a_bundle() {
     assert!(daemon.state().team(&team_id(0)).is_none());
     assert!(daemon.state().team(&team_id(1)).is_some());
 }
+
+#[tokio::test]
+async fn removal_forgets_the_done_exemption_of_its_tasks_only() {
+    let state = two_teams();
+    let daemon = Daemon::new(&state, None);
+    let checkout = checkout();
+    make_team_files(&daemon, checkout.path(), &state, 1);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    for number in 1..=4 {
+        owner.done_exempt.insert(task(number));
+    }
+
+    owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        owner.done_exempt.iter().cloned().collect::<BTreeSet<_>>(),
+        BTreeSet::from([task(3), task(4)])
+    );
+}

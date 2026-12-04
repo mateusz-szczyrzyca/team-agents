@@ -16,6 +16,7 @@ use agent_runtime::process::error_chain;
 use tokio::task::{Id, JoinError};
 
 use super::Owner;
+use super::rounds::cleanup::held_by_open_round;
 
 /// The build directory removals that have not ended. A task with one pending is not started: its new run would share
 /// the directory that the removal is deleting.
@@ -144,11 +145,27 @@ impl Owner {
         self.pending_removals.start(job.id(), task);
     }
 
-    /// Removes the build directory of `task` once its run has ended, when a round closed while the run went on.
+    /// Removes the build directory of `task` once its run has ended, when a round closed while the run went on — unless
+    /// another open round holds the task by now.
     pub(super) fn release_deferred_target(&mut self, task: &TaskId) {
-        if let Some(worktree_dir) = self.deferred_targets.remove(task) {
-            self.remove_target(task, &worktree_dir);
+        let Some(worktree_dir) = self.deferred_targets.remove(task) else {
+            return;
+        };
+        let held_for = self.deferred_rounds.remove(task).filter(|closed| {
+            self.parts
+                .state
+                .find_task(task)
+                .is_some_and(|found| held_by_open_round(found.team, task, closed))
+        });
+        if let Some(closed) = held_for {
+            agent_runtime::history::log_decision(
+                "build_directory",
+                &format!("task={task}, round={closed}"),
+                "kept: another open round holds the task",
+            );
+            return;
         }
+        self.remove_target(task, &worktree_dir);
     }
 
     /// Starts the measure of the largest worktrees for the low-space notice, which is sent when it is ready.

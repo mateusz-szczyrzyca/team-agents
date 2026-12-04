@@ -134,7 +134,7 @@ fn unknown_task(text: &str, why: &InvalidId) -> String {
 
 /// The worktree of `task`: `worktrees/<repository>/<task>` of the first repository that has one; `None` for a task of
 /// no code (a reviewer, an investigator).
-async fn find_worktree(home: &Home, task: &TaskId) -> Result<Option<PathBuf>, BoardDoneCheckError> {
+pub(crate) async fn find_worktree(home: &Home, task: &TaskId) -> Result<Option<PathBuf>, BoardDoneCheckError> {
     let worktrees = home.worktrees_dir();
     let read = |source| BoardDoneCheckError::Read {
         path: worktrees.clone(),

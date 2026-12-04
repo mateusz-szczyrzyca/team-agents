@@ -1677,6 +1677,111 @@ mod github_client {
             Some("/repos/octo/widgets/branches?per_page=100&page=1")
         );
     }
+
+    /// Waits, without letting the clock of a paused test run on, until the server has seen `count` requests.
+    async fn wait_for_requests(server: &FakeServer, count: usize) {
+        while server.requests().len() < count {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Settings of `settings` whose backoff is a minute, so that a test that does not stop the call waits for it.
+    fn slow_retries(url: &str) -> GitHubSettings {
+        let mut slow = settings(url, 3);
+        slow.retry.base_delay = Duration::from_secs(60);
+        slow.retry.max_delay = Duration::from_secs(60);
+        slow
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_during_the_wait_before_a_retry_ends_the_call_with_no_other_request() {
+        let server = FakeServer::always(reply(503, &json!({}))).await.unwrap();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let client = github_with(slow_retries(&server.url())).with_stop(stop.clone());
+        let call = tokio::spawn(async move { client.get_pull_request(number(7)).await });
+
+        wait_for_requests(&server, 1).await;
+        stop.cancel();
+        let error = call.await.unwrap().unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                GitHubError::Stopped {
+                    operation: GitHubOperation::GetPullRequest,
+                    attempts: 1
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_during_an_attempt_that_gets_no_answer_ends_the_call() {
+        let server = FakeServer::always(Reply::Hang).await.unwrap();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let client = github(&server).with_stop(stop.clone());
+        let call = tokio::spawn(async move { client.get_pull_request(number(7)).await });
+
+        wait_for_requests(&server, 1).await;
+        stop.cancel();
+        let error = call.await.unwrap().unwrap_err();
+
+        assert!(matches!(error, GitHubError::Stopped { attempts: 1, .. }), "{error:?}");
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_made_after_the_stop_sends_no_request() {
+        let server = FakeServer::always(reply(200, &pr_json(7))).await.unwrap();
+        let stop = tokio_util::sync::CancellationToken::new();
+        stop.cancel();
+
+        let error = github(&server)
+            .with_stop(stop)
+            .get_pull_request(number(7))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, GitHubError::Stopped { attempts: 0, .. }), "{error:?}");
+        assert_eq!(server.requests().len(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_whose_stop_was_never_cancelled_retries_as_before() {
+        let server = FakeServer::always(reply(503, &json!({}))).await.unwrap();
+        let stop = tokio_util::sync::CancellationToken::new();
+
+        let error = github(&server)
+            .with_stop(stop)
+            .get_pull_request(number(7))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, GitHubError::Status { status: 503, .. }), "{error:?}");
+        assert_eq!(server.requests().len(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_stopped_during_its_attempt_logs_no_failure_row() {
+        let server = FakeServer::always(Reply::Hang).await.unwrap();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let (lines, dispatch) = logging_dispatch();
+        let client = github(&server).with_stop(stop.clone());
+        let call = tokio::spawn(tracing::instrument::WithSubscriber::with_subscriber(
+            async move { client.get_pull_request(number(7)).await },
+            dispatch,
+        ));
+
+        wait_for_requests(&server, 1).await;
+        stop.cancel();
+        let error = call.await.unwrap().unwrap_err();
+
+        assert!(matches!(error, GitHubError::Stopped { attempts: 1, .. }), "{error:?}");
+        let joined = lines.lock().unwrap().join("\n");
+        assert!(!joined.contains("event=github_call_failed"), "{joined}");
+    }
 }
 
 #[cfg(test)]

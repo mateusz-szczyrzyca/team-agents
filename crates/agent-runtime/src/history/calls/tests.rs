@@ -51,3 +51,57 @@ fn wire_metadata_does_not_encode_output_byte_arrays() {
     assert_eq!(decoded.stdout, Vec::<u8>::new());
     assert_eq!(decoded.stderr, Vec::<u8>::new());
 }
+
+#[test]
+fn reader_takes_the_rows_of_the_task_in_the_time_and_the_window_asked() {
+    use crate::history::{CallQuery, CallWindow, Reader};
+    use agent_core::history::MaxTextBytes;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    drop(crate::history::HistoryDb::open(&path, MaxTextBytes::default()).unwrap());
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    for (at, task) in [
+        ("2026-11-11T19:30:01Z", "task-20261111-193001-k3x9"),
+        ("2026-11-11T19:30:02Z", "task-20261111-193002-k3x9"),
+        ("2026-11-11T19:30:03Z", "task-20261111-193001-k3x9"),
+        ("2026-11-11T19:30:04Z", "task-20261111-193001-k3x9"),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,stdout,\
+                 stdout_bytes,stderr,stderr_bytes) VALUES(?1,'git','fetch','[\"fetch\"]',NULL,NULL,?2,NULL,1,0,'ok',\
+                 '',0,'',0)",
+                rusqlite::params![at, task],
+            )
+            .unwrap();
+    }
+    let reader = Reader::open(&path).unwrap();
+    let task: agent_core::ids::TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+    let query = |window, since: Option<&str>, until: Option<&str>| CallQuery {
+        task: Some(task.clone()),
+        run: None,
+        since: since.map(|text| text.parse().unwrap()),
+        until: until.map(|text| text.parse().unwrap()),
+        window,
+    };
+    let ids = |rows: &[super::CallRow]| rows.iter().map(|row| row.id).collect::<Vec<_>>();
+
+    let newest = reader.outside_calls(&query(CallWindow::Newest(2), None, None)).unwrap();
+    assert_eq!(ids(&newest), [3, 4], "the newest two of the task, oldest first");
+    let bounded = reader
+        .outside_calls(&query(
+            CallWindow::All,
+            Some("2026-11-11T19:30:02Z"),
+            Some("2026-11-11T19:30:03Z"),
+        ))
+        .unwrap();
+    assert_eq!(
+        ids(&bounded),
+        [3],
+        "both bounds are inclusive and the other task is left out"
+    );
+    let after = reader
+        .outside_calls(&query(CallWindow::After { after: 1, limit: 10 }, None, None))
+        .unwrap();
+    assert_eq!(ids(&after), [3, 4], "only the rows after id 1 of the task");
+}

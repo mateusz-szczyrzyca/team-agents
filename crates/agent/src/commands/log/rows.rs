@@ -8,15 +8,25 @@ use agent_core::local_time::{TypedTime, Zone};
 use agent_core::log::{LogEvent, LogLevel, LogView};
 use agent_core::state::Timestamp;
 use agent_core::story::StepView;
-use agent_runtime::history::{LogFilter, LogWindow, Reader};
+use agent_runtime::history::{CallQuery, CallWindow, LogFilter, LogWindow, Reader};
 use clap::Args;
 
 use super::follow::Feed;
 use super::wait::wait_line_in;
 use super::{Format, LogError};
 
-/// How long a follow waits before it reads the history again.
-const FOLLOW_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+/// How long a follow waits before it reads the history again; shared by every follow of `agent log`.
+pub(super) const FOLLOW_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How `agent log --calls` prints each call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallFormat {
+    /// One line a call: time, tool, operation, task, code, outcome, duration and arguments, then the first line of a
+    /// failed call's stderr.
+    Lines,
+    /// The whole row, as one JSON object a line.
+    Json,
+}
 
 /// The newest lines `agent log` prints when `-n` names none.
 const DEFAULT_LINES: u32 = 100;
@@ -100,6 +110,33 @@ impl RowArgs {
             || self.show.is_some()
     }
 
+    /// Prints the outside calls of the history at `path` that the row filters select, for `--calls`: the newest `-n`
+    /// of them, or with `json` each whole; `-f` follows them.
+    ///
+    /// # Errors
+    /// [`LogError::Time`] for a `--since` or `--until` that is no time, and what [`super::calls::print`] returns.
+    pub(crate) fn print_calls(
+        &self,
+        path: &Path,
+        format: CallFormat,
+        zones: LogZones,
+        out: &mut impl Write,
+    ) -> Result<(), LogError> {
+        let query = CallQuery {
+            task: self.task.clone(),
+            run: self.run.clone(),
+            since: typed_time(self.since.as_ref(), "--since", zones.input)?,
+            until: typed_time(self.until.as_ref(), "--until", zones.input)?,
+            window: CallWindow::Newest(self.limit.unwrap_or(DEFAULT_LINES)),
+        };
+        let follow = if self.follow {
+            super::calls::Follow::Keep
+        } else {
+            super::calls::Follow::Once
+        };
+        super::calls::print(path, &query, follow, format, zones.output, out)
+    }
+
     /// Prints a bounded query of the directly opened history.
     ///
     /// In text, the rows of the scope and the steps of its runs are one text, the newest `limit` things of it.
@@ -124,7 +161,16 @@ impl RowArgs {
                 run: self.run.as_ref(),
                 agent: self.agent.as_ref(),
             };
-            return super::views::print(&reader, round, team.as_ref(), selection, view, format, out);
+            return super::views::print(
+                &reader,
+                round,
+                team.as_ref(),
+                selection,
+                view,
+                format,
+                zones.output,
+                out,
+            );
         }
         let since = typed_time(self.since.as_ref(), "--since", zones.input)?;
         let until = typed_time(self.until.as_ref(), "--until", zones.input)?;

@@ -38,6 +38,9 @@ mod fixtures;
 mod gate_command_tests;
 mod lines;
 #[cfg(test)]
+#[path = "tests/log_calls.rs"]
+mod log_calls_tests;
+#[cfg(test)]
 #[path = "tests/log_command.rs"]
 mod log_command_tests;
 #[cfg(test)]
@@ -156,7 +159,7 @@ const BOARD_DONE_CHECK_ABOUT: &str =
     "Asked by agentbus board_done: says whether a gate passed at the last commit of the task's worktree";
 
 /// What `agent log` is for, as the help says.
-const LOG_ABOUT: &str = "Reads history directly, with no daemon needed. With --reminders [--days N]: a table of the reminders of the last N days (7 by default), agent by agent. With only --round or --team and optional --prompts, --no-steps, --json: tells the story. With no scope, both scopes, --show log, or any row filter: prints daemon log rows. Row filters are --task, --run, --agent, --level, --event, --since, --until, --grep, -n and -f.";
+const LOG_ABOUT: &str = "Reads history directly, with no daemon needed. With --reminders [--days N]: a table of the reminders of the last N days (7 by default), agent by agent. With only --round or --team and optional --prompts, --no-steps, --json: tells the story. With no scope, both scopes, --show log, or any row filter: prints daemon log rows. Row filters are --task, --run, --agent, --level, --event, --since, --until, --grep, -n and -f. With --calls: prints the outside calls of the daemon (git, agentbus, GitHub), taking --task, --run, --since, --until, -n, -f, --utc and --json.";
 
 /// The name of the command that diagnoses a team, round or task into a directory.
 const DEBUG: &str = "debug";
@@ -389,6 +392,16 @@ struct LogArgs {
     /// With `--reminders`: how many days back the reminders are counted.
     #[arg(long, requires = "reminders", default_value_t = 7, value_name = "DAYS")]
     days: u32,
+    /// Print the outside calls of the daemon (git, agentbus, GitHub) instead: one line each, oldest first, with its
+    /// time, tool, operation, task, code, outcome, duration and arguments; a failed call adds the first line of its
+    /// stderr. Takes the row filters `--task`, `--run`, `--since`, `--until`, `-n`, `-f`, `--utc` and `--json`.
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "round", "team", "show", "grep", "level", "event", "reminders", "agent", "stats", "prompts", "no_steps"
+        ]
+    )]
+    calls: bool,
 }
 
 /// Why a text is not a round.
@@ -1105,6 +1118,19 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
     }
     let local_zone = environment.zone();
     let zone = if args.utc { Zone::Utc } else { local_zone };
+    if args.calls {
+        let zones = crate::commands::log::rows::LogZones {
+            input: local_zone,
+            output: zone,
+        };
+        let format = if args.json {
+            crate::commands::log::rows::CallFormat::Json
+        } else {
+            crate::commands::log::rows::CallFormat::Lines
+        };
+        args.rows.print_calls(&home.history_file(), format, zones, out)?;
+        return Ok(());
+    }
     let format = if args.json {
         Format::Json
     } else {

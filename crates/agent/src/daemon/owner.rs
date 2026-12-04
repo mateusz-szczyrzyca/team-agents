@@ -26,6 +26,7 @@ mod findings;
 #[cfg(test)]
 mod fixture;
 mod gate;
+mod git_memo;
 mod history;
 #[cfg(test)]
 mod hold_tests;
@@ -708,9 +709,10 @@ pub(super) struct Owner {
     halts: HashMap<TaskId, Halt>,
     /// When each paused task is queued again.
     wakes: HashMap<TaskId, Timestamp>,
-    /// The tasks the human paused with `agent pause`: a task in it is paused for the human whatever its last run ended with
-    /// (a refusal by its provider included), until a control moves it again.
-    human_pauses: HashSet<TaskId>,
+    /// The tasks the human paused with `agent pause`, with when, `None` when the clock could not be read: a task in it is
+    /// paused for the human whatever its last run ended with (a refusal by its provider included), until a control moves it
+    /// again. Read back from the controls in the history when the daemon starts.
+    human_pauses: HashMap<TaskId, Option<Timestamp>>,
     /// How many hangs in a row each task has had without progress.
     hangs: HashMap<TaskId, u32>,
     /// Why a queued task of a team starts now; read when its run is made ready.
@@ -780,6 +782,11 @@ pub(super) struct Owner {
     /// The cuts of the runs whose round went on past `[limits] round_minutes`: kept from the cut until the run has ended,
     /// which hands the task over. Not kept over a restart of the daemon: the next look cuts the resumed run again.
     overdue_cuts: HashMap<TaskId, round_limit::OverdueCut>,
+    /// The member tasks whose newest ended run reported DONE with a gate that passed at the worktree's tip, from the
+    /// start of the run that follows until it ends: [`Owner::time_done_run`] fills the set in [`Owner::start`], so that
+    /// `[limits] round_minutes` does not cut a run that begins while the member waits for its lead with its pull request
+    /// in review. Not kept over a restart of the daemon: the run that resumes after one is timed again.
+    done_exempt: HashSet<TaskId>,
     /// Member-wait notices already logged for each lead and item; rearmed when that lead's next run starts.
     waits_told: HashSet<(TaskId, agent_core::ids::ItemId)>,
     /// The file of the machine's test lock (`TEST_LOCK_FILE`, read when the daemon starts); a test run started in a
@@ -817,6 +824,9 @@ pub(super) struct Owner {
     github: HashMap<agent_core::config::RepoName, agent_runtime::github::GitHub>,
     /// What the autopilot remembers between two looks.
     watch: rounds::PullWatch,
+    /// The git results that depend only on commits, computed once per commit while the daemon runs; empty after a
+    /// restart.
+    git_memo: git_memo::GitMemo,
     /// Where what happens is recorded for good; off for an owner that runs without one.
     history: History,
     /// Cancelled when the daemon is to stop: the runs it starts stop with it.
@@ -828,6 +838,9 @@ pub(super) struct Owner {
     disk_jobs: JoinSet<disk::DiskJob>,
     /// Build directories of tasks whose run was going when their round closed; removed when the run ends.
     deferred_targets: BTreeMap<TaskId, PathBuf>,
+    /// The round whose close deferred the build directory in `deferred_targets` of each task: when the run ends, the
+    /// directory is kept if another open round holds the task by then.
+    deferred_rounds: BTreeMap<TaskId, RoundId>,
     /// The proposals of solo tasks to split an item that the human was told about, once for each task and item.
     solo_splits: solo_split::SoloSplitsTold,
     /// Build directory removals not yet ended; a task with one is not started.
@@ -929,7 +942,7 @@ impl Owner {
             cancels: HashMap::new(),
             halts: HashMap::new(),
             wakes: HashMap::new(),
-            human_pauses: HashSet::new(),
+            human_pauses: HashMap::new(),
             hangs: HashMap::new(),
             reasons: HashMap::new(),
             explicit_resumes: HashSet::new(),
@@ -952,6 +965,7 @@ impl Owner {
             commit_reminded: HashMap::new(),
             commit_cuts: HashMap::new(),
             overdue_cuts: HashMap::new(),
+            done_exempt: HashSet::new(),
             waits_told: HashSet::new(),
             commit_cut: HashSet::new(),
             logged_tip_folds: HashSet::new(),
@@ -971,11 +985,13 @@ impl Owner {
             pulls: None,
             github: HashMap::new(),
             watch: rounds::PullWatch::default(),
+            git_memo: git_memo::GitMemo::default(),
             history: History::disabled(),
             shutdown,
             was_low_space: false,
             disk_jobs: JoinSet::new(),
             deferred_targets: BTreeMap::new(),
+            deferred_rounds: BTreeMap::new(),
             solo_splits: solo_split::SoloSplitsTold::default(),
             pending_removals: disk::PendingRemovals::default(),
             was_min_space: false,
@@ -1143,6 +1159,7 @@ impl Owner {
         self.snapshot_interrupted(&recovery.interrupted, now).await;
         self.checkpoint_daemon_started().await;
         self.load_plan_snapshots().await;
+        self.load_human_pauses().await;
         for task in &recovery.exhausted {
             let located = self.locate(task)?;
             // The retries of the session are used up: the ladder may still start the task in a new session, or another
@@ -1684,6 +1701,7 @@ impl Owner {
             }
         };
         let reason = run_why(&self.parts.state, &task, why.as_ref());
+        self.time_done_run(&task, &rounds).await;
         self.begin(&task, plan, rounds, (reason, woke)).await
     }
 
@@ -1992,6 +2010,7 @@ impl Owner {
         // The order is for the run the cut ended; a human's stop of the task meanwhile drops it.
         let order = self.commit_cuts.remove(task);
         let overdue = self.overdue_cuts.remove(task);
+        self.done_exempt.remove(task);
         let Some(halt) = self.halts.remove(task) else {
             if let Some(cut) = overdue {
                 return self.hand_over_overdue(task, &located, now, cut, events).await;
@@ -2043,6 +2062,7 @@ impl Owner {
         };
         self.end_run(task, &located.team, now, RunEnd::Stopped, false, None, &mut events)?;
         self.move_to(task, &located.team, halted_status(halt), &mut events)?;
+        self.note_human_pause(task, Some(halt), halted_status(halt), now);
         self.hangs.remove(task);
         self.commit(task, &located, now, events, None).await?;
         if located.role == Role::Investigator {
@@ -2297,6 +2317,10 @@ impl Owner {
         };
         let status = halt.map_or(status, |halt| after_halt(halt, status));
         self.move_to(task, &located.team, status, &mut events)?;
+        self.note_human_pause(task, halt, status, now);
+        if status == TaskStatus::Waiting {
+            self.settle_finished_wake(task, &located.team).await?;
+        }
         if matches!(located.role, Role::Solo | Role::Coordinator)
             && let Some(pulls) = self.pulls.clone()
         {
@@ -4111,6 +4135,8 @@ impl Owner {
         final_message: Option<&str>,
         events: &mut Vec<EventKind>,
     ) -> Result<(), OwnerError> {
+        // The exemption is for the run that was started with it; every ending of a run, normal or not, ends it.
+        self.done_exempt.remove(task);
         let (_, mut member) = self.member_mut(task)?;
         let (run, started_at, rounds) = member
             .current_run()

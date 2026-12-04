@@ -2,7 +2,7 @@
 
 use agent_core::ids::TaskId;
 use agent_core::kinds::Role;
-use agent_core::state::{Round, RunState, Team, Timestamp};
+use agent_core::state::{Member, Round, RunState, Team, Timestamp};
 use agent_core::status::TaskStatus;
 
 use crate::daemon::owner::Owner;
@@ -23,11 +23,27 @@ impl Owner {
     /// owes, a task that failed or that the human paused is the human's as it was, and a reviewer whose review is asked is
     /// looked at for replacement first. A reviewer whose review is no longer asked holds nothing.
     pub(in crate::daemon::owner) fn stopped_task(team: &Team, round: &Round) -> Option<StoppedTask> {
+        let member = Self::sole_hold(team, round, |member| member.status() == TaskStatus::Stopped)?;
+        Some(StoppedTask {
+            task: member.task().clone(),
+            stopped_at: member.runs().last().and_then(|run| match run.state() {
+                RunState::Ended { at, .. } => Some(*at),
+                RunState::Running => None,
+            }),
+        })
+    }
+
+    /// The first member of `round` that holds it, when every member that holds it is one that `only` accepts, or `None`.
+    ///
+    /// An open question holds the round for an answer, and a reviewer whose review is asked is looked at for replacement
+    /// first: both give `None`. A reviewer whose review is no longer asked holds nothing, and neither does a member taken
+    /// over by its lead.
+    pub(super) fn sole_hold<'a>(team: &'a Team, round: &Round, only: impl Fn(&Member) -> bool) -> Option<&'a Member> {
         let members = team.members_in(round.id());
         if members.iter().any(|(_, member)| member.open_question().is_some()) {
             return None;
         }
-        let mut stopped = None;
+        let mut found = None;
         for (role, member) in members {
             let stuck = matches!(
                 member.status(),
@@ -42,21 +58,15 @@ impl Owner {
                 }
                 continue;
             }
-            if member.status() != TaskStatus::Stopped {
-                return None;
-            }
             if member.released_to_lead() || member.given_to_lead() {
                 continue;
             }
-            stopped.get_or_insert_with(|| StoppedTask {
-                task: member.task().clone(),
-                stopped_at: member.runs().last().and_then(|run| match run.state() {
-                    RunState::Ended { at, .. } => Some(*at),
-                    RunState::Running => None,
-                }),
-            });
+            if !only(member) {
+                return None;
+            }
+            found.get_or_insert(member);
         }
-        stopped
+        found
     }
 
     /// The wait line of a round that waits for `stopped` to be resumed; `now` is when it was looked at, `None` when the clock
