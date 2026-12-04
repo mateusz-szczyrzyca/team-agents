@@ -60,7 +60,7 @@ async fn replaced_failed_reviewer() -> (Rig, TaskId) {
         .iter()
         .find(|member| {
             matches!(
-                member.runs().last().map(|run| run.state()),
+                member.runs().last().map(agent_core::state::Run::state),
                 Some(RunState::Ended {
                     end: RunEnd::Reported {
                         outcome: RunOutcome::Failed
