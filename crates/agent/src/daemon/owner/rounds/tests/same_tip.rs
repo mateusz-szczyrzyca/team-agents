@@ -3,24 +3,38 @@
 
 use agent_core::state::MergeMode;
 
-use super::rig::{Rig, investigator};
+use super::rig::{Rig, investigator, normal};
 
-/// Two items, both held by the coordinator as its own tasks.
-const TWO_ITEMS: &str = "Build the things.\n\n1. First\n[ ] 1.1 First item\n\n2. Second\n[ ] 2.1 Second item\n";
+/// Two items: member item 1.1 and lead item (depends on 1, tier investigator) 2.1.
+const TWO_ITEMS: &str = "\
+Build the things.
 
-/// A coordinator that commits work on the item branch, makes the team branch point there too, and then the second run
-/// (on the team branch) records the gate without new changes so both branches share the same tip.
+1. First
+[ ] 1.1 Member work
+
+2. Second
+Depends on: 1
+[ ] 2.1 Lead work
+Tier: investigator
+";
+
+/// A coordinator that integrates the member's work on the team branch, then makes its own item branch point at the same
+/// commit so both publications share the same tip.
 const SAME_TIP: &str = r#"set -eu
 current=$(git symbolic-ref --short HEAD)
-# The item branch is `agents/<lead>/<task>-<item>`, the team branch is `agents/<lead>/<task>`.
-if [[ $current =~ -1\.1$ ]]; then
-  # Item 1.1: commit the work, then make the team branch point at the same tip.
-  echo 'Work' > work.txt
-  git add work.txt
-  git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit -q -m 'Same work'
-  # The team branch is the item branch without the `-<item>` suffix.
-  team=$(echo "$current" | sed 's/-1\.1$//')
-  git branch -f "$team" HEAD
+# The first run (integration round, team branch): merge the member's branch, then make the item branch (2.1) point at
+# the same commit. The second run (item 2.1, item branch): do nothing new, just record the gate.
+if [[ $current =~ -2\.1$ ]]; then
+  # Item branch: already at the same tip as team branch (set by the first run).
+  :
+else
+  # Team branch: integrate the member's work, then make the item branch point at the same commit.
+  for other in $(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/claude-1/*-1.1'); do
+    git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false merge --no-edit "$other"
+  done
+  # Make the lead's item branch point at the same tip as the team branch.
+  item_branch=$(echo "$current" | sed 's/$/-2.1/')
+  git branch -f "$item_branch" HEAD
 fi
 "#;
 
@@ -29,6 +43,7 @@ async fn two_rounds_at_the_same_tip_produce_one_pr_on_the_team_branch() {
     let mut rig = Rig::new(
         &[
             investigator("inv-lead", "script:same-tip,script:same-tip"),
+            normal("claude-1", "work"),
             investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
             investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
         ],
@@ -41,10 +56,15 @@ async fn two_rounds_at_the_same_tip_produce_one_pr_on_the_team_branch() {
     std::fs::write(scripts.join("same-tip.sh"), SAME_TIP).unwrap();
     rig.start().await;
     let (_id, tasks) = rig
-        .run(&["inv-lead"], TWO_ITEMS, MergeMode::Autopilot, Some("inv-lead"))
+        .run(
+            &["inv-lead", "claude-1"],
+            TWO_ITEMS,
+            MergeMode::Autopilot,
+            Some("inv-lead"),
+        )
         .await;
 
-    // Wait until at least one pull request is created (publication happened).
+    // Wait until at least one pull request is created.
     rig.wait_for("a pull request is created", || !rig.github.pulls().is_empty())
         .await;
 
