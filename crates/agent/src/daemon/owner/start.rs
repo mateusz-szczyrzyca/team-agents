@@ -950,7 +950,7 @@ mod tests;
 
 /// The pull request of the review `task` has pending and how many fix passes its item had when it was asked: the pass of
 /// that review, `0` for the first.
-fn pending_review(team: &Team, task: &TaskId) -> Option<(PrNumber, u32)> {
+pub(super) fn pending_review(team: &Team, task: &TaskId) -> Option<(PrNumber, u32)> {
     team.items().iter().find_map(|progress| {
         let ItemPhase::InReview { pr, reviews } = progress.phase() else {
             return None;
