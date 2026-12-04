@@ -10,6 +10,8 @@ use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Re
 use std::sync::Arc;
 use tracing::instrument::WithSubscriber;
 
+mod lasting;
+
 /// History failures must fail the acceptance check rather than vanish into diagnostics.
 #[derive(Debug)]
 struct ReportFailure;
