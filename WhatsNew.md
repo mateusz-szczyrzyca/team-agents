@@ -9,13 +9,32 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.222.0 · agent-runtime 0.169.0 — 04.12.2026 — PR #569
+## agent 0.223.0 · agent-runtime 0.170.0 — 04.12.2026 — PR #569
 
 ### Bug fixes
 - [agent] A merged pull request no longer removes the build directory of a lead that still leads other open rounds of its team; it is removed with the team's last round.
 - [agent] [agent-runtime] When the daemon is told to stop, it no longer waits for GitHub calls and their retries; the steps they were for are tried again after the next start.
 - [agent] A member that reported DONE with a passing gate at its tip is no longer failed by `round_minutes` when a message wakes it while it waits for its lead.
 - [agent] [agent-runtime] A member the harness stopped because it ran outside every open round is resumed when its team gives it the next item; a member you stopped with `agent stop` stays stopped.
+
+## agent 0.222.0 · agent-core 0.208.0 · agent-runtime 0.169.0 — 04.12.2026 — PR #563
+
+### New features
+- [agent] [agent-runtime] The history now records every daemon git call and agentbus subcommand, with arguments, scope, outcome and bounded, redacted output, even at the default log level.
+
+### Configuration
+- [agent-core] new: `[log] call_output_bytes` (default `4096`, range `0`–`65536`) — bytes kept from each output of a daemon call; `0` keeps only arguments and full output lengths.
+- [agent-core] new: `[log] calls_keep_days` (default `14`, range `1`–`365`) — days to keep daemon calls, including those of open rounds.
+
+## agent-core 0.207.0 · agent-web 0.133.0 — 04.12.2026 — PR #570
+
+### New features
+- [agent-core] [agent-web] The Stats page also charts the sections of the prompts by local day: the eight largest sections of the range, and the rest as "Other" (their characters per run that holds one of them), and a card with a characters and an estimated-tokens chart for each of the 24 largest sections, for example "The plan of steps". The role and CLI filters apply to them too; a section keeps its colour when a filter is set.
+
+## agent-web 0.132.0 — 03.12.2026 — PR #566
+
+### New features
+- [agent-web] The Stats page (`/stats`) charts average prompt size per role by local day, separately in characters and estimated tokens. Filter by days, role and CLI; hover over a day or open its table to see the average, run count and longest prompt. Closed days stay cached, and the current day refreshes at most once per minute.
 
 ## agent 0.221.0 · agent-core 0.206.0 · agent-runtime 0.168.0 — 03.12.2026 — PR #561
 

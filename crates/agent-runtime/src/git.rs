@@ -24,7 +24,7 @@ use agent_core::state::{CommitId, InvalidCommitId};
 use tokio::process::Command;
 use tracing::Instrument;
 
-use crate::process::{CaptureError, CaptureLimits, Captured, ExitReport, Stream, capture, capture_until};
+use crate::process::{CaptureError, CaptureLimits, Captured, ExitReport, PartialOutput, Stream, capture_feeding};
 
 mod activity;
 pub use activity::CommitTimeError;
@@ -1606,6 +1606,18 @@ impl Git {
 
     /// Runs git with `args` and returns what it did, whether it succeeded or not.
     async fn run(&self, operation: GitOperation, reach: Reach, args: &[&OsStr]) -> Result<Captured, GitError> {
+        self.run_feeding(operation, reach, args, None).await
+    }
+
+    /// [`Git::run`] with `input` on the command's standard input when it is given. Every call goes through here, so
+    /// each one is recorded in `outside_calls`; the input itself is never recorded.
+    async fn run_feeding(
+        &self,
+        operation: GitOperation,
+        reach: Reach,
+        args: &[&OsStr],
+        input: Option<&[u8]>,
+    ) -> Result<Captured, GitError> {
         let span = git_span(operation);
         async move {
             let timeout = match reach {
@@ -1618,12 +1630,14 @@ impl Git {
                 }),
                 max_bytes: self.limits.max_output_bytes,
             };
+            let process = self.command(args);
+            let attempt =
+                crate::history::calls::Attempt::new(crate::history::calls::Tool::Git, operation.to_string(), &process);
             let started = std::time::Instant::now();
-            let captured = match self.deadline {
-                Some(deadline) => capture_until(self.command(args), limits, deadline).await,
-                None => capture(self.command(args), limits).await,
-            };
+            let mut partial = PartialOutput::default();
+            let captured = capture_feeding(process, limits, input, self.deadline, &mut partial).await;
             let duration = started.elapsed();
+            crate::history::calls::record(attempt, duration, &captured, &partial);
             match captured {
                 Ok(captured) => {
                     let code = match captured.exit {

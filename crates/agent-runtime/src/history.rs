@@ -4,6 +4,7 @@
 //! read-only ([`Reader`]) and need no daemon. The schema ([`schema`]) is built by forward-only migrations ([`migrate`])
 //! and is documented, table by table, in `docs/history.md`. The records are the types of [`agent_core::history`].
 
+pub(crate) mod calls;
 mod codec;
 mod db;
 mod error;
@@ -22,6 +23,7 @@ pub mod schema;
 mod usage;
 mod write;
 
+pub use calls::{CallRecord, CallWriteError};
 pub use db::{HistoryDb, Store};
 pub use error::{CloseError, OpenError, ReadError, RecordKind, StartError, ValueProblem, WriteError, WriteKind};
 pub use exits::RunExitRecord;

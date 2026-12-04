@@ -2486,6 +2486,9 @@ impl Owner {
         // The round of the whole work of a list without items, which nothing merges, ends with the team.
         let now = Timestamp::now(&self.parts.clock)?;
         self.abandon_open_rounds(team_id, now, look)?;
+        // The snapshots of the rounds that ended go before the team's end is recorded: their git calls are journalled in
+        // the history, and a team that is closed leaves its home untouched.
+        self.flush_checkpoints().await;
         let waiting_reviewers: Vec<TaskId> = self
             .parts
             .state

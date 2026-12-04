@@ -32,3 +32,5 @@ mod tasks;
 mod teams;
 mod when;
 mod worktrees;
+
+mod stats;

@@ -108,3 +108,56 @@
         if (atBottom) pre.scrollTop = pre.scrollHeight;
     };
 })();
+
+// Chart values are server-provided data; hover content is assembled only from text nodes.
+(() => {
+    for (const svg of document.querySelectorAll('svg.stats-plot, svg.stats-section-plot')) {
+        const canvas = svg.closest('.stats-canvas');
+        const tooltip = canvas.querySelector('.stats-tooltip');
+        const crosshair = svg.querySelector('.stats-crosshair');
+        const days = svg.dataset.days.split(',');
+        // Values are kept per series group, so two series with the same name cannot mix.
+        const series = Array.from(svg.querySelectorAll('g[data-series]'), group => ({
+            name: group.dataset.series,
+            days: new Map(Array.from(group.querySelectorAll('circle[data-day]'), dot => [dot.dataset.day, dot.dataset])),
+        }));
+        svg.addEventListener('pointermove', event => {
+            const matrix = svg.getScreenCTM();
+            if (!matrix) return; // A detached chart has no screen coordinate system.
+            const point = svg.createSVGPoint();
+            point.x = event.clientX;
+            point.y = event.clientY;
+            const local = point.matrixTransform(matrix.inverse());
+            const index = Math.max(0, Math.min(days.length - 1, Math.round((local.x - 52) / 568 * (days.length - 1))));
+            const day = days[index];
+            const x = days.length === 1 ? 336 : 52 + index * 568 / (days.length - 1);
+            crosshair.setAttribute('x1', String(x));
+            crosshair.setAttribute('x2', String(x));
+            crosshair.removeAttribute('hidden');
+            const entries = series.map(({ name, days: values }) => ({ role: name, data: values.get(day) }));
+            entries.sort((a, b) => {
+                if (!a.data) return b.data ? 1 : 0;
+                if (!b.data) return -1;
+                const av = BigInt(a.data.value), bv = BigInt(b.data.value);
+                return av < bv ? 1 : av > bv ? -1 : 0;
+            });
+            const title = document.createElement('strong');
+            title.textContent = day;
+            tooltip.replaceChildren(title);
+            for (const { role, data } of entries) {
+                const line = document.createElement('div');
+                // "Other" folds several sections of different runs: its value carries no runs or longest.
+                const detail = data && data.runs !== undefined ? `; ${data.runs} run${data.runs === '1' ? '' : 's'}; longest ${data.longest}` : '';
+                line.textContent = data ? `${role}: ${data.value}${detail}` : `${role}: no runs`;
+                tooltip.append(line);
+            }
+            if (!entries.length) tooltip.append(document.createTextNode(' — no runs'));
+            tooltip.hidden = false;
+            tooltip.style.left = `${Math.max(4, Math.min(event.clientX - canvas.getBoundingClientRect().left + 12, canvas.clientWidth - tooltip.offsetWidth - 4))}px`;
+        });
+        svg.addEventListener('pointerleave', () => {
+            crosshair.setAttribute('hidden', '');
+            tooltip.hidden = true;
+        });
+    }
+})();

@@ -1030,15 +1030,18 @@ impl Owner {
         let mut tick = tokio::time::interval(self.parts.tick.max(Duration::from_millis(1)));
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
+            let now = Timestamp::now(&self.parts.clock)?;
             if let Some(request) = super::history::retention_due(
                 &self.parts.settings.config,
                 self.parts.store.home(),
-                Timestamp::now(&self.parts.clock)?,
+                now,
                 &mut retained_at,
             ) {
                 self.history.retain(request);
+                if let Some(before) = super::history::calls_cutoff(&self.parts.settings.config, now) {
+                    self.history.retain_calls(before);
+                }
             }
-            let now = Timestamp::now(&self.parts.clock)?;
             if idle_checked_at.is_none_or(|last| (now.as_utc() - last.as_utc()).whole_seconds() >= IDLE_SCAN_SECONDS) {
                 self.check_idle_teams().await?;
                 idle_checked_at = Some(now);

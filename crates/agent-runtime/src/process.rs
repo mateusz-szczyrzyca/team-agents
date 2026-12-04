@@ -573,7 +573,7 @@ pub(crate) struct CaptureLimits {
 }
 
 /// One captured stream.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Stream {
     /// The first bytes, at most [`CaptureLimits::max_bytes`].
     pub(crate) bytes: Vec<u8>,
@@ -630,13 +630,36 @@ pub enum CaptureError {
     Signal(#[from] GroupSignalError),
 }
 
-/// Reads `reader` to its end, keeping the first `max_bytes`: the rest is read and dropped so that the writer is
-/// never blocked on a full pipe.
-async fn read_bounded<R: AsyncRead + Unpin>(mut reader: R, max_bytes: u64) -> io::Result<Stream> {
-    let mut bytes = Vec::new();
-    (&mut reader).take(max_bytes).read_to_end(&mut bytes).await?;
-    let dropped = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
-    Ok(Stream { bytes, dropped })
+/// The output of a run as it was read so far. It is filled while the run goes on, so that a run cut short by its
+/// timeout still reports the bytes it wrote; the caller owns it and the capture only borrows it.
+#[derive(Debug, Default)]
+pub(crate) struct PartialOutput {
+    /// Standard output read so far.
+    pub(crate) stdout: Stream,
+    /// Standard error read so far.
+    pub(crate) stderr: Stream,
+}
+
+/// Size of one read from a captured pipe; the bytes beyond the kept prefix are counted and dropped chunk by chunk.
+const READ_CHUNK: usize = 8192;
+
+/// Reads `reader` to its end into `stream`, keeping the first `max_bytes` in total: the rest is read and only counted,
+/// so that the writer is never blocked on a full pipe. The stream grows as the data arrives, so what was read before
+/// the future is cancelled is still in it.
+async fn read_bounded<R: AsyncRead + Unpin>(mut reader: R, max_bytes: u64, stream: &mut Stream) -> io::Result<()> {
+    let mut chunk = vec![0_u8; READ_CHUNK];
+    loop {
+        let read = reader.read(&mut chunk).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        let room = max_bytes.saturating_sub(u64::try_from(stream.bytes.len()).unwrap_or(u64::MAX));
+        let kept = usize::try_from(room).unwrap_or(usize::MAX).min(read);
+        stream.bytes.extend(chunk.iter().take(kept));
+        // `read - kept` cannot exceed `read`, which is a byte count of this chunk, so the saturation never applies.
+        let dropped = u64::try_from(read.saturating_sub(kept)).unwrap_or(u64::MAX);
+        stream.dropped = stream.dropped.saturating_add(dropped);
+    }
 }
 
 /// Runs `command` to its end with its output captured and bounded, in its own process group.
@@ -647,20 +670,7 @@ async fn read_bounded<R: AsyncRead + Unpin>(mut reader: R, max_bytes: u64) -> io
 /// [`CaptureError`]: the program cannot be started, its output cannot be read, it ran over its time or its group
 /// cannot be signalled.
 pub(crate) async fn capture(command: Command, limits: CaptureLimits) -> Result<Captured, CaptureError> {
-    capture_feeding(command, limits, None, None).await
-}
-
-/// Captures a snapshot command within an absolute deadline, including executable-busy retries.
-/// Timeout kills the process group and allows at most one further second to reap its leader.
-///
-/// # Errors
-/// The errors of [`capture`], including timeout before the process could start.
-pub(crate) async fn capture_until(
-    command: Command,
-    limits: CaptureLimits,
-    deadline: tokio::time::Instant,
-) -> Result<Captured, CaptureError> {
-    capture_feeding(command, limits, None, Some(deadline)).await
+    capture_feeding(command, limits, None, None, &mut PartialOutput::default()).await
 }
 
 /// Writes `input` to the standard input of a child and closes it, when there is an input and a pipe.
@@ -679,11 +689,19 @@ async fn write_input(stdin: Option<ChildStdin>, input: Option<&[u8]>) -> io::Res
 }
 
 /// [`capture`], with `input` written to the standard input when there is one; without, the input is closed.
-async fn capture_feeding(
+///
+/// `partial` receives the bytes of each stream as they are read, and is left holding them when the run fails: the
+/// output of a timed-out run is evidence the caller may still record. On success its streams are moved into the
+/// result, so `partial` is then empty.
+///
+/// # Errors
+/// The errors of [`capture`].
+pub(crate) async fn capture_feeding(
     mut command: Command,
     limits: CaptureLimits,
     input: Option<&[u8]>,
     deadline: Option<tokio::time::Instant>,
+    partial: &mut PartialOutput,
 ) -> Result<Captured, CaptureError> {
     if deadline.is_some_and(|deadline| deadline <= tokio::time::Instant::now()) {
         return Err(CaptureError::Timeout { limit: limits.timeout });
@@ -711,20 +729,22 @@ async fn capture_feeding(
         .stderr
         .take()
         .ok_or(CaptureError::MissingPipe { pipe: "stderr" })?;
+    let PartialOutput {
+        stdout: stdout_buf,
+        stderr: stderr_buf,
+    } = &mut *partial;
     let run = async {
-        let (stdout, stderr, status, written) = tokio::join!(
-            read_bounded(stdout, limits.max_bytes),
-            read_bounded(stderr, limits.max_bytes),
+        let (stdout_read, stderr_read, status, written) = tokio::join!(
+            read_bounded(stdout, limits.max_bytes, stdout_buf),
+            read_bounded(stderr, limits.max_bytes, stderr_buf),
             child.wait(),
             write_input(stdin, input)
         );
         let io_error = |source| CaptureError::Io { source };
         written.map_err(io_error)?;
-        Ok::<_, CaptureError>((
-            stdout.map_err(io_error)?,
-            stderr.map_err(io_error)?,
-            status.map_err(io_error)?,
-        ))
+        stdout_read.map_err(io_error)?;
+        stderr_read.map_err(io_error)?;
+        status.map_err(io_error)
     };
     let outcome = match deadline {
         Some(deadline) => {
@@ -734,11 +754,11 @@ async fn capture_feeding(
     };
     match outcome {
         Ok(result) => {
-            let (stdout, stderr, status) = result?;
+            let status = result?;
             Ok(Captured {
                 exit: ExitReport::from_status(status)?,
-                stdout,
-                stderr,
+                stdout: std::mem::take(&mut partial.stdout),
+                stderr: std::mem::take(&mut partial.stderr),
             })
         }
         Err(_time_over) => {
@@ -763,12 +783,19 @@ async fn capture_feeding(
 ///
 /// # Errors
 /// The errors of [`capture`].
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the daemon feeds git through Git::run_feeding; only the unit tests use this helper"
+    )
+)]
 pub(crate) async fn capture_with_input(
     command: Command,
     limits: CaptureLimits,
     input: &[u8],
 ) -> Result<Captured, CaptureError> {
-    capture_feeding(command, limits, Some(input), None).await
+    capture_feeding(command, limits, Some(input), None, &mut PartialOutput::default()).await
 }
 
 #[cfg(test)]

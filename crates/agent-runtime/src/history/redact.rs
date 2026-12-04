@@ -67,7 +67,7 @@ impl Redactor {
     }
 
     /// Whether `text` contains a configured value, without printing the value in diagnostics.
-    fn contains(&self, text: &str) -> bool {
+    pub(super) fn contains(&self, text: &str) -> bool {
         self.patterns().any(|pattern| text.contains(pattern))
     }
 

@@ -514,8 +514,10 @@ process cleanup. The capture exception and configured-secret redaction are docum
 |---|---|---|
 | `log.level` | `info` | `error`, `warn`, `info`, or `debug`: the lowest severity of the daemon's own log events written to standard error and to `history.db` ([`log.md`](log.md)) |
 | `log.keep_days` | `0` | days to retain log rows of no round; `0` keeps all; scoped rows follow their round's retention |
+| `log.call_output_bytes` | `4096` | bytes kept from each output of a daemon call; `0`–`65536`, with full byte lengths always kept |
+| `log.calls_keep_days` | `14` | days to keep daemon calls, independently of round retention; `1`–`365` |
 
-Both retention values are non-negative integers no greater than `4294967295`. The daemon runs retention at startup
+The `[history] keep_days` and `[log] keep_days` values are non-negative integers no greater than `4294967295`. The daemon runs retention at startup
 and once per `24` hours of its clock. Cutoffs are exclusive: a round closed exactly at the cutoff stays until a later
 pass. Retention removes history and gate output, not worktrees or the authoritative state. See [`log.md`](log.md#retention).
 

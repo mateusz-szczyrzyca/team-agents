@@ -1000,13 +1000,61 @@ impl Default for History {
 }
 
 /// `[log]`: which of the daemon's own log events are kept in `history.db` and printed to standard error.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Log {
     /// Days to keep logs without a round; zero keeps all (the default).
     pub keep_days: u32,
     /// The lowest level kept: `error`, `warn`, `info` (default), or `debug`.
     pub level: LogLevel,
+    /// Bytes retained from each call output.
+    #[serde(deserialize_with = "call_output_bytes")]
+    call_output_bytes: u32,
+    /// Days retained for call rows.
+    #[serde(deserialize_with = "calls_keep_days")]
+    calls_keep_days: u32,
+}
+
+impl Log {
+    /// Bytes retained from each outside-call output.
+    #[must_use]
+    pub const fn call_output_bytes(&self) -> u32 {
+        self.call_output_bytes
+    }
+    /// Days retained for outside-call rows.
+    #[must_use]
+    pub const fn calls_keep_days(&self) -> u32 {
+        self.calls_keep_days
+    }
+}
+
+impl Default for Log {
+    fn default() -> Self {
+        Self {
+            keep_days: 0,
+            level: LogLevel::default(),
+            call_output_bytes: 4096,
+            calls_keep_days: 14,
+        }
+    }
+}
+
+/// Parses the byte bound once, before a `Log` can be constructed.
+fn call_output_bytes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let value = u32::deserialize(deserializer)?;
+    if value > 65536 {
+        return Err(serde::de::Error::custom("[log] call_output_bytes must be 0–65536"));
+    }
+    Ok(value)
+}
+
+/// Parses the retention bound once, before a `Log` can be constructed.
+fn calls_keep_days<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let value = u32::deserialize(deserializer)?;
+    if !(1..=365).contains(&value) {
+        return Err(serde::de::Error::custom("[log] calls_keep_days must be 1–365"));
+    }
+    Ok(value)
 }
 
 /// `[web]`: the dashboard's listening address and who may open it.
