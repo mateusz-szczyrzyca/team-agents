@@ -298,3 +298,65 @@ async fn a_stop_whose_notice_stays_readable_is_not_resumed_by_the_next_look() {
 
     assert_eq!(status(&owner, 3), TaskStatus::Stopped);
 }
+
+/// A stop whose record could not be removed stays lasting for a daemon that starts afterwards: the record that stays
+/// no longer counts as the harness's stop.
+#[tokio::test]
+async fn a_stop_whose_notice_stays_is_not_resumed_after_the_daemon_forgot_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let daemon = Daemon::new(&team_with_open_round_and_pending_item(), None);
+    prepare_b(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.stop_outside_round(&task(3), &[], When::Start).await.unwrap();
+    let directory = daemon.home.task_dir(&task(3));
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let answer = owner
+        .control_request(
+            &agent_core::protocol::Client::Cli,
+            crate::daemon::control::Steer::Stop,
+            &agent_core::protocol::Target::Task(task(3)),
+        )
+        .await;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(answer.is_ok(), "the stop is answered: {answer:?}");
+    owner.lasting_stops.clear();
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    assert_eq!(status(&owner, 3), TaskStatus::Stopped);
+}
+
+/// A control the task refuses does not end a lasting stop: only a control that moved the task does.
+#[tokio::test]
+async fn a_refused_control_does_not_end_a_stop_whose_notice_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let daemon = Daemon::new(&team_with_open_round_and_pending_item(), None);
+    prepare_b(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.stop_outside_round(&task(3), &[], When::Start).await.unwrap();
+    let directory = daemon.home.task_dir(&task(3));
+    let record = directory.join("outside-round-notice.json");
+    // Neither the removal nor the rewrite can succeed: only the daemon's memory keeps the stop.
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let stopped = owner
+        .control_request(
+            &agent_core::protocol::Client::Cli,
+            crate::daemon::control::Steer::Stop,
+            &agent_core::protocol::Target::Task(task(3)),
+        )
+        .await;
+    let paused = owner
+        .control_request(
+            &agent_core::protocol::Client::Cli,
+            crate::daemon::control::Steer::Pause,
+            &agent_core::protocol::Target::Task(task(3)),
+        )
+        .await;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(stopped.is_ok(), "the stop is answered: {stopped:?}");
+    assert!(paused.is_ok(), "the pause is answered: {paused:?}");
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    assert_eq!(status(&owner, 3), TaskStatus::Stopped);
+}

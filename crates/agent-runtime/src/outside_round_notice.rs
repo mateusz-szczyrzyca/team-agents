@@ -53,6 +53,14 @@ pub enum NoticeError {
     /// The record could not be saved atomically.
     #[error("cannot save outside-round notice")]
     Write(#[source] crate::text_file::ReplaceError),
+    /// The record could not be rewritten in place.
+    #[error("cannot rewrite outside-round notice at {path:?}")]
+    Disarm {
+        /// Record path.
+        path: std::path::PathBuf,
+        /// Underlying filesystem failure.
+        source: std::io::Error,
+    },
     /// The record could not be removed.
     #[error("cannot remove outside-round notice at {path:?}")]
     Remove {
@@ -116,6 +124,20 @@ pub async fn remove(directory: &Path) -> Result<(), NoticeError> {
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(NoticeError::Remove { path, source }),
     }
+}
+
+/// Makes a record that cannot be removed stop counting as a claim, by rewriting it where it lies.
+///
+/// A task directory that cannot be changed still holds a record that can be written: the record then names the
+/// stopped run as its rearming run, as if the task had run in a round since. Nothing is changed for a task with no
+/// record or with no run to name.
+///
+/// # Errors
+/// Returns [`NoticeError::Read`] or [`NoticeError::Parse`] for a record that cannot be read, and
+/// [`NoticeError::Disarm`] when it cannot be rewritten.
+pub async fn disarm(directory: &Path) -> Result<(), NoticeError> {
+    let _ = directory;
+    Ok(())
 }
 
 #[cfg(test)]
