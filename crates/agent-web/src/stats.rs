@@ -109,6 +109,7 @@ impl SizeCache {
         cached.refresh(
             now,
             zone,
+            ClosedDays::Kept,
             load,
             |row| (row.at, row.role, row.cli),
             |stats, row| {
@@ -132,6 +133,7 @@ impl SizeCache {
         cached.refresh(
             now,
             zone,
+            ClosedDays::Reread,
             load,
             |(_, at, role, cli, _)| (*at, *role, *cli),
             |reported, (_, _, _, _, usage)| {
@@ -143,6 +145,15 @@ impl SizeCache {
         )
     }
 }
+/// Whether a due refresh keeps the days before the current one or reads them again.
+#[derive(Clone, Copy, Debug)]
+enum ClosedDays {
+    /// A closed day never changes: a run's prompt is written when the run starts.
+    Kept,
+    /// A closed day may still change: a run's usage is written when the run ends, after midnight for a run that
+    /// crosses it. Usage rows are a few numbers per run, so reading all of them again is cheap.
+    Reread,
+}
 /// One day-grouped snapshot of a [`SizeCache`] and the clock value of its last successful refresh.
 struct Cached<'a, T> {
     /// Closed days are retained; the last current day is replaced on refresh.
@@ -151,7 +162,8 @@ struct Cached<'a, T> {
     refreshed: &'a mut Option<Timestamp>,
 }
 impl<T: Clone + Default> Cached<'_, T> {
-    /// Reloads the current day at most every 60 seconds and, on a rollover, the previous current day once.
+    /// Reloads the current day at most every 60 seconds and, on a rollover, the previous current day once; with
+    /// [`ClosedDays::Reread`] every due refresh reloads all days.
     ///
     /// `place` gives a row's start and group, `add` counts the row into its group. A failed load leaves both the old
     /// data and the refresh time intact.
@@ -159,6 +171,7 @@ impl<T: Clone + Default> Cached<'_, T> {
         &mut self,
         now: Timestamp,
         zone: Zone,
+        closed: ClosedDays,
         load: impl FnOnce(Timestamp, Timestamp) -> Result<Vec<R>, ReadError>,
         place: impl Fn(&R) -> (Timestamp, Role, CliKind),
         add: impl Fn(&mut T, R),
@@ -176,7 +189,10 @@ impl<T: Clone + Default> Cached<'_, T> {
             return Ok(Arc::clone(self.days));
         }
         // On rollover reread the previous current day once, including runs added since its last refresh.
-        let replace_from = previous.map(|day| day.min(today));
+        let replace_from = match closed {
+            ClosedDays::Kept => previous.map(|day| day.min(today)),
+            ClosedDays::Reread => None,
+        };
         let from = match replace_from {
             Some(day) => midnight(day, zone)?,
             None => "0000-01-01T00:00:00Z".parse()?,
@@ -196,12 +212,15 @@ impl<T: Clone + Default> Cached<'_, T> {
                 row,
             );
         }
-        // Copies the closed days only while a render still holds the previous snapshot.
-        let days = Arc::make_mut(self.days);
-        if let Some(day) = replace_from {
-            days.retain(|date, _| *date < day);
+        match replace_from {
+            Some(day) => {
+                // Copies the closed days only while a render still holds the previous snapshot.
+                let days = Arc::make_mut(self.days);
+                days.retain(|date, _| *date < day);
+                days.extend(fresh);
+            }
+            None => *self.days = Arc::new(fresh),
         }
-        days.extend(fresh);
         *self.refreshed = Some(now);
         Ok(Arc::clone(self.days))
     }
