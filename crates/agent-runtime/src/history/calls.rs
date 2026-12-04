@@ -1,5 +1,5 @@
 //! Independent outside-call events and their SQLite rows; payloads never enter daemon logs.
-use crate::process::{CaptureError, Captured, ExitReport};
+use crate::process::{CaptureError, Captured, ExitReport, PartialOutput, Stream};
 use agent_core::state::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::{fmt, time::Duration};
@@ -17,7 +17,7 @@ static METADATA: Metadata<'static> = Metadata::new(
     Some(file!()),
     Some(line!()),
     Some(module_path!()),
-    tracing::field::FieldSet::new(&["call"], tracing::callsite::Identifier(&CALLSITE)),
+    tracing::field::FieldSet::new(&["call", "stdout", "stderr"], tracing::callsite::Identifier(&CALLSITE)),
     tracing::metadata::Kind::EVENT,
 );
 /// The tool whose process was captured.
@@ -62,7 +62,8 @@ impl Outcome {
         }
     }
 }
-/// Wire payload. Output bytes stay bytes until the layer redacts and cuts them.
+/// Wire payload. Output bytes are not part of its JSON: they travel as the `stdout` and `stderr` byte fields of the
+/// event, so no integer array of them is ever encoded. The layer fills the two vectors after decoding.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Call {
     /// Tool category.
@@ -79,12 +80,14 @@ pub(super) struct Call {
     code: Option<i32>,
     /// Completion category.
     outcome: Outcome,
-    /// Captured stdout prefix, sanitized before enqueueing.
-    stdout: Vec<u8>,
+    /// Captured stdout prefix, sanitized before enqueueing; empty on the wire.
+    #[serde(skip)]
+    pub(super) stdout: Vec<u8>,
     /// Full original stdout length, including bytes dropped by capture.
     stdout_bytes: u64,
-    /// Captured stderr prefix, sanitized before enqueueing.
-    stderr: Vec<u8>,
+    /// Captured stderr prefix, sanitized before enqueueing; empty on the wire.
+    #[serde(skip)]
+    pub(super) stderr: Vec<u8>,
     /// Full original stderr length, including bytes dropped by capture.
     stderr_bytes: u64,
 }
@@ -158,9 +161,24 @@ impl Attempt {
         }
     }
 }
-/// Records one attempt without changing its diagnostics or result.
-pub(crate) fn record(attempt: Attempt, duration: Duration, result: &Result<Captured, CaptureError>) {
-    let (code, outcome, stdout, stderr) = match result {
+/// The most output bytes one event carries. The layer keeps at most `outside_call_output_bytes`, which is bounded to
+/// this value, so a longer capture is never stored and is not sent.
+const MAX_TRANSPORT_BYTES: usize = 65_536;
+
+/// The captured bytes of one stream, cut to what the layer can keep.
+fn transported(bytes: &[u8]) -> &[u8] {
+    bytes.split_at(bytes.len().min(MAX_TRANSPORT_BYTES)).0
+}
+
+/// Records one attempt without changing its diagnostics or result. A run that ended in an error reports the output
+/// it read before that, from `partial`; a finished run reports its own streams.
+pub(crate) fn record(
+    attempt: Attempt,
+    duration: Duration,
+    result: &Result<Captured, CaptureError>,
+    partial: &PartialOutput,
+) {
+    let (code, outcome, streams) = match result {
         Ok(captured) => (
             match captured.exit {
                 ExitReport::Exited { code } => Some(code),
@@ -171,35 +189,17 @@ pub(crate) fn record(attempt: Attempt, duration: Duration, result: &Result<Captu
             } else {
                 Outcome::Failed
             },
-            Some(&captured.stdout),
-            Some(&captured.stderr),
+            (&captured.stdout, &captured.stderr),
         ),
-        // The caller handles the process error; the journal only classifies the attempt.
-        Err(
-            CaptureError::Spawn { .. }
-            | CaptureError::Pid(_)
-            | CaptureError::MissingPipe { .. }
-            | CaptureError::Io { .. }
-            | CaptureError::UnknownExit(_)
-            | CaptureError::Timeout { .. }
-            | CaptureError::Signal(_),
-        ) => (None, Outcome::Error, None, None),
+        // The caller handles the process error; the journal only classifies the attempt and keeps what was read.
+        Err(_) => (None, Outcome::Error, (&partial.stdout, &partial.stderr)),
     };
-    let output = |stream: Option<&crate::process::Stream>| {
-        stream.map_or_else(
-            || (Vec::new(), 0),
-            |stream| {
-                (
-                    stream.bytes.clone(),
-                    u64::try_from(stream.bytes.len())
-                        .unwrap_or(u64::MAX)
-                        .saturating_add(stream.dropped),
-                )
-            },
-        )
+    let (stdout, stderr) = streams;
+    let total = |stream: &Stream| {
+        u64::try_from(stream.bytes.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(stream.dropped)
     };
-    let (stdout, stdout_bytes) = output(stdout);
-    let (stderr, stderr_bytes) = output(stderr);
     let call = Call {
         tool: attempt.tool,
         operation: attempt.operation,
@@ -210,21 +210,23 @@ pub(crate) fn record(attempt: Attempt, duration: Duration, result: &Result<Captu
             .min(i64::MAX.unsigned_abs()),
         code,
         outcome,
-        stdout,
-        stdout_bytes,
-        stderr,
-        stderr_bytes,
+        stdout: Vec::new(),
+        stdout_bytes: total(stdout),
+        stderr: Vec::new(),
+        stderr_bytes: total(stderr),
     };
     match serde_json::to_string(&call) {
-        Ok(json) => {
-            let fields = METADATA.fields();
-            for field in fields {
-                let values = [(&field, Some(&json as &dyn tracing::field::Value))];
-                tracing::Event::dispatch(&METADATA, &fields.value_set(&values));
-            }
-        }
+        Ok(json) => dispatch(&json, transported(&stdout.bytes), transported(&stderr.bytes)),
         Err(error) => tracing::warn!(%error, "cannot encode outside call"),
     }
+}
+
+/// Emits the call event once, with its JSON and both outputs as byte fields in the same event.
+fn dispatch(json: &str, stdout: &[u8], stderr: &[u8]) {
+    tracing::Event::dispatch(
+        &METADATA,
+        &tracing::valueset!(METADATA.fields(), call = json, stdout = stdout, stderr = stderr),
+    );
 }
 impl Call {
     /// Redacts before cutting so a credential crossing the cut cannot leave a partial value.

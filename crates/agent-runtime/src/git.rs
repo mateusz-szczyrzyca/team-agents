@@ -24,7 +24,7 @@ use agent_core::state::{CommitId, InvalidCommitId};
 use tokio::process::Command;
 use tracing::Instrument;
 
-use crate::process::{CaptureError, CaptureLimits, Captured, ExitReport, Stream, capture, capture_until};
+use crate::process::{CaptureError, CaptureLimits, Captured, ExitReport, PartialOutput, Stream, capture_feeding};
 
 mod activity;
 pub use activity::CommitTimeError;
@@ -1622,12 +1622,10 @@ impl Git {
             let attempt =
                 crate::history::calls::Attempt::new(crate::history::calls::Tool::Git, operation.to_string(), &process);
             let started = std::time::Instant::now();
-            let captured = match self.deadline {
-                Some(deadline) => capture_until(process, limits, deadline).await,
-                None => capture(process, limits).await,
-            };
+            let mut partial = PartialOutput::default();
+            let captured = capture_feeding(process, limits, None, self.deadline, &mut partial).await;
             let duration = started.elapsed();
-            crate::history::calls::record(attempt, duration, &captured);
+            crate::history::calls::record(attempt, duration, &captured, &partial);
             match captured {
                 Ok(captured) => {
                     let code = match captured.exit {

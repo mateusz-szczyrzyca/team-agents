@@ -300,10 +300,14 @@ impl HistoryLayer {
         }
     }
 
-    /// Routes call payloads only to the journal, before daemon-log filtering.
-    fn dispatch_call(&self, scope: SpanScope, visitor: &EventVisitor) {
-        let state = locked(&self.state);
-        let Some(history) = &state.history else { return };
+    /// Routes call payloads only to the journal, before daemon-log filtering. The history lock covers only the copies
+    /// taken here: decoding, redaction and the cut of the output run without it.
+    fn dispatch_call(&self, scope: SpanScope, mut visitor: EventVisitor) {
+        let (history, redactor, call_output_bytes) = {
+            let state = locked(&self.state);
+            let Some(history) = &state.history else { return };
+            (history.clone(), state.redactor.clone(), state.call_output_bytes)
+        };
         let Some(Value::String(json)) = visitor.fields.get("call") else {
             return;
         };
@@ -311,28 +315,31 @@ impl HistoryLayer {
             Ok(call) => call,
             Err(error) => {
                 // A malformed internal event cannot be stored; never print its raw payload.
-                drop(state);
                 self.write_plain_stderr(&format!("cannot decode outside call: {error}"));
                 return;
             }
         };
+        let (Some(stdout), Some(stderr)) = (visitor.bytes.remove("stdout"), visitor.bytes.remove("stderr")) else {
+            self.write_plain_stderr("cannot decode outside call: its output is missing");
+            return;
+        };
+        call.stdout = stdout;
+        call.stderr = stderr;
         // A journal row is an observation: reading the injected clock here would move a clock that advances with every
         // reading, and with it the daemon's own deadlines.
         let at = match Timestamp::now(&crate::clock::SystemClock) {
             Ok(at) => at,
             Err(error) => {
-                drop(state);
                 self.write_plain_stderr(&format!("cannot timestamp outside call: {error}"));
                 return;
             }
         };
-        if !call.sanitize(&state.redactor, state.call_output_bytes) {
+        if !call.sanitize(&redactor, call_output_bytes) {
             // As with daemon logs, unsafe replacements fail closed without printing the payload.
-            drop(state);
             self.write_plain_stderr("outside call omitted: redaction cannot safely replace a credential");
             return;
         }
-        let text = |value: &str| state.redactor.text(&super::calls::hide_user_info(value));
+        let text = |value: &str| redactor.text(&super::calls::hide_user_info(value));
         let task = scope.task.map(|task| text(task.as_str()));
         let run = if task.is_some() {
             scope.run.map(|run| text(run.as_str()))
@@ -344,13 +351,11 @@ impl HistoryLayer {
             .iter()
             .chain(task.iter())
             .chain(run.iter())
-            .any(|scope| state.redactor.contains(scope))
+            .any(|scope| redactor.contains(scope))
         {
-            drop(state);
             self.write_plain_stderr("outside call omitted: scope cannot be safely redacted");
             return;
         }
-        let history = history.clone();
         let record = super::calls::CallRecord {
             at,
             call,
@@ -358,7 +363,6 @@ impl HistoryLayer {
             task,
             run,
         };
-        drop(state);
         history.record_call(record);
     }
 
@@ -553,6 +557,8 @@ struct EventVisitor {
     scope: SpanScope,
     /// Remaining structured fields of the event.
     fields: BTreeMap<String, Value>,
+    /// Byte fields of the event, by name; only call events carry them, as their captured output.
+    bytes: BTreeMap<String, Vec<u8>>,
 }
 
 impl EventVisitor {
@@ -601,6 +607,10 @@ impl Visit for EventVisitor {
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
         self.record_text(field, &format!("{value:?}"));
+    }
+
+    fn record_bytes(&mut self, field: &Field, value: &[u8]) {
+        self.bytes.insert(field.name().to_owned(), value.to_vec());
     }
 }
 
@@ -688,7 +698,7 @@ where
         event.record(&mut visitor);
         scope.merge_from(&visitor.scope);
         if event.metadata().target() == super::calls::TARGET {
-            self.dispatch_call(scope, &visitor);
+            self.dispatch_call(scope, visitor);
             return;
         }
 
