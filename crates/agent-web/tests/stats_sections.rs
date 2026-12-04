@@ -312,3 +312,71 @@ async fn sections_outside_the_days_of_the_range_are_not_ranked() -> Result<(), B
     assert!(part(&body, "stats-sections-characters")?.contains("data-series=\"Recent\" class=\"series-1\""));
     Ok(())
 }
+
+#[tokio::test]
+async fn other_is_the_folded_characters_per_run_holding_one_of_them() -> Result<(), Box<dyn Error>> {
+    let named: String = (1..=8).map(|i| section(&format!("S{i}"), 1000)).collect();
+    let runs = [
+        run("2026-12-01T10:00:00Z", named + &section("F1", 600)),
+        run("2026-12-01T11:00:00Z", section("F2", 550)),
+        run("2026-12-01T12:00:00Z", section("S1", 1000)),
+    ];
+
+    let (_, body) = get(&runs, "?days=all").await?;
+
+    let chars = part(&body, "stats-sections-characters")?;
+    assert!(chars.contains("<circle data-day=\"2026-12-01\" data-section=\"Other\" data-value=\"575\" cx="));
+    assert!(chars.contains("<td data-day=\"2026-12-01\" data-section=\"Other\" data-value=\"575\">575</td>"));
+    let tokens = part(&body, "stats-sections-tokens")?;
+    assert!(tokens.contains("<td data-day=\"2026-12-01\" data-section=\"Other\" data-value=\"144\">144</td>"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_section_keeps_its_overview_colour_when_a_filter_hides_another() -> Result<(), Box<dyn Error>> {
+    let runs = [
+        run(
+            "2026-12-01T10:00:00Z",
+            section("Lead notes", 300) + &section("Shared", 200),
+        ),
+        Run {
+            at: "2026-12-01T11:00:00Z",
+            role: Role::Member,
+            cli: CliKind::Codex,
+            prompt: section("Shared", 50),
+        },
+    ];
+
+    for query in ["?days=all", "?days=all&role=member", "?days=all&cli=codex"] {
+        let (_, body) = get(&runs, query).await?;
+
+        let overview = part(&body, "stats-sections-characters")?;
+        assert!(
+            overview.contains("data-series=\"Shared\" class=\"series-2\""),
+            "{query}: Shared is not in slot 2"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_section_that_a_filter_lifts_into_the_overview_takes_a_free_slot() -> Result<(), Box<dyn Error>> {
+    let lead: String = (1..=8).map(|i| section(&format!("A{i}"), 1000)).collect();
+    let runs = [
+        run("2026-12-01T10:00:00Z", lead),
+        Run {
+            at: "2026-12-01T11:00:00Z",
+            role: Role::Member,
+            cli: CliKind::Codex,
+            prompt: section("Member notes", 100) + &section("A3", 50),
+        },
+    ];
+
+    let (_, body) = get(&runs, "?days=all&role=member").await?;
+
+    let overview = part(&body, "stats-sections-characters")?;
+    assert!(overview.contains("data-series=\"A3\" class=\"series-3\""));
+    assert!(overview.contains("data-series=\"Member notes\" class=\"series-1\""));
+    assert_eq!(overview.matches("<g data-series=").count(), 2);
+    Ok(())
+}
