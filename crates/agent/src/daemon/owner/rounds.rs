@@ -423,6 +423,24 @@ impl From<super::OwnerError> for PublishError {
     }
 }
 
+/// Builds a [`Lead`] view from a crew `member` on `repo`.
+fn lead_from(repo: &RepoName, member: &agent_core::state::Member) -> Result<Lead, OwnerError> {
+    Ok(Lead {
+        repo: repo.clone(),
+        task: member.task().clone(),
+        agent: agent_name(member.agent())?,
+        done: matches!(
+            member.runs().last().map(agent_core::state::Run::state),
+            Some(agent_core::state::RunState::Ended {
+                end: agent_core::state::RunEnd::Reported {
+                    outcome: agent_core::status::RunOutcome::Done
+                },
+                ..
+            })
+        ),
+    })
+}
+
 /// The facts about the lead of a team that a look at its pull requests needs.
 pub(in crate::daemon::owner) struct Lead {
     /// The team's repository.
@@ -603,20 +621,7 @@ impl Owner {
         let (_, lead) = roster
             .first()
             .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
-        Ok(Lead {
-            repo: found.repo().clone(),
-            task: lead.task().clone(),
-            agent: agent_name(lead.agent())?,
-            done: matches!(
-                lead.runs().last().map(agent_core::state::Run::state),
-                Some(agent_core::state::RunState::Ended {
-                    end: agent_core::state::RunEnd::Reported {
-                        outcome: agent_core::status::RunOutcome::Done
-                    },
-                    ..
-                })
-            ),
-        })
+        lead_from(found.repo(), lead)
     }
 
     /// The publisher [`Lead`] view for `task` of `team`: any member of the team's crew.
@@ -624,9 +629,17 @@ impl Owner {
     /// # Errors
     /// [`OwnerError::LostTeam`] when `team` is not in the state, [`OwnerError::LostTask`] when `task` is not in the
     /// team's crew, or [`OwnerError::Name`] when the member's agent name is invalid.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in GREEN commit of step 1.2"))]
-    pub(in crate::daemon::owner) fn publisher_of(&self, team: &TeamId, _task: &TaskId) -> Result<Lead, OwnerError> {
-        Err(OwnerError::LostTeam { team: team.clone() })
+    pub(in crate::daemon::owner) fn publisher_of(&self, team: &TeamId, task: &TaskId) -> Result<Lead, OwnerError> {
+        let found = self
+            .parts
+            .state
+            .team(team)
+            .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
+        let (_, member) = found
+            .crew()
+            .find(task)
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        lead_from(found.repo(), member)
     }
 
     /// Git in the worktree of `task` of a team on `repo`, committing as `agent`.
