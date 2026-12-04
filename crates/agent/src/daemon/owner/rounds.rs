@@ -839,6 +839,9 @@ mod continuation_rounds_tests;
 #[path = "rounds/tests/fake_github.rs"]
 mod fake_github;
 #[cfg(test)]
+#[path = "rounds/tests/git_memo_facts.rs"]
+mod git_memo_facts_tests;
+#[cfg(test)]
 #[path = "rounds/tests/github_git_reads.rs"]
 mod github_git_reads_tests;
 #[cfg(test)]
