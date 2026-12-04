@@ -315,14 +315,11 @@ async fn carry_open_pull(
     existing: Option<&RemotePullRequest>,
 ) -> Result<BranchName, PublishError> {
     let pr_branch = existing.as_ref().map(|found| &found.head_branch);
-    // A per-item team publishes the item's own branch, which its holder has out already: no part head is made.
-    let per_item = team.is_some_and(|team| team.publication() == agent_core::config::PublicationMode::PerItem);
-    let part_branch = if !per_item
-        && ids.iter().any(|id| {
-            team.is_some_and(|team| {
-                returned_delivery(team, *id) || team.round_of(*id).is_some_and(|round| round.part().is_some())
-            })
-        }) {
+    let part_branch = if ids.iter().any(|id| {
+        team.is_some_and(|team| {
+            returned_delivery(team, *id) || team.round_of(*id).is_some_and(|round| round.part().is_some())
+        })
+    }) {
         Some(head_branch)
     } else {
         None
@@ -1209,11 +1206,7 @@ impl Owner {
         for (number, (pr, ids)) in open {
             let publisher_task = {
                 let found = self.parts.state.team(team).ok_or(PublishError::Lost)?;
-                // A pull request that no task of the crew has the branch of is not this team's to describe.
-                let Some(task) = publisher_of_pr(found, &pr) else {
-                    continue;
-                };
-                task
+                publisher_of_pr(found, &pr).ok_or(PublishError::Lost)?
             };
             let publisher = self.publisher_of(team, &publisher_task)?;
             let Some(record) = self.parts.store.load_gate_record(&publisher.task).await? else {
