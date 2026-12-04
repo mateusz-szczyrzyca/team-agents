@@ -1,9 +1,11 @@
 //! Pull requests: which items are published through which branch, and what is written on the pull request.
 //!
-//! A pull request is made of the branch of the lead of the team: the coordinator integrates the members' branches into
-//! its own and gets the gate green on it, and a solo agent's pull request is made of the branch of its item. The
-//! daemon publishes that branch when the lead's last gate result passes on a clean tree at its tip; what is decided
-//! here is which items go in which pull request, and the texts. Pushing and talking to GitHub is the owner's
+//! In the integration mode a pull request is made of the branch of the lead of the team: the coordinator integrates the
+//! members' branches into its own and gets the gate green on it, and a solo agent's pull request is made of the branch of
+//! its item. The daemon publishes that branch when the lead's last gate result passes on a clean tree at its tip. In the
+//! per-item mode (a team of several members whose repository says `publication = "per-item"`) every item is published
+//! from its own branch by its holder's task, with the holder's gate, whatever the lead does. What is decided here is which
+//! items go in which pull request, who publishes it, and the texts. Pushing and talking to GitHub is the owner's
 //! (`owner/rounds.rs`).
 
 use agent_core::config::{PublicationMode, RepoName};
@@ -70,8 +72,11 @@ pub(crate) enum PlanError {
     Branch(#[from] InvalidBranchName),
 }
 
-/// The branches of `team` that are ready to be published: the lead has finished (its task waits) and has something to
-/// publish.
+/// The branches of `team` that are ready to be published.
+///
+/// In the integration mode the lead has finished (its task waits) and has something to publish, and the lead publishes
+/// every branch. In the per-item mode (see [`plan_per_item`]) each item is looked at on its own, the lead need not wait,
+/// and the holder of an item publishes it. The rules below are those of the integration mode.
 ///
 /// - A finished item (its member waits, or its member is stopped or gone and the lead ended with `STATUS: DONE`) with
 ///   no pull request opens one. A branch has one pull request at a time: while
@@ -199,7 +204,7 @@ fn current_pull(team: &Team, assignee: &AgentName) -> Option<PrNumber> {
 ///
 /// - An item in progress whose holder has finished opens a pull request of its branch: the holder's task waits and its
 ///   last run reported `STATUS: DONE`, or the holder is stopped and the lead reported `STATUS: DONE`. A holder that is no
-///   longer in the crew has no task that can publish the branch, so its item waits.
+///   longer in the crew has no worktree: the lead, when it reported `STATUS: DONE`, publishes the item's branch.
 /// - An item that is being fixed updates its own pull request when its holder waits after the fix run.
 fn plan_per_item(team: &Team, roster: &[(Role, &Member)]) -> Vec<Publication> {
     let lead = roster.first().map(|(_, lead)| *lead);
@@ -211,6 +216,10 @@ fn plan_per_item(team: &Team, roster: &[(Role, &Member)]) -> Vec<Publication> {
         match progress.phase() {
             ItemPhase::InProgress { assignee, branch } => {
                 let Some(holder) = holder_of(roster, assignee) else {
+                    // No task of the crew has the item's branch out: the lead, when it ended DONE, publishes it.
+                    if let Some(lead) = lead.filter(|lead| reported_done(lead)) {
+                        plan.push(open_of(progress.id(), branch, lead));
+                    }
                     continue;
                 };
                 let finished = match holder.status() {
@@ -224,16 +233,7 @@ fn plan_per_item(team: &Team, roster: &[(Role, &Member)]) -> Vec<Publication> {
                     | TaskStatus::Failed => false,
                 };
                 if finished {
-                    plan.push(Publication {
-                        head_branch: branch.clone(),
-                        publisher: holder.task().clone(),
-                        publish: Publish::Open {
-                            items: vec![Joining {
-                                item: progress.id(),
-                                branch: branch.clone(),
-                            }],
-                        },
-                    });
+                    plan.push(open_of(progress.id(), branch, holder));
                 }
             }
             ItemPhase::Fixing { assignee, pr, .. } => {
@@ -256,6 +256,20 @@ fn plan_per_item(team: &Team, roster: &[(Role, &Member)]) -> Vec<Publication> {
         }
     }
     plan
+}
+
+/// The publication that opens the pull request of `item` on its own `branch`, published by the task of `publisher`.
+fn open_of(item: ItemId, branch: &BranchName, publisher: &Member) -> Publication {
+    Publication {
+        head_branch: branch.clone(),
+        publisher: publisher.task().clone(),
+        publish: Publish::Open {
+            items: vec![Joining {
+                item,
+                branch: branch.clone(),
+            }],
+        },
+    }
 }
 
 /// Whether `progress` waits in the per-item planner: a fix handover does not finish the same assignee's unrelated work
@@ -325,9 +339,12 @@ pub(super) fn returned_delivery(team: &Team, item: ItemId) -> bool {
         .any(|round| round.item() == Some(item) && round.delivery_closed_at().is_some())
 }
 
-/// Whether the pull request of `item` is made of a branch of its own that the harness creates at the lead's tip.
-pub(super) fn wants_part_head(_team: &Team, _item: ItemId) -> bool {
-    true
+/// Whether the pull request of `item` is made of a branch of its own that the harness creates at the lead's tip: the item
+/// is a split part or a delivery that was returned. A per-item team has no such branch: its item branch, or the part
+/// branch of the member, already exists and is the head.
+pub(super) fn wants_part_head(team: &Team, item: ItemId) -> bool {
+    team.publication() != PublicationMode::PerItem
+        && (returned_delivery(team, item) || team.round_of(item).is_some_and(|round| round.part().is_some()))
 }
 
 /// What is known of one branch while the items are looked at.

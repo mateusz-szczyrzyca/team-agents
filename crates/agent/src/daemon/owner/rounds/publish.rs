@@ -28,7 +28,7 @@ use crate::daemon::team::Why;
 
 use super::super::teams::Look;
 use crate::daemon::pr::{
-    Joining, Publication, Publish, plan_publications, publisher_of_pr, pull_text, returned_delivery,
+    Joining, Publication, Publish, plan_publications, publisher_of_pr, pull_text, wants_part_head,
 };
 
 use super::super::{Owner, OwnerError};
@@ -315,11 +315,7 @@ async fn carry_open_pull(
     existing: Option<&RemotePullRequest>,
 ) -> Result<BranchName, PublishError> {
     let pr_branch = existing.as_ref().map(|found| &found.head_branch);
-    let part_branch = if ids.iter().any(|id| {
-        team.is_some_and(|team| {
-            returned_delivery(team, *id) || team.round_of(*id).is_some_and(|round| round.part().is_some())
-        })
-    }) {
+    let part_branch = if ids.iter().any(|id| team.is_some_and(|team| wants_part_head(team, *id))) {
         Some(head_branch)
     } else {
         None
@@ -1206,7 +1202,11 @@ impl Owner {
         for (number, (pr, ids)) in open {
             let publisher_task = {
                 let found = self.parts.state.team(team).ok_or(PublishError::Lost)?;
-                publisher_of_pr(found, &pr).ok_or(PublishError::Lost)?
+                publisher_of_pr(found, &pr)
+            };
+            let Some(publisher_task) = publisher_task else {
+                super::merges::warn_without_publisher(team, &pr);
+                continue;
             };
             let publisher = self.publisher_of(team, &publisher_task)?;
             let Some(record) = self.parts.store.load_gate_record(&publisher.task).await? else {
