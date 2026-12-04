@@ -721,6 +721,8 @@ impl Owner {
             .iter()
             .any(|publication| matches!(publication.publish, Publish::Open { .. }))
         {
+            // No branch of the team points at a logged tip any more.
+            self.logged_tip_folds.retain(|(team, _)| team != team_id);
             return Ok(plan);
         }
         let Some(team) = self.parts.state.team(team_id) else {
