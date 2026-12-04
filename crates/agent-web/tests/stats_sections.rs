@@ -213,3 +213,15 @@ async fn role_and_cli_filters_apply_to_the_sections() -> Result<(), Box<dyn Erro
     assert!(!claude.contains("Member notes"));
     Ok(())
 }
+
+#[tokio::test]
+async fn an_overview_with_one_section_names_it_in_its_title_without_a_legend() -> Result<(), Box<dyn Error>> {
+    let runs = [run("2026-12-01T10:00:00Z", section("The plan of steps", 1000))];
+
+    let (_, body) = get(&runs, "?days=all").await?;
+
+    let overview = part(&body, "stats-sections-characters")?;
+    assert!(overview.contains("Average size of the largest sections — characters: The plan of steps</h2>"));
+    assert!(!overview.contains("stats-legend"));
+    Ok(())
+}
