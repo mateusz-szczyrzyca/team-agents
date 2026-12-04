@@ -804,3 +804,48 @@ async fn a_stopped_last_run_with_a_passing_gate_at_the_tip_is_still_cut() {
         })
     );
 }
+
+#[tokio::test]
+async fn starting_the_wake_run_of_a_done_member_with_a_passing_gate_exempts_it() {
+    use agent_core::status::{RunOutcome, TaskStatus};
+
+    let mut state = ended_member_round(
+        10 * 60,
+        RunEnd::Reported {
+            outcome: RunOutcome::Done,
+        },
+    );
+    assert_eq!(state.find_task(&task(2)).unwrap().member.status(), TaskStatus::Queued);
+    let daemon = Daemon::new(&state, None);
+    daemon.configure(LIMIT);
+    std::fs::create_dir_all(daemon.home.task_dir(&task(2))).unwrap();
+    let head = worktree_head(&daemon);
+    write_gate(&daemon, &passed_record(&daemon, head));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    owner.start_queued().await.unwrap();
+
+    assert!(owner.done_exempt.contains(&task(2)), "start() decides the exemption");
+}
+
+#[tokio::test]
+async fn the_end_of_the_run_takes_a_done_task_out_of_the_exempt_set() {
+    use agent_core::status::RunOutcome;
+
+    let (_daemon, mut owner, _sinks) = done_member_owner(
+        RunEnd::Reported {
+            outcome: RunOutcome::Done,
+        },
+        Gate::AtHead,
+    )
+    .await;
+    owner.time_done_run(&task(2), &[round()]).await;
+    assert!(owner.done_exempt.contains(&task(2)));
+    let at = agent_core::state::Timestamp::now(&owner.parts.clock).unwrap();
+
+    owner
+        .end_run(&task(2), &team_id(0), at, RunEnd::Stopped, false, None, &mut Vec::new())
+        .unwrap();
+
+    assert!(!owner.done_exempt.contains(&task(2)), "the run is over");
+}
