@@ -563,6 +563,38 @@ impl Reader {
         read_round(&snapshot, round)
     }
 
+    /// When the round `round` was closed, or `None` while it is open: the time of its last `round_closed` record.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the history cannot be read or the stored time does not parse.
+    pub fn round_closed_at(&self, round: &RoundId) -> Result<Option<Timestamp>, ReadError> {
+        let snapshot = self.snapshot("history_records")?;
+        read_round_closed(&snapshot, round)
+    }
+
+    /// The rows of `outside_calls` that `query` asks for, in id order.
+    ///
+    /// # Errors
+    /// [`ReadError`] if the query fails or a stored value does not parse as its type.
+    pub fn outside_calls(&self, query: &super::calls::CallQuery) -> Result<Vec<super::calls::CallRow>, ReadError> {
+        let snapshot = self.snapshot("outside_calls")?;
+        super::calls::read_rows(&snapshot, query)
+    }
+
+    /// The rows of `outside_calls` that `query` asks for whose task is one of `tasks`, in the order of its window. No
+    /// task in `tasks` matches no row. The query's own task filter applies as well.
+    ///
+    /// # Errors
+    /// [`ReadError`].
+    pub fn outside_calls_of_tasks(
+        &self,
+        tasks: &[TaskId],
+        query: &super::calls::CallQuery,
+    ) -> Result<Vec<super::calls::CallRow>, ReadError> {
+        let snapshot = self.snapshot("outside_calls")?;
+        super::calls::read_rows_of_tasks(&snapshot, query, tasks)
+    }
+
     /// The runs of `team`, oldest first.
     ///
     /// # Errors
@@ -1283,6 +1315,24 @@ fn read_plan(snapshot: &Transaction<'_>, team: &TeamId) -> Result<Vec<PlanEntry>
         });
     }
     Ok(plan)
+}
+
+/// The time of the last `round_closed` record of `round`, `None` when there is none.
+///
+/// # Errors
+/// [`ReadError`] when the query fails or the stored time does not parse.
+fn read_round_closed(snapshot: &Transaction<'_>, round: &RoundId) -> Result<Option<Timestamp>, ReadError> {
+    let here = Row_::of("history_records", round.as_str());
+    let at = snapshot
+        .query_row(
+            "SELECT at FROM history_records WHERE kind = 'round_closed' AND json_extract(payload, '$.round') = ?1 \
+             ORDER BY sequence DESC LIMIT 1",
+            params![round.as_str()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(query("history_records"))?;
+    at.map(|text| here.value("at", text.parse::<Timestamp>())).transpose()
 }
 
 fn read_round(snapshot: &Transaction<'_>, round: &RoundId) -> Result<Option<Stored<RoundOpening>>, ReadError> {

@@ -362,6 +362,7 @@ agent gate [task]                     runs the repository's gate for a task and 
 agent log [--round R | --team T]      the story of a round or a team from the history, or the daemon's log rows
           [--task|--run|--agent|--level|--event|--since|--until|--grep|-n|-f] [--json] [--utc]
 agent log --reminders [--days N]      how often each agent was reminded and how it followed
+agent log --calls [--task|--run|--since|--until|-n|-f] [--json] [--utc]   the git, agentbus and GitHub calls of the daemon
 agent log --stats                     the size and the tables of the history
 agent debug --team T | --round R | --task K   a diagnostic bundle with a summary that names what is wrong
 ```
@@ -1183,6 +1184,15 @@ ordering and exit codes. `agent log` reads a history of an older schema without 
 when it opens it for writing. Worker tasks are shown like member tasks: `agent log --task task-…-e8j7`
 prints the runs and steps of a pool worker.
 
+`agent log --calls` prints the calls the daemon made to `git`, to `agentbus` and to the GitHub API, from the `outside_calls` table, oldest first, the newest `-n` (100 by default). A call is one line: its time, tool, operation, task, exit code or HTTP status (`-` without one), outcome, duration and arguments. A call that did not succeed adds the first line of its output, indented:
+
+```text
+2026-11-15 00:01:00  git  ls-tree  task-20261111-193001-a1b2  128  failed  5 ms  ls-tree abc123
+    fatal: bad object
+```
+
+`--json` prints each row whole, with its output and the full length of each output. `--round R --show calls` prints the calls of the round's tasks, from the round's opening to the round's close (`round_closed`); a round still open has no end. The outputs are cut to `[log] call_output_bytes` and redacted, as the history stores them; a GitHub call has the method and path as arguments, the response body as its output and the request body as its error output. `agent debug --task` adds `calls.jsonl`, the newest 500 calls of the task, and says their number in the first line of its facts (`facts.txt`) and in `SUMMARY.md`.
+
 Bare `agent log` prints the newest `100` daemon log rows. Use `--show log` with a round or team to
 select rows instead of its story, or add a row filter: `--task`, `--run`, `--agent`, `--level`, `--event`,
 `--since`, `--until`, `--grep`, `-n` or `-f`. Filters intersect; `--json` emits one log row per line in this mode. Combining
@@ -1218,7 +1228,7 @@ claude-1  sonnet-5-5  3       1        2         9 min   1
 
 Use `--grep TEXT` for literal FTS5 search, `-f` to follow new rows across daemon restarts, and `--stats` for database
 size, table counts and the oldest timestamp. A scoped `--show` selects `tasks`, `agents`, `worktrees`, `runs`, `prompts`,
-`changes`, `reviews`, `log` or `usage`. `[history] keep_days` removes expired closed rounds and their gate output;
+`changes`, `reviews`, `calls`, `log` or `usage`. `[history] keep_days` removes expired closed rounds and their gate output;
 `[log] keep_days` removes old rows of no round. Both default to `0` (keep all), and open rounds always stay.
 
 The daemon records its git calls and agentbus subcommands in `history.db`'s `outside_calls` table at every log
