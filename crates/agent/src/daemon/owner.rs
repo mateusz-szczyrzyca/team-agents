@@ -776,10 +776,9 @@ pub(super) struct Owner {
     /// which hands the task over. Not kept over a restart of the daemon: the next look cuts the resumed run again.
     overdue_cuts: HashMap<TaskId, round_limit::OverdueCut>,
     /// The member tasks whose newest ended run reported DONE with a gate that passed at the worktree's tip, from the
-    /// start of the run that follows until it ends: [`round_limit::Owner::time_done_run`] fills the set in
-    /// [`Owner::start`], so that `[limits] round_minutes` does not cut a run that begins while the member waits for its
-    /// lead with its pull request in review. Not kept over a restart of the daemon: the run that resumes after one is
-    /// timed again.
+    /// start of the run that follows until it ends: [`Owner::time_done_run`] fills the set in [`Owner::start`], so that
+    /// `[limits] round_minutes` does not cut a run that begins while the member waits for its lead with its pull request
+    /// in review. Not kept over a restart of the daemon: the run that resumes after one is timed again.
     done_exempt: HashSet<TaskId>,
     /// The file of the machine's test lock (`TEST_LOCK_FILE`, read when the daemon starts); a test run started in a
     /// task's worktree holds its run from being cut.
