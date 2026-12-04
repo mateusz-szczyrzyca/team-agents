@@ -573,12 +573,7 @@ impl Owner {
 
     /// Folds [`Publish::Open`] publications whose branches share the same tip into one, preferring the team branch when
     /// there is one. Drops an [`Publish::Open`] whose tip is the head commit of a branch of an open PR of the team.
-    async fn fold_same_tip(
-        &mut self,
-        team_id: &TeamId,
-        lead: &Lead,
-        plan: Vec<Publication>,
-    ) -> Vec<Publication> {
+    async fn fold_same_tip(&mut self, team_id: &TeamId, lead: &Lead, plan: Vec<Publication>) -> Vec<Publication> {
         let team_branch = self.team_branch(team_id, lead);
         let Ok(git) = self.worktree_git(&lead.repo, &lead.task, &lead.agent) else {
             return plan;
@@ -624,15 +619,13 @@ impl Owner {
         tips: &[Option<CommitId>],
         open: &mut [(usize, Publication)],
     ) -> std::collections::BTreeSet<usize> {
-        let mut tip_to_indices: std::collections::BTreeMap<&CommitId, Vec<usize>> =
-            std::collections::BTreeMap::new();
+        let mut tip_to_indices: std::collections::BTreeMap<&CommitId, Vec<usize>> = std::collections::BTreeMap::new();
         for (idx, tip) in tips.iter().enumerate() {
             if let Some(tip) = tip {
                 tip_to_indices.entry(tip).or_default().push(idx);
             }
         }
-        let mut folded_indices: std::collections::BTreeSet<usize> =
-            std::collections::BTreeSet::new();
+        let mut folded_indices: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
         for indices in tip_to_indices.values() {
             if indices.len() < 2 {
                 continue;
@@ -706,12 +699,10 @@ impl Owner {
         };
         for item in team.items() {
             let pr_branch = match item.phase() {
-                ItemPhase::InReview { pr, .. }
-                | ItemPhase::Approved { pr, .. }
-                | ItemPhase::Fixing { pr, .. } => pr.branch.clone(),
-                ItemPhase::Pending
-                | ItemPhase::InProgress { .. }
-                | ItemPhase::Done { .. } => continue,
+                ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } | ItemPhase::Fixing { pr, .. } => {
+                    pr.branch.clone()
+                }
+                ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Done { .. } => continue,
             };
             let Some(pr_tip) = git.branch_tip(&pr_branch).await.ok().flatten() else {
                 continue;
@@ -743,8 +734,7 @@ impl Owner {
         folded: &std::collections::BTreeSet<usize>,
     ) -> Vec<Publication> {
         let kept_count = kept.len();
-        let mut result: Vec<Publication> =
-            Vec::with_capacity(kept_count + open.len() - folded.len());
+        let mut result: Vec<Publication> = Vec::with_capacity(kept_count + open.len() - folded.len());
         result.extend(kept);
         for (plan_index, publication) in open {
             if !folded.contains(&(plan_index - kept_count)) {
