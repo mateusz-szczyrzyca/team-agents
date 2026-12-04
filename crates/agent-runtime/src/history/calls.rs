@@ -196,9 +196,7 @@ pub(crate) fn record(
         operation: attempt.operation,
         args: attempt.args,
         dir: attempt.dir,
-        duration_ms: u64::try_from(duration.as_millis())
-            .unwrap_or(u64::MAX)
-            .min(i64::MAX.unsigned_abs()),
+        duration_ms: duration_ms(duration),
         code,
         outcome,
         stdout: Vec::new(),
@@ -206,10 +204,23 @@ pub(crate) fn record(
         stderr: Vec::new(),
         stderr_bytes: total(stderr),
     };
-    match serde_json::to_string(&call) {
-        // The streams travel whole: the layer redacts them before it cuts them to the kept prefix, so a secret that
-        // straddles the kept length cannot leave a partial value behind.
-        Ok(json) => dispatch(&json, &stdout.bytes, &stderr.bytes),
+    // The streams travel whole: the layer redacts them before it cuts them to the kept prefix, so a secret that
+    // straddles the kept length cannot leave a partial value behind.
+    emit(&call, &stdout.bytes, &stderr.bytes);
+}
+
+/// Milliseconds of `duration` for a row, saturating at SQLite's signed bound.
+fn duration_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis())
+        .unwrap_or(u64::MAX)
+        .min(i64::MAX.unsigned_abs())
+}
+
+/// Emits the event of one finished call: its metadata as JSON, and its two outputs as byte fields of the same event.
+/// `call` carries no output bytes; its `*_bytes` are the full lengths the caller measured.
+fn emit(call: &Call, stdout: &[u8], stderr: &[u8]) {
+    match serde_json::to_string(call) {
+        Ok(json) => dispatch(&json, stdout, stderr),
         Err(error) => tracing::warn!(%error, "cannot encode outside call"),
     }
 }
@@ -240,9 +251,7 @@ pub(crate) fn record_http(attempt: HttpAttempt<'_>) {
         operation: attempt.operation,
         args: attempt.args,
         dir: None,
-        duration_ms: u64::try_from(attempt.duration.as_millis())
-            .unwrap_or(u64::MAX)
-            .min(i64::MAX.unsigned_abs()),
+        duration_ms: duration_ms(attempt.duration),
         code: attempt.code,
         outcome: attempt.outcome,
         stdout: Vec::new(),
@@ -250,10 +259,7 @@ pub(crate) fn record_http(attempt: HttpAttempt<'_>) {
         stderr: Vec::new(),
         stderr_bytes: u64::try_from(attempt.stderr.len()).unwrap_or(u64::MAX),
     };
-    match serde_json::to_string(&call) {
-        Ok(json) => dispatch(&json, attempt.stdout, attempt.stderr),
-        Err(error) => tracing::warn!(%error, "cannot encode outside call"),
-    }
+    emit(&call, attempt.stdout, attempt.stderr);
 }
 
 /// Emits the call event once, with its JSON and both outputs as byte fields in the same event.
