@@ -1134,11 +1134,21 @@ impl Owner {
     async fn resumed_stopped_members(&self, team: &Team) -> Result<BTreeSet<TaskId>, OwnerError> {
         let mut resumed = BTreeSet::new();
         for (role, member) in team.crew().roster() {
-            if matches!(role, Role::Member | Role::Solo)
-                && member.status() == TaskStatus::Stopped
-                && self.outside_round_notice_claimed(member.task()).await?
-            {
-                resumed.insert(member.task().clone());
+            if !matches!(role, Role::Member | Role::Solo) || member.status() != TaskStatus::Stopped {
+                continue;
+            }
+            // One unreadable record must not fail every look of the team: that member is not resumed.
+            match self.outside_round_notice_claimed(member.task()).await {
+                Ok(true) => {
+                    resumed.insert(member.task().clone());
+                }
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    event = LogEvent::RunOutsideRound.as_str(),
+                    task = %member.task(),
+                    error = %agent_runtime::process::error_chain(&error),
+                    "the outside-round notice of a stopped member cannot be read: it is not resumed"
+                ),
             }
         }
         Ok(resumed)
