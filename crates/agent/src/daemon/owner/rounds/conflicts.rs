@@ -454,7 +454,7 @@ impl Owner {
             items,
             ..
         } = pass;
-        let publication = conflict_publication(&pr.branch, &items);
+        let publication = conflict_publication(&pr.branch, lead.task.clone(), &items);
         let site = Site {
             pulls,
             lead: &lead,
@@ -1201,9 +1201,10 @@ impl Owner {
 }
 
 /// The publication configuration for a conflict pass on `branch` covering `items`.
-fn conflict_publication(branch: &agent_core::ids::BranchName, items: &[ItemId]) -> Publication {
+fn conflict_publication(branch: &agent_core::ids::BranchName, publisher: TaskId, items: &[ItemId]) -> Publication {
     Publication {
         head_branch: branch.clone(),
+        publisher,
         publish: Publish::Open {
             items: items
                 .iter()

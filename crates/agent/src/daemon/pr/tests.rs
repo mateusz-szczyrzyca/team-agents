@@ -12,7 +12,9 @@ use agent_core::state::{
 use agent_core::status::TaskStatus;
 use agent_runtime::autopilot_prompts::AutopilotPrompts;
 
-use super::{Joining, MAX_TITLE_CHARS, Publication, Publish, PullTextError, plan_publications, pull_text};
+use super::{
+    Joining, MAX_TITLE_CHARS, Publication, Publish, PullTextError, plan_publications, publisher_of_pr, pull_text,
+};
 use crate::fixtures::{LIST, at, investigator, member, normal, repo, task, team_id};
 
 /// Two features that do not wait for each other, with one item each.
@@ -157,6 +159,7 @@ fn a_solo_agent_that_waits_with_its_item_in_progress_publishes_the_branch_of_the
         plan,
         [Publication {
             head_branch: branch("agents/claude-1/task-1-1.1"),
+            publisher: task(1),
             publish: Publish::Open {
                 items: vec![joining("1.1", "agents/claude-1/task-1-1.1")]
             },
@@ -186,6 +189,7 @@ fn a_team_publishes_the_branch_of_its_coordinator_for_the_item_of_a_member_that_
         plan,
         [Publication {
             head_branch: branch(&format!("agents/inv-opus/{}", task(1))),
+            publisher: task(1),
             publish: Publish::Open {
                 items: vec![joining("1.1", "agents/claude-1/task-2-1.1")]
             },
@@ -228,6 +232,7 @@ fn two_finished_members_go_in_one_pull_request_of_the_coordinators_branch() {
         plan,
         [Publication {
             head_branch: branch(&format!("agents/inv-opus/{}", task(1))),
+            publisher: task(1),
             publish: Publish::Open {
                 items: vec![
                     joining("1.1", "agents/claude-1/task-2-1.1"),
@@ -270,6 +275,7 @@ fn a_fix_pass_that_is_over_updates_the_pull_request_and_the_finished_items_join_
         plan,
         [Publication {
             head_branch: branch(&head),
+            publisher: task(1),
             publish: Publish::Update {
                 pr: pr(7, &head),
                 fixing: vec![item("1.1")],
@@ -306,6 +312,7 @@ fn a_solo_agent_with_its_first_item_in_review_publishes_the_branch_of_its_second
         plan,
         [Publication {
             head_branch: branch("agents/claude-1/task-1-2.1"),
+            publisher: task(1),
             publish: Publish::Open {
                 items: vec![joining("2.1", "agents/claude-1/task-1-2.1")]
             },
@@ -510,6 +517,7 @@ fn delivery_waiter_never_joins_publication_or_the_owning_prs_fix_pass() {
         plan_publications(&team).unwrap(),
         vec![Publication {
             head_branch: branch("actual-pr"),
+            publisher: task(1),
             publish: Publish::Update {
                 pr: owning,
                 fixing: vec![item("1.1")],
@@ -569,6 +577,7 @@ fn a_returned_delivery_publishes_independently_of_the_closed_prs_occupied_branch
         plan_publications(&team).unwrap(),
         vec![Publication {
             head_branch: branch(&format!("{integration}-2.1-{fresh}")),
+            publisher: task(1),
             publish: Publish::Open {
                 items: vec![joining("2.1", "returned-work")]
             }
@@ -618,6 +627,7 @@ fn reports_done(team: &mut Team, n: u32) {
 fn first_item_of_the_coordinator() -> Vec<Publication> {
     vec![Publication {
         head_branch: branch(&format!("agents/inv-opus/{}", task(1))),
+        publisher: task(1),
         publish: Publish::Open {
             items: vec![joining("1.1", "agents/claude-1/task-2-1.1")],
         },
@@ -707,6 +717,7 @@ fn the_coordinators_own_item_publishes_the_branch_of_the_item() {
         plan_publications(&team).unwrap(),
         [Publication {
             head_branch: branch(&own),
+            publisher: task(1),
             publish: Publish::Open {
                 items: vec![joining("3.1", &own)]
             },
@@ -743,6 +754,7 @@ fn a_selected_fix_defers_the_same_leads_unrelated_item_until_back_in_review() {
         plan_publications(&team).unwrap(),
         [Publication {
             head_branch: branch(fixed),
+            publisher: task(1),
             publish: Publish::Update {
                 pr: pr(7, fixed),
                 fixing: vec![item("1.1")],
@@ -756,9 +768,41 @@ fn a_selected_fix_defers_the_same_leads_unrelated_item_until_back_in_review() {
         plan_publications(&team).unwrap(),
         [Publication {
             head_branch: branch(other),
+            publisher: task(1),
             publish: Publish::Open {
                 items: vec![joining("2.1", other)],
             },
         }]
+    );
+}
+
+#[test]
+fn integration_team_publication_publisher_is_coordinator_task() {
+    let mut team = led(LIST);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    waits(&mut team, 1);
+    waits(&mut team, 2);
+
+    let plan = plan_publications(&team).unwrap();
+
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].publisher, task(1));
+    let head = format!("agents/inv-opus/{}", task(1));
+    assert_eq!(publisher_of_pr(&team, &pr(7, &head)), Some(task(1)));
+}
+
+#[test]
+fn solo_team_publication_publisher_is_solo_task() {
+    let mut team = solo(LIST);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-1-1.1");
+    waits(&mut team, 1);
+
+    let plan = plan_publications(&team).unwrap();
+
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].publisher, task(1));
+    assert_eq!(
+        publisher_of_pr(&team, &pr(7, "agents/claude-1/task-1-1.1")),
+        Some(task(1))
     );
 }
