@@ -29,6 +29,104 @@ fn with_opencode_investigators(rig: &Rig, names: &[&str]) {
     std::fs::write(path, config).unwrap();
 }
 
+/// Keeps a review round open after replacing the reviewer whose first run failed.
+async fn replaced_failed_reviewer() -> (Rig, TaskId) {
+    use super::fake_github::MergeAnswer;
+    use agent_core::state::{RunEnd, RunState};
+    use agent_core::status::RunOutcome;
+
+    let fails_first = "fail-first-tool:VERDICT: APPROVE\\nSUMMARY: fine";
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", fails_first),
+            investigator("inv-r2", fails_first),
+            investigator("inv-r3", fails_first),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.github.answer_merges(MergeAnswer::Refuse(405));
+    rig.start().await;
+    let (team, _) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let state = rig
+        .item_where("1.1", "approved", |phase| matches!(phase, ItemPhase::Approved { .. }))
+        .await;
+    let failed = state
+        .team(&team)
+        .unwrap()
+        .reviewers()
+        .iter()
+        .find(|member| {
+            matches!(
+                member.runs().last().map(|run| run.state()),
+                Some(RunState::Ended {
+                    end: RunEnd::Reported {
+                        outcome: RunOutcome::Failed
+                    },
+                    ..
+                })
+            )
+        })
+        .unwrap()
+        .task()
+        .clone();
+    (rig, failed)
+}
+
+#[tokio::test]
+async fn a_failed_replaced_reviewer_stays_failed_without_an_automatic_run() {
+    let (mut rig, failed) = replaced_failed_reviewer().await;
+    assert_eq!(
+        rig.state().find_task(&failed).unwrap().member.status(),
+        TaskStatus::Failed
+    );
+    assert_eq!(rig.runs(&failed), 1);
+    looked_again(&rig).await;
+    assert_eq!(
+        rig.state().find_task(&failed).unwrap().member.status(),
+        TaskStatus::Failed
+    );
+    assert_eq!(rig.runs(&failed), 1);
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_explicit_task_resume_starts_one_run_of_a_replaced_reviewer() {
+    use agent_core::protocol::{ControlRequest, Target};
+
+    let (mut rig, failed) = replaced_failed_reviewer().await;
+    assert_eq!(rig.runs(&failed), 1);
+    let reply = crate::client::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Resume(ControlRequest {
+                target: Target::Task(failed.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { tasks } if tasks == vec![failed.clone()]));
+    let state = rig
+        .state_where(
+            "the resumed reviewer finishes or is refused by the start guard",
+            |state| {
+                state
+                    .find_task(&failed)
+                    .is_some_and(|found| matches!(found.member.status(), TaskStatus::Waiting | TaskStatus::Stopped))
+            },
+        )
+        .await;
+    assert_eq!(state.find_task(&failed).unwrap().member.status(), TaskStatus::Waiting);
+    assert_eq!(rig.runs(&failed), 2);
+    looked_again(&rig).await;
+    assert_eq!(rig.runs(&failed), 2);
+    rig.stop().await.unwrap();
+}
+
 /// Extends reviewer patience and quota pause so the refusal rule triggers replacement while paused.
 fn slow_patience_and_long_quota_pause(rig: &Rig) {
     let path = rig.home.config_file();
