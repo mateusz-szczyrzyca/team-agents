@@ -43,3 +43,12 @@ fn insert_of_a_held_key_replaces_its_value() {
 
     assert_eq!(memo.get(&1), Some("z"));
 }
+
+#[test]
+fn a_memo_of_capacity_zero_holds_nothing() {
+    let memo = Memo::new(0);
+
+    memo.insert(1, "a");
+
+    assert_eq!(memo.get(&1), None);
+}
