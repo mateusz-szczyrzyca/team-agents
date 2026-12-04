@@ -628,10 +628,10 @@ fn passed_record(daemon: &Daemon, head: CommitId) -> GateRecord {
 }
 
 /// Writes `record` as the gate record of the member, task 2.
-fn write_gate(daemon: &Daemon, record: GateRecord) {
+fn write_gate(daemon: &Daemon, record: &GateRecord) {
     let file = daemon.home.gate_record_file(&task(2));
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(file, serde_json::to_vec(&record).unwrap()).unwrap();
+    std::fs::write(file, serde_json::to_vec(record).unwrap()).unwrap();
 }
 
 /// The owner of a home whose member, task 2, ended its first run with `end` at 10 min, whose next run a bus message
@@ -647,8 +647,8 @@ async fn done_member_owner(end: RunEnd, gate: Gate) -> (Daemon, Owner, Sinks) {
     let head = worktree_head(&daemon);
     match gate {
         Gate::None => {}
-        Gate::AtHead => write_gate(&daemon, passed_record(&daemon, head)),
-        Gate::Elsewhere => write_gate(&daemon, passed_record(&daemon, OTHER_HEAD.parse().unwrap())),
+        Gate::AtHead => write_gate(&daemon, &passed_record(&daemon, head)),
+        Gate::Elsewhere => write_gate(&daemon, &passed_record(&daemon, OTHER_HEAD.parse().unwrap())),
     }
     daemon.clock.advance(time::Duration::minutes(150));
     let (owner, sinks) = daemon.bare_owner().await;
