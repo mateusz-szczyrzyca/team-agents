@@ -775,6 +775,8 @@ pub(super) struct Owner {
     /// The cuts of the runs whose round went on past `[limits] round_minutes`: kept from the cut until the run has ended,
     /// which hands the task over. Not kept over a restart of the daemon: the next look cuts the resumed run again.
     overdue_cuts: HashMap<TaskId, round_limit::OverdueCut>,
+    /// Member-wait notices already logged for each lead and item; rearmed when that lead's next run starts.
+    waits_told: HashSet<(TaskId, agent_core::ids::ItemId)>,
     /// The file of the machine's test lock (`TEST_LOCK_FILE`, read when the daemon starts); a test run started in a
     /// task's worktree holds its run from being cut.
     test_lock_file: PathBuf,
@@ -944,6 +946,7 @@ impl Owner {
             commit_reminded: HashMap::new(),
             commit_cuts: HashMap::new(),
             overdue_cuts: HashMap::new(),
+            waits_told: HashSet::new(),
             commit_cut: HashSet::new(),
             test_lock_file: std::env::var_os("TEST_LOCK_FILE")
                 .map_or_else(|| PathBuf::from(test_lock::DEFAULT_LOCK_FILE), PathBuf::from),
@@ -1540,6 +1543,7 @@ impl Owner {
         // An order of a cut that did not end its run in the daemon's own stop is not for this run.
         self.commit_cuts.remove(&task);
         self.overdue_cuts.remove(&task);
+        self.waits_told.retain(|(lead, _)| lead != &task);
         // What a wake-up noted is for the run it starts, and for no other.
         let woke = self
             .wake_notes
