@@ -519,7 +519,10 @@ pub(super) fn plot(days: &[Date], data: Data<'_>, spec: &Spec<'_>) -> Result<Mar
     }
     h.raw("<line class=\"stats-crosshair\" hidden y1=\"20\" y2=\"230\"></line></svg><div class=\"stats-tooltip\" role=\"status\" hidden></div></div>");
     if spec.series.is_empty() {
-        h.raw("<p>No runs in this range.</p>");
+        h.raw(match spec.place {
+            Place::FirstCall => "<p>No run in this range has a reported value.</p>",
+            Place::Roles | Place::Overview | Place::Card => "<p>No runs in this range.</p>",
+        });
     }
     table(&mut h, days, data, spec);
     h.raw("</section>");
