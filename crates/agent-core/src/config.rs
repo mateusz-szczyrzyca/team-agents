@@ -342,6 +342,9 @@ pub struct RepoConfig {
     /// The directories whose version a round that changes their code must raise by one minor: the key `versioned_dirs`
     /// of `[repos.NAME.checks]`, a list of glob patterns; empty (the default) switches the rule off.
     pub versioned_dirs: PathPatterns,
+    /// How the items of a team of this repository are published: the key `publication` of `[repos.NAME]`, `"integration"`
+    /// by default. A team keeps the mode it was created with.
+    pub publication: PublicationMode,
 }
 
 /// What `[repos.NAME]` says in the file: [`RepoConfig`] before the switch of the table `checks` is told apart from its
@@ -359,6 +362,9 @@ struct RawRepoConfig {
     /// See [`RepoConfig::checks`].
     #[serde(default)]
     checks: Option<RawChecks>,
+    /// See [`RepoConfig::publication`].
+    #[serde(default)]
+    publication: PublicationMode,
 }
 
 /// `[repos.NAME.checks]` as the file has it: the three lists of [`Checks`] and the switch of the early refusal.
@@ -415,8 +421,22 @@ impl From<RawRepoConfig> for RepoConfig {
             }),
             commit_guard,
             versioned_dirs,
+            // RED stub: the key is read but not yet applied.
+            publication: PublicationMode::Integration,
         }
     }
+}
+
+/// How the items of a team are published: through the lead's integration branch, or each item on its own branch and pull
+/// request. In the file it is the string `"integration"` or `"per-item"`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PublicationMode {
+    /// Every item is published from the lead's integration branch, in one pull request (the default).
+    #[default]
+    Integration,
+    /// Every item is published from its holder's own branch, as a pull request of its own.
+    PerItem,
 }
 
 /// Whether the hook of an agent's runs refuses a commit that takes lines out of a test a `RED:` commit froze, outside a
