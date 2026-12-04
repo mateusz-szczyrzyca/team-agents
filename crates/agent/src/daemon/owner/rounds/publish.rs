@@ -536,6 +536,12 @@ impl Owner {
                         .await?;
                 }
                 Ok(Attempt::Uncommitted { tip, reason }) => {
+                    // Only a lead that is really sent back may answer again: one held for the human has no run to read it.
+                    if self.parts.state.escalations().sent_back(&lead.task) < GATE_SEND_BACKS
+                        && let Publish::Update { fixing, .. } = &publication.publish
+                    {
+                        self.reopen_fix_answers(team_id, fixing);
+                    }
                     let back = Back {
                         count: Count::Told,
                         prompt: AutopilotPrompt::ReviewFixNoCommit,
@@ -562,6 +568,23 @@ impl Owner {
             }
         }
         Ok(())
+    }
+
+    /// Lets the lead, which is sent back because its answer FIXED has no commit, answer the fix pass of `fixing` again: the
+    /// answer of that pass is read once more, so that the lead can explain the finding instead of committing a fix.
+    fn reopen_fix_answers(&mut self, team_id: &TeamId, fixing: &[ItemId]) {
+        let Some(mut team) = self.parts.state.team_mut(team_id) else {
+            return;
+        };
+        for id in fixing {
+            if let Some(mut progress) = team.item_mut(*id)
+                && let Some(disputes) = progress
+                    .findings_mut()
+                    .and_then(agent_core::state::Findings::disputes_mut)
+            {
+                disputes.answered_pass = 0;
+            }
+        }
     }
 
     /// Finds the rounds whose items this publication carries.
