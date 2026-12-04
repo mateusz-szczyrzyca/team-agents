@@ -70,6 +70,17 @@ pub(super) fn print(
     }
 }
 
+/// The rows of `query` after `cursor`, at most `page` of them, oldest first, and the cursor moved past them.
+/// Stub of the red step: it returns nothing.
+pub(super) fn next_page(
+    _reader: &Reader,
+    _query: &CallQuery,
+    _cursor: &mut i64,
+    _page: u32,
+) -> Result<Vec<CallRow>, LogError> {
+    Ok(Vec::new())
+}
+
 /// The id of the newest row of the history, or zero when it has none.
 ///
 /// # Errors

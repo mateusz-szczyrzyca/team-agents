@@ -7,7 +7,9 @@ use std::process::ExitCode;
 use agent_core::history::MaxTextBytes;
 use agent_core::local_time::Zone;
 use agent_runtime::history::HistoryDb;
+use agent_runtime::history::{CallQuery, CallRow, CallWindow, Reader};
 
+use super::{newest_id, next_page};
 use crate::{Environment, run_in};
 
 /// The task the test rows belong to.
@@ -222,4 +224,82 @@ fn log_calls_conflicts_with_round() {
     assert_eq!(status, ExitCode::from(2));
     assert_eq!(out, "");
     assert!(err.contains("--round"), "{err}");
+}
+
+/// One call of [`TASK`] named `operation`, recorded at the same time as every other test row.
+fn call_of(task: &'static str, operation: &'static str) -> Call<'static> {
+    Call {
+        at: "2026-11-15T00:00:00Z",
+        tool: "git",
+        operation,
+        args: r#"["fetch"]"#,
+        task: Some(task),
+        code: Some(0),
+        outcome: "ok",
+        stdout: "",
+        stderr: "",
+    }
+}
+
+/// The query of the rows of [`TASK`], with every row of the window.
+fn task_query() -> CallQuery {
+    CallQuery {
+        task: Some(TASK.parse().unwrap()),
+        run: None,
+        since: None,
+        until: None,
+        window: CallWindow::All,
+    }
+}
+
+/// The operations of `rows`, in their order.
+fn operations(rows: &[CallRow]) -> Vec<String> {
+    rows.iter().map(|row| row.operation.clone()).collect()
+}
+
+#[test]
+fn next_page_reads_the_rows_after_the_cursor_in_pages() {
+    let (_dir, path) = history();
+    insert(&path, &[call_of(TASK, "a"), call_of(TASK, "b"), call_of(TASK, "c")]);
+    let reader = Reader::open(&path).unwrap();
+    let query = task_query();
+    let mut cursor = 0;
+    let first = next_page(&reader, &query, &mut cursor, 2).unwrap();
+    assert_eq!((operations(&first), cursor), (vec!["a".to_owned(), "b".to_owned()], 2));
+    let second = next_page(&reader, &query, &mut cursor, 2).unwrap();
+    assert_eq!((operations(&second), cursor), (vec!["c".to_owned()], 3));
+    let third = next_page(&reader, &query, &mut cursor, 2).unwrap();
+    assert_eq!((operations(&third), cursor), (Vec::<String>::new(), 3));
+}
+
+#[test]
+fn follow_prints_only_the_rows_recorded_after_the_first_read() {
+    let (_dir, path) = history();
+    insert(&path, &[call_of(TASK, "old")]);
+    let reader = Reader::open(&path).unwrap();
+    let query = task_query();
+    let mut cursor = 0;
+    let initial = next_page(&reader, &query, &mut cursor, 1000).unwrap();
+    assert_eq!(operations(&initial), ["old"]);
+    let idle = next_page(&reader, &query, &mut cursor, 1000).unwrap();
+    assert!(idle.is_empty());
+    insert(&path, &[call_of(TASK, "new")]);
+    let followed = next_page(&reader, &query, &mut cursor, 1000).unwrap();
+    assert_eq!(operations(&followed), ["new"]);
+}
+
+#[test]
+fn follow_of_an_empty_result_starts_after_the_newest_row_of_the_history() {
+    let (_dir, path) = history();
+    insert(&path, &[call_of(OTHER_TASK, "other")]);
+    let reader = Reader::open(&path).unwrap();
+    let query = task_query();
+    let mut cursor = 0;
+    assert!(next_page(&reader, &query, &mut cursor, 1000).unwrap().is_empty());
+    assert_eq!(cursor, 0);
+    cursor = newest_id(&reader).unwrap();
+    assert_eq!(cursor, 1);
+    insert(&path, &[call_of(TASK, "new")]);
+    let followed = next_page(&reader, &query, &mut cursor, 1000).unwrap();
+    assert_eq!(operations(&followed), ["new"]);
 }
