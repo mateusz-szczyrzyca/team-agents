@@ -14,7 +14,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Bug fixes
 - [agent] [agent-core] A member the harness closed as taken over by its lead no longer shows its round as waiting for you to resume it.
 - [agent] `agent resume` of a team no longer restarts reviewers whose review is finished or a member its lead took over.
-- [agent] A reviewer whose review was given to another is closed and never started again after its pause.
+- [agent] A reviewer replaced during its pause is closed and no longer restarts when its pause ends.
 
 ## agent-web 0.134.0 — 04.12.2026 — PR #572
 
