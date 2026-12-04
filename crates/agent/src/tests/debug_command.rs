@@ -1303,11 +1303,8 @@ fn debug_names_the_session_the_stream_reported_when_the_run_started_without_one(
 fn debug_bundle_has_calls() {
     let (_dir, home, _state, _team, lead_task, _member_task, _round) = setup_test_home();
     drop(
-        agent_runtime::history::HistoryDb::open(
-            &home.history_file(),
-            agent_core::history::MaxTextBytes::default(),
-        )
-        .unwrap(),
+        agent_runtime::history::HistoryDb::open(&home.history_file(), agent_core::history::MaxTextBytes::default())
+            .unwrap(),
     );
     let connection = rusqlite::Connection::open(home.history_file()).unwrap();
     for second in 1..=3 {
