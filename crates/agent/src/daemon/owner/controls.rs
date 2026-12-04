@@ -22,6 +22,7 @@ use agent_runtime::process::error_chain;
 use super::teams::Look;
 use super::{Owner, OwnerError, round_state};
 use crate::daemon::control::{Halt, Skipped, Steer, Step, decide};
+use crate::daemon::team::Why;
 
 /// The name the human's messages carry on the bus.
 const HUMAN: &str = "human";
@@ -564,6 +565,32 @@ impl Owner {
         }
         self.record_control(client, ControlAction::Say, &target, &aimed, &hearing)
             .await?;
+        let mut look = Look::default();
+        let mut cleared = Vec::new();
+        for task in &hearing {
+            if self.parts.state.escalations().is_held(task) {
+                let status = self.status_of(task)?;
+                self.parts.state.escalations_mut().clear_gate(task);
+                if status == TaskStatus::Waiting {
+                    // A human answer releases the hold directly, including while a fix response is retained.
+                    self.release(task, Why::Woken, &mut look)?;
+                }
+                cleared.push(task);
+            }
+        }
+        if !cleared.is_empty() {
+            self.parts.state.record_activities(Timestamp::now(&self.parts.clock)?);
+            self.save().await?;
+            let now = Timestamp::now(&self.parts.clock)?;
+            for event in look.events {
+                self.publish(now, event);
+            }
+            for task in cleared {
+                tracing::debug!(event = LogEvent::DecisionTaken.as_str(), decision = "gate_hold",
+                    %task, input = %task, result = "cleared: the human said something to the lead",
+                    "the human message ends the lead's gate hold");
+            }
+        }
         for task in &hearing {
             self.note_message_to(task);
         }

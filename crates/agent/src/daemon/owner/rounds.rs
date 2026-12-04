@@ -1238,6 +1238,10 @@ mod lead_item_branch_tests;
 mod empty_branch_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/undelivered.rs"]
+mod undelivered_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/stop_resume.rs"]
 mod stop_resume_tests;
 

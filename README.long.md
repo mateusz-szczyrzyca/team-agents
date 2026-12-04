@@ -1692,6 +1692,7 @@ A merge GitHub refuses with 409 "Head branch was modified" is retried automatica
 
 A lead whose gate keeps failing is sent back at most three times before the human is told and the lead is held.
 The count survives a restart of the daemon. The hold also survives a restart.
+`agent say <task>` ends the hold and wakes the lead; its send-backs start again from zero.
 
 A team that sleeps with unfinished work has its lead woken at most twice before the human is told.
 The count survives a restart of the daemon.
@@ -1820,8 +1821,10 @@ separate publication branches.
 
 Before publishing a lead's completed work, the harness fetches the configured base from `origin` and
 compares the item's tip with `origin/<base>`. A branch already contained in that remote base is sent back
-for having no commit of its own, even when the local base branch is stale. If the fetch fails, publication
-waits for a retry.
+for having no commit of its own, even when the local base branch is stale. When only members' items await
+publication, a member that has not reported DONE keeps its item waiting without sending the lead back.
+If a member has reported DONE on another branch, the lead is told to merge that branch instead.
+If the fetch fails, publication waits for a retry.
 
 A lead with several pull requests needing fixes works on one at a time: the oldest request in the latest
 fix pass comes first, with the lower pull request number breaking a tie. Its prompt, worktree branch,
