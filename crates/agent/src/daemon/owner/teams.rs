@@ -1100,7 +1100,7 @@ impl Owner {
                 self.move_to(&assigned.task, team_id, TaskStatus::Queued, &mut pending.events)?;
                 log_decision(
                     "assign",
-                    &assigned.task.to_string(),
+                    &serde_json::json!({"task": assigned.task, "item": assigned.item}),
                     "resumed: stopped outside every round",
                 );
             }
