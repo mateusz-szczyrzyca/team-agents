@@ -783,6 +783,13 @@ pub(crate) async fn capture_feeding(
 ///
 /// # Errors
 /// The errors of [`capture`].
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the daemon feeds git through Git::run_feeding; only the unit tests use this helper"
+    )
+)]
 pub(crate) async fn capture_with_input(
     command: Command,
     limits: CaptureLimits,

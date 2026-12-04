@@ -1606,6 +1606,18 @@ impl Git {
 
     /// Runs git with `args` and returns what it did, whether it succeeded or not.
     async fn run(&self, operation: GitOperation, reach: Reach, args: &[&OsStr]) -> Result<Captured, GitError> {
+        self.run_feeding(operation, reach, args, None).await
+    }
+
+    /// [`Git::run`] with `input` on the command's standard input when it is given. Every call goes through here, so
+    /// each one is recorded in `outside_calls`; the input itself is never recorded.
+    async fn run_feeding(
+        &self,
+        operation: GitOperation,
+        reach: Reach,
+        args: &[&OsStr],
+        input: Option<&[u8]>,
+    ) -> Result<Captured, GitError> {
         let span = git_span(operation);
         async move {
             let timeout = match reach {
@@ -1623,7 +1635,7 @@ impl Git {
                 crate::history::calls::Attempt::new(crate::history::calls::Tool::Git, operation.to_string(), &process);
             let started = std::time::Instant::now();
             let mut partial = PartialOutput::default();
-            let captured = capture_feeding(process, limits, None, self.deadline, &mut partial).await;
+            let captured = capture_feeding(process, limits, input, self.deadline, &mut partial).await;
             let duration = started.elapsed();
             crate::history::calls::record(attempt, duration, &captured, &partial);
             match captured {

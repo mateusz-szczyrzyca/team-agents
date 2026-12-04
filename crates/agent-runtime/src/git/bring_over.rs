@@ -29,7 +29,6 @@ use super::snapshot::Snapshot;
 use super::{
     Git, GitError, GitLimits, GitOperation, Reach, Revision, ScratchError, arg, diagnostic, failed, text, whole,
 };
-use crate::process::{CaptureLimits, capture_with_input};
 
 /// The name of the environment variable that points git at the index of a merge.
 const INDEX_VARIABLE: &str = "GIT_INDEX_FILE";
@@ -596,13 +595,7 @@ impl Git {
             .map(OsString::as_os_str)
             .chain(args.iter().copied())
             .collect();
-        let limits = CaptureLimits {
-            timeout: self.limits.local_timeout,
-            max_bytes: self.limits.max_output_bytes,
-        };
-        let captured = capture_with_input(self.command(&args), limits, input)
-            .await
-            .map_err(|source| GitError::Run { operation, source })?;
+        let captured = self.run_feeding(operation, Reach::Local, &args, Some(input)).await?;
         if captured.exit.succeeded() {
             return Ok(());
         }
