@@ -116,7 +116,20 @@ impl Team {
     /// The pull request of the item merged most recently, or none when no item has merged.
     #[must_use]
     pub fn newest_merged_pr(&self) -> Option<PrNumber> {
-        None
+        self.items()
+            .iter()
+            .filter_map(|item| {
+                if let ItemPhase::Done {
+                    completion: Completion::Merged { pr, at },
+                } = item.phase()
+                {
+                    Some((*at, pr.number))
+                } else {
+                    None
+                }
+            })
+            .max_by_key(|(at, _)| *at)
+            .map(|(_, pr)| pr)
     }
 
     /// Ends a delivery claim after its PR is observed closed without merging.
