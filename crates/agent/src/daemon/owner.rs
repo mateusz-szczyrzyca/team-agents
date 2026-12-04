@@ -1941,6 +1941,7 @@ impl Owner {
         // The order is for the run the cut ended; a human's stop of the task meanwhile drops it.
         let order = self.commit_cuts.remove(task);
         let overdue = self.overdue_cuts.remove(task);
+        self.done_exempt.remove(task);
         let Some(halt) = self.halts.remove(task) else {
             if let Some(cut) = overdue {
                 return self.hand_over_overdue(task, &located, now, cut, events).await;
