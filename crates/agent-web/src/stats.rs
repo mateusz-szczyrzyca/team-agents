@@ -13,6 +13,7 @@ mod chart;
 mod filter;
 mod usage;
 use chart::{Colour, Key, Measure, Place, Series, Spec};
+use usage::ReportedDay;
 
 /// Stable categorical order, independent of filters or enum declaration order.
 const ROLES: [Role; 6] = [
@@ -124,8 +125,22 @@ impl SizeCache {
         zone: Zone,
         load: impl FnOnce(Timestamp, Timestamp) -> Result<Vec<RunUsageRow>, ReadError>,
     ) -> Result<Arc<Usages>, Error> {
-        let _ = (now, zone, load);
-        Ok(Arc::clone(&self.usages))
+        let mut cached = Cached {
+            days: &mut self.usages,
+            refreshed: &mut self.usages_refreshed,
+        };
+        cached.refresh(
+            now,
+            zone,
+            load,
+            |(_, at, role, cli, _)| (*at, *role, *cli),
+            |reported, (_, _, _, _, usage)| {
+                // A run whose stream showed no first model call is a run without a value: it adds nothing.
+                if let Some(tokens) = usage.first_context {
+                    reported.record(tokens);
+                }
+            },
+        )
     }
 }
 /// One day-grouped snapshot of a [`SizeCache`] and the clock value of its last successful refresh.
@@ -209,13 +224,32 @@ fn dates(today: Date, daily: &Daily, filters: &filter::Filters) -> Result<Vec<Da
     }
     Ok(result)
 }
+/// Whether the role and cli filters let the runs of `role` and `cli` through.
+fn admits(filters: &filter::Filters, role: Role, cli: CliKind) -> bool {
+    filters.role.is_none_or(|r| r == role) && filters.cli.is_none_or(|c| c == cli)
+}
 /// Merges only matching role/CLI groups, preserving their section totals as well.
 fn selected(daily: &Daily, filters: &filter::Filters) -> BTreeMap<Date, DayStats> {
     let mut result = BTreeMap::<Date, DayStats>::new();
     for (day, groups) in daily {
         for ((role, cli), stats) in groups {
-            if filters.role.is_none_or(|r| r == *role) && filters.cli.is_none_or(|c| c == *cli) {
+            if admits(filters, *role, *cli) {
                 result.entry(*day).or_default().merge(stats);
+            }
+        }
+    }
+    result
+}
+/// The reported tokens of `days` per role, of the groups the filters let through.
+fn reported(usages: &Usages, filters: &filter::Filters, days: &[Date]) -> BTreeMap<Date, ReportedDay> {
+    let mut result = BTreeMap::<Date, ReportedDay>::new();
+    let (Some(first), Some(last)) = (days.first(), days.last()) else {
+        return result;
+    };
+    for (day, groups) in usages.range(*first..=*last) {
+        for ((role, cli), totals) in groups {
+            if admits(filters, *role, *cli) {
+                result.entry(*day).or_default().entry(*role).or_default().merge(*totals);
             }
         }
     }
@@ -291,7 +325,7 @@ fn pair(
     for measure in [Measure::Characters, Measure::Tokens] {
         h.trusted(&chart::plot(
             days,
-            selected,
+            chart::Data::sizes(selected),
             &Spec {
                 id,
                 place,
@@ -346,6 +380,23 @@ fn render(daily: &Daily, now: Timestamp, zone: Zone, filters: &filter::Filters) 
     h.raw("</div><p>≈tokens = characters / 4; measured on these prompts: 1 token ≈ 4.3 characters.</p>");
     Ok(h.finish())
 }
+/// Builds the chart of the reported input tokens of the first model call, per role.
+fn render_usage(
+    daily: &Daily,
+    usages: &Usages,
+    now: Timestamp,
+    zone: Zone,
+    filters: &filter::Filters,
+) -> Result<Markup, Error> {
+    let Range { days, selected, .. } = range(daily, now, zone, filters)?;
+    let reported = reported(usages, filters, &days);
+    let mut h = Html::new();
+    h.trusted(&chart::first_call(&days, &selected, &reported)?).raw(
+        "<p>Measured by the CLIs, not estimated: the context of the first model call may include the CLI's own system \
+         prompt and tools. Runs without a reported value are left out.</p>",
+    );
+    Ok(h.finish())
+}
 /// Builds the overview of the largest sections and a card per section, under the charts per role.
 fn render_sections(daily: &Daily, now: Timestamp, zone: Zone, filters: &filter::Filters) -> Result<Markup, Error> {
     let Range { days, selected, .. } = range(daily, now, zone, filters)?;
@@ -390,16 +441,22 @@ pub(crate) async fn page(
 ) -> Result<Markup, Error> {
     let filters = filter::Filters::parse(query)?;
     tokio::task::spawn_blocking(move || {
-        let (daily, now) = {
+        let (daily, usages, now) = {
             let mut cache = cache.blocking_lock();
             let now = Timestamp::now(&agent_runtime::clock::SystemClock)?;
+            // Usages first: a usage row is written after its run, so every run with a usage is in the prompts read
+            // next, and no day has more runs with a value than runs.
+            let usages = cache.refresh_usages_with(now, zone, |from, to| {
+                Reader::open(&home.history_file())?.run_usages_between(from, to)
+            })?;
             let daily = cache.refresh_with(now, zone, |from, to| {
                 Reader::open(&home.history_file())?.prompts_between(from, to)
             })?;
-            (daily, now)
+            (daily, usages, now)
         };
         let mut h = Html::new();
         h.trusted(&render(&daily, now, zone, &filters)?)
+            .trusted(&render_usage(&daily, &usages, now, zone, &filters)?)
             .trusted(&render_sections(&daily, now, zone, &filters)?);
         Ok(h.finish())
     })
