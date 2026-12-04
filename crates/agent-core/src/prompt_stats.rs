@@ -279,7 +279,7 @@ impl DayStats {
 
     /// Every section that a run of the day holds, with its totals, in the order of the names.
     pub fn section_totals(&self) -> impl Iterator<Item = (&SectionName, Totals)> {
-        std::iter::empty()
+        self.sections.iter().map(|(name, totals)| (name, *totals))
     }
 }
 
