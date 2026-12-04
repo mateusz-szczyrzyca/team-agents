@@ -690,6 +690,8 @@ A run that resumes its session after a report receives only what happened since 
 
 Every run is instructed to read code, diffs and logs in small parts, find the place first, and print one dump per command.
 
+The daemon remembers the git results that depend only on commits — the size of a pull request outside its tests, the origin URL, the file listing of a commit, and the commits and changed files of a round — until it restarts. Looking at an unchanged pull request therefore starts no git process; a new commit, or a moved base branch, is computed once. Nothing is stored on disk, and a failed git call is never remembered: the next look tries again.
+
 A Claude Code run that exhausts its turn budget resumes in the same session. Configure `[limits] max_turns`
 (default `300`) and `turn_limit_resumes` (default `3`); after that many consecutive resumes the task goes on in a new
 session (see [When a run goes wrong](#when-a-run-goes-wrong)), or fails and notifies you with the count when no new

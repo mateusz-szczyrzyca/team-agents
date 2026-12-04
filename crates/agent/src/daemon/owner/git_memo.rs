@@ -7,7 +7,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use agent_core::config::RepoName;
@@ -97,4 +97,12 @@ pub(crate) struct GitMemo {
     pub(crate) merge_bases: Memo<(RepoName, CommitId, CommitId), CommitId>,
     /// What git says of a round, by repository, merge base and head.
     pub(crate) round_facts: Memo<(RepoName, CommitId, CommitId), RoundGitFacts>,
+    /// The size of a pull request in lines outside tests, by repository, base tip, head and the configured test path
+    /// patterns in their order: the patterns change what is counted, so they are part of the key.
+    pub(crate) sizes: Memo<(RepoName, CommitId, CommitId, Vec<String>), usize>,
+    /// The URL of the `origin` remote, by repository: the daemon treats it as fixed while it runs, as it does the
+    /// client of GitHub it builds from it.
+    pub(crate) origins: Memo<RepoName, String>,
+    /// The paths of the files of a commit's tree, by repository and commit.
+    pub(crate) trees: Memo<(RepoName, CommitId), HashSet<String>>,
 }

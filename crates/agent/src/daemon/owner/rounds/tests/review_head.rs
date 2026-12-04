@@ -64,7 +64,7 @@ async fn unavailable_commit_lookups_send_original_text_and_log_the_existing_git_
 
         let commit = "abcdef0123456789abcdef0123456789abcdef01".parse().unwrap();
         let linked = owner
-            .link_commits(&git, &commit, original)
+            .link_commits(&"team-agents".parse().unwrap(), &git, &commit, original)
             .with_subscriber(subscriber)
             .await;
 
@@ -114,7 +114,11 @@ async fn tree_blobs_is_listed_once_for_many_paths() {
         write!(many_paths, "file{i}.txt:1 ").unwrap();
     }
 
-    drop(owner.link_commits(&git, &commit, &many_paths).await);
+    drop(
+        owner
+            .link_commits(&"team-agents".parse().unwrap(), &git, &commit, &many_paths)
+            .await,
+    );
 
     let calls = std::fs::read_to_string(&log_file).unwrap();
     let ls_tree_count = calls.lines().filter(|line| *line == "ls-tree").count();
@@ -425,7 +429,9 @@ async fn file_paths_with_commit_words_do_not_trigger_commit_lookups() {
     .with_env("PATH".parse().unwrap(), dir.path().to_str().unwrap());
 
     let commit: CommitId = "abcdef0123456789abcdef0123456789abcdef01".parse().unwrap();
-    let linked = owner.link_commits(&git, &commit, "abcdef0.rs:7").await;
+    let linked = owner
+        .link_commits(&"team-agents".parse().unwrap(), &git, &commit, "abcdef0.rs:7")
+        .await;
     assert_eq!(
         linked,
         format!("[abcdef0.rs:7](https://github.com/octo/example/blob/{commit}/abcdef0.rs#L7)")
