@@ -787,8 +787,10 @@ impl Team {
         self.publication
     }
 
-    /// Sets the publication mode of a team that has just been created; RED stub, does not store the mode yet.
-    pub fn record_publication(&mut self, _mode: PublicationMode) {}
+    /// Sets the publication mode of a team that has just been created; the team keeps it from then on.
+    pub fn record_publication(&mut self, mode: PublicationMode) {
+        self.publication = mode;
+    }
 
     /// A team that has just been formed: every item pending, except those the task list marks done.
     #[must_use]
