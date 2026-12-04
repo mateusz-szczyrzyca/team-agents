@@ -1319,5 +1319,9 @@ mod excluded_on_bus_tests;
 mod publisher_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/per_item_publish.rs"]
+mod per_item_publish_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/publication_state.rs"]
 mod publication_state_tests;
