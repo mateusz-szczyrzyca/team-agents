@@ -558,15 +558,14 @@ pub enum Untracked {
 /// Classification of commits by `git cherry`: own commits ('+' prefix) and equivalent commits ('-' prefix).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cherry {
-    /// Commits that are unique to the branch being compared (prefixed with '+').
+    /// Commits whose patches are absent from upstream (`+`), oldest first.
     pub own: Vec<CommitId>,
-    /// Commits that exist in both branches (prefixed with '-').
+    /// Commits whose patches have equivalents upstream (`-`), oldest first.
     pub equivalent: Vec<CommitId>,
 }
 
 impl Cherry {
-    /// Returns true if this cherry-pick represents commits that were carried from another branch,
-    /// i.e., only equivalent commits are present and no own commits.
+    /// Whether upstream carries every compared patch, with at least one equivalent commit.
     #[must_use]
     pub fn carried(&self) -> bool {
         self.own.is_empty() && !self.equivalent.is_empty()
@@ -1517,11 +1516,14 @@ impl Git {
     /// Returns [`GitError::Run`] or [`GitError::Failed`] when git cannot compare the revisions;
     /// [`GitError::OutputTooLong`], [`GitError::NotUtf8`], [`GitError::Unexpected`] or
     /// [`GitError::NotACommit`] when its output cannot be read.
-    pub async fn cherry(&self, _upstream: &Revision, _head: &Revision) -> Result<Cherry, GitError> {
-        Ok(Cherry {
-            own: Vec::new(),
-            equivalent: Vec::new(),
-        })
+    pub async fn cherry(&self, upstream: &Revision, head: &Revision) -> Result<Cherry, GitError> {
+        let operation = GitOperation::Cherry;
+        let (upstream, head) = (upstream.to_string(), head.to_string());
+        let captured = self
+            .run_ok(operation, Reach::Local, &[arg("cherry"), arg(&upstream), arg(&head)])
+            .await?;
+        let output = text(operation, &captured.stdout)?;
+        parse_cherry(operation, output.as_bytes())
     }
 
     /// Refreshes every branch of origin and removes tracking refs for deleted branches.
@@ -1855,35 +1857,28 @@ fn parse_tree_blobs(operation: GitOperation, bytes: &[u8]) -> Result<HashSet<Str
 /// Preserves oldest-first ordering within each category (own vs equivalent).
 ///
 /// # Errors
-/// Returns [`GitError::Unexpected`] when encountering malformed lines that don't match the expected format.
+/// Returns [`GitError::NotUtf8`] for invalid text, [`GitError::Unexpected`] for malformed records,
+/// or [`GitError::NotACommit`] for invalid commit identifiers.
 fn parse_cherry(operation: GitOperation, bytes: &[u8]) -> Result<Cherry, GitError> {
     let mut own = Vec::new();
     let mut equivalent = Vec::new();
 
-    for line in bytes.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()) {
-        let line_str = std::str::from_utf8(line).map_err(|_| GitError::Unexpected {
-            operation,
-            output: diagnostic(line),
-        })?;
-
-        if line_str.starts_with("+ ") {
-            let commit_str = &line_str[2..];
-            let commit_id = commit_str
-                .parse()
-                .map_err(|source| GitError::NotACommit { operation, source })?;
-            own.push(commit_id);
-        } else if line_str.starts_with("- ") {
-            let commit_str = &line_str[2..];
-            let commit_id = commit_str
-                .parse()
-                .map_err(|source| GitError::NotACommit { operation, source })?;
-            equivalent.push(commit_id);
+    let output = String::from_utf8(bytes.to_vec()).map_err(|source| GitError::NotUtf8 { operation, source })?;
+    for line in output.split_terminator('\n') {
+        let (commits, raw) = if let Some(raw) = line.strip_prefix("+ ") {
+            (&mut own, raw)
+        } else if let Some(raw) = line.strip_prefix("- ") {
+            (&mut equivalent, raw)
         } else {
             return Err(GitError::Unexpected {
                 operation,
-                output: line_str.to_owned(),
+                output: line.to_owned(),
             });
-        }
+        };
+        commits.push(
+            raw.parse()
+                .map_err(|source| GitError::NotACommit { operation, source })?,
+        );
     }
 
     Ok(Cherry { own, equivalent })
