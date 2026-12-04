@@ -9,7 +9,9 @@ use agent_core::local_time::Zone;
 use agent_runtime::history::HistoryDb;
 use agent_runtime::history::{CallQuery, CallRow, CallWindow, Reader};
 
+use super::{Follow, print};
 use super::{newest_id, next_page};
+use crate::commands::log::rows::CallFormat;
 use crate::{Environment, run_in};
 
 /// The task the test rows belong to.
@@ -302,4 +304,60 @@ fn follow_of_an_empty_result_starts_after_the_newest_row_of_the_history() {
     insert(&path, &[call_of(TASK, "new")]);
     let followed = next_page(&reader, &query, &mut cursor, 1000).unwrap();
     assert_eq!(operations(&followed), ["new"]);
+}
+
+/// A writer that keeps what it is given, inserts one more call into the history after its first flush, and fails
+/// on its second flush, which ends a follow.
+struct FollowWriter {
+    /// Everything written so far.
+    text: Vec<u8>,
+    /// How many times the output was flushed.
+    flushes: u32,
+    /// The history that receives the call recorded during the follow.
+    history: PathBuf,
+}
+
+impl std::io::Write for FollowWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.text.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes += 1;
+        match self.flushes {
+            1 => {
+                insert(&self.history, &[call_of(TASK, "new")]);
+                Ok(())
+            }
+            _ => Err(std::io::Error::other("follow ends in the test")),
+        }
+    }
+}
+
+#[test]
+fn follow_starts_after_the_last_printed_call_and_prints_each_call_once() {
+    let (_dir, path) = history();
+    insert(&path, &[call_of(TASK, "old")]);
+    let mut out = FollowWriter {
+        text: Vec::new(),
+        flushes: 0,
+        history: path.clone(),
+    };
+    let result = print(
+        &path,
+        &task_query(),
+        Follow::Keep,
+        CallFormat::Lines,
+        Zone::Utc,
+        &mut out,
+    );
+    assert!(matches!(result, Err(super::LogError::Output(_))));
+    let text = String::from_utf8(out.text).unwrap();
+    let printed: Vec<&str> = text.lines().filter(|line| line.contains("git")).collect();
+    assert_eq!(printed.len(), 2, "{text}");
+    assert!(
+        printed[0].contains("  old  ") && printed[1].contains("  new  "),
+        "{text}"
+    );
 }
