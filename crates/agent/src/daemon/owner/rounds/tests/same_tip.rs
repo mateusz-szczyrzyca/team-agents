@@ -14,6 +14,19 @@ use super::fake_github::SLUG;
 use super::rig::git;
 use super::rig::{Rig, investigator, normal};
 
+/// Two items that do not wait for each other: 1.1 is the coordinator's, the only agent of its tier, and 2.1 the
+/// member's, so that the branch of the coordinator's item is planned before the team branch.
+const LEAD_ITEM_FIRST: &str = "\
+Build the things.
+
+1. First
+[ ] 1.1 Lead work
+Tier: investigator
+
+2. Second
+[ ] 2.1 Member work
+";
+
 /// The run of the coordinator after the member delivered `MEMBER_ITEM`: it starts the team branch at the member's tip
 /// and moves the branch of its own item, which the worktree has out, to the same commit.
 const BOTH_AT_MEMBER_TIP: &str = r#"set -eu
@@ -158,6 +171,17 @@ async fn two_rounds_at_the_same_tip_produce_one_pr_on_the_team_branch() {
         input.contains("items=2.1") && input.contains(&format!("into={team_branch}")),
         "{input}"
     );
+}
+
+// Rule (R1): the team branch is kept also when the branch of the coordinator's item is planned before it.
+#[tokio::test]
+async fn the_team_branch_is_kept_when_another_branch_at_its_tip_is_planned_first() {
+    let published = publish_at_once(LEAD_ITEM_FIRST, "2.1", &[BOTH_AT_MEMBER_TIP], 1).await;
+
+    let team_branch = format!("agents/inv-lead/{}", published.lead);
+    assert_eq!(published.opened, [team_branch.clone()], "{:#?}", published.folds);
+    assert_eq!(reviewed_on(&published.state, "1.1"), Some(team_branch.clone()));
+    assert_eq!(reviewed_on(&published.state, "2.1"), Some(team_branch));
 }
 
 // Rule (R6): two rounds open at once whose branches differ by one commit get two pull requests, open together: the second

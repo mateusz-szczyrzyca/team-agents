@@ -414,3 +414,126 @@ async fn a_publication_call_the_stop_ended_counts_no_try_and_asks_nobody() {
 
     assert_eq!(owner.parts.state.team(&team_id).unwrap().items(), before);
 }
+
+/// The publication that opens a pull request on `head` for `items`, each from a branch of its own.
+fn opening(head: &str, items: &[&str]) -> Publication {
+    Publication {
+        head_branch: head.parse().unwrap(),
+        publish: Publish::Open {
+            items: items
+                .iter()
+                .map(|item| Joining {
+                    item: item.parse().unwrap(),
+                    branch: format!("agents/claude-2/task-2-{item}").parse().unwrap(),
+                })
+                .collect(),
+        },
+    }
+}
+
+/// The commit whose identifier is `digit` forty times.
+fn commit(digit: char) -> CommitId {
+    std::iter::repeat_n(digit, 40).collect::<String>().parse().unwrap()
+}
+
+/// The items of `publication` that open a pull request, as text.
+fn opened(publication: &Publication) -> Vec<String> {
+    match &publication.publish {
+        Publish::Open { items } => items.iter().map(|join| join.item.to_string()).collect(),
+        Publish::Update { .. } => Vec::new(),
+    }
+}
+
+// Rule (4.1 R1): of two publications at one tip, the one on the team branch is kept, also when it is planned second, and
+// it takes the items of the other.
+#[test]
+fn fold_by_tip_keeps_the_team_branch_planned_second() {
+    let team: BranchName = "agents/lead/task-1".parse().unwrap();
+    let plan = vec![
+        opening("agents/lead/task-1-1.1", &["1.1"]),
+        opening("agents/lead/task-1", &["2.1"]),
+    ];
+
+    let (kept, folds) = fold_by_tip(plan, &[Some(commit('a')), Some(commit('a'))], Some(&team), &[]);
+
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].head_branch, team);
+    assert_eq!(opened(&kept[0]), ["2.1", "1.1"]);
+    assert_eq!(
+        folds,
+        [TipFold {
+            tip: commit('a'),
+            items: vec!["1.1".parse().unwrap()],
+            into: team,
+        }]
+    );
+}
+
+// Rule (4.1 R1): without a team branch among them, the first planned is kept, and an item both carry is listed once.
+#[test]
+fn fold_by_tip_keeps_the_first_planned_and_lists_an_item_once() {
+    let plan = vec![
+        opening("agents/lead/task-1-1.1", &["1.1"]),
+        opening("agents/lead/task-1-2.1", &["2.1", "1.1"]),
+    ];
+
+    let (kept, folds) = fold_by_tip(plan, &[Some(commit('a')), Some(commit('a'))], None, &[]);
+
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].head_branch.as_str(), "agents/lead/task-1-1.1");
+    assert_eq!(opened(&kept[0]), ["1.1", "2.1"]);
+    assert_eq!(folds.len(), 1);
+}
+
+// Rule (4.1 R1, R4): an update and a branch whose tip cannot be read are published as planned, and different tips are
+// not folded.
+#[test]
+fn fold_by_tip_leaves_updates_unread_tips_and_different_tips_alone() {
+    let update = Publication {
+        head_branch: "agents/lead/task-1".parse().unwrap(),
+        publish: Publish::Update {
+            pr: PullRequest {
+                number: agent_core::state::PrNumber::new(n(7)),
+                branch: "agents/lead/task-1".parse().unwrap(),
+                opened_at: crate::fixtures::at(100),
+            },
+            fixing: vec!["1.1".parse().unwrap()],
+            joining: Vec::new(),
+        },
+    };
+    let plan = vec![
+        update,
+        opening("agents/lead/task-1-2.1", &["2.1"]),
+        opening("agents/lead/task-1-3.1", &["3.1"]),
+        opening("agents/lead/task-1-4.1", &["4.1"]),
+    ];
+
+    let (kept, folds) = fold_by_tip(
+        plan.clone(),
+        &[None, Some(commit('a')), None, Some(commit('b'))],
+        None,
+        &[],
+    );
+
+    assert_eq!(kept, plan);
+    assert_eq!(folds, []);
+}
+
+// Rule (4.1 R2): a publication at the tip of a branch in review is dropped, and its items are told as in that branch.
+#[test]
+fn fold_by_tip_drops_a_publication_at_the_tip_of_a_branch_in_review() {
+    let review: BranchName = "agents/lead/task-1".parse().unwrap();
+    let plan = vec![opening("agents/lead/task-1-2.1", &["2.1"])];
+
+    let (kept, folds) = fold_by_tip(plan, &[Some(commit('a'))], None, &[(commit('a'), review.clone())]);
+
+    assert_eq!(kept, []);
+    assert_eq!(
+        folds,
+        [TipFold {
+            tip: commit('a'),
+            items: vec!["2.1".parse().unwrap()],
+            into: review,
+        }]
+    );
+}
