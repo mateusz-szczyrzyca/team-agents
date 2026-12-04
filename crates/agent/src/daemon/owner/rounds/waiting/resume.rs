@@ -45,6 +45,9 @@ impl Owner {
             if member.status() != TaskStatus::Stopped {
                 return None;
             }
+            if member.released_to_lead() || member.given_to_lead() {
+                continue;
+            }
             stopped.get_or_insert_with(|| StoppedTask {
                 task: member.task().clone(),
                 stopped_at: member.runs().last().and_then(|run| match run.state() {
