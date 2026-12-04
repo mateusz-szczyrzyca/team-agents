@@ -88,15 +88,25 @@ impl Owner {
             }
         }
         // A stop is a lasting stop: it clears the outside-round notice, so the human's stop is never taken for the
-        // harness's. The stop is already applied, so a record that cannot be removed is logged and the request answers.
-        if steer == Steer::Stop {
-            for Aimed { task, .. } in &aimed {
-                if let Err(error) = notice::remove(&self.parts.store.home().task_dir(task)).await {
+        // harness's. The stop is already applied, so a record that cannot be removed is logged and the request answers;
+        // the task is then kept in `lasting_stops`, so that the record that stays does not let its team resume it.
+        // Any other control of the task ends that.
+        for Aimed { task, .. } in &aimed {
+            if steer != Steer::Stop {
+                self.lasting_stops.remove(task);
+                continue;
+            }
+            match notice::remove(&self.parts.store.home().task_dir(task)).await {
+                Ok(()) => {
+                    self.lasting_stops.remove(task);
+                }
+                Err(error) => {
+                    self.lasting_stops.insert(task.clone());
                     tracing::warn!(
                         event = LogEvent::RunOutsideRound.as_str(),
                         task = %task,
                         error = %error_chain(&error),
-                        "the outside-round notice of a stopped task cannot be removed: the next item of its team may resume it"
+                        "the outside-round notice of a stopped task cannot be removed: the task is kept stopped until the daemon restarts"
                     );
                 }
             }

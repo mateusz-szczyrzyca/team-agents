@@ -1137,6 +1137,10 @@ impl Owner {
             if !matches!(role, Role::Member | Role::Solo) || member.status() != TaskStatus::Stopped {
                 continue;
             }
+            // The human's stop whose record stayed: it is a lasting stop, whatever the record says.
+            if self.lasting_stops.contains(member.task()) {
+                continue;
+            }
             // One unreadable record must not fail every look of the team: that member is not resumed.
             match self.outside_round_notice_claimed(member.task()).await {
                 Ok(true) => {

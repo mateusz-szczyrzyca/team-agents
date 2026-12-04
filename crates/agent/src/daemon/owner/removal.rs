@@ -807,6 +807,7 @@ impl Owner {
         self.deferred_targets.retain(|task, _| !gone(task));
         self.deferred_rounds.retain(|task, _| !gone(task));
         self.done_exempt.retain(|task| !gone(task));
+        self.lasting_stops.retain(|task| !gone(task));
         self.solo_splits.forget_tasks(tasks);
         self.checkpoints.plan_told.forget_tasks(tasks);
     }

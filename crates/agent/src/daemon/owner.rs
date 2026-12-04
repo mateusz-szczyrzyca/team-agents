@@ -780,6 +780,10 @@ pub(super) struct Owner {
     /// `[limits] round_minutes` does not cut a run that begins while the member waits for its lead with its pull request
     /// in review. Not kept over a restart of the daemon: the run that resumes after one is timed again.
     done_exempt: HashSet<TaskId>,
+    /// The tasks the human stopped with `agent stop` whose outside-round notice record could not be removed: the record
+    /// that stays must not make the next item of their team resume them. Left by a later control of the task or when
+    /// the task is removed. Not kept over a restart of the daemon: the failed removal is logged as a warning.
+    lasting_stops: HashSet<TaskId>,
     /// The file of the machine's test lock (`TEST_LOCK_FILE`, read when the daemon starts); a test run started in a
     /// task's worktree holds its run from being cut.
     test_lock_file: PathBuf,
@@ -953,6 +957,7 @@ impl Owner {
             commit_cuts: HashMap::new(),
             overdue_cuts: HashMap::new(),
             done_exempt: HashSet::new(),
+            lasting_stops: HashSet::new(),
             commit_cut: HashSet::new(),
             test_lock_file: std::env::var_os("TEST_LOCK_FILE")
                 .map_or_else(|| PathBuf::from(test_lock::DEFAULT_LOCK_FILE), PathBuf::from),
