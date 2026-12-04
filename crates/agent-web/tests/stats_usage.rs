@@ -221,3 +221,15 @@ async fn role_and_cli_filters_apply_and_a_role_keeps_its_colour() -> Result<(), 
     assert!(!claude.contains("data-series=\"member\""));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_range_without_reported_values_says_so() -> Result<(), Box<dyn Error>> {
+    let runs = [run("2026-12-01T10:00:00Z", Usage::None)];
+
+    let (_, body) = get(&runs, "?days=all").await?;
+
+    let chart = part(&body, "stats-first-call-tokens")?;
+    assert!(chart.contains("<p>No run in this range has a reported value.</p>"));
+    assert!(!chart.contains("No runs in this range."));
+    Ok(())
+}
