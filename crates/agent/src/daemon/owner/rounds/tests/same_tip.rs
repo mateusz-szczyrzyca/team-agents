@@ -268,3 +268,179 @@ async fn an_item_at_the_tip_of_an_open_pull_request_is_not_published_and_is_logg
     let input = dropped[0].fields()["input"].to_string();
     assert!(input.contains("items=2.1"), "{input}");
 }
+
+// Rule (R3): a look at a moved publication tip re-arms its earlier same-tip decision.
+#[tokio::test]
+async fn a_same_tip_publication_is_logged_again_after_its_tip_moves_away_and_back() {
+    // The reviewers are never released: 1.1 stays in review.
+    let held = "clean-held-done:VERDICT: APPROVE\\nSUMMARY: fine";
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep,script:join,script:same,script:return"),
+            normal("claude-1", "work"),
+            investigator("inv-r1", held),
+            investigator("inv-r2", held),
+        ],
+        5,
+        true,
+    )
+    .await;
+    // The rows of decisions are written at `debug`.
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(rig.home.config_file(), format!("{config}\n[log]\nlevel = \"debug\"\n")).unwrap();
+    let scripts = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(scripts.join("join.sh"), JOIN_ON_TEAM_BRANCH).unwrap();
+    std::fs::write(scripts.join("same.sh"), ITEM_AT_TEAM_TIP).unwrap();
+    // After the owner observes the changed item tip, it sends the lead back to its ungated branch.
+    std::fs::write(
+        scripts.join("return.sh"),
+        r#"set -eu
+item=$(git symbolic-ref --short HEAD)
+git reset -q --hard "${item%-2.1}"
+"#,
+    )
+    .unwrap();
+    rig.start().await;
+    let (id, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            INDEPENDENT_ITEMS,
+            MergeMode::Autopilot,
+            Some("inv-lead"),
+        )
+        .await;
+    let task = &tasks[0];
+    let team_branch = format!("agents/inv-lead/{task}");
+    let item_branch = format!("{team_branch}-2.1");
+
+    // The third run of the coordinator has ended: 2.1 is ready to be published while 1.1 is in review.
+    let state = rig
+        .state_where("the coordinator to have finished 2.1", |state| {
+            state
+                .find_task(task)
+                .is_some_and(|found| found.member.status() == TaskStatus::Waiting && found.member.runs().len() == 3)
+        })
+        .await;
+    let lead = rig.worktree(task);
+    assert_eq!(
+        git(&lead, &["rev-parse", &item_branch]),
+        git(&lead, &["rev-parse", &team_branch])
+    );
+    let phase = |item: &str| state.team(&id).unwrap().item(item.parse().unwrap()).unwrap().phase();
+    assert!(
+        matches!(phase("1.1"), ItemPhase::InReview { pr, .. } if pr.branch.as_str() == team_branch),
+        "{:?}",
+        phase("1.1")
+    );
+
+    let dropped_rows = || {
+        Reader::open(&rig.home.history_file())
+            .unwrap()
+            .daemon_logs()
+            .unwrap()
+            .into_iter()
+            .filter(|row| {
+                row.event() == LogEvent::DecisionTaken
+                    && row.fields().get("decision").and_then(|value| value.as_str()) == Some("publish")
+                    && row.fields()["result"]
+                        .to_string()
+                        .contains("same tip as another branch")
+            })
+            .collect::<Vec<_>>()
+    };
+    rig.wait_for("the first same-tip decision row", || !dropped_rows().is_empty())
+        .await;
+    assert_eq!(dropped_rows().len(), 1);
+
+    // Move the idle lead off the item branch, then advance that branch alone. With no gate for its new tip,
+    // the owner must read that tip and send the lead back before the fourth script restores the team tip.
+    // Merely changing to a never-seen shared tip would already log: the regression is retaining the old tip
+    // after a look at this publication no longer reads it.
+    let original_tip = git(&lead, &["rev-parse", &item_branch]);
+    git(&lead, &["switch", "-q", &team_branch]);
+    let tree = git(&lead, &["rev-parse", &format!("{item_branch}^{{tree}}")]);
+    let moved_tip = git(
+        &lead,
+        &[
+            "-c",
+            "user.name=Fake",
+            "-c",
+            "user.email=fake@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit-tree",
+            &tree,
+            "-p",
+            &original_tip,
+            "-m",
+            "Advance the item before returning to the team tip",
+        ],
+    );
+    assert_ne!(moved_tip, original_tip);
+    git(
+        &lead,
+        &[
+            "update-ref",
+            &format!("refs/heads/{item_branch}"),
+            &moved_tip,
+            &original_tip,
+        ],
+    );
+    rig.state_where("the coordinator to have restored the shared tip", |state| {
+        state
+            .find_task(task)
+            .is_some_and(|found| found.member.status() == TaskStatus::Waiting && found.member.runs().len() == 4)
+    })
+    .await;
+    assert_eq!(git(&lead, &["rev-parse", &item_branch]), original_tip);
+    rig.wait_for("the owner to have observed the moved item tip", || {
+        Reader::open(&rig.home.history_file())
+            .unwrap()
+            .daemon_logs()
+            .unwrap()
+            .iter()
+            .any(|row| {
+                row.event() == LogEvent::PublishOffBranch
+                    && row.fields().get("tip").and_then(|value| value.as_str()) == Some(moved_tip.as_str())
+            })
+    })
+    .await;
+
+    // A look reads the open pull request once or twice before it publishes, so the seventh read comes after three whole looks.
+    let pull = format!("/repos/{SLUG}/pulls/1");
+    let reads = rig.github.calls("GET", &pull).len();
+    rig.wait_for("three looks at the team", || {
+        rig.github.calls("GET", &pull).len() >= reads + 7
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    let opened: Vec<String> = rig
+        .github
+        .calls("POST", &format!("/repos/{SLUG}/pulls"))
+        .iter()
+        .map(|call| call.json()["head"].as_str().unwrap().to_owned())
+        .collect();
+    let dropped: Vec<_> = Reader::open(&rig.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|row| {
+            row.event() == LogEvent::DecisionTaken
+                && row.fields().get("decision").and_then(|value| value.as_str()) == Some("publish")
+                && row.fields()["result"]
+                    .to_string()
+                    .contains("same tip as another branch")
+        })
+        .collect();
+    assert_eq!(opened, [team_branch], "rows of the decision: {dropped:#?}");
+    assert_eq!(
+        dropped.len(),
+        2,
+        "the second same-tip publish row is missing: {dropped:#?}"
+    );
+    let input = dropped[0].fields()["input"].to_string();
+    assert!(input.contains("items=2.1"), "{input}");
+}
