@@ -200,8 +200,8 @@ fn print_calls(
             &CallQuery {
                 task: None,
                 run: None,
-                since: since.clone(),
-                until: until.clone(),
+                since,
+                until,
                 window: CallWindow::After {
                     after,
                     limit: CALLS_PAGE,

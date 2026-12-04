@@ -208,8 +208,8 @@ fn read_matching(
         Box::new(after),
         Box::new(query.task.as_ref().map(|task| task.as_str().to_owned())),
         Box::new(query.run.as_ref().map(|run| run.as_str().to_owned())),
-        Box::new(query.since.clone().map(time_key)),
-        Box::new(query.until.clone().map(time_key)),
+        Box::new(query.since.map(time_key)),
+        Box::new(query.until.map(time_key)),
         Box::new(limit),
     ];
     if let Some(list) = tasks {
