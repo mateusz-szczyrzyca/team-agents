@@ -809,7 +809,7 @@ async fn a_stopped_last_run_with_a_passing_gate_at_the_tip_is_still_cut() {
 async fn starting_the_wake_run_of_a_done_member_with_a_passing_gate_exempts_it() {
     use agent_core::status::{RunOutcome, TaskStatus};
 
-    let mut state = ended_member_round(
+    let state = ended_member_round(
         10 * 60,
         RunEnd::Reported {
             outcome: RunOutcome::Done,

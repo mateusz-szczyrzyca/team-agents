@@ -263,5 +263,8 @@ async fn a_stop_whose_notice_cannot_be_removed_still_answers() {
         )
         .await;
 
-    assert!(answer.is_ok(), "the stop is answered although its notice stays: {answer:?}");
+    assert!(
+        answer.is_ok(),
+        "the stop is answered although its notice stays: {answer:?}"
+    );
 }
