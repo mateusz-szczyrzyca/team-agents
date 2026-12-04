@@ -54,8 +54,8 @@ fn wire_metadata_does_not_encode_output_byte_arrays() {
 
 #[test]
 fn reader_takes_the_rows_of_the_task_in_the_time_and_the_window_asked() {
-    use agent_core::history::MaxTextBytes;
     use crate::history::{CallQuery, CallWindow, Reader};
+    use agent_core::history::MaxTextBytes;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.db");
     drop(crate::history::HistoryDb::open(&path, MaxTextBytes::default()).unwrap());
@@ -89,9 +89,17 @@ fn reader_takes_the_rows_of_the_task_in_the_time_and_the_window_asked() {
     let newest = reader.outside_calls(&query(CallWindow::Newest(2), None, None)).unwrap();
     assert_eq!(ids(&newest), [3, 4], "the newest two of the task, oldest first");
     let bounded = reader
-        .outside_calls(&query(CallWindow::All, Some("2026-11-11T19:30:02Z"), Some("2026-11-11T19:30:03Z")))
+        .outside_calls(&query(
+            CallWindow::All,
+            Some("2026-11-11T19:30:02Z"),
+            Some("2026-11-11T19:30:03Z"),
+        ))
         .unwrap();
-    assert_eq!(ids(&bounded), [3], "both bounds are inclusive and the other task is left out");
+    assert_eq!(
+        ids(&bounded),
+        [3],
+        "both bounds are inclusive and the other task is left out"
+    );
     let after = reader
         .outside_calls(&query(CallWindow::After { after: 1, limit: 10 }, None, None))
         .unwrap();

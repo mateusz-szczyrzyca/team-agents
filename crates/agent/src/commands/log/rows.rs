@@ -146,7 +146,16 @@ impl RowArgs {
                 run: self.run.as_ref(),
                 agent: self.agent.as_ref(),
             };
-            return super::views::print(&reader, round, team.as_ref(), selection, view, format, zones.output, out);
+            return super::views::print(
+                &reader,
+                round,
+                team.as_ref(),
+                selection,
+                view,
+                format,
+                zones.output,
+                out,
+            );
         }
         let since = typed_time(self.since.as_ref(), "--since", zones.input)?;
         let until = typed_time(self.until.as_ref(), "--until", zones.input)?;

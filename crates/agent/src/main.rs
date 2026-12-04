@@ -38,14 +38,14 @@ mod fixtures;
 mod gate_command_tests;
 mod lines;
 #[cfg(test)]
+#[path = "tests/log_calls.rs"]
+mod log_calls_tests;
+#[cfg(test)]
 #[path = "tests/log_command.rs"]
 mod log_command_tests;
 #[cfg(test)]
 #[path = "tests/log_task_prompts.rs"]
 mod log_task_prompts_tests;
-#[cfg(test)]
-#[path = "tests/log_calls.rs"]
-mod log_calls_tests;
 #[cfg(test)]
 #[path = "tests/requests_source.rs"]
 mod requests_source_tests;
@@ -1123,8 +1123,7 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
             input: local_zone,
             output: zone,
         };
-        args.rows
-            .print_calls(&home.history_file(), args.json, zones, out)?;
+        args.rows.print_calls(&home.history_file(), args.json, zones, out)?;
         return Ok(());
     }
     let format = if args.json {

@@ -1669,10 +1669,7 @@ pub(super) const CALLS_KEPT: u32 = 500;
 ///
 /// # Errors
 /// [`crate::history::ReadError`] when the history exists but cannot be read.
-fn read_newest_calls(
-    path: &Path,
-    task: &TaskId,
-) -> Result<Vec<crate::history::CallRow>, crate::history::ReadError> {
+fn read_newest_calls(path: &Path, task: &TaskId) -> Result<Vec<crate::history::CallRow>, crate::history::ReadError> {
     if !path.exists() {
         return Ok(Vec::new());
     }
