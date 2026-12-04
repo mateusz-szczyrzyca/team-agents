@@ -1298,3 +1298,38 @@ fn debug_names_the_session_the_stream_reported_when_the_run_started_without_one(
         "{summary}"
     );
 }
+
+#[test]
+fn debug_bundle_has_calls() {
+    let (_dir, home, _state, _team, lead_task, _member_task, _round) = setup_test_home();
+    drop(
+        agent_runtime::history::HistoryDb::open(
+            &home.history_file(),
+            agent_core::history::MaxTextBytes::default(),
+        )
+        .unwrap(),
+    );
+    let connection = rusqlite::Connection::open(home.history_file()).unwrap();
+    for second in 1..=3 {
+        connection
+            .execute(
+                "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,stdout,\
+                 stdout_bytes,stderr,stderr_bytes) VALUES(?1,'git','fetch','[\"fetch\"]',NULL,NULL,?2,NULL,1,0,'ok',\
+                 '',0,'',0)",
+                rusqlite::params![format!("2026-11-11T19:30:0{second}Z"), lead_task.as_str()],
+            )
+            .unwrap();
+    }
+    let (code, _out, err) = agent(
+        &environment(home.state_file().parent().unwrap()),
+        &["debug", "--task", lead_task.as_str()],
+    );
+
+    assert_eq!(code, ExitCode::SUCCESS, "stderr was: {err}");
+    let summary_path = find_summary(&home.root().join("debug")).unwrap().unwrap();
+    let bundle = summary_path.parent().unwrap();
+    let calls = std::fs::read_to_string(bundle.join("calls.jsonl")).unwrap();
+    assert_eq!(calls.lines().count(), 3, "{calls}");
+    let facts = std::fs::read_to_string(bundle.join("facts.txt")).unwrap();
+    assert!(facts.starts_with("Outside calls of the task: 3 "), "{facts}");
+}
