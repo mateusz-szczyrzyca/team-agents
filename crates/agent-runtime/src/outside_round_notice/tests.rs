@@ -95,3 +95,14 @@ async fn remove_on_a_missing_record_is_ok() {
     let dir = tempfile::tempdir().unwrap();
     remove(dir.path()).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_record_that_cannot_be_removed_is_reported_as_a_removal_failure_with_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    std::fs::create_dir(&path).unwrap();
+
+    let error = remove(dir.path()).await.unwrap_err();
+
+    assert!(matches!(&error, NoticeError::Remove { path: failed, .. } if *failed == path));
+}

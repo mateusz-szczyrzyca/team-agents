@@ -53,6 +53,14 @@ pub enum NoticeError {
     /// The record could not be saved atomically.
     #[error("cannot save outside-round notice")]
     Write(#[source] crate::text_file::ReplaceError),
+    /// The record could not be removed.
+    #[error("cannot remove outside-round notice at {path:?}")]
+    Remove {
+        /// Record path.
+        path: std::path::PathBuf,
+        /// Underlying filesystem failure.
+        source: std::io::Error,
+    },
 }
 
 /// Reads a task's record, with absence meaning no notice has been claimed.
