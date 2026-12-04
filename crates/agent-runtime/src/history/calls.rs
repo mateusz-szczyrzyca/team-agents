@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::{fmt, time::Duration};
 use tracing::{Level, Metadata};
 
+mod read;
+pub use read::{CallQuery, CallRow, CallWindow};
+pub(super) use read::read_rows;
+
 /// Private routing target, excluded from standard-error logging.
 pub(super) const TARGET: &str = "agent_runtime::calls";
 /// Callsite for events that bypass cached subscriber interest.

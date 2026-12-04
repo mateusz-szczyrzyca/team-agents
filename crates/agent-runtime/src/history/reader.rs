@@ -563,6 +563,15 @@ impl Reader {
         read_round(&snapshot, round)
     }
 
+    /// The rows of `outside_calls` that `query` asks for, in id order.
+    ///
+    /// # Errors
+    /// [`ReadError`] if the query fails or a stored value does not parse as its type.
+    pub fn outside_calls(&self, query: &super::calls::CallQuery) -> Result<Vec<super::calls::CallRow>, ReadError> {
+        let snapshot = self.snapshot("outside_calls")?;
+        super::calls::read_rows(&snapshot, query)
+    }
+
     /// The runs of `team`, oldest first.
     ///
     /// # Errors
