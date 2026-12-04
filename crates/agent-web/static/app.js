@@ -116,6 +116,8 @@
         const tooltip = canvas.querySelector('.stats-tooltip');
         const crosshair = svg.querySelector('.stats-crosshair');
         const days = svg.dataset.days.split(',');
+        // A role with runs but no reported tokens on a day has no dot either: say what is missing.
+        const empty = svg.classList.contains('stats-usage-plot') ? 'no reported value' : 'no runs';
         // Values are kept per series group, so two series with the same name cannot mix.
         const series = Array.from(svg.querySelectorAll('g[data-series]'), group => ({
             name: group.dataset.series,
@@ -151,7 +153,7 @@
                 const detail = !data || data.runs === undefined ? ''
                     : data.reported !== undefined ? `; ${data.reported} of ${data.runs} run${data.runs === '1' ? '' : 's'}`
                     : `; ${data.runs} run${data.runs === '1' ? '' : 's'}; longest ${data.longest}`;
-                line.textContent = data ? `${role}: ${data.value}${detail}` : `${role}: no runs`;
+                line.textContent = data ? `${role}: ${data.value}${detail}` : `${role}: ${empty}`;
                 tooltip.append(line);
             }
             if (!entries.length) tooltip.append(document.createTextNode(' — no runs'));

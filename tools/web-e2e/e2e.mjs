@@ -574,6 +574,20 @@ async function main() {
                 assert(tops[0] === tops[1], `the charts of a card are stacked at ${width} px: tops ${tops.join(', ')}`);
             });
         }
+        await check('stats-first-call-chart', async () => {
+            await viewport(1280, 800, false);
+            await navigate('/stats?days=all');
+            const found = await evaluate(`({
+                plots: document.querySelectorAll('svg.stats-usage-plot').length,
+                width: document.querySelector('#stats-first-call-tokens').getBoundingClientRect().width,
+                pair: document.querySelector('#stats-characters').getBoundingClientRect().width,
+                title: document.querySelector('#stats-first-call-tokens-title').textContent,
+            })`);
+            assert(found.plots === 1, `expected one usage chart, found ${found.plots}`);
+            assert(Math.abs(found.width - found.pair) < 1, `the usage chart is ${found.width} px wide, a chart of the pair ${found.pair} px`);
+            assert(found.title.includes('as the CLIs reported them'), `unexpected title: ${found.title}`);
+            assert(browserErrors.length === 0, `browser errors: ${browserErrors.join('; ')}`);
+        });
         await check('live-dot-green', async () => {
             await navigate('/');
             await until(() => evaluate(`document.getElementById('live')?.dataset.live === 'on'`), 5000);
