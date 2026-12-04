@@ -615,3 +615,246 @@ async fn publisher_of_builds_lead_for_any_crew_member_and_rejects_unknown_team_o
         Err(OwnerError::LostTask { task }) if task == missing_task
     ));
 }
+
+/// Who holds item 1.2 in the carried-work tests.
+#[derive(Debug, Clone, Copy)]
+enum Holder {
+    /// The member `claude-1`, task 2.
+    Member,
+    /// The coordinator `inv-opus`, task 1, the lead.
+    Lead,
+}
+
+/// Whether the team of a carried-work test has a merged pull request: item 1.1 merged with PR 1.
+#[derive(Debug, Clone, Copy)]
+enum Merged {
+    /// Item 1.1 is done with PR 1.
+    Yes,
+    /// No item is done.
+    No,
+}
+
+/// Whether the round of item 1.2 is still open in a carried-work test.
+#[derive(Debug, Clone, Copy)]
+enum RoundOf {
+    /// The round works on the item.
+    Open,
+    /// A stop of the team abandoned the round; the item stays in progress.
+    Abandoned,
+}
+
+/// The branch item 1.2 is worked on in the carried-work tests.
+const CARRIED_BRANCH: &str = "agents/claude-1/task-2-1.2";
+
+/// The round of item 1.2 in the carried-work tests.
+fn carried_round() -> agent_core::ids::RoundId {
+    "round-20261119-090000-crry".parse().unwrap()
+}
+
+/// Runs git in `dir` with a fixed identity and returns its trimmed standard output.
+fn run_git(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=Test Agent",
+            "-c",
+            "user.email=agent@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// A repository whose `main` carries the only commit of [`CARRIED_BRANCH`] as an equivalent commit.
+fn carried_repository() -> (tempfile::TempDir, Git) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let commit = |file: &str| {
+        std::fs::write(path.join(file), format!("{file}\n")).unwrap();
+        run_git(path, &["add", file]);
+        run_git(path, &["commit", "-q", "-m", file]);
+        run_git(path, &["rev-parse", "HEAD"])
+    };
+    run_git(path, &["init", "-q", "-b", "main"]);
+    commit("base.txt");
+    run_git(path, &["switch", "-q", "-c", CARRIED_BRANCH]);
+    let work = commit("work.txt");
+    run_git(path, &["switch", "-q", "main"]);
+    commit("main.txt");
+    run_git(path, &["cherry-pick", &work]);
+    let git = Git::new(
+        std::str::FromStr::from_str(path.to_str().unwrap()).unwrap(),
+        agent_runtime::git::CommitIdentity::new("Test Agent".to_owned(), "agent@example.com".to_owned(), None),
+    );
+    (dir, git)
+}
+
+/// Ends the last run of `task` with DONE and leaves the task waiting.
+fn reported_done_by(team: &mut agent_core::state::CheckedMut<'_, agent_core::state::Team>, task: u32, run: u32) {
+    team.begin_run(
+        &crate::fixtures::task(task),
+        agent_core::state::NewRun {
+            id: crate::fixtures::run(run),
+            at: crate::fixtures::at(20),
+            session: None,
+            rounds: Vec::new(),
+        },
+    )
+    .unwrap();
+    let (_, mut member) = team.find_mut(&crate::fixtures::task(task)).unwrap();
+    member.transition(TaskStatus::Running).unwrap();
+    member
+        .end_run(
+            crate::fixtures::at(30),
+            agent_core::state::RunEnd::Reported {
+                outcome: agent_core::status::RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    member.transition(TaskStatus::Waiting).unwrap();
+}
+
+/// A team whose lead and member both reported DONE, with item 1.2 in progress with `holder` in its round `round`.
+fn carried_state(holder: Holder, merged: Merged, round: RoundOf) -> agent_core::state::State {
+    let mut state = crate::fixtures::team_state();
+    let team_id = crate::fixtures::team_id(0);
+    let mut team = state.team_mut(&team_id).unwrap();
+    if matches!(merged, Merged::Yes) {
+        let first: ItemId = "1.1".parse().unwrap();
+        team.open_round(
+            "round-20261119-080000-mrgd".parse().unwrap(),
+            Some(first),
+            crate::fixtures::at(1),
+        )
+        .unwrap();
+        team.advance_item(
+            first,
+            ItemPhase::InProgress {
+                assignee: "inv-opus".parse().unwrap(),
+                branch: crate::fixtures::pr(1).branch,
+            },
+        )
+        .unwrap();
+        team.advance_item(
+            first,
+            ItemPhase::InReview {
+                pr: crate::fixtures::pr(1),
+                reviews: Vec::new(),
+            },
+        )
+        .unwrap();
+        team.item_mut(first)
+            .unwrap()
+            .complete_merged_by_human(&crate::fixtures::pr(1), crate::fixtures::at(5))
+            .unwrap();
+    }
+    let item: ItemId = "1.2".parse().unwrap();
+    team.open_round(carried_round(), Some(item), crate::fixtures::at(10))
+        .unwrap();
+    team.advance_item(
+        item,
+        ItemPhase::InProgress {
+            assignee: match holder {
+                Holder::Member => "claude-1",
+                Holder::Lead => "inv-opus",
+            }
+            .parse()
+            .unwrap(),
+            branch: CARRIED_BRANCH.parse().unwrap(),
+        },
+    )
+    .unwrap();
+    reported_done_by(&mut team, 1, 1);
+    reported_done_by(&mut team, 2, 2);
+    if matches!(round, RoundOf::Abandoned) {
+        team.close_round(
+            &carried_round(),
+            crate::fixtures::at(40),
+            agent_core::state::RoundEnd::Abandoned,
+        )
+        .unwrap();
+    }
+    state
+}
+
+/// The items of each list of the classification, in the order `in_base`, `undelivered`, `unjoined`, `own`.
+fn lists(split: &NoCommitSplit) -> [Vec<String>; 4] {
+    let ids = |list: &[Joining]| list.iter().map(|joining| joining.item.to_string()).collect();
+    [
+        ids(&split.in_base),
+        ids(&split.undelivered),
+        ids(&split.unjoined),
+        ids(&split.own),
+    ]
+}
+
+/// Classifies item 1.2 for the lead, task 1, against the `main` of [`carried_repository`].
+async fn classify_carried(state: &agent_core::state::State) -> [Vec<String>; 4] {
+    let (_daemon, owner, _sinks, _pulls) = owner_of(state).await;
+    let (_repository, git) = carried_repository();
+    let team = owner.parts.state.team(&crate::fixtures::team_id(0)).unwrap();
+    let lead = owner
+        .publisher_of(&crate::fixtures::team_id(0), &crate::fixtures::task(1))
+        .unwrap();
+    let joining = [Joining {
+        item: "1.2".parse().unwrap(),
+        branch: CARRIED_BRANCH.parse().unwrap(),
+    }];
+    let base = Revision::Branch("main".parse().unwrap());
+    let split = owner
+        .classify_no_commit(team, &lead, &joining, (&git, &base))
+        .await
+        .unwrap();
+    lists(&split)
+}
+
+#[tokio::test]
+async fn carried_work_of_a_done_member_in_an_open_round_is_in_base() {
+    let found = classify_carried(&carried_state(Holder::Member, Merged::Yes, RoundOf::Open)).await;
+    assert_eq!(found, [vec!["1.2".to_owned()], vec![], vec![], vec![]]);
+}
+
+#[tokio::test]
+async fn carried_work_without_a_merged_team_pr_is_left_to_the_member_lists() {
+    let found = classify_carried(&carried_state(Holder::Member, Merged::No, RoundOf::Open)).await;
+    assert_eq!(found, [vec![], vec![], vec!["1.2".to_owned()], vec![]]);
+}
+
+#[tokio::test]
+async fn carried_work_of_the_leads_own_item_stays_the_leads() {
+    let found = classify_carried(&carried_state(Holder::Lead, Merged::Yes, RoundOf::Open)).await;
+    assert_eq!(found, [vec![], vec![], vec![], vec!["1.2".to_owned()]]);
+}
+
+#[tokio::test]
+async fn carried_work_whose_round_a_stop_abandoned_is_not_in_base() {
+    let found = classify_carried(&carried_state(Holder::Member, Merged::Yes, RoundOf::Abandoned)).await;
+    assert_eq!(found, [vec![], vec![], vec!["1.2".to_owned()], vec![]]);
+}
+
+#[tokio::test]
+async fn carried_work_delivery_refused_for_an_abandoned_round_leaves_the_item_and_goes_on() {
+    let state = carried_state(Holder::Member, Merged::Yes, RoundOf::Abandoned);
+    let (_daemon, mut owner, _sinks, _pulls) = owner_of(&state).await;
+    let team_id = crate::fixtures::team_id(0);
+    let mut look = Look::default();
+
+    let delivered = owner
+        .deliver_in_base(&team_id, &["1.2".parse().unwrap()], crate::fixtures::at(50), &mut look)
+        .await;
+
+    assert!(matches!(delivered, Ok(())), "{delivered:?}");
+    let team = owner.parts.state.team(&team_id).unwrap();
+    assert!(matches!(
+        team.item("1.2".parse().unwrap()).unwrap().phase(),
+        ItemPhase::InProgress { .. }
+    ));
+    let round = team.round(&carried_round()).unwrap();
+    assert_eq!(round.ended(), Some(agent_core::state::RoundEnd::Abandoned));
+    assert_eq!(round.delivered_by(), None);
+}

@@ -88,6 +88,71 @@ async fn team(member: &'static str) -> (Rig, TeamId, Vec<TaskId>) {
     (rig, team, tasks)
 }
 
+/// Like [`team`], with the coordinator's runs given by `lead`.
+async fn team_led_by(lead: &'static str, member: &'static str) -> (Rig, TeamId, Vec<TaskId>) {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", lead),
+            normal("claude-1", member),
+            investigator("inv-r1", "sleep"),
+            investigator("inv-r2", "sleep"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            &PARALLEL.replace("    Do one.", "    Do one.\nTier: investigator"),
+            MergeMode::NoMerge,
+            Some("inv-lead"),
+        )
+        .await;
+    for task in &tasks {
+        rig.status_is(task, TaskStatus::Waiting).await;
+    }
+    rig.stop().await.unwrap();
+    // Existing teams can have the coordinator's first item on the integration branch.
+    // Restore that persisted assignment to reproduce the publication that lost member items.
+    let branch = format!("agents/inv-lead/{}", tasks[0]);
+    git(&rig.worktree(&tasks[0]), &["branch", "-m", &branch]);
+    let store = open_store(&rig).await;
+    let mut state = store.load().await.unwrap();
+    state
+        .team_mut(&team)
+        .unwrap()
+        .item_mut("1.1".parse().unwrap())
+        .unwrap()
+        .reassign("inv-lead".parse().unwrap(), branch.parse().unwrap())
+        .unwrap();
+    store.save(&state).await.unwrap();
+    drop(store);
+    rig.start().await;
+    for task in &tasks {
+        if task == &tasks[1] && member == "clean-sleep" {
+            continue;
+        }
+        let reply = Connection::connect(&rig.home.socket_file())
+            .await
+            .unwrap()
+            .request(
+                Client::Cli,
+                Command::Renew(ControlRequest {
+                    target: Target::Task(task.clone()),
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+        let tree = rig.worktree(task);
+        rig.wait_for("the held delivery prompt", || tree.join(".fake-prompt-2").exists())
+            .await;
+    }
+    (rig, team, tasks)
+}
+
 /// A held lead consumes the member's completion notice before reporting its own delivery.
 async fn read_lead_messages(rig: &Rig, task: &TaskId) {
     use std::process::Stdio;
@@ -314,4 +379,109 @@ async fn a_done_member_with_one_own_commit_is_not_closed_as_in_base() {
         found.item("2.1".parse().unwrap()).unwrap().phase(),
         ItemPhase::InProgress { .. }
     ));
+}
+
+/// Asks the daemon for `command` and expects it applied.
+async fn applied(rig: &Rig, command: Command) {
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(Client::Cli, command)
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+}
+
+// Rule: a member's item whose round a stop of the team abandoned is not closed as already in the base: the lead that
+// alone is resumed ends DONE, and the daemon goes on, also after a restart, with the item in progress.
+#[tokio::test]
+async fn an_item_whose_round_a_team_stop_abandoned_is_not_closed_and_the_daemon_goes_on() {
+    let (mut rig, team, tasks) = team_led_by(
+        "clean-sleep,clean-held-done:First,clean-held-done:Second,clean-held-done:Third,\
+         clean-held-done:Fourth,clean-held-done:Fifth,sleep",
+        "clean-sleep,clean-held-done:Member,sleep",
+    )
+    .await;
+    let lead = rig.worktree(&tasks[0]);
+    let member = rig.worktree(&tasks[1]);
+    let member_tip = commit(&member, "member-work.txt");
+    commit(&lead, "lead-work.txt");
+    looks(&rig).await;
+    read_lead_messages(&rig, &tasks[0]).await;
+    std::fs::write(lead.join(".fake-release-2"), "").unwrap();
+    rig.item_where("1.1", "the lead's first pull request", |phase| {
+        matches!(phase, ItemPhase::InReview { .. })
+    })
+    .await;
+    rig.github.merged_by_a_human(1);
+    rig.item_where("1.1", "the lead's merge", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    // A separate clone avoids racing the daemon's fetch on shared remote-tracking refs.
+    let merged = tempfile::tempdir().unwrap();
+    let origin = git(&rig.repo, &["remote", "get-url", "origin"]);
+    git(merged.path(), &["clone", "-q", rig.repo.to_str().unwrap(), "."]);
+    git(merged.path(), &["config", "user.name", "Test Agent"]);
+    git(merged.path(), &["config", "user.email", "agent@example.com"]);
+    git(merged.path(), &["remote", "set-url", "origin", &origin]);
+    git(merged.path(), &["fetch", "-q", "origin", "main"]);
+    git(merged.path(), &["reset", "--hard", "origin/main"]);
+    git(merged.path(), &["cherry-pick", &member_tip]);
+    git(merged.path(), &["push", "-q", "origin", "HEAD:main"]);
+    std::fs::write(member.join(".fake-release-2"), "").unwrap();
+    rig.status_is(&tasks[1], TaskStatus::Waiting).await;
+    rig.wait_for("the lead's post-merge run", || lead.join(".fake-prompt-3").exists())
+        .await;
+    applied(
+        &rig,
+        Command::Stop(ControlRequest {
+            target: Target::Team(team.clone()),
+        }),
+    )
+    .await;
+    rig.state_where("the stopped round of 2.1", |state| {
+        state
+            .team(&team)
+            .unwrap()
+            .round_of("2.1".parse().unwrap())
+            .is_some_and(|round| !round.is_open())
+    })
+    .await;
+    rig.status_is(&tasks[0], TaskStatus::Stopped).await;
+    applied(
+        &rig,
+        Command::Resume(ControlRequest {
+            target: Target::Task(tasks[0].clone()),
+        }),
+    )
+    .await;
+    for run in 4..=5 {
+        rig.wait_for("the resumed lead's run", || {
+            lead.join(format!(".fake-prompt-{run}")).exists()
+        })
+        .await;
+        looks(&rig).await;
+        read_lead_messages(&rig, &tasks[0]).await;
+        std::fs::write(lead.join(format!(".fake-release-{run}")), "").unwrap();
+    }
+    rig.wait_for("the lead sent back after its second DONE", || {
+        lead.join(".fake-prompt-6").exists()
+    })
+    .await;
+    looks(&rig).await;
+    let state = rig.state();
+    rig.stop().await.unwrap();
+    rig.start().await;
+    looks(&rig).await;
+    rig.stop().await.unwrap();
+
+    let found = state.team(&team).unwrap();
+    assert!(matches!(
+        found.item("2.1".parse().unwrap()).unwrap().phase(),
+        ItemPhase::InProgress { .. }
+    ));
+    let round = found.round_of("2.1".parse().unwrap()).unwrap();
+    assert_eq!(round.ended(), Some(RoundEnd::Abandoned));
+    assert_eq!(round.delivered_by(), None);
 }
