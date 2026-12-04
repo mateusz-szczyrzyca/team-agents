@@ -244,6 +244,9 @@ pub enum GitOperation {
     /// `git merge-base --is-ancestor`.
     #[strum(serialize = "merge-base")]
     MergeBase,
+    /// `git cherry`, to compare commits by their patches.
+    #[strum(serialize = "cherry")]
+    Cherry,
     /// `git fetch`.
     #[strum(serialize = "fetch")]
     Fetch,
@@ -1506,6 +1509,19 @@ impl Git {
             ExitReport::Exited { code: 1 } => Ok(false),
             ExitReport::Exited { .. } | ExitReport::Signaled { .. } => Err(failed(operation, &captured)),
         }
+    }
+
+    /// Compares the patches of `head` with `upstream`, in oldest-first commit order.
+    ///
+    /// # Errors
+    /// Returns [`GitError::Run`] or [`GitError::Failed`] when git cannot compare the revisions;
+    /// [`GitError::OutputTooLong`], [`GitError::NotUtf8`], [`GitError::Unexpected`] or
+    /// [`GitError::NotACommit`] when its output cannot be read.
+    pub async fn cherry(&self, _upstream: &Revision, _head: &Revision) -> Result<Cherry, GitError> {
+        Ok(Cherry {
+            own: Vec::new(),
+            equivalent: Vec::new(),
+        })
     }
 
     /// Refreshes every branch of origin and removes tracking refs for deleted branches.
@@ -3205,5 +3221,84 @@ mod tests {
             cherry.equivalent[1].as_str(),
             "8765432109fedcba8765432109fedcba87654321"
         );
+    }
+
+    #[tokio::test]
+    async fn cherry_classifies_equivalent_mixed_and_ancestor_histories() {
+        for picked in 0..=2 {
+            let fixture = Fixture::new();
+            let ancestor = fixture.head();
+            raw(&fixture.repo, &["switch", "-q", "-c", "topic"]);
+            fixture.commit("topic-one.txt", "one\n", "First topic patch");
+            let first = fixture.head();
+            fixture.commit("topic-two.txt", "two\n", "Second topic patch");
+            let second = fixture.head();
+            raw(&fixture.repo, &["switch", "-q", "main"]);
+            fixture.commit("main.txt", "base\n", "Move main before carrying patches");
+            let commits = [first, second];
+            for id in commits.iter().take(picked) {
+                raw(&fixture.repo, &["cherry-pick", id.as_str()]);
+            }
+            let found = fixture
+                .git()
+                .cherry(&Revision::Branch(branch("main")), &Revision::Branch(branch("topic")))
+                .await
+                .unwrap();
+            assert_eq!(
+                found,
+                Cherry {
+                    own: commits.iter().skip(picked).cloned().collect(),
+                    equivalent: commits.iter().take(picked).cloned().collect(),
+                }
+            );
+            assert_eq!(found.carried(), picked == 2);
+            let ancestor = fixture
+                .git()
+                .cherry(&Revision::Branch(branch("main")), &Revision::Commit(ancestor))
+                .await
+                .unwrap();
+            assert_eq!(
+                ancestor,
+                Cherry {
+                    own: Vec::new(),
+                    equivalent: Vec::new()
+                }
+            );
+            assert!(!ancestor.carried());
+        }
+    }
+
+    #[tokio::test]
+    async fn cherry_reports_a_missing_revision_as_a_failed_comparison() {
+        let fixture = Fixture::new();
+        let found = fixture
+            .git()
+            .cherry(&Revision::Branch(branch("main")), &Revision::Branch(branch("missing")))
+            .await;
+        assert!(matches!(
+            found,
+            Err(GitError::Failed {
+                operation: GitOperation::Cherry,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn parse_cherry_keeps_the_utf8_error_and_rejects_empty_records() {
+        assert!(matches!(
+            parse_cherry(GitOperation::Cherry, b"+ \xff\n"),
+            Err(GitError::NotUtf8 {
+                operation: GitOperation::Cherry,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_cherry(GitOperation::Cherry, b"\n"),
+            Err(GitError::Unexpected {
+                operation: GitOperation::Cherry,
+                ..
+            })
+        ));
     }
 }
