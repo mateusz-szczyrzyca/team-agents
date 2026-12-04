@@ -8,7 +8,7 @@
 mod tests;
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// How many entries each map of [`GitMemo`] holds. One entry is kept per open pull request and pair of commits (its base
 /// and its head); a daemon has far fewer open pull requests than this, and an entry of a head that moved on is never
@@ -52,13 +52,32 @@ impl<K: Ord + Clone, V: Clone> Memo<K, V> {
     }
 
     /// A copy of the value held for `key`; `None` when it is not held.
-    pub(crate) fn get(&self, _key: &K) -> Option<V> {
-        None
+    pub(crate) fn get(&self, key: &K) -> Option<V> {
+        self.entries().values.get(key).cloned()
     }
 
     /// Holds `value` for `key`. A key already held gets the new value and keeps its place in the order; a new key, when
     /// `capacity` keys are held, first drops the oldest inserted one.
-    pub(crate) fn insert(&self, _key: K, _value: V) {}
+    pub(crate) fn insert(&self, key: K, value: V) {
+        let mut entries = self.entries();
+        if let Some(held) = entries.values.get_mut(&key) {
+            *held = value;
+            return;
+        }
+        if entries.values.len() >= self.capacity
+            && let Some(oldest) = entries.order.pop_front()
+        {
+            entries.values.remove(&oldest);
+        }
+        entries.order.push_back(key.clone());
+        entries.values.insert(key, value);
+    }
+
+    /// The entries, locked until the guard is dropped.
+    fn entries(&self) -> MutexGuard<'_, Entries<K, V>> {
+        // A poisoned lock is taken as it is: the map is only a cache, and at worst a value is computed once again.
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// The git results the daemon remembers, one [`Memo`] of at most [`MEMO_CAPACITY`] entries for each kind of result.
