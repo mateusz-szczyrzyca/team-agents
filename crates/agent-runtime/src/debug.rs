@@ -353,6 +353,14 @@ async fn execute_debug_internal(
         },
     )
     .map_err(DebugRuntimeError::Summary)?;
+    // The count is a number the daemon computed, so it needs no redaction.
+    let summary = match collection.outside_calls {
+        Some(count) => format!(
+            "{summary}\n- Outside calls of the task: {count} (calls.jsonl, the newest {})\n",
+            collect::CALLS_KEPT
+        ),
+        None => summary,
+    };
     let parent = args.out.unwrap_or_else(|| home.root().join("debug"));
     collect::persist(
         collection,
