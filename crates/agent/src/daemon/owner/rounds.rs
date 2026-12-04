@@ -1317,3 +1317,7 @@ mod excluded_on_bus_tests;
 #[cfg(test)]
 #[path = "rounds/tests/publisher.rs"]
 mod publisher_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/publication_state.rs"]
+mod publication_state_tests;
