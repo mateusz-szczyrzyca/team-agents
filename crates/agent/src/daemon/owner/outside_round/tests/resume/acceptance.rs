@@ -85,10 +85,8 @@ async fn resumed_assignment_records_task_and_item_in_history_and_starts_in_its_n
         .filter(|row| row.event() == LogEvent::DecisionTaken && row.fields()["decision"] == "assign")
         .collect();
     assert_eq!(decisions.len(), 1);
-    assert_eq!(
-        decisions[0].fields()["input"],
-        serde_json::json!({"task": task(3), "item": "2.1"})
-    );
+    let input: String = serde_json::from_str(decisions[0].fields()["input"].as_str().unwrap()).unwrap();
+    assert_eq!(input, format!("task={}, item=2.1", task(3)));
     let result: String = serde_json::from_str(decisions[0].fields()["result"].as_str().unwrap()).unwrap();
     assert_eq!(result, "resumed: stopped outside every round");
     let new_round = owner
