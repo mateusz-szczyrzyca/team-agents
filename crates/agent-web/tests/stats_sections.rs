@@ -361,7 +361,7 @@ async fn a_section_keeps_its_overview_colour_when_a_filter_hides_another() -> Re
 
 #[tokio::test]
 async fn a_section_that_a_filter_lifts_into_the_overview_takes_a_free_slot() -> Result<(), Box<dyn Error>> {
-    let lead: String = (1..=8).map(|i| section(&format!("A{i}"), 1000)).collect();
+    let lead: String = (1..=8).map(|i| section(&format!("A{i}"), 1100 - i * 100)).collect();
     let runs = [
         run("2026-12-01T10:00:00Z", lead),
         Run {
