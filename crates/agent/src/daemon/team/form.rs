@@ -207,6 +207,7 @@ pub(in crate::daemon) fn form(
         request.task_list.clone(),
         crew,
     );
+    team.record_publication(repo.publication);
     let given = assignable(&team)?;
     let mut rounds: Vec<RoundId> = Vec::new();
     for assigned in &given {
