@@ -6,7 +6,7 @@ use std::path::Path;
 use agent_core::ids::TeamId;
 use agent_core::state::{ItemPhase, ItemProgress, MergeMode, State};
 
-use super::rig::{PARALLEL, Rig, investigator, normal};
+use super::rig::{ONE, PARALLEL, Rig, investigator, normal};
 
 /// A reviewer that approves.
 const APPROVING: &str = "verify:VERDICT: APPROVE\\nSUMMARY: fine";
@@ -86,5 +86,57 @@ async fn the_holder_description_reaches_its_own_pull_request() {
         of_first.body.contains(HOLDER_TEXT),
         "the holder's description is missing from the pull request: {}",
         of_first.body
+    );
+}
+
+/// The disclosure of a gate that failed once at a commit and then passed there, as the pull request states it.
+const RETRY_DISCLOSURE: &str = "Passed on the second run after a failed gate at this commit.";
+
+// Rule: a holder whose gate fails at its commit and passes on the second run says so in its pull request: the disclosure
+// is read from the holder's previous gate, not from the coordinator's.
+#[tokio::test]
+async fn a_holder_gate_that_passes_on_the_second_run_is_disclosed_in_its_pull_request() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep"),
+            normal("claude-1", "commit-clean"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        true,
+    )
+    .await;
+    // A gate that fails the first time it runs in this home and passes afterwards, at the same commit.
+    let flaky = "if [ -e ../gate-ran-once ]; then exit 0; else touch ../gate-ran-once; exit 1; fi";
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    assert!(config.contains("test ! -e gate-fails"), "{config}");
+    let config = config.replace("test ! -e gate-fails", flaky);
+    std::fs::write(rig.home.config_file(), format!("{config}publication = \"per-item\"\n")).unwrap();
+    rig.start().await;
+
+    let (team, _) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::NoMerge, Some("inv-lead"))
+        .await;
+    let state = rig
+        .state_where("item 1.1 in review", |state| {
+            state.team(&team).is_some_and(|team| {
+                team.item("1.1".parse().unwrap())
+                    .is_some_and(|item| matches!(item.phase(), ItemPhase::InReview { .. }))
+            })
+        })
+        .await;
+    rig.stop().await.unwrap();
+
+    let branch = review_branch(&state, &team, "1.1");
+    let pulls = rig.github.pulls();
+    let of_item = pulls
+        .iter()
+        .find(|pull| pull.head == branch)
+        .unwrap_or_else(|| panic!("no pull request on {branch}: {pulls:#?}"));
+    assert!(
+        of_item.body.contains(RETRY_DISCLOSURE),
+        "the retried gate of the holder is not disclosed: {}",
+        of_item.body
     );
 }
