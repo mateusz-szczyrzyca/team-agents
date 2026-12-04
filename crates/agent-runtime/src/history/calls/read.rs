@@ -155,8 +155,8 @@ pub(in super::super) fn read_rows(
         CallWindow::All => (i64::MIN, -1, false),
     };
     let order = if newest_first { "DESC" } else { "ASC" };
-    let since = query.since.clone().map(time_key);
-    let until = query.until.clone().map(time_key);
+    let since = query.since.map(time_key);
+    let until = query.until.map(time_key);
     let sql = format!(
         concat!(
             "SELECT id, at, tool, operation, args, dir, team, task, run, duration_ms, code, outcome, stdout, ",
