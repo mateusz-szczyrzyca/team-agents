@@ -813,6 +813,10 @@ pub(super) struct Owner {
     github: HashMap<agent_core::config::RepoName, agent_runtime::github::GitHub>,
     /// What the autopilot remembers between two looks.
     watch: rounds::PullWatch,
+    /// The git results that depend only on commits, computed once per commit while the daemon runs; empty after a
+    /// restart.
+    #[expect(dead_code, reason = "read by the memo of items 2.1 and 3.1")]
+    git_memo: git_memo::GitMemo,
     /// Where what happens is recorded for good; off for an owner that runs without one.
     history: History,
     /// Cancelled when the daemon is to stop: the runs it starts stop with it.
@@ -965,6 +969,7 @@ impl Owner {
             pulls: None,
             github: HashMap::new(),
             watch: rounds::PullWatch::default(),
+            git_memo: git_memo::GitMemo::default(),
             history: History::disabled(),
             shutdown,
             was_low_space: false,
