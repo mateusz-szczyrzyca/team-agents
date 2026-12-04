@@ -130,7 +130,7 @@ An open round is never removed. A shared run remains while any of its rounds rem
 rows of a surviving round. Readers see complete database snapshots while deletion commits; `auto_vacuum = FULL`
 reclaims freed pages. A failed deletion is reported without stopping work; the next scheduled pass retries it.
 
-Daemon git and agentbus subcommands are also kept in `outside_calls`, independently of `log.level`.
+Daemon git and agentbus subcommands and GitHub API attempts are also kept in `outside_calls`, independently of `log.level`.
 `[log] calls_keep_days` (default `14`, range `1`–`365`) removes calls strictly older than its cutoff during the
 same daily pass, including calls of open rounds. `[log] call_output_bytes` (default `4096`, range `0`–`65536`)
 limits each output; full byte lengths remain available. Arguments and outputs are redacted before storage.
