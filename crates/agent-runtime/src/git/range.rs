@@ -52,8 +52,11 @@ impl RoundGitFacts {
     #[must_use]
     pub fn with_description(self, description: &str) -> RoundFacts {
         RoundFacts {
+            files: self.files,
+            commits: self.commits,
+            added: self.added,
             description: description.to_owned(),
-            ..RoundFacts::default()
+            mode_changed: self.mode_changed,
         }
     }
 }
@@ -321,21 +324,7 @@ impl Git {
     ///
     /// # Errors
     /// The errors of [`Git::range_commits`] and [`Git::range_added_lines`].
-    pub async fn round_git_facts(&self, _base: &CommitId, _head: &CommitId) -> Result<RoundGitFacts, GitError> {
-        Ok(RoundGitFacts::default())
-    }
-
-    /// The facts the checks before a review decide from: the files, the commits, the added lines of the files whose
-    /// extension has markers, the files whose mode changed, and `description`, the pull request's.
-    ///
-    /// # Errors
-    /// The errors of [`Git::range_commits`] and [`Git::range_added_lines`].
-    pub async fn round_facts(
-        &self,
-        base: &CommitId,
-        head: &CommitId,
-        description: &str,
-    ) -> Result<RoundFacts, GitError> {
+    pub async fn round_git_facts(&self, base: &CommitId, head: &CommitId) -> Result<RoundGitFacts, GitError> {
         let files = self.range_changes(base, head).await?;
         let commits = self.range_commits(base, head).await?;
         let mut added = Vec::new();
@@ -349,13 +338,26 @@ impl Git {
                 added.extend(self.added_in(base, head, &file.path, from).await?);
             }
         }
-        Ok(RoundFacts {
+        Ok(RoundGitFacts {
             files,
             commits,
             added,
-            description: description.to_owned(),
             mode_changed: self.range_mode_changes(base, head).await?,
         })
+    }
+
+    /// The facts the checks before a review decide from: the files, the commits, the added lines of the files whose
+    /// extension has markers, the files whose mode changed, and `description`, the pull request's.
+    ///
+    /// # Errors
+    /// The errors of [`Git::range_commits`] and [`Git::range_added_lines`].
+    pub async fn round_facts(
+        &self,
+        base: &CommitId,
+        head: &CommitId,
+        description: &str,
+    ) -> Result<RoundFacts, GitError> {
+        Ok(self.round_git_facts(base, head).await?.with_description(description))
     }
 
     /// The versions of the directories `dirs` at `base` and at `head`, in the order of `dirs`: each from the `[package]`
