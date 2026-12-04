@@ -108,8 +108,8 @@ use agent_core::protocol::{
     TeamSummary, mark_runs_elsewhere,
 };
 use agent_core::state::{
-    BeginRunError, CloseRoundError, InvalidTimestamp, NewRun, Participant, Question, QuestionError, RunEnd, RunError,
-    SessionId, State, StateOpenRoundError, Team, Timestamp, CommitId,
+    BeginRunError, CloseRoundError, CommitId, InvalidTimestamp, NewRun, Participant, Question, QuestionError, RunEnd,
+    RunError, SessionId, State, StateOpenRoundError, Team, Timestamp,
 };
 use agent_core::status::{InvalidTransition, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{AgentBus, AgentBusError, InvTransition, MemberState, Outgoing, Recipient};

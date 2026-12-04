@@ -587,7 +587,10 @@ impl Owner {
         };
 
         // Collect the plan indices and branch names of Open publications.
-        let open_count = plan.iter().filter(|p| matches!(&p.publish, Publish::Open { .. })).count();
+        let open_count = plan
+            .iter()
+            .filter(|p| matches!(&p.publish, Publish::Open { .. }))
+            .count();
         if open_count < 2 {
             return plan;
         }
@@ -614,8 +617,9 @@ impl Owner {
         }
 
         // Determine which plan indices to fold (same-tip) or drop (open PR same tip).
-        let folded =
-            self.folded_plan_indices(team_id, &git, team_branch.as_ref(), &tips, &plan).await;
+        let folded = self
+            .folded_plan_indices(team_id, &git, team_branch.as_ref(), &tips, &plan)
+            .await;
 
         // Mutate the kept publications: add the joining items of the folded ones (R1).
         Self::merge_folded_items(&mut plan, &tips, team_branch.as_ref());
@@ -715,9 +719,9 @@ impl Owner {
         };
         for item in team.items() {
             let pr_branch = match item.phase() {
-                ItemPhase::InReview { pr, .. }
-                | ItemPhase::Approved { pr, .. }
-                | ItemPhase::Fixing { pr, .. } => pr.branch.clone(),
+                ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } | ItemPhase::Fixing { pr, .. } => {
+                    pr.branch.clone()
+                }
                 ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Done { .. } => continue,
             };
             let pr_tip = match git.branch_tip(&pr_branch).await {
@@ -738,7 +742,9 @@ impl Owner {
                 };
                 if *tip == pr_tip && !folded.contains(&plan_idx) {
                     folded.insert(plan_idx);
-                    let Some(entry) = plan.get(plan_idx) else { continue; };
+                    let Some(entry) = plan.get(plan_idx) else {
+                        continue;
+                    };
                     let item_ids = match &entry.publish {
                         Publish::Open { items } => {
                             items.iter().map(|j| j.item.to_string()).collect::<Vec<_>>().join(", ")
