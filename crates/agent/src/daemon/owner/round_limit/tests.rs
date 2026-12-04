@@ -4,8 +4,8 @@ use std::path::Path;
 use std::process::Command as Process;
 use std::str::FromStr;
 
-use agent_core::decide::round_limit::RunMark;
 use agent_core::config::AbsolutePath;
+use agent_core::decide::round_limit::RunMark;
 use agent_core::ids::{ItemId, RoundId};
 use agent_core::state::{
     CommitId, Crew, GateOutcome, GateRecord, GateResult, GateTree, ItemPhase, MergeMode, NewRun, RunEnd, State,
@@ -13,8 +13,8 @@ use agent_core::state::{
 };
 
 use super::{OverdueCut, timed_round};
-use crate::daemon::owner::fixture::{Daemon, Sinks};
 use crate::daemon::owner::Owner;
+use crate::daemon::owner::fixture::{Daemon, Sinks};
 use crate::fixtures::{at, investigator, member, normal, repo, run, task, team_id, worker};
 
 /// The round of the tests.
@@ -728,7 +728,10 @@ async fn a_done_run_with_a_passing_gate_at_the_tip_is_not_cut_when_a_message_wak
         .get("result")
         .and_then(|value| value.as_str())
         .map(|text| serde_json::from_str::<String>(text).unwrap());
-    assert_eq!(result, Some("not timed: DONE with a passing gate at the tip".to_owned()));
+    assert_eq!(
+        result,
+        Some("not timed: DONE with a passing gate at the tip".to_owned())
+    );
 }
 
 #[tokio::test]
