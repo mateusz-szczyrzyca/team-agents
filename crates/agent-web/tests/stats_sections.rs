@@ -1,0 +1,215 @@
+//! Charts per prompt section on `/stats`, through the public HTTP router.
+use agent_core::config::AbsolutePath;
+use agent_core::history::{AgentIdentity, MaxTextBytes, Record, RunStart, RunWhy};
+use agent_core::kinds::{CliKind, Role, Tier};
+use agent_core::local_time::Zone;
+use agent_runtime::history::{HistoryDb, Store};
+use agent_runtime::store::Home;
+use axum::http::StatusCode;
+use std::error::Error;
+use std::sync::Arc;
+
+/// One run of the test home: when it started, its role and CLI, and its prompt.
+struct Run {
+    /// Start in UTC (RFC 3339).
+    at: &'static str,
+    /// Role of the run.
+    role: Role,
+    /// CLI of the run.
+    cli: CliKind,
+    /// The whole prompt.
+    prompt: String,
+}
+
+/// A section `## {name}` of exactly `chars` characters, its heading line included.
+fn section(name: &str, chars: usize) -> String {
+    let heading = format!("## {name}\n");
+    let filler = chars - heading.chars().count() - 1;
+    format!("{heading}{}\n", "x".repeat(filler))
+}
+
+/// A coordinator run of Claude with `prompt`.
+fn run(at: &'static str, prompt: String) -> Run {
+    Run {
+        at,
+        role: Role::Coordinator,
+        cli: CliKind::Claude,
+        prompt,
+    }
+}
+
+/// Serves a home holding `runs` and requests `/stats{query}`, joining the server even when the response fails.
+async fn get(runs: &[Run], query: &str) -> Result<(StatusCode, String), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("state.json"), include_str!("fixtures/state-teams.json"))?;
+    let root: AbsolutePath = dir.path().to_str().ok_or("non UTF-8 temp path")?.parse()?;
+    let home = Home::new(&root);
+    let mut db = HistoryDb::open(&home.history_file(), MaxTextBytes::default())?;
+    for (n, r) in runs.iter().enumerate() {
+        db.write(&[Record::Run(Box::new(RunStart {
+            run: format!("run-20261201-120000-b{n:03}").parse()?,
+            team: "team-20261201-120000-bbbb".parse()?,
+            task: "task-20261201-120000-bbbb".parse()?,
+            at: r.at.parse()?,
+            agent: AgentIdentity {
+                name: "example-agent".into(),
+                tier: Tier::Normal,
+                cli: r.cli,
+                model: None,
+            },
+            role: r.role,
+            rounds: Vec::new(),
+            why: RunWhy::Item { item: "2.2".parse()? },
+            prompt: r.prompt.clone(),
+            worktree: "/tmp/example-worktree".parse()?,
+            branch: "example-branch".parse()?,
+            session: None,
+        }))])?;
+    }
+    let router = agent_web::server::router_for(home, Zone::Fixed(time::UtcOffset::UTC));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let stopped = Arc::clone(&stop);
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move { stopped.notified().await })
+            .await
+    });
+    let response = async {
+        let response = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()?
+            .get(format!("http://{address}/stats{query}"))
+            .send()
+            .await?;
+        Ok::<_, Box<dyn Error>>((response.status(), response.text().await?))
+    }
+    .await;
+    stop.notify_one();
+    server.await??;
+    response
+}
+
+/// The markup of the chart or card with the HTML id `id`, up to its first closing `</section>`.
+fn part<'a>(body: &'a str, id: &str) -> Result<&'a str, Box<dyn Error>> {
+    let after = body
+        .split(&format!("id=\"{id}\""))
+        .nth(1)
+        .ok_or_else(|| format!("no element with id {id}"))?;
+    Ok(after.split("</section>").next().unwrap_or(after))
+}
+
+#[tokio::test]
+async fn a_section_card_shows_its_daily_average_in_characters_and_tokens() -> Result<(), Box<dyn Error>> {
+    let runs = [
+        run("2026-12-01T10:00:00Z", section("The plan of steps", 1000)),
+        run("2026-12-02T10:00:00Z", section("The plan of steps", 2000)),
+    ];
+
+    let (status, body) = get(&runs, "?days=all").await?;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(part(&body, "stats-section-1")?.contains("<h3>The plan of steps</h3>"));
+    let chars = part(&body, "stats-section-1-characters")?;
+    assert!(chars.contains(
+        "<td data-day=\"2026-12-01\" data-section=\"The plan of steps\" data-value=\"1000\" data-runs=\"1\" data-longest=\"1000\">"
+    ));
+    assert!(chars.contains(
+        "<td data-day=\"2026-12-02\" data-section=\"The plan of steps\" data-value=\"2000\" data-runs=\"1\" data-longest=\"2000\">"
+    ));
+    assert!(chars.contains("data-series=\"The plan of steps\" class=\"series-1\""));
+    assert!(!chars.contains("stats-legend"));
+    let tokens = part(&body, "stats-section-1-tokens")?;
+    assert!(tokens.contains(
+        "<td data-day=\"2026-12-01\" data-section=\"The plan of steps\" data-value=\"250\" data-runs=\"1\" data-longest=\"250\">"
+    ));
+    assert!(tokens.contains(
+        "<td data-day=\"2026-12-02\" data-section=\"The plan of steps\" data-value=\"500\" data-runs=\"1\" data-longest=\"500\">"
+    ));
+    assert_eq!(body.matches("class=\"stats-plot\"").count(), 2);
+    assert_eq!(body.matches("class=\"stats-section-plot\"").count(), 4);
+    assert!(!body.contains("series-other"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_overview_names_the_eight_largest_sections_and_sums_the_rest_as_other() -> Result<(), Box<dyn Error>> {
+    let prompt: String = (0..10).map(|i| section(&format!("S{i}"), 1000 - i * 50)).collect();
+
+    let (_, body) = get(&[run("2026-12-01T10:00:00Z", prompt)], "?days=all").await?;
+
+    let chars = part(&body, "stats-sections-characters")?;
+    assert_eq!(chars.matches("<g data-series=").count(), 9);
+    for (slot, name) in (1..=8).zip(0..8) {
+        assert!(chars.contains(&format!("data-series=\"S{name}\" class=\"series-{slot}\"")));
+    }
+    assert!(!chars.contains("data-series=\"S8\""));
+    assert!(!chars.contains("data-series=\"S9\""));
+    assert!(chars.contains("data-series=\"Other\" class=\"series-other\""));
+    assert!(chars.contains("<circle data-day=\"2026-12-01\" data-section=\"Other\" data-value=\"1150\" cx="));
+    assert!(chars.contains("<td data-day=\"2026-12-01\" data-section=\"Other\" data-value=\"1150\">1150</td>"));
+    let tokens = part(&body, "stats-sections-tokens")?;
+    assert!(tokens.contains("<td data-day=\"2026-12-01\" data-section=\"Other\" data-value=\"288\">288</td>"));
+    assert!(tokens.contains(
+        "<td data-day=\"2026-12-01\" data-section=\"S0\" data-value=\"250\" data-runs=\"1\" data-longest=\"250\">"
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cards_and_slots_follow_the_total_characters_of_the_range() -> Result<(), Box<dyn Error>> {
+    let runs = [
+        run("2026-12-01T10:00:00Z", section("Alpha", 300) + &section("Beta", 500)),
+        run("2026-12-02T10:00:00Z", section("Alpha", 400) + &section("Gamma", 600)),
+    ];
+
+    let (_, body) = get(&runs, "?days=all").await?;
+
+    let alpha = body.find("<h3>Alpha</h3>").unwrap();
+    let gamma = body.find("<h3>Gamma</h3>").unwrap();
+    let beta = body.find("<h3>Beta</h3>").unwrap();
+    assert!(
+        alpha < gamma && gamma < beta,
+        "cards out of order: {alpha} {gamma} {beta}"
+    );
+    let overview = part(&body, "stats-sections-characters")?;
+    assert!(overview.contains("data-series=\"Alpha\" class=\"series-1\""));
+    assert!(overview.contains("data-series=\"Gamma\" class=\"series-2\""));
+    assert!(overview.contains("data-series=\"Beta\" class=\"series-3\""));
+    Ok(())
+}
+
+#[tokio::test]
+async fn at_most_twenty_four_cards_are_shown() -> Result<(), Box<dyn Error>> {
+    let prompt: String = (0..25).map(|i| section(&format!("N{i:02}"), 100 + i * 10)).collect();
+
+    let (_, body) = get(&[run("2026-12-01T10:00:00Z", prompt)], "?days=all").await?;
+
+    assert_eq!(body.matches("class=\"stats-card\"").count(), 24);
+    assert!(body.contains("<h3>N24</h3>"));
+    assert!(!body.contains("<h3>N00</h3>"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn role_and_cli_filters_apply_to_the_sections() -> Result<(), Box<dyn Error>> {
+    let runs = [
+        run("2026-12-01T10:00:00Z", section("Lead notes", 200)),
+        Run {
+            at: "2026-12-01T11:00:00Z",
+            role: Role::Member,
+            cli: CliKind::Codex,
+            prompt: section("Member notes", 300),
+        },
+    ];
+
+    let (_, member) = get(&runs, "?days=all&role=member").await?;
+    let (_, claude) = get(&runs, "?days=all&cli=claude").await?;
+
+    assert!(member.contains("<h3>Member notes</h3>"));
+    assert!(!member.contains("Lead notes"));
+    assert!(claude.contains("<h3>Lead notes</h3>"));
+    assert!(!claude.contains("Member notes"));
+    Ok(())
+}
