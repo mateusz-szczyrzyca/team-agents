@@ -1117,6 +1117,10 @@ mod history_queries_tests;
 mod refused_reviewer_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/replaced_reviewer.rs"]
+mod replaced_reviewer_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/round_limit.rs"]
 mod round_limit_tests;
 #[cfg(test)]
@@ -1313,6 +1317,10 @@ mod solo_split_tests;
 #[cfg(test)]
 #[path = "rounds/tests/excluded_on_bus.rs"]
 mod excluded_on_bus_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/same_tip.rs"]
+mod same_tip_tests;
 
 #[cfg(test)]
 #[path = "rounds/tests/publisher.rs"]

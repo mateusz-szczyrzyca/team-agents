@@ -1265,7 +1265,7 @@ How the human answers the agents and steers a task or a team, through the daemon
 | `agent swap <task> <agent>` | gives the task to another agent of your configuration, on your word: the task, its worktree, its branch, its open questions and its paused or stopped state stay as they are; a run that is going on is ended first and the task is queued again, in a new session of the new agent; any configured agent that is not a worker fits, whatever its tier; the swap counts no new session against `[replacement] new_sessions` and `[replacement] replacements` does not refuse it; an older daemon refuses the command — restart it after you install a new binary; see [Swapping the agent of a task](#swapping-the-agent-of-a-task) |
 | `agent add <round> <agent>` | adds a free agent to the team that owns an open round: it gets its own task, worktree and branch, and takes the next ready item; see [Adding an agent to a team](#adding-an-agent-to-a-team) |
 | `agent pause <task\|team>` / `agent unpause <task\|team>` | holds the task or team, and lets it go on in the same session |
-| `agent resume <task\|team>` | starts a stopped, failed or waiting task again; when steps of the team wait for GitHub or git, it tries those at once and starts no task |
+| `agent resume <task\|team>` | starts a stopped, failed or waiting task again; when steps of the team wait for GitHub or git, it tries those at once and starts no task; a team resume restarts only the tasks the stop interrupted: not a reviewer whose review is finished, not a member taken over by its lead; an explicit `agent resume <task>` can restart that one reviewer even when no review is pending |
 | `agent renew <task>` | starts the next run of a task as a new session, briefed from its checkpoint, its commits and its unread messages; not counted against `[replacement] new_sessions`; see [When a run goes wrong](#when-a-run-goes-wrong) |
 | `agent checkpoints <round\|task>` | lists the checkpoints of a round or a task, oldest first; `--show [N]` prints one, `--json` prints JSON lines; see [Checkpoints](#snapshots-restarts-and-disk) |
 | `agent remove <team> [--force]` | removes a team after bundling its unmerged work; `--force` first ends its active runs and checks. See the removal details below. |
@@ -1839,6 +1839,11 @@ is published from the coordinator's integration branch. A branch has one pull re
 item of the team is in review or approved on it, an item whose member finished waits for it to merge, and
 the lead is told again that the member finished when it merges, which wakes it. Split parts and returned deliveries keep their
 separate publication branches.
+
+Two branches of a team that point at the same commit are published as one pull request: the one on the team
+branch is kept (else the first planned) and lists the items of both. A branch whose tip is the head of an open
+pull request of the team is not published again: its work is already in that pull request. Each such fold is
+logged once as a `publish` decision with "same tip as another branch", and again only after the tip moves.
 
 **Publication mode (`[repos.NAME] publication`).** `"integration"`, the default and the only behaviour so far, publishes
 member work from the coordinator's integration branch as described above. `"per-item"` is for publishing every item of

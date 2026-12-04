@@ -1249,3 +1249,23 @@ async fn removal_forgets_the_done_exemption_of_its_tasks_only() {
         BTreeSet::from([task(3), task(4)])
     );
 }
+
+// Finding 10 of PR #587: a removed team leaves no explicit resume of its tasks and no logged same-tip pair behind.
+#[tokio::test]
+async fn forgetting_a_team_drops_its_explicit_resumes_and_logged_tips() {
+    let daemon = Daemon::new(&pair_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let tip: agent_core::state::CommitId = "a".repeat(40).parse().unwrap();
+    owner.explicit_resumes.extend([task(1), task(5)]);
+    owner
+        .logged_tip_folds
+        .extend([(team_id(0), tip.clone()), (team_id(1), tip.clone())]);
+
+    owner.forget_team(&team_id(0), &[task(1), task(2)]);
+
+    assert_eq!(owner.explicit_resumes, std::collections::HashSet::from([task(5)]));
+    assert_eq!(
+        owner.logged_tip_folds,
+        std::collections::HashSet::from([(team_id(1), tip)])
+    );
+}
