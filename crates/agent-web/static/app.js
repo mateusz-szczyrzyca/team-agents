@@ -156,7 +156,7 @@
                 line.textContent = data ? `${role}: ${data.value}${detail}` : `${role}: ${empty}`;
                 tooltip.append(line);
             }
-            if (!entries.length) tooltip.append(document.createTextNode(' — no runs'));
+            if (!entries.length) tooltip.append(document.createTextNode(` — ${empty}`));
             tooltip.hidden = false;
             tooltip.style.left = `${Math.max(4, Math.min(event.clientX - canvas.getBoundingClientRect().left + 12, canvas.clientWidth - tooltip.offsetWidth - 4))}px`;
         });
