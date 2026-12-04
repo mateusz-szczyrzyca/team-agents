@@ -225,3 +225,90 @@ async fn an_overview_with_one_section_names_it_in_its_title_without_a_legend() -
     assert!(!overview.contains("stats-legend"));
     Ok(())
 }
+
+/// A coordinator run of Claude `days_ago` days before the current UTC day, at noon.
+fn run_days_ago(days_ago: i64, prompt: String) -> Run {
+    let day = time::OffsetDateTime::now_utc().date() - time::Duration::days(days_ago);
+    run(format!("{day}T12:00:00Z").leak(), prompt)
+}
+
+#[tokio::test]
+async fn sections_rank_by_their_total_characters_not_their_longest_run() -> Result<(), Box<dyn Error>> {
+    let large: String = (1..=7).map(|i| section(&format!("F{i}"), 1000)).collect();
+    let runs = [
+        run("2026-12-01T10:00:00Z", large + &section("Once", 500)),
+        run("2026-12-01T11:00:00Z", section("Twice", 300)),
+        run("2026-12-01T12:00:00Z", section("Twice", 300)),
+    ];
+
+    let (_, body) = get(&runs, "?days=all").await?;
+
+    let overview = part(&body, "stats-sections-characters")?;
+    assert!(overview.contains("data-series=\"Twice\" class=\"series-8\""));
+    assert!(!overview.contains("data-series=\"Once\""));
+    assert!(overview.contains("<td data-day=\"2026-12-01\" data-section=\"Other\" data-value=\"500\">500</td>"));
+    assert!(part(&body, "stats-section-8")?.contains("<h3>Twice</h3>"));
+    assert!(part(&body, "stats-section-9")?.contains("<h3>Once</h3>"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_section_plots_its_average_over_the_runs_that_hold_it() -> Result<(), Box<dyn Error>> {
+    let runs = [
+        run("2026-12-01T10:00:00Z", section("Plan", 1000)),
+        run("2026-12-01T11:00:00Z", section("Plan", 2000)),
+        run("2026-12-01T12:00:00Z", section("Notes", 400)),
+    ];
+
+    let (_, body) = get(&runs, "?days=all").await?;
+
+    assert!(part(&body, "stats-section-1")?.contains("<h3>Plan</h3>"));
+    assert!(part(&body, "stats-section-1-characters")?.contains(
+        "<td data-day=\"2026-12-01\" data-section=\"Plan\" data-value=\"1500\" data-runs=\"2\" data-longest=\"2000\">"
+    ));
+    assert!(part(&body, "stats-section-1-tokens")?.contains(
+        "<td data-day=\"2026-12-01\" data-section=\"Plan\" data-value=\"375\" data-runs=\"2\" data-longest=\"500\">"
+    ));
+    assert!(part(&body, "stats-sections-characters")?.contains(
+        "<circle data-day=\"2026-12-01\" data-section=\"Plan\" data-value=\"1500\" data-runs=\"2\" data-longest=\"2000\" cx="
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_day_without_a_section_or_any_folded_section_has_no_dot() -> Result<(), Box<dyn Error>> {
+    let full: String = (1..=8).map(|i| section(&format!("S{i}"), 1000)).collect();
+    let runs = [
+        run("2026-12-01T10:00:00Z", full.clone() + &section("Rare", 100)),
+        run("2026-12-02T10:00:00Z", section("S1", 1000)),
+        run("2026-12-03T10:00:00Z", full + &section("Rare", 100)),
+    ];
+
+    let (_, body) = get(&runs, "?days=all").await?;
+
+    let rare = part(&body, "stats-section-9-characters")?;
+    assert!(part(&body, "stats-section-9")?.contains("<h3>Rare</h3>"));
+    assert_eq!(rare.matches("<circle ").count(), 2);
+    assert!(rare.contains("<td data-day=\"2026-12-02\" data-section=\"Rare\"></td>"));
+    let overview = part(&body, "stats-sections-characters")?;
+    assert!(overview.contains("<td data-day=\"2026-12-01\" data-section=\"Other\" data-value=\"100\">100</td>"));
+    assert!(overview.contains("<td data-day=\"2026-12-02\" data-section=\"Other\"></td>"));
+    assert!(!overview.contains("<circle data-day=\"2026-12-02\" data-section=\"Other\""));
+    assert!(overview.contains("<circle data-day=\"2026-12-02\" data-section=\"S1\""));
+    Ok(())
+}
+
+#[tokio::test]
+async fn sections_outside_the_days_of_the_range_are_not_ranked() -> Result<(), Box<dyn Error>> {
+    let runs = [
+        run_days_ago(20, section("Old", 5000)),
+        run_days_ago(1, section("Recent", 100)),
+    ];
+
+    let (_, body) = get(&runs, "?days=7").await?;
+
+    assert!(part(&body, "stats-section-1")?.contains("<h3>Recent</h3>"));
+    assert!(!body.contains("Old"));
+    assert!(part(&body, "stats-sections-characters")?.contains("data-series=\"Recent\" class=\"series-1\""));
+    Ok(())
+}
