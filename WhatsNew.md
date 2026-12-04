@@ -14,6 +14,19 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### New features
 - [agent-web] The Stats page (`/stats`) charts average prompt size per role by local day, separately in characters and estimated tokens. Filter by days, role and CLI; hover over a day or open its table to see the average, run count and longest prompt. Closed days stay cached, and the current day refreshes at most once per minute.
 
+## agent 0.221.0 · agent-core 0.206.0 · agent-runtime 0.168.0 — 03.12.2026 — PR #561
+
+### Bug fixes
+- [agent] A step check that the busy test lock refuses (`another tests are running now`) is no longer judged failed: it runs again after 30 seconds, at most 20 runs (10 minutes in all). When the 20th run is refused too, the step is judged failed with the reason `the test lock stayed busy for 10 minutes`. Any other failure is judged at once, as before.
+- [agent-core] [agent-runtime] New log event `plan_check_lock_busy` records each refused attempt, with `task`, `step` and `attempt`. The history moves to version 51 to store it; an older history is migrated on the first start, keeping its rows.
+- [agent] When a pull request of the lead's branch merges, each member that finished on another open round is reported to the lead once again, waking the lead for the waiting work.
+- [agent] [agent-core] An idle round whose member finished while a pull request of the lead's branch is in review or approved now waits for that pull request to merge (`waits for the merge of PR #<n> on the lead's branch`), instead of seeming to wait for the lead.
+
+## agent 0.220.0 · agent-core 0.205.0 — 03.12.2026 — PR #562
+
+### Bug fixes
+- [agent] [agent-core] A lead sent back because its fix answer `FINDING n: FIXED` has no commit may correct that answer in the same fix pass (for example `FINDING n: EXPLAINED <why>`); the corrected answer is read and the round goes on to its review instead of asking you. A repeated `FIXED` in the same pass no longer fails as an unknown number.
+
 ## agent-runtime 0.167.0 — 03.12.2026 — PR #560
 
 ### Enhancements

@@ -137,3 +137,70 @@ async fn an_exhausted_handover_reports_its_human_wait_in_the_round_detail() {
         .as_deref()
     );
 }
+
+/// The first reviewer: one finding, then the acceptance of the lead's explanation of it.
+const EXPLAINED_REVIEWS_1: &str = "done:VERDICT: REQUEST_CHANGES\\nFINDINGS\\n1. [MAJOR] TDD-2 src/lib.rs:7 — the case is untested → add coverage\\n   CHECK: read src/lib.rs:7,done:VERDICT: APPROVE\\nFINDING 1: ACCEPTED — the case is covered";
+/// The second reviewer: approval, then the acceptance of the explanation.
+const EXPLAINED_REVIEWS_2: &str =
+    "done:VERDICT: APPROVE,done:VERDICT: APPROVE\\nFINDING 1: ACCEPTED — the case is covered";
+
+#[tokio::test]
+async fn a_lead_sent_back_for_a_fix_without_a_commit_may_explain_instead_and_the_review_goes_on() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,fix-done,fix-explain"),
+            investigator("inv-r1", EXPLAINED_REVIEWS_1),
+            investigator("inv-r2", EXPLAINED_REVIEWS_2),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let correction = rig.prompt(&tasks[0], 3).await;
+    rig.item_where("1.1", "merged after the explanation", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert!(correction.contains("FIXED needs a commit"), "{correction}");
+    assert_eq!(rig.runs(&tasks[0]), 3);
+    assert!(!rig.home.questions_file(&tasks[0], std::num::NonZeroU32::MIN).exists());
+}
+
+#[tokio::test]
+async fn a_lead_held_for_the_human_after_its_send_backs_keeps_the_answer_of_its_pass_taken() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,fix-done"),
+            investigator("inv-r1", CHANGES),
+            investigator("inv-r2", APPROVE),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.notification_with("FIXED needs a commit").await;
+    rig.stop().await.unwrap();
+
+    let state = rig.state();
+    let answered = state
+        .team(&team)
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap()
+        .findings()
+        .unwrap()
+        .disputes()
+        .unwrap()
+        .answered_pass;
+    assert_eq!(rig.runs(&tasks[0]), 5);
+    assert_ne!(
+        answered, 0,
+        "a lead with no run left to read a new answer must not be asked for one"
+    );
+}

@@ -554,4 +554,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 50,
         sql: include_str!("050-questions-self-answered.sql"),
     },
+    Migration {
+        version: 51,
+        sql: include_str!("051-plan-check-lock-busy.sql"),
+    },
 ];
