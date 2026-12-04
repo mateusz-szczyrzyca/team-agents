@@ -46,7 +46,7 @@ pub use unread::{
     Completeness, MAX_MESSAGES, MAX_TEXT_CHARS, Reader, Said, UnreadMessage, UnreadMessages, UnreadMessagesError,
 };
 
-use crate::process::{CaptureError, CaptureLimits, Captured, ExitReport, capture, capture_with_input};
+use crate::process::{CaptureError, CaptureLimits, Captured, ExitReport, PartialOutput, capture_feeding};
 
 /// How long one command may run before its process group is killed. A command waits for the bus lock, which others
 /// hold for the length of one operation.
@@ -1872,12 +1872,16 @@ impl AgentBus {
                 timeout: self.timeout,
                 max_bytes: MAX_OUTPUT_BYTES,
             };
+            let attempt = crate::history::calls::Attempt::new(
+                crate::history::calls::Tool::Agentbus,
+                command.to_string(),
+                &process,
+            );
             let started = std::time::Instant::now();
-            let captured = match input {
-                Some(bytes) => capture_with_input(process, limits, bytes).await,
-                None => capture(process, limits).await,
-            };
+            let mut partial = PartialOutput::default();
+            let captured = capture_feeding(process, limits, input, None, &mut partial).await;
             let duration = started.elapsed();
+            crate::history::calls::record(attempt, duration, &captured, &partial);
             let captured = match captured {
                 Ok(captured) => {
                     let code = match captured.exit {

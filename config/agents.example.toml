@@ -298,6 +298,10 @@ keep_days = 0
 
 [log]
 level = "info"
+# Bytes kept from each daemon-call output (0–65536); full lengths are always recorded.
+call_output_bytes = 4096
+# Days to keep daemon calls, including those of open rounds (1–365).
+calls_keep_days = 14
 # Rows belonging to no round; scoped rows follow history.keep_days.
 keep_days = 0
 

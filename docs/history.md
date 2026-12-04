@@ -798,6 +798,27 @@ The indexes `daemon_logs_by_event`, `runs_by_agent` and `daemon_logs_by_time` su
 Migration `6` keeps the durable daemon-log cursor. `name` identifies `daemon_logs`; `value` is the greatest inserted
 ID. Retention never deletes this row, so a follower can resume after its last ID even if every log row was deleted.
 
+### `outside_calls`
+
+Schema 52 adds `outside_calls` without changing existing rows. It records daemon git and agentbus subcommands
+independently of `log.level`; the table also reserves `github` for API calls. Older histories migrate forward to
+an empty table. Older binaries refuse schema 52, so retain a database backup before upgrading to allow downgrade.
+
+| Columns | Meaning |
+|---|---|
+| `id`, `at` | increasing row ID and completion timestamp |
+| `tool`, `operation` | `git`, `agentbus` or `github`, and its operation label |
+| `args`, `dir` | JSON argument array and optional working directory; no environment |
+| `team`, `task`, `run` | enclosing span identifiers; a run requires a task |
+| `duration_ms`, `code`, `outcome` | elapsed milliseconds, optional exit/HTTP code, and `ok`, `failed` or `error` |
+| `stdout`, `stderr` | bounded lossy UTF-8 output, with configured secrets and URL user information redacted |
+| `stdout_bytes`, `stderr_bytes` | full lengths in bytes before cutting |
+
+Git arguments include the handle's `-c` options. Agentbus arguments start with the subcommand. Indexes cover
+`outside_calls_by_task` on `(task, id)` for scoped calls and `outside_calls_by_at` on `at` for retention.
+`[log] call_output_bytes` defaults to `4096` (`0` keeps no output). The daily pass deletes calls strictly older than `[log] calls_keep_days` (default `14`), even for an
+open round. The existing debug-only `outside_call_completed` event and `daemon_logs` are unchanged.
+
 ## Retention and task activity
 
 The daemon is still the only writer. It schedules retention through the same bounded history queue at startup

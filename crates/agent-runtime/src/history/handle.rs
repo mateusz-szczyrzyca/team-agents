@@ -200,6 +200,10 @@ impl FlushAnswer {
 
 /// What the queue carries.
 enum Job {
+    /// Sanitized outside-call row.
+    Call(super::CallRecord),
+    /// Independent daily outside-call cutoff.
+    RetainCalls(agent_core::state::Timestamp),
     /// Scheduled cleanup, ordered after records already handed in.
     Retain(super::Retention),
 
@@ -582,6 +586,38 @@ impl History {
         }
     }
 
+    /// Schedules removal of outside calls strictly before the cutoff.
+    pub fn retain_calls(&self, before: agent_core::state::Timestamp) {
+        self.send_call_job(Job::RetainCalls(before));
+    }
+
+    /// Queues a sanitized outside call without writing it to daemon logs or stderr.
+    pub(crate) fn record_call(&self, record: super::CallRecord) {
+        self.send_call_job(Job::Call(record));
+    }
+
+    /// Queue loss is reported, but must never change the external command's result.
+    fn send_call_job(&self, job: Job) {
+        if self.is_disabled() {
+            return;
+        }
+        let Some(queue) = &self.queue else {
+            self.shared.report_log(Cause::Unavailable, || {
+                "outside call dropped: history unavailable".to_owned()
+            });
+            return;
+        };
+        match queue.try_send(job) {
+            Ok(()) => (),
+            Err(TrySendError::Full(_)) => self.shared.report_log(Cause::QueueFull, || {
+                "outside call job dropped: history queue full".to_owned()
+            }),
+            Err(TrySendError::Disconnected(_)) => self.shared.report_log(Cause::Unavailable, || {
+                "outside call job dropped: history writer stopped".to_owned()
+            }),
+        }
+    }
+
     /// Hands a daemon log `record` to the writer without counting drops in [`HistoryHealth::lost`].
     pub fn record_log(&self, record: LogRecord) {
         if self.is_disabled() {
@@ -878,6 +914,8 @@ impl History {
                     Job::PersistUsage { records, .. } => count(records.len()),
                     Job::PersistExits { records, .. } => count(records.len()),
                     Job::Record(_)
+                    | Job::Call(_)
+                    | Job::RetainCalls(_)
                     | Job::Flush(_)
                     | Job::Retain(_)
                     | Job::Log(_)
@@ -964,6 +1002,21 @@ impl History {
     }
 }
 
+/// A journal failure must not stop daemon work; report it without exposing payloads.
+fn write_call(store: &mut impl Store, record: &super::CallRecord, shared: &Shared) {
+    if let Err(error) = store.write_call(record) {
+        // SQLite causes can contain rejected values or trigger text; expose only the typed operation summary.
+        shared.report_log(Cause::Write(super::WriteKind::Other), || error.to_string());
+    }
+}
+
+/// Cleanup failures leave subsequent writer jobs available.
+fn retain_calls(store: &mut impl Store, before: agent_core::state::Timestamp, shared: &Shared) {
+    if let Err(error) = store.retain_calls(before) {
+        shared.report(Cause::Retention, || error_chain(&error));
+    }
+}
+
 /// The body of the writer thread: takes what is queued, a batch at a time, and writes it until it is told to stop or every
 /// handle is gone.
 fn write_jobs(mut store: impl Store, jobs: &Receiver<Job>, shared: &Shared) {
@@ -972,12 +1025,13 @@ fn write_jobs(mut store: impl Store, jobs: &Receiver<Job>, shared: &Shared) {
         let Ok(first) = jobs.recv() else {
             return;
         };
-        let mut batch: Vec<Record> = Vec::new();
-        let mut log_batch: Vec<LogRecord> = Vec::new();
+        let (mut batch, mut log_batch) = (Vec::new(), Vec::new());
         let mut flushes: Vec<FlushAnswer> = Vec::new();
         let mut next = Some(first);
         while let Some(job) = next.take() {
             match job {
+                Job::Call(record) => write_call(&mut store, &record, shared),
+                Job::RetainCalls(before) => retain_calls(&mut store, before, shared),
                 Job::Record(mut record) => {
                     if locked(&shared.redactor).record(&mut record) {
                         batch.push(record);
@@ -1076,6 +1130,9 @@ fn write_jobs(mut store: impl Store, jobs: &Receiver<Job>, shared: &Shared) {
 fn count_what_is_left(jobs: &Receiver<Job>, shared: &Shared) {
     while let Ok(job) = jobs.try_recv() {
         match job {
+            Job::Call(_) | Job::RetainCalls(_) => shared.report_log(Cause::Unavailable, || {
+                "outside call job dropped: writer closed".to_owned()
+            }),
             Job::Record(_) => shared.lose(1),
             Job::Flush(answer) => {
                 if !answer.answer() {

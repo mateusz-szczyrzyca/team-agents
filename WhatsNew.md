@@ -14,6 +14,15 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### New features
 - [agent-web] The Stats page charts the input tokens of the first model call as the CLIs reported them: per role and day, the average over the runs that have a value, with how many of the role's runs had one (for example `35000 / 2 of 3 runs`). The role and CLI filters apply to it.
 
+## agent 0.222.0 · agent-core 0.208.0 · agent-runtime 0.169.0 — 04.12.2026 — PR #563
+
+### New features
+- [agent] [agent-runtime] The history now records every daemon git call and agentbus subcommand, with arguments, scope, outcome and bounded, redacted output, even at the default log level.
+
+### Configuration
+- [agent-core] new: `[log] call_output_bytes` (default `4096`, range `0`–`65536`) — bytes kept from each output of a daemon call; `0` keeps only arguments and full output lengths.
+- [agent-core] new: `[log] calls_keep_days` (default `14`, range `1`–`365`) — days to keep daemon calls, including those of open rounds.
+
 ## agent-core 0.207.0 · agent-web 0.133.0 — 04.12.2026 — PR #570
 
 ### New features
