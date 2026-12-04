@@ -2220,4 +2220,116 @@ mod github_calls {
         assert!(!text.contains(&server.url()), "the base URL is not recorded: {text}");
         Ok(())
     }
+
+    /// A client that makes one attempt per call, so a failing answer gives one row.
+    fn github_once(url: &str) -> GitHub {
+        let token = Secret::try_from(TOKEN.to_owned()).unwrap();
+        GitHub::new(
+            settings(url, 1),
+            "octo/widgets".parse().unwrap(),
+            &token,
+            &["octo-cat".parse().unwrap()],
+        )
+        .unwrap()
+    }
+
+    /// The `stdout_bytes` and `stderr_bytes` columns of every row, flushed to disk first, oldest first.
+    fn stored_lengths(rig: &Rig) -> Result<Vec<(i64, i64)>, Box<dyn std::error::Error>> {
+        rig.started.history.flush();
+        let db = rusqlite::Connection::open(rig.dir.path().join("history.db"))?;
+        let mut statement = db.prepare("SELECT stdout_bytes, stderr_bytes FROM outside_calls ORDER BY id")?;
+        let found = statement
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(found)
+    }
+
+    #[tokio::test]
+    async fn github_refused_attempt_keeps_its_response_body() -> TestResult {
+        let server = FakeServer::always(reply(404, &json!({"message": "Not Found"}))).await?;
+        let rig = rig()?;
+        let client = github(&server.url());
+
+        let refused = in_run(&rig, client.get_pull_request(number(7))).await;
+
+        assert!(refused.is_err(), "a 404 is an error");
+        let found = rows(&rig)?;
+        assert_eq!(found.len(), 1, "a 404 is not retried");
+        let row = &found[0];
+        assert_eq!((row.code, row.outcome.as_str()), (Some(404), "failed"));
+        assert_eq!(row.stdout, json!({"message": "Not Found"}).to_string());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn github_attempt_without_an_answer_is_an_error_row_without_code() -> TestResult {
+        // A port that nothing listens on: the connection is refused, so no answer comes.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+        let rig = rig()?;
+        let client = github_once(&format!("http://127.0.0.1:{port}"));
+
+        let unreached = in_run(&rig, client.get_pull_request(number(7))).await;
+
+        assert!(unreached.is_err(), "the call cannot reach the server");
+        let found = rows(&rig)?;
+        assert_eq!(found.len(), 1, "one attempt, one row");
+        let row = &found[0];
+        assert_eq!(row.args, r#"["GET","repos/octo/widgets/pulls/7"]"#);
+        assert_eq!((row.code, row.outcome.as_str()), (None, "error"));
+        assert_eq!(row.stdout, "");
+        assert_eq!(stored_lengths(&rig)?, vec![(0, 0)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn github_call_with_a_query_keeps_the_query_in_args() -> TestResult {
+        let server = FakeServer::always(reply(200, &json!([]))).await?;
+        let rig = rig()?;
+        let client = github(&server.url());
+
+        in_run(&rig, client.list_branches()).await?;
+
+        let found = rows(&rig)?;
+        assert_eq!(found.len(), 1, "one row per attempt");
+        assert_eq!(
+            found[0].args,
+            r#"["GET","repos/octo/widgets/branches?per_page=100&page=1"]"#
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn truncated_answer_keeps_its_status_and_the_bytes_read() -> TestResult {
+        let server = FakeServer::always(Reply::Truncated).await?;
+        let rig = rig()?;
+        let client = github_once(&server.url());
+
+        let cut = in_run(&rig, client.get_pull_request(number(7))).await;
+
+        assert!(cut.is_err(), "a cut answer is an error");
+        let found = rows(&rig)?;
+        assert_eq!(found.len(), 1, "one attempt, one row");
+        let row = &found[0];
+        assert_eq!((row.code, row.outcome.as_str()), (Some(200), "error"));
+        assert_eq!(row.stdout, "{\"half\"");
+        assert_eq!(stored_lengths(&rig)?, vec![(7, 0)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn answer_over_the_limit_keeps_its_status() -> TestResult {
+        let oversized = " ".repeat((8 << 20) + 1);
+        let server = FakeServer::always(Reply::json(200, &oversized)).await?;
+        let rig = rig()?;
+        let client = github_once(&server.url());
+
+        let refused = in_run(&rig, client.get_pull_request(number(7))).await;
+
+        assert!(refused.is_err(), "an answer over the limit is refused");
+        let found = rows(&rig)?;
+        assert_eq!(found.len(), 1, "one attempt, one row");
+        let row = &found[0];
+        assert_eq!((row.code, row.outcome.as_str()), (Some(200), "error"));
+        Ok(())
+    }
 }
