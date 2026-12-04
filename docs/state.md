@@ -409,6 +409,7 @@ field; keep a pre-upgrade state backup if a downgrade is needed.
 | `rounds` | list | the team's rounds, oldest first; absent = none (see "Rounds" below) |
 | `crew` | object | see below |
 | `reviewers` | list | the investigators that review the team's pull requests, each with its task; absent = none |
+| `publication` | `"integration"` \| `"per-item"` | how the team's items are published, copied from `[repos.NAME] publication` when the team is created and kept after that; absent = `"integration"`, so every team written before the key, and every team in the default mode, has no field. An older binary rejects a team with `"per-item"`, as an unknown value: keep a backup of the state before such a team is started |
 
 #### Shares (optional, absent in a state written before agent-core 0.180.0)
 
