@@ -1278,7 +1278,7 @@ impl Owner {
     /// The size of the pull request from `base` to `head` outside tests, counted once for each base tip, head and list of
     /// test paths while the daemon runs. The base is resolved to its tip first, so a base that moved is counted anew; a
     /// failed count is not remembered.
-    pub(super) async fn size_of(
+    async fn size_of(
         &self,
         repo: &RepoName,
         git: &Git,
@@ -2145,6 +2145,9 @@ impl Owner {
     }
 }
 
+#[cfg(test)]
+#[path = "tests/git_memo_size.rs"]
+mod git_memo_size_tests;
 #[cfg(test)]
 #[path = "tests/joined_pass_readers.rs"]
 mod joined_pass_readers_tests;

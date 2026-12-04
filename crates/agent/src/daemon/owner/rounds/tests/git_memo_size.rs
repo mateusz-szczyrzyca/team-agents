@@ -6,8 +6,8 @@ use agent_core::config::AbsolutePath;
 use agent_core::repo_path::PathPatterns;
 use agent_runtime::git::{CommitIdentity, Git, Revision};
 
-use super::rig::git;
 use crate::daemon::owner::fixture::{Daemon, pair_state};
+use crate::daemon::owner::rounds::rig::git;
 
 #[tokio::test]
 async fn the_size_is_counted_anew_when_the_base_moves_and_the_head_stays() {
