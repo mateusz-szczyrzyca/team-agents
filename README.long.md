@@ -1838,7 +1838,8 @@ An ordinary item assigned to the coordinator opens its pull request from its ite
 is published from the coordinator's integration branch. A branch has one pull request at a time: while an
 item of the team is in review or approved on it, an item whose member finished waits for it to merge, and
 the lead is told again that the member finished when it merges, which wakes it. Split parts and returned deliveries keep their
-separate publication branches.
+separate publication branches. A pull request lists the items whose work its branch contains as the same
+or equivalent commits.
 
 Two branches of a team that point at the same commit are published as one pull request: the one on the team
 branch is kept (else the first planned) and lists the items of both. A branch whose tip is the head of an open
@@ -1856,7 +1857,12 @@ Before publishing a lead's completed work, the harness fetches the configured ba
 compares the item's tip with `origin/<base>`. A branch already contained in that remote base is sent back
 for having no commit of its own, even when the local base branch is stale. When only members' items await
 publication, a member that has not reported DONE keeps its item waiting without sending the lead back.
-If a member has reported DONE on another branch, the lead is told to merge that branch instead.
+A member's item whose work is already in the base branch as equivalent commits (cherry-picked or rebased)
+is closed as merged with the team's last merged pull request when that member reported DONE and its round
+is still open. Without a merged pull request of the team, or if the member still has commits absent from
+the base, the normal rules apply. A member branch merged into the base as the same commits is not closed
+this way.
+Otherwise, if a member has reported DONE on another branch, the lead is told to merge that branch instead.
 If the fetch fails, publication waits for a retry.
 
 A lead with several pull requests needing fixes works on one at a time: the oldest request in the latest
