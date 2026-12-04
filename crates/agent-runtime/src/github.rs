@@ -17,6 +17,7 @@ use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::time::Duration;
 
+use crate::history::calls::{HttpAttempt, Outcome, record_http};
 use agent_core::config::{GithubLogin, Secret};
 use agent_core::ids::BranchName;
 use agent_core::kinds::{Keyword, UnknownKeyword};
@@ -927,6 +928,8 @@ enum Failure {
         retry_after: Option<Duration>,
         /// GitHub's message, bounded.
         message: String,
+        /// The response body as read, kept for the outside-call record.
+        body: Vec<u8>,
     },
     /// The answer is over the limit.
     TooLarge,
@@ -980,6 +983,7 @@ impl Failure {
                 reason,
                 retry_after,
                 message,
+                body: _,
             } => GitHubError::Status {
                 operation,
                 status,
@@ -1455,7 +1459,10 @@ impl GitHub {
             let started = std::time::Instant::now();
             let mut attempt = 1_u32;
             loop {
-                let failure = match self.attempt(&call).await {
+                let attempt_started = std::time::Instant::now();
+                let result = self.attempt(&call).await;
+                record_attempt(&call, attempt, attempt_started.elapsed(), &result);
+                let failure = match result {
                     Ok(answer) => {
                         crate::history::log_outside_call(
                             "github",
@@ -1566,8 +1573,34 @@ impl GitHub {
             reason: rejection(code, retry_after.is_some() || quota_exhausted),
             retry_after,
             message: error_message(&body),
+            body,
         })
     }
+}
+
+/// Records one attempt as an outside-call row. The request body is recorded as stderr and the response body as
+/// stdout; the base URL, the token and the headers never enter the record. From the second attempt on, the
+/// operation label carries ` #<attempt>` so each row names its attempt.
+fn record_attempt(call: &Call, attempt: u32, duration: Duration, result: &Result<Answer, Failure>) {
+    let operation = if attempt > 1 {
+        format!("{} #{attempt}", call.operation)
+    } else {
+        call.operation.to_string()
+    };
+    let (code, outcome, response): (Option<i32>, Outcome, &[u8]) = match result {
+        Ok(answer) => (Some(i32::from(answer.status)), Outcome::Ok, answer.body.as_slice()),
+        Err(Failure::Rejected { status, body, .. }) => (Some(i32::from(*status)), Outcome::Failed, body.as_slice()),
+        Err(Failure::Transport(_) | Failure::TimedOut | Failure::TooLarge) => (None, Outcome::Error, &[]),
+    };
+    record_http(HttpAttempt {
+        operation,
+        args: vec![call.method.as_str().to_owned(), call.path.clone()],
+        duration,
+        code,
+        outcome,
+        stdout: response,
+        stderr: call.body.as_deref().unwrap_or_default().as_bytes(),
+    });
 }
 
 /// The callsite of a GitHub operation span.
