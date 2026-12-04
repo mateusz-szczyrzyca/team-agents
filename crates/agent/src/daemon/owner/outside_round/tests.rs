@@ -1489,3 +1489,5 @@ async fn an_idle_run_the_human_stopped_is_not_resumed_outside_a_round() {
     let (owner, _sinks) = daemon.bare_owner().await;
     assert_eq!(owner.run_permitted(&task(2), &[]).unwrap(), RunPermit::OutsideRound);
 }
+
+pub(super) mod resume;
