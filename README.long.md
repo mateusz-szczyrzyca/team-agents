@@ -445,7 +445,8 @@ Below the charts per role, one chart shows the input tokens of the first model c
 tokens, not the estimate above, and they may include the CLI's own system prompt and tools. Runs without a reported
 value — a CLI that does not report it, a run still going or one that ended without a model call — are left out; the
 table and the hover say how many of the role's runs had a value (`35000 / 2 of 3 runs`). The role and CLI filters
-apply to it as well.
+apply to it as well. A run's value is recorded when the run ends, so this chart rereads every day at most once every
+60 seconds: a run that crosses midnight gets its value on the day it started.
 
 Below it, the Stats page shows the sections of the prompts: a section starts at a heading of level 1
 or 2 (`#` or `##`, outside fenced blocks) and is named by the heading text, cut before ` (` and `: `. A pair of charts
