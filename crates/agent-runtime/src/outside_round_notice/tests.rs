@@ -75,3 +75,73 @@ async fn a_blocked_task_directory_and_failed_replace_are_reported() {
     std::fs::create_dir(dir.path().join("outside-round-notice.json")).unwrap();
     assert!(matches!(write(dir.path(), &claimed).await, Err(NoticeError::Write(_))));
 }
+
+#[tokio::test]
+async fn remove_on_a_present_record_leaves_no_file_and_read_gives_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let claimed = Record {
+        after: Some("run-20261111-153001-q1w2".parse().unwrap()),
+        rearmed_by: None,
+    };
+    write(dir.path(), &claimed).await.unwrap();
+    assert!(dir.path().join("outside-round-notice.json").try_exists().unwrap());
+    remove(dir.path()).await.unwrap();
+    assert_eq!(read(dir.path()).await.unwrap(), None);
+    assert!(!dir.path().join("outside-round-notice.json").try_exists().unwrap());
+}
+
+#[tokio::test]
+async fn remove_on_a_missing_record_is_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    remove(dir.path()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_be_removed_is_reported_as_a_removal_failure_with_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    std::fs::create_dir(&path).unwrap();
+
+    let error = remove(dir.path()).await.unwrap_err();
+
+    assert!(matches!(&error, NoticeError::Remove { path: failed, .. } if *failed == path));
+}
+
+#[tokio::test]
+async fn disarm_rewrites_a_record_in_a_directory_that_cannot_be_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let run: RunId = "run-20261111-153001-q1w2".parse().unwrap();
+    let claimed = Record {
+        after: Some(run.clone()),
+        rearmed_by: None,
+    };
+    write(dir.path(), &claimed).await.unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let outcome = disarm(dir.path()).await;
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    outcome.unwrap();
+    assert_eq!(
+        read(dir.path()).await.unwrap(),
+        Some(Record {
+            after: Some(run.clone()),
+            rearmed_by: Some(run),
+        })
+    );
+}
+
+#[tokio::test]
+async fn disarm_leaves_a_missing_record_and_a_record_without_a_run_as_they_are() {
+    let dir = tempfile::tempdir().unwrap();
+    disarm(dir.path()).await.unwrap();
+    assert_eq!(read(dir.path()).await.unwrap(), None);
+
+    let no_run = Record {
+        after: None,
+        rearmed_by: None,
+    };
+    write(dir.path(), &no_run).await.unwrap();
+    disarm(dir.path()).await.unwrap();
+    assert_eq!(read(dir.path()).await.unwrap(), Some(no_run));
+}

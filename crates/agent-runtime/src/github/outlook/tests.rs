@@ -62,3 +62,13 @@ fn a_refusal_that_will_be_given_again_will_not_pass() {
         assert_eq!(error.outlook(), Outlook::WillNotPass, "{error:?}");
     }
 }
+
+#[test]
+fn a_call_stopped_with_the_daemon_may_pass_when_it_is_made_again() {
+    let error = GitHubError::Stopped {
+        operation: GitHubOperation::GetPullRequest,
+        attempts: 1,
+    };
+
+    assert_eq!(error.outlook(), Outlook::MayPass);
+}

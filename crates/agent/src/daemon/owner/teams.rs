@@ -9,7 +9,7 @@
 //! for workers and closes the team when its work is over. What cannot be done because the bus is down is kept and tried
 //! again at the next look; a failure of the bus never ends the daemon.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::str::FromStr;
 
@@ -26,7 +26,7 @@ use agent_core::kinds::{Role, Tier};
 use agent_core::log::LogEvent;
 use agent_core::plan::PLAN_FILE;
 use agent_core::protocol::{EventKind, Failure, FailureKind, Reply, RunRequest};
-use agent_core::state::{ItemPhase, RunEnd, Timestamp};
+use agent_core::state::{ItemPhase, RunEnd, Team, Timestamp};
 use agent_core::status::{ItemStatus, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{
     AgentBus, AgentBusError, DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, MemberState,
@@ -512,6 +512,10 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved or is found inconsistent.
     pub(super) async fn team_life(&mut self) -> Result<(), OwnerError> {
+        // The steps of a round call GitHub, which a stopping daemon does not wait for: the teams stay in `looks`.
+        if self.shutdown.is_cancelled() {
+            return Ok(());
+        }
         self.retry_owned_recovery().await?;
         self.brief_leads().await;
         self.queue_busy_handover_notices().await?;
@@ -521,7 +525,13 @@ impl Owner {
         self.tell_human_messages().await?;
         self.drop_closed_waits();
         let looks = std::mem::take(&mut self.looks);
-        for team in looks {
+        let mut looks = looks.into_iter();
+        while let Some(team) = looks.next() {
+            if self.shutdown.is_cancelled() {
+                self.looks.insert(team);
+                self.looks.extend(looks);
+                return Ok(());
+            }
             self.look_after(&team).await?;
         }
         Box::pin(self.serve_pool_requests()).await?;
@@ -748,6 +758,56 @@ impl Owner {
         })
     }
 
+    /// Settles a completed wake before its waiting status is saved, even when shutdown skips the next team look.
+    /// Unread work remains on the bus for normal reconciliation; this never queues a run or takes a round step.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when a member's name is invalid. Bus failures retain the delivery for a later look.
+    pub(super) async fn settle_finished_wake(&mut self, task: &TaskId, team_id: &TeamId) -> Result<(), OwnerError> {
+        if self.parts.state.wake_delivery(task).is_none() {
+            return Ok(());
+        }
+        let Some(team) = self.parts.state.team(team_id) else {
+            return Ok(());
+        };
+        if team.crew().coordinator().is_none() {
+            return Ok(());
+        }
+        let on_bus = match self.parts.bus.team_get(team_id).await {
+            Ok(on_bus) => on_bus,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    team = %team_id,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "the completed wake cannot be checked on the bus: its delivery is retained"
+                );
+                return Ok(());
+            }
+        };
+        // Use the ordinary reconciliation rules, including final exclusion, but only settle this task's sleep.
+        let plan = reconcile(team, &on_bus)?;
+        for (member, state) in plan.set {
+            if state != MemberState::Sleeping || self.task_on_bus(team_id, &member).as_ref() != Some(task) {
+                continue;
+            }
+            match self.parts.bus.team_set(team_id, &member, state).await {
+                Ok(Woken::No) => self.wake_settled(task, &mut Look::default()),
+                Ok(Woken::Message | Woken::Board) => {}
+                Err(error) => tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    team = %team_id,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "the completed wake cannot be settled on the bus: its delivery is retained"
+                ),
+            }
+        }
+        // finish saves the delivery together with the run's final status.
+        Ok(())
+    }
+
     /// Makes the members' states on the bus those their tasks have, and starts the tasks of the members the bus woke.
     async fn reconcile_bus(&mut self, team_id: &TeamId, look: &mut Look) -> Result<(), OwnerError> {
         Box::pin(self.sync_shift_bus(team_id)).await?;
@@ -958,8 +1018,20 @@ impl Owner {
         let Some(team) = self.parts.state.team(team_id) else {
             return Ok(());
         };
+        // Find the crew members the harness stopped for being outside every round: these must
+        // be considered for item assignment as if they were Queued.
+        let resumed = self.resumed_stopped_members(team).await?;
+        // When stopped-by-harness members exist, dispatch on a team clone where they are
+        // Queued; the real state is changed only for the assignments that actually happen.
+        let team_for_dispatch: Team;
+        let dispatch_team: &Team = if resumed.is_empty() {
+            team
+        } else {
+            team_for_dispatch = Self::queue_stopped_members(team, &resumed)?;
+            &team_for_dispatch
+        };
         let replacement = self.parts.settings.config.replacement();
-        let outside = self.split_replacements(team);
+        let outside = self.split_replacements(dispatch_team);
         let busy = self.agents_in_runs();
         // An agent its provider refused takes no item until its return: busy for the assignment, as a running one is.
         let now = Timestamp::now(&self.parts.clock)?;
@@ -973,12 +1045,18 @@ impl Owner {
                 busy: busy.contains(&agent.name()) || refused.iter().any(|name| name.as_str() == agent.name()),
             })
             .collect();
-        let given = assignable_with_candidates(team, replacement.mode(), replacement.agents(), &candidates, &refused)
-            .map_err(|source| OwnerError::Assign {
+        let given = assignable_with_candidates(
+            dispatch_team,
+            replacement.mode(),
+            replacement.agents(),
+            &candidates,
+            &refused,
+        )
+        .map_err(|source| OwnerError::Assign {
             team: team_id.clone(),
             source,
         })?;
-        let repo = team.repo().clone();
+        let repo = dispatch_team.repo().clone();
         for assigned in given {
             let Some(base) = self
                 .parts
@@ -1036,6 +1114,50 @@ impl Owner {
         Ok(())
     }
 
+    /// Prepares an assignment-only team copy without changing the saved stopped members.
+    fn queue_stopped_members(team: &Team, resumed: &BTreeSet<TaskId>) -> Result<Team, OwnerError> {
+        let mut queued = team.clone();
+        for task in resumed {
+            if let Some((_, mut member)) = queued.find_mut(task) {
+                member
+                    .transition(TaskStatus::Queued)
+                    .map_err(|source| OwnerError::Status {
+                        task: task.clone(),
+                        source,
+                    })?;
+            }
+        }
+        Ok(queued)
+    }
+
+    /// The tasks of crew members the harness stopped for being outside every round.
+    async fn resumed_stopped_members(&self, team: &Team) -> Result<BTreeSet<TaskId>, OwnerError> {
+        let mut resumed = BTreeSet::new();
+        for (role, member) in team.crew().roster() {
+            if !matches!(role, Role::Member | Role::Solo) || member.status() != TaskStatus::Stopped {
+                continue;
+            }
+            // The human's stop whose record stayed: it is a lasting stop, whatever the record says.
+            if self.parts.state.lasting_stop(member.task()) {
+                continue;
+            }
+            // One unreadable record must not fail every look of the team: that member is not resumed.
+            match self.outside_round_notice_claimed(member.task()).await {
+                Ok(true) => {
+                    resumed.insert(member.task().clone());
+                }
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    event = LogEvent::RunOutsideRound.as_str(),
+                    task = %member.task(),
+                    error = %agent_runtime::process::error_chain(&error),
+                    "the outside-round notice of a stopped member cannot be read: it is not resumed"
+                ),
+            }
+        }
+        Ok(resumed)
+    }
+
     /// Commits the holder, item and round together before a queued task can start.
     fn activate_assignment(
         &mut self,
@@ -1049,15 +1171,33 @@ impl Owner {
         // restores the holder and queue along with the item and its round.
         let activated = (|| {
             let now = Timestamp::now(&self.parts.clock)?;
+            // Dispatch admits a stopped holder again only with a claimed notice.
+            // A different holder is queued by hand_over_split_task instead.
+            let resumed = self.parts.state.find_task(&assigned.task).is_some_and(|found| {
+                matches!(found.role, Role::Member | Role::Solo)
+                    && found.member.status() == TaskStatus::Stopped
+                    && found.member.agent().name() == assigned.agent.as_str()
+            });
+            if resumed {
+                self.move_to(&assigned.task, team_id, TaskStatus::Queued, &mut pending.events)?;
+            }
             self.record_assignment(team_id, assigned)?;
             self.open_item_round(team_id, assigned.item, now, &mut pending)?;
             self.hand_over_split_task(assigned, team_id, &mut pending)?;
             let round = self.round_of_item(team_id, assigned.item)?;
             self.release(&assigned.task, Why::Assigned(assigned.item), &mut pending)?;
-            Ok(round)
+            Ok((round, resumed))
         })();
         match activated {
-            Ok(round) => {
+            Ok((round, resumed)) => {
+                // Logged only now: a rolled-back activation must leave no row that says the member was resumed.
+                if resumed {
+                    log_decision(
+                        "assign",
+                        &format!("task={}, item={}", assigned.task, assigned.item),
+                        "resumed: stopped outside every round",
+                    );
+                }
                 look.events.extend(pending.events);
                 look.changed |= pending.changed;
                 Ok(round)

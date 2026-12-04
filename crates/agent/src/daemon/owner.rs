@@ -776,6 +776,11 @@ pub(super) struct Owner {
     /// The cuts of the runs whose round went on past `[limits] round_minutes`: kept from the cut until the run has ended,
     /// which hands the task over. Not kept over a restart of the daemon: the next look cuts the resumed run again.
     overdue_cuts: HashMap<TaskId, round_limit::OverdueCut>,
+    /// The member tasks whose newest ended run reported DONE with a gate that passed at the worktree's tip, from the
+    /// start of the run that follows until it ends: [`Owner::time_done_run`] fills the set in [`Owner::start`], so that
+    /// `[limits] round_minutes` does not cut a run that begins while the member waits for its lead with its pull request
+    /// in review. Not kept over a restart of the daemon: the run that resumes after one is timed again.
+    done_exempt: HashSet<TaskId>,
     /// Member-wait notices already logged for each lead and item; rearmed when that lead's next run starts.
     waits_told: HashSet<(TaskId, agent_core::ids::ItemId)>,
     /// The file of the machine's test lock (`TEST_LOCK_FILE`, read when the daemon starts); a test run started in a
@@ -827,6 +832,9 @@ pub(super) struct Owner {
     disk_jobs: JoinSet<disk::DiskJob>,
     /// Build directories of tasks whose run was going when their round closed; removed when the run ends.
     deferred_targets: BTreeMap<TaskId, PathBuf>,
+    /// The round whose close deferred the build directory in `deferred_targets` of each task: when the run ends, the
+    /// directory is kept if another open round holds the task by then.
+    deferred_rounds: BTreeMap<TaskId, RoundId>,
     /// The proposals of solo tasks to split an item that the human was told about, once for each task and item.
     solo_splits: solo_split::SoloSplitsTold,
     /// Build directory removals not yet ended; a task with one is not started.
@@ -950,6 +958,7 @@ impl Owner {
             commit_reminded: HashMap::new(),
             commit_cuts: HashMap::new(),
             overdue_cuts: HashMap::new(),
+            done_exempt: HashSet::new(),
             waits_told: HashSet::new(),
             commit_cut: HashSet::new(),
             test_lock_file: std::env::var_os("TEST_LOCK_FILE")
@@ -974,6 +983,7 @@ impl Owner {
             was_low_space: false,
             disk_jobs: JoinSet::new(),
             deferred_targets: BTreeMap::new(),
+            deferred_rounds: BTreeMap::new(),
             solo_splits: solo_split::SoloSplitsTold::default(),
             pending_removals: disk::PendingRemovals::default(),
             was_min_space: false,
@@ -1637,6 +1647,7 @@ impl Owner {
             }
         };
         let reason = run_why(&self.parts.state, &task, why.as_ref());
+        self.time_done_run(&task, &rounds).await;
         self.begin(&task, plan, rounds, (reason, woke)).await
     }
 
@@ -1945,6 +1956,7 @@ impl Owner {
         // The order is for the run the cut ended; a human's stop of the task meanwhile drops it.
         let order = self.commit_cuts.remove(task);
         let overdue = self.overdue_cuts.remove(task);
+        self.done_exempt.remove(task);
         let Some(halt) = self.halts.remove(task) else {
             if let Some(cut) = overdue {
                 return self.hand_over_overdue(task, &located, now, cut, events).await;
@@ -2250,6 +2262,9 @@ impl Owner {
         };
         let status = halt.map_or(status, |halt| after_halt(halt, status));
         self.move_to(task, &located.team, status, &mut events)?;
+        if status == TaskStatus::Waiting {
+            self.settle_finished_wake(task, &located.team).await?;
+        }
         if matches!(located.role, Role::Solo | Role::Coordinator)
             && let Some(pulls) = self.pulls.clone()
         {
@@ -4064,6 +4079,8 @@ impl Owner {
         final_message: Option<&str>,
         events: &mut Vec<EventKind>,
     ) -> Result<(), OwnerError> {
+        // The exemption is for the run that was started with it; every ending of a run, normal or not, ends it.
+        self.done_exempt.remove(task);
         let (_, mut member) = self.member_mut(task)?;
         let (run, started_at, rounds) = member
             .current_run()

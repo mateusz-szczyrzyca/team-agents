@@ -28,6 +28,7 @@ use reqwest::{Method, Url};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, Error as _};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 mod merge_refusal;
@@ -509,6 +510,14 @@ pub enum GitHubError {
         /// What the client said.
         source: reqwest::Error,
     },
+    /// The daemon was told to stop, so the call was not made or not made again.
+    #[error("{operation} was stopped after {attempts} attempt(s): the daemon is stopping")]
+    Stopped {
+        /// The call.
+        operation: GitHubOperation,
+        /// How many attempts were started before the stop.
+        attempts: u32,
+    },
     /// The call ran over its time.
     #[error("{operation} timed out after {attempts} attempt(s) of {limit:?}")]
     Timeout {
@@ -866,6 +875,9 @@ pub struct GitHub {
     token: Secret,
     /// The accounts whose words are taken as instructions.
     trusted: BTreeSet<GithubLogin>,
+    /// Cancelled when the daemon is told to stop: no call is made or retried after it. `None` for a client that
+    /// nothing stops.
+    stop: Option<CancellationToken>,
 }
 
 /// Whether a call may be made again when its answer is lost.
@@ -1049,7 +1061,15 @@ impl GitHub {
             repo,
             token: token.clone(),
             trusted: trusted.iter().cloned().collect(),
+            stop: None,
         })
+    }
+
+    /// The same client, whose calls end with [`GitHubError::Stopped`] once `stop` is cancelled.
+    #[must_use]
+    pub fn with_stop(mut self, stop: CancellationToken) -> Self {
+        self.stop = Some(stop);
+        self
     }
 
     /// Whether the words of the account `login` are taken as instructions.
@@ -1466,9 +1486,21 @@ impl GitHub {
             let started = std::time::Instant::now();
             let mut attempt = 1_u32;
             loop {
+                let stopped = GitHubError::Stopped {
+                    operation: call.operation,
+                    attempts: attempt.saturating_sub(1),
+                };
+                if self.stop.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                    return Err(stopped);
+                }
                 let attempt_started = std::time::Instant::now();
                 let mut received = Received::default();
-                let result = self.attempt(&call, &mut received).await;
+                let Some(result) = self.until_stopped(self.attempt(&call, &mut received)).await else {
+                    return Err(GitHubError::Stopped {
+                        operation: call.operation,
+                        attempts: attempt,
+                    });
+                };
                 record_attempt(&call, attempt, attempt_started.elapsed(), &result, &received);
                 let failure = match result {
                     Ok(answer) => {
@@ -1524,12 +1556,30 @@ impl GitHub {
                     error = %diagnostic,
                     "a GitHub API call failed and is retried"
                 );
-                tokio::time::sleep(delay).await;
+                if self.until_stopped(tokio::time::sleep(delay)).await.is_none() {
+                    return Err(GitHubError::Stopped {
+                        operation: call.operation,
+                        attempts: attempt,
+                    });
+                }
                 attempt = next;
             }
         }
         .instrument(span)
         .await
+    }
+
+    /// Runs `work` to its end, or drops it and gives `None` once the client's stop is cancelled; a client with no stop
+    /// runs it to its end.
+    async fn until_stopped<T>(&self, work: impl std::future::Future<Output = T>) -> Option<T> {
+        let Some(stop) = &self.stop else {
+            return Some(work.await);
+        };
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => None,
+            output = work => Some(output),
+        }
     }
 
     /// One attempt of a call, within the time of an attempt.

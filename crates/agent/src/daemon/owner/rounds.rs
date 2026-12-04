@@ -8,7 +8,7 @@
 
 mod asleep;
 mod checks;
-mod cleanup;
+pub(super) mod cleanup;
 mod conflicts;
 mod delivered;
 mod delivery;
@@ -32,6 +32,8 @@ mod waiting;
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
+
+use tokio_util::sync::CancellationToken;
 
 use agent_core::config::{AbsolutePath, GithubLogin, InvalidValue, RepoName, Secret};
 use agent_core::ids::{AgentName, BranchName, GenerateIdError, InvalidBranchName, InvalidName, TaskId, TeamId};
@@ -120,12 +122,12 @@ impl Pulls {
         &self.checks
     }
 
-    /// A client of the repository `slug`.
+    /// A client of the repository `slug`, whose calls end once `stop` is cancelled.
     ///
     /// # Errors
     /// [`GitHubError::Client`] when the HTTP client cannot be built.
-    pub(super) fn client(&self, slug: RepoSlug) -> Result<GitHub, GitHubError> {
-        GitHub::new(self.settings.clone(), slug, &self.token, &self.trusted)
+    pub(super) fn client(&self, slug: RepoSlug, stop: &CancellationToken) -> Result<GitHub, GitHubError> {
+        Ok(GitHub::new(self.settings.clone(), slug, &self.token, &self.trusted)?.with_stop(stop.clone()))
     }
 }
 
@@ -645,7 +647,7 @@ impl Owner {
             return Ok(client.clone());
         }
         let slug = RepoSlug::from_remote_url(&git.origin_url().await?)?;
-        let client = pulls.client(slug)?;
+        let client = pulls.client(slug, &self.shutdown)?;
         self.github.insert(repo.clone(), client.clone());
         Ok(client)
     }

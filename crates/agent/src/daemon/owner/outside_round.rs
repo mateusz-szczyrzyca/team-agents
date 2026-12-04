@@ -180,7 +180,7 @@ impl Owner {
     }
 
     /// A persisted claim remains effective until its pending in-round run appears in the saved task history.
-    async fn outside_round_notice_claimed(&self, task: &TaskId) -> Result<bool, OwnerError> {
+    pub(super) async fn outside_round_notice_claimed(&self, task: &TaskId) -> Result<bool, OwnerError> {
         let Some(record) = notice::read(&self.parts.store.home().task_dir(task)).await? else {
             return Ok(false);
         };

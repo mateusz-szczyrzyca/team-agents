@@ -17,6 +17,7 @@ use agent_core::protocol::{
 use agent_core::state::{RunEnd, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{Outgoing, Recipient};
+use agent_runtime::outside_round_notice as notice;
 use agent_runtime::process::error_chain;
 
 use super::teams::Look;
@@ -87,7 +88,49 @@ impl Owner {
                 Step::Skip(why) => skipped.push((task.clone(), status, why)),
             }
         }
+        // A stop is a lasting stop: it clears the outside-round notice, so the human's stop is never taken for the
+        // harness's. The stop is already applied, so a record that cannot be removed is logged and the request answers.
+        // The record is then rewritten where it lies, so that it no longer counts as a claim for any later daemon, and
+        // the task is kept in the state's `lasting_stops`, which a restart of the daemon keeps, for the cases where
+        // the record cannot say it (no run to name, a pending rearm, a file that cannot be written). A control that
+        // moved the task ends that.
+        let mut kept = false;
+        for Aimed { task, .. } in &aimed {
+            if steer != Steer::Stop {
+                if reached.contains(task) {
+                    self.parts.state.clear_lasting_stop(task);
+                }
+                continue;
+            }
+            let directory = self.parts.store.home().task_dir(task);
+            match notice::remove(&directory).await {
+                Ok(()) => {
+                    self.parts.state.clear_lasting_stop(task);
+                }
+                Err(error) => {
+                    self.parts.state.add_lasting_stop(task.clone());
+                    kept = true;
+                    tracing::warn!(
+                        event = LogEvent::RunOutsideRound.as_str(),
+                        task = %task,
+                        error = %error_chain(&error),
+                        "the outside-round notice of a stopped task cannot be removed: it is rewritten in place"
+                    );
+                    if let Err(error) = notice::disarm(&directory).await {
+                        tracing::warn!(
+                            event = LogEvent::RunOutsideRound.as_str(),
+                            task = %task,
+                            error = %error_chain(&error),
+                            "the outside-round notice of a stopped task cannot be rewritten: the task is kept stopped by its entry in the state's lasting stops"
+                        );
+                    }
+                }
+            }
+        }
         if reached.is_empty() {
+            if kept {
+                self.save().await?;
+            }
             return Ok(Err(nothing_done(steer, target, &skipped)));
         }
         self.parts.state.record_activities(Timestamp::now(&self.parts.clock)?);

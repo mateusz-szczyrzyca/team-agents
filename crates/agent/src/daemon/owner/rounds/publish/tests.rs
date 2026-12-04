@@ -389,3 +389,28 @@ async fn the_rounds_of_a_publication_that_wait_for_the_human_are_the_open_ones()
 
     assert_eq!(found, (vec![round], Vec::new(), Vec::new()));
 }
+
+#[tokio::test]
+async fn a_publication_call_the_stop_ended_counts_no_try_and_asks_nobody() {
+    let (state, team_id) = state_with_waiting_lead();
+    let plan = plan_publications(state.team(&team_id).unwrap()).unwrap();
+    let (_daemon, mut owner, _sinks, pulls) = owner_of(&state).await;
+    let lead = owner.lead_of(&team_id).unwrap();
+    let site = Site {
+        pulls: &pulls,
+        team: &team_id,
+        lead: &lead,
+    };
+    let before = owner.parts.state.team(&team_id).unwrap().items().to_vec();
+    let stopped = PublishError::GitHub(agent_runtime::github::GitHubError::Stopped {
+        operation: agent_runtime::github::GitHubOperation::CreatePullRequest,
+        attempts: 1,
+    });
+
+    owner
+        .publish_failed(site, &plan[0], &stopped, crate::fixtures::at(101), &mut Look::default())
+        .await
+        .unwrap();
+
+    assert_eq!(owner.parts.state.team(&team_id).unwrap().items(), before);
+}

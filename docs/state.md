@@ -190,6 +190,13 @@ and remove the empty field from a saved backup if present.
 
 The optional top-level `human_messages_cursor` number is the byte after the last complete line of the bus's message log that the daemon read for the messages addressed to `human`. A state without it (written before the key existed, or a new installation) has no cursor: the first look sets it to the length of the log, so messages written before are not notified. The daemon writes it after it has notified the messages it read; a message whose notification could not be written keeps the cursor before it, so the next look sends it, and a log shorter than the cursor (cut or replaced) moves the saved cursor back to its length.
 
+The optional top-level `lasting_stops` list (added in agent-core 0.210.0, schema version unchanged) holds the IDs of the
+tasks that the human stopped with `agent stop` whose outside-round notice record could not be removed, so that the record
+that stays is not taken for a stop of the harness and the next item of the team does not resume them. A control that moves
+the task, and the removal of its team, take it out of the list. A state without the list loads as before and an empty list
+is not written; a daemon older than 0.210.0 refuses a state that holds it (`deny_unknown_fields`), so going back after such
+a stop needs the key removed by hand. The loader is exercised by `crates/agent-core/tests/lasting_stop.rs`.
+
 The optional top-level `wake_deliveries` map (added in 0.17.0, schema version unchanged) keeps the wake-up budget of each
 task that the bus woke for an unread message, by task ID. Each value is `{"state": "pending", "message": 12, "count": 1}` (the
 number of wake-ups spent for the newest unread message, with its number on the bus; `message` is null when no message

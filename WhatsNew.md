@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.226.0 · agent-core 0.210.0 · agent-runtime 0.173.0 — 04.12.2026 — PR #574
+
+### Bug fixes
+- [agent] A merged pull request no longer removes the build directory of a lead that still leads other open rounds of its team; it is removed with the team's last round.
+- [agent] [agent-runtime] When the daemon is told to stop, it no longer waits for GitHub calls and their retries; the steps they were for are tried again after the next start.
+- [agent] A member that reported DONE with a passing gate at its tip is no longer failed by `round_minutes` when a message wakes it while it waits for its lead.
+- [agent] [agent-core] [agent-runtime] A member the harness stopped because it ran outside every open round is resumed when its team gives it the next item; a member you stopped with `agent stop` stays stopped. This also holds after a restart of the daemon, also when the notice file cannot be changed.
+
 ## agent 0.225.0 · agent-core 0.209.0 · agent-runtime 0.172.0 — 04.12.2026 — PR #577
 
 ### New features
