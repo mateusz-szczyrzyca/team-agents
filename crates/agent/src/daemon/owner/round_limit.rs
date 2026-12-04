@@ -207,11 +207,8 @@ impl Owner {
     /// rounds the run works for; the first of them is the one a decision names. Non-exempt tasks leave the set.
     pub(super) async fn time_done_run(&mut self, task: &TaskId, rounds: &[RoundId]) {
         // A task whose newest ended run was not a DONE has no wait for its lead: it is timed like any other run.
-        let done = self
-            .parts
-            .state
-            .find_task(task)
-            .is_some_and(|found| match found.member.runs().iter().rev().find(|run| !run.is_running()) {
+        let done = self.parts.state.find_task(task).is_some_and(|found| {
+            match found.member.runs().iter().rev().find(|run| !run.is_running()) {
                 Some(run) => matches!(
                     run.state(),
                     RunState::Ended {
@@ -222,7 +219,8 @@ impl Owner {
                     }
                 ),
                 None => false,
-            });
+            }
+        });
         if !done {
             self.done_exempt.remove(task);
             return;
@@ -250,7 +248,9 @@ impl Owner {
         match board_done_check::answer(home, task.as_str()).await {
             Ok(Answer::Yes) => {
                 // Only the first run after a DONE enters the set, and the decision that says why is written then.
-                if self.done_exempt.insert(task.clone()) && let Some(round) = rounds.first() {
+                if self.done_exempt.insert(task.clone())
+                    && let Some(round) = rounds.first()
+                {
                     agent_runtime::history::log_decision(
                         "round_overdue",
                         &format!("task={task}, round={round}"),
