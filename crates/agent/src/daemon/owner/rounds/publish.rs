@@ -591,7 +591,7 @@ impl Owner {
             .iter()
             .filter(|p| matches!(&p.publish, Publish::Open { .. }))
             .count();
-        if open_count < 2 {
+        if open_count == 0 {
             return plan;
         }
 
