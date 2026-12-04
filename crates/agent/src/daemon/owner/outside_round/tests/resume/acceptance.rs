@@ -223,3 +223,23 @@ async fn a_bus_message_to_a_harness_stopped_member_remains_unread() {
         assert_eq!(owner.parts.bus.unread_messages(reader).await.unwrap(), before);
     }
 }
+
+/// A notice record that cannot be parsed makes its member count as not claimed: the look of the team goes on and the
+/// member stays stopped.
+#[tokio::test]
+async fn an_unreadable_notice_record_leaves_the_member_stopped_and_the_look_going() {
+    let daemon = Daemon::new(&state_with_notice_fixture(), None);
+    daemon.scenario(3, "hold");
+    prepare_b(&daemon);
+    std::fs::create_dir_all(daemon.home.task_dir(&task(3))).unwrap();
+    std::fs::write(
+        daemon.home.task_dir(&task(3)).join("outside-round-notice.json"),
+        "not json",
+    )
+    .unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    assert_eq!(status(&owner, 3), TaskStatus::Stopped);
+}
