@@ -110,7 +110,7 @@ fn line_of(row: &CallRow, zone: Zone) -> String {
     let args: String = row.args.join(" ").chars().take(ARGS_CHARS).collect();
     format!(
         "{}  {}  {}  {}  {}  {}  {} ms  {}",
-        zone.stamp(row.at.clone()),
+        zone.stamp(row.at),
         row.tool,
         row.operation,
         task,

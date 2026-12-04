@@ -50,6 +50,10 @@ fn team_of_task(reader: &Reader, task: &TaskId) -> Result<TeamId, LogError> {
 ///
 /// With neither `round` nor `team`, the scope is the team of the runs of `selection.task`; `selection` keeps the
 /// records of the runs it selects.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one scope or output choice of `agent log`; the caller passes them as parsed"
+)]
 pub(super) fn print(
     reader: &Reader,
     round: Option<RoundId>,
@@ -180,7 +184,7 @@ fn print_calls(
             let since = reader.round(round)?.map(|opening| opening.value.at);
             let ends: Option<Vec<agent_core::state::Timestamp>> = runs
                 .iter()
-                .map(|run| run.end.as_ref().map(|end| end.value.at.clone()))
+                .map(|run| run.end.as_ref().map(|end| end.value.at))
                 .collect();
             (since, ends.and_then(|ends| ends.into_iter().max()))
         }
@@ -191,8 +195,8 @@ fn print_calls(
         rows.extend(reader.outside_calls(&CallQuery {
             task: Some((*task).clone()),
             run: None,
-            since: since.clone(),
-            until: until.clone(),
+            since,
+            until,
             window: CallWindow::All,
         })?);
     }
