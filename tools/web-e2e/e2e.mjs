@@ -520,6 +520,27 @@ async function main() {
         });
         // The live checks need the vendored scripts back: the block above ends with this call.
         await send('Network.setBlockedURLs', { urls: [] });
+        for (const scheme of ['light', 'dark']) {
+            await check(`stats-${scheme}-hover`, async () => {
+                await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+                await viewport(1280, 800, false);
+                await navigate('/stats?days=all');
+                assert(await evaluate(`document.querySelectorAll('svg.stats-plot').length === 2`), 'expected two charts');
+                const point = await evaluate(`(() => {
+                    const dot = document.querySelector('#stats-characters circle');
+                    const box = dot.getBoundingClientRect();
+                    return {x: box.x + box.width / 2, y: box.y + box.height / 2};
+                })()`);
+                await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+                await until(() => evaluate(`!document.querySelector('#stats-characters .stats-tooltip').hidden`));
+                const text = await evaluate(`document.querySelector('#stats-characters .stats-tooltip').textContent`);
+                assert(text.includes('2026-11-20') && text.includes('coordinator') && text.includes('1 run'), `unexpected tooltip: ${text}`);
+                assert(browserErrors.length === 0, `browser errors: ${browserErrors.join('; ')}`);
+                const screenshot = await send('Page.captureScreenshot', { format: 'png' });
+                await writeFile(join(screenshots, `stats-${scheme}-hover.png`), Buffer.from(screenshot.data, 'base64'));
+            });
+        }
+        await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
         await check('live-dot-green', async () => {
             await navigate('/');
             await until(() => evaluate(`document.getElementById('live')?.dataset.live === 'on'`), 5000);
