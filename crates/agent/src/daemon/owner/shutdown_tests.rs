@@ -4,7 +4,7 @@
 use agent_core::status::TaskStatus;
 
 use super::fixture::Daemon;
-use crate::fixtures::{solo_state, task};
+use crate::fixtures::{solo_state, task, team_state};
 
 #[tokio::test]
 async fn a_queued_task_starts_while_the_daemon_runs() {
@@ -39,4 +39,18 @@ async fn a_queued_task_does_not_start_once_the_daemon_is_stopping() {
         TaskStatus::Queued,
         "the task waits, queued, for the next start"
     );
+}
+
+#[tokio::test]
+async fn a_stopping_daemon_keeps_the_teams_it_did_not_look_at() {
+    let daemon = Daemon::new(&team_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.look_at_every_team();
+    let waiting = owner.looks.clone();
+    assert!(!waiting.is_empty(), "a team is due a look");
+    owner.shutdown.cancel();
+
+    owner.team_life().await.unwrap();
+
+    assert_eq!(owner.looks, waiting, "the teams are not looked at once the daemon is stopping");
 }

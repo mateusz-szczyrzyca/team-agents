@@ -93,6 +93,9 @@ struct World {
     failing: Vec<(String, String, u16)>,
 }
 
+/// The status that marks a call in `failing` as hung: it is recorded and never answered. No real answer has status 0.
+const HUNG: u16 = 0;
+
 /// A running fake GitHub; it stops when it is dropped.
 #[derive(Debug)]
 pub(super) struct FakeGitHub {
@@ -191,6 +194,14 @@ impl FakeGitHub {
         self.world()
             .failing
             .push((method.to_owned(), target.to_owned(), status));
+    }
+
+    /// Makes every `method` call of `target` (the exact path) hang from now on: the call is recorded and never
+    /// answered, so the client has to give up on it. `answer_calls_to` ends the hang as it ends a failure.
+    pub(super) fn hang_calls_to(&self, method: &str, target: &str) {
+        self.world()
+            .failing
+            .push((method.to_owned(), target.to_owned(), HUNG));
     }
 
     /// Answers the `method` calls of `target` again.
@@ -555,7 +566,16 @@ async fn serve_connection(mut stream: TcpStream, world: Arc<Mutex<World>>) {
             target: target.clone(),
             body: body.clone(),
         });
-        route(&mut world, &method, &target, &body)
+        let hung = world
+            .failing
+            .iter()
+            .any(|(failing, path, status)| *failing == method && *path == target && *status == HUNG);
+        (!hung).then(|| route(&mut world, &method, &target, &body))
+    };
+    let Some(answer) = answer else {
+        // A hung call is recorded and never answered: the connection stays open until the fake is dropped.
+        std::future::pending::<()>().await;
+        return;
     };
     let text = answer.body.to_string();
     let wire = format!(

@@ -389,3 +389,39 @@ async fn a_refusal_after_the_step_went_through_tells_the_human_again() {
 
     assert_eq!(times(&rig, LogEvent::DaemonTaskFailed), 0);
 }
+
+#[tokio::test]
+async fn a_daemon_told_to_stop_does_not_wait_for_a_hung_github_call_and_the_step_is_tried_again_after_the_start() {
+    let mut rig = two_teams().await;
+    start(&mut rig).await;
+    let (first, _) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    rig.state_where("the first pull request approved", |state| approved(state, &first))
+        .await;
+    rig.github.hang_calls_to("GET", FIRST_PULL);
+    let before = rig.github.calls("GET", FIRST_PULL).len();
+    rig.wait_for("a GET of the pull request that hangs", || {
+        rig.github.calls("GET", FIRST_PULL).len() > before
+    })
+    .await;
+    let hung = rig.github.calls("GET", FIRST_PULL).len();
+    let waits = times(&rig, LogEvent::GithubStepWaiting);
+    let failed = times(&rig, LogEvent::DaemonTaskFailed);
+
+    rig.stop().await.unwrap();
+
+    assert_eq!(rig.github.calls("GET", FIRST_PULL).len(), hung, "a GET was sent after the stop");
+    assert_eq!(times(&rig, LogEvent::GithubStepWaiting), waits, "a wait was recorded by the stop");
+    assert_eq!(times(&rig, LogEvent::DaemonTaskFailed), failed, "a task failed by the stop");
+
+    rig.github.answer_calls_to("GET", FIRST_PULL);
+    let answered = rig.github.calls("GET", FIRST_PULL).len();
+    start(&mut rig).await;
+    rig.state_where("the first pull request is still approved after the start", |state| {
+        approved(state, &first)
+    })
+    .await;
+    assert!(
+        rig.github.calls("GET", FIRST_PULL).len() > answered,
+        "the step was not tried again after the start"
+    );
+}
