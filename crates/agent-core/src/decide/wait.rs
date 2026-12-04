@@ -113,6 +113,9 @@ pub enum Waiting {
     /// A task of the round was stopped by the human and nothing else holds it: only `agent resume` advances the round. The
     /// task and the time are told by [`resume_line`].
     Resume,
+    /// A task of the round was paused by the human and nothing else holds it: only `agent unpause` advances the round. The
+    /// task and the time are told by [`unpause_line`].
+    Unpause,
     /// Nothing can advance the round: the harness has lost an obligation.
     Defect,
 }
@@ -148,6 +151,12 @@ pub fn resume_line(task: &TaskId, stopped_at: Option<&str>) -> String {
     }
 }
 
+/// The wait line of a round whose `task` the human paused, at `paused_at` as the reader is shown it when it is known.
+#[must_use]
+pub fn unpause_line(task: &TaskId, _paused_at: Option<&str>) -> String {
+    resume_line(task, None)
+}
+
 impl Waiting {
     /// The short status text, shared with the harness's prompt catalog.
     #[must_use]
@@ -166,6 +175,7 @@ impl Waiting {
             Self::For(Obligation::LeadPullRequest { .. }) => "the merge of PR #{{pr}} on the lead's branch",
             Self::Provider => include_str!("../../../../prompts/harness/pr/wait-provider.md"),
             Self::Resume => include_str!("../../../../prompts/harness/pr/wait-resume.md"),
+            Self::Unpause => include_str!("../../../../prompts/harness/pr/wait-unpause.md"),
             Self::Defect => include_str!("../../../../prompts/harness/pr/wait-nothing.md"),
         }
     }

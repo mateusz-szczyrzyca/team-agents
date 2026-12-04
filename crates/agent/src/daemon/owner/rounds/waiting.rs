@@ -20,11 +20,15 @@ mod provider;
 mod resume;
 #[cfg(test)]
 mod tests;
+mod unpause;
 
 pub(in crate::daemon::owner) use self::github::{Failure, Step, Wait, WaitingStep, Waits, outlook_of};
 #[cfg(test)]
 #[path = "waiting/tests/github.rs"]
 mod github_tests;
+#[cfg(test)]
+#[path = "waiting/tests/unpause.rs"]
+mod unpause_tests;
 
 impl Owner {
     /// Records that `step` of `team` failed with `error` and waits: the round loses nothing, the daemon goes on with
@@ -313,7 +317,7 @@ impl Owner {
                 .iter()
                 .filter_map(|member| member.open_question().map(agent_core::state::Question::asked_at))
                 .min(),
-            Waiting::For(_) | Waiting::Provider | Waiting::Resume | Waiting::Defect => None,
+            Waiting::For(_) | Waiting::Provider | Waiting::Resume | Waiting::Unpause | Waiting::Defect => None,
         };
         let idle = tasks
             .iter()

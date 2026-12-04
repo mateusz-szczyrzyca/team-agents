@@ -1151,6 +1151,7 @@ impl Owner {
         self.snapshot_interrupted(&recovery.interrupted, now).await;
         self.checkpoint_daemon_started().await;
         self.load_plan_snapshots().await;
+        self.load_human_pauses().await;
         for task in &recovery.exhausted {
             let located = self.locate(task)?;
             // The retries of the session are used up: the ladder may still start the task in a new session, or another
