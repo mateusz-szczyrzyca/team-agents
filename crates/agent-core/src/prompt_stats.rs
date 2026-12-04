@@ -4,7 +4,7 @@
 //! tokens. The functions here do no I/O: the caller reads the prompts and passes them in.
 
 use std::borrow::Borrow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::kinds::{CliKind, Role};
 
@@ -280,6 +280,12 @@ impl DayStats {
     /// Every section that a run of the day holds, with its totals, in the order of the names.
     pub fn section_totals(&self) -> impl Iterator<Item = (&SectionName, Totals)> {
         self.sections.iter().map(|(name, totals)| (name, *totals))
+    }
+
+    /// The number of runs of the day that hold at least one of the sections in `names`, each run counted once.
+    #[must_use]
+    pub fn runs_holding_any(&self, _names: &BTreeSet<SectionName>) -> u64 {
+        0
     }
 }
 

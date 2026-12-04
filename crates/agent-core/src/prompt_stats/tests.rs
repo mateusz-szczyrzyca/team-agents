@@ -221,3 +221,24 @@ fn day_stats_list_every_section_with_its_totals_in_name_order() {
         ]
     );
 }
+
+#[test]
+fn day_stats_count_the_runs_holding_any_of_some_sections_once_each() {
+    let mut one = DayStats::default();
+    one.add(Role::Coordinator, CliKind::Claude, "# A\nx\n# B\ny\n");
+    one.add(Role::Member, CliKind::Codex, "# B\nz\n");
+    let mut two = DayStats::default();
+    two.add(Role::Member, CliKind::Codex, "# C\nw\n");
+    two.add(Role::Member, CliKind::Codex, "# A\nv\n");
+    one.merge(&two);
+    let set = |names: &[&str]| -> BTreeSet<SectionName> {
+        names.iter().map(|name| SectionName((*name).to_owned())).collect()
+    };
+
+    let counted: Vec<_> = [set(&["A", "B"]), set(&["A"]), set(&["C", "D"]), set(&["D"]), set(&[])]
+        .iter()
+        .map(|names| one.runs_holding_any(names))
+        .collect();
+
+    assert_eq!(counted, vec![3, 2, 1, 0, 0]);
+}
