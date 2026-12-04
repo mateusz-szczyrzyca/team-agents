@@ -17,6 +17,7 @@ use agent_core::protocol::{
 use agent_core::state::{RunEnd, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{Outgoing, Recipient};
+use agent_runtime::outside_round_notice as notice;
 use agent_runtime::process::error_chain;
 
 use super::teams::Look;
@@ -84,6 +85,12 @@ impl Owner {
                     reached.push(task.clone());
                 }
                 Step::Skip(why) => skipped.push((task.clone(), status, why)),
+            }
+        }
+        // R5 of #559: a stop clears the outside-round notice so the human's stop is never taken for the harness's.
+        if steer == Steer::Stop {
+            for Aimed { task, .. } in &aimed {
+                notice::remove(&self.parts.store.home().task_dir(task)).await?;
             }
         }
         if reached.is_empty() {

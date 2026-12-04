@@ -95,5 +95,23 @@ pub async fn write(directory: &Path, record: &Record) -> Result<(), NoticeError>
         .map_err(NoticeError::Write)
 }
 
+/// Removes a task's notice record so that its claim is forgotten.
+///
+/// A missing record is not an error: the caller wants the record gone, and it is.
+///
+/// # Errors
+/// Returns [`NoticeError::Read`] when the file cannot be removed.
+pub async fn remove(directory: &Path) -> Result<(), NoticeError> {
+    let path = directory.join(FILE_NAME);
+    match tokio::fs::remove_file(&path).await {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(NoticeError::Read {
+            path: path.clone(),
+            source: crate::text_file::TextFileError::Read(source),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -9,7 +9,7 @@
 //! for workers and closes the team when its work is over. What cannot be done because the bus is down is kept and tried
 //! again at the next look; a failure of the bus never ends the daemon.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::str::FromStr;
 
@@ -26,7 +26,7 @@ use agent_core::kinds::{Role, Tier};
 use agent_core::log::LogEvent;
 use agent_core::plan::PLAN_FILE;
 use agent_core::protocol::{EventKind, Failure, FailureKind, Reply, RunRequest};
-use agent_core::state::{ItemPhase, RunEnd, Timestamp};
+use agent_core::state::{ItemPhase, RunEnd, Team, Timestamp};
 use agent_core::status::{ItemStatus, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{
     AgentBus, AgentBusError, DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, MemberState,
@@ -968,8 +968,20 @@ impl Owner {
         let Some(team) = self.parts.state.team(team_id) else {
             return Ok(());
         };
+        // Find the crew members the harness stopped for being outside every round: these must
+        // be considered for item assignment as if they were Queued.
+        let resumed = self.resumed_stopped_members(team).await?;
+        // When stopped-by-harness members exist, dispatch on a team clone where they are
+        // Queued; the real state is changed only for the assignments that actually happen.
+        let team_for_dispatch: Team;
+        let dispatch_team: &Team = if resumed.is_empty() {
+            team
+        } else {
+            team_for_dispatch = Self::queue_stopped_members(team, &resumed)?;
+            &team_for_dispatch
+        };
         let replacement = self.parts.settings.config.replacement();
-        let outside = self.split_replacements(team);
+        let outside = self.split_replacements(dispatch_team);
         let busy = self.agents_in_runs();
         // An agent its provider refused takes no item until its return: busy for the assignment, as a running one is.
         let now = Timestamp::now(&self.parts.clock)?;
@@ -983,12 +995,18 @@ impl Owner {
                 busy: busy.contains(&agent.name()) || refused.iter().any(|name| name.as_str() == agent.name()),
             })
             .collect();
-        let given = assignable_with_candidates(team, replacement.mode(), replacement.agents(), &candidates, &refused)
-            .map_err(|source| OwnerError::Assign {
+        let given = assignable_with_candidates(
+            dispatch_team,
+            replacement.mode(),
+            replacement.agents(),
+            &candidates,
+            &refused,
+        )
+        .map_err(|source| OwnerError::Assign {
             team: team_id.clone(),
             source,
         })?;
-        let repo = team.repo().clone();
+        let repo = dispatch_team.repo().clone();
         for assigned in given {
             let Some(base) = self
                 .parts
@@ -1046,6 +1064,36 @@ impl Owner {
         Ok(())
     }
 
+    /// Prepares an assignment-only team copy without changing the saved stopped members.
+    fn queue_stopped_members(team: &Team, resumed: &BTreeSet<TaskId>) -> Result<Team, OwnerError> {
+        let mut queued = team.clone();
+        for task in resumed {
+            if let Some((_, mut member)) = queued.find_mut(task) {
+                member
+                    .transition(TaskStatus::Queued)
+                    .map_err(|source| OwnerError::Status {
+                        task: task.clone(),
+                        source,
+                    })?;
+            }
+        }
+        Ok(queued)
+    }
+
+    /// The tasks of crew members the harness stopped for being outside every round.
+    async fn resumed_stopped_members(&self, team: &Team) -> Result<BTreeSet<TaskId>, OwnerError> {
+        let mut resumed = BTreeSet::new();
+        for (role, member) in team.crew().roster() {
+            if matches!(role, Role::Member | Role::Solo)
+                && member.status() == TaskStatus::Stopped
+                && self.outside_round_notice_claimed(member.task()).await?
+            {
+                resumed.insert(member.task().clone());
+            }
+        }
+        Ok(resumed)
+    }
+
     /// Commits the holder, item and round together before a queued task can start.
     fn activate_assignment(
         &mut self,
@@ -1059,6 +1107,20 @@ impl Owner {
         // restores the holder and queue along with the item and its round.
         let activated = (|| {
             let now = Timestamp::now(&self.parts.clock)?;
+            // Dispatch admits a stopped holder again only with a claimed notice.
+            // A different holder is queued by hand_over_split_task instead.
+            if self.parts.state.find_task(&assigned.task).is_some_and(|found| {
+                matches!(found.role, Role::Member | Role::Solo)
+                    && found.member.status() == TaskStatus::Stopped
+                    && found.member.agent().name() == assigned.agent.as_str()
+            }) {
+                self.move_to(&assigned.task, team_id, TaskStatus::Queued, &mut pending.events)?;
+                log_decision(
+                    "assign",
+                    &serde_json::json!({"task": assigned.task, "item": assigned.item}),
+                    "resumed: stopped outside every round",
+                );
+            }
             self.record_assignment(team_id, assigned)?;
             self.open_item_round(team_id, assigned.item, now, &mut pending)?;
             self.hand_over_split_task(assigned, team_id, &mut pending)?;

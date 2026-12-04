@@ -75,3 +75,23 @@ async fn a_blocked_task_directory_and_failed_replace_are_reported() {
     std::fs::create_dir(dir.path().join("outside-round-notice.json")).unwrap();
     assert!(matches!(write(dir.path(), &claimed).await, Err(NoticeError::Write(_))));
 }
+
+#[tokio::test]
+async fn remove_on_a_present_record_leaves_no_file_and_read_gives_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let claimed = Record {
+        after: Some("run-20261111-153001-q1w2".parse().unwrap()),
+        rearmed_by: None,
+    };
+    write(dir.path(), &claimed).await.unwrap();
+    assert!(dir.path().join("outside-round-notice.json").try_exists().unwrap());
+    remove(dir.path()).await.unwrap();
+    assert_eq!(read(dir.path()).await.unwrap(), None);
+    assert!(!dir.path().join("outside-round-notice.json").try_exists().unwrap());
+}
+
+#[tokio::test]
+async fn remove_on_a_missing_record_is_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    remove(dir.path()).await.unwrap();
+}

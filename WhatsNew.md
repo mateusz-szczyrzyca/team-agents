@@ -15,6 +15,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent] A merged pull request no longer removes the build directory of a lead that still leads other open rounds of its team; it is removed with the team's last round.
 - [agent] [agent-runtime] When the daemon is told to stop, it no longer waits for GitHub calls and their retries; the steps they were for are tried again after the next start.
 - [agent] A member that reported DONE with a passing gate at its tip is no longer failed by `round_minutes` when a message wakes it while it waits for its lead.
+- [agent] [agent-runtime] A member the harness stopped because it ran outside every open round is resumed when its team gives it the next item; a member you stopped with `agent stop` stays stopped.
 
 ## agent 0.221.0 · agent-core 0.206.0 · agent-runtime 0.168.0 — 03.12.2026 — PR #561
 
