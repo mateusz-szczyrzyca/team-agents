@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::num::NonZeroU32;
 
 use crate::daemon::pr::description::RequestWithSummary;
+use agent_core::config::PublicationMode;
 use agent_core::ids::{AgentName, BranchName, ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
@@ -708,6 +709,8 @@ impl Owner {
     /// request, and drops those whose commit is the head of an open pull request of the team: two pull requests of one
     /// commit would review the same work twice. A branch whose tip cannot be read is published as planned.
     ///
+    /// A team in the per-item mode is not folded: each of its items is published on its own.
+    ///
     /// Each fold or drop is logged once per (team, tip); the pairs of the team whose tip no open publication points at
     /// any more are forgotten, so that a tip that moves away and comes back is logged again.
     async fn fold_same_tip(
@@ -727,6 +730,10 @@ impl Owner {
         let Some(team) = self.parts.state.team(team_id) else {
             return Ok(plan);
         };
+        if team.publication() == PublicationMode::PerItem {
+            // Every item has a pull request of its own, whatever the tips of the branches: none joins another's.
+            return Ok(plan);
+        }
         let team_branch = team_branch(team).map_err(|source| OwnerError::Publications {
             team: team_id.clone(),
             source,
