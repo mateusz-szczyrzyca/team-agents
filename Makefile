@@ -38,13 +38,20 @@ unit-bats:
 	@echo "unit-bats: nothing to run — the Bash implementation and its Bats suite were removed"
 
 # The Rust workspace (Cargo.toml, crates/; see docs/architecture.md): formatting, clippy with every warning an error,
-# the tests (doctests included) and the docs with every warning an error. --locked: Cargo.lock is committed and must
-# match. rustup installs the toolchain of rust-toolchain.toml with its components.
+# the tests and the docs with every warning an error. --locked: Cargo.lock is committed and must match. rustup installs
+# the toolchain of rust-toolchain.toml with its components. The tests run in one pool of cargo-nextest (.config/nextest.toml;
+# `make tools` installs it) with the agentbus built once, here, and handed over in AGENTBUS_UNDER_TEST; nextest does not
+# run doctests, so `cargo test --doc` does.
 rust:
 	@command -v cargo >/dev/null || { echo "cargo is missing: install rustup (https://rustup.rs)"; exit 1; }
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-	@$(TEST_LOCK) cargo test --workspace --all-features --locked
+	@command -v cargo-nextest >/dev/null || { echo "cargo-nextest is missing: run make tools"; exit 1; }
+	@$(TEST_LOCK) bash -c 'set -e; \
+		mkdir -p target/tmp; \
+		(cd agentbus && go build -o "$(CURDIR)/target/tmp/agentbus-for-tests" .); \
+		AGENTBUS_UNDER_TEST="$(CURDIR)/target/tmp/agentbus-for-tests" cargo nextest run --workspace --all-features --locked; \
+		cargo test --doc --workspace --all-features --locked'
 	RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
 
 tools:
