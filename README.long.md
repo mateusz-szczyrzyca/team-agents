@@ -1857,9 +1857,11 @@ Before publishing a lead's completed work, the harness fetches the configured ba
 compares the item's tip with `origin/<base>`. A branch already contained in that remote base is sent back
 for having no commit of its own, even when the local base branch is stale. When only members' items await
 publication, a member that has not reported DONE keeps its item waiting without sending the lead back.
-A member's item whose work is already in the base branch, as the same or equivalent commits, is closed
-as merged with the team's last merged pull request when that member reported DONE. Without a merged
-pull request of the team, or if the member still has commits absent from the base, the normal rules apply.
+A member's item whose work is already in the base branch as equivalent commits (cherry-picked or rebased)
+is closed as merged with the team's last merged pull request when that member reported DONE and its round
+is still open. Without a merged pull request of the team, or if the member still has commits absent from
+the base, the normal rules apply. A member branch merged into the base as the same commits is not closed
+this way.
 Otherwise, if a member has reported DONE on another branch, the lead is told to merge that branch instead.
 If the fetch fails, publication waits for a retry.
 
