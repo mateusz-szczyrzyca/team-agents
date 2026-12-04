@@ -64,9 +64,7 @@ mod bring_over_calls {
     }
 
     /// A repository on `main` whose base commit holds `guide.md`, and a `worker` branch that changes it.
-    fn repository_with_worker_commit(
-        tmp: &Path,
-    ) -> Result<(PathBuf, CommitId), Box<dyn std::error::Error>> {
+    fn repository_with_worker_commit(tmp: &Path) -> Result<(PathBuf, CommitId), Box<dyn std::error::Error>> {
         let repo = tmp.join("repo");
         std::fs::create_dir(&repo)?;
         raw(&repo, &["init", "-q", "-b", "main"])?;
@@ -116,7 +114,10 @@ mod bring_over_calls {
             .bring_over(&worker, &round, &task)
             .with_subscriber(dispatch.clone())
             .await?;
-        assert!(matches!(outcome, BringOver::Applied { .. }), "the commit applies: {outcome:?}");
+        assert!(
+            matches!(outcome, BringOver::Applied { .. }),
+            "the commit applies: {outcome:?}"
+        );
 
         started.history.flush();
         let db = rusqlite::Connection::open(history_dir.path().join("history.db"))?;
