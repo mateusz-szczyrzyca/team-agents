@@ -645,3 +645,6 @@ fn list_of<T: std::fmt::Display>(items: &[T]) -> String {
 fn agent_name_of(name: &str) -> Result<AgentName, agent_core::ids::InvalidName> {
     name.parse()
 }
+
+#[cfg(test)]
+mod tests;
