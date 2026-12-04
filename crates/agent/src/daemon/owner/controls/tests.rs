@@ -1421,3 +1421,153 @@ async fn the_retry_of_a_later_independent_session_survives_a_restart() {
     assert_eq!(status, TaskStatus::Queued);
     assert!(told.is_none(), "a retry tells nobody: {told:?}");
 }
+
+#[tokio::test]
+async fn team_stop_and_resume_skip_finished_reviewers_and_lead_taken_members() {
+    let mut state = reviewed_pair_state();
+    // Member 2 was closed as taken over by its lead (`released_to_lead`).
+    {
+        let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+        member.transition(TaskStatus::Stopped).unwrap();
+        member.release_to_lead(crate::fixtures::at(10));
+    }
+    // Reviewer 3 finished its review (`Waiting`, no review asked).
+    {
+        let (_, mut reviewer) = state.find_task_mut(&task(3)).unwrap();
+        reviewer.transition(TaskStatus::Running).unwrap();
+        reviewer.transition(TaskStatus::Waiting).unwrap();
+    }
+
+    let mut daemon = Daemon::new(&state, None);
+    daemon.scenario(1, "busy");
+    daemon.start().await;
+    daemon.status_is(1, TaskStatus::Running).await;
+
+    let stopped = daemon
+        .ask(control(ControlAction::Stop, Target::Team(team_id(0))))
+        .await
+        .unwrap();
+    assert_eq!(stopped, Reply::Applied { tasks: vec![task(1)] });
+
+    daemon.scenario(1, "busy");
+    let resumed = daemon
+        .ask(control(ControlAction::Resume, Target::Team(team_id(0))))
+        .await
+        .unwrap();
+    assert_eq!(resumed, Reply::Applied { tasks: vec![task(1)] });
+
+    let after = daemon.state();
+    assert_eq!(status(&after, 2), TaskStatus::Stopped);
+    assert_eq!(status(&after, 3), TaskStatus::Waiting);
+    daemon.stop().await.unwrap();
+}
+
+/// The tasks `agent stop <team>` and `agent resume <team>` reach in `state`, and those `agent say <team>` reaches.
+async fn reached_by_team_controls(state: &State) -> (Vec<agent_core::ids::TaskId>, Vec<agent_core::ids::TaskId>) {
+    let daemon = Daemon::new(state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let reached = |reach| {
+        owner
+            .aim(&Target::Team(team_id(0)), reach)
+            .unwrap()
+            .into_iter()
+            .map(|aimed| aimed.task)
+            .collect::<Vec<_>>()
+    };
+    (reached(super::Reach::CrewAndReviewers), reached(super::Reach::Crew))
+}
+
+// Rule (3.1 R2): a member whose work the ladder gave to its lead is not reached by a team stop or resume; a say still
+// reaches it.
+#[tokio::test]
+async fn team_stop_and_resume_skip_a_member_given_to_its_lead() {
+    let mut state = crate::fixtures::team_state();
+    {
+        let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member
+            .begin_run(crate::fixtures::run(1), crate::fixtures::at(0), None)
+            .unwrap();
+        member
+            .end_run(crate::fixtures::at(1), RunEnd::NoStatus { exit_code: Some(0) })
+            .unwrap();
+        member.transition(TaskStatus::Waiting).unwrap();
+    }
+    let (before, _) = reached_by_team_controls(&state).await;
+    state
+        .owe_lead(
+            &task(2),
+            agent_core::decide::ladder::Trouble::NoStatus,
+            crate::fixtures::at(55),
+        )
+        .unwrap();
+    state.lead_told(&task(2)).unwrap();
+    let member = state.find_task(&task(2)).unwrap().member;
+    assert!(member.given_to_lead() && !member.released_to_lead());
+
+    let (after, said) = reached_by_team_controls(&state).await;
+
+    assert!(before.contains(&task(2)), "{before:?}");
+    let expected: Vec<_> = before.into_iter().filter(|reached| *reached != task(2)).collect();
+    assert_eq!(after, expected);
+    assert!(said.contains(&task(2)), "{said:?}");
+}
+
+// Rule (3.1 R2): a reviewer with no review asked is reached by a team stop or resume while it is queued or running, and
+// not once its run ended.
+#[tokio::test]
+async fn team_stop_and_resume_reach_a_queued_reviewer_without_a_review() {
+    let mut state = crate::fixtures::team_state();
+    assert_eq!(state.find_task(&task(4)).unwrap().member.status(), TaskStatus::Queued);
+
+    let (queued, _) = reached_by_team_controls(&state).await;
+    {
+        let (_, mut reviewer) = state.find_task_mut(&task(4)).unwrap();
+        reviewer.transition(TaskStatus::Running).unwrap();
+        reviewer.transition(TaskStatus::Waiting).unwrap();
+    }
+    let (finished, _) = reached_by_team_controls(&state).await;
+
+    assert!(queued.contains(&task(4)), "{queued:?}");
+    assert!(!finished.contains(&task(4)), "{finished:?}");
+}
+
+// Rule (3.1 R2): a stopped reviewer whose review is asked is reached by a team resume; without the asked review it is not.
+#[tokio::test]
+async fn team_resume_reaches_a_stopped_reviewer_whose_review_is_asked() {
+    use agent_core::state::ItemPhase;
+
+    let mut state = crate::fixtures::team_state();
+    {
+        let (_, mut reviewer) = state.find_task_mut(&task(4)).unwrap();
+        reviewer.transition(TaskStatus::Running).unwrap();
+        reviewer.transition(TaskStatus::Stopped).unwrap();
+    }
+    let (not_asked, _) = reached_by_team_controls(&state).await;
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.open_round(
+            "round-20261128-000000-xy12".parse().unwrap(),
+            Some("1.2".parse().unwrap()),
+            crate::fixtures::at(5),
+        )
+        .unwrap();
+        let mut item = team.item_mut("1.2".parse().unwrap()).unwrap();
+        item.advance(ItemPhase::InProgress {
+            assignee: "claude-1".parse().unwrap(),
+            branch: crate::fixtures::pr(5).branch,
+        })
+        .unwrap();
+        item.advance(ItemPhase::InReview {
+            pr: crate::fixtures::pr(5),
+            reviews: Vec::new(),
+        })
+        .unwrap();
+        item.ask_reviews(vec![crate::fixtures::review("inv-codex", 4)]).unwrap();
+    }
+
+    let (asked, _) = reached_by_team_controls(&state).await;
+
+    assert!(!not_asked.contains(&task(4)), "{not_asked:?}");
+    assert!(asked.contains(&task(4)), "{asked:?}");
+}

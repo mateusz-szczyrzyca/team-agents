@@ -70,6 +70,30 @@ pub(crate) enum PlanError {
     Branch(#[from] InvalidBranchName),
 }
 
+/// The team (integration) branch of `team`: the branch of its lead's task. `None` for a solo task, whose items keep
+/// their own branches, and for a team without a lead.
+///
+/// # Errors
+/// [`PlanError`] when the lead's name or branch is not valid.
+pub(super) fn team_branch(team: &Team) -> Result<Option<BranchName>, PlanError> {
+    let roster = team.crew().roster();
+    match roster.first() {
+        Some((role, lead)) => lead_branch(*role, lead),
+        None => Ok(None),
+    }
+}
+
+/// The team branch led by `lead` in `role`; see [`team_branch`].
+fn lead_branch(role: Role, lead: &Member) -> Result<Option<BranchName>, PlanError> {
+    match role {
+        Role::Solo => Ok(None),
+        Role::Coordinator | Role::Member | Role::Worker | Role::Reviewer | Role::Investigator => {
+            // A lead's own branch is named after the agent its task was first given to, whoever holds it now.
+            Ok(Some(task_branch(&agent_name(lead.bus_agent())?, lead.task())?))
+        }
+    }
+}
+
 /// The branches of `team` that are ready to be published: the lead has finished (its task waits) and has something to
 /// publish.
 ///
@@ -120,13 +144,7 @@ pub(super) fn plan_publications(team: &Team) -> Result<Vec<Publication>, PlanErr
     }) {
         return Ok(Vec::new());
     }
-    let team_branch = match role {
-        Role::Solo => None,
-        Role::Coordinator | Role::Member | Role::Worker | Role::Reviewer | Role::Investigator => {
-            // A lead's own branch is named after the agent its task was first given to, whoever holds it now.
-            Some(task_branch(&agent_name(lead.bus_agent())?, lead.task())?)
-        }
-    };
+    let team_branch = lead_branch(*role, lead)?;
     let mut groups: Vec<Group> = Vec::new();
     for progress in team.items() {
         // A fix handover does not finish the same assignee's unrelated work in progress.

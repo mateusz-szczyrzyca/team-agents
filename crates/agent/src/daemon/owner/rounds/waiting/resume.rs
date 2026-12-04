@@ -36,7 +36,8 @@ impl Owner {
     /// The first member of `round` that holds it, when every member that holds it is one that `only` accepts, or `None`.
     ///
     /// An open question holds the round for an answer, and a reviewer whose review is asked is looked at for replacement
-    /// first: both give `None`. A reviewer whose review is no longer asked holds nothing.
+    /// first: both give `None`. A reviewer whose review is no longer asked holds nothing, and neither does a member taken
+    /// over by its lead.
     pub(super) fn sole_hold<'a>(team: &'a Team, round: &Round, only: impl Fn(&Member) -> bool) -> Option<&'a Member> {
         let members = team.members_in(round.id());
         if members.iter().any(|(_, member)| member.open_question().is_some()) {
@@ -55,6 +56,9 @@ impl Owner {
                 if crate::daemon::merge::review_asked(team, member.task()) {
                     return None;
                 }
+                continue;
+            }
+            if member.released_to_lead() || member.given_to_lead() {
                 continue;
             }
             if !only(member) {

@@ -72,6 +72,9 @@ impl Owner {
             match decide(steer, status) {
                 Step::Move(next) => {
                     self.move_task(task, team, steer, next, &mut events)?;
+                    if steer == Steer::Resume && matches!(target, Target::Task(_)) {
+                        self.explicit_resumes.insert(task.clone());
+                    }
                     reached.push(task.clone());
                 }
                 Step::Halt(halt) => {
@@ -203,7 +206,11 @@ impl Owner {
                 let crew = found.crew().roster().into_iter().map(|(_, member)| member);
                 let tasks: Vec<TaskId> = match reach {
                     Reach::CrewAndReviewers => crew
-                        .chain(found.reviewers().iter())
+                        .filter(|member| !member.released_to_lead() && !member.given_to_lead())
+                        .chain(found.reviewers().iter().filter(|member| {
+                            crate::daemon::merge::review_asked(found, member.task())
+                                || matches!(member.status(), TaskStatus::Running | TaskStatus::Queued)
+                        }))
                         .map(|member| member.task().clone())
                         .collect(),
                     Reach::Crew => crew.map(|member| member.task().clone()).collect(),
@@ -242,6 +249,8 @@ impl Owner {
         events: &mut Vec<EventKind>,
     ) -> Result<(), OwnerError> {
         self.move_to(task, team, next, events)?;
+        // A later control supersedes a task resume that has not started yet.
+        self.explicit_resumes.remove(task);
         // A gate that waits or runs for the task is the work the human stopped or paused.
         if matches!(steer, Steer::Stop | Steer::Pause) {
             self.stop_gates(task);

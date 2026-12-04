@@ -1504,3 +1504,41 @@ async fn after_the_pr_of_the_leads_branch_merges_a_done_round_waits_for_the_lead
     let line = owner.wait_line(found_team, found_team.round(&round).unwrap()).unwrap();
     assert!(line.starts_with("the lead's correction, owed by the lead"), "{line}");
 }
+
+#[tokio::test]
+async fn a_member_released_to_lead_or_given_to_lead_does_not_hold_its_round_while_a_human_stopped_member_still_does() {
+    // 1. A member closed as released_to_lead holds nothing while the lead is queued.
+    let (mut state, team, round) = round_for(2, TaskStatus::Queued);
+    stopped_by_the_human(&mut state, &team, &round, 2);
+    state.find_task_mut(&task(2)).unwrap().1.release_to_lead(at(55));
+    let (waiting, line, _zone) = line_in_zone(&state, &team, &round, 60).await;
+    assert_ne!(waiting, Some(Waiting::Resume));
+    assert!(
+        !line.as_deref().is_some_and(|text| text.contains(task(2).as_str())),
+        "{line:?}"
+    );
+
+    // 2. A member given to its lead by the ladder also holds nothing while the lead is queued.
+    let (mut state, team, round) = round_for(2, TaskStatus::Queued);
+    stopped_by_the_human(&mut state, &team, &round, 2);
+    state
+        .owe_lead(&task(2), agent_core::decide::ladder::Trouble::NoStatus, at(55))
+        .unwrap();
+    state.lead_told(&task(2)).unwrap();
+    let (waiting, line, _zone) = line_in_zone(&state, &team, &round, 60).await;
+    assert_ne!(waiting, Some(Waiting::Resume));
+    assert!(
+        !line.as_deref().is_some_and(|text| text.contains(task(2).as_str())),
+        "{line:?}"
+    );
+
+    // 3. A member stopped by the human still gives Waiting::Resume.
+    let (mut state, team, round) = round_for(2, TaskStatus::Queued);
+    stopped_by_the_human(&mut state, &team, &round, 2);
+    let (waiting, line, _zone) = line_in_zone(&state, &team, &round, 60).await;
+    assert_eq!(waiting, Some(Waiting::Resume));
+    assert!(
+        line.as_deref().is_some_and(|text| text.contains(task(2).as_str())),
+        "{line:?}"
+    );
+}
