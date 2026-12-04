@@ -1475,7 +1475,20 @@ impl GitHub {
             let started = std::time::Instant::now();
             let mut attempt = 1_u32;
             loop {
-                let failure = match self.attempt(&call).await {
+                let stopped = GitHubError::Stopped {
+                    operation: call.operation,
+                    attempts: attempt.saturating_sub(1),
+                };
+                if self.stop.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                    return Err(stopped);
+                }
+                let Some(result) = self.until_stopped(self.attempt(&call)).await else {
+                    return Err(GitHubError::Stopped {
+                        operation: call.operation,
+                        attempts: attempt,
+                    });
+                };
+                let failure = match result {
                     Ok(answer) => {
                         crate::history::log_outside_call(
                             "github",
@@ -1529,12 +1542,30 @@ impl GitHub {
                     error = %diagnostic,
                     "a GitHub API call failed and is retried"
                 );
-                tokio::time::sleep(delay).await;
+                if self.until_stopped(tokio::time::sleep(delay)).await.is_none() {
+                    return Err(GitHubError::Stopped {
+                        operation: call.operation,
+                        attempts: attempt,
+                    });
+                }
                 attempt = next;
             }
         }
         .instrument(span)
         .await
+    }
+
+    /// Runs `work` to its end, or drops it and gives `None` once the client's stop is cancelled; a client with no stop
+    /// runs it to its end.
+    async fn until_stopped<T>(&self, work: impl std::future::Future<Output = T>) -> Option<T> {
+        let Some(stop) = &self.stop else {
+            return Some(work.await);
+        };
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => None,
+            output = work => Some(output),
+        }
     }
 
     /// One attempt of a call, within the time of an attempt.

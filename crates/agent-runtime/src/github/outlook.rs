@@ -9,7 +9,7 @@ mod tests;
 /// The outlook of a call of the GitHub API that failed: whether a later try may do better.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Outlook {
-    /// A later try may pass: nothing answered, the answer broke, the call ran over its time, GitHub failed or
+    /// A later try may pass: nothing answered, the answer broke, the call ran over its time, the daemon was stopping, GitHub failed or
     /// limited the account.
     MayPass,
     /// A later try gives the same answer until someone changes something: the request, the token or the repository.
@@ -21,7 +21,7 @@ impl GitHubError {
     #[must_use]
     pub fn outlook(&self) -> Outlook {
         match self {
-            Self::Transport { .. } | Self::Timeout { .. } => Outlook::MayPass,
+            Self::Transport { .. } | Self::Timeout { .. } | Self::Stopped { .. } => Outlook::MayPass,
             Self::Status { reason, .. } => match reason {
                 Rejection::Server | Rejection::RateLimited => Outlook::MayPass,
                 Rejection::Unauthorized
@@ -32,8 +32,7 @@ impl GitHubError {
                 | Rejection::Invalid
                 | Rejection::Other => Outlook::WillNotPass,
             },
-            Self::Stopped { .. }
-            | Self::Client { .. }
+            Self::Client { .. }
             | Self::ResponseTooLarge { .. }
             | Self::Decode { .. }
             | Self::GraphQl { .. }
