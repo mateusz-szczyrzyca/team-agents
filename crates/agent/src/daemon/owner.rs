@@ -715,6 +715,8 @@ pub(super) struct Owner {
     hangs: HashMap<TaskId, u32>,
     /// Why a queued task of a team starts now; read when its run is made ready.
     reasons: HashMap<TaskId, Why>,
+    /// Tasks explicitly resumed by the human by task ID; consumed at their next start, including a reviewer without work.
+    explicit_resumes: HashSet<TaskId>,
     /// The role each task's last run of this daemon was started with; a task without an entry has had no run since the
     /// daemon started, and its coordinator is given the role on its next reported resume.
     roles_started: HashMap<TaskId, Role>,
@@ -927,6 +929,7 @@ impl Owner {
             human_pauses: HashSet::new(),
             hangs: HashMap::new(),
             reasons: HashMap::new(),
+            explicit_resumes: HashSet::new(),
             roles_started: HashMap::new(),
             leads_being_told: HashSet::new(),
             cut_snapshots: HashMap::new(),
@@ -1537,9 +1540,51 @@ impl Owner {
         false
     }
 
+    /// The team of `task` when `task` is a reviewer with no pending review or second opinion asked of it.
+    ///
+    /// Teams without items (legacy or synthetic fixtures) and investigation tasks are excluded.
+    fn reviewer_without_work(&self, task: &TaskId) -> Option<TeamId> {
+        let found = self.parts.state.find_task(task)?;
+        if found.role != Role::Reviewer
+            || found.team.items().is_empty()
+            || found.team.investigations().iter().any(|record| record.task == *task)
+        {
+            return None;
+        }
+        if start::pending_review(found.team, task).is_some()
+            || crate::daemon::review::pending_opinion(found.team, task).is_some()
+        {
+            return None;
+        }
+        Some(found.team.id().clone())
+    }
+
+    /// Moves `task` to `Stopped` and logs a `reviewer_start` decision when it is a reviewer with no pending review or
+    /// second opinion asked of it; returns `true` when it was stopped instead of started.
+    async fn stop_reviewer_without_work(&mut self, task: &TaskId) -> Result<bool, OwnerError> {
+        let Some(team) = self.reviewer_without_work(task) else {
+            return Ok(false);
+        };
+        let mut events = Vec::new();
+        self.move_to(task, &team, TaskStatus::Stopped, &mut events)?;
+        self.save().await?;
+        let now = Timestamp::now(&self.parts.clock)?;
+        for kind in events {
+            self.publish(now, kind);
+        }
+        self.publish_summary(now, &team);
+        log_decision(
+            "reviewer_start",
+            &format!("task={task}"),
+            "not started: no review is asked of it",
+        );
+        Ok(true)
+    }
+
     /// Starts the run of `task`, or fails the task when it cannot be made ready.
     async fn start(&mut self, task: TaskId) -> Result<(), OwnerError> {
         let why = self.reasons.remove(&task);
+        let explicitly_resumed = self.explicit_resumes.remove(&task);
         // An order of a cut that did not end its run in the daemon's own stop is not for this run.
         self.commit_cuts.remove(&task);
         self.overdue_cuts.remove(&task);
@@ -1549,6 +1594,9 @@ impl Owner {
             .wake_notes
             .remove(&task)
             .filter(|_| matches!(why, Some(Why::Woken)));
+        if !explicitly_resumed && self.stop_reviewer_without_work(&task).await? {
+            return Ok(());
+        }
         let rounds = round_state::rounds_for(&self.parts.state, &task, why.as_ref())?;
         if self.run_permit_of(&task, &rounds).await? == RunPermit::OutsideRound {
             return self

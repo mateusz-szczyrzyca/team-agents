@@ -1421,3 +1421,43 @@ async fn the_retry_of_a_later_independent_session_survives_a_restart() {
     assert_eq!(status, TaskStatus::Queued);
     assert!(told.is_none(), "a retry tells nobody: {told:?}");
 }
+
+#[tokio::test]
+async fn team_stop_and_resume_skip_finished_reviewers_and_lead_taken_members() {
+    let mut state = reviewed_pair_state();
+    // Member 2 was closed as taken over by its lead (`released_to_lead`).
+    {
+        let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+        member.transition(TaskStatus::Stopped).unwrap();
+        member.release_to_lead(crate::fixtures::at(10));
+    }
+    // Reviewer 3 finished its review (`Waiting`, no review asked).
+    {
+        let (_, mut reviewer) = state.find_task_mut(&task(3)).unwrap();
+        reviewer.transition(TaskStatus::Running).unwrap();
+        reviewer.transition(TaskStatus::Waiting).unwrap();
+    }
+
+    let mut daemon = Daemon::new(&state, None);
+    daemon.scenario(1, "busy");
+    daemon.start().await;
+    daemon.status_is(1, TaskStatus::Running).await;
+
+    let stopped = daemon
+        .ask(control(ControlAction::Stop, Target::Team(team_id(0))))
+        .await
+        .unwrap();
+    assert_eq!(stopped, Reply::Applied { tasks: vec![task(1)] });
+
+    daemon.scenario(1, "busy");
+    let resumed = daemon
+        .ask(control(ControlAction::Resume, Target::Team(team_id(0))))
+        .await
+        .unwrap();
+    assert_eq!(resumed, Reply::Applied { tasks: vec![task(1)] });
+
+    let after = daemon.state();
+    assert_eq!(status(&after, 2), TaskStatus::Stopped);
+    assert_eq!(status(&after, 3), TaskStatus::Waiting);
+    daemon.stop().await.unwrap();
+}

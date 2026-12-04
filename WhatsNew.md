@@ -9,6 +9,13 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.224.0 · agent-core 0.209.0 — 04.12.2026 — PR pending
+
+### Bug fixes
+- [agent] [agent-core] A member the harness closed as taken over by its lead no longer shows its round as waiting for you to resume it.
+- [agent] `agent resume` of a team no longer restarts reviewers whose review is finished or a member its lead took over.
+- [agent] A reviewer replaced during its pause is closed and no longer restarts when its pause ends.
+
 ## agent 0.223.0 — 04.12.2026 — PR #579
 
 ### Bug fixes

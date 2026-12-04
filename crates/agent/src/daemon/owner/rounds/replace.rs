@@ -375,6 +375,17 @@ impl Owner {
             let mut item = team.item_mut(*id).ok_or(PublishError::Lost)?;
             item.replace_review(&gone.task, review.clone())?;
         }
+        if let Some((_, mut gone_member)) = next.find_task_mut(&gone.task)
+            && gone_member.status() == TaskStatus::Paused
+        {
+            gone_member.transition(TaskStatus::Stopped).map_err(|source| {
+                PublishError::Owner(Box::new(OwnerError::Status {
+                    task: gone.task.clone(),
+                    source,
+                }))
+            })?;
+            next.release_task_from_account(&gone.task);
+        }
         self.parts.state = next;
         Ok(())
     }

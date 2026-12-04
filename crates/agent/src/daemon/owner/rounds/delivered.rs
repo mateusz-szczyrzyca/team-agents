@@ -398,10 +398,11 @@ impl Owner {
     /// Closes the failed member's task as taken over by its lead: the lead's branch holds its work, so the item goes with
     /// the lead's delivery, as for a member the human stopped.
     async fn release_member(&mut self, team_id: &TeamId, holder: &FailedHolder) -> Result<(), OwnerError> {
+        let at = Timestamp::now(&self.parts.clock)?;
         let mut events = Vec::new();
         self.move_to(&holder.task, team_id, TaskStatus::Stopped, &mut events)?;
+        self.member_mut(&holder.task)?.1.release_to_lead(at);
         self.save().await?;
-        let at = Timestamp::now(&self.parts.clock)?;
         for kind in events {
             self.publish(at, kind);
         }
@@ -645,3 +646,6 @@ fn list_of<T: std::fmt::Display>(items: &[T]) -> String {
 fn agent_name_of(name: &str) -> Result<AgentName, agent_core::ids::InvalidName> {
     name.parse()
 }
+
+#[cfg(test)]
+mod tests;
