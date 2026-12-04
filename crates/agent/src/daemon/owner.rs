@@ -709,9 +709,10 @@ pub(super) struct Owner {
     halts: HashMap<TaskId, Halt>,
     /// When each paused task is queued again.
     wakes: HashMap<TaskId, Timestamp>,
-    /// The tasks the human paused with `agent pause`: a task in it is paused for the human whatever its last run ended with
-    /// (a refusal by its provider included), until a control moves it again.
-    human_pauses: HashSet<TaskId>,
+    /// The tasks the human paused with `agent pause`, with when, `None` when the clock could not be read: a task in it is
+    /// paused for the human whatever its last run ended with (a refusal by its provider included), until a control moves it
+    /// again. Read back from the controls in the history when the daemon starts.
+    human_pauses: HashMap<TaskId, Option<Timestamp>>,
     /// How many hangs in a row each task has had without progress.
     hangs: HashMap<TaskId, u32>,
     /// Why a queued task of a team starts now; read when its run is made ready.
@@ -936,7 +937,7 @@ impl Owner {
             cancels: HashMap::new(),
             halts: HashMap::new(),
             wakes: HashMap::new(),
-            human_pauses: HashSet::new(),
+            human_pauses: HashMap::new(),
             hangs: HashMap::new(),
             reasons: HashMap::new(),
             roles_started: HashMap::new(),
@@ -1151,6 +1152,7 @@ impl Owner {
         self.snapshot_interrupted(&recovery.interrupted, now).await;
         self.checkpoint_daemon_started().await;
         self.load_plan_snapshots().await;
+        self.load_human_pauses().await;
         for task in &recovery.exhausted {
             let located = self.locate(task)?;
             // The retries of the session are used up: the ladder may still start the task in a new session, or another
@@ -2008,6 +2010,7 @@ impl Owner {
         };
         self.end_run(task, &located.team, now, RunEnd::Stopped, false, None, &mut events)?;
         self.move_to(task, &located.team, halted_status(halt), &mut events)?;
+        self.note_human_pause(task, Some(halt), halted_status(halt), now);
         self.hangs.remove(task);
         self.commit(task, &located, now, events, None).await?;
         if located.role == Role::Investigator {
@@ -2262,6 +2265,7 @@ impl Owner {
         };
         let status = halt.map_or(status, |halt| after_halt(halt, status));
         self.move_to(task, &located.team, status, &mut events)?;
+        self.note_human_pause(task, halt, status, now);
         if status == TaskStatus::Waiting {
             self.settle_finished_wake(task, &located.team).await?;
         }

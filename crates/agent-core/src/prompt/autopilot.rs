@@ -40,6 +40,10 @@ pub enum AutopilotPrompt {
     WaitResume,
     /// The wait of a round whose task the human stopped, when the time it was stopped is not known: the task.
     WaitResumeUndated,
+    /// The wait of a round whose task the human paused: the task and the time it was paused.
+    WaitUnpause,
+    /// The wait of a round whose task the human paused, when the time it was paused is not known: the task.
+    WaitUnpauseUndated,
     /// The wait of a round with its owner and the time since which it is owed.
     WaitOwned,
     /// The wait of a round with its owner, when the time since which it is owed is not known.
@@ -290,6 +294,8 @@ impl AutopilotPrompt {
         Self::WaitProvider,
         Self::WaitResume,
         Self::WaitResumeUndated,
+        Self::WaitUnpause,
+        Self::WaitUnpauseUndated,
         Self::WaitOwned,
         Self::WaitOwnedUndated,
         Self::WaitOwnerLead,
@@ -474,6 +480,8 @@ impl AutopilotPrompt {
             Self::WaitProvider => "harness/pr/wait-provider.md",
             Self::WaitResume => "harness/pr/wait-resume.md",
             Self::WaitResumeUndated => "harness/pr/wait-resume-undated.md",
+            Self::WaitUnpause => "harness/pr/wait-unpause.md",
+            Self::WaitUnpauseUndated => "harness/pr/wait-unpause-undated.md",
             Self::WaitOwned => "harness/pr/wait-owned.md",
             Self::WaitOwnedUndated => "harness/pr/wait-owned-undated.md",
             Self::WaitOwnerLead => "harness/pr/wait-owner-lead.md",
@@ -697,8 +705,8 @@ impl AutopilotPrompt {
             Self::ReviewOffBranch => &["branch", "checked_out"],
             Self::WaitBehind => &["agent", "team"],
             Self::WaitProvider => &["agent", "until"],
-            Self::WaitResume => &["task", "at"],
-            Self::WaitResumeUndated => &["task"],
+            Self::WaitResume | Self::WaitUnpause => &["task", "at"],
+            Self::WaitResumeUndated | Self::WaitUnpauseUndated => &["task"],
             Self::WaitOwned => &["wait", "owner", "since"],
             Self::WaitOwnedUndated => &["wait", "owner"],
             Self::ReviewResponseInvalid => &["line", "number", "allowed"],
