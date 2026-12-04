@@ -806,3 +806,192 @@ fn solo_team_publication_publisher_is_solo_task() {
         Some(task(1))
     );
 }
+
+/// `led(list)` publishing one pull request per item.
+fn per_item(list: &str) -> Team {
+    let mut team = led(list);
+    team.record_publication(agent_core::config::PublicationMode::PerItem);
+    team
+}
+
+/// What a finished item of a member publishes in the per-item mode: the item's own branch, from the member's task.
+fn own_publication(id: &str, publisher: u32, on: &str) -> Publication {
+    Publication {
+        head_branch: branch(on),
+        publisher: task(publisher),
+        publish: Publish::Open {
+            items: vec![joining(id, on)],
+        },
+    }
+}
+
+#[test]
+fn a_per_item_team_publishes_each_finished_item_from_its_own_branch_while_the_coordinator_works() {
+    let mut team = per_item(PARALLEL);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    start(&mut team, "2.1", "claude-2", "agents/claude-2/task-3-2.1");
+    reports_done(&mut team, 2);
+    reports_done(&mut team, 3);
+    go(&mut team, 1, &[TaskStatus::Running]);
+
+    assert_eq!(
+        plan_publications(&team).unwrap(),
+        [
+            own_publication("1.1", 2, "agents/claude-1/task-2-1.1"),
+            own_publication("2.1", 3, "agents/claude-2/task-3-2.1"),
+        ]
+    );
+}
+
+#[test]
+fn an_integration_team_with_the_same_items_publishes_one_group_once_its_coordinator_waits() {
+    let mut team = led(PARALLEL);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    start(&mut team, "2.1", "claude-2", "agents/claude-2/task-3-2.1");
+    reports_done(&mut team, 2);
+    reports_done(&mut team, 3);
+    go(&mut team, 1, &[TaskStatus::Running]);
+    assert_eq!(plan_publications(&team).unwrap(), []);
+
+    go(&mut team, 1, &[TaskStatus::Waiting]);
+
+    assert_eq!(
+        plan_publications(&team).unwrap(),
+        [Publication {
+            head_branch: branch(&format!("agents/inv-opus/{}", task(1))),
+            publisher: task(1),
+            publish: Publish::Open {
+                items: vec![
+                    joining("1.1", "agents/claude-1/task-2-1.1"),
+                    joining("2.1", "agents/claude-2/task-3-2.1")
+                ]
+            },
+        }]
+    );
+}
+
+#[test]
+fn in_the_per_item_mode_an_item_in_review_publishes_nothing_and_does_not_hold_the_others_back() {
+    let mut team = per_item(PARALLEL);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    review(&mut team, "1.1", 7, "agents/claude-1/task-2-1.1");
+    start(&mut team, "2.1", "claude-2", "agents/claude-2/task-3-2.1");
+    reports_done(&mut team, 3);
+
+    assert_eq!(
+        plan_publications(&team).unwrap(),
+        [own_publication("2.1", 3, "agents/claude-2/task-3-2.1")]
+    );
+}
+
+#[test]
+fn in_the_per_item_mode_a_fix_updates_its_own_pull_request_and_no_item_joins_it() {
+    let mut team = per_item(PARALLEL);
+    let head = "agents/claude-1/task-2-1.1";
+    start(&mut team, "1.1", "claude-1", head);
+    review(&mut team, "1.1", 7, head);
+    fix(&mut team, "1.1", "claude-1", head, 7, head);
+    start(&mut team, "2.1", "claude-2", "agents/claude-2/task-3-2.1");
+    reports_done(&mut team, 2);
+    reports_done(&mut team, 3);
+
+    assert_eq!(
+        plan_publications(&team).unwrap(),
+        [
+            Publication {
+                head_branch: branch(head),
+                publisher: task(2),
+                publish: Publish::Update {
+                    pr: pr(7, head),
+                    fixing: vec![item("1.1")],
+                    joining: vec![],
+                },
+            },
+            own_publication("2.1", 3, "agents/claude-2/task-3-2.1"),
+        ]
+    );
+}
+
+#[test]
+fn in_the_per_item_mode_a_fix_whose_assignee_is_still_working_publishes_nothing() {
+    let mut team = per_item(LIST);
+    let head = "agents/claude-1/task-2-1.1";
+    start(&mut team, "1.1", "claude-1", head);
+    review(&mut team, "1.1", 7, head);
+    fix(&mut team, "1.1", "claude-1", head, 7, head);
+    go(&mut team, 2, &[TaskStatus::Running]);
+
+    assert_eq!(plan_publications(&team).unwrap(), []);
+}
+
+#[test]
+fn in_the_per_item_mode_a_split_part_is_published_from_its_own_part_branch() {
+    let mut team = per_item(LIST);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1b");
+    reports_done(&mut team, 2);
+
+    assert_eq!(
+        plan_publications(&team).unwrap(),
+        [own_publication("1.1", 2, "agents/claude-1/task-2-1.1b")]
+    );
+}
+
+#[test]
+fn in_the_per_item_mode_a_member_that_is_still_working_publishes_nothing() {
+    let mut team = per_item(LIST);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    go(&mut team, 2, &[TaskStatus::Running]);
+
+    assert_eq!(plan_publications(&team).unwrap(), []);
+}
+
+#[test]
+fn in_the_per_item_mode_a_member_that_waited_without_reporting_done_publishes_nothing() {
+    let mut team = per_item(LIST);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    waits(&mut team, 2);
+
+    assert_eq!(plan_publications(&team).unwrap(), []);
+}
+
+#[test]
+fn in_the_per_item_mode_the_item_of_a_stopped_member_is_published_when_the_coordinator_reported_done() {
+    let mut team = per_item(LIST);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    go(&mut team, 2, &[TaskStatus::Running, TaskStatus::Stopped]);
+    assert_eq!(plan_publications(&team).unwrap(), []);
+
+    reports_done(&mut team, 1);
+
+    assert_eq!(
+        plan_publications(&team).unwrap(),
+        [own_publication("1.1", 2, "agents/claude-1/task-2-1.1")]
+    );
+}
+
+#[test]
+fn the_publisher_of_a_per_item_pull_request_is_the_task_named_in_its_branch() {
+    let team = per_item(PARALLEL);
+
+    assert_eq!(
+        publisher_of_pr(&team, &pr(7, "agents/claude-1/task-2-2.1")),
+        Some(task(2))
+    );
+    assert_eq!(
+        publisher_of_pr(&team, &pr(8, "agents/claude-2/task-3-2.1b")),
+        Some(task(3))
+    );
+    assert_eq!(
+        publisher_of_pr(&team, &pr(9, &format!("agents/inv-opus/{}", task(1)))),
+        Some(task(1))
+    );
+}
+
+#[test]
+fn a_per_item_pull_request_on_a_branch_of_no_task_of_the_crew_has_no_publisher() {
+    let team = per_item(PARALLEL);
+
+    assert_eq!(publisher_of_pr(&team, &pr(7, "agents/claude-9/task-9-2.1")), None);
+    assert_eq!(publisher_of_pr(&team, &pr(8, "feature/task-2-2.1")), None);
+    assert_eq!(publisher_of_pr(&team, &pr(9, "agents/claude-1/task-20-2.1")), None);
+}
