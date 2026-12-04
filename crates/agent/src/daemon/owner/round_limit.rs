@@ -19,6 +19,7 @@ use agent_runtime::process::error_chain;
 
 use super::takeover::Takeover;
 use super::{Located, Owner, OwnerError};
+use crate::commands::board_done_check::{self, Answer};
 use crate::daemon::notice::Notice;
 
 /// A cut of a run whose round is overdue, kept from the cut until the run has ended.
@@ -151,6 +152,7 @@ impl Owner {
             || self.overdue_cuts.contains_key(task)
             || self.halts.contains_key(task)
             || self.commit_cuts.contains_key(task)
+            || self.done_exempt.contains(task)
         {
             return;
         }
@@ -196,6 +198,79 @@ impl Owner {
         );
         if let Some(cancel) = self.cancels.get(task) {
             cancel.cancel();
+        }
+    }
+
+    /// Makes the round of `task` exempt from `[limits] round_minutes` when its newest ended run reported DONE with a
+    /// gate that passed at the worktree's tip, until the run that follows ends: called in [`Owner::start`] before the
+    /// run is recorded, so that a message that wakes a member that waits for its lead does not fail it. `rounds` are the
+    /// rounds the run works for; the first of them is the one a decision names. Non-exempt tasks leave the set.
+    pub(super) async fn time_done_run(&mut self, task: &TaskId, rounds: &[RoundId]) {
+        // A task whose newest ended run was not a DONE has no wait for its lead: it is timed like any other run.
+        let done = self.parts.state.find_task(task).is_some_and(|found| {
+            match found.member.runs().iter().rev().find(|run| !run.is_running()) {
+                Some(run) => matches!(
+                    run.state(),
+                    RunState::Ended {
+                        end: RunEnd::Reported {
+                            outcome: RunOutcome::Done,
+                        },
+                        ..
+                    }
+                ),
+                None => false,
+            }
+        });
+        if !done {
+            self.done_exempt.remove(task);
+            return;
+        }
+        let home = self.parts.store.home();
+        let worktree = match board_done_check::find_worktree(home, task).await {
+            Ok(worktree) => worktree,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::DaemonTaskFailed.as_str(),
+                    task = %task,
+                    operation = "round_limit",
+                    error = %error_chain(&error),
+                    "the worktree of the task cannot be read: its run is timed"
+                );
+                self.done_exempt.remove(task);
+                return;
+            }
+        };
+        // A task without a worktree has no result and no gate record: it is never exempt.
+        if worktree.is_none() {
+            self.done_exempt.remove(task);
+            return;
+        }
+        match board_done_check::answer(home, task.as_str()).await {
+            Ok(Answer::Yes) => {
+                // Only the first run after a DONE enters the set, and the decision that says why is written then.
+                if self.done_exempt.insert(task.clone())
+                    && let Some(round) = rounds.first()
+                {
+                    agent_runtime::history::log_decision(
+                        "round_overdue",
+                        &format!("task={task}, round={round}"),
+                        "not timed: DONE with a passing gate at the tip",
+                    );
+                }
+            }
+            Ok(Answer::No(_)) => {
+                self.done_exempt.remove(task);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::DaemonTaskFailed.as_str(),
+                    task = %task,
+                    operation = "round_limit",
+                    error = %error_chain(&error),
+                    "the done check of the task failed: its run is timed"
+                );
+                self.done_exempt.remove(task);
+            }
         }
     }
 
