@@ -31,10 +31,7 @@ async fn activating_a_pending_assignment_reopens_its_abandoned_round() {
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let mut look = Look::default();
 
-    let resumed = std::collections::BTreeSet::new();
-    let activated = owner
-        .activate_assignment(&team, &assigned, &mut look, &resumed)
-        .unwrap();
+    let activated = owner.activate_assignment(&team, &assigned, &mut look).unwrap();
 
     assert_eq!(activated, round);
     let found = owner.parts.state.team(&team).unwrap();
