@@ -619,6 +619,16 @@ impl Owner {
         })
     }
 
+    /// The publisher [`Lead`] view for `task` of `team`: any member of the team's crew.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTeam`] when `team` is not in the state, [`OwnerError::LostTask`] when `task` is not in the
+    /// team's crew, or [`OwnerError::Name`] when the member's agent name is invalid.
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired in GREEN commit of step 1.2"))]
+    pub(in crate::daemon::owner) fn publisher_of(&self, team: &TeamId, _task: &TaskId) -> Result<Lead, OwnerError> {
+        Err(OwnerError::LostTeam { team: team.clone() })
+    }
+
     /// Git in the worktree of `task` of a team on `repo`, committing as `agent`.
     pub(in crate::daemon::owner) fn worktree_git(
         &self,
