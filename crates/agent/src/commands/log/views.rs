@@ -1,4 +1,5 @@
 //! Single-subject projections of validated history records.
+use super::calls::CALLS_PAGE;
 use super::calls::write_row;
 use super::rows::CallFormat;
 use super::{Format, LogError};
@@ -10,7 +11,7 @@ use agent_core::log::LogView;
 use agent_core::state::RunEnd;
 use agent_core::status::TaskStatus;
 use agent_core::story::{Selection, json_lines};
-use agent_runtime::history::{CallQuery, CallRow, CallWindow, Reader};
+use agent_runtime::history::{CallQuery, CallWindow, Reader};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
@@ -186,23 +187,34 @@ fn print_calls(
         }
         Selection::Team(_) => (None, None),
     };
-    let mut rows: Vec<CallRow> = Vec::new();
-    for task in tasks {
-        rows.extend(reader.outside_calls(&CallQuery {
-            task: Some((*task).clone()),
-            run: None,
-            since,
-            until,
-            window: CallWindow::All,
-        })?);
-    }
-    rows.sort_by_key(|row| row.id);
-    for row in &rows {
-        let calls_format = match format {
-            Format::Json => CallFormat::Json,
-            Format::Text(_) => CallFormat::Lines,
+    let calls_format = match format {
+        Format::Json => CallFormat::Json,
+        Format::Text(_) => CallFormat::Lines,
+    };
+    let tasks: Vec<TaskId> = tasks.iter().map(|task| (*task).clone()).collect();
+    // One query reads a page of the calls of all the tasks, oldest first; the next page starts after its last call.
+    let mut after = 0;
+    loop {
+        let page = reader.outside_calls_of_tasks(
+            &tasks,
+            &CallQuery {
+                task: None,
+                run: None,
+                since: since.clone(),
+                until: until.clone(),
+                window: CallWindow::After {
+                    after,
+                    limit: CALLS_PAGE,
+                },
+            },
+        )?;
+        let Some(last) = page.last() else {
+            break;
         };
-        write_row(row, calls_format, zone, out)?;
+        after = last.id;
+        for row in &page {
+            write_row(row, calls_format, zone, out)?;
+        }
     }
     out.flush().map_err(LogError::Output)
 }

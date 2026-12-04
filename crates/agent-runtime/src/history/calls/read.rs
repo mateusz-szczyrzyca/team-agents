@@ -150,14 +150,46 @@ pub(in super::super) fn read_rows(
     snapshot: &rusqlite::Transaction<'_>,
     query: &CallQuery,
 ) -> Result<Vec<CallRow>, ReadError> {
+    read_matching(snapshot, query, None)
+}
+
+/// Reads the rows of `query` from `snapshot` whose task is one of `tasks`, in the order its window names. No task
+/// matches no row.
+///
+/// # Errors
+/// [`ReadError`] when the query fails or a stored value does not parse as its type.
+pub(in super::super) fn read_rows_of_tasks(
+    snapshot: &rusqlite::Transaction<'_>,
+    query: &CallQuery,
+    tasks: &[TaskId],
+) -> Result<Vec<CallRow>, ReadError> {
+    read_matching(snapshot, query, Some(tasks))
+}
+
+/// Reads the rows of `query` from `snapshot`, restricted to `tasks` when it is given, in the order its window names.
+///
+/// # Errors
+/// [`ReadError`] when the query fails or a stored value does not parse as its type.
+fn read_matching(
+    snapshot: &rusqlite::Transaction<'_>,
+    query: &CallQuery,
+    tasks: Option<&[TaskId]>,
+) -> Result<Vec<CallRow>, ReadError> {
     let (after, limit, newest_first) = match query.window {
         CallWindow::Newest(count) => (i64::MIN, i64::from(count), true),
         CallWindow::After { after, limit } => (after, i64::from(limit), false),
         CallWindow::All => (i64::MIN, -1, false),
     };
     let order = if newest_first { "DESC" } else { "ASC" };
-    let since = query.since.map(time_key);
-    let until = query.until.map(time_key);
+    // The task list takes the parameters from ?7 on; `?` placeholders are numbered by hand so that none is reused.
+    let task_clause = match tasks {
+        None => String::new(),
+        Some([]) => "AND 0 ".to_owned(),
+        Some(list) => {
+            let marks: Vec<String> = (7..7 + list.len()).map(|number| format!("?{number}")).collect();
+            format!("AND task IN ({}) ", marks.join(","))
+        }
+    };
     let sql = format!(
         concat!(
             "SELECT id, at, tool, operation, args, dir, team, task, run, duration_ms, code, outcome, stdout, ",
@@ -167,44 +199,48 @@ pub(in super::super) fn read_rows(
             time_key_sql!("at"),
             ") >= ?4) AND (?5 IS NULL OR (",
             time_key_sql!("at"),
-            ") <= ?5) ORDER BY id {order} LIMIT ?6"
+            ") <= ?5) {task_clause}ORDER BY id {order} LIMIT ?6"
         ),
+        task_clause = task_clause,
         order = order
     );
+    let mut values: Vec<Box<dyn rusqlite::ToSql>> = vec![
+        Box::new(after),
+        Box::new(query.task.as_ref().map(|task| task.as_str().to_owned())),
+        Box::new(query.run.as_ref().map(|run| run.as_str().to_owned())),
+        Box::new(query.since.clone().map(time_key)),
+        Box::new(query.until.clone().map(time_key)),
+        Box::new(limit),
+    ];
+    if let Some(list) = tasks {
+        for task in list {
+            values.push(Box::new(task.as_str().to_owned()));
+        }
+    }
     let mut statement = snapshot
         .prepare(&sql)
         .map_err(|source| ReadError::Query { table: TABLE, source })?;
     let raw = statement
-        .query_map(
-            rusqlite::params![
-                after,
-                query.task.as_ref().map(TaskId::as_str),
-                query.run.as_ref().map(RunId::as_str),
-                since,
-                until,
-                limit
-            ],
-            |row| {
-                Ok(RawRow {
-                    id: row.get(0)?,
-                    at: row.get(1)?,
-                    tool: row.get(2)?,
-                    operation: row.get(3)?,
-                    args: row.get(4)?,
-                    dir: row.get(5)?,
-                    team: row.get(6)?,
-                    task: row.get(7)?,
-                    run: row.get(8)?,
-                    duration_ms: row.get(9)?,
-                    code: row.get(10)?,
-                    outcome: row.get(11)?,
-                    stdout: row.get(12)?,
-                    stdout_bytes: row.get(13)?,
-                    stderr: row.get(14)?,
-                    stderr_bytes: row.get(15)?,
-                })
-            },
-        )
+        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+            Ok(RawRow {
+                id: row.get(0)?,
+                at: row.get(1)?,
+                tool: row.get(2)?,
+                operation: row.get(3)?,
+                args: row.get(4)?,
+                dir: row.get(5)?,
+                team: row.get(6)?,
+                task: row.get(7)?,
+                run: row.get(8)?,
+                duration_ms: row.get(9)?,
+                code: row.get(10)?,
+                outcome: row.get(11)?,
+                stdout: row.get(12)?,
+                stdout_bytes: row.get(13)?,
+                stderr: row.get(14)?,
+                stderr_bytes: row.get(15)?,
+            })
+        })
         .map_err(|source| ReadError::Query { table: TABLE, source })?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|source| ReadError::Query { table: TABLE, source })?;

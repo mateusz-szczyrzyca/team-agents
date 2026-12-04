@@ -581,6 +581,20 @@ impl Reader {
         super::calls::read_rows(&snapshot, query)
     }
 
+    /// The rows of `outside_calls` that `query` asks for whose task is one of `tasks`, in the order of its window. No
+    /// task in `tasks` matches no row. The query's own task filter applies as well.
+    ///
+    /// # Errors
+    /// [`ReadError`].
+    pub fn outside_calls_of_tasks(
+        &self,
+        tasks: &[TaskId],
+        query: &super::calls::CallQuery,
+    ) -> Result<Vec<super::calls::CallRow>, ReadError> {
+        let snapshot = self.snapshot("outside_calls")?;
+        super::calls::read_rows_of_tasks(&snapshot, query, tasks)
+    }
+
     /// The runs of `team`, oldest first.
     ///
     /// # Errors

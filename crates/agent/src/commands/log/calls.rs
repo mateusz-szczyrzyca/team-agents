@@ -23,6 +23,9 @@ pub(super) enum Follow {
     Keep,
 }
 
+/// The most calls one read of a round's calls takes; a longer list is read over several reads.
+pub(super) const CALLS_PAGE: u32 = 500;
+
 /// The most rows one follow read takes; a longer backlog is taken over several reads.
 const FOLLOW_PAGE: u32 = 1000;
 
