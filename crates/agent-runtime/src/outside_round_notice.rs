@@ -100,9 +100,17 @@ pub async fn write(directory: &Path, record: &Record) -> Result<(), NoticeError>
 /// A missing record is not an error: the caller wants the record gone, and it is.
 ///
 /// # Errors
-/// Returns [`NoticeError::Read`] when the record cannot be checked for existence.
+/// Returns [`NoticeError::Read`] when the file cannot be removed.
 pub async fn remove(directory: &Path) -> Result<(), NoticeError> {
-    Ok(())
+    let path = directory.join(FILE_NAME);
+    match tokio::fs::remove_file(&path).await {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(NoticeError::Read {
+            path: path.clone(),
+            source: crate::text_file::TextFileError::Read(source),
+        }),
+    }
 }
 
 #[cfg(test)]
