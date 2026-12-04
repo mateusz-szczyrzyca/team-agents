@@ -140,10 +140,19 @@ fn log_calls_prints_one_line_per_call() {
     let (status, out, err) = log(&path, &["--calls", "--utc"]);
     assert_eq!((status, err.as_str()), (ExitCode::SUCCESS, ""));
     let expected = [
-        format!("{}  git  fetch  {TASK}  0  ok  5 ms  fetch origin main", utc(rows[0].at)),
-        format!("{}  git  ls-tree  {TASK}  128  failed  5 ms  ls-tree abc123", utc(rows[1].at)),
+        format!(
+            "{}  git  fetch  {TASK}  0  ok  5 ms  fetch origin main",
+            utc(rows[0].at)
+        ),
+        format!(
+            "{}  git  ls-tree  {TASK}  128  failed  5 ms  ls-tree abc123",
+            utc(rows[1].at)
+        ),
         "    fatal: bad object".to_owned(),
-        format!("{}  agentbus  board add  {OTHER_TASK}  0  ok  5 ms  board add", utc(rows[2].at)),
+        format!(
+            "{}  agentbus  board add  {OTHER_TASK}  0  ok  5 ms  board add",
+            utc(rows[2].at)
+        ),
     ];
     assert_eq!(out.lines().collect::<Vec<_>>(), expected);
 }
@@ -174,7 +183,14 @@ fn log_calls_since_until() {
     insert(&path, &rows);
     let (status, out, _err) = log(
         &path,
-        &["--calls", "--utc", "--since", "2026-11-15T00:00:30Z", "--until", "2026-11-15T00:01:30Z"],
+        &[
+            "--calls",
+            "--utc",
+            "--since",
+            "2026-11-15T00:00:30Z",
+            "--until",
+            "2026-11-15T00:01:30Z",
+        ],
     );
     assert_eq!(status, ExitCode::SUCCESS);
     assert_eq!(out.lines().filter(|line| line.contains("ls-tree")).count(), 1);
