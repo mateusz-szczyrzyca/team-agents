@@ -1844,8 +1844,12 @@ separate publication branches.
 member work from the coordinator's integration branch as described above. `"per-item"` is for publishing every item of
 a team from its holder's own item branch, as a pull request of its own with nothing else in it. The key is read when a
 team is created, and the team keeps its mode in `state.json`; a team created before the key, or in the default mode, is
-unchanged. The per-item mode is not complete yet: the planning of its pull requests, its dispatch, prompts, checks of the item branch, merge and versions
-come in later changes, so do not set the key before the version that completes it says so.
+unchanged. In the per-item mode a team of several members publishes each finished item from its holder's own branch,
+by its holder's task and with its holder's gate, whether or not the coordinator is still working; a fix goes to the same
+pull request, and a pull request never takes another item. A pull request whose branch no task of the team has out is
+left alone with a warning. A solo task is published as before. The per-item mode is not complete yet: its dispatch,
+prompts, checks of the item branch, merge and versions come in later changes, so do not set the key before the version
+that completes it says so.
 
 Before publishing a lead's completed work, the harness fetches the configured base from `origin` and
 compares the item's tip with `origin/<base>`. A branch already contained in that remote base is sent back
