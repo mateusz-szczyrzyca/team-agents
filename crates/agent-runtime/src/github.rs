@@ -1495,10 +1495,7 @@ impl GitHub {
                 }
                 let attempt_started = std::time::Instant::now();
                 let mut received = Received::default();
-                let Some(result) = self
-                    .until_stopped(self.attempt(&call, &mut received))
-                    .await
-                else {
+                let Some(result) = self.until_stopped(self.attempt(&call, &mut received)).await else {
                     return Err(GitHubError::Stopped {
                         operation: call.operation,
                         attempts: attempt,
