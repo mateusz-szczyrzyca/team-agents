@@ -641,15 +641,14 @@ impl Member {
     }
 
     /// Records that the harness closed this member as taken over by its lead at `at`.
-    pub fn release_to_lead(&mut self, _at: Timestamp) {
-        let _ = &mut self.released_to_lead;
+    pub fn release_to_lead(&mut self, at: Timestamp) {
+        self.released_to_lead = Some(at);
     }
 
     /// Whether the harness closed this member as taken over by its lead and it has begun no run since.
     #[must_use]
     pub const fn released_to_lead(&self) -> bool {
-        let _ = self.released_to_lead;
-        false
+        self.released_to_lead.is_some()
     }
 
     /// Whether the team is still owed notice of this task's busy hand-over.
@@ -1001,6 +1000,7 @@ impl Member {
             return Err(RunError::DuplicateRun { run: id });
         }
         self.waiting_since = None;
+        self.released_to_lead = None;
         let first = self.runs.is_empty();
         self.runs.push(Run::started_for(id, at, session, rounds)?);
         // The first run of a task is the one whose prompt numbers the requirements of its item: a task whose first run
