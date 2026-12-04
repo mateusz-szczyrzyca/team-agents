@@ -826,15 +826,6 @@ impl State {
         self.lasting_stops.insert(task);
     }
 
-    /// Records the lasting stop of `task`, or forgets it when `lasting` is false.
-    pub fn record_lasting_stop(&mut self, task: TaskId, lasting: bool) {
-        if lasting {
-            self.add_lasting_stop(task);
-        } else {
-            self.clear_lasting_stop(&task);
-        }
-    }
-
     /// Forgets the lasting stop of `task`; nothing changes when there is none.
     pub fn clear_lasting_stop(&mut self, task: &TaskId) {
         self.lasting_stops.remove(task);
