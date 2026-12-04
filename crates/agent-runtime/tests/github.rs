@@ -1943,9 +1943,7 @@ mod github_calls {
     };
     use agent_runtime::{
         clock::SharedClock,
-        github::{
-            ApiBase, GitHub, GitHubSettings, Jitter, NewPullRequest, Readiness, RetryPolicy,
-        },
+        github::{ApiBase, GitHub, GitHubSettings, Jitter, NewPullRequest, Readiness, RetryPolicy},
         history::{History, HistoryDb, HistoryLayer, Setup, Started, TracingReporter},
     };
     use serde_json::{Value, json};
@@ -1996,20 +1994,17 @@ mod github_calls {
         layer.configure_calls(*config.log());
         layer.with_stderr_sink(Arc::new(|_line| {}));
         let dispatch = tracing_subscriber::registry().with(layer).into();
-        Ok(Rig {
-            dir,
-            started,
-            dispatch,
-        })
+        Ok(Rig { dir, started, dispatch })
     }
 
     /// Every row of `outside_calls`, flushed to disk first, as (tool, operation, args, code, outcome, stdout, stderr).
-    fn rows(rig: &Rig) -> Result<Vec<(String, String, String, Option<i64>, String, String, String)>, Box<dyn std::error::Error>> {
+    type Row = (String, String, String, Option<i64>, String, String, String);
+
+    fn rows(rig: &Rig) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
         rig.started.history.flush();
         let db = rusqlite::Connection::open(rig.dir.path().join("history.db"))?;
-        let mut statement = db.prepare(
-            "SELECT tool, operation, args, code, outcome, stdout, stderr FROM outside_calls ORDER BY id",
-        )?;
+        let mut statement =
+            db.prepare("SELECT tool, operation, args, code, outcome, stdout, stderr FROM outside_calls ORDER BY id")?;
         let found = statement
             .query_map([], |r| {
                 Ok((
@@ -2107,11 +2102,14 @@ mod github_calls {
         assert_eq!(found.len(), 1, "one row per attempt");
         let (tool, operation, args, code, outcome, stdout, _stderr) = found.first().unwrap();
         assert_eq!(tool, "github");
-        assert!(!operation.is_empty());
+        assert_ne!(operation, "");
         assert!(args.starts_with("[\"GET\""), "args begin with the method: {args}");
         assert_eq!(*code, Some(200));
         assert_eq!(outcome, "ok");
-        assert!(stdout.starts_with(&pr_json(7).to_string()), "stdout is the response body: {stdout}");
+        assert!(
+            stdout.starts_with(&pr_json(7).to_string()),
+            "stdout is the response body: {stdout}"
+        );
         Ok(())
     }
 
@@ -2160,7 +2158,11 @@ mod github_calls {
         let found = rows(&rig)?;
         assert_eq!(found.len(), 2, "one row per attempt");
         let (first, second) = (found.first().unwrap(), found.get(1).unwrap());
-        assert!(!first.1.ends_with(" #2"), "the first attempt has no suffix: {}", first.1);
+        assert!(
+            !first.1.ends_with(" #2"),
+            "the first attempt has no suffix: {}",
+            first.1
+        );
         assert!(second.1.ends_with(" #2"), "the second attempt ends in #2: {}", second.1);
         assert_eq!((first.3, first.4.as_str()), (Some(502), "failed"));
         assert_eq!((second.3, second.4.as_str()), (Some(200), "ok"));
