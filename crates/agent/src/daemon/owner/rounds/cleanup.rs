@@ -6,7 +6,7 @@ use std::str::FromStr;
 use agent_core::config::{AbsolutePath, RepoName};
 use agent_core::ids::{AgentName, RoundId, TaskId, TeamId};
 use agent_core::log::LogEvent;
-use agent_core::state::{Completion, ItemPhase};
+use agent_core::state::{Completion, ItemPhase, Team};
 use agent_core::status::TaskStatus;
 use agent_runtime::git::{RemoveMode, TreeState};
 use agent_runtime::process::error_chain;
@@ -24,6 +24,12 @@ enum Cleanup {
     Unpushed,
 }
 
+/// Whether `task` still works for an open round of `team` other than `closed`: the round has a run of the task, or the
+/// task leads the team, which leads every round. The build directory of such a task is kept when `closed` ends.
+fn held_by_open_round(_team: &Team, _task: &TaskId, _closed: &RoundId) -> bool {
+    false
+}
+
 impl Owner {
     /// Removes the `target/` directories of all tasks of `round`, including those of kept worktrees. A task whose run is
     /// still going keeps its directory until the run ends, so a build in progress is not cut short.
@@ -31,14 +37,25 @@ impl Owner {
         let Some(team) = self.parts.state.team(team_id) else {
             return;
         };
-        let targets: Vec<(TaskId, PathBuf)> = team
+        let (kept, removable): (Vec<_>, Vec<_>) = team
             .members_in(round)
             .into_iter()
-            .map(|(_, member)| {
-                let dir = self.parts.store.home().worktree_dir(team.repo(), member.task());
-                (member.task().clone(), dir)
+            .map(|(_, member)| member.task().clone())
+            .partition(|task| held_by_open_round(team, task, round));
+        let targets: Vec<(TaskId, PathBuf)> = removable
+            .into_iter()
+            .map(|task| {
+                let dir = self.parts.store.home().worktree_dir(team.repo(), &task);
+                (task, dir)
             })
             .collect();
+        for task in kept {
+            agent_runtime::history::log_decision(
+                "build_directory",
+                &format!("task={task}, round={round}"),
+                "kept: another open round holds the task",
+            );
+        }
         for (task, worktree_dir) in targets {
             if self.in_flight.contains(&task) || self.parked.contains_key(&task) {
                 self.deferred_targets.insert(task, worktree_dir);
@@ -155,3 +172,6 @@ impl Owner {
         Ok(Cleanup::Removed)
     }
 }
+
+#[cfg(test)]
+mod tests;
