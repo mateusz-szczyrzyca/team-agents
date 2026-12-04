@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.223.0 — 04.12.2026 — PR pending
+
+### Bug fixes
+- [agent] A lead that ends DONE is no longer sent back, and held for you, for an item a member is still doing; it waits for the member's delivery.
+- [agent] agent say to a lead held for you after its send-backs now ends the hold and wakes the lead.
+
 ## agent-web 0.134.0 — 04.12.2026 — PR #572
 
 ### New features
