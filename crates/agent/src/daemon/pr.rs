@@ -440,7 +440,7 @@ fn joins(roster: &[(Role, &Member)], name: &str, lead: &Member) -> bool {
 }
 
 /// Whether the last run of `member` ended with `STATUS: DONE`.
-fn reported_done(member: &Member) -> bool {
+pub(super) fn reported_done(member: &Member) -> bool {
     member.runs().last().is_some_and(|run| {
         matches!(
             run.state(),

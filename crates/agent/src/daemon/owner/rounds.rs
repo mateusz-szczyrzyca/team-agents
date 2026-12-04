@@ -1344,3 +1344,7 @@ mod per_item_unowned_tests;
 #[cfg(test)]
 #[path = "rounds/tests/publication_state.rs"]
 mod publication_state_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/carried_work.rs"]
+mod carried_work_tests;

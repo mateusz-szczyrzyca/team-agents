@@ -434,3 +434,22 @@ fn deliver_round_with_pr_records_external_claim_and_completes_split_part() {
     assert_eq!(team.item(item).unwrap().phase(), &ItemPhase::Pending);
     assert_eq!(team.next_part(item).unwrap().0.to_string(), "2.1b");
 }
+
+#[test]
+fn newest_merged_pr_uses_the_latest_merge_time_instead_of_item_order() {
+    for (first, second, expected) in [(60, 50, 9), (50, 60, 3)] {
+        let mut team = team(1);
+        assert_eq!(team.newest_merged_pr(), None);
+        for (id, number, time) in [("1.2", 9, first), ("2.1", 3, second)] {
+            drive(&mut team, id, PhaseKind::InProgress);
+            let mut item = team.item_mut(id.parse().unwrap()).unwrap();
+            item.advance(ItemPhase::InReview {
+                pr: pr(number),
+                reviews: Vec::new(),
+            })
+            .unwrap();
+            item.complete_merged_by_human(&pr(number), at(time)).unwrap();
+        }
+        assert_eq!(team.newest_merged_pr(), Some(pr(expected).number));
+    }
+}

@@ -422,7 +422,7 @@ impl Owner {
     }
 
     /// Closes checked delivery state and records the same lifecycle events as an ordinary merge.
-    fn finish_delivery(
+    pub(in crate::daemon::owner) fn finish_delivery(
         &mut self,
         team: &TeamId,
         round: &RoundId,
