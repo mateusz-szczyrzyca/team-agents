@@ -970,9 +970,12 @@ impl Owner {
             team_for_dispatch = team.clone();
             for task in &resumed {
                 if let Some((_, mut member)) = team_for_dispatch.find_mut(task) {
-                    // The clone is discarded after dispatch; a failed transition here
-                    // is a bug, not a runtime condition: Stopped→Queued is always valid.
-                    let _ = member.transition(TaskStatus::Queued).ok();
+                    member
+                        .transition(TaskStatus::Queued)
+                        .map_err(|source| OwnerError::Status {
+                            task: task.clone(),
+                            source,
+                        })?;
                 }
             }
             &team_for_dispatch
@@ -1033,7 +1036,7 @@ impl Owner {
                 );
                 continue;
             }
-            let round = self.activate_assignment(team_id, &assigned, look, &resumed)?;
+            let round = self.activate_assignment(team_id, &assigned, look)?;
             look.events.push(EventKind::ItemStatus {
                 team: team_id.clone(),
                 item: assigned.item,
@@ -1081,7 +1084,6 @@ impl Owner {
         team_id: &TeamId,
         assigned: &Assigned,
         look: &mut Look,
-        resumed: &BTreeSet<TaskId>,
     ) -> Result<agent_core::ids::RoundId, OwnerError> {
         let previous = self.parts.state.clone();
         let mut pending = Look::default();
@@ -1091,21 +1093,11 @@ impl Owner {
             let now = Timestamp::now(&self.parts.clock)?;
             // A member the harness stopped for being outside every round is resumed
             // when its team assigns it the next item.
-            if resumed.contains(&assigned.task) {
-                let (_, mut member) =
-                    self.parts
-                        .state
-                        .find_task_mut(&assigned.task)
-                        .ok_or_else(|| OwnerError::LostTask {
-                            task: assigned.task.clone(),
-                        })?;
-                member
-                    .transition(TaskStatus::Queued)
-                    .map_err(|source| OwnerError::Status {
-                        task: assigned.task.clone(),
-                        source,
-                    })?;
-                self.parts.state.sync_queued();
+            // Dispatch admits a stopped task only after checking its claimed notice.
+            if self.parts.state.find_task(&assigned.task).is_some_and(|found| {
+                matches!(found.role, Role::Member | Role::Solo) && found.member.status() == TaskStatus::Stopped
+            }) {
+                self.move_to(&assigned.task, team_id, TaskStatus::Queued, &mut pending.events)?;
                 log_decision(
                     "assign",
                     &assigned.task.to_string(),
