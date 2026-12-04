@@ -537,3 +537,26 @@ fn fold_by_tip_drops_a_publication_at_the_tip_of_a_branch_in_review() {
         }]
     );
 }
+
+// Finding 4 of PR #587: a plan with nothing to open forgets the team's logged same-tip pairs, so that a tip that comes back
+// later is logged again; the pairs of other teams stay.
+#[tokio::test]
+async fn a_plan_without_an_opening_forgets_the_teams_logged_tips() {
+    let state = crate::daemon::owner::fixture::pair_state();
+    let (_daemon, mut owner, _sinks, _pulls) = owner_of(&state).await;
+    let (ours, other) = (crate::fixtures::team_id(0), crate::fixtures::team_id(1));
+    owner
+        .logged_tip_folds
+        .extend([(ours.clone(), commit('a')), (other.clone(), commit('a'))]);
+    let lead = Lead {
+        repo: crate::fixtures::repo(),
+        task: crate::fixtures::task(1),
+        agent: "claude-1".parse().unwrap(),
+        done: true,
+    };
+
+    let plan = owner.fold_same_tip(&ours, &lead, Vec::new()).await.unwrap();
+
+    assert_eq!(plan, []);
+    assert_eq!(owner.logged_tip_folds, HashSet::from([(other, commit('a'))]));
+}
