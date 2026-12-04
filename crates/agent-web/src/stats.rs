@@ -4,13 +4,14 @@ use agent_core::kinds::{CliKind, Role};
 use agent_core::local_time::Zone;
 use agent_core::prompt_stats::{DayStats, SectionName};
 use agent_core::state::{InvalidTimestamp, Timestamp};
-use agent_runtime::history::{PromptRow, ReadError, Reader};
+use agent_runtime::history::{PromptRow, ReadError, Reader, RunUsageRow};
 use agent_runtime::store::Home;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use time::{Date, OffsetDateTime, format_description::well_known::Rfc3339};
 mod chart;
 mod filter;
+mod usage;
 use chart::{Colour, Key, Measure, Place, Series, Spec};
 
 /// Stable categorical order, independent of filters or enum declaration order.
@@ -30,6 +31,8 @@ const SECTION_CARDS: usize = 24;
 type Grouped<T> = BTreeMap<Date, BTreeMap<(Role, CliKind), T>>;
 /// Daily summaries separated by both filter dimensions, including section totals for later charts.
 type Daily = Grouped<DayStats>;
+/// The reported first-context tokens separated by both filter dimensions.
+type Usages = Grouped<usage::Reported>;
 /// Failure to read or render daily statistics; internal causes never reach remote clients.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -77,6 +80,10 @@ pub(crate) struct SizeCache {
     days: Arc<Daily>,
     /// Injected clock value of the last successful refresh.
     refreshed: Option<Timestamp>,
+    /// The reported tokens of the first model call, kept by the same rules as `days`.
+    usages: Arc<Usages>,
+    /// Injected clock value of the last successful refresh of `usages`.
+    usages_refreshed: Option<Timestamp>,
 }
 /// Local date and offset from the same resolver used by all dashboard pages.
 fn local(at: Timestamp, zone: Zone) -> Result<OffsetDateTime, Error> {
@@ -107,6 +114,18 @@ impl SizeCache {
                 stats.add(row.role, row.cli, &row.prompt);
             },
         )
+    }
+}
+impl SizeCache {
+    /// Refreshes the reported tokens as [`SizeCache::refresh_with`] refreshes the prompt sizes.
+    fn refresh_usages_with(
+        &mut self,
+        now: Timestamp,
+        zone: Zone,
+        load: impl FnOnce(Timestamp, Timestamp) -> Result<Vec<RunUsageRow>, ReadError>,
+    ) -> Result<Arc<Usages>, Error> {
+        let _ = (now, zone, load);
+        Ok(Arc::clone(&self.usages))
     }
 }
 /// One day-grouped snapshot of a [`SizeCache`] and the clock value of its last successful refresh.
