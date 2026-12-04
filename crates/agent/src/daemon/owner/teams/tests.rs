@@ -77,7 +77,10 @@ fn agentbus_binary() -> &'static Path {
         // `cargo nextest` runs one process per test: the gate builds the bus once and names it here.
         if let Some(prebuilt) = std::env::var_os("AGENTBUS_UNDER_TEST") {
             let binary = PathBuf::from(prebuilt);
-            assert!(binary.exists(), "AGENTBUS_UNDER_TEST names {binary:?}, which does not exist");
+            assert!(
+                binary.exists(),
+                "AGENTBUS_UNDER_TEST names {binary:?}, which does not exist"
+            );
             return binary;
         }
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agentbus");
