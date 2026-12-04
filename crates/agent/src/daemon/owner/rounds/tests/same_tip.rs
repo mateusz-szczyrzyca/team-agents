@@ -123,8 +123,10 @@ async fn two_rounds_at_different_tips_produce_two_prs() {
         )
         .await;
 
-    rig.wait_for("at least two pull requests are created", || rig.github.pulls().len() >= 2)
-        .await;
+    rig.wait_for("at least two pull requests are created", || {
+        rig.github.pulls().len() >= 2
+    })
+    .await;
 
     rig.stop().await.unwrap();
 
