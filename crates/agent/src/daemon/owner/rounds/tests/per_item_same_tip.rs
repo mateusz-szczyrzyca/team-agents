@@ -12,13 +12,13 @@ const HELD: &str = "clean-held-done:VERDICT: APPROVE\\nSUMMARY: fine";
 
 /// The run of a member: the same commit by the same author on the same date, so that the branches of both members point
 /// at one commit.
-const SAME_COMMIT: &str = r#"set -eu
+const SAME_COMMIT: &str = r"set -eu
 echo 'Same work' > same-work.txt
 git add same-work.txt
 export GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z'
 export GIT_AUTHOR_NAME=Fake GIT_AUTHOR_EMAIL=fake@example.com GIT_COMMITTER_NAME=Fake GIT_COMMITTER_EMAIL=fake@example.com
 git -c commit.gpgsign=false commit -q -m 'Same work'
-"#;
+";
 
 // Rule: in the per-item mode two items whose branches share a tip are not folded into one pull request: each opens its
 // own, on its holder's branch.
