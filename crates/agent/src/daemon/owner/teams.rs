@@ -1138,7 +1138,7 @@ impl Owner {
                 continue;
             }
             // The human's stop whose record stayed: it is a lasting stop, whatever the record says.
-            if self.lasting_stops.contains(member.task()) {
+            if self.parts.state.lasting_stop(member.task()) {
                 continue;
             }
             // One unreadable record must not fail every look of the team: that member is not resumed.

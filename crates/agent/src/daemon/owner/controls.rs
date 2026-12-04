@@ -90,21 +90,25 @@ impl Owner {
         // A stop is a lasting stop: it clears the outside-round notice, so the human's stop is never taken for the
         // harness's. The stop is already applied, so a record that cannot be removed is logged and the request answers.
         // The record is then rewritten where it lies, so that it no longer counts as a claim for any later daemon, and
-        // the task is kept in `lasting_stops` for the case that this fails too. A control that moved the task ends that.
+        // the task is kept in the state's `lasting_stops`, which a restart of the daemon keeps, for the cases where
+        // the record cannot say it (no run to name, a pending rearm, a file that cannot be written). A control that
+        // moved the task ends that.
+        let mut kept = false;
         for Aimed { task, .. } in &aimed {
             if steer != Steer::Stop {
                 if reached.contains(task) {
-                    self.lasting_stops.remove(task);
+                    self.parts.state.record_lasting_stop(task.clone(), false);
                 }
                 continue;
             }
             let directory = self.parts.store.home().task_dir(task);
             match notice::remove(&directory).await {
                 Ok(()) => {
-                    self.lasting_stops.remove(task);
+                    self.parts.state.record_lasting_stop(task.clone(), false);
                 }
                 Err(error) => {
-                    self.lasting_stops.insert(task.clone());
+                    self.parts.state.record_lasting_stop(task.clone(), true);
+                    kept = true;
                     tracing::warn!(
                         event = LogEvent::RunOutsideRound.as_str(),
                         task = %task,
@@ -123,6 +127,9 @@ impl Owner {
             }
         }
         if reached.is_empty() {
+            if kept {
+                self.save().await?;
+            }
             return Ok(Err(nothing_done(steer, target, &skipped)));
         }
         self.parts.state.record_activities(Timestamp::now(&self.parts.clock)?);
