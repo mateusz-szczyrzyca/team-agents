@@ -81,7 +81,8 @@ pub(crate) struct SizeCache {
     days: Arc<Daily>,
     /// Injected clock value of the last successful refresh.
     refreshed: Option<Timestamp>,
-    /// The reported tokens of the first model call, kept by the same rules as `days`.
+    /// The reported tokens of the first model call. Unlike `days`, every due refresh rereads all of its days: a run's
+    /// usage is written when the run ends, so a closed day can still gain values.
     usages: Arc<Usages>,
     /// Injected clock value of the last successful refresh of `usages`.
     usages_refreshed: Option<Timestamp>,
@@ -119,7 +120,9 @@ impl SizeCache {
     }
 }
 impl SizeCache {
-    /// Refreshes the reported tokens as [`SizeCache::refresh_with`] refreshes the prompt sizes.
+    /// Refreshes the reported tokens at most every 60 seconds, as [`SizeCache::refresh_with`] does, but rereads all days
+    /// on every due refresh ([`ClosedDays::Reread`]): a run's usage is written when the run ends, after midnight for a
+    /// run that crosses it.
     fn refresh_usages_with(
         &mut self,
         now: Timestamp,
@@ -156,7 +159,8 @@ enum ClosedDays {
 }
 /// One day-grouped snapshot of a [`SizeCache`] and the clock value of its last successful refresh.
 struct Cached<'a, T> {
-    /// Closed days are retained; the last current day is replaced on refresh.
+    /// The days of the snapshot. A due refresh replaces the current day and keeps the closed days with
+    /// [`ClosedDays::Kept`], or replaces all days with [`ClosedDays::Reread`].
     days: &'a mut Arc<Grouped<T>>,
     /// Injected clock value of the last successful refresh.
     refreshed: &'a mut Option<Timestamp>,
