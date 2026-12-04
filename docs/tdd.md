@@ -77,6 +77,17 @@ The developer rules each role is given say it in full (TDD-1 to TDD-14). What di
 - **The unit tests of a new module live in its `tests.rs`** (`#[cfg(test)] mod tests;`), so a change of the tests is
   a change of test files. An inline `mod tests { }` that is already there stays and may grow.
 
+## How the tests of the Rust workspace run
+
+The gate (`make rust`, `agent gate`) runs them with [cargo-nextest](https://nexte.st), which `make tools` installs:
+every test of every binary in one pool, **one process per test**, configured in `.config/nextest.toml` (no retries,
+every failure reported, a slow test only flagged). Doctests run afterwards with `cargo test --doc`, because nextest
+does not run them. A test must therefore not rely on state shared with other tests of its binary — a `static`
+filled by an earlier test, a `Mutex` that serialises tests, a counter. A `static` that only caches something
+expensive (like the `agentbus` binary) is fine: each process builds its own copy, or, under the gate, uses the one named
+in `AGENTBUS_UNDER_TEST`. While you work, `cargo test -p <crate> <name>` or `cargo nextest run -p <crate> <name>`
+runs single tests; one run of tests at a time on the machine (`tools/test-lock.sh`).
+
 ## When a test first is not possible
 
 Layout and CSS, prompt wording, a line of configuration, a fix of a race in an existing test. Say so in the commit

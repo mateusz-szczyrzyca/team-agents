@@ -64,6 +64,15 @@ Integrate the guide.
     fn agentbus_binary() -> &'static Path {
         static BINARY: OnceLock<PathBuf> = OnceLock::new();
         BINARY.get_or_init(|| {
+            // `cargo nextest` runs one process per test: the gate builds the bus once and names it here.
+            if let Some(prebuilt) = std::env::var_os("AGENTBUS_UNDER_TEST") {
+                let binary = PathBuf::from(prebuilt);
+                assert!(
+                    binary.exists(),
+                    "AGENTBUS_UNDER_TEST names {binary:?}, which does not exist"
+                );
+                return binary;
+            }
             let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agentbus");
             let binary = Path::new(env!("CARGO_TARGET_TMPDIR")).join("agentbus-under-test-of-worker-requests");
             let built = Command::new("go")
