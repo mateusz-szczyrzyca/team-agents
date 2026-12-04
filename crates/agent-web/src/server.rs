@@ -161,7 +161,7 @@ async fn serve_until_within(
 }
 
 /// Navigation order shared by the dashboard and placeholder pages.
-const MENU: [(&str, &str, &str); 11] = [
+const MENU: [(&str, &str, &str); 12] = [
     ("/", "Dashboard", "home"),
     ("/teams", "Teams", "teams"),
     ("/tasks", "Tasks", "tasks"),
@@ -169,6 +169,7 @@ const MENU: [(&str, &str, &str); 11] = [
     ("/models", "Models", "models"),
     ("/questions", "Questions", "questions"),
     ("/worktrees", "Worktrees", "worktrees"),
+    ("/stats", "Stats", "logs"),
     ("/instances", "Instances", "instances"),
     ("/demon-logs", "Daemon logs", "logs"),
     ("/bus-logs", "Bus logs", "bus"),
@@ -270,6 +271,7 @@ fn router_with_logs(
     let task_sizes = Arc::clone(&worktree_sizes);
     let answer_home = home.clone();
     Router::new()
+        .merge(stats_routes(zone))
         .route("/", get(move |State(home): State<Home>| current_teams_page(home, zone)))
         .route(
             "/events",
@@ -1299,6 +1301,38 @@ fn layout_with(body: &Markup, counts: impl Into<crate::menu_counts::MenuBadges>)
     html.raw("</nav><main id=\"dashboard\">").trusted(body);
     html.raw("</main></body></html>");
     html.finish().into_string()
+}
+
+/// A separate route builder keeps the router-owned cache with its handler.
+fn stats_routes(zone: Zone) -> Router<Home> {
+    let cache = Arc::new(tokio::sync::Mutex::new(crate::stats::SizeCache::default()));
+    Router::new().route(
+        "/stats",
+        get(move |State(home): State<Home>, RawQuery(query): RawQuery| {
+            stats_route(home, Arc::clone(&cache), zone, query)
+        }),
+    )
+}
+
+/// Daily prompt statistics use a cache owned by this router, never global mutable state.
+async fn stats_route(
+    home: Home,
+    cache: Arc<tokio::sync::Mutex<crate::stats::SizeCache>>,
+    zone: Zone,
+    query: Option<String>,
+) -> Response {
+    let counts = menu_counts_for(&home).await;
+    match crate::stats::page(home, cache, zone, query.as_deref().unwrap_or("")).await {
+        Ok(body) => page_response(StatusCode::OK, counts, |h| {
+            h.trusted(&body);
+        }),
+        Err(error) if error.is_filter() => page_response(StatusCode::BAD_REQUEST, counts, |h| {
+            h.raw("<h1>Invalid stats filters</h1><p>")
+                .text(&error.to_string())
+                .raw("</p>");
+        }),
+        Err(error) => unavailable(&error),
+    }
 }
 
 #[cfg(test)]

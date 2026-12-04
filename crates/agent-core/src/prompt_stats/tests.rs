@@ -187,3 +187,58 @@ fn a_heading_after_a_closed_fence_starts_a_section() {
         ]
     );
 }
+
+#[test]
+fn day_stats_list_every_section_with_its_totals_in_name_order() {
+    let mut stats = DayStats::default();
+    stats.add(Role::Coordinator, CliKind::Claude, "# B\nxx\n# A\ny\n");
+    stats.add(Role::Member, CliKind::Codex, "# A\nzz\n");
+
+    let listed: Vec<_> = stats
+        .section_totals()
+        .map(|(name, totals)| (name.as_str().to_owned(), totals))
+        .collect();
+
+    assert_eq!(
+        listed,
+        vec![
+            (
+                "A".to_owned(),
+                Totals {
+                    runs: 2,
+                    chars: 13,
+                    longest: 7,
+                },
+            ),
+            (
+                "B".to_owned(),
+                Totals {
+                    runs: 1,
+                    chars: 7,
+                    longest: 7,
+                },
+            ),
+        ]
+    );
+}
+
+#[test]
+fn day_stats_count_the_runs_holding_any_of_some_sections_once_each() {
+    let mut one = DayStats::default();
+    one.add(Role::Coordinator, CliKind::Claude, "# A\nx\n# B\ny\n");
+    one.add(Role::Member, CliKind::Codex, "# B\nz\n");
+    let mut two = DayStats::default();
+    two.add(Role::Member, CliKind::Codex, "# C\nw\n");
+    two.add(Role::Member, CliKind::Codex, "# A\nv\n");
+    one.merge(&two);
+    let set = |names: &[&str]| -> BTreeSet<SectionName> {
+        names.iter().map(|name| SectionName((*name).to_owned())).collect()
+    };
+
+    let counted: Vec<_> = [set(&["A", "B"]), set(&["A"]), set(&["C", "D"]), set(&["D"]), set(&[])]
+        .iter()
+        .map(|names| one.runs_holding_any(names))
+        .collect();
+
+    assert_eq!(counted, vec![3, 2, 1, 0, 0]);
+}
