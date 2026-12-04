@@ -892,7 +892,7 @@ fn in_the_per_item_mode_a_fix_updates_its_own_pull_request_and_no_item_joins_it(
     review(&mut team, "1.1", 7, head);
     fix(&mut team, "1.1", "claude-1", head, 7, head);
     start(&mut team, "2.1", "claude-2", "agents/claude-2/task-3-2.1");
-    reports_done(&mut team, 2);
+    reports_done_at(&mut team, 2, 200);
     reports_done(&mut team, 3);
 
     assert_eq!(
@@ -974,11 +974,11 @@ fn the_publisher_of_a_per_item_pull_request_is_the_task_named_in_its_branch() {
     let team = per_item(PARALLEL);
 
     assert_eq!(
-        publisher_of_pr(&team, &pr(7, "agents/claude-1/task-2-2.1")),
+        publisher_of_pr(&team, &pr(7, &format!("agents/claude-1/{}-2.1", task(2)))),
         Some(task(2))
     );
     assert_eq!(
-        publisher_of_pr(&team, &pr(8, "agents/claude-2/task-3-2.1b")),
+        publisher_of_pr(&team, &pr(8, &format!("agents/claude-2/{}-2.1b", task(3)))),
         Some(task(3))
     );
     assert_eq!(
@@ -993,5 +993,26 @@ fn a_per_item_pull_request_on_a_branch_of_no_task_of_the_crew_has_no_publisher()
 
     assert_eq!(publisher_of_pr(&team, &pr(7, "agents/claude-9/task-9-2.1")), None);
     assert_eq!(publisher_of_pr(&team, &pr(8, "feature/task-2-2.1")), None);
-    assert_eq!(publisher_of_pr(&team, &pr(9, "agents/claude-1/task-20-2.1")), None);
+    assert_eq!(
+        publisher_of_pr(&team, &pr(9, &format!("agents/claude-1/{}x-2.1", task(2)))),
+        None
+    );
+}
+
+/// Task `n` ran once from `started`, ended with `STATUS: DONE`, and waits.
+fn reports_done_at(team: &mut Team, n: u32, started: u32) {
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+    let (_, mut found) = team.find_mut(&task(n)).unwrap();
+    found.transition(TaskStatus::Running).unwrap();
+    found.begin_run(crate::fixtures::run(n), at(started), None).unwrap();
+    found
+        .end_run(
+            at(started + 1),
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    found.transition(TaskStatus::Waiting).unwrap();
 }
