@@ -27,6 +27,7 @@ use reqwest::{Method, Url};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, Error as _};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 mod merge_refusal;
@@ -508,6 +509,14 @@ pub enum GitHubError {
         /// What the client said.
         source: reqwest::Error,
     },
+    /// The daemon was told to stop, so the call was not made or not made again.
+    #[error("{operation} was stopped after {attempts} attempt(s): the daemon is stopping")]
+    Stopped {
+        /// The call.
+        operation: GitHubOperation,
+        /// How many attempts were started before the stop.
+        attempts: u32,
+    },
     /// The call ran over its time.
     #[error("{operation} timed out after {attempts} attempt(s) of {limit:?}")]
     Timeout {
@@ -865,6 +874,9 @@ pub struct GitHub {
     token: Secret,
     /// The accounts whose words are taken as instructions.
     trusted: BTreeSet<GithubLogin>,
+    /// Cancelled when the daemon is told to stop: no call is made or retried after it. `None` for a client that
+    /// nothing stops.
+    stop: Option<CancellationToken>,
 }
 
 /// Whether a call may be made again when its answer is lost.
@@ -1038,7 +1050,15 @@ impl GitHub {
             repo,
             token: token.clone(),
             trusted: trusted.iter().cloned().collect(),
+            stop: None,
         })
+    }
+
+    /// The same client, whose calls end with [`GitHubError::Stopped`] once `stop` is cancelled.
+    #[must_use]
+    pub fn with_stop(mut self, stop: CancellationToken) -> Self {
+        self.stop = Some(stop);
+        self
     }
 
     /// Whether the words of the account `login` are taken as instructions.

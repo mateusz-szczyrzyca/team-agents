@@ -32,7 +32,8 @@ impl GitHubError {
                 | Rejection::Invalid
                 | Rejection::Other => Outlook::WillNotPass,
             },
-            Self::Client { .. }
+            Self::Stopped { .. }
+            | Self::Client { .. }
             | Self::ResponseTooLarge { .. }
             | Self::Decode { .. }
             | Self::GraphQl { .. }
