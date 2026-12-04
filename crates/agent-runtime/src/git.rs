@@ -552,6 +552,24 @@ pub enum Untracked {
     OtherChangesStaged,
 }
 
+/// Classification of commits by `git cherry`: own commits ('+' prefix) and equivalent commits ('-' prefix).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cherry {
+    /// Commits that are unique to the branch being compared (prefixed with '+').
+    pub own: Vec<CommitId>,
+    /// Commits that exist in both branches (prefixed with '-').
+    pub equivalent: Vec<CommitId>,
+}
+
+impl Cherry {
+    /// Returns true if this cherry-pick represents commits that were carried from another branch,
+    /// i.e., only equivalent commits are present and no own commits.
+    #[must_use]
+    pub fn carried(&self) -> bool {
+        self.own.is_empty() && !self.equivalent.is_empty()
+    }
+}
+
 /// Whether a checkout has changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TreeState {
@@ -1813,6 +1831,46 @@ fn parse_tree_blobs(operation: GitOperation, bytes: &[u8]) -> Result<HashSet<Str
         }
     }
     Ok(blobs)
+}
+
+/// Parses the output of `git cherry`, which consists of lines in the format "+ <commit-id>" or "- <commit-id>"
+/// where '+' indicates commits unique to the compared branch and '-' indicates equivalent commits.
+///
+/// Preserves oldest-first ordering within each category (own vs equivalent).
+///
+/// # Errors
+/// Returns [`GitError::Unexpected`] when encountering malformed lines that don't match the expected format.
+fn parse_cherry(operation: GitOperation, bytes: &[u8]) -> Result<Cherry, GitError> {
+    let mut own = Vec::new();
+    let mut equivalent = Vec::new();
+
+    for line in bytes.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()) {
+        let line_str = std::str::from_utf8(line).map_err(|_| GitError::Unexpected {
+            operation,
+            output: diagnostic(line),
+        })?;
+
+        if line_str.starts_with("+ ") {
+            let commit_str = &line_str[2..];
+            let commit_id = commit_str
+                .parse()
+                .map_err(|source| GitError::NotACommit { operation, source })?;
+            own.push(commit_id);
+        } else if line_str.starts_with("- ") {
+            let commit_str = &line_str[2..];
+            let commit_id = commit_str
+                .parse()
+                .map_err(|source| GitError::NotACommit { operation, source })?;
+            equivalent.push(commit_id);
+        } else {
+            return Err(GitError::Unexpected {
+                operation,
+                output: line_str.to_owned(),
+            });
+        }
+    }
+
+    Ok(Cherry { own, equivalent })
 }
 
 #[cfg(test)]
@@ -3079,5 +3137,73 @@ mod tests {
         let found = fixture.git().unpushed_base(&branch("main")).await;
 
         assert_eq!(found.unwrap(), Some(expected));
+    }
+
+    #[tokio::test]
+    async fn cherry_carried_identifies_equivalent_only_commits() {
+        let cherry = Cherry {
+            own: vec![],
+            equivalent: vec!["abcdef1234567890abcdef1234567890abcdef12".parse().unwrap()],
+        };
+        assert!(cherry.carried());
+
+        let cherry = Cherry {
+            own: vec!["abcdef1234567890abcdef1234567890abcdef12".parse().unwrap()],
+            equivalent: vec![],
+        };
+        assert!(!cherry.carried());
+
+        let cherry = Cherry {
+            own: vec![],
+            equivalent: vec![],
+        };
+        assert!(!cherry.carried());
+    }
+
+    #[tokio::test]
+    async fn parse_cherry_handles_valid_input() {
+        let input = b"+ abcdef1234567890abcdef1234567890abcdef12\n- fedcba9876543210fedcba9876543210fedcba98\n";
+        let cherry = parse_cherry(GitOperation::Log, input).unwrap();
+        assert_eq!(cherry.own.len(), 1);
+        assert_eq!(cherry.equivalent.len(), 1);
+        assert_eq!(cherry.own[0].as_str(), "abcdef1234567890abcdef1234567890abcdef12");
+        assert_eq!(
+            cherry.equivalent[0].as_str(),
+            "fedcba9876543210fedcba9876543210fedcba98"
+        );
+    }
+
+    #[tokio::test]
+    async fn parse_cherry_rejects_invalid_commit_ids() {
+        let input = b"+ not-a-commit-id\n";
+        let result = parse_cherry(GitOperation::Log, input);
+        assert!(matches!(result, Err(GitError::NotACommit { .. })));
+    }
+
+    #[tokio::test]
+    async fn parse_cherry_rejects_malformed_lines() {
+        let input = b"invalid line\n";
+        let result = parse_cherry(GitOperation::Log, input);
+        assert!(matches!(result, Err(GitError::Unexpected { .. })));
+    }
+
+    #[tokio::test]
+    async fn parse_cherry_preserves_ordering() {
+        // Using valid commit IDs with the correct length (40 characters)
+        let input = b"+ abcdef1234567890abcdef1234567890abcdef12\n+ fedcba9876543210fedcba9876543210fedcba98\n- 1234567890abcdef1234567890abcdef12345678\n- 8765432109fedcba8765432109fedcba87654321\n";
+        let cherry = parse_cherry(GitOperation::Log, input).unwrap();
+        assert_eq!(cherry.own.len(), 2);
+        assert_eq!(cherry.equivalent.len(), 2);
+        // Should preserve the order from the input
+        assert_eq!(cherry.own[0].as_str(), "abcdef1234567890abcdef1234567890abcdef12");
+        assert_eq!(cherry.own[1].as_str(), "fedcba9876543210fedcba9876543210fedcba98");
+        assert_eq!(
+            cherry.equivalent[0].as_str(),
+            "1234567890abcdef1234567890abcdef12345678"
+        );
+        assert_eq!(
+            cherry.equivalent[1].as_str(),
+            "8765432109fedcba8765432109fedcba87654321"
+        );
     }
 }
