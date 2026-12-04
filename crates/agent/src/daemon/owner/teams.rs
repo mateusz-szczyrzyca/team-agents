@@ -1159,27 +1159,31 @@ impl Owner {
             let now = Timestamp::now(&self.parts.clock)?;
             // Dispatch admits a stopped holder again only with a claimed notice.
             // A different holder is queued by hand_over_split_task instead.
-            if self.parts.state.find_task(&assigned.task).is_some_and(|found| {
+            let resumed = self.parts.state.find_task(&assigned.task).is_some_and(|found| {
                 matches!(found.role, Role::Member | Role::Solo)
                     && found.member.status() == TaskStatus::Stopped
                     && found.member.agent().name() == assigned.agent.as_str()
-            }) {
+            });
+            if resumed {
                 self.move_to(&assigned.task, team_id, TaskStatus::Queued, &mut pending.events)?;
-                log_decision(
-                    "assign",
-                    &serde_json::json!({"task": assigned.task, "item": assigned.item}),
-                    "resumed: stopped outside every round",
-                );
             }
             self.record_assignment(team_id, assigned)?;
             self.open_item_round(team_id, assigned.item, now, &mut pending)?;
             self.hand_over_split_task(assigned, team_id, &mut pending)?;
             let round = self.round_of_item(team_id, assigned.item)?;
             self.release(&assigned.task, Why::Assigned(assigned.item), &mut pending)?;
-            Ok(round)
+            Ok((round, resumed))
         })();
         match activated {
-            Ok(round) => {
+            Ok((round, resumed)) => {
+                // Logged only now: a rolled-back activation must leave no row that says the member was resumed.
+                if resumed {
+                    log_decision(
+                        "assign",
+                        &format!("task={}, item={}", assigned.task, assigned.item),
+                        "resumed: stopped outside every round",
+                    );
+                }
                 look.events.extend(pending.events);
                 look.changed |= pending.changed;
                 Ok(round)
