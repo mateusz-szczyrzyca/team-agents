@@ -348,7 +348,7 @@ async fn a_stop_whose_notice_stays_is_not_resumed_after_the_daemon_forgot_it() {
         .await;
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(answer.is_ok(), "the stop is answered: {answer:?}");
-    owner.lasting_stops.clear();
+    owner.parts.state.record_lasting_stop(task(3), false);
     owner.look_after(&team_id(0)).await.unwrap();
 
     assert_eq!(status(&owner, 3), TaskStatus::Stopped);
