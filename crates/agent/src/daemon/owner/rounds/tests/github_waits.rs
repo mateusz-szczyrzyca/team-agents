@@ -409,9 +409,21 @@ async fn a_daemon_told_to_stop_does_not_wait_for_a_hung_github_call_and_the_step
 
     rig.stop().await.unwrap();
 
-    assert_eq!(rig.github.calls("GET", FIRST_PULL).len(), hung, "a GET was sent after the stop");
-    assert_eq!(times(&rig, LogEvent::GithubStepWaiting), waits, "a wait was recorded by the stop");
-    assert_eq!(times(&rig, LogEvent::DaemonTaskFailed), failed, "a task failed by the stop");
+    assert_eq!(
+        rig.github.calls("GET", FIRST_PULL).len(),
+        hung,
+        "a GET was sent after the stop"
+    );
+    assert_eq!(
+        times(&rig, LogEvent::GithubStepWaiting),
+        waits,
+        "a wait was recorded by the stop"
+    );
+    assert_eq!(
+        times(&rig, LogEvent::DaemonTaskFailed),
+        failed,
+        "a task failed by the stop"
+    );
 
     rig.github.answer_calls_to("GET", FIRST_PULL);
     let answered = rig.github.calls("GET", FIRST_PULL).len();

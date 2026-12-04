@@ -52,5 +52,8 @@ async fn a_stopping_daemon_keeps_the_teams_it_did_not_look_at() {
 
     owner.team_life().await.unwrap();
 
-    assert_eq!(owner.looks, waiting, "the teams are not looked at once the daemon is stopping");
+    assert_eq!(
+        owner.looks, waiting,
+        "the teams are not looked at once the daemon is stopping"
+    );
 }

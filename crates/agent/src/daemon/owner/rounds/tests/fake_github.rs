@@ -199,9 +199,7 @@ impl FakeGitHub {
     /// Makes every `method` call of `target` (the exact path) hang from now on: the call is recorded and never
     /// answered, so the client has to give up on it. `answer_calls_to` ends the hang as it ends a failure.
     pub(super) fn hang_calls_to(&self, method: &str, target: &str) {
-        self.world()
-            .failing
-            .push((method.to_owned(), target.to_owned(), HUNG));
+        self.world().failing.push((method.to_owned(), target.to_owned(), HUNG));
     }
 
     /// Answers the `method` calls of `target` again.
