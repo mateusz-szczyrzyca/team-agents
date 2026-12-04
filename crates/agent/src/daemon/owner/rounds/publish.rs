@@ -1,5 +1,7 @@
 //! Publishing: pushing the branch of the lead, opening or updating its pull request, and putting the items in review.
 
+use std::collections::{BTreeSet, HashMap};
+
 use agent_core::config::RepoName;
 use agent_core::decide::fix::{Answers, Budget, Progress, Step, fix_step};
 use agent_core::decide::publish::{GateHold, GateStep, HarnessGate, Waiting, gate_step};
@@ -24,7 +26,7 @@ use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
 use tokio::sync::oneshot;
 
-use crate::daemon::team::Why;
+use crate::daemon::team::{Why, agent_name, task_branch};
 
 use super::super::teams::Look;
 use crate::daemon::pr::{Joining, Publication, Publish, plan_publications, pull_text, returned_delivery};
@@ -501,6 +503,7 @@ impl Owner {
             return Ok(());
         }
         let lead = self.lead_of(team_id)?;
+        let plan = self.fold_same_tip(team_id, &lead, plan).await;
         for publication in plan {
             if let Publish::Update { fixing, .. } = &publication.publish
                 && self.held_for_response(team_id, fixing)
@@ -586,6 +589,261 @@ impl Owner {
             }
         }
         Ok(())
+    }
+
+    /// Folds [`Publish::Open`] publications whose branches share the same tip into one, preferring the team branch when
+    /// there is one. Drops an [`Publish::Open`] whose tip is the head commit of a branch of an open PR of the team (R2).
+    /// The plan is kept in its original order (R1).
+    async fn fold_same_tip(&mut self, team_id: &TeamId, lead: &Lead, mut plan: Vec<Publication>) -> Vec<Publication> {
+        let team_branch = self.team_branch(team_id);
+        let git = match self.worktree_git(&lead.repo, &lead.task, &lead.agent) {
+            Ok(git) => git,
+            Err(err) => {
+                tracing::warn!(%err, team=%team_id.as_str(), "cannot open worktree git, skipping same-tip fold");
+                return plan;
+            }
+        };
+
+        // Collect the plan indices and branch names of Open publications.
+        let open_count = plan
+            .iter()
+            .filter(|p| matches!(&p.publish, Publish::Open { .. }))
+            .count();
+        if open_count == 0 {
+            return plan;
+        }
+
+        // Read each Open publication's branch tip (R4).
+        let mut tips: Vec<(usize, Option<CommitId>)> = Vec::with_capacity(open_count);
+        for (idx, publication) in plan.iter().enumerate() {
+            if !matches!(&publication.publish, Publish::Open { .. }) {
+                continue;
+            }
+            let tip = match git.branch_tip(&publication.head_branch).await {
+                Ok(Some(tip)) => Some(tip),
+                Ok(None) => None,
+                Err(err) => {
+                    tracing::warn!(
+                        %err,
+                        branch=%publication.head_branch.as_str(),
+                        "cannot read branch tip, skipping same-tip fold for this publication"
+                    );
+                    None
+                }
+            };
+            tips.push((idx, tip));
+        }
+
+        // Determine which plan indices to fold (same-tip) or drop (open PR same tip).
+        let folded = self
+            .folded_plan_indices(team_id, &git, team_branch.as_ref(), &tips, &plan)
+            .await;
+
+        // Mutate the kept publications: add the joining items of the folded ones (R1).
+        Self::merge_folded_items(&mut plan, &tips, team_branch.as_ref());
+
+        // Build the result by filtering out folded plan indices, in original order.
+        plan.into_iter()
+            .enumerate()
+            .filter(|(idx, _)| !folded.contains(idx))
+            .map(|(_, pub_)| pub_)
+            .collect()
+    }
+
+    /// Returns the set of plan indices of [`Publish::Open`] publications to be removed (folded or dropped).
+    /// Logs one decision row per (team, tip), once per lifetime of that tip (R3).
+    async fn folded_plan_indices(
+        &mut self,
+        team_id: &TeamId,
+        git: &Git,
+        team_branch: Option<&BranchName>,
+        tips: &[(usize, Option<CommitId>)],
+        plan: &[Publication],
+    ) -> BTreeSet<usize> {
+        let mut folded: BTreeSet<usize> = BTreeSet::new();
+
+        // Group by tip for same-tip folding (R1).
+        let mut tip_to_indices: HashMap<&CommitId, Vec<usize>> = HashMap::new();
+        for &(plan_idx, ref tip) in tips {
+            if let Some(tip) = tip {
+                tip_to_indices.entry(tip).or_default().push(plan_idx);
+            }
+        }
+        for (tip, indices) in &tip_to_indices {
+            if indices.len() < 2 {
+                continue;
+            }
+            let Some(&first_idx) = indices.first() else {
+                continue;
+            };
+            let kept_idx = team_branch.map_or(first_idx, |tb| {
+                indices
+                    .iter()
+                    .find(|&&idx| plan.get(idx).is_some_and(|p| p.head_branch == *tb))
+                    .copied()
+                    .unwrap_or(first_idx)
+            });
+            let keep_heading = plan.get(kept_idx).map(|p| p.head_branch.as_str().to_owned());
+            let mut merging_items: Vec<ItemId> = Vec::new();
+            for &idx in indices {
+                if idx == kept_idx {
+                    continue;
+                }
+                let Some(other_pub) = plan.get(idx) else {
+                    continue;
+                };
+                let Publish::Open { items } = &other_pub.publish else {
+                    continue;
+                };
+                merging_items.extend(items.iter().map(|j| j.item));
+                folded.insert(idx);
+            }
+            if !merging_items.is_empty() {
+                let key = (team_id.clone(), (*tip).clone());
+                if self.logged_tip_folds.insert(key) {
+                    let item_ids = merging_items
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    log_decision(
+                        "publish",
+                        &format!(
+                            "team={team_id}, items={item_ids}, into={}",
+                            keep_heading.as_deref().unwrap_or("?")
+                        ),
+                        "same tip as another branch",
+                    );
+                }
+            }
+        }
+
+        self.drop_for_open_prs(team_id, git, tips, plan, &mut folded).await;
+
+        folded
+    }
+
+    /// Extends `folded` with open publications whose tip matches an open PR branch (R2).
+    async fn drop_for_open_prs(
+        &mut self,
+        team_id: &TeamId,
+        git: &Git,
+        tips: &[(usize, Option<CommitId>)],
+        plan: &[Publication],
+        folded: &mut BTreeSet<usize>,
+    ) {
+        let Some(team) = self.parts.state.team(team_id) else {
+            return;
+        };
+        for item in team.items() {
+            let pr_branch = match item.phase() {
+                ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } | ItemPhase::Fixing { pr, .. } => {
+                    pr.branch.clone()
+                }
+                ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Done { .. } => continue,
+            };
+            let pr_tip = match git.branch_tip(&pr_branch).await {
+                Ok(Some(tip)) => tip,
+                Ok(None) => continue,
+                Err(err) => {
+                    tracing::warn!(
+                        %err,
+                        branch=%pr_branch.as_str(),
+                        "cannot read open PR branch tip, skipping same-tip drop check"
+                    );
+                    continue;
+                }
+            };
+            for &(plan_idx, ref tip) in tips {
+                let Some(tip) = tip else {
+                    continue;
+                };
+                if *tip == pr_tip && !folded.contains(&plan_idx) {
+                    folded.insert(plan_idx);
+                    let Some(entry) = plan.get(plan_idx) else {
+                        continue;
+                    };
+                    let item_ids = match &entry.publish {
+                        Publish::Open { items } => {
+                            items.iter().map(|j| j.item.to_string()).collect::<Vec<_>>().join(", ")
+                        }
+                        Publish::Update { .. } => continue,
+                    };
+                    let key = (team_id.clone(), pr_tip.clone());
+                    if self.logged_tip_folds.insert(key) {
+                        log_decision(
+                            "publish",
+                            &format!("team={team_id}, items={item_ids}, into={pr_branch}"),
+                            "same tip as another branch",
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Adds the joining items of folded publications into their kept publication (R1).
+    fn merge_folded_items(
+        plan: &mut [Publication],
+        tips: &[(usize, Option<CommitId>)],
+        team_branch: Option<&BranchName>,
+    ) {
+        let mut tip_to_indices: HashMap<&CommitId, Vec<usize>> = HashMap::new();
+        for &(plan_idx, ref tip) in tips {
+            if let Some(tip) = tip {
+                tip_to_indices.entry(tip).or_default().push(plan_idx);
+            }
+        }
+        for indices in tip_to_indices.values() {
+            if indices.len() < 2 {
+                continue;
+            }
+            let Some(&first_idx) = indices.first() else {
+                continue;
+            };
+            let kept_idx = team_branch.map_or(first_idx, |tb| {
+                indices
+                    .iter()
+                    .find(|&&idx| plan.get(idx).is_some_and(|p| p.head_branch == *tb))
+                    .copied()
+                    .unwrap_or(first_idx)
+            });
+            // Collect items from the non-kept publications.
+            let mut merging: Vec<Joining> = Vec::new();
+            for &idx in indices {
+                if idx == kept_idx {
+                    continue;
+                }
+                let Some(other_pub) = plan.get(idx) else {
+                    continue;
+                };
+                let Publish::Open { items } = &other_pub.publish else {
+                    continue;
+                };
+                merging.extend(items.iter().cloned());
+            }
+            if let Some(kept_pub) = plan.get_mut(kept_idx)
+                && let Publish::Open { items: kept_items } = &mut kept_pub.publish
+            {
+                for joining in &merging {
+                    if !kept_items.iter().any(|k| k.item == joining.item) {
+                        kept_items.push(joining.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// The team (integration) branch for a team that is not solo, in the format
+    /// `agents/<original_holder>/<task>`, matching [`plan_publications`].
+    fn team_branch(&self, team_id: &TeamId) -> Option<BranchName> {
+        let team = self.parts.state.team(team_id)?;
+        let roster = team.crew().roster();
+        let (role, lead) = roster.first()?;
+        if matches!(role, agent_core::kinds::Role::Solo) {
+            return None;
+        }
+        task_branch(&agent_name(lead.bus_agent()).ok()?, lead.task()).ok()
     }
 
     /// Lets the lead, which is sent back because its answer FIXED has no commit, answer the fix pass of `fixing` again: the

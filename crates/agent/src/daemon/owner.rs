@@ -108,8 +108,8 @@ use agent_core::protocol::{
     TeamSummary, mark_runs_elsewhere,
 };
 use agent_core::state::{
-    BeginRunError, CloseRoundError, InvalidTimestamp, NewRun, Participant, Question, QuestionError, RunEnd, RunError,
-    SessionId, State, StateOpenRoundError, Team, Timestamp,
+    BeginRunError, CloseRoundError, CommitId, InvalidTimestamp, NewRun, Participant, Question, QuestionError, RunEnd,
+    RunError, SessionId, State, StateOpenRoundError, Team, Timestamp,
 };
 use agent_core::status::{InvalidTransition, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{AgentBus, AgentBusError, InvTransition, MemberState, Outgoing, Recipient};
@@ -774,6 +774,9 @@ pub(super) struct Owner {
     /// The tasks whose run was cut for the reminder they have at their head: one cut per reminder. Left when the head
     /// moves or the run is reminded again.
     commit_cut: HashSet<TaskId>,
+    /// The (team, tip) pairs whose same-tip fold has been logged in a decision row, so that each pair is logged once
+    /// and not again until the tip moves. Held in memory only: a restart of the daemon re-arms the log.
+    logged_tip_folds: HashSet<(TeamId, CommitId)>,
     /// The cuts of the runs whose round went on past `[limits] round_minutes`: kept from the cut until the run has ended,
     /// which hands the task over. Not kept over a restart of the daemon: the next look cuts the resumed run again.
     overdue_cuts: HashMap<TaskId, round_limit::OverdueCut>,
@@ -951,6 +954,7 @@ impl Owner {
             overdue_cuts: HashMap::new(),
             waits_told: HashSet::new(),
             commit_cut: HashSet::new(),
+            logged_tip_folds: HashSet::new(),
             test_lock_file: std::env::var_os("TEST_LOCK_FILE")
                 .map_or_else(|| PathBuf::from(test_lock::DEFAULT_LOCK_FILE), PathBuf::from),
             context_told: HashMap::new(),

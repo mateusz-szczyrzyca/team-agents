@@ -1260,3 +1260,6 @@ mod solo_split_tests;
 #[cfg(test)]
 #[path = "rounds/tests/excluded_on_bus.rs"]
 mod excluded_on_bus_tests;
+#[cfg(test)]
+#[path = "rounds/tests/same_tip.rs"]
+mod same_tip_tests;

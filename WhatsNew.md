@@ -15,6 +15,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent] [agent-core] A member the harness closed as taken over by its lead no longer shows its round as waiting for you to resume it.
 - [agent] `agent resume` of a team no longer restarts reviewers whose review is finished or a member its lead took over.
 - [agent] A reviewer replaced during its pause is closed and no longer restarts when its pause ends.
+- [agent] Two rounds whose branches point at the same commit are published as one pull request, not two.
 
 ## agent 0.223.0 — 04.12.2026 — PR #579
 
