@@ -15,8 +15,8 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::protocol::{EventKind, Failure, Reply};
 use agent_core::repo_path::PathPatterns;
-use agent_core::state::{CommitId, Completion, GateRecord, ItemPhase, PullRequest, RunEnd, RunState, Team, Timestamp};
-use agent_core::status::{RunOutcome, TaskStatus};
+use agent_core::state::{CommitId, Completion, GateRecord, ItemPhase, PullRequest, Team, Timestamp};
+use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{DelegationStatus, TaskRequest};
 use agent_runtime::git::{Git, Revision};
 use agent_runtime::github::{NewPullRequest, PullRequestUpdate, PullState, Readiness, RemotePullRequest, RepoSlug};
@@ -27,7 +27,9 @@ use tokio::sync::oneshot;
 use crate::daemon::team::Why;
 
 use super::super::teams::Look;
-use crate::daemon::pr::{Joining, Publication, Publish, plan_publications, pull_text, returned_delivery};
+use crate::daemon::pr::{
+    Joining, Publication, Publish, plan_publications, pull_text, reported_done, returned_delivery,
+};
 
 use super::super::{Owner, OwnerError};
 use crate::daemon::merge::count;
@@ -133,6 +135,11 @@ pub(super) struct Ready {
 pub(super) enum Attempt {
     /// There is nothing to publish yet.
     Nothing,
+    /// Completed member work already carried by the base can close with a merged team PR.
+    InBase {
+        /// Member items whose compared patches are all equivalent to the base.
+        items: Vec<ItemId>,
+    },
     /// Only unfinished members' items await delivery; the lead has nothing to correct.
     WaitsForMember {
         /// The items still held by members that have not reported DONE.
@@ -178,6 +185,8 @@ pub(super) enum Attempt {
 /// Responsibilities behind a no-commit publication, before matching finished branches to its head.
 #[derive(Debug, Default)]
 struct NoCommitSplit {
+    /// Completed members whose patches are already carried by the base.
+    in_base: Vec<Joining>,
     /// Waiting members that have not reported DONE.
     undelivered: Vec<Joining>,
     /// Waiting members that reported DONE; the caller checks their branches against the publication head.
@@ -538,6 +547,7 @@ impl Owner {
             self.remember_publication_wait(&rounds, &attempt);
             match attempt {
                 Ok(Attempt::Nothing) => {}
+                Ok(Attempt::InBase { items }) => self.deliver_in_base(team_id, &items, now, look).await?,
                 Ok(Attempt::WaitsForMember { items }) => self.note_member_wait(team_id, &lead.task, &items),
                 Ok(Attempt::Published(published)) => {
                     self.watch.retry_at.remove(&key);
@@ -596,6 +606,60 @@ impl Owner {
         Ok(())
     }
 
+    /// Closes carried member work through the existing merged-delivery lifecycle.
+    async fn deliver_in_base(
+        &mut self,
+        team_id: &TeamId,
+        items: &[ItemId],
+        now: Timestamp,
+        look: &mut Look,
+    ) -> Result<(), OwnerError> {
+        let team = self
+            .parts
+            .state
+            .team(team_id)
+            .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
+        let pr = team.newest_merged_pr().and_then(|number| {
+            team.items().iter().find_map(|item| match item.phase() {
+                ItemPhase::Done {
+                    completion: Completion::Merged { pr, .. },
+                } if pr.number == number => Some(pr.clone()),
+                ItemPhase::Pending
+                | ItemPhase::InProgress { .. }
+                | ItemPhase::InReview { .. }
+                | ItemPhase::Fixing { .. }
+                | ItemPhase::Approved { .. }
+                | ItemPhase::Done {
+                    completion: Completion::Listed | Completion::Merged { .. },
+                } => None,
+            })
+        });
+        // Without a merged team PR the ordinary publication lists remain responsible for these items.
+        let Some(pr) = pr else { return Ok(()) };
+        for item in items {
+            let mut team = self
+                .parts
+                .state
+                .team_mut(team_id)
+                .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
+            let round = team
+                .round_of(*item)
+                .map(|round| round.id().clone())
+                .ok_or_else(|| OwnerError::LostItem {
+                    team: team_id.clone(),
+                    item: *item,
+                })?;
+            team.deliver_round_with_pr(&round, pr.clone())
+                .map_err(super::DeliveryDaemonError::from)?;
+            self.finish_delivery(team_id, &round, now, look)?;
+            self.save().await?;
+            tracing::info!(event = LogEvent::RoundChanged.as_str(), change = "delivered_in_base",
+                team = %team_id, %round, %item, pr = pr.number.get().get(),
+                "member work already carried by the base was delivered");
+        }
+        Ok(())
+    }
+
     /// Lets the lead, which is sent back because its answer FIXED has no commit, answer the fix pass of `fixing` again: the
     /// answer of that pass is read once more, so that the lead can explain the finding instead of committing a fix.
     fn reopen_fix_answers(&mut self, team_id: &TeamId, fixing: &[ItemId]) {
@@ -645,7 +709,9 @@ impl Owner {
         attempt: &Result<Attempt, PublishError>,
     ) {
         let obligation = match attempt {
-            Ok(Attempt::Nothing | Attempt::Published(_) | Attempt::WaitsForMember { .. }) => None,
+            Ok(Attempt::Nothing | Attempt::Published(_) | Attempt::WaitsForMember { .. } | Attempt::InBase { .. }) => {
+                None
+            }
             Ok(Attempt::Held(super::checks::Held::Waiting | super::checks::Held::Notify)) => Some(Obligation::Human),
             Ok(
                 Attempt::Held(super::checks::Held::WakeLead)
@@ -682,8 +748,15 @@ impl Owner {
     }
 
     /// Separates unfinished member deliveries from finished member branches and the lead's responsibilities.
-    fn classify_no_commit(&self, team: &Team, lead: &Lead, items: &[Joining]) -> NoCommitSplit {
+    async fn classify_no_commit(
+        &self,
+        team: &Team,
+        lead: &Lead,
+        items: &[Joining],
+        comparison: (&Git, &Revision),
+    ) -> Result<NoCommitSplit, PublishError> {
         let mut split = NoCommitSplit::default();
+        let has_merged_pr = team.newest_merged_pr().is_some();
         for joining in items {
             let holder = team
                 .item(joining.item)
@@ -697,19 +770,21 @@ impl Owner {
                 })
                 .and_then(|task| team.find(&task))
                 .map(|(_, member)| member);
+            let done = holder.is_some_and(reported_done);
+            if done
+                && holder.is_some_and(|member| member.task() != &lead.task)
+                && has_merged_pr
+                && comparison
+                    .0
+                    .cherry(comparison.1, &Revision::Branch(joining.branch.clone()))
+                    .await?
+                    .carried()
+            {
+                split.in_base.push(joining.clone());
+                continue;
+            }
             let destination = match holder {
                 Some(member) if member.task() != &lead.task && member.status() == TaskStatus::Waiting => {
-                    let done = member.runs().last().is_some_and(|run| {
-                        matches!(
-                            run.state(),
-                            RunState::Ended {
-                                end: RunEnd::Reported {
-                                    outcome: RunOutcome::Done
-                                },
-                                ..
-                            }
-                        )
-                    });
                     if done {
                         &mut split.unjoined
                     } else {
@@ -720,7 +795,7 @@ impl Owner {
             };
             destination.push(joining.clone());
         }
-        split
+        Ok(split)
     }
 
     /// Pushes the branch of `publication` and opens or updates its pull request when the lead's gate passed at its tip and
@@ -781,7 +856,12 @@ impl Owner {
                 if let Publish::Open { items } = &publication.publish
                     && let Some(team) = self.parts.state.team(site.team)
                 {
-                    let mut split = self.classify_no_commit(team, lead, items);
+                    let mut split = self.classify_no_commit(team, lead, items, (&git, &base)).await?;
+                    if !split.in_base.is_empty() {
+                        return Ok(Attempt::InBase {
+                            items: split.in_base.into_iter().map(|joining| joining.item).collect(),
+                        });
+                    }
                     let mut missing = Vec::new();
                     // The classifier has no publication head: a finished item on that head is the lead's responsibility.
                     for joining in split.unjoined {
