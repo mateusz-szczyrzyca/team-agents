@@ -146,3 +146,71 @@ fn show_calls_of_a_round_prints_only_the_calls_of_its_tasks() {
         .collect();
     assert_eq!(operations, ["fetch", "push"]);
 }
+
+/// Writes the record that closes [`ROUND`] at `seconds` after the start, as the history stores it.
+fn close_round(home: &Path, seconds: i64) {
+    let connection = rusqlite::Connection::open(home.join("history.db")).unwrap();
+    let payload = format!(r#"{{"event":"round_closed","round":"{ROUND}","end":"merged"}}"#);
+    connection
+        .execute(
+            "INSERT INTO history_records(kind,key,at,team,payload,cut) VALUES('round_closed',?1,?2,?3,?4,'')",
+            rusqlite::params![ROUND, at(seconds), TEAM, payload],
+        )
+        .unwrap();
+}
+
+/// Writes one call of `task` at `when` whose arguments are the JSON array `args`.
+fn insert_call_with_args(home: &Path, task: &str, when: &str, operation: &str, args: &str) {
+    let connection = rusqlite::Connection::open(home.join("history.db")).unwrap();
+    connection
+        .execute(
+            "INSERT INTO outside_calls(at,tool,operation,args,dir,team,task,run,duration_ms,code,outcome,stdout,\
+             stdout_bytes,stderr,stderr_bytes) VALUES(?1,'git',?2,?3,NULL,NULL,?4,NULL,1,0,'ok','',0,'',0)",
+            rusqlite::params![when, operation, args, task],
+        )
+        .unwrap();
+}
+
+/// The operations of the calls `agent log --round` prints as JSON lines, oldest first.
+fn round_operations(home: &Path) -> Vec<String> {
+    let (code, out, err) = agent(home, &["log", "--round", ROUND, "--show", "calls", "--json"]);
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    out.lines()
+        .map(|line| {
+            let value: serde_json::Value = serde_json::from_str(line).unwrap();
+            value["operation"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn show_calls_of_a_closed_round_end_when_the_round_is_closed() {
+    let (_dir, home) = home_with_round();
+    insert_call(&home, TASK_A, &at(0), "before");
+    insert_call(&home, TASK_A, &at(15), "during");
+    insert_call(&home, TASK_B, &at(40), "during-b");
+    close_round(&home, 50);
+    insert_call(&home, TASK_B, &at(70), "after");
+    assert_eq!(round_operations(&home), ["during", "during-b"]);
+}
+
+#[test]
+fn show_calls_of_an_open_round_have_no_end() {
+    let (_dir, home) = home_with_round();
+    insert_call(&home, TASK_A, &at(0), "before");
+    insert_call(&home, TASK_A, &at(15), "during");
+    insert_call(&home, TASK_B, &at(900), "later");
+    assert_eq!(round_operations(&home), ["during", "later"]);
+}
+
+#[test]
+fn show_calls_cut_the_arguments_to_160_characters() {
+    let (_dir, home) = home_with_round();
+    let long = format!(r#"["{}"]"#, "x".repeat(200));
+    insert_call_with_args(&home, TASK_A, &at(15), "fetch", &long);
+    let (code, out, err) = agent(&home, &["log", "--round", ROUND, "--show", "calls"]);
+    assert_eq!((code, err.as_str()), (ExitCode::SUCCESS, ""));
+    let line = out.lines().next().unwrap();
+    let args = line.split("ms  ").nth(1).unwrap();
+    assert_eq!(args.chars().count(), 160);
+}
