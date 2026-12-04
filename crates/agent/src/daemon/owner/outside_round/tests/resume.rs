@@ -12,6 +12,8 @@ use crate::fixtures::{at, member, normal, repo, task, team_id};
 
 use super::{Events, status};
 
+mod acceptance;
+
 /// The task list for the resume tests: two independent features, each with one item.
 const TWO_ITEMS: &str = "\
 Two independent features.
