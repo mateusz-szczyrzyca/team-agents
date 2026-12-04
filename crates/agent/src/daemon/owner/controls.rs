@@ -569,8 +569,9 @@ impl Owner {
         let mut cleared = Vec::new();
         for task in &hearing {
             if self.parts.state.escalations().is_held(task) {
+                let status = self.status_of(task)?;
                 self.parts.state.escalations_mut().clear_gate(task);
-                if self.status_of(task)? == TaskStatus::Waiting {
+                if status == TaskStatus::Waiting {
                     // A human answer releases the hold directly, including while a fix response is retained.
                     self.release(task, Why::Woken, &mut look)?;
                 }
