@@ -8,7 +8,7 @@
 
 mod asleep;
 mod checks;
-mod cleanup;
+pub(super) mod cleanup;
 mod conflicts;
 mod delivered;
 mod delivery;

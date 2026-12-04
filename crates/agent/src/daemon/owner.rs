@@ -821,6 +821,9 @@ pub(super) struct Owner {
     disk_jobs: JoinSet<disk::DiskJob>,
     /// Build directories of tasks whose run was going when their round closed; removed when the run ends.
     deferred_targets: BTreeMap<TaskId, PathBuf>,
+    /// The round whose close deferred the build directory in `deferred_targets` of each task: when the run ends, the
+    /// directory is kept if another open round holds the task by then.
+    deferred_rounds: BTreeMap<TaskId, RoundId>,
     /// The proposals of solo tasks to split an item that the human was told about, once for each task and item.
     solo_splits: solo_split::SoloSplitsTold,
     /// Build directory removals not yet ended; a task with one is not started.
@@ -966,6 +969,7 @@ impl Owner {
             was_low_space: false,
             disk_jobs: JoinSet::new(),
             deferred_targets: BTreeMap::new(),
+            deferred_rounds: BTreeMap::new(),
             solo_splits: solo_split::SoloSplitsTold::default(),
             pending_removals: disk::PendingRemovals::default(),
             was_min_space: false,

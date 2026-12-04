@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, RepoName};
 use agent_core::ids::{AgentName, RoundId, TaskId, TeamId};
+use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::state::{Completion, ItemPhase, Team};
 use agent_core::status::TaskStatus;
@@ -26,8 +27,19 @@ enum Cleanup {
 
 /// Whether `task` still works for an open round of `team` other than `closed`: the round has a run of the task, or the
 /// task leads the team, which leads every round. The build directory of such a task is kept when `closed` ends.
-fn held_by_open_round(_team: &Team, _task: &TaskId, _closed: &RoundId) -> bool {
-    false
+pub(in crate::daemon::owner) fn held_by_open_round(team: &Team, task: &TaskId, closed: &RoundId) -> bool {
+    let leads = team
+        .crew()
+        .roster()
+        .into_iter()
+        .any(|(role, member)| role == Role::Coordinator && member.task() == task);
+    team.open_rounds().filter(|round| round.id() != closed).any(|round| {
+        leads
+            || team
+                .members_in(round.id())
+                .iter()
+                .any(|(_, member)| member.task() == task)
+    })
 }
 
 impl Owner {
@@ -37,10 +49,23 @@ impl Owner {
         let Some(team) = self.parts.state.team(team_id) else {
             return;
         };
-        let (kept, removable): (Vec<_>, Vec<_>) = team
+        let mut tasks: Vec<TaskId> = team
             .members_in(round)
             .into_iter()
             .map(|(_, member)| member.task().clone())
+            .collect();
+        // The lead is in no run's rounds when it only led: with the last round gone nothing needs its build directory.
+        if let Some((_, lead)) = team
+            .crew()
+            .roster()
+            .into_iter()
+            .find(|(role, _)| *role == Role::Coordinator)
+            && !tasks.contains(lead.task())
+        {
+            tasks.push(lead.task().clone());
+        }
+        let (kept, removable): (Vec<_>, Vec<_>) = tasks
+            .into_iter()
             .partition(|task| held_by_open_round(team, task, round));
         let targets: Vec<(TaskId, PathBuf)> = removable
             .into_iter()
@@ -58,6 +83,7 @@ impl Owner {
         }
         for (task, worktree_dir) in targets {
             if self.in_flight.contains(&task) || self.parked.contains_key(&task) {
+                self.deferred_rounds.insert(task.clone(), round.clone());
                 self.deferred_targets.insert(task, worktree_dir);
             } else {
                 self.remove_target(&task, &worktree_dir);
