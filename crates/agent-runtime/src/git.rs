@@ -3278,6 +3278,39 @@ mod tests {
         ));
     }
 
+    // Rule: a cut comparison is an error: the lines after the cut could name commits of the branch's own.
+    #[tokio::test]
+    async fn a_cherry_longer_than_the_limit_is_an_error_not_a_carried_branch() {
+        let fixture = Fixture::new();
+        raw(&fixture.repo, &["switch", "-q", "-c", "topic"]);
+        fixture.commit("topic-one.txt", "one\n", "Carried topic patch");
+        let carried = fixture.head();
+        fixture.commit("topic-two.txt", "two\n", "Own topic patch");
+        raw(&fixture.repo, &["switch", "-q", "main"]);
+        fixture.commit("main.txt", "base\n", "Move main before carrying the patch");
+        raw(&fixture.repo, &["cherry-pick", carried.as_str()]);
+        // One line of `git cherry` is a sign, a space, 40 hexadecimal digits and a newline: the own commit is cut off.
+        let git = fixture.git().with_limits(GitLimits {
+            max_output_bytes: 43,
+            ..GitLimits::default()
+        });
+
+        let result = git
+            .cherry(&Revision::Branch(branch("main")), &Revision::Branch(branch("topic")))
+            .await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(GitError::OutputTooLong {
+                    operation: GitOperation::Cherry,
+                    limit: 43
+                })
+            ),
+            "{result:?}"
+        );
+    }
+
     #[test]
     fn parse_cherry_keeps_the_utf8_error_and_rejects_empty_records() {
         assert!(matches!(
