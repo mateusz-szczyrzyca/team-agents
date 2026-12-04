@@ -6,7 +6,7 @@
 //! here is which items go in which pull request, and the texts. Pushing and talking to GitHub is the owner's
 //! (`owner/rounds.rs`).
 
-use agent_core::config::RepoName;
+use agent_core::config::{PublicationMode, RepoName};
 use agent_core::ids::{BranchName, InvalidBranchName, InvalidName, ItemId, TaskId};
 use agent_core::kinds::Role;
 use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
@@ -86,15 +86,14 @@ pub(super) fn plan_publications(team: &Team) -> Result<Vec<Publication>, PlanErr
     let Some((role, lead)) = roster.first() else {
         return Ok(Vec::new());
     };
+    if team.publication() == PublicationMode::PerItem {
+        return Ok(plan_per_item(team, &roster, lead));
+    }
     // The lead that works may still change its branch: what it has done is published when it is done.
     if lead.status() != TaskStatus::Waiting {
         return Ok(Vec::new());
     }
-    let current = |assignee: &agent_core::ids::AgentName| {
-        agent_core::decide::fix::current_fix(team, assignee.as_str())
-            .and_then(|id| team.item(id))
-            .and_then(super::merge::pull_of)
-    };
+    let current = |assignee: &agent_core::ids::AgentName| current_pull(team, assignee);
     // A member's earlier delivery cannot publish a new fix before that fix run finishes.
     if team.items().iter().any(|item| {
         let ItemPhase::Fixing { assignee, branch, pr } = item.phase() else {
@@ -181,11 +180,138 @@ pub(super) fn plan_publications(team: &Team) -> Result<Vec<Publication>, PlanErr
     Ok(groups.into_iter().filter_map(Group::publication).collect())
 }
 
+/// The number of the pull request of the fix that `assignee` is selected for, if there is one.
+fn current_pull(team: &Team, assignee: &agent_core::ids::AgentName) -> Option<agent_core::state::PrNumber> {
+    agent_core::decide::fix::current_fix(team, assignee.as_str())
+        .and_then(|id| team.item(id))
+        .and_then(super::merge::pull_of)
+}
+
+/// The publications of a team that publishes every item from its holder's own branch: an item is looked at on its own,
+/// whatever the lead does, and none joins the pull request of another.
+///
+/// - An item in progress whose holder has finished (its task waits and its last run reported `STATUS: DONE`, or the
+///   holder is stopped or gone and the lead reported `STATUS: DONE`) opens a pull request of its own branch.
+/// - An item that is being fixed updates its pull request when its assignee has finished the fix run.
+fn plan_per_item(team: &Team, roster: &[(Role, &Member)], lead: &Member) -> Vec<Publication> {
+    let mut plan = Vec::new();
+    for progress in team.items() {
+        // A fix handover does not finish the same assignee's unrelated work in progress.
+        if let ItemPhase::InProgress { assignee, .. } = progress.phase()
+            && current_pull(team, assignee).is_some()
+        {
+            continue;
+        }
+        if let ItemPhase::Fixing { assignee, pr, .. } = progress.phase()
+            && current_pull(team, assignee) != Some(pr.number)
+        {
+            continue;
+        }
+        // An accepted delivery waits for the merge of another PR, also when a stop of the team abandoned its round.
+        if team.delivery_waits().any(|round| round.item() == Some(progress.id()))
+            || team
+                .round_of(progress.id())
+                .is_some_and(|round| round.delivery_closed_at().is_some())
+        {
+            continue;
+        }
+        let holder_of = |name: &str| {
+            roster
+                .iter()
+                .find(|(_, member)| member.agent().name() == name)
+                .map(|(_, member)| *member)
+        };
+        match progress.phase() {
+            ItemPhase::InProgress { assignee, branch } => {
+                let holder = holder_of(assignee.as_str());
+                let finished = match holder.map(Member::status) {
+                    Some(TaskStatus::Waiting) => holder.is_some_and(reported_done),
+                    Some(TaskStatus::Stopped) | None => reported_done(lead),
+                    Some(
+                        TaskStatus::Queued
+                        | TaskStatus::Running
+                        | TaskStatus::Questions
+                        | TaskStatus::Paused
+                        | TaskStatus::Done
+                        | TaskStatus::Failed,
+                    ) => false,
+                };
+                if !finished {
+                    continue;
+                }
+                plan.push(Publication {
+                    head_branch: branch.clone(),
+                    publisher: holder.unwrap_or(lead).task().clone(),
+                    publish: Publish::Open {
+                        items: vec![Joining {
+                            item: progress.id(),
+                            branch: branch.clone(),
+                        }],
+                    },
+                });
+            }
+            ItemPhase::Fixing { assignee, pr, .. } => {
+                let Some(holder) = holder_of(assignee.as_str()) else {
+                    continue;
+                };
+                if holder.status() != TaskStatus::Waiting || !fix_run_is_over(progress, holder) {
+                    continue;
+                }
+                plan.push(Publication {
+                    head_branch: pr.branch.clone(),
+                    publisher: holder.task().clone(),
+                    publish: Publish::Update {
+                        pr: pr.clone(),
+                        fixing: vec![progress.id()],
+                        joining: Vec::new(),
+                    },
+                });
+            }
+            ItemPhase::InReview { .. }
+            | ItemPhase::Approved { .. }
+            | ItemPhase::Pending
+            | ItemPhase::Done { .. } => {}
+        }
+    }
+    plan
+}
+
+/// Whether the last run of `member` reported `STATUS: DONE` after every review that asked for the fix of `item`: an
+/// earlier delivery of the member is not the answer to the review.
+fn fix_run_is_over(item: &agent_core::state::ItemProgress, member: &Member) -> bool {
+    reported_done(member)
+        && member.runs().last().is_some_and(|run| {
+            item.fix_passes().last().is_some_and(|pass| {
+                pass.requested_by
+                    .iter()
+                    .all(|review| review.requested_at <= run.started_at())
+            })
+        })
+}
+
 /// The task whose worktree publishes `pr` in `team`, if the team has one.
 ///
-/// In integration mode every pull request is published from the lead's worktree.
-pub(super) fn publisher_of_pr(team: &Team, _pr: &PullRequest) -> Option<TaskId> {
-    team.crew().roster().first().map(|(_, lead)| lead.task().clone())
+/// In integration mode every pull request is published from the lead's worktree. In per-item mode it is the task named
+/// in the head branch (`agents/<agent>/<task>` followed by `-<item>` or `-<part>`), when that task is in the crew.
+pub(super) fn publisher_of_pr(team: &Team, pr: &PullRequest) -> Option<TaskId> {
+    let roster = team.crew().roster();
+    match team.publication() {
+        PublicationMode::Integration => roster.first().map(|(_, lead)| lead.task().clone()),
+        PublicationMode::PerItem => {
+            let named = pr.branch.as_str().splitn(3, '/').nth(2)?;
+            roster
+                .iter()
+                .map(|(_, member)| member.task())
+                .filter(|task| {
+                    named == task.as_str()
+                        || named
+                            .strip_prefix(task.as_str())
+                            .is_some_and(|rest| rest.starts_with('-'))
+                })
+                .max_by_key(|task| task.as_str().len())
+                .cloned()
+        }
+    }
 }
 
 /// Whether an observed closed claim requires independent publication of this item's replacement round.
