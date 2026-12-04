@@ -1753,6 +1753,32 @@ mod github_client {
         );
         assert!(server.requests().is_empty(), "a request was sent after the stop");
     }
+
+    #[tokio::test]
+    async fn a_call_stopped_during_its_attempt_logs_no_failure_row() {
+        let server = FakeServer::always(Reply::Hang).await.unwrap();
+        let stop = CancellationToken::new();
+        let (lines, dispatch) = logging_dispatch();
+        let gh = github(&server).with_stop(stop.clone());
+        let call = tokio::spawn(tracing::instrument::WithSubscriber::with_subscriber(
+            async move { gh.get_pull_request(number(7)).await },
+            dispatch,
+        ));
+
+        wait_until_seen(&server, 1).await;
+        stop.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(20), call)
+            .await
+            .expect("the call returns once it is stopped")
+            .expect("the task does not panic");
+
+        assert!(
+            matches!(result, Err(GitHubError::Stopped { .. })),
+            "the call was not stopped"
+        );
+        let joined = lines.lock().unwrap().join("\n");
+        assert!(!joined.contains("event=github_call_failed"), "{joined}");
+    }
 }
 
 #[cfg(test)]
