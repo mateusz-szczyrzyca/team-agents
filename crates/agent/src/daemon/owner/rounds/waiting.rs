@@ -7,7 +7,7 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::Variables;
 use agent_core::state::{ItemPhase, Member, OpinionStage, PrNumber, Round, RoundLife, Team, Timestamp};
 use agent_core::status::TaskStatus;
-use agent_runtime::github::Outlook;
+use agent_runtime::github::{GitHubError, Outlook};
 use agent_runtime::process::error_chain;
 
 use super::super::{Owner, OwnerError};
@@ -20,11 +20,15 @@ mod provider;
 mod resume;
 #[cfg(test)]
 mod tests;
+mod unpause;
 
 pub(in crate::daemon::owner) use self::github::{Failure, Step, Wait, WaitingStep, Waits, outlook_of};
 #[cfg(test)]
 #[path = "waiting/tests/github.rs"]
 mod github_tests;
+#[cfg(test)]
+#[path = "waiting/tests/unpause.rs"]
+mod unpause_tests;
 
 impl Owner {
     /// Records that `step` of `team` failed with `error` and waits: the round loses nothing, the daemon goes on with
@@ -45,6 +49,10 @@ impl Owner {
         pr: Option<PrNumber>,
         error: &PublishError,
     ) -> Result<(), OwnerError> {
+        // A call the stop ended failed for nothing: the step is tried again after the next start, as every step is.
+        if matches!(error, PublishError::GitHub(GitHubError::Stopped { .. })) {
+            return Ok(());
+        }
         let now = Timestamp::now(&self.parts.clock)?;
         let outlook = outlook_of(error);
         let zone = self.parts.zone;
@@ -273,6 +281,9 @@ impl Owner {
         if let (Waiting::Resume, Some(stopped)) = (waiting, Self::stopped_task(team, round)) {
             return Some(self.resume_line(&stopped, self.now_for_line(round)));
         }
+        if let (Waiting::Unpause, Some(paused)) = (waiting, self.paused_task(team, round)) {
+            return Some(self.unpause_line(&paused, self.now_for_line(round)));
+        }
         // A queued run whose agent runs another task at its limit goes after that run: the line names it.
         let holder = (waiting == Waiting::For(Obligation::QueuedRun))
             .then(|| {
@@ -309,7 +320,7 @@ impl Owner {
                 .iter()
                 .filter_map(|member| member.open_question().map(agent_core::state::Question::asked_at))
                 .min(),
-            Waiting::For(_) | Waiting::Provider | Waiting::Resume | Waiting::Defect => None,
+            Waiting::For(_) | Waiting::Provider | Waiting::Resume | Waiting::Unpause | Waiting::Defect => None,
         };
         let idle = tasks
             .iter()
@@ -358,6 +369,9 @@ impl Owner {
         }
         if activity == Activity::Idle && Self::stopped_task(team, round).is_some() {
             return Some(Waiting::Resume);
+        }
+        if activity == Activity::Idle && self.paused_task(team, round).is_some() {
+            return Some(Waiting::Unpause);
         }
         let obligation = if self.pulls.is_none() {
             self.stuck_obligation(team, round)

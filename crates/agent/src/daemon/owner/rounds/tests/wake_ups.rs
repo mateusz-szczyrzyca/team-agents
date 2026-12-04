@@ -517,3 +517,31 @@ async fn restarting_after_the_first_wake_up_allows_only_the_second_one() {
         "the run of its own, the first wake-up cut by the restart, its resumption and the second wake-up"
     );
 }
+
+/// A consumed wake is settled in the same saved state that first exposes the completed run as waiting.
+#[tokio::test]
+async fn reading_the_message_clears_the_budget_before_waiting_is_saved() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep,sleep"),
+            normal("claude-1", "fix-held:1"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (_, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+    rig.status_is(&tasks[0], TaskStatus::Waiting).await;
+    say(&rig, &tasks[0], "read this message").await;
+    rig.wait_for("the message wake-up", || rig.runs(&tasks[0]) == 2).await;
+    let waiting = rig.status_is(&tasks[0], TaskStatus::Waiting).await;
+    let delivery = waiting.wake_delivery(&tasks[0]);
+    rig.stop().await.unwrap();
+
+    assert_eq!(delivery, None);
+}

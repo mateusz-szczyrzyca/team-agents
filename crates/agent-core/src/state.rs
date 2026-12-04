@@ -58,6 +58,8 @@ mod held_account_tests;
 #[cfg(test)]
 mod human_session_tests;
 #[cfg(test)]
+mod lasting_stop_tests;
+#[cfg(test)]
 mod limit_tests;
 mod renewal;
 #[cfg(test)]
@@ -225,6 +227,9 @@ pub struct State {
     teams: Vec<Team>,
     /// Delivery budgets by task; an absent entry means no message has a recorded wake-up budget.
     wake_deliveries: BTreeMap<TaskId, WakeDelivery>,
+    /// The tasks the human stopped with `agent stop` whose outside-round notice record could not be removed or
+    /// rewritten, so that the record cannot say the stop is lasting; an absent task has no such stop.
+    lasting_stops: BTreeSet<TaskId>,
     /// The queued tasks in the order they entered the queue, oldest first.
     queued: Vec<TaskId>,
     /// Durable restart reservations, retained after source and replacement removal.
@@ -278,6 +283,9 @@ struct StateOut<'a> {
     /// See [`State`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     wake_deliveries: &'a BTreeMap<TaskId, WakeDelivery>,
+    /// See [`State`].
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    lasting_stops: &'a BTreeSet<TaskId>,
     /// See [`State`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     queued: Vec<TaskId>,
@@ -337,6 +345,7 @@ impl Serialize for State {
             schema_version: self.schema_version,
             teams: &self.teams,
             wake_deliveries: &self.wake_deliveries,
+            lasting_stops: &self.lasting_stops,
             recoveries: &self.recoveries,
             queued,
             limit_refusals: &self.limit_refusals,
@@ -363,6 +372,7 @@ impl PartialEq for State {
             && self.teams == other.teams
             && self.recoveries == other.recoveries
             && self.wake_deliveries == other.wake_deliveries
+            && self.lasting_stops == other.lasting_stops
             && self.limit_refusals == other.limit_refusals
             && self.refused_agents == other.refused_agents
             && self.accounts == other.accounts
@@ -391,6 +401,9 @@ struct StateWire {
     /// Optional in state written before wake-up delivery budgets were persisted.
     #[serde(default)]
     wake_deliveries: BTreeMap<TaskId, WakeDelivery>,
+    /// Optional in state written before the lasting stops of the human were persisted.
+    #[serde(default)]
+    lasting_stops: BTreeSet<TaskId>,
     /// Optional in state written before queue-entry order was persisted.
     #[serde(default)]
     queued: Vec<TaskId>,
@@ -802,6 +815,22 @@ impl State {
         }
     }
 
+    /// Whether the human stopped `task` in a way the outside-round notice record cannot show.
+    #[must_use]
+    pub fn lasting_stop(&self, task: &TaskId) -> bool {
+        self.lasting_stops.contains(task)
+    }
+
+    /// Records that the human's stop of `task` is lasting although its outside-round notice record cannot say so.
+    pub fn add_lasting_stop(&mut self, task: TaskId) {
+        self.lasting_stops.insert(task);
+    }
+
+    /// Forgets the lasting stop of `task`; nothing changes when there is none.
+    pub fn clear_lasting_stop(&mut self, task: &TaskId) {
+        self.lasting_stops.remove(task);
+    }
+
     /// A state without teams.
     #[must_use]
     pub fn new() -> Self {
@@ -809,6 +838,7 @@ impl State {
             schema_version: SchemaVersion,
             teams: Vec::new(),
             wake_deliveries: BTreeMap::new(),
+            lasting_stops: BTreeSet::new(),
             queued: Vec::new(),
             recoveries: Vec::new(),
             limit_refusals: BTreeMap::new(),
@@ -1467,6 +1497,7 @@ impl State {
         let team = self.teams.remove(index);
         let tasks: HashSet<TaskId> = team_members(&team).map(|member| member.task().clone()).collect();
         self.wake_deliveries.retain(|task, _| !tasks.contains(task));
+        self.lasting_stops.retain(|task| !tasks.contains(task));
         self.limit_refusals.retain(|task, _| !tasks.contains(task));
         self.commit_cuts.retain(|task, _| !tasks.contains(task));
         self.escalations.remove_team(id, &tasks);
@@ -1633,6 +1664,7 @@ impl TryFrom<StateWire> for State {
             schema_version: wire.schema_version,
             teams: wire.teams,
             wake_deliveries: wire.wake_deliveries,
+            lasting_stops: wire.lasting_stops,
             queued: wire.queued,
             recoveries: wire.recoveries,
             limit_refusals: wire.limit_refusals,

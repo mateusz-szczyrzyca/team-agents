@@ -18,7 +18,7 @@ use agent_core::repo_path::PathPatterns;
 use agent_core::state::{CommitId, Completion, GateRecord, ItemPhase, PullRequest, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{DelegationStatus, TaskRequest};
-use agent_runtime::git::{Git, Revision};
+use agent_runtime::git::{Git, GitError, Revision};
 use agent_runtime::github::{NewPullRequest, PullRequestUpdate, PullState, Readiness, RemotePullRequest, RepoSlug};
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
@@ -37,13 +37,13 @@ use crate::daemon::merge::count;
 use super::checks::{Held, Reviewing};
 use super::{Announcement, AutopilotNotice, Lead, PublishError, Pulls};
 
-/// Refreshes only links attributable to the origin used by this publication.
-async fn refresh_harness_files(git: &Git, description: &str, harness: &str) -> String {
-    let repository = async {
-        let origin = git.origin_url().await?;
-        Ok::<_, PublishError>(RepoSlug::from_remote_url(&origin)?)
-    }
-    .await;
+/// Refreshes only links attributable to the origin used by this publication. `origin` is what reading the origin URL
+/// came to; a failed read is told in the log and leaves the text unchanged.
+fn refresh_harness_files(origin: &Result<String, GitError>, description: &str, harness: &str) -> String {
+    let repository = match origin {
+        Ok(origin) => RepoSlug::from_remote_url(origin).map_err(|error| error_chain(&error)),
+        Err(error) => Err(error_chain(error)),
+    };
     match repository {
         Ok(slug) => {
             let url = format!("https://github.com/{}/{}", slug.owner(), slug.name());
@@ -52,7 +52,7 @@ async fn refresh_harness_files(git: &Git, description: &str, harness: &str) -> S
         Err(error) => {
             tracing::warn!(
                 event = LogEvent::GitCallFailed.as_str(),
-                error = %error_chain(&error),
+                error = %error,
                 "cannot determine origin for refreshing file links: text is sent unchanged"
             );
             description.to_owned()
@@ -930,7 +930,7 @@ impl Owner {
             Ok(found)
         } else {
             self.flush_checkpoints().await;
-            let body = self.link_commits(&ready.git, &ready.tip, &text.body).await;
+            let body = self.link_commits(&lead.repo, &ready.git, &ready.tip, &text.body).await;
             let created = github
                 .create_pull_request(&NewPullRequest {
                     title: text.title,
@@ -969,9 +969,9 @@ impl Owner {
         let body = if body == remote.body {
             body
         } else {
-            refresh_harness_files(&ready.git, &body, &text.body).await
+            refresh_harness_files(&self.origin_url_of(&lead.repo, &ready.git).await, &body, &text.body)
         };
-        let body = self.link_commits(&ready.git, &ready.tip, &body).await;
+        let body = self.link_commits(&lead.repo, &ready.git, &ready.tip, &body).await;
         let github = self.github_for(pulls, &lead.repo, &ready.git).await?;
         if body != remote.body {
             let update = PullRequestUpdate {
@@ -1146,8 +1146,8 @@ impl Owner {
             update.title = Some(text.title);
         }
         let body = self.disclosed(lead, ready, &text.body).await?;
-        let body = refresh_harness_files(&ready.git, &body, &text.body).await;
-        let body = self.link_commits(&ready.git, &ready.tip, &body).await;
+        let body = refresh_harness_files(&self.origin_url_of(&lead.repo, &ready.git).await, &body, &text.body);
+        let body = self.link_commits(&lead.repo, &ready.git, &ready.tip, &body).await;
         if body != before.body {
             update.body = Some(body);
         }
@@ -1162,7 +1162,7 @@ impl Owner {
                 .with("pass", self.fix_passes_of(team, fixing).to_string())?
                 .with("gate", ready.record.summary())?,
         )?;
-        let comment = self.link_commits(&ready.git, &ready.tip, &comment).await;
+        let comment = self.link_commits(&lead.repo, &ready.git, &ready.tip, &comment).await;
         github.post_comment(pr.number, comment.trim_end()).await?;
         Ok(github.get_pull_request(pr.number).await?)
     }
@@ -1310,8 +1310,8 @@ impl Owner {
             };
             let text = self.pull_text_of(pulls, team, &lead.repo, &ids, &record).await?;
             let body = self.disclosed(&lead, &ready, &text.body).await?;
-            let body = refresh_harness_files(&git, &body, &text.body).await;
-            let body = self.link_commits(&git, &remote.head, &body).await;
+            let body = refresh_harness_files(&self.origin_url_of(&lead.repo, &git).await, &body, &text.body);
+            let body = self.link_commits(&lead.repo, &git, &remote.head, &body).await;
             if body != remote.body {
                 github
                     .update_pull_request(
@@ -1363,6 +1363,34 @@ impl Owner {
         Ok(String::new())
     }
 
+    /// The size of the pull request from `base` to `head` outside tests, counted once for each base tip, head and list of
+    /// test paths while the daemon runs. The base is resolved to its tip first, so a base that moved is counted anew; a
+    /// failed count is not remembered.
+    async fn size_of(
+        &self,
+        repo: &RepoName,
+        git: &Git,
+        base: &Revision,
+        head: &CommitId,
+        tests: &PathPatterns,
+    ) -> Result<usize, PublishError> {
+        let tip = git.rev_parse(base).await?;
+        let patterns = tests
+            .as_slice()
+            .iter()
+            .map(|pattern| pattern.as_str().to_owned())
+            .collect();
+        let key = (repo.clone(), tip.clone(), head.clone(), patterns);
+        if let Some(size) = self.git_memo.sizes.get(&key) {
+            return Ok(size);
+        }
+        let size = git
+            .pull_request_size_excluding(&Revision::Commit(tip), head, tests)
+            .await?;
+        self.git_memo.sizes.insert(key, size);
+        Ok(size)
+    }
+
     /// The title and the description of the pull request of `ids`.
     pub(super) async fn pull_text_of(
         &self,
@@ -1392,9 +1420,7 @@ impl Owner {
             .repo(repo)
             .and_then(|repo| repo.checks.as_ref())
             .map_or(&empty, |checks| &checks.test_paths);
-        let size = git
-            .pull_request_size_excluding(&base, &record.result.head, tests)
-            .await?;
+        let size = self.size_of(repo, &git, &base, &record.result.head, tests).await?;
         let previous = self.parts.store.previous_gate_record(lead.task()).await?;
         let measured = crate::daemon::pr::description::measured_sections_in(
             &pulls.texts,
@@ -1912,6 +1938,14 @@ impl Owner {
         now: Timestamp,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
+        // A call the stop ended failed for nothing: the publication is tried again after the next start, with no try
+        // counted and nobody told.
+        if matches!(
+            error,
+            PublishError::GitHub(agent_runtime::github::GitHubError::Stopped { .. })
+        ) {
+            return Ok(());
+        }
         if let PublishError::RepoGone { repo } = error {
             tracing::error!(
                 event = LogEvent::ConfigurationNameMissing.as_str(),
@@ -2207,6 +2241,9 @@ impl Owner {
     }
 }
 
+#[cfg(test)]
+#[path = "tests/git_memo_size.rs"]
+mod git_memo_size_tests;
 #[cfg(test)]
 #[path = "tests/joined_pass_readers.rs"]
 mod joined_pass_readers_tests;

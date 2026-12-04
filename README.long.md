@@ -362,6 +362,7 @@ agent gate [task]                     runs the repository's gate for a task and 
 agent log [--round R | --team T]      the story of a round or a team from the history, or the daemon's log rows
           [--task|--run|--agent|--level|--event|--since|--until|--grep|-n|-f] [--json] [--utc]
 agent log --reminders [--days N]      how often each agent was reminded and how it followed
+agent log --calls [--task|--run|--since|--until|-n|-f] [--json] [--utc]   the git, agentbus and GitHub calls of the daemon
 agent log --stats                     the size and the tables of the history
 agent debug --team T | --round R | --task K   a diagnostic bundle with a summary that names what is wrong
 ```
@@ -714,6 +715,13 @@ nothing. `output` (tokens, at most `context`) is the model's output limit, writt
 configuration; without it opencode is told `0`, which makes it use its fallback of 32000 output tokens instead of
 the model catalogue's, so set it for a model whose output limit is below that. Other CLIs ignore `output`.
 
+**Git results per commit.** The daemon remembers in memory what git says of the commits of a pull request — the merge
+base with the base branch, the round's files, commits and added lines, the size of the pull request outside its tests,
+the origin URL and the files of a commit's tree — until it restarts. Looking again at a pull
+request whose head and base branch did not move starts no git process for them; a new commit of the branch or a moved
+base branch is computed anew. A failed git call is not remembered: the next look tries it again. Each kind of result
+holds at most 256 entries, the oldest dropped first.
+
 ### Agents, workers and busy hand-overs
 
 An agent has one run at a time, over all its teams and solo tasks (`[limits] runs_per_agent`, default `1`; the agents
@@ -1040,7 +1048,7 @@ The briefing also has a section **The pull request and its review**, built from 
 
 The briefing opens, after its first paragraph, with **the last checkpoint** of the task's round, told as `agent checkpoints --show` tells it (what is to be done, what is done per requirement, what is left), and the line "This is where the work stands. Go on from it: do what is left, do not do again what is done." It is the task's own newest checkpoint of the round, or the round's newest when the task has none; a change of holder, and the end of a run that left the worktree as the checkpoint before it kept it, are skipped, because they tell the same work as the checkpoint before them. A round with no checkpoint says `No checkpoint yet.` The snapshot of the briefing is the snapshot of that checkpoint when the worktree is as the checkpoint kept it (the same head and the same tree): no new snapshot reference is made, and the briefing still names the checkpoint. A worktree changed since gets a new snapshot. Every new holder's first prompt is this briefing, from the last checkpoint: `agent renew`, an agent that was busy elsewhere and is replaced, a failed member, a round the round limit cut (`round_overdue`: the commits that were never pushed are under "What is done", and the plan's steps that are not done and the line `commit what is finished, run the gate and hand the round over` under "What is left"), a new session after the daemon or the machine went down, and a session that ended three times without a status. A lead that is given the work of a member is told the same checkpoint in a section of its own, "Where the member's work stands". A history that cannot be read fails the start of the new session, with the error of the runs, as before.
 
-Build directories (`target/`) are released when a round closes, and when a reviewer finishes while free disk space is below `disk.low_free_gb` (default `100`), logging `build_directory_removed`. Only `target/` within harness worktrees is ever removed. Free disk space is continuously tracked: below `disk.low_free_gb`, a notification lists the five largest worktrees and `agent status` reports the free space; below `disk.min_free_gb` (default `20`), `agent run` is refused with cleanup guidance, open rounds wait with a single notification, and waiting rounds resume automatically once free space is restored.
+Build directories (`target/`) are released when a round closes, except for a task that another open round of the team still holds (the lead holds every open round): its directory stays, and the lead's goes with the team's last round. They are also released when a reviewer finishes while free disk space is below `disk.low_free_gb` (default `100`), logging `build_directory_removed`. Only `target/` within harness worktrees is ever removed. Free disk space is continuously tracked: below `disk.low_free_gb`, a notification lists the five largest worktrees and `agent status` reports the free space; below `disk.min_free_gb` (default `20`), `agent run` is refused with cleanup guidance, open rounds wait with a single notification, and waiting rounds resume automatically once free space is restored.
 `agent status` reads the last measured free space from `AGENTS_HOME/.free_space`, a plain number of bytes that the daemon writes at each measurement; the line is absent until the daemon has measured, and shows the reason when the file or `config.toml` cannot be read. When a state file cannot be saved, the daemon first runs the notification command once with the reason as its only argument and no file is written; a failure of that try is logged and the daemon stops as before.
 
 ### Investigators, tiers and splits
@@ -1164,7 +1172,9 @@ documents the setting.
 Two events tell a step of a round that GitHub or git failed: `github_step_waiting` (`warn`), logged once when the step
 starts to wait, with `team`, `operation`, `pr`, `outlook` (`may_pass` or `will_not_pass`), `next_try` and the line
 `agent status` shows; and `github_step_resumed` (`info`), logged once when it goes through, with `team` and
-`operation`. The tries in between log only the `github_call_failed` warnings of the calls themselves.
+`operation`. The tries in between log only the `github_call_failed` warnings of the calls themselves. When the daemon is
+told to stop, no GitHub call is made or retried any more, and a call in progress or waiting for its retry ends at once;
+the step it was for is neither recorded as failed nor waits, and is tried again after the next start.
 
 Read a round with `agent log --round <round-id>`, or a team's rounds with `agent log --team <team-id>`. Both read the history directly and work with the daemon stopped.
 The "ended:" line of each run tells how its process ended when the history has it: `ended: reported DONE (exit code 0)`, `ended: reported DONE (exit code 2)` or `ended: stopped by the human (signal 15)`; a run that ended without a `STATUS:` line tells its exit code as before, and a run of a history written before version 42 tells none. `--json` does not carry the exit yet.
@@ -1175,6 +1185,15 @@ remains. Every other event stays in place, run timestamps and contents are prese
 ordering and exit codes. `agent log` reads a history of an older schema without changing it; the daemon migrates it
 when it opens it for writing. Worker tasks are shown like member tasks: `agent log --task task-…-e8j7`
 prints the runs and steps of a pool worker.
+
+`agent log --calls` prints the calls the daemon made to `git`, to `agentbus` and to the GitHub API, from the `outside_calls` table, oldest first, the newest `-n` (100 by default). A call is one line: its time, tool, operation, task, exit code or HTTP status (`-` without one), outcome, duration and arguments. A call that did not succeed adds the first line of its output, indented:
+
+```text
+2026-11-15 00:01:00  git  ls-tree  task-20261111-193001-a1b2  128  failed  5 ms  ls-tree abc123
+    fatal: bad object
+```
+
+`--json` prints each row whole, with its output and the full length of each output. `--round R --show calls` prints the calls of the round's tasks, from the round's opening to the round's close (`round_closed`); a round still open has no end. The outputs are cut to `[log] call_output_bytes` and redacted, as the history stores them; a GitHub call has the method and path as arguments, the response body as its output and the request body as its error output. `agent debug --task` adds `calls.jsonl`, the newest 500 calls of the task, and says their number in the first line of its facts (`facts.txt`) and in `SUMMARY.md`.
 
 Bare `agent log` prints the newest `100` daemon log rows. Use `--show log` with a round or team to
 select rows instead of its story, or add a row filter: `--task`, `--run`, `--agent`, `--level`, `--event`,
@@ -1211,7 +1230,7 @@ claude-1  sonnet-5-5  3       1        2         9 min   1
 
 Use `--grep TEXT` for literal FTS5 search, `-f` to follow new rows across daemon restarts, and `--stats` for database
 size, table counts and the oldest timestamp. A scoped `--show` selects `tasks`, `agents`, `worktrees`, `runs`, `prompts`,
-`changes`, `reviews`, `log` or `usage`. `[history] keep_days` removes expired closed rounds and their gate output;
+`changes`, `reviews`, `calls`, `log` or `usage`. `[history] keep_days` removes expired closed rounds and their gate output;
 `[log] keep_days` removes old rows of no round. Both default to `0` (keep all), and open rounds always stay.
 
 The daemon records its git calls and agentbus subcommands in `history.db`'s `outside_calls` table at every log
@@ -1412,6 +1431,8 @@ four share events; its migration keeps the existing log rows.
 **Runs outside an open round.** The daemon stops a non-coordinator task before starting it, or at the next team check while it runs, when none of its rounds is open. An open round names its owner, members, reviewers and the requester of a worker request it serves. A Given share of an item in an open round also permits its holder to run. The coordinator may run to plan and open rounds. Besides the coordinator, four exceptions apply: a team that has never had any round may run for compatibility; an investigator inherits the eligibility of the task that requested it; an open round without an item covers every non-reviewer task of its team; and a member or worker with no prior run may start its first run while the team has any open round. That same first run may continue until the last open round closes, also across a restart of the daemon: a run of it that a signal ended (the restart kills its runs so) is resumed under the same exception; after a run that reported a status, hung, hit a limit or was stopped by you, later runs require ordinary eligibility. Recorded run rounds stay unchanged. A member continuing or woken while its item is in review or approved inherits the open rounds recorded by any earlier run; a round that has closed still stops it. `agent status --running` uses the same itemless-round rule; a first run outside ordinary round membership retains the outside-round suffix. A member with no previous run is still stopped when its team has rounds and all of them are closed.
 
 The task becomes `stopped` through the same path as `agent stop`, and its work stays on its branch. Each stop logs `run_outside_round` at `info` with `task`, `team`, `agent`, `rounds` (comma-separated; `none` when a stopped run, including a pool worker, is in no round of its own) and `when` (`start` or `running`). History schema 48 admits the event and keeps existing log rows. The human receives at most one notice until the task actually runs inside an open round. Notification bookkeeping in `tasks/<task>/outside-round-notice.json` survives daemon restarts and log retention; an absent file on an older installation means no notice has been recorded. Delivery is best effort: the bookkeeping is saved before attempting delivery, so a crash between those steps can lose the notice.
+
+The next item of its team resumes it; `agent stop` does not. When assigned an item, the task resumes to `queued` automatically: the assignment log records a `decision_taken` row with `decision=assign` and `result=resumed: stopped outside every round`. An `agent stop` of a task the harness stopped clears its notice record and keeps the task stopped; it is not given the next item. When the record cannot be removed, the daemon logs a warning, rewrites the record where it lies so that it no longer counts as a claim where it can, and keeps the task stopped in `state.json` (the optional top-level `lasting_stops` list, written only while such a stop exists), so the stop also survives a restart of the daemon when the record cannot be rewritten (a task with no run before its stop, a pending rearm, a read-only file). Any control that moves the task ends it.
 
 Pool workers are checked before dispatch and while running using their requester’s open work, without inheriting the coordinator exception. An outside-round request finishes as failed with a stopped outcome; an active worker is cancelled and settled first. The log and notice identify the worker task. A notice bookkeeping error is reported after stopping the run, so a damaged notice file cannot keep forbidden work running.
 
@@ -1852,10 +1873,13 @@ A test lists every state a round can wait in with its owner and fails when one i
 When a task of the round (a reviewer, a member, a lead or a solo task) is paused because its provider refused its run,
 the line names the agent and the time it returns, in the local time zone, for example `waits for the provider of inv-gemini-argon until 10:07`
 (with the date, `2026-11-27 10:07`, and never an offset, when the return is more than a day away);
-it never says the round waits for an answer of the human unless a question is open; a pause the human asked for with `agent pause`
-still says the human. When the only thing the round waits for is a task you stopped with `agent stop`, the line says
-what you owe, `waits for you to resume task-20261125-161204-67e1 (stopped at 17:12)` (with the date when the stop is more
-than a day away): `agent resume <task>`, not an answer. A task that failed, or a question that is open, is still the human's as before.
+it never says the round waits for an answer of the human unless a question is open. When the only thing the round waits
+for is a task you stopped with `agent stop`, the line says what you owe, `waits for you to resume
+task-20261125-161204-67e1 (stopped at 17:12)` (with the date when the stop is more than a day away): `agent resume <task>`,
+not an answer. A task you paused with `agent pause` (the task itself or its team) is told the same way, `waits for you to
+unpause task-20261125-161204-67e1 (paused at 13:22)`: `agent unpause <task>`; the daemon reads your pauses back from the
+history when it starts, so the line stays the same after a restart. A task that failed, a task the harness paused, or a
+question that is open, is still the human's as before.
 
 When another pull request of the same team already contains an item's deliverable (code, documents, images or
 anything else), the coordinator can report it instead of creating an empty pull request. It writes the standalone
@@ -2473,11 +2497,15 @@ new member is an ordinary team for an older `agentbus`, which rejects only the `
 ```sh
 make gate        # the gate of a change: the Rust workspace's fmt, clippy, tests and docs, with short output
 make gate-full   # the gate plus the lints and the tests of agentbus (Go): for a change of agentbus/ or tools/
-make tools       # installs the pinned linters (golangci-lint, staticcheck, shellcheck) into ~/.local/bin
+make tools       # installs the pinned linters (golangci-lint, staticcheck, shellcheck) into ~/.local/bin and cargo-nextest into ~/.cargo/bin
 ```
 
 The tests need no network and no accounts: they run the daemon against a temporary `AGENTS_HOME` with fake CLIs and a
-fake GitHub (`crates/*/tests/`), and build `agentbus` from its source. One test run at a time on the machine
+fake GitHub (`crates/*/tests/`), and build `agentbus` from its source. The gate builds `agentbus` once, runs the tests of
+the whole workspace in one pool with [cargo-nextest](https://nexte.st) (one process per test; `make tools` installs
+it, `.config/nextest.toml` configures it) and runs the doctests with `cargo test --doc`; the tests that need a bus use
+the one named in `AGENTBUS_UNDER_TEST` and build their own when it is not set. A single crate's tests (`make test-one`)
+still use `cargo test`. One test run at a time on the machine
 (`tools/test-lock.sh`); `GATE_WAIT=1 make gate` waits in line. In the worktree of a task, run the gate as
 `agent gate`, which records its result.
 

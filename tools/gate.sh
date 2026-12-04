@@ -30,8 +30,9 @@ excerpt() {
       { grep -E '^[^[:space:]].*:[0-9]+(:[0-9]+)?: |^[0-9]+ issues?|undocumented declarations' "$2" || (($? == 1)); } ;;
     lint-shell) # where (file and line) and what (the SC code and message); bash -n syntax errors
       { grep -E '^In .* line [0-9]+:|^[[:space:]]*\^-- SC[0-9]+|: line [0-9]+: ' "$2" || (($? == 1)); } ;;
-    rust) # compiler and clippy diagnostics with their location, rustfmt diffs, failed tests and panics, the summary
-      { grep -E '^(error|warning)(\[[A-Z][0-9]+\])?: |^[[:space:]]*--> |^Diff in |^test .* FAILED$|^---- .* ----$|panicked at |^test result: FAILED' "$2" || (($? == 1)); } ;;
+    rust) # compiler and clippy diagnostics with their location, rustfmt diffs, failed tests and panics, the summary;
+          # of cargo-nextest: the FAIL/TIMEOUT/SIGSEGV/SIGABRT line of a test, the header of its output, the summary
+      { grep -E '^(error|warning)(\[[A-Z][0-9]+\])?: |^[[:space:]]*--> |^Diff in |^test .* FAILED$|^---- .* ----$|panicked at |^test result: FAILED|^[[:space:]]*(FAIL|TIMEOUT|SIGSEGV|SIGABRT) \[|^--- (STDOUT|STDERR): |^[[:space:]]*Summary \[' "$2" || (($? == 1)); } ;;
     *) tail -n "$MAX_LINES" "$2" ;;
   esac | sed -n "1,${MAX_LINES}p" | sed 's/^/  /'   # sed reads to the end: no SIGPIPE for the writer
 }

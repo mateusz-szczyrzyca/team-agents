@@ -696,7 +696,7 @@ impl Owner {
         let slug =
             RepoSlug::from_remote_url(&origin).map_err(|error| internal("the origin of the repository", &error))?;
         let github = pulls
-            .client(slug)
+            .client(slug, &self.shutdown)
             .map_err(|error| internal("cannot make the GitHub client", &error))?;
         for branch in &plan.branches {
             let Some(pr) = github
@@ -787,7 +787,7 @@ impl Owner {
         self.outbox.retain(|outbound| outbound.team != *team);
         let gone = |task: &TaskId| tasks.contains(task);
         self.wakes.retain(|task, _| !gone(task));
-        self.human_pauses.retain(|task| !gone(task));
+        self.human_pauses.retain(|task, _| !gone(task));
         self.hangs.retain(|task, _| !gone(task));
         self.reasons.retain(|task, _| !gone(task));
         self.leads_being_told.retain(|task| !gone(task));
@@ -805,6 +805,8 @@ impl Owner {
         self.gate_stops.retain(|task, _| !gone(task));
         self.task_plans.retain(|task, _| !gone(task));
         self.deferred_targets.retain(|task, _| !gone(task));
+        self.deferred_rounds.retain(|task, _| !gone(task));
+        self.done_exempt.retain(|task| !gone(task));
         self.solo_splits.forget_tasks(tasks);
         self.checkpoints.plan_told.forget_tasks(tasks);
     }

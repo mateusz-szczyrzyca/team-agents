@@ -783,6 +783,9 @@ pub enum LogView {
     /// Availability of token accounting.
     #[strum(serialize = "usage")]
     Usage,
+    /// Outside calls (git, agentbus, GitHub) of the round's tasks, oldest first.
+    #[strum(serialize = "calls")]
+    Calls,
     /// Daemon log rows.
     #[strum(serialize = "log")]
     Log,
