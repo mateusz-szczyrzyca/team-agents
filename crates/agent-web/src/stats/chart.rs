@@ -3,7 +3,7 @@ use super::{Error, ROLES};
 use crate::html::{Html, Markup};
 use agent_core::kinds::Role;
 use agent_core::prompt_stats::{DayStats, SectionName, Totals, estimated_tokens};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use time::Date;
 
 /// The unit of one chart; characters and tokens never share an axis.
@@ -37,8 +37,8 @@ pub(super) enum Key {
     Role(Role),
     /// One section, over the runs that hold it.
     Section(SectionName),
-    /// The sections folded into "Other": per day, the sum of their averages.
-    Other(Vec<SectionName>),
+    /// The sections folded into "Other": per day, their characters per run that holds at least one of them.
+    Other(BTreeSet<SectionName>),
 }
 impl Key {
     /// The name shown in the legend, the tooltip and the table.
@@ -104,7 +104,7 @@ pub(super) struct Spec<'a> {
     /// The unit of the y axis.
     pub(super) measure: Measure,
 }
-/// The runs behind a value; "Other" sums sections and has neither.
+/// The runs behind a value; "Other" folds sections of different runs and has no longest of its own.
 #[derive(Debug)]
 struct Detail {
     /// Runs behind the average.
@@ -137,15 +137,12 @@ fn point(stats: Option<&DayStats>, key: &Key, measure: Measure) -> Option<Point>
         Key::Role(role) => measured(stats.role(*role), measure),
         Key::Section(name) => measured(stats.section(name.as_str()), measure),
         Key::Other(names) => {
-            let mut sum: Option<u64> = None;
-            for name in names {
-                let totals = stats.section(name.as_str());
-                if let Some(average) = totals.chars().checked_div(totals.runs()) {
-                    sum = Some(sum.map_or(average, |s| s.saturating_add(average)));
-                }
-            }
+            let chars = stats
+                .section_totals()
+                .filter(|(name, _)| names.contains(*name))
+                .fold(0_u64, |sum, (_, totals)| sum.saturating_add(totals.chars()));
             Some(Point {
-                average: measure.value(sum?),
+                average: measure.value(chars.checked_div(stats.runs_holding_any(names))?),
                 detail: None,
             })
         }
@@ -317,7 +314,7 @@ fn table(h: &mut Html, days: &[Date], stats: &BTreeMap<Date, DayStats>, spec: &S
     for line in series {
         h.raw("<th>").text(&line.key.name()).raw(match line.key {
             Key::Role(_) | Key::Section(_) => " — average / runs / longest</th>",
-            Key::Other(_) => " — sum of the averages</th>",
+            Key::Other(_) => " — average per run holding one of them</th>",
         });
     }
     h.raw("</tr></thead><tbody>");

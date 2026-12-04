@@ -6,7 +6,7 @@ use agent_core::prompt_stats::{DayStats, SectionName};
 use agent_core::state::{InvalidTimestamp, Timestamp};
 use agent_runtime::history::{PromptRow, ReadError, Reader};
 use agent_runtime::store::Home;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use time::{Date, OffsetDateTime, format_description::well_known::Rfc3339};
 mod chart;
@@ -175,18 +175,42 @@ fn ranked_sections(selected: &BTreeMap<Date, DayStats>) -> Vec<SectionName> {
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
     ranked.into_iter().map(|(name, _)| name.clone()).collect()
 }
-/// The largest sections in slots 1–8 and, when there are more, the rest as one "Other" series.
-fn overview_series(ranked: &[SectionName]) -> Vec<Series> {
-    let mut series: Vec<_> = ranked
+/// The eight largest sections of `ranked`, the largest first, and, when there are more, the rest as one "Other" series.
+///
+/// A section keeps the slot of its place among the eight largest of `unfiltered`, the ranking without the role and cli
+/// filters, so that a filter never changes its colour; a section that only the filters lift into the eight takes the
+/// lowest slot that no shown section keeps.
+fn overview_series(ranked: &[SectionName], unfiltered: &[SectionName]) -> Vec<Series> {
+    let shown: Vec<_> = ranked
         .iter()
         .take(OVERVIEW_SECTIONS)
         .enumerate()
-        .map(|(i, name)| Series {
-            colour: Colour::Slot(i.saturating_add(1)),
+        .map(|(rank, name)| {
+            let kept = unfiltered.iter().take(OVERVIEW_SECTIONS).position(|n| n == name);
+            (rank, name, kept)
+        })
+        .collect();
+    let taken: BTreeSet<usize> = shown.iter().filter_map(|(_, _, kept)| *kept).collect();
+    let free = (0..OVERVIEW_SECTIONS).filter(|slot| !taken.contains(slot));
+    let lifted = shown
+        .iter()
+        .filter(|(_, _, kept)| kept.is_none())
+        .zip(free)
+        .map(|((rank, name, _), slot)| (*rank, *name, slot));
+    let mut placed: Vec<_> = shown
+        .iter()
+        .filter_map(|(rank, name, kept)| kept.map(|slot| (*rank, *name, slot)))
+        .chain(lifted)
+        .collect();
+    placed.sort_by_key(|(rank, _, _)| *rank);
+    let mut series: Vec<_> = placed
+        .into_iter()
+        .map(|(_, name, slot)| Series {
+            colour: Colour::Slot(slot.saturating_add(1)),
             key: Key::Section(name.clone()),
         })
         .collect();
-    let rest: Vec<_> = ranked.iter().skip(OVERVIEW_SECTIONS).cloned().collect();
+    let rest: BTreeSet<_> = ranked.iter().skip(OVERVIEW_SECTIONS).cloned().collect();
     if !rest.is_empty() {
         series.push(Series {
             colour: Colour::Other,
@@ -229,6 +253,18 @@ struct Range {
     /// The statistics of the days with runs that match the filters.
     selected: BTreeMap<Date, DayStats>,
 }
+/// The statistics of every role and CLI on `days`: the ranking that gives the overview its colours.
+fn unfiltered(daily: &Daily, days: &[Date]) -> BTreeMap<Date, DayStats> {
+    let everyone = filter::Filters {
+        days: None,
+        role: None,
+        cli: None,
+    };
+    let mut stats = selected(daily, &everyone);
+    stats
+        .retain(|day, _| days.first().is_some_and(|first| day >= first) && days.last().is_some_and(|last| day <= last));
+    stats
+}
 /// The local now, the days of the range and the filtered statistics of those days.
 fn range(daily: &Daily, now: Timestamp, zone: Zone, filters: &filter::Filters) -> Result<Range, Error> {
     let here = local(now, zone)?;
@@ -255,6 +291,7 @@ fn render(daily: &Daily, now: Timestamp, zone: Zone, filters: &filter::Filters) 
 fn render_sections(daily: &Daily, now: Timestamp, zone: Zone, filters: &filter::Filters) -> Result<Markup, Error> {
     let Range { days, selected, .. } = range(daily, now, zone, filters)?;
     let ranked = ranked_sections(&selected);
+    let colours = ranked_sections(&unfiltered(daily, &days));
     let mut h = Html::new();
     pair(
         &mut h,
@@ -262,7 +299,7 @@ fn render_sections(daily: &Daily, now: Timestamp, zone: Zone, filters: &filter::
         &selected,
         "stats-sections",
         Place::Overview,
-        &overview_series(&ranked),
+        &overview_series(&ranked, &colours),
     )?;
     h.raw("<h2>Sections, the largest first</h2><div class=\"stats-cards\">");
     for (i, name) in ranked.iter().take(SECTION_CARDS).enumerate() {
