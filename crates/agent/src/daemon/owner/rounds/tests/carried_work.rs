@@ -173,3 +173,145 @@ async fn a_publication_lists_a_members_equivalent_commit_with_the_leads_item() {
     assert!(pull.body.contains("2.1"), "{}", pull.body);
 }
 
+/// Publishes only the lead's work, then puts the member's equivalent patch into the merged base.
+async fn in_base(done: bool, extra: bool) -> (Rig, TeamId, Vec<TaskId>) {
+    let (rig, team, tasks) = team(if done {
+        "clean-sleep,clean-held-done:Member,sleep"
+    } else {
+        "clean-sleep"
+    })
+    .await;
+    let lead = rig.worktree(&tasks[0]);
+    let member = rig.worktree(&tasks[1]);
+    if !done {
+        rig.status_is(&tasks[1], TaskStatus::Waiting).await;
+    }
+    let member_tip = commit(&member, "member-work.txt");
+    if extra {
+        commit(&member, "unpublished-work.txt");
+    }
+    commit(&lead, "lead-work.txt");
+    looks(&rig).await;
+    read_lead_messages(&rig, &tasks[0]).await;
+    std::fs::write(lead.join(".fake-release-2"), "").unwrap();
+    rig.item_where("1.1", "the lead's first pull request", |phase| {
+        matches!(phase, ItemPhase::InReview { .. })
+    })
+    .await;
+    assert!(matches!(
+        rig.state()
+            .team(&team)
+            .unwrap()
+            .item("2.1".parse().unwrap())
+            .unwrap()
+            .phase(),
+        ItemPhase::InProgress { .. }
+    ));
+    rig.github.merged_by_a_human(1);
+    rig.item_where("1.1", "the lead's merge", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    // A separate clone avoids racing the daemon's fetch on shared remote-tracking refs.
+    let merged = tempfile::tempdir().unwrap();
+    let origin = git(&rig.repo, &["remote", "get-url", "origin"]);
+    git(merged.path(), &["clone", "-q", rig.repo.to_str().unwrap(), "."]);
+    git(merged.path(), &["config", "user.name", "Test Agent"]);
+    git(merged.path(), &["config", "user.email", "agent@example.com"]);
+    git(merged.path(), &["remote", "set-url", "origin", &origin]);
+    git(merged.path(), &["fetch", "-q", "origin", "main"]);
+    git(merged.path(), &["reset", "--hard", "origin/main"]);
+    git(merged.path(), &["cherry-pick", &member_tip]);
+    assert_ne!(git(merged.path(), &["rev-parse", "HEAD"]), member_tip);
+    git(merged.path(), &["push", "-q", "origin", "HEAD:main"]);
+    if done {
+        std::fs::write(member.join(".fake-release-2"), "").unwrap();
+        rig.status_is(&tasks[1], TaskStatus::Waiting).await;
+    }
+    if !done {
+        rig.status_is(&tasks[0], TaskStatus::Waiting).await;
+        let reply = Connection::connect(&rig.home.socket_file())
+            .await
+            .unwrap()
+            .request(
+                Client::Cli,
+                Command::Renew(ControlRequest {
+                    target: Target::Task(tasks[0].clone()),
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    }
+    rig.wait_for("the lead's post-merge run", || lead.join(".fake-prompt-3").exists())
+        .await;
+    looks(&rig).await;
+    read_lead_messages(&rig, &tasks[0]).await;
+    std::fs::write(lead.join(".fake-release-3"), "").unwrap();
+    rig.state_where("the lead's second run to end", |state| {
+        let member = state.find_task(&tasks[0]).unwrap().member;
+        member.runs().len() >= 3 && member.status() != TaskStatus::Running
+    })
+    .await;
+    looks(&rig).await;
+    (rig, team, tasks)
+}
+
+#[tokio::test]
+async fn a_done_members_equivalent_work_in_base_closes_with_the_teams_merged_pr() {
+    let (mut rig, team, tasks) = in_base(true, false).await;
+    let state = rig.state();
+    rig.stop().await.unwrap();
+    let found = state.team(&team).unwrap();
+    let item = found.item("2.1".parse().unwrap()).unwrap();
+    assert!(
+        matches!(item.phase(), ItemPhase::Done { completion: Completion::Merged { pr, .. } } if pr.number.get().get() == 1),
+        "{:?}",
+        item.phase()
+    );
+    let round = found.round_of(item.id()).unwrap();
+    assert_eq!(round.ended(), Some(RoundEnd::Merged));
+    assert_eq!(round.delivered_by().unwrap().number.get().get(), 1);
+    assert_eq!(state.escalations().sent_back(&tasks[0]), 0);
+    assert_eq!(found.find(&tasks[0]).unwrap().1.runs().len(), 3);
+    assert_eq!(rig.github.pulls().len(), 1);
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    assert!(logs.iter().any(|row| row.event() == LogEvent::RoundChanged
+        && row.fields().get("change") == Some(&serde_json::json!("delivered_in_base"))
+        && row.fields().get("item") == Some(&serde_json::json!("2.1"))
+        && row.fields().get("pr") == Some(&serde_json::json!(1))));
+}
+
+#[tokio::test]
+async fn a_sleeping_members_equivalent_work_in_base_stays_open_without_send_backs() {
+    let (mut rig, team, tasks) = in_base(false, false).await;
+    let state = rig.state();
+    rig.stop().await.unwrap();
+    let found = state.team(&team).unwrap();
+    let round = found.round_of("2.1".parse().unwrap()).unwrap();
+    assert!(round.is_open());
+    assert_eq!(round.delivered_by(), None);
+    assert!(matches!(
+        found.item("2.1".parse().unwrap()).unwrap().phase(),
+        ItemPhase::InProgress { .. }
+    ));
+    assert_eq!(state.escalations().sent_back(&tasks[0]), 0);
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    assert!(logs.iter().any(|row| row.event() == LogEvent::ChecksDecided
+        && row.fields().get("outcome") == Some(&serde_json::json!("waits_for_member"))));
+}
+
+#[tokio::test]
+async fn a_done_member_with_one_own_commit_is_not_closed_as_in_base() {
+    let (mut rig, team, _) = in_base(true, true).await;
+    let state = rig.state();
+    rig.stop().await.unwrap();
+    let found = state.team(&team).unwrap();
+    let round = found.round_of("2.1".parse().unwrap()).unwrap();
+    assert!(round.is_open());
+    assert_eq!(round.delivered_by(), None);
+    assert!(matches!(
+        found.item("2.1".parse().unwrap()).unwrap().phase(),
+        ItemPhase::InProgress { .. }
+    ));
+}
