@@ -1123,7 +1123,12 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
             input: local_zone,
             output: zone,
         };
-        args.rows.print_calls(&home.history_file(), args.json, zones, out)?;
+        let format = if args.json {
+            crate::commands::log::rows::CallFormat::Json
+        } else {
+            crate::commands::log::rows::CallFormat::Lines
+        };
+        args.rows.print_calls(&home.history_file(), format, zones, out)?;
         return Ok(());
     }
     let format = if args.json {

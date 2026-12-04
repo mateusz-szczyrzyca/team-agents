@@ -16,7 +16,18 @@ use super::wait::wait_line_in;
 use super::{Format, LogError};
 
 /// How long a follow waits before it reads the history again.
-const FOLLOW_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+/// How long a follow waits before it reads the history again; shared by every follow of `agent log`.
+pub(super) const FOLLOW_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How `agent log --calls` prints each call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallFormat {
+    /// One line a call: time, tool, operation, task, code, outcome, duration and arguments, then the first line of a
+    /// failed call's stderr.
+    Lines,
+    /// The whole row, as one JSON object a line.
+    Json,
+}
 
 /// The newest lines `agent log` prints when `-n` names none.
 const DEFAULT_LINES: u32 = 100;
@@ -108,7 +119,7 @@ impl RowArgs {
     pub(crate) fn print_calls(
         &self,
         path: &Path,
-        json: bool,
+        format: CallFormat,
         zones: LogZones,
         out: &mut impl Write,
     ) -> Result<(), LogError> {
@@ -119,7 +130,12 @@ impl RowArgs {
             until: typed_time(self.until.as_ref(), "--until", zones.input)?,
             window: CallWindow::Newest(self.limit.unwrap_or(DEFAULT_LINES)),
         };
-        super::calls::print(path, &query, self.follow, json, zones.output, out)
+        let follow = if self.follow {
+            super::calls::Follow::Keep
+        } else {
+            super::calls::Follow::Once
+        };
+        super::calls::print(path, &query, follow, format, zones.output, out)
     }
 
     /// Prints a bounded query of the directly opened history.

@@ -1,5 +1,6 @@
 //! Single-subject projections of validated history records.
 use super::calls::write_row;
+use super::rows::CallFormat;
 use super::{Format, LogError};
 use agent_core::history::{EndKind, HistoryEvent, HowKind, Record, RunStart, SequencedRecord};
 use agent_core::ids::{AgentName, RoundId, RunId, TaskId, TeamId};
@@ -197,7 +198,11 @@ fn print_calls(
     }
     rows.sort_by_key(|row| row.id);
     for row in &rows {
-        write_row(row, matches!(format, Format::Json), zone, out)?;
+        let calls_format = match format {
+            Format::Json => CallFormat::Json,
+            Format::Text(_) => CallFormat::Lines,
+        };
+        write_row(row, calls_format, zone, out)?;
     }
     out.flush().map_err(LogError::Output)
 }
