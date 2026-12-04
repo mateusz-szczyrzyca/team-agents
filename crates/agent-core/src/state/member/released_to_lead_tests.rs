@@ -50,6 +50,6 @@ fn a_run_refused_for_naming_a_round_twice_keeps_the_release() {
     let refused = m.begin_run_for(run(1), at(20), None, vec![round.clone(), round]);
 
     assert!(matches!(refused, Err(RunError::RoundTwice { .. })), "{refused:?}");
-    assert!(m.runs().is_empty());
+    assert_eq!(m.runs().len(), 0);
     assert!(m.released_to_lead());
 }
