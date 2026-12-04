@@ -9,10 +9,10 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent-core 0.207.0 · agent-web 0.133.0 — 04.12.2026 — PR #pending
+## agent-core 0.207.0 · agent-web 0.133.0 — 04.12.2026 — PR #570
 
 ### New features
-- [agent-core] [agent-web] The Stats page also charts the sections of the prompts by local day: the eight largest sections of the range with the rest as "Other", and a card with a characters and an estimated-tokens chart for each of the 24 largest sections, for example "The plan of steps". The role and CLI filters apply to them too.
+- [agent-core] [agent-web] The Stats page also charts the sections of the prompts by local day: the eight largest sections of the range, and the rest as "Other" (their characters per run that holds one of them), and a card with a characters and an estimated-tokens chart for each of the 24 largest sections, for example "The plan of steps". The role and CLI filters apply to them too; a section keeps its colour when a filter is set.
 
 ## agent-web 0.132.0 — 03.12.2026 — PR #566
 
