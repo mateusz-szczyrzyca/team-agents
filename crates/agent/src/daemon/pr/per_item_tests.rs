@@ -1,0 +1,422 @@
+//! The publications of a team in the per-item mode: each item is looked at on its own and is published from its holder's
+//! branch, and the integration mode keeps the publications it made before.
+
+use std::num::NonZeroU32;
+
+use agent_core::config::PublicationMode;
+use agent_core::ids::{BranchName, ItemId};
+use agent_core::state::{
+    Crew, ItemPhase, MergeMode, PrNumber, PullRequest, RunEnd, TaskListText, Team, TeamMembers, Timestamp,
+};
+use agent_core::status::{RunOutcome, TaskStatus};
+
+use super::{Joining, Publication, Publish, plan_publications, publisher_of_pr};
+use crate::fixtures::{LIST, at, investigator, member, normal, repo, run, task, team_id};
+
+/// Two features that do not wait for each other, with one item each.
+const PARALLEL: &str = "\
+Build the things.
+
+1. First
+[ ] 1.1 One
+    Do one.
+
+2. Second
+[ ] 2.1 Two
+    Do two.
+";
+
+/// A team on `list` led by the coordinator `inv-opus` (task 1) with the members `claude-1` (task 2) and `claude-2`
+/// (task 3), in the publication mode `mode`.
+fn team_on(list: &str, mode: PublicationMode) -> Team {
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, investigator("inv-opus")),
+        members: vec![member(2, normal("claude-1")), member(3, normal("claude-2"))],
+        workers: vec![],
+    })
+    .unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(list.to_owned()).unwrap(),
+        crew,
+    );
+    team.record_publication(mode);
+    team
+}
+
+/// A per-item team on `list`.
+fn per_item(list: &str) -> Team {
+    team_on(list, PublicationMode::PerItem)
+}
+
+/// An integration team on `list`.
+fn integration(list: &str) -> Team {
+    team_on(list, PublicationMode::Integration)
+}
+
+fn item(text: &str) -> ItemId {
+    text.parse().unwrap()
+}
+
+fn branch(text: &str) -> BranchName {
+    text.parse().unwrap()
+}
+
+fn pr(number: u32, head: &str) -> PullRequest {
+    PullRequest {
+        number: PrNumber::new(NonZeroU32::new(number).unwrap()),
+        branch: branch(head),
+        opened_at: at(100),
+    }
+}
+
+fn joining(id: &str, on: &str) -> Joining {
+    Joining {
+        item: item(id),
+        branch: branch(on),
+    }
+}
+
+/// Moves the task `n` through `statuses`.
+fn go(team: &mut Team, n: u32, statuses: &[TaskStatus]) {
+    let (_, mut found) = team.find_mut(&task(n)).unwrap();
+    for status in statuses {
+        found.transition(*status).unwrap();
+    }
+}
+
+/// Gives `id` to `assignee`, on `on`.
+fn start(team: &mut Team, id: &str, assignee: &str, on: &str) {
+    team.item_mut(item(id))
+        .unwrap()
+        .advance(ItemPhase::InProgress {
+            assignee: assignee.parse().unwrap(),
+            branch: branch(on),
+        })
+        .unwrap();
+}
+
+/// Puts `id`, which is in progress, in review on `number`, with its head `head`.
+fn review(team: &mut Team, id: &str, number: u32, head: &str) {
+    team.item_mut(item(id))
+        .unwrap()
+        .advance(ItemPhase::InReview {
+            pr: pr(number, head),
+            reviews: Vec::new(),
+        })
+        .unwrap();
+}
+
+/// Sends `id`, which is in review with a request for changes, to `assignee` on `on`.
+fn fix(team: &mut Team, id: &str, assignee: &str, on: &str, number: u32, head: &str) {
+    use agent_core::state::{Review, ReviewOutcome};
+    use agent_core::status::ReviewVerdict;
+    let mut found = team.item_mut(item(id)).unwrap();
+    let asked = ["inv-codex", "inv-gemini"]
+        .iter()
+        .zip([20, 21])
+        .map(|(who, n)| Review {
+            reviewer: who.parse().unwrap(),
+            task: task(n),
+            requested_at: at(101),
+            outcome: ReviewOutcome::Pending,
+        })
+        .collect();
+    found.ask_reviews(asked).unwrap();
+    found
+        .submit_review(&task(20), ReviewVerdict::RequestChanges, at(102))
+        .unwrap();
+    found
+        .advance(ItemPhase::Fixing {
+            assignee: assignee.parse().unwrap(),
+            branch: branch(on),
+            pr: pr(number, head),
+        })
+        .unwrap();
+}
+
+/// Task `n` ran from `began` on, ended with `STATUS: DONE`, and waits.
+fn reports_done(team: &mut Team, n: u32, began: Timestamp) {
+    let (_, mut found) = team.find_mut(&task(n)).unwrap();
+    found.transition(TaskStatus::Running).unwrap();
+    found.begin_run(run(n), began, None).unwrap();
+    found
+        .end_run(
+            at(300),
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    found.transition(TaskStatus::Waiting).unwrap();
+}
+
+/// Task `n` waits, its last run ended without a report.
+fn waits(team: &mut Team, n: u32) {
+    go(team, n, &[TaskStatus::Running, TaskStatus::Waiting]);
+}
+
+#[test]
+fn each_finished_item_opens_its_own_pull_request_while_the_coordinator_still_works() {
+    let mut team = per_item(PARALLEL);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    start(&mut team, "2.1", "claude-2", "agents/claude-2/task-3-2.1");
+    reports_done(&mut team, 2, at(10));
+    reports_done(&mut team, 3, at(10));
+    go(&mut team, 1, &[TaskStatus::Running]);
+
+    let plan = plan_publications(&team).unwrap();
+
+    assert_eq!(
+        plan,
+        [
+            Publication {
+                head_branch: branch("agents/claude-1/task-2-1.1"),
+                publisher: task(2),
+                publish: Publish::Open {
+                    items: vec![joining("1.1", "agents/claude-1/task-2-1.1")]
+                },
+            },
+            Publication {
+                head_branch: branch("agents/claude-2/task-3-2.1"),
+                publisher: task(3),
+                publish: Publish::Open {
+                    items: vec![joining("2.1", "agents/claude-2/task-3-2.1")]
+                },
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_member_that_is_still_working_publishes_nothing_for_its_item() {
+    let mut team = per_item(PARALLEL);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    start(&mut team, "2.1", "claude-2", "agents/claude-2/task-3-2.1");
+    go(&mut team, 2, &[TaskStatus::Running]);
+    reports_done(&mut team, 3, at(10));
+
+    let plan = plan_publications(&team).unwrap();
+
+    assert_eq!(
+        plan,
+        [Publication {
+            head_branch: branch("agents/claude-2/task-3-2.1"),
+            publisher: task(3),
+            publish: Publish::Open {
+                items: vec![joining("2.1", "agents/claude-2/task-3-2.1")]
+            },
+        }]
+    );
+}
+
+#[test]
+fn a_member_that_waits_without_a_done_report_publishes_nothing() {
+    let mut team = per_item(PARALLEL);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    waits(&mut team, 2);
+    waits(&mut team, 1);
+
+    assert_eq!(plan_publications(&team).unwrap(), []);
+}
+
+#[test]
+fn an_item_in_review_does_not_hold_back_a_finished_item() {
+    let mut team = per_item(PARALLEL);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    review(&mut team, "1.1", 7, "agents/claude-1/task-2-1.1");
+    start(&mut team, "2.1", "claude-2", "agents/claude-2/task-3-2.1");
+    reports_done(&mut team, 3, at(10));
+
+    let plan = plan_publications(&team).unwrap();
+
+    assert_eq!(
+        plan,
+        [Publication {
+            head_branch: branch("agents/claude-2/task-3-2.1"),
+            publisher: task(3),
+            publish: Publish::Open {
+                items: vec![joining("2.1", "agents/claude-2/task-3-2.1")]
+            },
+        }]
+    );
+}
+
+#[test]
+fn a_fix_pass_that_is_over_updates_its_own_pull_request_and_joins_nothing() {
+    let mut team = per_item(PARALLEL);
+    let head = "agents/claude-1/task-2-1.1";
+    start(&mut team, "1.1", "claude-1", head);
+    review(&mut team, "1.1", 7, head);
+    fix(&mut team, "1.1", "claude-1", head, 7, head);
+    reports_done(&mut team, 2, at(200));
+    start(&mut team, "2.1", "claude-2", "agents/claude-2/task-3-2.1");
+    reports_done(&mut team, 3, at(10));
+
+    let plan = plan_publications(&team).unwrap();
+
+    assert_eq!(
+        plan,
+        [
+            Publication {
+                head_branch: branch(head),
+                publisher: task(2),
+                publish: Publish::Update {
+                    pr: pr(7, head),
+                    fixing: vec![item("1.1")],
+                    joining: Vec::new(),
+                },
+            },
+            Publication {
+                head_branch: branch("agents/claude-2/task-3-2.1"),
+                publisher: task(3),
+                publish: Publish::Open {
+                    items: vec![joining("2.1", "agents/claude-2/task-3-2.1")]
+                },
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_fix_pass_whose_member_is_still_working_publishes_nothing() {
+    let mut team = per_item(LIST);
+    let head = "agents/claude-1/task-2-1.1";
+    start(&mut team, "1.1", "claude-1", head);
+    review(&mut team, "1.1", 7, head);
+    fix(&mut team, "1.1", "claude-1", head, 7, head);
+    go(&mut team, 2, &[TaskStatus::Running]);
+
+    assert_eq!(plan_publications(&team).unwrap(), []);
+}
+
+#[test]
+fn a_split_part_is_published_from_the_branch_of_its_member() {
+    let mut team = per_item(LIST);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-b");
+    reports_done(&mut team, 2, at(10));
+
+    let plan = plan_publications(&team).unwrap();
+
+    assert_eq!(
+        plan,
+        [Publication {
+            head_branch: branch("agents/claude-1/task-2-b"),
+            publisher: task(2),
+            publish: Publish::Open {
+                items: vec![joining("1.1", "agents/claude-1/task-2-b")]
+            },
+        }]
+    );
+}
+
+#[test]
+fn the_publisher_of_a_per_item_pull_request_is_the_task_named_in_its_branch() {
+    let team = per_item(LIST);
+
+    assert_eq!(
+        publisher_of_pr(&team, &pr(7, "agents/claude-1/task-2-1.1")),
+        Some(task(2))
+    );
+    assert_eq!(
+        publisher_of_pr(&team, &pr(7, "agents/claude-1/task-2-b")),
+        Some(task(2))
+    );
+}
+
+#[test]
+fn a_per_item_pull_request_whose_task_is_not_in_the_crew_has_no_publisher() {
+    let team = per_item(LIST);
+
+    assert_eq!(publisher_of_pr(&team, &pr(7, "agents/claude-9/task-9-1.1")), None);
+    assert_eq!(publisher_of_pr(&team, &pr(7, "agents/claude-1/task-20-1.1")), None);
+}
+
+#[test]
+fn an_integration_team_opens_one_pull_request_of_the_coordinators_branch_for_two_finished_members() {
+    let mut team = integration(PARALLEL);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    start(&mut team, "2.1", "claude-2", "agents/claude-2/task-3-2.1");
+    waits(&mut team, 2);
+    waits(&mut team, 3);
+    waits(&mut team, 1);
+
+    let plan = plan_publications(&team).unwrap();
+
+    assert_eq!(
+        plan,
+        [Publication {
+            head_branch: branch(&format!("agents/inv-opus/{}", task(1))),
+            publisher: task(1),
+            publish: Publish::Open {
+                items: vec![
+                    joining("1.1", "agents/claude-1/task-2-1.1"),
+                    joining("2.1", "agents/claude-2/task-3-2.1"),
+                ]
+            },
+        }]
+    );
+}
+
+#[test]
+fn an_integration_team_opens_the_finished_item_on_the_coordinators_branch_while_the_other_is_in_review() {
+    let mut team = integration(PARALLEL);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    review(&mut team, "1.1", 7, "agents/claude-1/task-2-1.1");
+    start(&mut team, "2.1", "claude-2", "agents/claude-2/task-3-2.1");
+    waits(&mut team, 3);
+    waits(&mut team, 1);
+
+    let plan = plan_publications(&team).unwrap();
+
+    assert_eq!(
+        plan,
+        [Publication {
+            head_branch: branch(&format!("agents/inv-opus/{}", task(1))),
+            publisher: task(1),
+            publish: Publish::Open {
+                items: vec![joining("2.1", "agents/claude-2/task-3-2.1")]
+            },
+        }]
+    );
+}
+
+#[test]
+fn an_integration_team_updates_the_pull_request_of_a_fix_pass_and_the_finished_item_opens_on_the_coordinators_branch() {
+    let mut team = integration(PARALLEL);
+    let head = "agents/claude-1/task-2-1.1";
+    start(&mut team, "1.1", "claude-1", head);
+    review(&mut team, "1.1", 7, head);
+    fix(&mut team, "1.1", "claude-1", head, 7, head);
+    start(&mut team, "2.1", "claude-2", "agents/claude-2/task-3-2.1");
+    waits(&mut team, 3);
+    waits(&mut team, 2);
+    waits(&mut team, 1);
+
+    let plan = plan_publications(&team).unwrap();
+
+    assert_eq!(
+        plan,
+        [
+            Publication {
+                head_branch: branch(head),
+                publisher: task(1),
+                publish: Publish::Update {
+                    pr: pr(7, head),
+                    fixing: vec![item("1.1")],
+                    joining: Vec::new(),
+                },
+            },
+            Publication {
+                head_branch: branch(&format!("agents/inv-opus/{}", task(1))),
+                publisher: task(1),
+                publish: Publish::Open {
+                    items: vec![joining("2.1", "agents/claude-2/task-3-2.1")]
+                },
+            },
+        ]
+    );
+}

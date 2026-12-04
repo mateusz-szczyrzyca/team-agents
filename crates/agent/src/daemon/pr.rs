@@ -408,6 +408,8 @@ fn item_section(texts: &AutopilotPrompts, item: &Item) -> Result<String, PullTex
 }
 
 #[cfg(test)]
+mod per_item_tests;
+#[cfg(test)]
 mod tests;
 
 pub(super) mod description;
