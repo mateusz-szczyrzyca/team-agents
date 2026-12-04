@@ -192,6 +192,9 @@ pub(super) struct Collection {
     pub(super) accounts: Vec<agent_core::account_view::AccountView>,
     /// Zone for human-facing timestamps; defaults to UTC.
     pub(super) zone: agent_core::local_time::Zone,
+    /// How many outside calls of the task `calls.jsonl` holds; `None` when the bundle is not for a task, or when the
+    /// calls could not be read.
+    pub(super) outside_calls: Option<usize>,
     /// Relative artifact paths and their unredacted bytes; never logged.
     artifacts: Vec<(PathBuf, Vec<u8>)>,
     /// Secret patterns applied before truncating or encoding structured observations.
@@ -313,6 +316,7 @@ impl Collection {
             checkout: None,
             git_notice: None,
             accounts: Vec::new(),
+            outside_calls: None,
             zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
             artifacts: vec![],
             copied_bytes: 0,
@@ -800,6 +804,26 @@ impl Collection {
             }),
         }
         Ok(())
+    }
+
+    /// Adds `calls.jsonl`: the newest outside calls of `task`, one JSON object a line, and their number for the facts
+    /// of the bundle. A history that cannot be read is an unreadable part of the bundle; the rest is still collected.
+    pub(super) async fn calls(&mut self, home: &Home, task: &TaskId) {
+        let path = home.history_file();
+        let wanted = task.clone();
+        match tokio::task::spawn_blocking(move || read_newest_calls(&path, &wanted)).await {
+            Ok(Ok(rows)) => {
+                let mut text = String::new();
+                for row in &rows {
+                    text.push_str(&row.to_json().to_string());
+                    text.push('\n');
+                }
+                self.outside_calls = Some(rows.len());
+                self.add("calls.jsonl", text.into_bytes());
+            }
+            Ok(Err(error)) => self.failed("outside calls", error_chain(&error)),
+            Err(source) => self.failed("outside calls", format!("the read stopped: {source}")),
+        }
     }
 
     fn enrich_last_run_details(&mut self, records: &[agent_core::history::SequencedRecord], team: &Team) {
@@ -1635,6 +1659,30 @@ async fn read_git_from_checkout(
         },
         untracked_artifact: None,
         unreadable: vec![],
+    })
+}
+
+/// How many of a task's newest outside calls the bundle keeps in `calls.jsonl`.
+pub(super) const CALLS_KEPT: u32 = 500;
+
+/// Reads the newest outside calls of `task` from the history at `path`. A history that does not exist yet has none.
+///
+/// # Errors
+/// [`crate::history::ReadError`] when the history exists but cannot be read.
+fn read_newest_calls(
+    path: &Path,
+    task: &TaskId,
+) -> Result<Vec<crate::history::CallRow>, crate::history::ReadError> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let reader = crate::history::Reader::open(path)?;
+    reader.outside_calls(&crate::history::CallQuery {
+        task: Some(task.clone()),
+        run: None,
+        since: None,
+        until: None,
+        window: crate::history::CallWindow::Newest(CALLS_KEPT),
     })
 }
 

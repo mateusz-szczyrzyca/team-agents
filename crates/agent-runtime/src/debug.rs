@@ -310,6 +310,9 @@ async fn execute_debug_internal(
     observe_bus(&mut collection, home, team).await;
     observe_notifications(&mut collection, home, team).await;
     observe_config(&mut collection, home, &secrets).await;
+    if let DebugTarget::Task(task) = &args.target {
+        collection.calls(home, task).await;
+    }
     observe_machine(&mut collection, home, procfs, temp_dir).await;
     let findings = assess(&collection.assessment);
     collection.summary.anomalies = findings
@@ -329,9 +332,15 @@ async fn execute_debug_internal(
             reason: part.reason.clone(),
         })
         .collect();
+    let calls_fact = collection.outside_calls.map_or_else(String::new, |count| {
+        format!(
+            "Outside calls of the task: {count} (calls.jsonl, the newest {})\n",
+            collect::CALLS_KEPT
+        )
+    });
     collection.add(
         "facts.txt",
-        format!("{:#?}\n{findings:#?}", collection.assessment).into_bytes(),
+        format!("{calls_fact}{:#?}\n{findings:#?}", collection.assessment).into_bytes(),
     );
     let summary = compact_summary_with(
         &collection.summary,
