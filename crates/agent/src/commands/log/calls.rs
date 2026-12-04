@@ -6,7 +6,7 @@ use std::path::Path;
 
 use agent_core::ids::TaskId;
 use agent_core::local_time::Zone;
-use agent_runtime::history::{CallQuery, CallRow, CallWindow, Reader};
+use agent_runtime::history::{CallQuery, CallRow, CallWindow, Outcome, Reader};
 
 use super::LogError;
 use super::rows::{CallFormat, FOLLOW_PAUSE};
@@ -119,7 +119,7 @@ pub(super) fn write_row(row: &CallRow, format: CallFormat, zone: Zone, out: &mut
         return writeln!(out, "{}", row.to_json()).map_err(LogError::Output);
     }
     writeln!(out, "{}", line_of(row, zone)).map_err(LogError::Output)?;
-    if row.outcome != "ok" {
+    if row.outcome != Outcome::Ok {
         // A failed call has a stderr line worth reading; an empty one is printed as an empty indented line.
         let first = row.stderr.lines().next().unwrap_or_default();
         writeln!(out, "    {first}").map_err(LogError::Output)?;

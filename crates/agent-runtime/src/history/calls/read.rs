@@ -3,6 +3,7 @@
 use agent_core::ids::{RunId, TaskId, TeamId};
 use agent_core::state::Timestamp;
 
+use super::super::calls::{Outcome, Tool};
 use super::super::codec::{time_key, time_key_sql};
 use super::super::error::ReadError;
 use super::super::reader::Row_;
@@ -50,7 +51,7 @@ pub struct CallRow {
     /// When the call ended.
     pub at: Timestamp,
     /// The tool that was run: `git`, `agentbus` or `github`.
-    pub tool: String,
+    pub tool: Tool,
     /// The operation label of the call, as the daemon names it in its logs.
     pub operation: String,
     /// The arguments of the call; for `github`, the method and the path with its query.
@@ -68,7 +69,7 @@ pub struct CallRow {
     /// The exit code or HTTP status; `None` for a signal or a call that got no answer.
     pub code: Option<i64>,
     /// `ok`, `failed` or `error`.
-    pub outcome: String,
+    pub outcome: Outcome,
     /// The first bytes of the standard output (or the response body), lossy UTF-8.
     pub stdout: String,
     /// The full length of the output in bytes, before the cut.
@@ -87,7 +88,7 @@ impl CallRow {
         serde_json::json!({
             "id": self.id,
             "at": self.at.to_string(),
-            "tool": self.tool,
+            "tool": self.tool.as_str(),
             "operation": self.operation,
             "args": self.args,
             "dir": self.dir,
@@ -96,7 +97,7 @@ impl CallRow {
             "run": self.run,
             "duration_ms": self.duration_ms,
             "code": self.code,
-            "outcome": self.outcome,
+            "outcome": self.outcome.as_str(),
             "stdout": self.stdout,
             "stdout_bytes": self.stdout_bytes,
             "stderr": self.stderr,
@@ -223,7 +224,7 @@ fn parse_row(raw: RawRow) -> Result<CallRow, ReadError> {
     Ok(CallRow {
         id: raw.id,
         at: here.value("at", raw.at.parse::<Timestamp>())?,
-        tool: raw.tool,
+        tool: here.value("tool", raw.tool.parse::<Tool>())?,
         operation: raw.operation,
         args: here.value("args", serde_json::from_str(&raw.args))?,
         dir: raw.dir,
@@ -232,7 +233,7 @@ fn parse_row(raw: RawRow) -> Result<CallRow, ReadError> {
         run: raw.run.map(|text| here.value("run", text.parse())).transpose()?,
         duration_ms: raw.duration_ms,
         code: raw.code,
-        outcome: raw.outcome,
+        outcome: here.value("outcome", raw.outcome.parse::<Outcome>())?,
         stdout: raw.stdout,
         stdout_bytes: raw.stdout_bytes,
         stderr: raw.stderr,

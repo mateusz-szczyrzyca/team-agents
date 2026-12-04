@@ -23,7 +23,7 @@ pub mod schema;
 mod usage;
 mod write;
 
-pub use calls::{CallQuery, CallRecord, CallRow, CallWindow, CallWriteError};
+pub use calls::{CallQuery, CallRecord, CallRow, CallWindow, CallWriteError, Outcome, Tool};
 pub use db::{HistoryDb, Store};
 pub use error::{CloseError, OpenError, ReadError, RecordKind, StartError, ValueProblem, WriteError, WriteKind};
 pub use exits::RunExitRecord;

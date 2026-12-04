@@ -1,7 +1,9 @@
 //! Independent outside-call events and their SQLite rows; payloads never enter daemon logs.
 use crate::process::{CaptureError, Captured, ExitReport, PartialOutput, Stream};
+use agent_core::kinds::UnknownKeyword;
 use agent_core::state::Timestamp;
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 use std::{fmt, time::Duration};
 use tracing::{Level, Metadata};
 
@@ -25,9 +27,9 @@ static METADATA: Metadata<'static> = Metadata::new(
     tracing::metadata::Kind::EVENT,
 );
 /// The tool whose process was captured.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Tool {
+pub enum Tool {
     /// A git command.
     Git,
     /// A bus subcommand, never the run's MCP server.
@@ -37,7 +39,7 @@ pub(crate) enum Tool {
 }
 impl Tool {
     /// Stable database spelling.
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Git => "git",
             Self::Agentbus => "agentbus",
@@ -45,10 +47,35 @@ impl Tool {
         }
     }
 }
+
+impl fmt::Display for Tool {
+    /// The database spelling: `git`, `agentbus` or `github`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Tool {
+    type Err = UnknownKeyword;
+
+    /// Parses the stored spelling of a tool; any other text is an [`UnknownKeyword`].
+    fn from_str(text: &str) -> Result<Self, UnknownKeyword> {
+        match text {
+            "git" => Ok(Self::Git),
+            "agentbus" => Ok(Self::Agentbus),
+            "github" => Ok(Self::Github),
+            other => Err(UnknownKeyword {
+                what: "outside call tool",
+                value: other.to_owned(),
+                expected: &["git", "agentbus", "github"],
+            }),
+        }
+    }
+}
 /// Whether an answer arrived and indicated success.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Outcome {
+pub enum Outcome {
     /// Exit zero or a successful HTTP response.
     Ok,
     /// A completed process or request failed.
@@ -58,11 +85,36 @@ enum Outcome {
 }
 impl Outcome {
     /// Stable database spelling.
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Ok => "ok",
             Self::Failed => "failed",
             Self::Error => "error",
+        }
+    }
+}
+
+impl fmt::Display for Outcome {
+    /// The database spelling: `ok`, `failed` or `error`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Outcome {
+    type Err = UnknownKeyword;
+
+    /// Parses the stored spelling of an outcome; any other text is an [`UnknownKeyword`].
+    fn from_str(text: &str) -> Result<Self, UnknownKeyword> {
+        match text {
+            "ok" => Ok(Self::Ok),
+            "failed" => Ok(Self::Failed),
+            "error" => Ok(Self::Error),
+            other => Err(UnknownKeyword {
+                what: "outside call outcome",
+                value: other.to_owned(),
+                expected: &["ok", "failed", "error"],
+            }),
         }
     }
 }
