@@ -205,7 +205,8 @@ hooks, and the hooks path of an outer run (a `cargo test` started by an agent) i
 - Set spending limits at the providers and watch the usage `agent log` records for each run (context, output, cost).
 - Logs and the files of a task can contain secrets printed by commands: restrict who can read them.
 - `agent stop <team>` stops a team; stopping the daemon (`systemctl --user stop agent-daemon`) ends every run at
-  once, and nothing starts until it runs again.
+  once, and nothing starts until it runs again. Once the daemon is told to stop, it makes no GitHub call and retries
+  none: a step that was waiting for GitHub is tried again after the next start.
 - After an incident: stop everything, revoke the agents' keys and tokens (GitHub, providers, SSH), check the
   transcripts and the git history of the affected repositories, and rebuild the host if in doubt.
 
