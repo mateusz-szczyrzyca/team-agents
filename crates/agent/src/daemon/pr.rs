@@ -7,7 +7,7 @@
 //! (`owner/rounds.rs`).
 
 use agent_core::config::RepoName;
-use agent_core::ids::{BranchName, InvalidBranchName, InvalidName, ItemId};
+use agent_core::ids::{BranchName, InvalidBranchName, InvalidName, ItemId, TaskId};
 use agent_core::kinds::Role;
 use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
 use agent_core::state::{GateRecord, ItemPhase, Member, PullRequest, RunEnd, RunState, Team};
@@ -53,6 +53,8 @@ pub(super) enum Publish {
 pub(super) struct Publication {
     /// The branch the pull request is made of.
     pub(super) head_branch: BranchName,
+    /// The task whose worktree has the head branch out, whose gate record publishes it and who is sent back.
+    pub(super) publisher: TaskId,
     /// What is done to the pull request.
     pub(super) publish: Publish,
 }
@@ -177,24 +179,31 @@ pub(super) fn plan_publications(team: &Team) -> Result<Vec<Publication>, PlanErr
                     },
                     (None, Some(_) | None) => branch.clone(),
                 };
-                with_group(&mut groups, &head, |group| {
+                with_group(&mut groups, &head, lead.task(), |group| {
                     group.joining.push(Joining {
                         item: progress.id(),
                         branch: branch.clone(),
                     });
                 });
             }
-            ItemPhase::Fixing { pr, .. } => with_group(&mut groups, &pr.branch, |group| {
+            ItemPhase::Fixing { pr, .. } => with_group(&mut groups, &pr.branch, lead.task(), |group| {
                 group.fixing.push(progress.id());
                 group.pr.get_or_insert_with(|| pr.clone());
             }),
             ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } => {
-                with_group(&mut groups, &pr.branch, |group| group.occupied = true);
+                with_group(&mut groups, &pr.branch, lead.task(), |group| group.occupied = true);
             }
             ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Done { .. } => {}
         }
     }
     Ok(groups.into_iter().filter_map(Group::publication).collect())
+}
+
+/// The task whose worktree publishes `pr` in `team`, if the team has one.
+///
+/// In integration mode every pull request is published from the lead's worktree.
+pub(super) fn publisher_of_pr(team: &Team, _pr: &PullRequest) -> Option<TaskId> {
+    team.crew().roster().first().map(|(_, lead)| lead.task().clone())
 }
 
 /// Whether an observed closed claim requires independent publication of this item's replacement round.
@@ -208,6 +217,8 @@ pub(super) fn returned_delivery(team: &Team, item: ItemId) -> bool {
 struct Group {
     /// The branch.
     head: BranchName,
+    /// The task that publishes the branch.
+    publisher: TaskId,
     /// Whether an item of it is in review or approved: its pull request is open and not being fixed.
     occupied: bool,
     /// The items of its pull request that are being fixed.
@@ -232,19 +243,21 @@ impl Group {
         };
         Some(Publication {
             head_branch: self.head,
+            publisher: self.publisher,
             publish,
         })
     }
 }
 
 /// Changes the group of `head` in `groups` with `change`; the group is made first when there is none.
-fn with_group(groups: &mut Vec<Group>, head: &BranchName, change: impl FnOnce(&mut Group)) {
+fn with_group(groups: &mut Vec<Group>, head: &BranchName, publisher: &TaskId, change: impl FnOnce(&mut Group)) {
     if let Some(group) = groups.iter_mut().find(|group| group.head == *head) {
         change(group);
         return;
     }
     let mut group = Group {
         head: head.clone(),
+        publisher: publisher.clone(),
         occupied: false,
         fixing: Vec::new(),
         pr: None,

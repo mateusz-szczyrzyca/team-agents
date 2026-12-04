@@ -823,7 +823,9 @@ pub(super) struct Owner {
     /// The clients of GitHub, by repository.
     github: HashMap<agent_core::config::RepoName, agent_runtime::github::GitHub>,
     /// What the autopilot remembers between two looks.
-    watch: rounds::PullWatch,
+    ///
+    /// Boxed, as the pool and shift bookkeeping, to keep owner lifecycle futures compact.
+    watch: Box<rounds::PullWatch>,
     /// The git results that depend only on commits, computed once per commit while the daemon runs; empty after a
     /// restart.
     git_memo: git_memo::GitMemo,
@@ -984,7 +986,7 @@ impl Owner {
             gate: None,
             pulls: None,
             github: HashMap::new(),
-            watch: rounds::PullWatch::default(),
+            watch: Box::default(),
             git_memo: git_memo::GitMemo::default(),
             history: History::disabled(),
             shutdown,

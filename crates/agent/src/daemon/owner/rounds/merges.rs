@@ -20,6 +20,7 @@ use agent_runtime::process::error_chain;
 
 use super::super::teams::{Look, Outbound};
 use crate::daemon::merge::items_of;
+use crate::daemon::pr::publisher_of_pr;
 use crate::daemon::team::{BusJob, notice_for};
 
 use super::super::{Owner, OwnerError};
@@ -89,6 +90,19 @@ pub(super) enum Merge {
 }
 
 impl Owner {
+    /// The publisher [`Lead`] view for `pr` of `team_id`, falling back to the lead when no publisher is resolved.
+    fn pr_publisher(&self, team_id: &TeamId, pr: &PullRequest) -> Result<Lead, OwnerError> {
+        let team = self
+            .parts
+            .state
+            .team(team_id)
+            .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
+        let Some(task) = publisher_of_pr(team, pr) else {
+            return self.lead_of(team_id);
+        };
+        self.publisher_of(team_id, &task)
+    }
+
     /// Merges the pull requests of `team_id` that both reviewers approved, and completes the items of those that are
     /// merged.
     pub(super) async fn merge_approved(
@@ -101,11 +115,11 @@ impl Owner {
         if approved.is_empty() {
             return Ok(());
         }
-        let lead = self.lead_of(team_id)?;
         for (pr, items) in approved {
             if self.in_merge_conflict(team_id, &items) {
                 continue;
             }
+            let publisher = self.pr_publisher(team_id, &pr)?;
             let fixing = self
                 .parts
                 .state
@@ -115,7 +129,7 @@ impl Owner {
                 .cloned();
             if let Some(item) = fixing {
                 let place = self.place_of(team_id, &items);
-                let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent);
+                let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent);
                 let Some(head) = self
                     .head_of(&place, team_id, WaitingStep::ReadMergeHead, Some(pr.number), git)
                     .await?
@@ -138,7 +152,7 @@ impl Owner {
             let site = Site {
                 pulls,
                 team: team_id,
-                lead: &lead,
+                lead: &publisher,
             };
             match self.try_merge(site, &pr, now).await {
                 Ok(Merge::Merged { commit, url }) => {
@@ -730,7 +744,8 @@ impl Owner {
             values,
             now,
         );
-        self.fetch_base(site.lead).await;
+        let publisher = self.pr_publisher(site.team, pr)?;
+        self.fetch_base(&publisher).await;
         // A member that finished on another open round while the lead's pull request was open is told DONE again: its
         // work waited for this merge, and the lead is woken for it. It comes last: a notice that cannot be built must
         // not skip the human's announcement or the fetch of the base.

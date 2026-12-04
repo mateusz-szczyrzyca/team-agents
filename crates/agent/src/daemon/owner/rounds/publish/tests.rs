@@ -419,6 +419,7 @@ async fn a_publication_call_the_stop_ended_counts_no_try_and_asks_nobody() {
 fn opening(head: &str, items: &[&str]) -> Publication {
     Publication {
         head_branch: head.parse().unwrap(),
+        publisher: crate::fixtures::task(1),
         publish: Publish::Open {
             items: items
                 .iter()
@@ -491,6 +492,7 @@ fn fold_by_tip_keeps_the_first_planned_and_lists_an_item_once() {
 fn fold_by_tip_leaves_updates_unread_tips_and_different_tips_alone() {
     let update = Publication {
         head_branch: "agents/lead/task-1".parse().unwrap(),
+        publisher: crate::fixtures::task(1),
         publish: Publish::Update {
             pr: PullRequest {
                 number: agent_core::state::PrNumber::new(n(7)),
@@ -559,4 +561,57 @@ async fn a_plan_without_an_opening_forgets_the_teams_logged_tips() {
 
     assert_eq!(plan, []);
     assert_eq!(owner.logged_tip_folds, HashSet::from([(other, commit('a'))]));
+}
+
+#[tokio::test]
+async fn publisher_of_builds_lead_for_any_crew_member_and_rejects_unknown_team_or_task() {
+    let mut state = crate::fixtures::team_state();
+    let team = crate::fixtures::team_id(0);
+    {
+        let mut found = state.team_mut(&team).unwrap();
+        found
+            .begin_run(
+                &crate::fixtures::task(1),
+                agent_core::state::NewRun {
+                    id: crate::fixtures::run(1),
+                    at: crate::fixtures::at(10),
+                    session: None,
+                    rounds: Vec::new(),
+                },
+            )
+            .unwrap();
+        let (_, mut lead) = found.find_mut(&crate::fixtures::task(1)).unwrap();
+        lead.end_run(
+            crate::fixtures::at(20),
+            agent_core::state::RunEnd::Reported {
+                outcome: agent_core::status::RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    }
+    let (_daemon, owner, _sinks, _pulls) = owner_of(&state).await;
+
+    let lead = owner.publisher_of(&team, &crate::fixtures::task(1)).unwrap();
+    assert_eq!(lead.repo, crate::fixtures::repo());
+    assert_eq!(lead.task, crate::fixtures::task(1));
+    assert_eq!(lead.agent.as_str(), "inv-opus");
+    assert!(lead.done);
+
+    let member = owner.publisher_of(&team, &crate::fixtures::task(2)).unwrap();
+    assert_eq!(member.repo, crate::fixtures::repo());
+    assert_eq!(member.task, crate::fixtures::task(2));
+    assert_eq!(member.agent.as_str(), "claude-1");
+    assert!(!member.done);
+
+    let missing_team = crate::fixtures::team_id(9);
+    assert!(matches!(
+        owner.publisher_of(&missing_team, &crate::fixtures::task(1)),
+        Err(OwnerError::LostTeam { team }) if team == missing_team
+    ));
+
+    let missing_task = crate::fixtures::task(9);
+    assert!(matches!(
+        owner.publisher_of(&team, &missing_task),
+        Err(OwnerError::LostTask { task }) if task == missing_task
+    ));
 }

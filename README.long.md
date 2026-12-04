@@ -1845,6 +1845,13 @@ branch is kept (else the first planned) and lists the items of both. A branch wh
 pull request of the team is not published again: its work is already in that pull request. Each such fold is
 logged once as a `publish` decision with "same tip as another branch", and again only after the tip moves.
 
+**Publication mode (`[repos.NAME] publication`).** `"integration"`, the default and the only behaviour so far, publishes
+member work from the coordinator's integration branch as described above. `"per-item"` is for publishing every item of
+a team from its holder's own item branch, as a pull request of its own with nothing else in it. The key is read when a
+team is created, and the team keeps its mode in `state.json`; a team created before the key, or in the default mode, is
+unchanged. The per-item mode is not complete yet: the planning of its pull requests, its dispatch, prompts, checks of the item branch, merge and versions
+come in later changes, so do not set the key before the version that completes it says so.
+
 Before publishing a lead's completed work, the harness fetches the configured base from `origin` and
 compares the item's tip with `origin/<base>`. A branch already contained in that remote base is sent back
 for having no commit of its own, even when the local base branch is stale. When only members' items await

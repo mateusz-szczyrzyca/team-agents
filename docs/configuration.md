@@ -530,6 +530,7 @@ The name is the repository's name as GitHub names it (`team-agents`; letters, di
 | `base_branch` | required | the branch pull requests are made against |
 | `gate` | required | an array — a program and its arguments, never a shell line — that must pass before a pull request is opened; run by `agent gate` in the task's worktree, with the `PATH` of `[binaries] agent_path`, one gate at a time on the machine |
 | `gate_timeout_minutes` | `30` | the gate is stopped, with everything it started, and counts as failed after this long; the time it waits for the gates asked before it does not count, the time it waits in line for the machine's test lock does |
+| `publication` | `"integration"` | how the items of a team are published: `"integration"` (member work goes through the coordinator's integration branch, as now) or `"per-item"` (every item from its holder's own branch, as a pull request of its own). Read when a team is created; a running team keeps its mode. The `"per-item"` mode is not complete yet: do not set it before the version that completes it says so |
 
 A repository the file does not list has no entry (`Config::repo` returns `None`); the commands that need one refuse,
 naming it.
