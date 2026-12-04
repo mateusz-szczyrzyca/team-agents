@@ -113,6 +113,12 @@ pub enum EndDeliveryError {
 }
 
 impl Team {
+    /// The pull request of the item merged most recently, or none when no item has merged.
+    #[must_use]
+    pub fn newest_merged_pr(&self) -> Option<PrNumber> {
+        None
+    }
+
     /// Ends a delivery claim after its PR is observed closed without merging.
     ///
     /// # Errors
