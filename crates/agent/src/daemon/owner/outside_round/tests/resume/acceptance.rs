@@ -268,3 +268,33 @@ async fn a_stop_whose_notice_cannot_be_removed_still_answers() {
         "the stop is answered although its notice stays: {answer:?}"
     );
 }
+
+/// A stop is lasting also when its notice record cannot be removed: the readable record that stays is not taken for the
+/// harness's stop by the look that follows.
+#[tokio::test]
+async fn a_stop_whose_notice_stays_readable_is_not_resumed_by_the_next_look() {
+    use std::os::unix::fs::PermissionsExt;
+    let daemon = Daemon::new(&team_with_open_round_and_pending_item(), None);
+    prepare_b(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.stop_outside_round(&task(3), &[], When::Start).await.unwrap();
+    let directory = daemon.home.task_dir(&task(3));
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let answer = owner
+        .control_request(
+            &agent_core::protocol::Client::Cli,
+            crate::daemon::control::Steer::Stop,
+            &agent_core::protocol::Target::Task(task(3)),
+        )
+        .await;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(answer.is_ok(), "the stop is answered: {answer:?}");
+    assert!(
+        directory.join("outside-round-notice.json").try_exists().unwrap(),
+        "the record stayed, so the test covers a readable record"
+    );
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    assert_eq!(status(&owner, 3), TaskStatus::Stopped);
+}
