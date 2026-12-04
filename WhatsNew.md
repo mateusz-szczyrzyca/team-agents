@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.224.0 · agent-core 0.209.0 · agent-runtime 0.171.0 — 04.12.2026 — PR #577
+## agent 0.225.0 · agent-core 0.209.0 · agent-runtime 0.172.0 — 04.12.2026 — PR #577
 
 ### New features
 - [agent] [agent-runtime] `agent log --calls` prints the git, agentbus and GitHub calls the daemon made, one line each, oldest first, with time, tool, operation, task, code, outcome, duration and arguments; a failed call adds the first line of its stderr. It takes `--task`, `--run`, `--since`, `--until`, `-n`, `-f`, `--utc` and `--json`, and conflicts with `--round`, `--team`, `--show`, `--grep`, `--level`, `--event` and `--reminders`.
