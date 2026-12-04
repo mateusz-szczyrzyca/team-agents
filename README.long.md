@@ -2473,11 +2473,15 @@ new member is an ordinary team for an older `agentbus`, which rejects only the `
 ```sh
 make gate        # the gate of a change: the Rust workspace's fmt, clippy, tests and docs, with short output
 make gate-full   # the gate plus the lints and the tests of agentbus (Go): for a change of agentbus/ or tools/
-make tools       # installs the pinned linters (golangci-lint, staticcheck, shellcheck) into ~/.local/bin
+make tools       # installs the pinned linters (golangci-lint, staticcheck, shellcheck) into ~/.local/bin and cargo-nextest into ~/.cargo/bin
 ```
 
 The tests need no network and no accounts: they run the daemon against a temporary `AGENTS_HOME` with fake CLIs and a
-fake GitHub (`crates/*/tests/`), and build `agentbus` from its source. One test run at a time on the machine
+fake GitHub (`crates/*/tests/`), and build `agentbus` from its source. The gate builds `agentbus` once, runs the tests of
+the whole workspace in one pool with [cargo-nextest](https://nexte.st) (one process per test; `make tools` installs
+it, `.config/nextest.toml` configures it) and runs the doctests with `cargo test --doc`; the tests that need a bus use
+the one named in `AGENTBUS_UNDER_TEST` and build their own when it is not set. A single crate's tests (`make test-one`)
+still use `cargo test`. One test run at a time on the machine
 (`tools/test-lock.sh`); `GATE_WAIT=1 make gate` waits in line. In the worktree of a task, run the gate as
 `agent gate`, which records its result.
 
