@@ -707,6 +707,7 @@ fn told_to_team(refused: &[Subject], issues: &[Issue]) -> Vec<Subject> {
 }
 
 /// A round's facts with the merge base they start from.
+#[derive(Debug)]
 struct RoundOf {
     /// Where the round's branch left the base branch.
     merge_base: CommitId,

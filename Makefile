@@ -1,7 +1,7 @@
 # Developer tasks. The gate of a change: `make gate` (see AGENTS.md).
 #   make gate       the gate: the steps of GATE_STEPS with short output — the Rust workspace's checks (make rust)
 #   make gate-full  every step, the lint and the tests of agentbus (Go) included: for a change of agentbus or the tools
-#   make tools   installs the pinned linters (golangci-lint, staticcheck, shellcheck) into ~/.local/bin
+#   make tools   installs the pinned linters (golangci-lint, staticcheck, shellcheck) into ~/.local/bin and cargo-nextest into ~/.cargo/bin
 #   make lint    every static check and the Rust gate (also the CI entry point); fails when a tool is missing
 #   make test    unit tests: Go (agentbus) and the Rust workspace
 #   make test-one CRATE=<crate> [TEST=<filter>]   the tests of one crate, or one filter, under the test lock
