@@ -541,6 +541,22 @@ async function main() {
             });
         }
         await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+        await check('stats-section-card-hover', async () => {
+            await navigate('/stats?days=all');
+            assert(await evaluate(`document.querySelectorAll('.stats-card').length > 0`), 'expected a section card');
+            const point = await evaluate(`(() => {
+                const dot = document.querySelector('#stats-section-1-characters circle');
+                dot.scrollIntoView({ block: 'center' });
+                const box = dot.getBoundingClientRect();
+                return {x: box.x + box.width / 2, y: box.y + box.height / 2};
+            })()`);
+            await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+            await until(() => evaluate(`!document.querySelector('#stats-section-1-characters .stats-tooltip').hidden`));
+            const text = await evaluate(`document.querySelector('#stats-section-1-characters .stats-tooltip').textContent`);
+            const name = await evaluate(`document.querySelector('#stats-section-1 h3').textContent`);
+            assert(text.includes('2026-11-20') && text.includes(name) && text.includes('longest'), `unexpected tooltip: ${text}`);
+            assert(browserErrors.length === 0, `browser errors: ${browserErrors.join('; ')}`);
+        });
         await check('live-dot-green', async () => {
             await navigate('/');
             await until(() => evaluate(`document.getElementById('live')?.dataset.live === 'on'`), 5000);

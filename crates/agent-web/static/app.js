@@ -111,17 +111,16 @@
 
 // Chart values are server-provided data; hover content is assembled only from text nodes.
 (() => {
-    for (const svg of document.querySelectorAll('svg.stats-plot')) {
+    for (const svg of document.querySelectorAll('svg.stats-plot, svg.stats-section-plot')) {
         const canvas = svg.closest('.stats-canvas');
         const tooltip = canvas.querySelector('.stats-tooltip');
         const crosshair = svg.querySelector('.stats-crosshair');
         const days = svg.dataset.days.split(',');
-        const roles = Array.from(svg.querySelectorAll('g[data-series]'), group => group.dataset.series);
-        const points = new Map();
-        for (const dot of svg.querySelectorAll('circle[data-day]')) {
-            if (!points.has(dot.dataset.day)) points.set(dot.dataset.day, new Map());
-            points.get(dot.dataset.day).set(dot.dataset.role, dot.dataset);
-        }
+        // Values are kept per series group, so two series with the same name cannot mix.
+        const series = Array.from(svg.querySelectorAll('g[data-series]'), group => ({
+            name: group.dataset.series,
+            days: new Map(Array.from(group.querySelectorAll('circle[data-day]'), dot => [dot.dataset.day, dot.dataset])),
+        }));
         svg.addEventListener('pointermove', event => {
             const matrix = svg.getScreenCTM();
             if (!matrix) return; // A detached chart has no screen coordinate system.
@@ -135,8 +134,7 @@
             crosshair.setAttribute('x1', String(x));
             crosshair.setAttribute('x2', String(x));
             crosshair.removeAttribute('hidden');
-            const values = points.get(day) ?? new Map();
-            const entries = roles.map(role => ({ role, data: values.get(role) }));
+            const entries = series.map(({ name, days: values }) => ({ role: name, data: values.get(day) }));
             entries.sort((a, b) => {
                 if (!a.data) return b.data ? 1 : 0;
                 if (!b.data) return -1;
@@ -148,7 +146,9 @@
             tooltip.replaceChildren(title);
             for (const { role, data } of entries) {
                 const line = document.createElement('div');
-                line.textContent = data ? `${role}: ${data.value}; ${data.runs} run${data.runs === '1' ? '' : 's'}; longest ${data.longest}` : `${role}: no runs`;
+                // "Other" sums the averages of several sections and has no runs or longest of its own.
+                const detail = data && data.runs !== undefined ? `; ${data.runs} run${data.runs === '1' ? '' : 's'}; longest ${data.longest}` : '';
+                line.textContent = data ? `${role}: ${data.value}${detail}` : `${role}: no runs`;
                 tooltip.append(line);
             }
             if (!entries.length) tooltip.append(document.createTextNode(' — no runs'));
