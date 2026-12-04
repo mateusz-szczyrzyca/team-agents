@@ -12,6 +12,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use agent_core::config::RepoName;
 use agent_core::state::CommitId;
+use agent_runtime::git::RoundGitFacts;
 
 /// How many entries each map of [`GitMemo`] holds. One entry is kept per open pull request and pair of commits (its base
 /// and its head); a daemon has far fewer open pull requests than this, and an entry of a head that moved on is never
@@ -82,9 +83,20 @@ impl<K: Ord + Clone, V: Clone> Memo<K, V> {
     }
 }
 
+impl<K: Ord + Clone, V: Clone> Default for Memo<K, V> {
+    /// An empty memo of [`MEMO_CAPACITY`] keys.
+    fn default() -> Self {
+        Self::new(MEMO_CAPACITY)
+    }
+}
+
 /// The git results the daemon remembers, one [`Memo`] of at most [`MEMO_CAPACITY`] entries for each kind of result.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct GitMemo {
+    /// The merge base of a head with the base branch, by repository, tip of the base branch and head.
+    pub(crate) merge_bases: Memo<(RepoName, CommitId, CommitId), CommitId>,
+    /// What git says of a round, by repository, merge base and head.
+    pub(crate) round_facts: Memo<(RepoName, CommitId, CommitId), RoundGitFacts>,
     /// The size of a pull request in lines outside tests, by repository, base tip, head and the configured test path
     /// patterns in their order: the patterns change what is counted, so they are part of the key.
     pub(crate) sizes: Memo<(RepoName, CommitId, CommitId, Vec<String>), usize>,
@@ -93,14 +105,4 @@ pub(crate) struct GitMemo {
     pub(crate) origins: Memo<RepoName, String>,
     /// The paths of the files of a commit's tree, by repository and commit.
     pub(crate) trees: Memo<(RepoName, CommitId), HashSet<String>>,
-}
-
-impl Default for GitMemo {
-    fn default() -> Self {
-        Self {
-            sizes: Memo::new(MEMO_CAPACITY),
-            origins: Memo::new(MEMO_CAPACITY),
-            trees: Memo::new(MEMO_CAPACITY),
-        }
-    }
 }

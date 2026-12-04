@@ -716,6 +716,12 @@ nothing. `output` (tokens, at most `context`) is the model's output limit, writt
 configuration; without it opencode is told `0`, which makes it use its fallback of 32000 output tokens instead of
 the model catalogue's, so set it for a model whose output limit is below that. Other CLIs ignore `output`.
 
+**Git results per commit.** The daemon remembers in memory what git says of the commits of a pull request — the merge
+base with the base branch and the round's files, commits and added lines — until it restarts. Looking again at a pull
+request whose head and base branch did not move runs these git commands no more; a new commit of the branch or a moved
+base branch is computed anew. A failed git call is not remembered: the next look tries it again. Each kind of result
+holds at most 256 entries, the oldest dropped first.
+
 ### Agents, workers and busy hand-overs
 
 An agent has one run at a time, over all its teams and solo tasks (`[limits] runs_per_agent`, default `1`; the agents
