@@ -267,10 +267,7 @@ fn plan_per_item(team: &Team, roster: &[(Role, &Member)], lead: &Member) -> Vec<
                     },
                 });
             }
-            ItemPhase::InReview { .. }
-            | ItemPhase::Approved { .. }
-            | ItemPhase::Pending
-            | ItemPhase::Done { .. } => {}
+            ItemPhase::InReview { .. } | ItemPhase::Approved { .. } | ItemPhase::Pending | ItemPhase::Done { .. } => {}
         }
     }
     plan
