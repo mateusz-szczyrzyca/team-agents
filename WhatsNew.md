@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.134.0 — 04.12.2026 — PR #pending
+
+### New features
+- [agent-web] The Stats page charts the input tokens of the first model call as the CLIs reported them: per role and day, the average over the runs that have a value, with how many of the role's runs had one (for example `35000 / 2 of 3 runs`). The role and CLI filters apply to it.
+
 ## agent-core 0.207.0 · agent-web 0.133.0 — 04.12.2026 — PR #570
 
 ### New features

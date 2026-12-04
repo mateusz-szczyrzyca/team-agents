@@ -440,7 +440,14 @@ a day to see those values. Missing days have gaps rather than zero values. The G
 measured on these prompts, one token is about 4.3 characters. Closed days are cached until the dashboard restarts;
 the current day is refreshed at most once every 60 seconds. The page only reads history.
 
-Below the charts per role, the Stats page shows the sections of the prompts: a section starts at a heading of level 1
+Below the charts per role, one chart shows the input tokens of the first model call, as the CLIs reported them
+(`first_context` of a run's usage): per role and day, the average over the runs that have a value. These are measured
+tokens, not the estimate above, and they may include the CLI's own system prompt and tools. Runs without a reported
+value — a CLI that does not report it, a run still going or one that ended without a model call — are left out; the
+table and the hover say how many of the role's runs had a value (`35000 / 2 of 3 runs`). The role and CLI filters
+apply to it as well.
+
+Below it, the Stats page shows the sections of the prompts: a section starts at a heading of level 1
 or 2 (`#` or `##`, outside fenced blocks) and is named by the heading text, cut before ` (` and `: `. A pair of charts
 (characters and estimated tokens) shows the eight largest sections of the range — largest by their characters over
 the range — each with the average characters per run that holds it; the other sections are folded into "Other", drawn
