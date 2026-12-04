@@ -604,6 +604,70 @@ async function main() {
             assert(/^\d{4}-\d{2}-\d{2}/.test(text) && text.includes('no reported value') && !text.includes('no runs'), `unexpected tooltip: ${text}`);
             assert(browserErrors.length === 0, `browser errors: ${browserErrors.join('; ')}`);
         });
+        await check('stats-first-call-hover-with-values', async () => {
+            // An own home, so the usage rows reach no other check: on 2026-11-21 three coordinator runs, two with a
+            // reported value (30,000 and 40,000); on 2026-11-22 one coordinator run without a value.
+            const home = join(directory, 'usage-home');
+            await mkdir(home);
+            const probe = createServer();
+            probe.listen(0, '127.0.0.1');
+            await once(probe, 'listening');
+            const usagePort = probe.address().port;
+            await new Promise((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
+            const usageOrigin = `http://127.0.0.1:${usagePort}`;
+            await writeFile(join(home, 'agents.toml'), `[web]\nlisten = "127.0.0.1:${usagePort}"\n`);
+            await copyFile(resolve('crates/agent-web/tests/fixtures/state-teams.json'), join(home, 'state.json'));
+            const db = new DatabaseSync(join(home, 'history.db'));
+            db.exec((await readFile(resolve('docs/history.schema.sql'), 'utf8')).split('\n').filter(line => !line.startsWith("CREATE TABLE 'history_search_")).join('\n'));
+            const run = db.prepare("INSERT INTO runs (run, team, task, at, agent, tier, cli, model, role, why, prompt, worktree, branch, cut) VALUES (?, ?, 'task-20261111-193001-k3x9', ?, 'ann-claude-1', 'normal', 'claude', null, 'coordinator', 'first_run', 'the prompt', '/tmp/a', 'agents/ann-claude-1/task', '')");
+            const usage = db.prepare('INSERT INTO run_usage (run, first_context) VALUES (?, ?)');
+            const runs = [
+                ['run-20261121-100000-u001', '2026-11-21T10:00:00Z', 30000],
+                ['run-20261121-110000-u002', '2026-11-21T11:00:00Z', 40000],
+                ['run-20261121-120000-u003', '2026-11-21T12:00:00Z', null],
+                ['run-20261122-100000-u004', '2026-11-22T10:00:00Z', null],
+            ];
+            for (const [id, at, tokens] of runs) {
+                run.run(id, fixtureTeams[0], at);
+                if (tokens !== null) usage.run(id, tokens);
+            }
+            db.close();
+            const usageServer = start(join(binary, 'agent-web'), ['serve'], { env: { ...process.env, AGENTS_HOME: home } });
+            await until(async () => {
+                alive(usageServer);
+                try { return (await fetch(usageOrigin, { signal: AbortSignal.timeout(500) })).status === 200; }
+                catch (error) { if (error.cause?.code === 'ECONNREFUSED') return false; throw error; }
+            });
+            await viewport(1280, 800, false);
+            const url = `${usageOrigin}/stats?days=all`;
+            const response = await send('Page.navigate', { url });
+            assert(!response.errorText, response.errorText);
+            await until(() => evaluate(`location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`));
+            // Hovers the day at `index` of the chart's days and returns the tooltip's text.
+            const hover = async index => {
+                const point = await evaluate(`(() => {
+                    const svg = document.querySelector('#stats-first-call-tokens svg');
+                    svg.scrollIntoView({ block: 'center' });
+                    const days = svg.dataset.days.split(',').length;
+                    const point = svg.createSVGPoint();
+                    point.x = days === 1 ? 336 : 52 + ${index} * 568 / (days - 1);
+                    point.y = 120;
+                    const screen = point.matrixTransform(svg.getScreenCTM());
+                    return {x: screen.x, y: screen.y};
+                })()`);
+                await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+                await until(() => evaluate(`!document.querySelector('#stats-first-call-tokens .stats-tooltip').hidden`));
+                return evaluate(`document.querySelector('#stats-first-call-tokens .stats-tooltip').textContent`);
+            };
+            const reported = await hover(0);
+            assert(reported.startsWith('2026-11-21') && reported.includes('coordinator: 35000; 2 of 3 runs'), `unexpected tooltip: ${reported}`);
+            const missing = await hover(1);
+            assert(missing.startsWith('2026-11-22') && missing.includes('coordinator: no reported value'), `unexpected tooltip: ${missing}`);
+            assert(browserErrors.length === 0, `browser errors: ${browserErrors.join('; ')}`);
+            await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+            usageServer.child.kill('SIGTERM');
+            await usageServer.done;
+        });
         await check('live-dot-green', async () => {
             await navigate('/');
             await until(() => evaluate(`document.getElementById('live')?.dataset.live === 'on'`), 5000);
