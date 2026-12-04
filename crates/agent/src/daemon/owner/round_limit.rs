@@ -199,6 +199,16 @@ impl Owner {
         }
     }
 
+    /// Makes the round of `task` exempt from `[limits] round_minutes` when its newest ended run reported DONE with a
+    /// gate that passed at the worktree's tip, until the run that follows ends: called in [`Owner::start`] before the
+    /// run is recorded, so that a message that wakes a member that waits for its lead does not fail it. `rounds` are the
+    /// rounds the run works for; the first of them is the one a decision names. Non-exempt tasks leave the set.
+    // RED: stub — a task is never exempt yet.
+    pub(super) async fn time_done_run(&mut self, task: &TaskId, rounds: &[RoundId]) {
+        self.done_exempt.remove(task);
+        let _ = rounds;
+    }
+
     /// Ends the run `cut` was made for and hands its task over under `[replacement]`, as a task whose runs went bad with
     /// [`Trouble::RoundOverdue`]: to another agent, which is briefed in a new session; to the lead, which is given the
     /// work; or to nobody, and the task fails with a notice to the human. The run ended as a stop, which no retry, turn

@@ -1,11 +1,20 @@
 //! Which round the time limit of a task's run applies to, read from the state.
 
+use std::path::Path;
+use std::process::Command as Process;
+use std::str::FromStr;
+
 use agent_core::decide::round_limit::RunMark;
+use agent_core::config::AbsolutePath;
 use agent_core::ids::{ItemId, RoundId};
-use agent_core::state::{Crew, ItemPhase, MergeMode, NewRun, RunEnd, State, TaskListText, Team, TeamMembers};
+use agent_core::state::{
+    CommitId, Crew, GateOutcome, GateRecord, GateResult, GateTree, ItemPhase, MergeMode, NewRun, RunEnd, State,
+    TaskListText, Team, TeamMembers,
+};
 
 use super::{OverdueCut, timed_round};
-use crate::daemon::owner::fixture::Daemon;
+use crate::daemon::owner::fixture::{Daemon, Sinks};
+use crate::daemon::owner::Owner;
 use crate::fixtures::{at, investigator, member, normal, repo, run, task, team_id, worker};
 
 /// The round of the tests.
@@ -554,4 +563,237 @@ fn reports_other_than_done_add_no_publication_wait() {
 
         assert_eq!(timed_round(&state, &task(2)).unwrap().waits, vec![], "{outcome:?}");
     }
+}
+
+// ---- a member that reported DONE with a passing gate at its tip ------------------------------------------------
+
+/// What the home of the tests has recorded for the gate of the member's worktree.
+enum Gate {
+    /// No record.
+    None,
+    /// A pass at the worktree's head.
+    AtHead,
+    /// A pass at another commit.
+    Elsewhere,
+}
+
+/// A commit that is not the head of the member's worktree.
+const OTHER_HEAD: &str = "26b65de7e4076596768ca96b48a7f94799c93874";
+
+/// Runs git for the setup and the checks of a test and returns its trimmed output.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Process::new("git")
+        .args(["-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Fixture Author")
+        .env("GIT_AUTHOR_EMAIL", "fixture@example.com")
+        .env("GIT_COMMITTER_NAME", "Fixture Author")
+        .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim_end().to_owned()
+}
+
+/// The worktree of the member, task 2, as a git repository with one commit out; its head.
+fn worktree_head(daemon: &Daemon) -> CommitId {
+    let dir = daemon.home.worktree_dir(&repo(), &task(2));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path: &Path = dir.as_path();
+    git(path, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("work"), "work of the member\n").unwrap();
+    git(path, &["add", "work"]);
+    git(path, &["commit", "-q", "-m", "the member's work"]);
+    git(path, &["rev-parse", "HEAD"]).parse().unwrap()
+}
+
+/// A record of a gate of the home that passed on a clean tree at `head`.
+fn passed_record(daemon: &Daemon, head: CommitId) -> GateRecord {
+    GateRecord {
+        tree: GateTree::Clean,
+        result: GateResult {
+            head,
+            finished_at: at(30 * 60),
+            outcome: GateOutcome::Passed,
+            log: AbsolutePath::from_str(daemon.home.root().join("gate-1.log").to_str().unwrap()).unwrap(),
+        },
+    }
+}
+
+/// Writes `record` as the gate record of the member, task 2.
+fn write_gate(daemon: &Daemon, record: GateRecord) {
+    let file = daemon.home.gate_record_file(&task(2));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, serde_json::to_vec(&record).unwrap()).unwrap();
+}
+
+/// The owner of a home whose member, task 2, ended its first run with `end` at 10 min, whose next run a bus message
+/// woke at 30 min, whose worktree has one commit and the gate record `gate` gives (or none), and whose clock reads
+/// 150 min: 130 whole minutes of the round's work, 10 over the limit of two hours of the tests. The done wait from
+/// 10 min to the wake at 30 min is left out of the clock.
+async fn done_member_owner(end: RunEnd, gate: Gate) -> (Daemon, Owner, Sinks) {
+    let mut state = ended_member_round(10 * 60, end);
+    resume_member_round(&mut state, 4, 30 * 60);
+    let daemon = Daemon::new(&state, None);
+    daemon.configure(LIMIT);
+    std::fs::create_dir_all(daemon.home.task_dir(&task(2))).unwrap();
+    let head = worktree_head(&daemon);
+    match gate {
+        Gate::None => {}
+        Gate::AtHead => write_gate(&daemon, passed_record(&daemon, head)),
+        Gate::Elsewhere => write_gate(&daemon, passed_record(&daemon, OTHER_HEAD.parse().unwrap())),
+    }
+    daemon.clock.advance(time::Duration::minutes(150));
+    let (owner, sinks) = daemon.bare_owner().await;
+    (daemon, owner, sinks)
+}
+
+#[tokio::test]
+async fn a_done_run_with_a_passing_gate_at_the_tip_is_not_cut_when_a_message_wakes_it() {
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_core::status::RunOutcome;
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup};
+    use std::sync::Arc;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[derive(Debug)]
+    struct Reporter;
+    impl agent_runtime::history::Reporter for Reporter {
+        fn report(&self, problem: &agent_runtime::history::Problem) {
+            panic!("unexpected history failure: {problem:?}");
+        }
+    }
+
+    let (daemon, mut owner, _sinks) = done_member_owner(
+        RunEnd::Reported {
+            outcome: RunOutcome::Done,
+        },
+        Gate::AtHead,
+    )
+    .await;
+    let path = daemon.home.root().join("done-exempt.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(Reporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    async {
+        owner.time_done_run(&task(2), &[round()]).await;
+        owner.cut_overdue_round(&task(2));
+    }
+    .with_subscriber(tracing_subscriber::registry().with(layer))
+    .await;
+    started.writer.close().unwrap();
+
+    assert!(owner.done_exempt.contains(&task(2)), "the done task is exempt");
+    assert_eq!(owner.overdue_cuts.get(&task(2)), None, "the woken run is not cut");
+    let rows = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let decided = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::DecisionTaken)
+        .collect::<Vec<_>>();
+    assert_eq!(decided.len(), 1, "{rows:?}");
+    assert_eq!(
+        decided[0].fields().get("decision"),
+        Some(&serde_json::json!("round_overdue"))
+    );
+    assert_eq!(
+        decided[0].fields().get("input"),
+        Some(&serde_json::json!(format!("task={}, round={}", task(2), round())))
+    );
+    assert_eq!(
+        decided[0].fields().get("result"),
+        Some(&serde_json::json!("not timed: DONE with a passing gate at the tip"))
+    );
+}
+
+#[tokio::test]
+async fn a_gate_at_another_commit_does_not_exempt_the_done_run() {
+    use agent_core::status::RunOutcome;
+
+    let (_daemon, mut owner, _sinks) = done_member_owner(
+        RunEnd::Reported {
+            outcome: RunOutcome::Done,
+        },
+        Gate::Elsewhere,
+    )
+    .await;
+    owner.time_done_run(&task(2), &[round()]).await;
+    owner.cut_overdue_round(&task(2));
+
+    assert!(!owner.done_exempt.contains(&task(2)));
+    assert_eq!(
+        owner.overdue_cuts.get(&task(2)).cloned(),
+        Some(OverdueCut {
+            round: round(),
+            item: item(),
+            minutes: 130,
+            limit: 120,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_done_run_without_a_gate_record_is_still_cut() {
+    use agent_core::status::RunOutcome;
+
+    let (_daemon, mut owner, _sinks) = done_member_owner(
+        RunEnd::Reported {
+            outcome: RunOutcome::Done,
+        },
+        Gate::None,
+    )
+    .await;
+    owner.time_done_run(&task(2), &[round()]).await;
+    owner.cut_overdue_round(&task(2));
+
+    assert!(!owner.done_exempt.contains(&task(2)));
+    assert_eq!(
+        owner.overdue_cuts.get(&task(2)).cloned(),
+        Some(OverdueCut {
+            round: round(),
+            item: item(),
+            minutes: 130,
+            limit: 120,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_stopped_last_run_with_a_passing_gate_at_the_tip_is_still_cut() {
+    let (_daemon, mut owner, _sinks) = done_member_owner(RunEnd::Stopped, Gate::AtHead).await;
+    owner.time_done_run(&task(2), &[round()]).await;
+    owner.cut_overdue_round(&task(2));
+
+    assert!(!owner.done_exempt.contains(&task(2)));
+    // The clock of the round starts at the wake of the stopped run: 120 whole minutes, the limit.
+    assert_eq!(
+        owner.overdue_cuts.get(&task(2)).cloned(),
+        Some(OverdueCut {
+            round: round(),
+            item: item(),
+            minutes: 120,
+            limit: 120,
+        })
+    );
 }
