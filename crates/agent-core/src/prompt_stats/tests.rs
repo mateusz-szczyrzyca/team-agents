@@ -187,3 +187,37 @@ fn a_heading_after_a_closed_fence_starts_a_section() {
         ]
     );
 }
+
+#[test]
+fn day_stats_list_every_section_with_its_totals_in_name_order() {
+    let mut stats = DayStats::default();
+    stats.add(Role::Coordinator, CliKind::Claude, "# B\nxx\n# A\ny\n");
+    stats.add(Role::Member, CliKind::Codex, "# A\nzz\n");
+
+    let listed: Vec<_> = stats
+        .section_totals()
+        .map(|(name, totals)| (name.as_str().to_owned(), totals))
+        .collect();
+
+    assert_eq!(
+        listed,
+        vec![
+            (
+                "A".to_owned(),
+                Totals {
+                    runs: 2,
+                    chars: 13,
+                    longest: 7,
+                },
+            ),
+            (
+                "B".to_owned(),
+                Totals {
+                    runs: 1,
+                    chars: 7,
+                    longest: 7,
+                },
+            ),
+        ]
+    );
+}

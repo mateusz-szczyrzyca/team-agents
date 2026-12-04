@@ -276,6 +276,11 @@ impl DayStats {
     pub fn section(&self, name: &str) -> Totals {
         self.sections.get(name).copied().unwrap_or_default()
     }
+
+    /// Every section that a run of the day holds, with its totals, in the order of the names.
+    pub fn section_totals(&self) -> impl Iterator<Item = (&SectionName, Totals)> {
+        std::iter::empty()
+    }
 }
 
 #[cfg(test)]
