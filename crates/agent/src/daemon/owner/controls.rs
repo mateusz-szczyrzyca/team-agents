@@ -255,7 +255,8 @@ impl Owner {
         // A pause is the human's own from here on, whatever refusal the last run of the task ended with; any other control
         // moves the task out of it.
         if steer == Steer::Pause {
-            self.human_pauses.insert(task.clone());
+            let at = self.pause_moment(task);
+            self.human_pauses.insert(task.clone(), at);
         } else {
             self.human_pauses.remove(task);
         }

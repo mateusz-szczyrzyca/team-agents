@@ -9,10 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.227.0 · agent-core 0.211.0 — 04.12.2026 — PR #TBD
+## agent 0.228.0 · agent-core 0.212.0 — 04.12.2026 — PR #585
 
 ### Configuration
 - [agent] [agent-core] new: `[repos.NAME] publication` (default `"integration"`) — `"per-item"` will publish every item of a team as its own pull request; do not set it before the version that completes it says so.
+
+## agent 0.227.0 · agent-core 0.211.0 — 04.12.2026 — PR #584
+
+### Bug fixes
+- [agent] [agent-core] A round whose task you paused with `agent pause` no longer says it waits for an answer of the human: `waits for you to unpause task-20261204-074919-a68c (paused at 13:22)`, also after a restart of the daemon.
 
 ## agent 0.226.0 · agent-core 0.210.0 · agent-runtime 0.173.0 — 04.12.2026 — PR #574
 

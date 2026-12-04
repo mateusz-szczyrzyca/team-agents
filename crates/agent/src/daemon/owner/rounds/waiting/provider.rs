@@ -57,7 +57,7 @@ impl Owner {
     fn refused_pause(&self, member: &Member, now: Timestamp) -> Option<ProviderPause> {
         if member.status() != TaskStatus::Paused
             || member.open_question().is_some()
-            || self.human_pauses.contains(member.task())
+            || self.human_pauses.contains_key(member.task())
         {
             return None;
         }

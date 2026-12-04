@@ -1,6 +1,6 @@
 //! Every activity and wait reason, including the deliberately unowned round.
 
-use super::{Activity, Obligation, Told, WaitOwner, Waiting, resume_line, round_wait};
+use super::{Activity, Obligation, Told, WaitOwner, Waiting, resume_line, round_wait, unpause_line};
 use strum::IntoEnumIterator;
 
 #[test]
@@ -231,4 +231,17 @@ fn the_wait_for_a_stopped_task_names_the_task_and_when_it_was_stopped() {
         "you to resume task-20261125-161204-67e1 (stopped at 17:12)"
     );
     assert_eq!(resume_line(&task, None), "you to resume task-20261125-161204-67e1");
+}
+
+// Rule (#583): a round whose task the human paused waits for `agent unpause`, not for an answer: the line names the task and,
+// when it is known, the time it was paused.
+#[test]
+fn the_wait_for_a_paused_task_names_the_task_and_when_it_was_paused() {
+    let task = "task-20261125-161204-67e1".parse().unwrap();
+
+    assert_eq!(
+        unpause_line(&task, Some("13:22")),
+        "you to unpause task-20261125-161204-67e1 (paused at 13:22)"
+    );
+    assert_eq!(unpause_line(&task, None), "you to unpause task-20261125-161204-67e1");
 }
