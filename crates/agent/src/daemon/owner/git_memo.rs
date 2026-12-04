@@ -7,13 +7,15 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use agent_core::config::RepoName;
+use agent_core::state::CommitId;
 
 /// How many entries each map of [`GitMemo`] holds. One entry is kept per open pull request and pair of commits (its base
 /// and its head); a daemon has far fewer open pull requests than this, and an entry of a head that moved on is never
 /// asked for again, so dropping the oldest entry first only drops results nobody needs.
-#[expect(dead_code, reason = "used by the maps of items 2.1 and 3.1")]
 pub(crate) const MEMO_CAPACITY: usize = 256;
 
 /// A map from a key to a value that holds at most `capacity` keys, dropping the oldest inserted one first.
@@ -21,7 +23,6 @@ pub(crate) const MEMO_CAPACITY: usize = 256;
 /// The lock is held only inside [`Memo::get`] and [`Memo::insert`], never across an `.await`: a caller gets, computes
 /// outside on a miss, then inserts.
 #[derive(Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the maps of items 2.1 and 3.1"))]
 pub(crate) struct Memo<K: Ord + Clone, V: Clone> {
     /// The entries and the order they were inserted in.
     entries: Mutex<Entries<K, V>>,
@@ -38,7 +39,6 @@ struct Entries<K, V> {
     order: VecDeque<K>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the maps of items 2.1 and 3.1"))]
 impl<K: Ord + Clone, V: Clone> Memo<K, V> {
     /// An empty memo that holds at most `capacity` keys.
     pub(crate) fn new(capacity: usize) -> Self {
@@ -83,5 +83,24 @@ impl<K: Ord + Clone, V: Clone> Memo<K, V> {
 }
 
 /// The git results the daemon remembers, one [`Memo`] of at most [`MEMO_CAPACITY`] entries for each kind of result.
-#[derive(Debug, Default)]
-pub(crate) struct GitMemo {}
+#[derive(Debug)]
+pub(crate) struct GitMemo {
+    /// The size of a pull request in lines outside tests, by repository, base tip, head and the configured test path
+    /// patterns in their order: the patterns change what is counted, so they are part of the key.
+    pub(crate) sizes: Memo<(RepoName, CommitId, CommitId, Vec<String>), usize>,
+    /// The URL of the `origin` remote, by repository: the daemon treats it as fixed while it runs, as it does the
+    /// client of GitHub it builds from it.
+    pub(crate) origins: Memo<RepoName, String>,
+    /// The paths of the files of a commit's tree, by repository and commit.
+    pub(crate) trees: Memo<(RepoName, CommitId), HashSet<String>>,
+}
+
+impl Default for GitMemo {
+    fn default() -> Self {
+        Self {
+            sizes: Memo::new(MEMO_CAPACITY),
+            origins: Memo::new(MEMO_CAPACITY),
+            trees: Memo::new(MEMO_CAPACITY),
+        }
+    }
+}
