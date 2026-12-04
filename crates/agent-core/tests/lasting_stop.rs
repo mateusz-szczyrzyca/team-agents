@@ -38,9 +38,9 @@ fn recording_and_clearing_a_lasting_stop_is_scoped_to_its_task() {
     let second = "task-20261111-153002-k3x9".parse::<TaskId>().unwrap();
     let mut state = State::new();
 
-    state.record_lasting_stop(first.clone(), true);
-    state.record_lasting_stop(second.clone(), true);
-    state.record_lasting_stop(first.clone(), false);
+    state.add_lasting_stop(first.clone());
+    state.add_lasting_stop(second.clone());
+    state.clear_lasting_stop(&first);
 
     assert!(!state.lasting_stop(&first));
     assert!(state.lasting_stop(&second));

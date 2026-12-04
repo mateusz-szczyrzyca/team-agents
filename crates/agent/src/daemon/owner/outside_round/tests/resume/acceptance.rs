@@ -348,7 +348,7 @@ async fn a_stop_whose_notice_stays_is_not_resumed_after_the_daemon_forgot_it() {
         .await;
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(answer.is_ok(), "the stop is answered: {answer:?}");
-    owner.parts.state.record_lasting_stop(task(3), false);
+    owner.parts.state.clear_lasting_stop(&task(3));
     owner.look_after(&team_id(0)).await.unwrap();
 
     assert_eq!(status(&owner, 3), TaskStatus::Stopped);
@@ -364,7 +364,7 @@ async fn a_refused_control_does_not_end_a_stop_whose_notice_stays() {
     owner.stop_outside_round(&task(3), &[], When::Start).await.unwrap();
     let directory = daemon.home.task_dir(&task(3));
     let record = directory.join("outside-round-notice.json");
-    // Neither the removal nor the rewrite can succeed: only the daemon's memory keeps the stop.
+    // Neither the removal nor the rewrite can succeed: only the state's lasting stops keep the stop.
     std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o444)).unwrap();
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o555)).unwrap();
     let stopped = owner
