@@ -1719,7 +1719,10 @@ impl Owner {
     ) -> Result<(), OwnerError> {
         // A call the stop ended failed for nothing: the publication is tried again after the next start, with no try
         // counted and nobody told.
-        if matches!(error, PublishError::GitHub(agent_runtime::github::GitHubError::Stopped { .. })) {
+        if matches!(
+            error,
+            PublishError::GitHub(agent_runtime::github::GitHubError::Stopped { .. })
+        ) {
             return Ok(());
         }
         if let PublishError::RepoGone { repo } = error {
