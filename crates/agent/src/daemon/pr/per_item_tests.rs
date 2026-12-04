@@ -10,6 +10,7 @@ use agent_core::state::{
 };
 use agent_core::status::{RunOutcome, TaskStatus};
 
+use super::wants_part_head;
 use super::{Joining, Publication, Publish, plan_publications, publisher_of_pr};
 use crate::fixtures::{LIST, at, investigator, member, normal, repo, run, task, team_id};
 
@@ -418,4 +419,140 @@ fn an_integration_team_updates_the_pull_request_of_a_fix_pass_and_the_finished_i
             },
         ]
     );
+}
+
+/// Takes `id`, which is in review, through two approving reviews to the approved phase.
+fn approved(team: &mut Team, id: &str) {
+    use agent_core::state::{Review, ReviewOutcome};
+    use agent_core::status::ReviewVerdict;
+    let asked = [("inv-codex", 20), ("inv-gemini", 21)]
+        .iter()
+        .map(|(who, n)| Review {
+            reviewer: who.parse().unwrap(),
+            task: task(*n),
+            requested_at: at(101),
+            outcome: ReviewOutcome::Pending,
+        })
+        .collect();
+    let mut found = team.item_mut(item(id)).unwrap();
+    found.ask_reviews(asked).unwrap();
+    found.submit_review(&task(20), ReviewVerdict::Approve, at(102)).unwrap();
+    found.submit_review(&task(21), ReviewVerdict::Approve, at(103)).unwrap();
+    let ItemPhase::InReview { pr, reviews } = found.phase().clone() else {
+        panic!("the item is not in review");
+    };
+    found.advance(ItemPhase::Approved { pr, reviews }).unwrap();
+}
+
+#[test]
+fn an_approved_item_publishes_nothing_while_another_item_is_finished() {
+    let mut team = per_item(PARALLEL);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    review(&mut team, "1.1", 7, "agents/claude-1/task-2-1.1");
+    approved(&mut team, "1.1");
+    start(&mut team, "2.1", "claude-2", "agents/claude-2/task-3-2.1");
+    reports_done(&mut team, 3, at(10));
+
+    let plan = plan_publications(&team).unwrap();
+
+    assert_eq!(
+        plan,
+        [Publication {
+            head_branch: branch("agents/claude-2/task-3-2.1"),
+            publisher: task(3),
+            publish: Publish::Open {
+                items: vec![joining("2.1", "agents/claude-2/task-3-2.1")]
+            },
+        }]
+    );
+}
+
+#[test]
+fn a_stopped_holder_publishes_its_item_when_the_coordinator_reported_done() {
+    let mut team = per_item(PARALLEL);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    go(&mut team, 2, &[TaskStatus::Running, TaskStatus::Stopped]);
+    reports_done(&mut team, 1, at(10));
+
+    let plan = plan_publications(&team).unwrap();
+
+    assert_eq!(
+        plan,
+        [Publication {
+            head_branch: branch("agents/claude-1/task-2-1.1"),
+            publisher: task(2),
+            publish: Publish::Open {
+                items: vec![joining("1.1", "agents/claude-1/task-2-1.1")]
+            },
+        }]
+    );
+}
+
+#[test]
+fn a_stopped_holder_publishes_nothing_while_the_coordinator_has_not_reported_done() {
+    let mut team = per_item(PARALLEL);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    go(&mut team, 2, &[TaskStatus::Running, TaskStatus::Stopped]);
+    waits(&mut team, 1);
+
+    assert_eq!(plan_publications(&team).unwrap(), []);
+}
+
+#[test]
+fn an_item_whose_holder_left_the_crew_is_published_by_the_coordinator_that_reported_done() {
+    let mut team = per_item(PARALLEL);
+    start(&mut team, "1.1", "claude-9", "agents/claude-9/task-9-1.1");
+    reports_done(&mut team, 1, at(10));
+
+    let plan = plan_publications(&team).unwrap();
+
+    assert_eq!(
+        plan,
+        [Publication {
+            head_branch: branch("agents/claude-9/task-9-1.1"),
+            publisher: task(1),
+            publish: Publish::Open {
+                items: vec![joining("1.1", "agents/claude-9/task-9-1.1")]
+            },
+        }]
+    );
+}
+
+#[test]
+fn an_item_whose_holder_left_the_crew_waits_while_the_coordinator_has_not_reported_done() {
+    let mut team = per_item(PARALLEL);
+    start(&mut team, "1.1", "claude-9", "agents/claude-9/task-9-1.1");
+    waits(&mut team, 1);
+
+    assert_eq!(plan_publications(&team).unwrap(), []);
+}
+
+/// A team in `mode` whose item 2.1 is a returned delivery: its first delivery on the pull request 7 was closed.
+fn with_returned_delivery(mode: PublicationMode) -> Team {
+    let mut team = team_on(PARALLEL, mode);
+    let first = "round-20261111-153001-q1w2".parse().unwrap();
+    let second = "round-20261111-153002-q1w2".parse().unwrap();
+    team.open_round(first, Some(item("1.1")), at(0)).unwrap();
+    team.open_round(second, Some(item("2.1")), at(0)).unwrap();
+    start(&mut team, "1.1", "claude-1", "first-work");
+    start(&mut team, "2.1", "claude-2", "returned-work");
+    review(&mut team, "1.1", 7, "first-work");
+    let waiting = team.round_of(item("2.1")).unwrap().id().clone();
+    team.deliver_round(&waiting, pr(7, "first-work").number).unwrap();
+    team.end_delivery(&waiting, at(20)).unwrap();
+    team
+}
+
+#[test]
+fn a_returned_delivery_of_an_integration_team_is_published_from_a_part_head() {
+    let team = with_returned_delivery(PublicationMode::Integration);
+
+    assert!(wants_part_head(&team, item("2.1")));
+}
+
+#[test]
+fn a_returned_delivery_of_a_per_item_team_is_published_from_its_own_branch() {
+    let team = with_returned_delivery(PublicationMode::PerItem);
+
+    assert!(!wants_part_head(&team, item("2.1")));
 }

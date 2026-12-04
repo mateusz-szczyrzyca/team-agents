@@ -325,6 +325,11 @@ pub(super) fn returned_delivery(team: &Team, item: ItemId) -> bool {
         .any(|round| round.item() == Some(item) && round.delivery_closed_at().is_some())
 }
 
+/// Whether the pull request of `item` is made of a branch of its own that the harness creates at the lead's tip.
+pub(super) fn wants_part_head(_team: &Team, _item: ItemId) -> bool {
+    true
+}
+
 /// What is known of one branch while the items are looked at.
 struct Group {
     /// The branch.
