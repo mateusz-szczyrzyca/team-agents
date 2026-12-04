@@ -88,15 +88,18 @@ impl Owner {
             }
         }
         // A stop is a lasting stop: it clears the outside-round notice, so the human's stop is never taken for the
-        // harness's. The stop is already applied, so a record that cannot be removed is logged and the request answers;
-        // the task is then kept in `lasting_stops`, so that the record that stays does not let its team resume it.
-        // Any other control of the task ends that.
+        // harness's. The stop is already applied, so a record that cannot be removed is logged and the request answers.
+        // The record is then rewritten where it lies, so that it no longer counts as a claim for any later daemon, and
+        // the task is kept in `lasting_stops` for the case that this fails too. A control that moved the task ends that.
         for Aimed { task, .. } in &aimed {
             if steer != Steer::Stop {
-                self.lasting_stops.remove(task);
+                if reached.contains(task) {
+                    self.lasting_stops.remove(task);
+                }
                 continue;
             }
-            match notice::remove(&self.parts.store.home().task_dir(task)).await {
+            let directory = self.parts.store.home().task_dir(task);
+            match notice::remove(&directory).await {
                 Ok(()) => {
                     self.lasting_stops.remove(task);
                 }
@@ -106,8 +109,16 @@ impl Owner {
                         event = LogEvent::RunOutsideRound.as_str(),
                         task = %task,
                         error = %error_chain(&error),
-                        "the outside-round notice of a stopped task cannot be removed: the task is kept stopped until the daemon restarts"
+                        "the outside-round notice of a stopped task cannot be removed: it is rewritten in place"
                     );
+                    if let Err(error) = notice::disarm(&directory).await {
+                        tracing::warn!(
+                            event = LogEvent::RunOutsideRound.as_str(),
+                            task = %task,
+                            error = %error_chain(&error),
+                            "the outside-round notice of a stopped task cannot be rewritten: the task is kept stopped until the daemon restarts"
+                        );
+                    }
                 }
             }
         }

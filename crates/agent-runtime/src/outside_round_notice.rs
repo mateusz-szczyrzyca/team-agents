@@ -136,8 +136,25 @@ pub async fn remove(directory: &Path) -> Result<(), NoticeError> {
 /// Returns [`NoticeError::Read`] or [`NoticeError::Parse`] for a record that cannot be read, and
 /// [`NoticeError::Disarm`] when it cannot be rewritten.
 pub async fn disarm(directory: &Path) -> Result<(), NoticeError> {
-    let _ = directory;
-    Ok(())
+    let path = directory.join(FILE_NAME);
+    let Some(record) = read(directory).await? else {
+        return Ok(());
+    };
+    let Some(run) = record.after.clone() else {
+        return Ok(());
+    };
+    if record.rearmed_by.is_some() {
+        return Ok(());
+    }
+    let text = serde_json::to_string(&Record {
+        after: record.after,
+        rearmed_by: Some(run),
+    })
+    .map_err(NoticeError::Encode)?;
+    // In place, not by replacement: a replacement needs the directory, which is what cannot be changed.
+    tokio::fs::write(&path, text)
+        .await
+        .map_err(|source| NoticeError::Disarm { path, source })
 }
 
 #[cfg(test)]
