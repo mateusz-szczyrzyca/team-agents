@@ -47,7 +47,7 @@ async fn replaced_failed_reviewer() -> (Rig, TaskId) {
         false,
     )
     .await;
-    rig.github.answer_merges(MergeAnswer::Refuse(405));
+    rig.github.answer_merges(MergeAnswer::Refuse(403));
     rig.start().await;
     let (team, _) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let state = rig
