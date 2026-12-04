@@ -1,7 +1,7 @@
 //! The merge: reading an approved pull request, merging it in autopilot, telling the human what the team does not do by
 //! itself, and completing the items of a pull request that is merged.
 
-use super::waiting::WaitingStep;
+use super::waiting::{WaitingStep, finished_member};
 use agent_core::decide::merge_refusal::{AfterRefusal, ConflictBudget, Refusal, after_refusal};
 use agent_core::decide::merged_pull::{MergedStep, PullSeen, merged_step};
 use agent_core::history::HistoryEvent;
@@ -9,14 +9,18 @@ use agent_core::ids::{ItemId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::Variables;
 use agent_core::protocol::EventKind;
-use agent_core::state::{CommitId, Completion, ItemPhase, MergeConflict, PrNumber, PullRequest, RoundEnd, Timestamp};
+use agent_core::state::{
+    CommitId, Completion, ItemPhase, MergeConflict, PrNumber, PullRequest, RoundEnd, RunEnd, Timestamp,
+};
+use agent_core::status::RunOutcome;
 use agent_runtime::github::{
     GitHub, GitHubError, MergeMethod, MergeRefusalKind, MergeRequest, PullState, merge_refusal_kind,
 };
 use agent_runtime::process::error_chain;
 
-use super::super::teams::Look;
+use super::super::teams::{Look, Outbound};
 use crate::daemon::merge::items_of;
+use crate::daemon::team::{BusJob, notice_for};
 
 use super::super::{Owner, OwnerError};
 use super::conflicts::ConflictStep;
@@ -727,6 +731,68 @@ impl Owner {
             now,
         );
         self.fetch_base(site.lead).await;
+        // A member that finished on another open round while the lead's pull request was open is told DONE again: its
+        // work waited for this merge, and the lead is woken for it. It comes last: a notice that cannot be built must
+        // not skip the human's announcement or the fetch of the base.
+        self.resend_finished_members(site.team)?;
+        Ok(())
+    }
+
+    /// Queues `MemberFinished` notices again after the pull request of the lead's branch of `team` merged: one per
+    /// member of an open round whose item is in progress and whose newest run ended DONE — the same notice as at the
+    /// member's DONE, so that the lead is woken for the work that waited for the merge. The merged pull request's own
+    /// rounds are already closed and their items done, so they are not among them.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTeam`] if the team is gone, or the error of [`notice_for`].
+    fn resend_finished_members(&mut self, team: &TeamId) -> Result<(), OwnerError> {
+        let team_id = team;
+        let team = self
+            .parts
+            .state
+            .team(team)
+            .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
+        let mut resends = Vec::new();
+        let mut members = std::collections::HashSet::new();
+        for round in team.open_rounds() {
+            let Some(assignee) = round
+                .item()
+                .and_then(|id| team.item(id))
+                .and_then(|item| match item.phase() {
+                    ItemPhase::InProgress { assignee, .. } => Some(assignee),
+                    ItemPhase::Pending
+                    | ItemPhase::InReview { .. }
+                    | ItemPhase::Fixing { .. }
+                    | ItemPhase::Approved { .. }
+                    | ItemPhase::Done { .. } => None,
+                })
+            else {
+                continue;
+            };
+            let Some((role, member)) = finished_member(team, assignee) else {
+                continue;
+            };
+            if !members.insert(assignee) {
+                continue;
+            }
+            if let Some(told) = notice_for(
+                team,
+                role,
+                member,
+                &RunEnd::Reported {
+                    outcome: RunOutcome::Done,
+                },
+                None,
+            )? {
+                resends.push((told.to, told.notice));
+            }
+        }
+        for (to, notice) in resends {
+            self.outbox.push_back(Outbound {
+                team: team_id.clone(),
+                job: BusJob::Tell { to, notice },
+            });
+        }
         Ok(())
     }
 

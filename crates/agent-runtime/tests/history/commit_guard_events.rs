@@ -35,7 +35,7 @@ fn version_48_history_keeps_logs_and_accepts_commit_guard_events_after_upgrade()
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 50);
+    assert_eq!(version, 51);
     let inserted = connection.execute(
         "INSERT INTO daemon_logs VALUES (2, '2026-04-13T09:00:01Z', '2026-04-13T09:00:01Z', 'warn', \
          'agent::daemon', 'commit_guard_off', NULL, NULL, NULL, 'guard off', '{}', 1, '');",

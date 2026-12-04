@@ -1778,7 +1778,9 @@ after the verdict, never a message from before the review. Before a fix pass the
 
 An ordinary item assigned to the coordinator opens its pull request from its item branch
 (`agents/<lead>/<task>-<item>`), including after earlier items merged from the task branch. Member work
-is published from the coordinator's integration branch. Split parts and returned deliveries keep their
+is published from the coordinator's integration branch. A branch has one pull request at a time: while an
+item of the team is in review or approved on it, an item whose member finished waits for it to merge, and
+the lead is told again that the member finished when it merges, which wakes it. Split parts and returned deliveries keep their
 separate publication branches.
 
 Before publishing a lead's completed work, the harness fetches the configured base from `origin` and
@@ -1797,8 +1799,8 @@ merging that pull request during the run never assigns its response to the next 
 
 An idle open round's line in `agent status` and `agent status <round>` names what it waits for: a harness gate,
 a review, a free independent investigator (for a review, a second opinion or the replacement of a reviewer that cannot
-work, when none is free), a second opinion that an investigator is giving, the human's answer, the lead's correction,
-or the queued run of its task to start. A round waits for that run while a task of it is queued — the lead's, the
+work, when none is free), a second opinion that an investigator is giving, the human's answer, the lead's correction, the merge of the open
+pull request of the lead's branch, or the queued run of its task to start. A round waits for that run while a task of it is queued — the lead's, the
 one of the member the item or part is given to, or one that worked in the round — whether the daemon has not started it
 yet or holds it for a free agent or a limit of runs: the run goes on with the round, so it is no defect, and the round
 opened right after a merge of a part writes no error. A task that waits for a message, an assignment or a merge has no
