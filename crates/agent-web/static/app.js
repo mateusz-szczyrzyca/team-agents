@@ -111,11 +111,13 @@
 
 // Chart values are server-provided data; hover content is assembled only from text nodes.
 (() => {
-    for (const svg of document.querySelectorAll('svg.stats-plot, svg.stats-section-plot')) {
+    for (const svg of document.querySelectorAll('svg.stats-plot, svg.stats-section-plot, svg.stats-usage-plot')) {
         const canvas = svg.closest('.stats-canvas');
         const tooltip = canvas.querySelector('.stats-tooltip');
         const crosshair = svg.querySelector('.stats-crosshair');
         const days = svg.dataset.days.split(',');
+        // A role with runs but no reported tokens on a day has no dot either: say what is missing.
+        const empty = svg.classList.contains('stats-usage-plot') ? 'no reported value' : 'no runs';
         // Values are kept per series group, so two series with the same name cannot mix.
         const series = Array.from(svg.querySelectorAll('g[data-series]'), group => ({
             name: group.dataset.series,
@@ -146,12 +148,15 @@
             tooltip.replaceChildren(title);
             for (const { role, data } of entries) {
                 const line = document.createElement('div');
-                // "Other" folds several sections of different runs: its value carries no runs or longest.
-                const detail = data && data.runs !== undefined ? `; ${data.runs} run${data.runs === '1' ? '' : 's'}; longest ${data.longest}` : '';
-                line.textContent = data ? `${role}: ${data.value}${detail}` : `${role}: no runs`;
+                // Reported tokens say how many of the runs had a value; "Other" folds several sections of different
+                // runs: its value carries no runs or longest.
+                const detail = !data || data.runs === undefined ? ''
+                    : data.reported !== undefined ? `; ${data.reported} of ${data.runs} run${data.runs === '1' ? '' : 's'}`
+                    : `; ${data.runs} run${data.runs === '1' ? '' : 's'}; longest ${data.longest}`;
+                line.textContent = data ? `${role}: ${data.value}${detail}` : `${role}: ${empty}`;
                 tooltip.append(line);
             }
-            if (!entries.length) tooltip.append(document.createTextNode(' — no runs'));
+            if (!entries.length) tooltip.append(document.createTextNode(` — ${empty}`));
             tooltip.hidden = false;
             tooltip.style.left = `${Math.max(4, Math.min(event.clientX - canvas.getBoundingClientRect().left + 12, canvas.clientWidth - tooltip.offsetWidth - 4))}px`;
         });

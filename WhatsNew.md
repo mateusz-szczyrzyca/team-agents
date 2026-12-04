@@ -9,13 +9,42 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.224.0 · agent-core 0.209.0 · agent-runtime 0.171.0 — 04.12.2026 — PR #574
+## agent 0.226.0 · agent-core 0.210.0 · agent-runtime 0.173.0 — 04.12.2026 — PR #574
 
 ### Bug fixes
 - [agent] A merged pull request no longer removes the build directory of a lead that still leads other open rounds of its team; it is removed with the team's last round.
 - [agent] [agent-runtime] When the daemon is told to stop, it no longer waits for GitHub calls and their retries; the steps they were for are tried again after the next start.
 - [agent] A member that reported DONE with a passing gate at its tip is no longer failed by `round_minutes` when a message wakes it while it waits for its lead.
 - [agent] [agent-core] [agent-runtime] A member the harness stopped because it ran outside every open round is resumed when its team gives it the next item; a member you stopped with `agent stop` stays stopped. This also holds after a restart of the daemon, also when the notice file cannot be changed.
+
+## agent 0.225.0 · agent-core 0.209.0 · agent-runtime 0.172.0 — 04.12.2026 — PR #577
+
+### New features
+- [agent] [agent-runtime] `agent log --calls` prints the git, agentbus and GitHub calls the daemon made, one line each, oldest first, with time, tool, operation, task, code, outcome, duration and arguments; a failed call adds the first line of its stderr. It takes `--task`, `--run`, `--since`, `--until`, `-n`, `-f`, `--utc` and `--json`, and conflicts with `--round`, `--team`, `--show`, `--grep`, `--level`, `--event` and `--reminders`.
+- [agent] [agent-core] `agent log --round R --show calls` prints the calls of the round's tasks, from the round's opening to the round's close; a round still open has no end.
+- [agent] [agent-runtime] `agent debug --task` adds `calls.jsonl` with the newest 500 calls of the task, and says their number in the facts and in `SUMMARY.md`.
+
+## agent 0.224.0 · agent-runtime 0.171.0 — 04.12.2026 — PR #582
+
+### Enhancements
+- [agent] [agent-runtime] Looking at an unchanged pull request no longer recomputes its commits and changed files: the daemon remembers them per commit until it restarts, which makes it and the test suite much lighter.
+- [agent] Looking at an unchanged pull request no longer recounts its size or relists its files: the daemon remembers them per commit until it restarts.
+
+## agent 0.223.0 — 04.12.2026 — PR #579
+
+### Bug fixes
+- [agent] A lead that ends DONE is no longer sent back, and held for you, for an item a member is still doing; it waits for the member's delivery.
+- [agent] agent say to a lead held for you after its send-backs now ends the hold and wakes the lead.
+
+## agent-runtime 0.170.0 — 04.12.2026 — PR #573
+
+### New features
+- [agent-runtime] The history now records every GitHub API attempt the daemon makes in `outside_calls`, one row per attempt (a retry is its own row): the method and path, the HTTP status, the response body and the request body, with the same redaction and cut as the git calls. The base URL, the token and the headers are never recorded.
+
+## agent-web 0.134.0 — 04.12.2026 — PR #572
+
+### New features
+- [agent-web] The Stats page charts the input tokens of the first model call as the CLIs reported them: per role and day, the average over the runs that have a value, with how many of the role's runs had one (for example `35000 / 2 of 3 runs`). The role and CLI filters apply to it.
 
 ## agent 0.222.0 · agent-core 0.208.0 · agent-runtime 0.169.0 — 04.12.2026 — PR #563
 

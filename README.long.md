@@ -362,6 +362,7 @@ agent gate [task]                     runs the repository's gate for a task and 
 agent log [--round R | --team T]      the story of a round or a team from the history, or the daemon's log rows
           [--task|--run|--agent|--level|--event|--since|--until|--grep|-n|-f] [--json] [--utc]
 agent log --reminders [--days N]      how often each agent was reminded and how it followed
+agent log --calls [--task|--run|--since|--until|-n|-f] [--json] [--utc]   the git, agentbus and GitHub calls of the daemon
 agent log --stats                     the size and the tables of the history
 agent debug --team T | --round R | --task K   a diagnostic bundle with a summary that names what is wrong
 ```
@@ -440,7 +441,15 @@ a day to see those values. Missing days have gaps rather than zero values. The G
 measured on these prompts, one token is about 4.3 characters. Closed days are cached until the dashboard restarts;
 the current day is refreshed at most once every 60 seconds. The page only reads history.
 
-Below the charts per role, the Stats page shows the sections of the prompts: a section starts at a heading of level 1
+Below the charts per role, one chart shows the input tokens of the first model call, as the CLIs reported them
+(`first_context` of a run's usage): per role and day, the average over the runs that have a value. These are measured
+tokens, not the estimate above, and they may include the CLI's own system prompt and tools. Runs without a reported
+value — a CLI that does not report it, a run still going or one that ended without a model call — are left out; the
+table and the hover say how many of the role's runs had a value (`35000 / 2 of 3 runs`). The role and CLI filters
+apply to it as well. A run's value is recorded when the run ends, so this chart rereads every day at most once every
+60 seconds: a run that crosses midnight gets its value on the day it started.
+
+Below it, the Stats page shows the sections of the prompts: a section starts at a heading of level 1
 or 2 (`#` or `##`, outside fenced blocks) and is named by the heading text, cut before ` (` and `: `. A pair of charts
 (characters and estimated tokens) shows the eight largest sections of the range — largest by their characters over
 the range — each with the average characters per run that holds it; the other sections are folded into "Other", drawn
@@ -705,6 +714,13 @@ Antigravity are left as they were, and so is an opencode model of any other prov
 nothing. `output` (tokens, at most `context`) is the model's output limit, written next to the window in opencode's
 configuration; without it opencode is told `0`, which makes it use its fallback of 32000 output tokens instead of
 the model catalogue's, so set it for a model whose output limit is below that. Other CLIs ignore `output`.
+
+**Git results per commit.** The daemon remembers in memory what git says of the commits of a pull request — the merge
+base with the base branch, the round's files, commits and added lines, the size of the pull request outside its tests,
+the origin URL and the files of a commit's tree — until it restarts. Looking again at a pull
+request whose head and base branch did not move starts no git process for them; a new commit of the branch or a moved
+base branch is computed anew. A failed git call is not remembered: the next look tries it again. Each kind of result
+holds at most 256 entries, the oldest dropped first.
 
 ### Agents, workers and busy hand-overs
 
@@ -1170,6 +1186,15 @@ ordering and exit codes. `agent log` reads a history of an older schema without 
 when it opens it for writing. Worker tasks are shown like member tasks: `agent log --task task-…-e8j7`
 prints the runs and steps of a pool worker.
 
+`agent log --calls` prints the calls the daemon made to `git`, to `agentbus` and to the GitHub API, from the `outside_calls` table, oldest first, the newest `-n` (100 by default). A call is one line: its time, tool, operation, task, exit code or HTTP status (`-` without one), outcome, duration and arguments. A call that did not succeed adds the first line of its output, indented:
+
+```text
+2026-11-15 00:01:00  git  ls-tree  task-20261111-193001-a1b2  128  failed  5 ms  ls-tree abc123
+    fatal: bad object
+```
+
+`--json` prints each row whole, with its output and the full length of each output. `--round R --show calls` prints the calls of the round's tasks, from the round's opening to the round's close (`round_closed`); a round still open has no end. The outputs are cut to `[log] call_output_bytes` and redacted, as the history stores them; a GitHub call has the method and path as arguments, the response body as its output and the request body as its error output. `agent debug --task` adds `calls.jsonl`, the newest 500 calls of the task, and says their number in the first line of its facts (`facts.txt`) and in `SUMMARY.md`.
+
 Bare `agent log` prints the newest `100` daemon log rows. Use `--show log` with a round or team to
 select rows instead of its story, or add a row filter: `--task`, `--run`, `--agent`, `--level`, `--event`,
 `--since`, `--until`, `--grep`, `-n` or `-f`. Filters intersect; `--json` emits one log row per line in this mode. Combining
@@ -1205,11 +1230,13 @@ claude-1  sonnet-5-5  3       1        2         9 min   1
 
 Use `--grep TEXT` for literal FTS5 search, `-f` to follow new rows across daemon restarts, and `--stats` for database
 size, table counts and the oldest timestamp. A scoped `--show` selects `tasks`, `agents`, `worktrees`, `runs`, `prompts`,
-`changes`, `reviews`, `log` or `usage`. `[history] keep_days` removes expired closed rounds and their gate output;
+`changes`, `reviews`, `calls`, `log` or `usage`. `[history] keep_days` removes expired closed rounds and their gate output;
 `[log] keep_days` removes old rows of no round. Both default to `0` (keep all), and open rounds always stay.
 
 The daemon records its git calls and agentbus subcommands in `history.db`'s `outside_calls` table at every log
-level: arguments, working directory, task/run scope, duration, exit code and outcome. Each output keeps its first
+level: arguments, working directory, task/run scope, duration, exit code and outcome. Each GitHub API attempt is one
+row too: the method and path, the HTTP status, the response body as `stdout` and the request body as `stderr`; the
+base URL, the token and the headers are never recorded. Each output keeps its first
 `[log] call_output_bytes` bytes (default `4096`), with its full byte length. Text is redacted using configured
 secrets, and URL user information becomes `***`. Environment variables are never recorded. Calls are retained
 for `[log] calls_keep_days` days (default `14`), independently of round retention, and cleaned up daily.
@@ -1686,6 +1713,7 @@ A merge GitHub refuses with 409 "Head branch was modified" is retried automatica
 
 A lead whose gate keeps failing is sent back at most three times before the human is told and the lead is held.
 The count survives a restart of the daemon. The hold also survives a restart.
+`agent say <task>` ends the hold and wakes the lead; its send-backs start again from zero.
 
 A team that sleeps with unfinished work has its lead woken at most twice before the human is told.
 The count survives a restart of the daemon.
@@ -1814,8 +1842,10 @@ separate publication branches.
 
 Before publishing a lead's completed work, the harness fetches the configured base from `origin` and
 compares the item's tip with `origin/<base>`. A branch already contained in that remote base is sent back
-for having no commit of its own, even when the local base branch is stale. If the fetch fails, publication
-waits for a retry.
+for having no commit of its own, even when the local base branch is stale. When only members' items await
+publication, a member that has not reported DONE keeps its item waiting without sending the lead back.
+If a member has reported DONE on another branch, the lead is told to merge that branch instead.
+If the fetch fails, publication waits for a retry.
 
 A lead with several pull requests needing fixes works on one at a time: the oldest request in the latest
 fix pass comes first, with the lower pull request number breaking a tie. Its prompt, worktree branch,
@@ -2464,11 +2494,15 @@ new member is an ordinary team for an older `agentbus`, which rejects only the `
 ```sh
 make gate        # the gate of a change: the Rust workspace's fmt, clippy, tests and docs, with short output
 make gate-full   # the gate plus the lints and the tests of agentbus (Go): for a change of agentbus/ or tools/
-make tools       # installs the pinned linters (golangci-lint, staticcheck, shellcheck) into ~/.local/bin
+make tools       # installs the pinned linters (golangci-lint, staticcheck, shellcheck) into ~/.local/bin and cargo-nextest into ~/.cargo/bin
 ```
 
 The tests need no network and no accounts: they run the daemon against a temporary `AGENTS_HOME` with fake CLIs and a
-fake GitHub (`crates/*/tests/`), and build `agentbus` from its source. One test run at a time on the machine
+fake GitHub (`crates/*/tests/`), and build `agentbus` from its source. The gate builds `agentbus` once, runs the tests of
+the whole workspace in one pool with [cargo-nextest](https://nexte.st) (one process per test; `make tools` installs
+it, `.config/nextest.toml` configures it) and runs the doctests with `cargo test --doc`; the tests that need a bus use
+the one named in `AGENTBUS_UNDER_TEST` and build their own when it is not set. A single crate's tests (`make test-one`)
+still use `cargo test`. One test run at a time on the machine
 (`tools/test-lock.sh`); `GATE_WAIT=1 make gate` waits in line. In the worktree of a task, run the gate as
 `agent gate`, which records its result.
 

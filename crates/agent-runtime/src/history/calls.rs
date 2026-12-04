@@ -1,9 +1,15 @@
 //! Independent outside-call events and their SQLite rows; payloads never enter daemon logs.
 use crate::process::{CaptureError, Captured, ExitReport, PartialOutput, Stream};
+use agent_core::kinds::UnknownKeyword;
 use agent_core::state::Timestamp;
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 use std::{fmt, time::Duration};
 use tracing::{Level, Metadata};
+
+mod read;
+pub use read::{CallQuery, CallRow, CallWindow};
+pub(super) use read::{read_rows, read_rows_of_tasks};
 
 /// Private routing target, excluded from standard-error logging.
 pub(super) const TARGET: &str = "agent_runtime::calls";
@@ -21,9 +27,9 @@ static METADATA: Metadata<'static> = Metadata::new(
     tracing::metadata::Kind::EVENT,
 );
 /// The tool whose process was captured.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Tool {
+pub enum Tool {
     /// A git command.
     Git,
     /// A bus subcommand, never the run's MCP server.
@@ -33,7 +39,7 @@ pub(crate) enum Tool {
 }
 impl Tool {
     /// Stable database spelling.
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Git => "git",
             Self::Agentbus => "agentbus",
@@ -41,10 +47,35 @@ impl Tool {
         }
     }
 }
+
+impl fmt::Display for Tool {
+    /// The database spelling: `git`, `agentbus` or `github`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Tool {
+    type Err = UnknownKeyword;
+
+    /// Parses the stored spelling of a tool; any other text is an [`UnknownKeyword`].
+    fn from_str(text: &str) -> Result<Self, UnknownKeyword> {
+        match text {
+            "git" => Ok(Self::Git),
+            "agentbus" => Ok(Self::Agentbus),
+            "github" => Ok(Self::Github),
+            other => Err(UnknownKeyword {
+                what: "outside call tool",
+                value: other.to_owned(),
+                expected: &["git", "agentbus", "github"],
+            }),
+        }
+    }
+}
 /// Whether an answer arrived and indicated success.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Outcome {
+pub enum Outcome {
     /// Exit zero or a successful HTTP response.
     Ok,
     /// A completed process or request failed.
@@ -54,11 +85,36 @@ enum Outcome {
 }
 impl Outcome {
     /// Stable database spelling.
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Ok => "ok",
             Self::Failed => "failed",
             Self::Error => "error",
+        }
+    }
+}
+
+impl fmt::Display for Outcome {
+    /// The database spelling: `ok`, `failed` or `error`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Outcome {
+    type Err = UnknownKeyword;
+
+    /// Parses the stored spelling of an outcome; any other text is an [`UnknownKeyword`].
+    fn from_str(text: &str) -> Result<Self, UnknownKeyword> {
+        match text {
+            "ok" => Ok(Self::Ok),
+            "failed" => Ok(Self::Failed),
+            "error" => Ok(Self::Error),
+            other => Err(UnknownKeyword {
+                what: "outside call outcome",
+                value: other.to_owned(),
+                expected: &["ok", "failed", "error"],
+            }),
         }
     }
 }
@@ -196,9 +252,7 @@ pub(crate) fn record(
         operation: attempt.operation,
         args: attempt.args,
         dir: attempt.dir,
-        duration_ms: u64::try_from(duration.as_millis())
-            .unwrap_or(u64::MAX)
-            .min(i64::MAX.unsigned_abs()),
+        duration_ms: duration_ms(duration),
         code,
         outcome,
         stdout: Vec::new(),
@@ -206,12 +260,62 @@ pub(crate) fn record(
         stderr: Vec::new(),
         stderr_bytes: total(stderr),
     };
-    match serde_json::to_string(&call) {
-        // The streams travel whole: the layer redacts them before it cuts them to the kept prefix, so a secret that
-        // straddles the kept length cannot leave a partial value behind.
-        Ok(json) => dispatch(&json, &stdout.bytes, &stderr.bytes),
+    // The streams travel whole: the layer redacts them before it cuts them to the kept prefix, so a secret that
+    // straddles the kept length cannot leave a partial value behind.
+    emit(&call, &stdout.bytes, &stderr.bytes);
+}
+
+/// Milliseconds of `duration` for a row, saturating at SQLite's signed bound.
+fn duration_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis())
+        .unwrap_or(u64::MAX)
+        .min(i64::MAX.unsigned_abs())
+}
+
+/// Emits the event of one finished call: its metadata as JSON, and its two outputs as byte fields of the same event.
+/// `call` carries no output bytes; its `*_bytes` are the full lengths the caller measured.
+fn emit(call: &Call, stdout: &[u8], stderr: &[u8]) {
+    match serde_json::to_string(call) {
+        Ok(json) => dispatch(&json, stdout, stderr),
         Err(error) => tracing::warn!(%error, "cannot encode outside call"),
     }
+}
+
+/// One finished HTTP attempt of the GitHub client. Its streams are the response body and the request body; they are
+/// borrowed, so the client keeps its own copies and nothing is cloned for the record.
+pub(crate) struct HttpAttempt<'a> {
+    /// Existing operation label, with ` #<attempt>` from the second attempt on.
+    pub(crate) operation: String,
+    /// The HTTP method and the path with its query; never the base URL or the headers.
+    pub(crate) args: Vec<String>,
+    /// Time from sending the request to the end of its answer.
+    pub(crate) duration: Duration,
+    /// The HTTP status, absent when no status was read.
+    pub(crate) code: Option<i32>,
+    /// Success, a status that is not a success, or no answer.
+    pub(crate) outcome: Outcome,
+    /// The response body as read, at most the client's limit.
+    pub(crate) stdout: &'a [u8],
+    /// The request body as sent; empty when the request has none.
+    pub(crate) stderr: &'a [u8],
+}
+
+/// Records one HTTP attempt, redacted and cut by the layer like a process call.
+pub(crate) fn record_http(attempt: HttpAttempt<'_>) {
+    let call = Call {
+        tool: Tool::Github,
+        operation: attempt.operation,
+        args: attempt.args,
+        dir: None,
+        duration_ms: duration_ms(attempt.duration),
+        code: attempt.code,
+        outcome: attempt.outcome,
+        stdout: Vec::new(),
+        stdout_bytes: u64::try_from(attempt.stdout.len()).unwrap_or(u64::MAX),
+        stderr: Vec::new(),
+        stderr_bytes: u64::try_from(attempt.stderr.len()).unwrap_or(u64::MAX),
+    };
+    emit(&call, attempt.stdout, attempt.stderr);
 }
 
 /// Emits the call event once, with its JSON and both outputs as byte fields in the same event.

@@ -1,0 +1,11 @@
+# Configuration of cargo-nextest, the runner of the workspace tests in the gate (`make rust`; docs/tdd.md).
+# Doctests are not run by nextest: the gate runs them with `cargo test --doc`.
+
+[profile.default]
+# A test that fails once fails the gate: a flaky test is a defect to report, not to retry (as with `cargo test`).
+retries = 0
+# Run every test even after a failure, so that one gate run shows all the failures at once.
+fail-fast = false
+# A test slower than this is only reported as slow, never terminated (no terminate-after).
+slow-timeout = { period = "60s" }
+# No `test-threads`: nextest starts one test per CPU, as `cargo test` does.

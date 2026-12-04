@@ -1,13 +1,17 @@
 //! Single-subject projections of validated history records.
+use super::calls::CALLS_PAGE;
+use super::calls::write_row;
+use super::rows::CallFormat;
 use super::{Format, LogError};
 use agent_core::history::{EndKind, HistoryEvent, HowKind, Record, RunStart, SequencedRecord};
 use agent_core::ids::{AgentName, RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::Role;
+use agent_core::local_time::Zone;
 use agent_core::log::LogView;
 use agent_core::state::RunEnd;
 use agent_core::status::TaskStatus;
 use agent_core::story::{Selection, json_lines};
-use agent_runtime::history::Reader;
+use agent_runtime::history::{CallQuery, CallWindow, Reader};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
@@ -48,6 +52,10 @@ fn team_of_task(reader: &Reader, task: &TaskId) -> Result<TeamId, LogError> {
 ///
 /// With neither `round` nor `team`, the scope is the team of the runs of `selection.task`; `selection` keeps the
 /// records of the runs it selects.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one scope or output choice of `agent log`; the caller passes them as parsed"
+)]
 pub(super) fn print(
     reader: &Reader,
     round: Option<RoundId>,
@@ -55,6 +63,7 @@ pub(super) fn print(
     selection: RunSelection<'_>,
     view: LogView,
     format: Format,
+    zone: Zone,
     out: &mut impl Write,
 ) -> Result<(), LogError> {
     let of_task = match (&round, team, selection.task) {
@@ -90,6 +99,10 @@ pub(super) fn print(
         .collect();
     if view == LogView::Usage {
         return print_usage(reader, &chosen, format, out);
+    }
+    if view == LogView::Calls {
+        let tasks: BTreeSet<&TaskId> = chosen.iter().map(|r| &r.start.value.task).collect();
+        return print_calls(reader, &scope, &tasks, format, zone, out);
     }
     if matches!(
         view,
@@ -150,6 +163,58 @@ pub(super) fn print(
         }
     } else {
         print_latest(&runs, &records, view, format, out)?;
+    }
+    out.flush().map_err(LogError::Output)
+}
+
+/// Prints the outside calls of the tasks in `tasks`, oldest first. A round asks for the calls from its opening to its
+/// close (its `round_closed` record), with no upper bound while the round is still open; a team asks for all of them.
+///
+/// # Errors
+/// [`LogError::Read`] when the history cannot be read, [`LogError::Output`] when `out` refuses the text.
+fn print_calls(
+    reader: &Reader,
+    scope: &Selection,
+    tasks: &BTreeSet<&TaskId>,
+    format: Format,
+    zone: Zone,
+    out: &mut impl Write,
+) -> Result<(), LogError> {
+    let (since, until) = match scope {
+        Selection::Round(round) => {
+            let since = reader.round(round)?.map(|opening| opening.value.at);
+            (since, reader.round_closed_at(round)?)
+        }
+        Selection::Team(_) => (None, None),
+    };
+    let calls_format = match format {
+        Format::Json => CallFormat::Json,
+        Format::Text(_) => CallFormat::Lines,
+    };
+    let tasks: Vec<TaskId> = tasks.iter().map(|task| (*task).clone()).collect();
+    // One query reads a page of the calls of all the tasks, oldest first; the next page starts after its last call.
+    let mut after = 0;
+    loop {
+        let page = reader.outside_calls_of_tasks(
+            &tasks,
+            &CallQuery {
+                task: None,
+                run: None,
+                since,
+                until,
+                window: CallWindow::After {
+                    after,
+                    limit: CALLS_PAGE,
+                },
+            },
+        )?;
+        let Some(last) = page.last() else {
+            break;
+        };
+        after = last.id;
+        for row in &page {
+            write_row(row, calls_format, zone, out)?;
+        }
     }
     out.flush().map_err(LogError::Output)
 }

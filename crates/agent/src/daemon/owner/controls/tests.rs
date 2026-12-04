@@ -14,6 +14,121 @@ use crate::client::ClientError;
 use crate::daemon::control::Steer;
 use crate::fixtures::{solo_state, task, team_id};
 
+/// A stopped history writer is checked explicitly by the held-lead regression.
+#[derive(Debug)]
+struct HoldReporter;
+
+impl agent_runtime::history::Reporter for HoldReporter {
+    fn report(&self, problem: &agent_runtime::history::Problem) {
+        panic!("history failed: {problem:?}");
+    }
+}
+
+#[tokio::test]
+async fn say_clears_a_gate_hold_and_queues_the_waiting_lead_with_a_fresh_budget() {
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup};
+    use std::sync::Arc;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let daemon = Daemon::new(&solo_state(), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut member = owner.member_mut(&task(1)).unwrap().1;
+    member.transition(TaskStatus::Running).unwrap();
+    member.transition(TaskStatus::Waiting).unwrap();
+    for _ in 0..3 {
+        owner.parts.state.escalations_mut().count_send_back(task(1));
+    }
+    owner.parts.state.escalations_mut().hold_for_human(task(1));
+    let path = daemon.home.history_file();
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(HoldReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+
+    let reply = owner
+        .say_request(
+            &Client::Cli,
+            SayRequest {
+                target: of_task(1),
+                text: "Continue with the correction.".to_owned().try_into().unwrap(),
+            },
+        )
+        .with_subscriber(dispatch)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert!(!owner.parts.state.escalations().is_held(&task(1)));
+    assert_eq!(owner.parts.state.escalations().sent_back(&task(1)), 0);
+    assert_eq!(owner.status_of(&task(1)).unwrap(), TaskStatus::Queued);
+    assert_eq!(owner.reasons.get(&task(1)), Some(&crate::daemon::team::Why::Woken));
+    let saved = daemon.state();
+    assert!(!saved.escalations().is_held(&task(1)));
+    assert_eq!(saved.escalations().sent_back(&task(1)), 0);
+    assert_eq!(status(&saved, 1), TaskStatus::Queued);
+    started.writer.close().unwrap();
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let decisions: Vec<_> = logs
+        .iter()
+        .filter(|row| {
+            row.event() == LogEvent::DecisionTaken
+                && row.fields().get("decision").and_then(|value| value.as_str()) == Some("gate_hold")
+        })
+        .collect();
+    assert_eq!(decisions.len(), 1, "{decisions:?}");
+    assert!(decisions[0].fields()["input"].to_string().contains(task(1).as_str()));
+    assert!(
+        decisions[0].fields()["result"]
+            .to_string()
+            .contains("cleared: the human said something to the lead")
+    );
+}
+
+#[tokio::test]
+async fn say_to_an_unheld_waiting_lead_preserves_its_status_and_send_back_budget() {
+    let daemon = Daemon::new(&solo_state(), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut member = owner.member_mut(&task(1)).unwrap().1;
+    member.transition(TaskStatus::Running).unwrap();
+    member.transition(TaskStatus::Waiting).unwrap();
+    owner.parts.state.escalations_mut().count_send_back(task(1));
+    let before = owner.parts.state.escalations().clone();
+
+    let reply = owner
+        .say_request(
+            &Client::Cli,
+            SayRequest {
+                target: of_task(1),
+                text: "Some context.".to_owned().try_into().unwrap(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(owner.parts.state.escalations(), &before);
+    assert_eq!(owner.status_of(&task(1)).unwrap(), TaskStatus::Waiting);
+    assert_eq!(owner.reasons.get(&task(1)), None);
+}
+
 /// A daemon whose task 1 is running a CLI that never ends by itself.
 async fn running() -> Daemon {
     let mut daemon = Daemon::new(&solo_state(), None);

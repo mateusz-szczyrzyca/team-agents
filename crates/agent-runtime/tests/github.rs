@@ -2030,3 +2030,411 @@ mod github_discovery {
         assert!(!error.to_string().contains("ghp_secret_token"), "{error}");
     }
 }
+
+#[cfg(test)]
+mod github_calls {
+    use std::num::{NonZeroU32, NonZeroUsize};
+    use std::str::FromStr;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::support::{FakeServer, Reply};
+    use agent_core::{
+        config::{Config, Secret, Secrets},
+        history::MaxTextBytes,
+        ids::Clock,
+        log::LogLevel,
+        state::{PrNumber, Timestamp},
+    };
+    use agent_runtime::{
+        clock::SharedClock,
+        github::{ApiBase, GitHub, GitHubOperation, GitHubSettings, Jitter, NewPullRequest, Readiness, RetryPolicy},
+        history::{History, HistoryDb, HistoryLayer, Setup, Started, TracingReporter},
+    };
+    use serde_json::{Value, json};
+    use tracing::Instrument;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    const TOKEN: &str = "ghp_example_token_0123";
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    const TASK: &str = "task-20261203-090000-ab12";
+    const RUN: &str = "run-20261203-090001-ab12";
+
+    #[derive(Debug)]
+    struct Fixed;
+
+    impl Clock for Fixed {
+        fn now(&self) -> time::UtcDateTime {
+            "2026-12-03T12:00:00Z".parse::<Timestamp>().unwrap().as_utc()
+        }
+    }
+
+    /// A history database with the outside-call layer attached at `info`, as a daemon runs.
+    struct Rig {
+        dir: tempfile::TempDir,
+        started: Started,
+        dispatch: tracing::Dispatch,
+    }
+
+    fn rig() -> Result<Rig, Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let db = HistoryDb::open(&dir.path().join("history.db"), MaxTextBytes::default())?;
+        let started = History::start(
+            db,
+            Setup {
+                reporter: Arc::new(TracingReporter),
+                capacity: NonZeroUsize::new(256).unwrap(),
+            },
+        )?;
+        let layer = HistoryLayer::new(
+            LogLevel::Info,
+            SharedClock::new(Fixed),
+            Secrets::default(),
+            Some(started.history.clone()),
+        );
+        let config = Config::from_toml_str("[log]\ncall_output_bytes=4096")?;
+        layer.configure_calls(*config.log());
+        layer.with_stderr_sink(Arc::new(|_line| {}));
+        let dispatch = tracing_subscriber::registry().with(layer).into();
+        Ok(Rig { dir, started, dispatch })
+    }
+
+    /// One row of `outside_calls`, with the columns the tests check.
+    struct Row {
+        /// The tool column: `git`, `agentbus` or `github`.
+        tool: String,
+        /// The operation label, with the ` #<attempt>` suffix from the second attempt on.
+        operation: String,
+        /// The argument list as stored, JSON text.
+        args: String,
+        /// The status code; absent when no answer came.
+        code: Option<i64>,
+        /// The outcome: `ok`, `failed` or `error`.
+        outcome: String,
+        /// The stored response body.
+        stdout: String,
+        /// The stored request body.
+        stderr: String,
+        /// The task of the enclosing span; absent when the call was made outside a task.
+        task: Option<String>,
+        /// The run of the enclosing span; absent when the call was made outside a run.
+        run: Option<String>,
+    }
+
+    /// Every row of `outside_calls`, flushed to disk first, oldest first.
+    fn rows(rig: &Rig) -> Result<Vec<Row>, Box<dyn std::error::Error>> {
+        rig.started.history.flush();
+        let db = rusqlite::Connection::open(rig.dir.path().join("history.db"))?;
+        let mut statement = db.prepare(
+            "SELECT tool, operation, args, code, outcome, stdout, stderr, task, run FROM outside_calls ORDER BY id",
+        )?;
+        let found = statement
+            .query_map([], |r| {
+                Ok(Row {
+                    tool: r.get(0)?,
+                    operation: r.get(1)?,
+                    args: r.get(2)?,
+                    code: r.get(3)?,
+                    outcome: r.get(4)?,
+                    stdout: r.get(5)?,
+                    stderr: r.get(6)?,
+                    task: r.get(7)?,
+                    run: r.get(8)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(found)
+    }
+
+    /// Runs `future` under the rig's subscriber, inside a run span that is created there, so the span reaches the rows.
+    async fn in_run<F: std::future::Future>(rig: &Rig, future: F) -> F::Output {
+        async {
+            future
+                .instrument(tracing::info_span!("run", task = TASK, run = RUN))
+                .await
+        }
+        .with_subscriber(rig.dispatch.clone())
+        .await
+    }
+
+    /// Every text column of every row, joined, so a test can look for a value anywhere in the table.
+    fn all_text(rig: &Rig) -> Result<String, Box<dyn std::error::Error>> {
+        rig.started.history.flush();
+        let db = rusqlite::Connection::open(rig.dir.path().join("history.db"))?;
+        let text: String = db.query_row(
+            "SELECT group_concat(ifnull(tool,'') || '|' || operation || '|' || args || '|' || ifnull(dir,'') || '|' || \
+             ifnull(team,'') || '|' || ifnull(task,'') || '|' || ifnull(run,'') || '|' || stdout || '|' || stderr, char(10)) \
+             FROM outside_calls",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(text)
+    }
+
+    fn settings(url: &str, attempts: u32) -> GitHubSettings {
+        GitHubSettings {
+            base: ApiBase::from_str(url).unwrap(),
+            timeout: Duration::from_secs(5),
+            connect_timeout: Duration::from_secs(5),
+            retry: RetryPolicy {
+                max_attempts: NonZeroU32::new(attempts).unwrap(),
+                base_delay: Duration::from_millis(1),
+                max_delay: Duration::from_millis(2),
+                jitter: Jitter::None,
+            },
+        }
+    }
+
+    fn github(url: &str) -> GitHub {
+        let token = Secret::try_from(TOKEN.to_owned()).unwrap();
+        GitHub::new(
+            settings(url, 3),
+            "octo/widgets".parse().unwrap(),
+            &token,
+            &["octo-cat".parse().unwrap()],
+        )
+        .unwrap()
+    }
+
+    fn number(n: u32) -> PrNumber {
+        PrNumber::new(NonZeroU32::new(n).unwrap())
+    }
+
+    fn reply(status: u16, body: &Value) -> Reply {
+        Reply::json(status, &body.to_string())
+    }
+
+    /// A pull request as GitHub writes it.
+    fn pr_json(n: u32) -> Value {
+        json!({
+            "number": n,
+            "html_url": format!("https://github.example.com/octo/widgets/pull/{n}"),
+            "node_id": "PR_kwDOexample",
+            "title": "Add the thing",
+            "body": "Does the thing.",
+            "state": "open",
+            "draft": false,
+            "merged": false,
+            "mergeable": true,
+            "user": {"login": "ms-ai-agents"},
+            "head": {"ref": "agents/team/item-1", "sha": HEAD, "repo": {"full_name": "octo/widgets"}},
+            "base": {"ref": "main", "sha": HEAD, "repo": {"full_name": "octo/widgets"}}
+        })
+    }
+
+    #[tokio::test]
+    async fn github_call_is_recorded() -> TestResult {
+        let server = FakeServer::always(reply(200, &pr_json(7))).await?;
+        let rig = rig()?;
+        let client = github(&server.url());
+
+        let pr = in_run(&rig, client.get_pull_request(number(7))).await?;
+
+        assert_eq!(pr.number, number(7));
+        let found = rows(&rig)?;
+        assert_eq!(found.len(), 1, "one row per attempt");
+        let row = &found[0];
+        assert_eq!(row.tool, "github");
+        assert_eq!(row.operation, GitHubOperation::GetPullRequest.to_string());
+        assert_eq!(row.args, r#"["GET","repos/octo/widgets/pulls/7"]"#);
+        assert_eq!(row.code, Some(200));
+        assert_eq!(row.outcome, "ok");
+        assert_eq!((row.task.as_deref(), row.run.as_deref()), (Some(TASK), Some(RUN)));
+        assert!(
+            row.stdout.starts_with(&pr_json(7).to_string()),
+            "stdout is the response body: {}",
+            row.stdout
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn github_post_keeps_its_request_body() -> TestResult {
+        let server = FakeServer::always(reply(201, &pr_json(12))).await?;
+        let rig = rig()?;
+        let client = github(&server.url());
+        let new = NewPullRequest {
+            title: "Add the thing".to_owned(),
+            body: "Does the thing.".to_owned(),
+            head: "agents/team/item-1".parse()?,
+            base: "main".parse()?,
+            readiness: Readiness::Draft,
+        };
+
+        in_run(&rig, client.create_pull_request(&new)).await?;
+
+        let found = rows(&rig)?;
+        assert_eq!(found.len(), 1, "one row per attempt");
+        let row = &found[0];
+        assert_eq!(row.args, r#"["POST","repos/octo/widgets/pulls"]"#);
+        assert_eq!(row.code, Some(201));
+        assert_eq!(row.outcome, "ok");
+        assert_eq!((row.task.as_deref(), row.run.as_deref()), (Some(TASK), Some(RUN)));
+        let sent: Value = serde_json::from_str(&row.stderr)?;
+        assert_eq!(sent["title"], "Add the thing");
+        assert_eq!(sent["head"], "agents/team/item-1");
+        assert_eq!(sent["draft"], true);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn github_retry_is_one_row_per_attempt() -> TestResult {
+        let server = FakeServer::sequence(vec![reply(502, &json!({})), reply(200, &pr_json(7))]).await?;
+        let rig = rig()?;
+        let client = github(&server.url());
+
+        in_run(&rig, client.get_pull_request(number(7))).await?;
+
+        let found = rows(&rig)?;
+        assert_eq!(found.len(), 2, "one row per attempt");
+        let (first, second) = (&found[0], &found[1]);
+        assert!(
+            !first.operation.ends_with(" #2"),
+            "the first attempt has no suffix: {}",
+            first.operation
+        );
+        assert!(
+            second.operation.ends_with(" #2"),
+            "the second attempt ends in #2: {}",
+            second.operation
+        );
+        assert_eq!((first.code, first.outcome.as_str()), (Some(502), "failed"));
+        assert_eq!((second.code, second.outcome.as_str()), (Some(200), "ok"));
+        assert!(
+            found
+                .iter()
+                .all(|row| (row.task.as_deref(), row.run.as_deref()) == (Some(TASK), Some(RUN)))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn github_token_is_never_recorded() -> TestResult {
+        let server = FakeServer::always(reply(200, &pr_json(7))).await?;
+        let rig = rig()?;
+        let client = github(&server.url());
+
+        in_run(&rig, client.get_pull_request(number(7))).await?;
+
+        assert_eq!(rows(&rig)?.len(), 1, "one row, so the check below covers it");
+        let text = all_text(&rig)?;
+        assert!(!text.contains(TOKEN), "the token appears in no column: {text}");
+        assert!(!text.contains(&server.url()), "the base URL is not recorded: {text}");
+        Ok(())
+    }
+
+    /// A client that makes one attempt per call, so a failing answer gives one row.
+    fn github_once(url: &str) -> GitHub {
+        let token = Secret::try_from(TOKEN.to_owned()).unwrap();
+        GitHub::new(
+            settings(url, 1),
+            "octo/widgets".parse().unwrap(),
+            &token,
+            &["octo-cat".parse().unwrap()],
+        )
+        .unwrap()
+    }
+
+    /// The `stdout_bytes` and `stderr_bytes` columns of every row, flushed to disk first, oldest first.
+    fn stored_lengths(rig: &Rig) -> Result<Vec<(i64, i64)>, Box<dyn std::error::Error>> {
+        rig.started.history.flush();
+        let db = rusqlite::Connection::open(rig.dir.path().join("history.db"))?;
+        let mut statement = db.prepare("SELECT stdout_bytes, stderr_bytes FROM outside_calls ORDER BY id")?;
+        let found = statement
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(found)
+    }
+
+    #[tokio::test]
+    async fn github_refused_attempt_keeps_its_response_body() -> TestResult {
+        let server = FakeServer::always(reply(404, &json!({"message": "Not Found"}))).await?;
+        let rig = rig()?;
+        let client = github(&server.url());
+
+        let refused = in_run(&rig, client.get_pull_request(number(7))).await;
+
+        assert!(refused.is_err(), "a 404 is an error");
+        let found = rows(&rig)?;
+        assert_eq!(found.len(), 1, "a 404 is not retried");
+        let row = &found[0];
+        assert_eq!((row.code, row.outcome.as_str()), (Some(404), "failed"));
+        assert_eq!(row.stdout, json!({"message": "Not Found"}).to_string());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn github_attempt_without_an_answer_is_an_error_row_without_code() -> TestResult {
+        // A port that nothing listens on: the connection is refused, so no answer comes.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+        let rig = rig()?;
+        let client = github_once(&format!("http://127.0.0.1:{port}"));
+
+        let unreached = in_run(&rig, client.get_pull_request(number(7))).await;
+
+        assert!(unreached.is_err(), "the call cannot reach the server");
+        let found = rows(&rig)?;
+        assert_eq!(found.len(), 1, "one attempt, one row");
+        let row = &found[0];
+        assert_eq!(row.args, r#"["GET","repos/octo/widgets/pulls/7"]"#);
+        assert_eq!((row.code, row.outcome.as_str()), (None, "error"));
+        assert_eq!(row.stdout, "");
+        assert_eq!(stored_lengths(&rig)?, vec![(0, 0)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn github_call_with_a_query_keeps_the_query_in_args() -> TestResult {
+        let server = FakeServer::always(reply(200, &json!([]))).await?;
+        let rig = rig()?;
+        let client = github(&server.url());
+
+        in_run(&rig, client.list_branches()).await?;
+
+        let found = rows(&rig)?;
+        assert_eq!(found.len(), 1, "one row per attempt");
+        assert_eq!(
+            found[0].args,
+            r#"["GET","repos/octo/widgets/branches?per_page=100&page=1"]"#
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn truncated_answer_keeps_its_status_and_the_bytes_read() -> TestResult {
+        let server = FakeServer::always(Reply::Truncated).await?;
+        let rig = rig()?;
+        let client = github_once(&server.url());
+
+        let cut = in_run(&rig, client.get_pull_request(number(7))).await;
+
+        assert!(cut.is_err(), "a cut answer is an error");
+        let found = rows(&rig)?;
+        assert_eq!(found.len(), 1, "one attempt, one row");
+        let row = &found[0];
+        assert_eq!((row.code, row.outcome.as_str()), (Some(200), "error"));
+        assert_eq!(row.stdout, "{\"half\"");
+        assert_eq!(stored_lengths(&rig)?, vec![(7, 0)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn answer_over_the_limit_keeps_its_status() -> TestResult {
+        let oversized = " ".repeat((8 << 20) + 1);
+        let server = FakeServer::always(Reply::json(200, &oversized)).await?;
+        let rig = rig()?;
+        let client = github_once(&server.url());
+
+        let refused = in_run(&rig, client.get_pull_request(number(7))).await;
+
+        assert!(refused.is_err(), "an answer over the limit is refused");
+        let found = rows(&rig)?;
+        assert_eq!(found.len(), 1, "one attempt, one row");
+        let row = &found[0];
+        assert_eq!((row.code, row.outcome.as_str()), (Some(200), "error"));
+        Ok(())
+    }
+}

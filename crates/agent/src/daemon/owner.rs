@@ -26,6 +26,7 @@ mod findings;
 #[cfg(test)]
 mod fixture;
 mod gate;
+mod git_memo;
 mod history;
 #[cfg(test)]
 mod hold_tests;
@@ -780,6 +781,8 @@ pub(super) struct Owner {
     /// `[limits] round_minutes` does not cut a run that begins while the member waits for its lead with its pull request
     /// in review. Not kept over a restart of the daemon: the run that resumes after one is timed again.
     done_exempt: HashSet<TaskId>,
+    /// Member-wait notices already logged for each lead and item; rearmed when that lead's next run starts.
+    waits_told: HashSet<(TaskId, agent_core::ids::ItemId)>,
     /// The file of the machine's test lock (`TEST_LOCK_FILE`, read when the daemon starts); a test run started in a
     /// task's worktree holds its run from being cut.
     test_lock_file: PathBuf,
@@ -815,6 +818,9 @@ pub(super) struct Owner {
     github: HashMap<agent_core::config::RepoName, agent_runtime::github::GitHub>,
     /// What the autopilot remembers between two looks.
     watch: rounds::PullWatch,
+    /// The git results that depend only on commits, computed once per commit while the daemon runs; empty after a
+    /// restart.
+    git_memo: git_memo::GitMemo,
     /// Where what happens is recorded for good; off for an owner that runs without one.
     history: History,
     /// Cancelled when the daemon is to stop: the runs it starts stop with it.
@@ -953,6 +959,7 @@ impl Owner {
             commit_cuts: HashMap::new(),
             overdue_cuts: HashMap::new(),
             done_exempt: HashSet::new(),
+            waits_told: HashSet::new(),
             commit_cut: HashSet::new(),
             test_lock_file: std::env::var_os("TEST_LOCK_FILE")
                 .map_or_else(|| PathBuf::from(test_lock::DEFAULT_LOCK_FILE), PathBuf::from),
@@ -970,6 +977,7 @@ impl Owner {
             pulls: None,
             github: HashMap::new(),
             watch: rounds::PullWatch::default(),
+            git_memo: git_memo::GitMemo::default(),
             history: History::disabled(),
             shutdown,
             was_low_space: false,
@@ -1550,6 +1558,7 @@ impl Owner {
         // An order of a cut that did not end its run in the daemon's own stop is not for this run.
         self.commit_cuts.remove(&task);
         self.overdue_cuts.remove(&task);
+        self.waits_told.retain(|(lead, _)| lead != &task);
         // What a wake-up noted is for the run it starts, and for no other.
         let woke = self
             .wake_notes

@@ -17,6 +17,7 @@ use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::time::Duration;
 
+use crate::history::calls::{HttpAttempt, Outcome, record_http};
 use agent_core::config::{GithubLogin, Secret};
 use agent_core::ids::BranchName;
 use agent_core::kinds::{Keyword, UnknownKeyword};
@@ -923,6 +924,16 @@ struct Answer {
     next_page: NextPage,
 }
 
+/// What one attempt has received so far. It is owned by the caller, outside the attempt's future, so a timeout or a
+/// cancelled read keeps what arrived for the outside-call record.
+#[derive(Default)]
+struct Received {
+    /// The status, once the response headers arrived; `None` when no answer came at all.
+    status: Option<u16>,
+    /// The response body read so far, at most [`MAX_RESPONSE_BYTES`].
+    body: Vec<u8>,
+}
+
 /// Why one attempt of a call failed.
 enum Failure {
     /// The connection or the answer broke.
@@ -1482,12 +1493,18 @@ impl GitHub {
                 if self.stop.as_ref().is_some_and(CancellationToken::is_cancelled) {
                     return Err(stopped);
                 }
-                let Some(result) = self.until_stopped(self.attempt(&call)).await else {
+                let attempt_started = std::time::Instant::now();
+                let mut received = Received::default();
+                let Some(result) = self
+                    .until_stopped(self.attempt(&call, &mut received))
+                    .await
+                else {
                     return Err(GitHubError::Stopped {
                         operation: call.operation,
                         attempts: attempt,
                     });
                 };
+                record_attempt(&call, attempt, attempt_started.elapsed(), &result, &received);
                 let failure = match result {
                     Ok(answer) => {
                         crate::history::log_outside_call(
@@ -1569,15 +1586,16 @@ impl GitHub {
     }
 
     /// One attempt of a call, within the time of an attempt.
-    async fn attempt(&self, call: &Call) -> Result<Answer, Failure> {
-        match tokio::time::timeout(self.settings.timeout, self.exchange(call)).await {
+    async fn attempt(&self, call: &Call, received: &mut Received) -> Result<Answer, Failure> {
+        match tokio::time::timeout(self.settings.timeout, self.exchange(call, received)).await {
             Ok(result) => result,
             Err(_elapsed) => Err(Failure::TimedOut),
         }
     }
 
-    /// Sends the request and reads the whole answer, bounded.
-    async fn exchange(&self, call: &Call) -> Result<Answer, Failure> {
+    /// Sends the request and reads the whole answer, bounded. What arrives is kept in `received` as it arrives, so
+    /// a failure after the headers still reports the status and the bytes read.
+    async fn exchange(&self, call: &Call, received: &mut Received) -> Result<Answer, Failure> {
         let url = format!("{}/{}", self.settings.base.as_str(), call.path);
         let mut request = self
             .http
@@ -1588,6 +1606,7 @@ impl GitHub {
         }
         let mut response = request.send().await.map_err(Failure::Transport)?;
         let status = response.status();
+        received.status = Some(status.as_u16());
         let retry_after = retry_after(response.headers());
         let next_page = next_page(response.headers());
         let quota_exhausted = response
@@ -1597,16 +1616,15 @@ impl GitHub {
         if response.content_length().is_some_and(over_the_limit) {
             return Err(Failure::TooLarge);
         }
-        let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(Failure::Transport)? {
-            if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            if received.body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
                 return Err(Failure::TooLarge);
             }
-            body.extend_from_slice(&chunk);
+            received.body.extend_from_slice(&chunk);
         }
         if status.is_success() {
             return Ok(Answer {
-                body,
+                body: std::mem::take(&mut received.body),
                 status: status.as_u16(),
                 next_page,
             });
@@ -1616,9 +1634,47 @@ impl GitHub {
             status: code,
             reason: rejection(code, retry_after.is_some() || quota_exhausted),
             retry_after,
-            message: error_message(&body),
+            message: error_message(&received.body),
         })
     }
+}
+
+/// Records one attempt as an outside-call row. The request body is recorded as stderr and the response body as
+/// stdout; the base URL, the token and the headers never enter the record. From the second attempt on, the
+/// operation label carries ` #<attempt>` so each row names its attempt.
+fn record_attempt(
+    call: &Call,
+    attempt: u32,
+    duration: Duration,
+    result: &Result<Answer, Failure>,
+    received: &Received,
+) {
+    let operation = if attempt > 1 {
+        format!("{} #{attempt}", call.operation)
+    } else {
+        call.operation.to_string()
+    };
+    let (code, outcome, response): (Option<i32>, Outcome, &[u8]) = match result {
+        Ok(answer) => (Some(i32::from(answer.status)), Outcome::Ok, answer.body.as_slice()),
+        // A failed attempt reports what arrived before it failed: the status once the headers came, the bytes read.
+        Err(failure) => (
+            received.status.map(i32::from),
+            match failure {
+                Failure::Rejected { .. } => Outcome::Failed,
+                Failure::Transport(_) | Failure::TimedOut | Failure::TooLarge => Outcome::Error,
+            },
+            received.body.as_slice(),
+        ),
+    };
+    record_http(HttpAttempt {
+        operation,
+        args: vec![call.method.as_str().to_owned(), call.path.clone()],
+        duration,
+        code,
+        outcome,
+        stdout: response,
+        stderr: call.body.as_deref().unwrap_or_default().as_bytes(),
+    });
 }
 
 /// The callsite of a GitHub operation span.
