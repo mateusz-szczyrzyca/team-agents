@@ -26,6 +26,7 @@ mod findings;
 #[cfg(test)]
 mod fixture;
 mod gate;
+mod git_memo;
 mod history;
 #[cfg(test)]
 mod hold_tests;
