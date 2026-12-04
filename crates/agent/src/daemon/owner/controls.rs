@@ -159,7 +159,11 @@ impl Owner {
                 let crew = found.crew().roster().into_iter().map(|(_, member)| member);
                 let tasks: Vec<TaskId> = match reach {
                     Reach::CrewAndReviewers => crew
-                        .chain(found.reviewers().iter())
+                        .filter(|member| !member.released_to_lead() && !member.given_to_lead())
+                        .chain(found.reviewers().iter().filter(|member| {
+                            crate::daemon::merge::review_asked(found, member.task())
+                                || matches!(member.status(), TaskStatus::Running | TaskStatus::Queued)
+                        }))
                         .map(|member| member.task().clone())
                         .collect(),
                     Reach::Crew => crew.map(|member| member.task().clone()).collect(),
