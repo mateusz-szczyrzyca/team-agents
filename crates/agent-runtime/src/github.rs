@@ -11,6 +11,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::net::IpAddr;
 use std::num::NonZeroU32;
@@ -1019,10 +1020,30 @@ fn error_chain(error: &dyn std::error::Error) -> String {
 }
 
 impl GitHub {
-    /// Gives the client the token that stops it.
+    /// Gives the client the token that stops it: once it is cancelled, no call is started, and a call that is
+    /// running or waiting to be retried returns [`GitHubError::Stopped`] at once.
     #[must_use]
-    pub fn with_stop(self, _stop: CancellationToken) -> Self {
+    pub fn with_stop(mut self, stop: CancellationToken) -> Self {
+        self.stop = Some(stop);
         self
+    }
+
+    /// Whether the daemon has been told to stop, for a client that was given the token of the stop.
+    fn stop_requested(&self) -> bool {
+        self.stop.as_ref().is_some_and(CancellationToken::is_cancelled)
+    }
+
+    /// Runs `future` until it finishes or the stop is requested; `None` when the stop came first.
+    async fn unless_stopped<F: Future>(&self, future: F) -> Option<F::Output> {
+        match &self.stop {
+            None => Some(future.await),
+            // `biased` checks the stop first, so a stop that is already requested wins over the future.
+            Some(stop) => tokio::select! {
+                biased;
+                () = stop.cancelled() => None,
+                output = future => Some(output),
+            },
+        }
     }
 
     /// A client for `repo` that acts as the owner of `token` and trusts the words of `trusted`.
@@ -1473,7 +1494,21 @@ impl GitHub {
             let started = std::time::Instant::now();
             let mut attempt = 1_u32;
             loop {
-                let failure = match self.attempt(&call).await {
+                // `attempt` is the number of the attempt about to start: the attempts made before it are one less.
+                if self.stop_requested() {
+                    return Err(GitHubError::Stopped {
+                        operation: call.operation,
+                        attempts: attempt.saturating_sub(1),
+                    });
+                }
+                // A stop during the attempt: the request may have gone out, so the attempt counts as made.
+                let Some(outcome) = self.unless_stopped(self.attempt(&call)).await else {
+                    return Err(GitHubError::Stopped {
+                        operation: call.operation,
+                        attempts: attempt,
+                    });
+                };
+                let failure = match outcome {
                     Ok(answer) => {
                         crate::history::log_outside_call(
                             "github",
@@ -1527,7 +1562,13 @@ impl GitHub {
                     error = %diagnostic,
                     "a GitHub API call failed and is retried"
                 );
-                tokio::time::sleep(delay).await;
+                // A stop during the wait: the attempt before it was made, the next one is not.
+                if self.unless_stopped(tokio::time::sleep(delay)).await.is_none() {
+                    return Err(GitHubError::Stopped {
+                        operation: call.operation,
+                        attempts: attempt,
+                    });
+                }
                 attempt = next;
             }
         }

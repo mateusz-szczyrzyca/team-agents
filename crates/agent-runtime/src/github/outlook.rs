@@ -21,7 +21,8 @@ impl GitHubError {
     #[must_use]
     pub fn outlook(&self) -> Outlook {
         match self {
-            Self::Transport { .. } | Self::Timeout { .. } => Outlook::MayPass,
+            // A stop of the daemon is not a verdict on the call: the step is tried again after the next start.
+            Self::Transport { .. } | Self::Timeout { .. } | Self::Stopped { .. } => Outlook::MayPass,
             Self::Status { reason, .. } => match reason {
                 Rejection::Server | Rejection::RateLimited => Outlook::MayPass,
                 Rejection::Unauthorized
@@ -39,7 +40,6 @@ impl GitHubError {
             | Self::StillDraft { .. }
             | Self::TooManyPages { .. }
             | Self::NothingToUpdate => Outlook::WillNotPass,
-            Self::Stopped { .. } => Outlook::WillNotPass,
         }
     }
 }
