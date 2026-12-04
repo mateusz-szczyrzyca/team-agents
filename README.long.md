@@ -440,6 +440,16 @@ a day to see those values. Missing days have gaps rather than zero values. The G
 measured on these prompts, one token is about 4.3 characters. Closed days are cached until the dashboard restarts;
 the current day is refreshed at most once every 60 seconds. The page only reads history.
 
+Below the charts per role, the Stats page shows the sections of the prompts: a section starts at a heading of level 1
+or 2 (`#` or `##`, outside fenced blocks) and is named by the heading text, cut before ` (` and `: `. A pair of charts
+(characters and estimated tokens) shows the eight largest sections of the range — largest by their characters over
+the range — each with the average characters per run that holds it; the other sections are folded into "Other", drawn
+in grey: the characters of all of them per run that holds at least one of them. A section keeps the colour it has
+without the role and CLI filters, so a filter does not recolour it; a section that only a filter brings into the eight
+takes a colour none of the others shown keeps. Under it, a card for each of the 24 largest sections, the largest first,
+holds its own pair of charts; hover over a day to see its average, the runs that hold the section and its longest. The
+role and CLI filters apply to the sections too: they decide which sections are shown, the cards' order and "Other".
+
 Pages not built yet return 404 with the menu and `This page comes in a later item`.
 Every task state and team activity word is coloured the same on every page: running green, stopped and failed red,
 questions and asking orange, done blue, paused yellow, and queued and waiting in the text colour.

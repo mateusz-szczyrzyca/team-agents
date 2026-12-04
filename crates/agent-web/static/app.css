@@ -292,11 +292,11 @@ code.command {
 .stats-chart { min-width: 0; padding: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: .75rem; }
 .stats-chart h2 { font-size: 1.1rem; margin-top: 0; }
 .stats-canvas { position: relative; }
-.stats-plot { display: block; width: 100%; height: auto; overflow: visible; }
-.stats-plot text { fill: var(--text); font: 11px system-ui, sans-serif; dominant-baseline: middle; }
+:is(.stats-plot, .stats-section-plot) { display: block; width: 100%; height: auto; overflow: visible; }
+:is(.stats-plot, .stats-section-plot) text { fill: var(--text); font: 11px system-ui, sans-serif; dominant-baseline: middle; }
 .stats-grid { stroke: var(--border); stroke-width: 1; }
-.stats-plot path { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
-.stats-plot circle { r: .5px; fill: currentColor; stroke: currentColor; stroke-width: 3.5px; vector-effect: non-scaling-stroke; } /* about 4 px wide at any chart width: the stroke keeps its CSS size */
+:is(.stats-plot, .stats-section-plot) path { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+:is(.stats-plot, .stats-section-plot) circle { r: .5px; fill: currentColor; stroke: currentColor; stroke-width: 3.5px; vector-effect: non-scaling-stroke; } /* about 4 px wide at any chart width: the stroke keeps its CSS size */
 .stats-crosshair { stroke: var(--text); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
 .stats-crosshair[hidden] { display: none; }
 .stats-tooltip { position: absolute; top: .25rem; max-width: calc(100% - .5rem); padding: .6rem .8rem; border: 1px solid var(--border); border-radius: .5rem; background: var(--surface); color: var(--text); box-shadow: 0 3px 12px #0003; pointer-events: none; z-index: 1; }
@@ -312,6 +312,13 @@ code.command {
 .stats-chart .series-6, .stats-legend .series-6 span { color: var(--series-6); }
 .stats-chart .series-7, .stats-legend .series-7 span { color: var(--series-7); }
 .stats-chart .series-8, .stats-legend .series-8 span { color: var(--series-8); }
+.stats-chart g.series-other, .stats-legend .series-other span { color: var(--text); opacity: .5; }
+.stats-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 40rem), 1fr)); gap: 1rem; }
+.stats-card { min-width: 0; }
+/* Two charts of 18rem and the gap fit a card column of 40rem: a card holds them side by side. */
+.stats-card .stats-charts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); }
+.stats-card h3 { margin-bottom: .5rem; overflow-wrap: anywhere; }
+.stats-card h4 { font-size: 1rem; margin-top: 0; overflow-wrap: anywhere; }
 .stats-chart details { margin-top: .5rem; }
 .stats-chart summary { cursor: pointer; }
 .stats-table { overflow-x: auto; }
