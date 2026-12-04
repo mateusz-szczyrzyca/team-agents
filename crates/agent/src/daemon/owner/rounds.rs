@@ -1326,5 +1326,9 @@ mod per_item_description_tests;
 mod per_item_publish_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/per_item_unowned.rs"]
+mod per_item_unowned_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/publication_state.rs"]
 mod publication_state_tests;
