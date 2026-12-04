@@ -77,6 +77,7 @@ async fn an_item_joining_a_fix_pass_inherits_the_pr_findings_or_legacy_protocol(
         let (mut owner, _sinks) = daemon.bare_owner().await;
         let publication = Publication {
             head_branch: branch.clone(),
+            publisher: owner.lead_of(&team).unwrap().task,
             publish: Publish::Update {
                 pr: pr.clone(),
                 fixing: vec![fixed],

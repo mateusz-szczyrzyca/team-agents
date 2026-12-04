@@ -402,6 +402,10 @@ allowed_logins = ["you@example.com"]
 base_branch = "main"
 gate = ["make", "gate"]
 gate_timeout_minutes = 30
+# publication = "integration"   the default: member work goes through the coordinator's integration branch. "per-item"
+#                               publishes every item from its holder's own branch, as a pull request of its own; it is
+#                               read when a team is created and is not complete yet, so do not set it before the
+#                               version that completes it says so.
 
 # The checks before a review look at the round's own diff, with no model. They know no repository: these lists are all
 # they have. A pattern is a glob over paths relative to the repository's root: `*` and `?` within a name, `**` for

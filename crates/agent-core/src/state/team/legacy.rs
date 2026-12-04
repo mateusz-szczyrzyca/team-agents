@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use serde::Deserialize;
 
 use super::{Crew, MergeMode, TaskListText, Team, TeamError, check_team};
-use crate::config::RepoName;
+use crate::config::{PublicationMode, RepoName};
 use crate::ids::{RoundId, TeamId};
 use crate::state::item::{Completion, ItemPhase, ItemProgress, ReviewOutcome};
 use crate::state::member::Member;
@@ -112,6 +112,7 @@ impl Team {
             investigations: Vec::new(),
             investigation_failures: std::collections::BTreeMap::new(),
             unpushed_base: None,
+            publication: PublicationMode::Integration,
             idle_watch: None,
             splits: Vec::new(),
             split_proposals: std::collections::BTreeMap::new(),

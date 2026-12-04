@@ -304,6 +304,7 @@ async fn ended_fix_publication(merged: bool) -> Vec<agent_core::log::LogEntry> {
     };
     let publication = Publication {
         head_branch: pr.branch.clone(),
+        publisher: lead.task.clone(),
         publish: Publish::Update {
             pr: pr.clone(),
             fixing: vec![item.id()],

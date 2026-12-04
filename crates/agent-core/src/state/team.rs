@@ -11,7 +11,7 @@ use super::member::{Member, MemberMut, Participant};
 use super::round::{Round, RoundEnd};
 use super::strict::checked;
 use super::values::Timestamp;
-use crate::config::RepoName;
+use crate::config::{PublicationMode, RepoName};
 use crate::ids::{ItemId, RoundId, TaskId, TeamId};
 use crate::kinds::{Keyword, Role, Tier, UnknownKeyword};
 use crate::task_list::{AllowLines, ItemMark, ShortDescLines, TaskList, TaskListError};
@@ -85,6 +85,15 @@ impl MergeMode {
     pub fn as_str(self) -> &'static str {
         self.into()
     }
+}
+
+/// Whether `mode` is the default one, which a team state leaves out; serde passes it by reference.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_integration(mode: &PublicationMode) -> bool {
+    *mode == PublicationMode::Integration
 }
 
 /// A task list as it was given: its text, which the state stores, and what the text parses into.
@@ -549,6 +558,9 @@ pub struct Team {
     /// Last observed work and refusal, absent before idle removal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     idle_watch: Option<IdleWatch>,
+    /// How the items are published, chosen when the team is created; absent in teams that publish through the lead.
+    #[serde(default, skip_serializing_if = "is_integration")]
+    publication: PublicationMode,
     /// Whole approved splits; absent in older state files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     splits: Vec<super::split::SplitPlan>,
@@ -611,6 +623,9 @@ struct TeamWire {
     /// Older teams carry no permission to start from unpublished commits.
     #[serde(default)]
     unpushed_base: Option<super::UnpushedBase>,
+    /// Older teams publish through the lead's integration branch.
+    #[serde(default)]
+    publication: PublicationMode,
     /// Older states reconstruct activity from runs and Git.
     #[serde(default)]
     idle_watch: Option<IdleWatch>,
@@ -766,6 +781,17 @@ impl Team {
         self.unpushed_base = Some(base);
     }
 
+    /// The mode the team's items are published with.
+    #[must_use]
+    pub const fn publication(&self) -> PublicationMode {
+        self.publication
+    }
+
+    /// Sets the publication mode of a team that has just been created; the team keeps it from then on.
+    pub fn record_publication(&mut self, mode: PublicationMode) {
+        self.publication = mode;
+    }
+
     /// A team that has just been formed: every item pending, except those the task list marks done.
     #[must_use]
     pub fn new(
@@ -790,6 +816,7 @@ impl Team {
             investigations: Vec::new(),
             investigation_failures: std::collections::BTreeMap::new(),
             unpushed_base: None,
+            publication: PublicationMode::Integration,
             idle_watch: None,
             splits: Vec::new(),
             split_proposals: std::collections::BTreeMap::new(),
@@ -1816,3 +1843,6 @@ mod allowances_tests;
 #[cfg(test)]
 #[path = "team/add_tests.rs"]
 mod add_tests;
+#[cfg(test)]
+#[path = "team/publication_tests.rs"]
+mod publication_tests;

@@ -27,7 +27,9 @@ use tokio::sync::oneshot;
 use crate::daemon::team::Why;
 
 use super::super::teams::Look;
-use crate::daemon::pr::{Joining, Publication, Publish, plan_publications, pull_text, returned_delivery};
+use crate::daemon::pr::{
+    Joining, Publication, Publish, plan_publications, publisher_of_pr, pull_text, returned_delivery,
+};
 
 use super::super::{Owner, OwnerError};
 use crate::daemon::merge::count;
@@ -500,7 +502,6 @@ impl Owner {
         if plan.is_empty() {
             return Ok(());
         }
-        let lead = self.lead_of(team_id)?;
         for publication in plan {
             if let Publish::Update { fixing, .. } = &publication.publish
                 && self.held_for_response(team_id, fixing)
@@ -513,6 +514,7 @@ impl Owner {
             if self.watch.retry_at.get(&key).is_some_and(|retry| *retry > now) {
                 continue;
             }
+            let lead = self.publisher_of(team_id, &publication.publisher)?;
             let site = Site {
                 pulls,
                 team: team_id,
@@ -1193,24 +1195,25 @@ impl Owner {
                 ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } | ItemPhase::Fixing { pr, .. } => pr,
                 ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Done { .. } => continue,
             };
-            open.entry(pr.number).or_insert_with(Vec::new).push(item.id());
+            open.entry(pr.number)
+                .or_insert_with(|| (pr.clone(), Vec::new()))
+                .1
+                .push(item.id());
         }
         if open.is_empty() {
             return Ok(());
         }
-        let (_, member) = found.crew().roster().into_iter().next().ok_or(PublishError::Lost)?;
-        let lead = Lead {
-            repo: found.repo().clone(),
-            task: member.task().clone(),
-            agent: member.agent().name().parse()?,
-            done: false,
-        };
-        let Some(record) = self.parts.store.load_gate_record(&lead.task).await? else {
-            return Ok(());
-        };
-        let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
-        let github = self.github_for(pulls, &lead.repo, &git).await?;
-        for (number, ids) in open {
+        for (number, (pr, ids)) in open {
+            let publisher_task = {
+                let found = self.parts.state.team(team).ok_or(PublishError::Lost)?;
+                publisher_of_pr(found, &pr).ok_or(PublishError::Lost)?
+            };
+            let publisher = self.publisher_of(team, &publisher_task)?;
+            let Some(record) = self.parts.store.load_gate_record(&publisher.task).await? else {
+                continue;
+            };
+            let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
+            let github = self.github_for(pulls, &publisher.repo, &git).await?;
             let remote = github.get_pull_request(number).await?;
             if remote.state != agent_runtime::github::PullState::Open || remote.head != record.result.head {
                 continue;
@@ -1220,10 +1223,10 @@ impl Owner {
                 tip: remote.head.clone(),
                 record: record.clone(),
             };
-            let text = self.pull_text_of(pulls, team, &lead.repo, &ids, &record).await?;
-            let body = self.disclosed(&lead, &ready, &text.body).await?;
-            let body = refresh_harness_files(&self.origin_url_of(&lead.repo, &git).await, &body, &text.body);
-            let body = self.link_commits(&lead.repo, &git, &remote.head, &body).await;
+            let text = self.pull_text_of(pulls, team, &publisher.repo, &ids, &record).await?;
+            let body = self.disclosed(&publisher, &ready, &text.body).await?;
+            let body = refresh_harness_files(&self.origin_url_of(&publisher.repo, &git).await, &body, &text.body);
+            let body = self.link_commits(&publisher.repo, &git, &remote.head, &body).await;
             if body != remote.body {
                 github
                     .update_pull_request(
