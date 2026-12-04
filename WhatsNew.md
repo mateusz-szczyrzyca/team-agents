@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-runtime 0.170.0 — 04.12.2026 — PR pending
+
+### New features
+- [agent-runtime] The history now records every GitHub API attempt the daemon makes in `outside_calls`, one row per attempt (a retry is its own row): the method and path, the HTTP status, the response body and the request body, with the same redaction and cut as the git calls. The base URL, the token and the headers are never recorded.
+
 ## agent 0.222.0 · agent-core 0.208.0 · agent-runtime 0.169.0 — 04.12.2026 — PR pending
 
 ### New features
