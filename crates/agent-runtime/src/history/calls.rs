@@ -161,15 +161,6 @@ impl Attempt {
         }
     }
 }
-/// The most output bytes one event carries. The layer keeps at most `outside_call_output_bytes`, which is bounded to
-/// this value, so a longer capture is never stored and is not sent.
-const MAX_TRANSPORT_BYTES: usize = 65_536;
-
-/// The captured bytes of one stream, cut to what the layer can keep.
-fn transported(bytes: &[u8]) -> &[u8] {
-    bytes.split_at(bytes.len().min(MAX_TRANSPORT_BYTES)).0
-}
-
 /// Records one attempt without changing its diagnostics or result. A run that ended in an error reports the output
 /// it read before that, from `partial`; a finished run reports its own streams.
 pub(crate) fn record(
@@ -216,7 +207,9 @@ pub(crate) fn record(
         stderr_bytes: total(stderr),
     };
     match serde_json::to_string(&call) {
-        Ok(json) => dispatch(&json, transported(&stdout.bytes), transported(&stderr.bytes)),
+        // The streams travel whole: the layer redacts them before it cuts them to the kept prefix, so a secret that
+        // straddles the kept length cannot leave a partial value behind.
+        Ok(json) => dispatch(&json, &stdout.bytes, &stderr.bytes),
         Err(error) => tracing::warn!(%error, "cannot encode outside call"),
     }
 }
