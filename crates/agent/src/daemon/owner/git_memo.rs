@@ -64,9 +64,11 @@ impl<K: Ord + Clone, V: Clone> Memo<K, V> {
             *held = value;
             return;
         }
-        if entries.values.len() >= self.capacity
-            && let Some(oldest) = entries.order.pop_front()
-        {
+        if entries.values.len() >= self.capacity {
+            let Some(oldest) = entries.order.pop_front() else {
+                // Nothing is held at capacity: a memo of capacity zero keeps nothing.
+                return;
+            };
             entries.values.remove(&oldest);
         }
         entries.order.push_back(key.clone());
