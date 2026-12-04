@@ -715,6 +715,8 @@ pub(super) struct Owner {
     hangs: HashMap<TaskId, u32>,
     /// Why a queued task of a team starts now; read when its run is made ready.
     reasons: HashMap<TaskId, Why>,
+    /// Tasks explicitly resumed by the human by task ID; consumed at their next start, including a reviewer without work.
+    explicit_resumes: HashSet<TaskId>,
     /// The role each task's last run of this daemon was started with; a task without an entry has had no run since the
     /// daemon started, and its coordinator is given the role on its next reported resume.
     roles_started: HashMap<TaskId, Role>,
@@ -925,6 +927,7 @@ impl Owner {
             human_pauses: HashSet::new(),
             hangs: HashMap::new(),
             reasons: HashMap::new(),
+            explicit_resumes: HashSet::new(),
             roles_started: HashMap::new(),
             leads_being_told: HashSet::new(),
             cut_snapshots: HashMap::new(),
@@ -1578,6 +1581,7 @@ impl Owner {
     /// Starts the run of `task`, or fails the task when it cannot be made ready.
     async fn start(&mut self, task: TaskId) -> Result<(), OwnerError> {
         let why = self.reasons.remove(&task);
+        let explicitly_resumed = self.explicit_resumes.remove(&task);
         // An order of a cut that did not end its run in the daemon's own stop is not for this run.
         self.commit_cuts.remove(&task);
         self.overdue_cuts.remove(&task);
@@ -1586,7 +1590,7 @@ impl Owner {
             .wake_notes
             .remove(&task)
             .filter(|_| matches!(why, Some(Why::Woken)));
-        if self.stop_reviewer_without_work(&task).await? {
+        if !explicitly_resumed && self.stop_reviewer_without_work(&task).await? {
             return Ok(());
         }
         let rounds = round_state::rounds_for(&self.parts.state, &task, why.as_ref())?;

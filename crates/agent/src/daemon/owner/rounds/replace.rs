@@ -376,7 +376,7 @@ impl Owner {
             item.replace_review(&gone.task, review.clone())?;
         }
         if let Some((_, mut gone_member)) = next.find_task_mut(&gone.task)
-            && matches!(gone_member.status(), TaskStatus::Paused | TaskStatus::Failed)
+            && gone_member.status() == TaskStatus::Paused
         {
             gone_member.transition(TaskStatus::Stopped).map_err(|source| {
                 PublishError::Owner(Box::new(OwnerError::Status {
