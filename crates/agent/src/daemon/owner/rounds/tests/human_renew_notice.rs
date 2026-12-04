@@ -44,7 +44,7 @@ async fn the_notice_names_the_renewal_and_the_briefing_header_names_the_reason_h
     let task: TaskId = tasks[0].clone();
     let notice = rig.notification_with("FIXED needs a commit").await;
     rig.status_is(&task, TaskStatus::Waiting).await;
-    let next = rig.runs(&task) + 1;
+    let runs_before_say = rig.runs(&task);
     let target = Target::Task(task.clone());
     ask(
         &rig,
@@ -56,6 +56,14 @@ async fn the_notice_names_the_renewal_and_the_briefing_header_names_the_reason_h
     .await
     .unwrap();
 
+    rig.state_where("the say wake finished and the lead is held again", |state| {
+        let member = state.find_task(&task).unwrap().member;
+        member.runs().len() > usize::try_from(runs_before_say).unwrap()
+            && member.status() == TaskStatus::Waiting
+            && state.escalations().is_held(&task)
+    })
+    .await;
+    let next = rig.runs(&task) + 1;
     let renewed = ask(&rig, Command::Renew(ControlRequest { target })).await;
 
     assert!(matches!(&renewed, Ok(Reply::Applied { .. })), "{renewed:?}");

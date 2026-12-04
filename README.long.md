@@ -441,7 +441,15 @@ a day to see those values. Missing days have gaps rather than zero values. The G
 measured on these prompts, one token is about 4.3 characters. Closed days are cached until the dashboard restarts;
 the current day is refreshed at most once every 60 seconds. The page only reads history.
 
-Below the charts per role, the Stats page shows the sections of the prompts: a section starts at a heading of level 1
+Below the charts per role, one chart shows the input tokens of the first model call, as the CLIs reported them
+(`first_context` of a run's usage): per role and day, the average over the runs that have a value. These are measured
+tokens, not the estimate above, and they may include the CLI's own system prompt and tools. Runs without a reported
+value — a CLI that does not report it, a run still going or one that ended without a model call — are left out; the
+table and the hover say how many of the role's runs had a value (`35000 / 2 of 3 runs`). The role and CLI filters
+apply to it as well. A run's value is recorded when the run ends, so this chart rereads every day at most once every
+60 seconds: a run that crosses midnight gets its value on the day it started.
+
+Below it, the Stats page shows the sections of the prompts: a section starts at a heading of level 1
 or 2 (`#` or `##`, outside fenced blocks) and is named by the heading text, cut before ` (` and `: `. A pair of charts
 (characters and estimated tokens) shows the eight largest sections of the range — largest by their characters over
 the range — each with the average characters per run that holds it; the other sections are folded into "Other", drawn
@@ -1217,7 +1225,9 @@ size, table counts and the oldest timestamp. A scoped `--show` selects `tasks`, 
 `[log] keep_days` removes old rows of no round. Both default to `0` (keep all), and open rounds always stay.
 
 The daemon records its git calls and agentbus subcommands in `history.db`'s `outside_calls` table at every log
-level: arguments, working directory, task/run scope, duration, exit code and outcome. Each output keeps its first
+level: arguments, working directory, task/run scope, duration, exit code and outcome. Each GitHub API attempt is one
+row too: the method and path, the HTTP status, the response body as `stdout` and the request body as `stderr`; the
+base URL, the token and the headers are never recorded. Each output keeps its first
 `[log] call_output_bytes` bytes (default `4096`), with its full byte length. Text is redacted using configured
 secrets, and URL user information becomes `***`. Environment variables are never recorded. Calls are retained
 for `[log] calls_keep_days` days (default `14`), independently of round retention, and cleaned up daily.
@@ -1692,6 +1702,7 @@ A merge GitHub refuses with 409 "Head branch was modified" is retried automatica
 
 A lead whose gate keeps failing is sent back at most three times before the human is told and the lead is held.
 The count survives a restart of the daemon. The hold also survives a restart.
+`agent say <task>` ends the hold and wakes the lead; its send-backs start again from zero.
 
 A team that sleeps with unfinished work has its lead woken at most twice before the human is told.
 The count survives a restart of the daemon.
@@ -1820,8 +1831,10 @@ separate publication branches.
 
 Before publishing a lead's completed work, the harness fetches the configured base from `origin` and
 compares the item's tip with `origin/<base>`. A branch already contained in that remote base is sent back
-for having no commit of its own, even when the local base branch is stale. If the fetch fails, publication
-waits for a retry.
+for having no commit of its own, even when the local base branch is stale. When only members' items await
+publication, a member that has not reported DONE keeps its item waiting without sending the lead back.
+If a member has reported DONE on another branch, the lead is told to merge that branch instead.
+If the fetch fails, publication waits for a retry.
 
 A lead with several pull requests needing fixes works on one at a time: the oldest request in the latest
 fix pass comes first, with the lower pull request number breaking a tie. Its prompt, worktree branch,

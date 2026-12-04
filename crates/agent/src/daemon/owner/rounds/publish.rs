@@ -6,6 +6,7 @@ use agent_core::decide::publish::{GateHold, GateStep, HarnessGate, Waiting, gate
 use agent_core::decide::round::{RoundEvent, RoundPolicy, RoundState, Stage};
 use agent_core::decide::wait::Obligation;
 use agent_core::history::{CheckpointCause, HistoryEvent};
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 
 use crate::daemon::pr::description::RequestWithSummary;
@@ -14,8 +15,8 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::protocol::{EventKind, Failure, Reply};
 use agent_core::repo_path::PathPatterns;
-use agent_core::state::{CommitId, Completion, GateRecord, ItemPhase, PullRequest, Timestamp};
-use agent_core::status::TaskStatus;
+use agent_core::state::{CommitId, Completion, GateRecord, ItemPhase, PullRequest, RunEnd, RunState, Team, Timestamp};
+use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{DelegationStatus, TaskRequest};
 use agent_runtime::git::{Git, Revision};
 use agent_runtime::github::{NewPullRequest, PullRequestUpdate, PullState, Readiness, RemotePullRequest, RepoSlug};
@@ -132,6 +133,11 @@ pub(super) struct Ready {
 pub(super) enum Attempt {
     /// There is nothing to publish yet.
     Nothing,
+    /// Only unfinished members' items await delivery; the lead has nothing to correct.
+    WaitsForMember {
+        /// The items still held by members that have not reported DONE.
+        items: Vec<ItemId>,
+    },
     /// The pull request was opened or updated.
     Published(Published),
     /// The checks before the review hold the round back; the owner does what they ask.
@@ -167,6 +173,17 @@ pub(super) enum Attempt {
         /// The finished items, none of whose branches the tip contains.
         missing: Vec<Joining>,
     },
+}
+
+/// Responsibilities behind a no-commit publication, before matching finished branches to its head.
+#[derive(Debug, Default)]
+struct NoCommitSplit {
+    /// Waiting members that have not reported DONE.
+    undelivered: Vec<Joining>,
+    /// Waiting members that reported DONE; the caller checks their branches against the publication head.
+    unjoined: Vec<Joining>,
+    /// Items the lead must deliver itself, including stopped or missing holders.
+    own: Vec<Joining>,
 }
 
 /// Whether the text a lead is sent back with says how many times it was sent back.
@@ -513,6 +530,7 @@ impl Owner {
             self.remember_publication_wait(&rounds, &attempt);
             match attempt {
                 Ok(Attempt::Nothing) => {}
+                Ok(Attempt::WaitsForMember { items }) => self.note_member_wait(team_id, &lead.task, &items),
                 Ok(Attempt::Published(published)) => {
                     self.watch.retry_at.remove(&key);
                     self.parts.state.escalations_mut().clear_gate(&lead.task);
@@ -619,7 +637,7 @@ impl Owner {
         attempt: &Result<Attempt, PublishError>,
     ) {
         let obligation = match attempt {
-            Ok(Attempt::Nothing | Attempt::Published(_)) => None,
+            Ok(Attempt::Nothing | Attempt::Published(_) | Attempt::WaitsForMember { .. }) => None,
             Ok(Attempt::Held(super::checks::Held::Waiting | super::checks::Held::Notify)) => Some(Obligation::Human),
             Ok(
                 Attempt::Held(super::checks::Held::WakeLead)
@@ -635,6 +653,66 @@ impl Owner {
                 self.watch.waits.insert(round.clone(), obligation);
             }
         }
+    }
+
+    /// Records each unfinished member delivery once until the lead starts another run.
+    fn note_member_wait(&mut self, team_id: &TeamId, lead: &TaskId, items: &[ItemId]) {
+        let Some(team) = self.parts.state.team(team_id) else {
+            return;
+        };
+        let items: HashSet<_> = items.iter().copied().collect();
+        for progress in team.items().iter().filter(|progress| items.contains(&progress.id())) {
+            if let ItemPhase::InProgress { assignee, .. } = progress.phase()
+                && let Some(member) = self.task_of(team_id, assignee)
+                && self.waits_told.insert((lead.clone(), progress.id()))
+            {
+                tracing::info!(event = LogEvent::ChecksDecided.as_str(), outcome = "waits_for_member",
+                    team = %team_id, task = %lead, item = %progress.id(), %member,
+                    "the lead waits for the member to deliver its item");
+            }
+        }
+    }
+
+    /// Separates unfinished member deliveries from finished member branches and the lead's responsibilities.
+    fn classify_no_commit(&self, team: &Team, lead: &Lead, items: &[Joining]) -> NoCommitSplit {
+        let mut split = NoCommitSplit::default();
+        for joining in items {
+            let holder = team
+                .item(joining.item)
+                .and_then(|item| match item.phase() {
+                    ItemPhase::InProgress { assignee, .. } => self.task_of(team.id(), assignee),
+                    ItemPhase::Pending
+                    | ItemPhase::InReview { .. }
+                    | ItemPhase::Fixing { .. }
+                    | ItemPhase::Approved { .. }
+                    | ItemPhase::Done { .. } => None,
+                })
+                .and_then(|task| team.find(&task))
+                .map(|(_, member)| member);
+            let destination = match holder {
+                Some(member) if member.task() != &lead.task && member.status() == TaskStatus::Waiting => {
+                    let done = member.runs().last().is_some_and(|run| {
+                        matches!(
+                            run.state(),
+                            RunState::Ended {
+                                end: RunEnd::Reported {
+                                    outcome: RunOutcome::Done
+                                },
+                                ..
+                            }
+                        )
+                    });
+                    if done {
+                        &mut split.unjoined
+                    } else {
+                        &mut split.undelivered
+                    }
+                }
+                Some(_) | None => &mut split.own,
+            };
+            destination.push(joining.clone());
+        }
+        split
     }
 
     /// Pushes the branch of `publication` and opens or updates its pull request when the lead's gate passed at its tip and
@@ -690,6 +768,35 @@ impl Owner {
             (GateStep::Retry, _) => {
                 self.start_own_gate(&lead.task, &tip, true);
                 return Ok(Attempt::Nothing);
+            }
+            (GateStep::SendBack(GateHold::NoCommit), _) if lead.done => {
+                if let Publish::Open { items } = &publication.publish
+                    && let Some(team) = self.parts.state.team(site.team)
+                {
+                    let mut split = self.classify_no_commit(team, lead, items);
+                    let mut missing = Vec::new();
+                    // The classifier has no publication head: a finished item on that head is the lead's responsibility.
+                    for joining in split.unjoined {
+                        if joining.branch == publication.head_branch {
+                            split.own.push(joining);
+                        } else {
+                            missing.push(joining);
+                        }
+                    }
+                    if split.own.is_empty() {
+                        return Ok(if missing.is_empty() {
+                            Attempt::WaitsForMember {
+                                items: split.undelivered.into_iter().map(|joining| joining.item).collect(),
+                            }
+                        } else {
+                            Attempt::NotJoined { tip, missing }
+                        });
+                    }
+                }
+                return Ok(Attempt::SentBack {
+                    tip,
+                    hold: GateHold::NoCommit,
+                });
             }
             (GateStep::SendBack(hold), _) => return Ok(Attempt::SentBack { tip, hold }),
         };
