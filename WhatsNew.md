@@ -14,7 +14,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### New features
 - [agent] [agent-runtime] `agent log --calls` prints the git, agentbus and GitHub calls the daemon made, one line each, oldest first, with time, tool, operation, task, code, outcome, duration and arguments; a failed call adds the first line of its stderr. It takes `--task`, `--run`, `--since`, `--until`, `-n`, `-f`, `--utc` and `--json`, and conflicts with `--round`, `--team`, `--show`, `--grep`, `--level`, `--event` and `--reminders`.
 - [agent] [agent-core] `agent log --round R --show calls` prints the calls of the round's tasks, from the round's opening to the round's close; a round still open has no end.
-- [agent] [agent-runtime] `agent debug --task` adds `calls.jsonl` with the newest 500 calls of the task, and says their number in the facts.
+- [agent] [agent-runtime] `agent debug --task` adds `calls.jsonl` with the newest 500 calls of the task, and says their number in the facts and in `SUMMARY.md`.
 
 ## agent 0.223.0 — 04.12.2026 — PR #579
 

@@ -15,7 +15,6 @@ use super::follow::Feed;
 use super::wait::wait_line_in;
 use super::{Format, LogError};
 
-/// How long a follow waits before it reads the history again.
 /// How long a follow waits before it reads the history again; shared by every follow of `agent log`.
 pub(super) const FOLLOW_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 
