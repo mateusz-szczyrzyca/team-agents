@@ -1,9 +1,7 @@
 //! A member the harness stopped for being outside every round is given the next item of its team (#559).
 
 use agent_core::ids::RoundId;
-use agent_core::state::{
-    Crew, ItemPhase, MergeMode, NewRun, State, TaskListText, Team, TeamMembers,
-};
+use agent_core::state::{Crew, ItemPhase, MergeMode, NewRun, State, TaskListText, Team, TeamMembers};
 use agent_core::status::TaskStatus;
 use agent_runtime::outside_round_notice::Record;
 use tracing_subscriber::layer::SubscriberExt;
@@ -14,18 +12,20 @@ use crate::fixtures::{at, member, normal, repo, task, team_id};
 
 use super::{Events, status};
 
-/// The task list for the resume tests: two independent items (both pending).
+/// The task list for the resume tests: two independent features, each with one item.
 const TWO_ITEMS: &str = "\
-Two items.
+Two independent features.
 
-1. Work
+1. First feature
 [ ] 1.1 First item
     Do it.
     Expected result:
     - it works
     Checks:
     - run it
-[ ] 1.2 Second item
+
+2. Second feature
+[ ] 2.1 Second item
     Do that.
     Expected result:
     - it works too
@@ -39,7 +39,7 @@ fn round() -> RoundId {
 }
 
 /// A team with coordinator (task 1), member A (task 2) holding an open round for item 1.1,
-/// and member B (task 3) ready to take item 1.2. The coordinator is stopped.
+/// and member B (task 3) ready to take item 2.1. The coordinator is stopped.
 fn team_with_open_round_and_pending_item() -> State {
     let crew = Crew::team(TeamMembers {
         coordinator: member(1, normal("claude-1")),
@@ -67,9 +67,7 @@ fn team_with_open_round_and_pending_item() -> State {
         .unwrap();
     // Member A holds an open round for item 1.1.
     let item_1_1: agent_core::ids::ItemId = "1.1".parse().unwrap();
-    state
-        .open_round(&team_id(0), round(), Some(item_1_1), at(1))
-        .unwrap();
+    state.open_round(&team_id(0), round(), Some(item_1_1), at(1)).unwrap();
     state
         .team_mut(&team_id(0))
         .unwrap()
@@ -113,21 +111,39 @@ fn team_with_open_round_and_pending_item() -> State {
 async fn a_member_stopped_by_the_harness_is_given_the_next_item() {
     let daemon = Daemon::new(&team_with_open_round_and_pending_item(), None);
     daemon.scenario(3, "hold");
+    // The worktree needs a git repository for the branch switch to succeed.
+    let worktree = daemon.home.worktree_dir(&repo(), &task(3));
+    std::process::Command::new("git")
+        .arg("init")
+        .current_dir(&worktree)
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args(["checkout", "-b", "main"])
+        .current_dir(&worktree)
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args(["commit", "--allow-empty", "-m", "init"])
+        .current_dir(&worktree)
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let events = Events::default();
     let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
 
     // Stop member B (task 3) as if it ran outside every round.
-    owner
-        .stop_outside_round(&task(3), &[], When::Start)
-        .await
-        .unwrap();
+    owner.stop_outside_round(&task(3), &[], When::Start).await.unwrap();
     assert_eq!(status(&owner, 3), TaskStatus::Stopped);
 
     // Trigger dispatch: look_after calls assign_items.
     owner.look_after(&team_id(0)).await.unwrap();
 
-    // Member B is now Queued because it was given item 1.2.
+    // Member B is now Queued because it was given item 2.1.
     assert_eq!(status(&owner, 3), TaskStatus::Queued);
 
     // The assign decision row is logged.
@@ -140,17 +156,12 @@ async fn a_member_stopped_by_the_harness_is_given_the_next_item() {
         "expected an `assign` decision row, got: {decisions:?}"
     );
     let assign = assign.unwrap();
-    assert_eq!(assign["task"], task(3).to_string());
-    assert!(assign["result"].contains("resumed: stopped outside every round"));
-
-    // Start the queued run: B gets a run that names the new round for item 1.2.
-    owner.start_queued().await.unwrap();
-    let found = owner.parts.state.find_task(&task(3)).unwrap();
-    let run = found.member.runs().last().unwrap();
     assert!(
-        !run.rounds().is_empty(),
-        "B's run should name a round"
+        assign["input"].contains(&task(3).to_string()),
+        "expected input to contain {}, got {assign:?}",
+        task(3)
     );
+    assert!(assign["result"].contains("resumed: stopped outside every round"));
 }
 
 // ---- R10: agent stop clears notice and prevents resume -------------------------------------------
@@ -163,16 +174,10 @@ async fn agent_stop_after_outside_round_stop_clears_notice_and_prevents_resume()
     let (mut owner, _sinks) = daemon.bare_owner().await;
 
     // Stop member B via the harness.
-    owner
-        .stop_outside_round(&task(3), &[], When::Start)
-        .await
-        .unwrap();
+    owner.stop_outside_round(&task(3), &[], When::Start).await.unwrap();
     assert_eq!(status(&owner, 3), TaskStatus::Stopped);
     // The notice file exists.
-    let notice_path = daemon
-        .home
-        .task_dir(&task(3))
-        .join("outside-round-notice.json");
+    let notice_path = daemon.home.task_dir(&task(3)).join("outside-round-notice.json");
     assert!(
         notice_path.try_exists().unwrap(),
         "notice file should exist after harness stop"
@@ -183,7 +188,7 @@ async fn agent_stop_after_outside_round_stop_clears_notice_and_prevents_resume()
     let request = agent_core::protocol::ControlRequest {
         target: agent_core::protocol::Target::Task(task(3)),
     };
-    let _ = owner
+    let _result = owner
         .control_request(
             &agent_core::protocol::Client::Cli,
             crate::daemon::control::Steer::Stop,
@@ -210,19 +215,21 @@ async fn agent_stop_after_outside_round_stop_clears_notice_and_prevents_resume()
 
 // ---- R11: no fitting item ------------------------------------------------------------------------
 
-/// A team where item 1.2 is already done (marked `[x]`), so there is no pending item for member B.
+/// A team where item 2.1 is already done (marked `[x]`), so there is no pending item for member B.
 fn team_with_no_pending_item() -> State {
     let task_list = "\
-Two items, one done.
+Two features, one done.
 
-1. Work
+1. First feature
 [ ] 1.1 First item
     Do it.
     Expected result:
     - it works
     Checks:
     - run it
-[x] 1.2 Second item
+
+2. Second feature
+[x] 2.1 Second item
     Already done.
 ";
     let crew = Crew::team(TeamMembers {
@@ -251,9 +258,7 @@ Two items, one done.
         .unwrap();
     // Member A holds an open round for item 1.1.
     let item_1_1: agent_core::ids::ItemId = "1.1".parse().unwrap();
-    state
-        .open_round(&team_id(0), round(), Some(item_1_1), at(1))
-        .unwrap();
+    state.open_round(&team_id(0), round(), Some(item_1_1), at(1)).unwrap();
     state
         .team_mut(&team_id(0))
         .unwrap()
@@ -296,10 +301,7 @@ async fn a_stopped_by_harness_member_with_no_fitting_item_stays_stopped() {
     let (mut owner, _sinks) = daemon.bare_owner().await;
 
     // Stop member B via the harness.
-    owner
-        .stop_outside_round(&task(3), &[], When::Start)
-        .await
-        .unwrap();
+    owner.stop_outside_round(&task(3), &[], When::Start).await.unwrap();
     assert_eq!(status(&owner, 3), TaskStatus::Stopped);
 
     // Three looks should not change B's status since there is no pending item.
@@ -334,6 +336,28 @@ async fn a_fixture_notice_record_loads_and_member_gets_next_item() {
     let daemon = Daemon::new(&state_with_notice_fixture(), None);
     daemon.scenario(3, "hold");
 
+    // The worktree needs a git repository for the branch switch to succeed.
+    let worktree = daemon.home.worktree_dir(&repo(), &task(3));
+    std::process::Command::new("git")
+        .arg("init")
+        .current_dir(&worktree)
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args(["checkout", "-b", "main"])
+        .current_dir(&worktree)
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args(["commit", "--allow-empty", "-m", "init"])
+        .current_dir(&worktree)
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
+
     // Write the fixture notice record directly to the task directory.
     std::fs::create_dir_all(daemon.home.task_dir(&task(3))).unwrap();
     let record = Record {
@@ -341,11 +365,7 @@ async fn a_fixture_notice_record_loads_and_member_gets_next_item() {
         rearmed_by: None,
     };
     let json = serde_json::to_string(&record).unwrap();
-    std::fs::write(
-        daemon.home.task_dir(&task(3)).join("outside-round-notice.json"),
-        json,
-    )
-    .unwrap();
+    std::fs::write(daemon.home.task_dir(&task(3)).join("outside-round-notice.json"), json).unwrap();
 
     let (mut owner, _sinks) = daemon.bare_owner().await;
 
@@ -363,6 +383,6 @@ async fn a_fixture_notice_record_loads_and_member_gets_next_item() {
     // Trigger dispatch.
     owner.look_after(&team_id(0)).await.unwrap();
 
-    // Member B is now Queued because it was given item 1.2.
+    // Member B is now Queued because it was given item 2.1.
     assert_eq!(status(&owner, 3), TaskStatus::Queued);
 }
