@@ -1,154 +1,179 @@
 //! Publications whose branches share the same tip are folded into one pull request; a publication whose tip is the head
 //! commit of an open PR branch of the team is dropped.
 
-use agent_core::log::LogEvent;
+use agent_core::ids::TaskId;
+use agent_core::log::{LogEntry, LogEvent};
 use agent_core::state::ItemPhase;
 use agent_core::state::MergeMode;
+use agent_core::state::State;
 use agent_core::status::TaskStatus;
+
 use agent_runtime::history::Reader;
 
 use super::fake_github::SLUG;
 use super::rig::git;
 use super::rig::{Rig, investigator, normal};
 
-/// Two items: member item 1.1 and lead item (depends on 1, tier investigator) 2.1.
-const TWO_ITEMS: &str = "\
-Build the things.
-
-1. First
-[ ] 1.1 Member work
-
-2. Second
-Depends on: 1
-[ ] 2.1 Lead work
-Tier: investigator
-";
-
-/// A coordinator that integrates the member's work on the team branch, then makes its own item branch point at the same
-/// commit so both publications share the same tip.
-const SAME_TIP: &str = r#"set -eu
-current=$(git symbolic-ref --short HEAD)
-# The first run (integration round, team branch): merge the member's branch, then make the item branch (2.1) point at
-# the same commit. The second run (item 2.1, item branch): do nothing new, just record the gate.
-if [[ $current =~ -2\.1$ ]]; then
-  # Item branch: already at the same tip as team branch (set by the first run).
-  :
-else
-  # Team branch: integrate the member's work, then make the item branch point at the same commit.
-  for other in $(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/claude-1/*-1.1'); do
-    git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false merge --no-edit "$other"
-  done
-  # Make the lead's item branch point at the same tip as the team branch.
-  item_branch=$(echo "$current" | sed 's/$/-2.1/')
-  git branch -f "$item_branch" HEAD
-fi
+/// The run of the coordinator after the member delivered `MEMBER_ITEM`: it starts the team branch at the member's tip
+/// and moves the branch of its own item, which the worktree has out, to the same commit.
+const BOTH_AT_MEMBER_TIP: &str = r#"set -eu
+item=$(git symbolic-ref --short HEAD)
+member=$(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/claude-1/*-MEMBER_ITEM')
+git switch -q -c "${item%-*}" "$member"
+git branch -f "$item" HEAD
 "#;
 
-#[tokio::test]
-async fn two_rounds_at_the_same_tip_produce_one_pr_on_the_team_branch() {
+/// The run of the coordinator after the member delivered `MEMBER_ITEM`: it commits its own work on the branch of its
+/// item, then starts the team branch at the member's tip, so the two branches differ.
+const APART_FROM_MEMBER_TIP: &str = r#"set -eu
+item=$(git symbolic-ref --short HEAD)
+member=$(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/claude-1/*-MEMBER_ITEM')
+echo 'Lead work' > lead-work.txt
+git add lead-work.txt
+git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit -q -m 'Lead work'
+git switch -q -c "${item%-*}" "$member"
+"#;
+
+/// The run of the coordinator that is sent back for its own item: it switches to the branch of that item, which holds
+/// its own commit, so that its gate runs there.
+const ON_ITEM_BRANCH: &str = r#"set -eu
+git switch -q "$(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/inv-lead/*-2.1')"
+"#;
+
+/// What a coordinator and a member published at once.
+struct Published {
+    /// The coordinator's task.
+    lead: TaskId,
+    /// The state after three looks at the first pull request.
+    state: State,
+    /// The heads of the pull requests opened, in order.
+    opened: Vec<String>,
+    /// The rows of the `publish` decisions about branches with the same tip.
+    folds: Vec<LogEntry>,
+}
+
+/// Runs a coordinator and a member on `items`, which do not wait for each other. The coordinator sleeps first, then
+/// runs `scripts` one run each, the first once the member delivered `member_item`. The reviewers never answer, so every
+/// pull request stays open while the daemon looks at the team three more times after `wanted` pull requests opened.
+async fn publish_at_once(items: &str, member_item: &str, scripts: &[&str], wanted: usize) -> Published {
+    let held = "clean-held-done:VERDICT: APPROVE\\nSUMMARY: fine";
+    let runs: Vec<String> = (0..scripts.len()).map(|run| format!("script:run{run}")).collect();
+    // The agents of the rig live as long as the test.
+    let lead_actions: &'static str = format!("sleep,{}", runs.join(",")).leak();
     let mut rig = Rig::new(
         &[
-            investigator("inv-lead", "script:same-tip,script:same-tip"),
+            investigator("inv-lead", lead_actions),
             normal("claude-1", "work"),
-            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
-            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r1", held),
+            investigator("inv-r2", held),
         ],
         5,
         true,
     )
     .await;
-    let scripts = rig.home.root().join("fake-scripts");
-    std::fs::create_dir_all(&scripts).unwrap();
-    std::fs::write(scripts.join("same-tip.sh"), SAME_TIP).unwrap();
+    // The rows of decisions are written at `debug`.
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(rig.home.config_file(), format!("{config}\n[log]\nlevel = \"debug\"\n")).unwrap();
+    let directory = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&directory).unwrap();
+    for (run, script) in scripts.iter().enumerate() {
+        std::fs::write(
+            directory.join(format!("run{run}.sh")),
+            script.replace("MEMBER_ITEM", member_item),
+        )
+        .unwrap();
+    }
     rig.start().await;
     let (_id, tasks) = rig
-        .run(
-            &["inv-lead", "claude-1"],
-            TWO_ITEMS,
-            MergeMode::Autopilot,
-            Some("inv-lead"),
-        )
+        .run(&["inv-lead", "claude-1"], items, MergeMode::Autopilot, Some("inv-lead"))
         .await;
+    let lead = tasks[0].clone();
 
-    // Wait until at least one pull request is created.
-    rig.wait_for("a pull request is created", || !rig.github.pulls().is_empty())
-        .await;
-
+    let pulls = format!("/repos/{SLUG}/pulls");
+    rig.wait_for("the pull requests are opened", || {
+        rig.github.calls("POST", &pulls).len() >= wanted
+    })
+    .await;
+    let pull = format!("{pulls}/1");
+    // A look reads the open pull request once or twice before it publishes, so the seventh read comes after three whole looks.
+    let reads = rig.github.calls("GET", &pull).len();
+    rig.wait_for("three looks at the team", || {
+        rig.github.calls("GET", &pull).len() >= reads + 7
+    })
+    .await;
+    let state = rig.state_where("the state after the looks", |_| true).await;
     rig.stop().await.unwrap();
 
-    let pulls = rig.github.pulls();
-    // After the same-tip fold: exactly one PR, on the team branch, with both items.
-    assert_eq!(pulls.len(), 1, "expected one pull request, got {pulls:#?}");
-    let task = &tasks[0];
-    assert_eq!(
-        pulls[0].head,
-        format!("agents/inv-lead/{task}"),
-        "expected the PR to be on the team branch"
+    let opened = rig
+        .github
+        .calls("POST", &pulls)
+        .iter()
+        .map(|call| call.json()["head"].as_str().unwrap().to_owned())
+        .collect();
+    let folds = Reader::open(&rig.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|row| {
+            row.event() == LogEvent::DecisionTaken
+                && row.fields().get("decision").and_then(|value| value.as_str()) == Some("publish")
+                && row.fields()["result"]
+                    .to_string()
+                    .contains("same tip as another branch")
+        })
+        .collect();
+    Published {
+        lead,
+        state,
+        opened,
+        folds,
+    }
+}
+
+/// The branch of the pull request of `item` in `state`, when it is in review.
+fn reviewed_on(state: &State, item: &str) -> Option<String> {
+    state.teams().iter().find_map(|team| {
+        team.item(item.parse().unwrap())
+            .and_then(|progress| match progress.phase() {
+                ItemPhase::InReview { pr, .. } => Some(pr.branch.to_string()),
+                _ => None,
+            })
+    })
+}
+
+// Rule (R1, R3, R5): two rounds open at once whose branches point at one commit get one pull request, on the team branch,
+// with the items of both, and the fold is logged once.
+#[tokio::test]
+async fn two_rounds_at_the_same_tip_produce_one_pr_on_the_team_branch() {
+    let published = publish_at_once(INDEPENDENT_ITEMS, "1.1", &[BOTH_AT_MEMBER_TIP], 1).await;
+
+    let team_branch = format!("agents/inv-lead/{}", published.lead);
+    assert_eq!(published.opened, [team_branch.clone()], "{:#?}", published.folds);
+    assert_eq!(reviewed_on(&published.state, "1.1"), Some(team_branch.clone()));
+    assert_eq!(reviewed_on(&published.state, "2.1"), Some(team_branch.clone()));
+    assert_eq!(published.folds.len(), 1, "{:#?}", published.folds);
+    let input = published.folds[0].fields()["input"].to_string();
+    assert!(
+        input.contains("items=2.1") && input.contains(&format!("into={team_branch}")),
+        "{input}"
     );
 }
 
-/// A coordinator that puts different work on the team branch and the item branch so they differ by one commit.
-const DIFFERENT_TIP: &str = r#"set -eu
-current=$(git symbolic-ref --short HEAD)
-if [[ $current =~ -2\.1$ ]]; then
-  # Item branch: commit different work.
-  echo 'Lead work' > lead-work.txt
-  git add lead-work.txt
-  git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit -q -m 'Lead work'
-else
-  # Team branch: integrate the member's work normally.
-  for other in $(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/claude-1/*-1.1'); do
-    git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false merge --no-edit "$other"
-  done
-fi
-"#;
-
+// Rule (R6): two rounds open at once whose branches differ by one commit get two pull requests, open together: the second
+// does not wait for the first to merge.
 #[tokio::test]
 async fn two_rounds_at_different_tips_produce_two_prs() {
-    let mut rig = Rig::new(
-        &[
-            investigator("inv-lead", "script:diff-tip,script:diff-tip"),
-            normal("claude-1", "work"),
-            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
-            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
-        ],
-        5,
-        true,
-    )
-    .await;
-    let scripts = rig.home.root().join("fake-scripts");
-    std::fs::create_dir_all(&scripts).unwrap();
-    std::fs::write(scripts.join("diff-tip.sh"), DIFFERENT_TIP).unwrap();
-    rig.start().await;
-    let (_id, tasks) = rig
-        .run(
-            &["inv-lead", "claude-1"],
-            TWO_ITEMS,
-            MergeMode::Autopilot,
-            Some("inv-lead"),
-        )
-        .await;
+    let published = publish_at_once(INDEPENDENT_ITEMS, "1.1", &[APART_FROM_MEMBER_TIP, ON_ITEM_BRANCH], 2).await;
 
-    rig.wait_for("at least two pull requests are created", || {
-        rig.github.pulls().len() >= 2
-    })
-    .await;
-
-    rig.stop().await.unwrap();
-
-    let pulls = rig.github.pulls();
-    assert_eq!(pulls.len(), 2, "expected two pull requests, got {pulls:#?}");
-    let task = &tasks[0];
-    // One PR on the team branch for item 1.1, one on the item branch for item 2.1.
-    let heads: Vec<&str> = pulls.iter().map(|p| p.head.as_str()).collect();
-    assert!(
-        heads.contains(&format!("agents/inv-lead/{task}").as_str()),
-        "expected a PR on the team branch agents/inv-lead/{task}, got {heads:?}"
-    );
-    assert!(
-        heads.contains(&format!("agents/inv-lead/{task}-2.1").as_str()),
-        "expected a PR on the item branch agents/inv-lead/{task}-2.1, got {heads:?}"
-    );
+    let team_branch = format!("agents/inv-lead/{}", published.lead);
+    let item_branch = format!("{team_branch}-2.1");
+    let mut opened = published.opened.clone();
+    opened.sort();
+    assert_eq!(opened, [team_branch.clone(), item_branch.clone()]);
+    assert_eq!(reviewed_on(&published.state, "1.1"), Some(team_branch));
+    assert_eq!(reviewed_on(&published.state, "2.1"), Some(item_branch));
+    assert_eq!(published.folds.len(), 0, "{:#?}", published.folds);
 }
 
 /// Two items that do not wait for each other: 1.1 is the member's, and 2.1 is the coordinator's, the only agent of its tier.
