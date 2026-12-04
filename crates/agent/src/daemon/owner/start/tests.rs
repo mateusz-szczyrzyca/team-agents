@@ -339,3 +339,73 @@ fn a_session_replaced_by_its_bound_keeps_priority_over_a_reported_end() {
         PromptKind::First
     );
 }
+
+#[tokio::test]
+async fn start_stops_a_reviewer_with_no_pending_review_and_logs_decision() {
+    use agent_core::state::ItemPhase;
+    use agent_core::status::TaskStatus;
+    use tracing::instrument::WithSubscriber;
+
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{at, investigator, member, pr, review, task, team_id, team_state};
+
+    // Team with an item in review whose review belongs to another reviewer (task 4's review was replaced).
+    let mut state = team_state();
+    state
+        .add_reviewer(&team_id(0), member(5, investigator("inv-2")))
+        .unwrap();
+    {
+        let mut found = state.team_mut(&team_id(0)).unwrap();
+        let item = "1.1".parse().unwrap();
+        found
+            .open_round("round-20261119-090000-rev1".parse().unwrap(), Some(item), at(10))
+            .unwrap();
+        found
+            .advance_item(
+                item,
+                ItemPhase::InProgress {
+                    assignee: "claude-1".parse().unwrap(),
+                    branch: "agents/claude-1/task-2-1.1".parse().unwrap(),
+                },
+            )
+            .unwrap();
+        found
+            .advance_item(
+                item,
+                ItemPhase::InReview {
+                    pr: pr(1),
+                    reviews: vec![review("inv-2", 5)],
+                },
+            )
+            .unwrap();
+    }
+
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let buffer = LogBuffer::default();
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_max_level(tracing::Level::DEBUG)
+        .without_time()
+        .with_ansi(false)
+        .finish();
+
+    owner.start(task(4)).with_subscriber(subscriber).await.unwrap();
+
+    let reviewer = owner.parts.state.find_task(&task(4)).unwrap().member;
+    assert_eq!(reviewer.status(), TaskStatus::Stopped);
+    assert!(
+        reviewer.runs().is_empty(),
+        "no run should be recorded for a reviewer with no pending review"
+    );
+
+    let logged = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        logged.contains("reviewer_start")
+            && logged.contains(&format!("task={}", task(4)))
+            && logged.contains("not started: no review is asked of it"),
+        "expected reviewer_start decision row, got:\n{logged}"
+    );
+}
