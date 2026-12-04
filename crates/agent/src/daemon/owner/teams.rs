@@ -1097,11 +1097,12 @@ impl Owner {
         // restores the holder and queue along with the item and its round.
         let activated = (|| {
             let now = Timestamp::now(&self.parts.clock)?;
-            // A member the harness stopped for being outside every round is resumed
-            // when its team assigns it the next item.
-            // Dispatch admits a stopped task only after checking its claimed notice.
+            // Dispatch admits a stopped holder again only with a claimed notice.
+            // A different holder is queued by hand_over_split_task instead.
             if self.parts.state.find_task(&assigned.task).is_some_and(|found| {
-                matches!(found.role, Role::Member | Role::Solo) && found.member.status() == TaskStatus::Stopped
+                matches!(found.role, Role::Member | Role::Solo)
+                    && found.member.status() == TaskStatus::Stopped
+                    && found.member.agent().name() == assigned.agent.as_str()
             }) {
                 self.move_to(&assigned.task, team_id, TaskStatus::Queued, &mut pending.events)?;
                 log_decision(
