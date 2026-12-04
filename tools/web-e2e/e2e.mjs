@@ -557,6 +557,23 @@ async function main() {
             assert(text.includes('2026-11-20') && text.includes(name) && text.includes('longest'), `unexpected tooltip: ${text}`);
             assert(browserErrors.length === 0, `browser errors: ${browserErrors.join('; ')}`);
         });
+        for (const width of [1440, 1600]) {
+            await check(`stats-section-card-side-by-side ${width}`, async () => {
+                await viewport(width, 900, false);
+                await navigate('/stats?days=all');
+                // The fixture has one section, whose card fills the row: copies of it give the grid its columns.
+                const tops = await evaluate(`(() => {
+                    const cards = document.querySelector('.stats-cards');
+                    const card = cards.querySelector('.stats-card');
+                    for (let i = 0; i < 3; i++) cards.append(card.cloneNode(true));
+                    return [
+                        document.querySelector('#stats-section-1-characters').getBoundingClientRect().top,
+                        document.querySelector('#stats-section-1-tokens').getBoundingClientRect().top,
+                    ];
+                })()`);
+                assert(tops[0] === tops[1], `the charts of a card are stacked at ${width} px: tops ${tops.join(', ')}`);
+            });
+        }
         await check('live-dot-green', async () => {
             await navigate('/');
             await until(() => evaluate(`document.getElementById('live')?.dataset.live === 'on'`), 5000);
