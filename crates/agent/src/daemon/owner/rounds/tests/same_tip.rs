@@ -271,6 +271,10 @@ async fn an_item_at_the_tip_of_an_open_pull_request_is_not_published_and_is_logg
 
 // Rule (R3): a look at a moved publication tip re-arms its earlier same-tip decision.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the end-to-end fixture moves the item tip away and back between looks and asserts both decision rows"
+)]
 async fn a_same_tip_publication_is_logged_again_after_its_tip_moves_away_and_back() {
     // The reviewers are never released: 1.1 stays in review.
     let held = "clean-held-done:VERDICT: APPROVE\\nSUMMARY: fine";
