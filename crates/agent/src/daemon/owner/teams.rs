@@ -512,6 +512,10 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved or is found inconsistent.
     pub(super) async fn team_life(&mut self) -> Result<(), OwnerError> {
+        // The steps of a round call GitHub, which a stopping daemon does not wait for: the teams stay in `looks`.
+        if self.shutdown.is_cancelled() {
+            return Ok(());
+        }
         self.retry_owned_recovery().await?;
         self.brief_leads().await;
         self.queue_busy_handover_notices().await?;
@@ -521,7 +525,13 @@ impl Owner {
         self.tell_human_messages().await?;
         self.drop_closed_waits();
         let looks = std::mem::take(&mut self.looks);
-        for team in looks {
+        let mut looks = looks.into_iter();
+        while let Some(team) = looks.next() {
+            if self.shutdown.is_cancelled() {
+                self.looks.insert(team);
+                self.looks.extend(looks);
+                return Ok(());
+            }
             self.look_after(&team).await?;
         }
         Box::pin(self.serve_pool_requests()).await?;
