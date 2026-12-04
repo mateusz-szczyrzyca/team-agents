@@ -111,7 +111,7 @@
 
 // Chart values are server-provided data; hover content is assembled only from text nodes.
 (() => {
-    for (const svg of document.querySelectorAll('svg.stats-plot, svg.stats-section-plot')) {
+    for (const svg of document.querySelectorAll('svg.stats-plot, svg.stats-section-plot, svg.stats-usage-plot')) {
         const canvas = svg.closest('.stats-canvas');
         const tooltip = canvas.querySelector('.stats-tooltip');
         const crosshair = svg.querySelector('.stats-crosshair');
@@ -146,8 +146,11 @@
             tooltip.replaceChildren(title);
             for (const { role, data } of entries) {
                 const line = document.createElement('div');
-                // "Other" folds several sections of different runs: its value carries no runs or longest.
-                const detail = data && data.runs !== undefined ? `; ${data.runs} run${data.runs === '1' ? '' : 's'}; longest ${data.longest}` : '';
+                // Reported tokens say how many of the runs had a value; "Other" folds several sections of different
+                // runs: its value carries no runs or longest.
+                const detail = !data || data.runs === undefined ? ''
+                    : data.reported !== undefined ? `; ${data.reported} of ${data.runs} run${data.runs === '1' ? '' : 's'}`
+                    : `; ${data.runs} run${data.runs === '1' ? '' : 's'}; longest ${data.longest}`;
                 line.textContent = data ? `${role}: ${data.value}${detail}` : `${role}: no runs`;
                 tooltip.append(line);
             }

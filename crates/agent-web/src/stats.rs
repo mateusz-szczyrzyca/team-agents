@@ -391,7 +391,10 @@ fn render_usage(
     let Range { days, selected, .. } = range(daily, now, zone, filters)?;
     let reported = reported(usages, filters, &days);
     let mut h = Html::new();
-    h.trusted(&chart::first_call(&days, &selected, &reported)?).raw(
+    h.raw("<div class=\"stats-charts stats-single\">")
+        .trusted(&chart::first_call(&days, &selected, &reported)?)
+        .raw("</div>")
+        .raw(
         "<p>Measured by the CLIs, not estimated: the context of the first model call may include the CLI's own system \
          prompt and tools. Runs without a reported value are left out.</p>",
     );
