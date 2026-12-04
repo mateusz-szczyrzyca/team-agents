@@ -999,10 +999,12 @@ impl Member {
         if self.runs.iter().any(|run| run.id() == &id) {
             return Err(RunError::DuplicateRun { run: id });
         }
+        // The run is built first: a run that cannot begin leaves the member as it was.
+        let run = Run::started_for(id, at, session, rounds)?;
         self.waiting_since = None;
         self.released_to_lead = None;
         let first = self.runs.is_empty();
-        self.runs.push(Run::started_for(id, at, session, rounds)?);
+        self.runs.push(run);
         // The first run of a task is the one whose prompt numbers the requirements of its item: a task whose first run
         // started before keeps its plan as it is, and is sent back for the requirements only once its plan names one.
         if let Some(plan) = self.plan.as_mut().filter(|_| first) {
