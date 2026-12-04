@@ -389,3 +389,54 @@ async fn a_refusal_after_the_step_went_through_tells_the_human_again() {
 
     assert_eq!(times(&rig, LogEvent::DaemonTaskFailed), 0);
 }
+
+/// A rig of one lead and two reviewers who approve.
+async fn solo_approving() -> Rig {
+    Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_daemon_told_to_stop_does_not_wait_for_the_github_calls_of_its_steps_and_tries_them_again_after_the_start() {
+    let mut rig = solo_approving().await;
+    start(&mut rig).await;
+    let (team, _) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    rig.state_where("the pull request approved", |state| approved(state, &team))
+        .await;
+    let before = rig.github.calls("GET", FIRST_PULL).len();
+    rig.github.hang_calls_to("GET", FIRST_PULL);
+    rig.wait_for("a read of the pull request that gets no answer", || {
+        rig.github.calls("GET", FIRST_PULL).len() > before
+    })
+    .await;
+    let reads = rig.github.calls("GET", FIRST_PULL).len();
+    let waiting = times(&rig, LogEvent::GithubStepWaiting);
+    let failed = times(&rig, LogEvent::DaemonTaskFailed);
+
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        rig.github.calls("GET", FIRST_PULL).len(),
+        reads,
+        "no call after the stop"
+    );
+    assert_eq!(times(&rig, LogEvent::GithubStepWaiting), waiting);
+    assert_eq!(times(&rig, LogEvent::DaemonTaskFailed), failed);
+    rig.github.answer_calls_to("GET", FIRST_PULL);
+    start(&mut rig).await;
+    rig.wait_for("the read of the pull request again after the start", || {
+        rig.github.calls("GET", FIRST_PULL).len() > reads
+    })
+    .await;
+    let state = rig.state();
+    rig.stop().await.unwrap();
+    assert!(approved(&state, &team), "the item stays approved");
+}

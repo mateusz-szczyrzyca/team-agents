@@ -91,6 +91,8 @@ struct World {
     outage: Option<(u16, String)>,
     /// The calls answered with a failure while the rest are answered: method, exact target and status.
     failing: Vec<(String, String, u16)>,
+    /// The calls that are read and never answered: method and exact target.
+    hanging: Vec<(String, String)>,
 }
 
 /// A running fake GitHub; it stops when it is dropped.
@@ -119,6 +121,7 @@ impl FakeGitHub {
             review_refusal: None,
             outage: None,
             failing: Vec::new(),
+            hanging: Vec::new(),
         }));
         let accept_loop = tokio::spawn(accept_loop(listener, Arc::clone(&world)));
         Ok(Self {
@@ -193,11 +196,21 @@ impl FakeGitHub {
             .push((method.to_owned(), target.to_owned(), status));
     }
 
+    /// Makes every `method` call of `target` (the exact path) be recorded and never answered from now on, as an API
+    /// that does not reply does: the call waits until its client gives up.
+    pub(super) fn hang_calls_to(&self, method: &str, target: &str) {
+        self.world().hanging.push((method.to_owned(), target.to_owned()));
+    }
+
     /// Answers the `method` calls of `target` again.
     pub(super) fn answer_calls_to(&self, method: &str, target: &str) {
-        self.world()
+        let mut world = self.world();
+        world
             .failing
             .retain(|(failing, path, _)| !(failing == method && path == target));
+        world
+            .hanging
+            .retain(|(hanging, path)| !(hanging == method && path == target));
     }
 
     /// Answers every call again.
@@ -548,13 +561,24 @@ async fn serve_connection(mut stream: TcpStream, world: Arc<Mutex<World>>) {
     let Some((method, target, body)) = read_request(&mut stream).await else {
         return;
     };
-    let answer = {
+    let hangs = {
         let mut world = world.lock().unwrap_or_else(PoisonError::into_inner);
         world.seen.push(Seen {
             method: method.clone(),
             target: target.clone(),
             body: body.clone(),
         });
+        world
+            .hanging
+            .iter()
+            .any(|(hanging, path)| *hanging == method && *path == target)
+    };
+    if hangs {
+        // The request is only seen: the connection stays open until the client closes it or the fake is dropped.
+        std::future::pending::<()>().await;
+    }
+    let answer = {
+        let mut world = world.lock().unwrap_or_else(PoisonError::into_inner);
         route(&mut world, &method, &target, &body)
     };
     let text = answer.body.to_string();
