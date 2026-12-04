@@ -39,3 +39,17 @@ fn member_with_released_to_lead_round_trips_through_json() {
     assert_eq!(decoded, m);
     assert!(decoded.released_to_lead());
 }
+
+// A run that cannot begin is no run: the member stays released to its lead.
+#[test]
+fn a_run_refused_for_naming_a_round_twice_keeps_the_release() {
+    let mut m = member(1, normal("codex-1"));
+    m.release_to_lead(at(10));
+    let round: crate::ids::RoundId = "round-20261128-000000-xy12".parse().unwrap();
+
+    let refused = m.begin_run_for(run(1), at(20), None, vec![round.clone(), round]);
+
+    assert!(matches!(refused, Err(RunError::RoundTwice { .. })), "{refused:?}");
+    assert!(m.runs().is_empty());
+    assert!(m.released_to_lead());
+}
