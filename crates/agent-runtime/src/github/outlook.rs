@@ -39,6 +39,7 @@ impl GitHubError {
             | Self::StillDraft { .. }
             | Self::TooManyPages { .. }
             | Self::NothingToUpdate => Outlook::WillNotPass,
+            Self::Stopped { .. } => Outlook::WillNotPass,
         }
     }
 }

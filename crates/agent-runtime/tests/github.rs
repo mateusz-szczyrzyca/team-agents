@@ -19,6 +19,7 @@ mod github_client {
         Readiness, Rejection, RemotePullRequest, RepoSlug, RetryPolicy, ReviewState, StateChange,
     };
     use serde_json::{Value, json};
+    use tokio_util::sync::CancellationToken;
     use tracing_subscriber::layer::SubscriberExt;
 
     const TOKEN: &str = "ghp_example_token_0123";
@@ -1676,6 +1677,81 @@ mod github_client {
             requests.first().map(|request| request.target.as_str()),
             Some("/repos/octo/widgets/branches?per_page=100&page=1")
         );
+    }
+
+    /// Waits until the server has seen `count` requests: polls every 5 ms and fails after 20 s.
+    async fn wait_until_seen(server: &FakeServer, count: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while server.requests().len() < count {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the server saw {} request(s), not {count}",
+                server.requests().len()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_stopped_while_it_waits_to_retry_stops_after_its_one_attempt() {
+        let server = FakeServer::always(reply(503, &json!({"message": "Unavailable"})))
+            .await
+            .unwrap();
+        let mut slow = settings(&server.url(), 3);
+        slow.retry.base_delay = Duration::from_secs(60);
+        slow.retry.max_delay = Duration::from_secs(60);
+        let stop = CancellationToken::new();
+        let gh = github_with(slow).with_stop(stop.clone());
+        let call = tokio::spawn(async move { gh.get_pull_request(number(7)).await });
+
+        wait_until_seen(&server, 1).await;
+        stop.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(20), call)
+            .await
+            .expect("the call returns once it is stopped")
+            .expect("the task does not panic");
+
+        assert!(
+            matches!(result, Err(GitHubError::Stopped { attempts: 1, .. })),
+            "the call was not stopped after its one attempt"
+        );
+        assert_eq!(server.requests().len(), 1, "a retry was sent after the stop");
+    }
+
+    #[tokio::test]
+    async fn a_call_whose_attempt_hangs_is_stopped_at_once_and_not_retried() {
+        let server = FakeServer::always(Reply::Hang).await.unwrap();
+        let stop = CancellationToken::new();
+        let gh = github(&server).with_stop(stop.clone());
+        let call = tokio::spawn(async move { gh.get_pull_request(number(7)).await });
+
+        wait_until_seen(&server, 1).await;
+        stop.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(20), call)
+            .await
+            .expect("the call returns once it is stopped")
+            .expect("the task does not panic");
+
+        assert!(
+            matches!(result, Err(GitHubError::Stopped { attempts: 1, .. })),
+            "the call was not stopped during its attempt"
+        );
+        assert_eq!(server.requests().len(), 1, "a retry was sent after the stop");
+    }
+
+    #[tokio::test]
+    async fn a_call_started_after_the_stop_sends_no_request() {
+        let server = FakeServer::always(reply(200, &pr_json(7))).await.unwrap();
+        let stop = CancellationToken::new();
+        stop.cancel();
+
+        let result = github(&server).with_stop(stop).get_pull_request(number(7)).await;
+
+        assert!(
+            matches!(result, Err(GitHubError::Stopped { attempts: 0, .. })),
+            "a call started after the stop was not refused"
+        );
+        assert!(server.requests().is_empty(), "a request was sent after the stop");
     }
 }
 

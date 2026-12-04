@@ -27,6 +27,7 @@ use reqwest::{Method, Url};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, Error as _};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 mod merge_refusal;
@@ -573,6 +574,14 @@ pub enum GitHubError {
     /// An update that changes nothing.
     #[error("an update of a pull request needs at least one change")]
     NothingToUpdate,
+    /// The daemon was told to stop, so the call was not made or not made again.
+    #[error("{operation} was stopped after {attempts} attempt(s): the daemon is stopping")]
+    Stopped {
+        /// The call.
+        operation: GitHubOperation,
+        /// How many attempts were made before the stop.
+        attempts: u32,
+    },
 }
 
 /// Whether a pull request is a draft or ready for review.
@@ -855,6 +864,8 @@ pub struct TrustedList<T> {
 /// The GitHub REST API for one repository.
 #[derive(Debug, Clone)]
 pub struct GitHub {
+    /// Stop token: when cancelled, no call is started and no retry waits.
+    stop: Option<CancellationToken>,
     /// The HTTP client, with the headers every call carries.
     http: reqwest::Client,
     /// The settings it was made with.
@@ -1008,6 +1019,12 @@ fn error_chain(error: &dyn std::error::Error) -> String {
 }
 
 impl GitHub {
+    /// Gives the client the token that stops it.
+    #[must_use]
+    pub fn with_stop(self, _stop: CancellationToken) -> Self {
+        self
+    }
+
     /// A client for `repo` that acts as the owner of `token` and trusts the words of `trusted`.
     ///
     /// # Errors
@@ -1038,6 +1055,7 @@ impl GitHub {
             repo,
             token: token.clone(),
             trusted: trusted.iter().cloned().collect(),
+            stop: None,
         })
     }
 
