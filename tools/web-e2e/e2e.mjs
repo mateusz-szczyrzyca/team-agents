@@ -588,6 +588,22 @@ async function main() {
             assert(found.title.includes('as the CLIs reported them'), `unexpected title: ${found.title}`);
             assert(browserErrors.length === 0, `browser errors: ${browserErrors.join('; ')}`);
         });
+        await check('stats-first-call-hover-without-values', async () => {
+            // The fixture's run has no usage row: the chart has no series, and its hover must not deny the run.
+            await viewport(1280, 800, false);
+            await navigate('/stats?days=all');
+            const point = await evaluate(`(() => {
+                const svg = document.querySelector('#stats-first-call-tokens svg');
+                svg.scrollIntoView({ block: 'center' });
+                const box = svg.getBoundingClientRect();
+                return {x: box.x + box.width / 2, y: box.y + box.height / 2};
+            })()`);
+            await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+            await until(() => evaluate(`!document.querySelector('#stats-first-call-tokens .stats-tooltip').hidden`));
+            const text = await evaluate(`document.querySelector('#stats-first-call-tokens .stats-tooltip').textContent`);
+            assert(/^\d{4}-\d{2}-\d{2}/.test(text) && text.includes('no reported value') && !text.includes('no runs'), `unexpected tooltip: ${text}`);
+            assert(browserErrors.length === 0, `browser errors: ${browserErrors.join('; ')}`);
+        });
         await check('live-dot-green', async () => {
             await navigate('/');
             await until(() => evaluate(`document.getElementById('live')?.dataset.live === 'on'`), 5000);
