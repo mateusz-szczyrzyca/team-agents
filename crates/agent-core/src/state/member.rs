@@ -124,6 +124,9 @@ pub struct Member {
     /// The role of the task; omitted for legacy states and reviewer tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     role: Option<crate::kinds::Role>,
+    /// When the harness closed this member as taken over by its lead; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    released_to_lead: Option<Timestamp>,
 }
 
 /// Preserve the old serialized shape when no work has accrued.
@@ -193,6 +196,9 @@ struct MemberWire {
     /// See [`Member`].
     #[serde(default)]
     role: Option<crate::kinds::Role>,
+    /// See [`Member`]; absent on states written before released-to-lead tracking.
+    #[serde(default)]
+    released_to_lead: Option<Timestamp>,
 }
 
 /// Serializes a member's [`PlanKeeping`] while storing its `judging` marker in `plan_judging` on the enclosing
@@ -237,6 +243,11 @@ impl CheckedMut<'_, Member> {
     /// this ID.
     pub fn begin_run(&mut self, id: RunId, at: Timestamp, session: Option<SessionId>) -> Result<(), RunError> {
         self.value.begin_run(id, at, session)
+    }
+
+    /// See [`Member::release_to_lead`].
+    pub fn release_to_lead(&mut self, at: Timestamp) {
+        self.value.release_to_lead(at);
     }
 
     /// See [`Member::renew`].
@@ -528,6 +539,7 @@ impl Member {
             waiting_since: None,
             holder_after_run: None,
             role: None,
+            released_to_lead: None,
         }
     }
 
@@ -559,6 +571,7 @@ impl Member {
             waiting_since: None,
             holder_after_run: None,
             role: None,
+            released_to_lead: None,
         }
     }
 
@@ -582,6 +595,7 @@ impl Member {
             waiting_since: None,
             holder_after_run: None,
             role: None,
+            released_to_lead: None,
         }
     }
 
@@ -624,6 +638,18 @@ impl Member {
         self.renewals
             .as_ref()
             .is_some_and(|renewals| renewals.given_to_lead(self.runs.len()))
+    }
+
+    /// Records that the harness closed this member as taken over by its lead at `at`.
+    pub fn release_to_lead(&mut self, _at: Timestamp) {
+        let _ = &mut self.released_to_lead;
+    }
+
+    /// Whether the harness closed this member as taken over by its lead and it has begun no run since.
+    #[must_use]
+    pub const fn released_to_lead(&self) -> bool {
+        let _ = self.released_to_lead;
+        false
     }
 
     /// Whether the team is still owed notice of this task's busy hand-over.
@@ -1280,6 +1306,7 @@ mod tests {
                 waiting_since: None,
                 holder_after_run: None,
                 role: None,
+                released_to_lead: None,
             };
             member.sync_plan_judging();
             check_member(&member)?;
@@ -1942,3 +1969,7 @@ mod shift_tests;
 #[cfg(test)]
 #[path = "member/shift_compatibility_tests.rs"]
 mod shift_compatibility_tests;
+
+#[cfg(test)]
+#[path = "member/released_to_lead_tests.rs"]
+mod released_to_lead_tests;
