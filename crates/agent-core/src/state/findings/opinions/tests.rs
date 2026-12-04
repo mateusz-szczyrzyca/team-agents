@@ -503,3 +503,113 @@ fn a_legacy_hold_notice_does_not_suppress_the_final_bounded_notice() {
     assert_eq!(findings.mark_opinion_notice(number), Ok(true));
     assert_eq!(findings.mark_opinion_notice(number), Ok(false));
 }
+
+/// A ledger of one Major finding with disputes on: the lead may explain it once.
+fn major_ledger() -> Findings {
+    let mut ledger = ledger(Severity::Major);
+    ledger.disputes = Some(super::super::Disputes::default());
+    ledger
+}
+
+#[test]
+fn a_fixed_answer_is_replaced_by_an_explanation_in_the_same_pass_and_stays_so_after_reload() {
+    use crate::review_response::opinion::{LeadAnswer, Permission};
+    let mut ledger = major_ledger();
+    let pass = NonZeroU32::new(2).unwrap();
+    let head = request().head;
+    ledger
+        .answer_opinions("FINDING 1: FIXED", pass, &head, Permission::Enabled)
+        .unwrap();
+    assert_eq!(ledger.fixed_answers(pass), [NonZeroU32::MIN].into());
+
+    let answers = ledger.answer_opinions(
+        "FINDING 1: EXPLAINED — the case is covered",
+        pass,
+        &head,
+        Permission::Enabled,
+    );
+
+    assert_eq!(
+        answers,
+        Ok(vec![(
+            NonZeroU32::MIN,
+            LeadAnswer::Explained("the case is covered".to_owned())
+        )])
+    );
+    assert_eq!(ledger.fixed_answers(pass), std::collections::BTreeSet::default());
+    let explanation = &ledger.disputes().unwrap().explanations[&NonZeroU32::MIN];
+    assert_eq!(explanation.why, "the case is covered");
+    assert_eq!(explanation.status, super::super::ExplanationStatus::Pending);
+    let reloaded: Findings = serde_json::from_str(&serde_json::to_string(&ledger).unwrap()).unwrap();
+    assert_eq!(reloaded, ledger);
+    assert_eq!(reloaded.fixed_answers(pass), std::collections::BTreeSet::default());
+}
+
+#[test]
+fn a_fixed_answer_may_be_given_twice_in_the_same_pass() {
+    use crate::review_response::opinion::{LeadAnswer, Permission};
+    let mut ledger = major_ledger();
+    let pass = NonZeroU32::new(2).unwrap();
+    let head = request().head;
+    ledger
+        .answer_opinions("FINDING 1: FIXED", pass, &head, Permission::Enabled)
+        .unwrap();
+
+    let answers = ledger.answer_opinions("FINDING 1: FIXED", pass, &head, Permission::Enabled);
+
+    assert_eq!(answers, Ok(vec![(NonZeroU32::MIN, LeadAnswer::Fixed)]));
+    assert_eq!(ledger.fixed_answers(pass), [NonZeroU32::MIN].into());
+}
+
+#[test]
+fn a_finding_fixed_in_an_earlier_answer_need_not_be_answered_again() {
+    use crate::review_response::opinion::{LeadAnswer, Permission};
+    let mut ledger = major_ledger();
+    let mut second = ledger.entries()[0].clone();
+    second.number = NonZeroU32::new(2).unwrap();
+    ledger.entries.push(second);
+    let pass = NonZeroU32::MIN;
+    let head = request().head;
+    ledger
+        .answer_opinions("FINDING 1: FIXED\nFINDING 2: FIXED", pass, &head, Permission::Enabled)
+        .unwrap();
+
+    let answers = ledger.answer_opinions("FINDING 2: FIXED", pass, &head, Permission::Enabled);
+
+    assert_eq!(answers, Ok(vec![(NonZeroU32::new(2).unwrap(), LeadAnswer::Fixed)]));
+    assert_eq!(
+        ledger.fixed_answers(pass),
+        [NonZeroU32::MIN, NonZeroU32::new(2).unwrap()].into()
+    );
+}
+
+#[test]
+fn findings_of_today_with_a_fixed_answer_load_unchanged() {
+    let json = serde_json::json!({
+        "entries": [{
+            "number": 1,
+            "finding": {
+                "severity": "MAJOR",
+                "rule": "ERR-1",
+                "place": "src/lib.rs:1",
+                "text": "café defect",
+                "check": "read path"
+            },
+            "reporter": "inv-codex",
+            "pass": 1,
+            "status": "open"
+        }],
+        "fixed": { "2": [1] }
+    });
+
+    let ledger: Findings = serde_json::from_value(json).unwrap();
+
+    assert_eq!(
+        ledger.fixed_answers(NonZeroU32::new(2).unwrap()),
+        [NonZeroU32::MIN].into()
+    );
+    assert_eq!(
+        ledger.fixed_answers(NonZeroU32::MIN),
+        std::collections::BTreeSet::default()
+    );
+}
