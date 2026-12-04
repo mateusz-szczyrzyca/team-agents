@@ -717,14 +717,18 @@ async fn a_done_run_with_a_passing_gate_at_the_tip_is_not_cut_when_a_message_wak
         decided[0].fields().get("decision"),
         Some(&serde_json::json!("round_overdue"))
     );
-    assert_eq!(
-        decided[0].fields().get("input"),
-        Some(&serde_json::json!(format!("task={}, round={}", task(2), round())))
-    );
-    assert_eq!(
-        decided[0].fields().get("result"),
-        Some(&serde_json::json!("not timed: DONE with a passing gate at the tip"))
-    );
+    let input = decided[0]
+        .fields()
+        .get("input")
+        .and_then(|value| value.as_str())
+        .map(|text| serde_json::from_str::<String>(text).unwrap());
+    assert_eq!(input, Some(format!("task={}, round={}", task(2), round())));
+    let result = decided[0]
+        .fields()
+        .get("result")
+        .and_then(|value| value.as_str())
+        .map(|text| serde_json::from_str::<String>(text).unwrap());
+    assert_eq!(result, Some("not timed: DONE with a passing gate at the tip"));
 }
 
 #[tokio::test]
