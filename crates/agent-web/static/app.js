@@ -146,7 +146,7 @@
             tooltip.replaceChildren(title);
             for (const { role, data } of entries) {
                 const line = document.createElement('div');
-                // "Other" sums the averages of several sections and has no runs or longest of its own.
+                // "Other" folds several sections of different runs: its value carries no runs or longest.
                 const detail = data && data.runs !== undefined ? `; ${data.runs} run${data.runs === '1' ? '' : 's'}; longest ${data.longest}` : '';
                 line.textContent = data ? `${role}: ${data.value}${detail}` : `${role}: no runs`;
                 tooltip.append(line);
