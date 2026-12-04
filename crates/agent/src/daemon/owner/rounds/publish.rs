@@ -826,7 +826,7 @@ impl Owner {
         existing: Option<RemotePullRequest>,
     ) -> Result<RemotePullRequest, PublishError> {
         let Site { pulls, team, lead } = site;
-        let text = self.pull_text_of(pulls, team, &lead.repo, ids, &ready.record).await?;
+        let text = self.pull_text_of(pulls, team, lead, ids, &ready.record).await?;
         let base = self.base_branch(&lead.repo)?;
         let github = self.github_for(pulls, &lead.repo, &ready.git).await?;
         if let Some(mut found) = existing {
@@ -878,7 +878,7 @@ impl Owner {
         remote: &RemotePullRequest,
     ) -> Result<(), PublishError> {
         let Site { pulls, team, lead } = site;
-        let text = self.pull_text_of(pulls, team, &lead.repo, ids, &ready.record).await?;
+        let text = self.pull_text_of(pulls, team, lead, ids, &ready.record).await?;
         let body = self.disclosed(lead, ready, &text.body).await?;
         let body = if body == remote.body {
             body
@@ -1054,7 +1054,7 @@ impl Owner {
         before: &RemotePullRequest,
     ) -> Result<RemotePullRequest, PublishError> {
         let Site { pulls, team, lead } = site;
-        let text = self.pull_text_of(pulls, team, &lead.repo, ids, &ready.record).await?;
+        let text = self.pull_text_of(pulls, team, lead, ids, &ready.record).await?;
         let mut update = PullRequestUpdate::default();
         if text.title != before.title {
             update.title = Some(text.title);
@@ -1223,7 +1223,7 @@ impl Owner {
                 tip: remote.head.clone(),
                 record: record.clone(),
             };
-            let text = self.pull_text_of(pulls, team, &publisher.repo, &ids, &record).await?;
+            let text = self.pull_text_of(pulls, team, &publisher, &ids, &record).await?;
             let body = self.disclosed(&publisher, &ready, &text.body).await?;
             let body = refresh_harness_files(&self.origin_url_of(&publisher.repo, &git).await, &body, &text.body);
             let body = self.link_commits(&publisher.repo, &git, &remote.head, &body).await;
@@ -1306,23 +1306,26 @@ impl Owner {
         Ok(size)
     }
 
-    /// The title and the description of the pull request of `ids`.
+    /// The title and the description of the pull request of `ids`, which `publisher` publishes.
+    ///
+    /// `record` is the gate of `publisher`, and the previous gate and the contribution are read from
+    /// `publisher` too: in a per-item team the holder of an item publishes it, not the lead.
     pub(super) async fn pull_text_of(
         &self,
         pulls: &Pulls,
         team_id: &TeamId,
-        repo: &RepoName,
+        publisher: &Lead,
         ids: &[ItemId],
         record: &GateRecord,
     ) -> Result<crate::daemon::pr::PullText, PublishError> {
+        let repo = &publisher.repo;
         let team = self
             .parts
             .state
             .team(team_id)
             .ok_or_else(|| PublishError::RepoGone { repo: repo.clone() })?;
-        let (_, lead) = team.crew().roster().into_iter().next().ok_or(PublishError::Lost)?;
-        let git = self.worktree_git(repo, lead.task(), &lead.agent().name().parse()?)?;
-        let mut contribution = self.lead_description_of(lead.task(), ids.first().copied()).await?;
+        let git = self.worktree_git(repo, &publisher.task, &publisher.agent)?;
+        let mut contribution = self.lead_description_of(&publisher.task, ids.first().copied()).await?;
         if contribution.is_empty() {
             contribution = pulls.texts.render(AutopilotPrompt::PrNoLead, &Variables::new())?;
         }
@@ -1336,7 +1339,7 @@ impl Owner {
             .and_then(|repo| repo.checks.as_ref())
             .map_or(&empty, |checks| &checks.test_paths);
         let size = self.size_of(repo, &git, &base, &record.result.head, tests).await?;
-        let previous = self.parts.store.previous_gate_record(lead.task()).await?;
+        let previous = self.parts.store.previous_gate_record(&publisher.task).await?;
         let measured = crate::daemon::pr::description::measured_sections_in(
             &pulls.texts,
             size,

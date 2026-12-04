@@ -89,7 +89,7 @@ impl Owner {
         let Site { pulls, team, lead } = site;
         let header = self.harness_text_of(pulls, team, &lead.repo, reviewing.items, &reviewing.ready.record)?;
         let fresh = self
-            .pull_text_of(pulls, team, &lead.repo, reviewing.items, &reviewing.ready.record)
+            .pull_text_of(pulls, team, lead, reviewing.items, &reviewing.ready.record)
             .await?;
         Ok([
             crate::daemon::pr::description::checks_description(&authored(reviewing.description, &header.body)),
