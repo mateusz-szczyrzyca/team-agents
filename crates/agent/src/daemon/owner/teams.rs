@@ -758,6 +758,56 @@ impl Owner {
         })
     }
 
+    /// Settles a completed wake before its waiting status is saved, even when shutdown skips the next team look.
+    /// Unread work remains on the bus for normal reconciliation; this never queues a run or takes a round step.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when a member's name is invalid. Bus failures retain the delivery for a later look.
+    pub(super) async fn settle_finished_wake(&mut self, task: &TaskId, team_id: &TeamId) -> Result<(), OwnerError> {
+        if self.parts.state.wake_delivery(task).is_none() {
+            return Ok(());
+        }
+        let Some(team) = self.parts.state.team(team_id) else {
+            return Ok(());
+        };
+        if team.crew().coordinator().is_none() {
+            return Ok(());
+        }
+        let on_bus = match self.parts.bus.team_get(team_id).await {
+            Ok(on_bus) => on_bus,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    team = %team_id,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "the completed wake cannot be checked on the bus: its delivery is retained"
+                );
+                return Ok(());
+            }
+        };
+        // Use the ordinary reconciliation rules, including final exclusion, but only settle this task's sleep.
+        let plan = reconcile(team, &on_bus)?;
+        for (member, state) in plan.set {
+            if state != MemberState::Sleeping || self.task_on_bus(team_id, &member).as_ref() != Some(task) {
+                continue;
+            }
+            match self.parts.bus.team_set(team_id, &member, state).await {
+                Ok(Woken::No) => self.wake_settled(task, &mut Look::default()),
+                Ok(Woken::Message | Woken::Board) => {}
+                Err(error) => tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    team = %team_id,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "the completed wake cannot be settled on the bus: its delivery is retained"
+                ),
+            }
+        }
+        // finish saves the delivery together with the run's final status.
+        Ok(())
+    }
+
     /// Makes the members' states on the bus those their tasks have, and starts the tasks of the members the bus woke.
     async fn reconcile_bus(&mut self, team_id: &TeamId, look: &mut Look) -> Result<(), OwnerError> {
         Box::pin(self.sync_shift_bus(team_id)).await?;

@@ -2250,6 +2250,9 @@ impl Owner {
         };
         let status = halt.map_or(status, |halt| after_halt(halt, status));
         self.move_to(task, &located.team, status, &mut events)?;
+        if status == TaskStatus::Waiting {
+            self.settle_finished_wake(task, &located.team).await?;
+        }
         if matches!(located.role, Role::Solo | Role::Coordinator)
             && let Some(pulls) = self.pulls.clone()
         {
