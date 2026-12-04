@@ -10,7 +10,7 @@ use std::time::Duration;
 use agent_core::config::Secrets;
 use agent_core::ids::TeamId;
 use agent_core::log::LogLevel;
-use agent_core::state::MergeMode;
+use agent_core::state::{CommitId, MergeMode};
 use agent_runtime::history::HistoryLayer;
 
 use super::rig::{ONE, PATIENCE, Rig, investigator, normal};
@@ -24,7 +24,7 @@ const APPROVE: &str = "VERDICT: APPROVE\\nSUMMARY: fine";
 const READS_PER_LOOK: usize = 2;
 /// The looks watched at an unchanged head: looks 2 to 5.
 const LOOKS: usize = 4;
-/// The ref of the base branch that the daemon computes the merge base with.
+/// The ref of the base branch, which a merge base may be computed with instead of the commit it names.
 const BASE: &str = "refs/remotes/origin/main";
 
 /// One outside call of the history: its row's ID, the tool, the operation and its arguments.
@@ -51,13 +51,19 @@ impl Call {
         self.tool == "git" && self.operation == operation
     }
 
-    /// The head of a `merge-base` of the base branch and a commit; none for another call.
+    /// The head of a `merge-base` of the base branch, named or resolved to its commit, and a commit; none for another
+    /// call.
     fn merge_base_head(&self) -> Option<&str> {
         if !self.is_git("merge-base") {
             return None;
         }
+        let is_commit = |text: &str| text.parse::<CommitId>().is_ok();
         match self.args.as_slice() {
-            [.., base, head] if base == BASE => Some(head),
+            [.., operation, base, head]
+                if operation == "merge-base" && (base == BASE || is_commit(base)) && is_commit(head) =>
+            {
+                Some(head)
+            }
             _ => None,
         }
     }
