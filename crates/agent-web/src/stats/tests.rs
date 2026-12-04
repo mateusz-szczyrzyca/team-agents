@@ -239,3 +239,104 @@ fn y_axis_writes_thousands_with_one_decimal_when_a_step_is_half_a_thousand() {
         .collect();
     assert_eq!(ticks, vec!["0", "500", "1k", "1.5k", "2k"]);
 }
+
+fn usage_row(at: &str, role: Role, cli: CliKind, first_context: Option<u64>) -> RunUsageRow {
+    let usage = agent_core::cli::RunUsage {
+        first_context,
+        last_context: None,
+        tokens_written: None,
+        cost_usd: None,
+    };
+    (
+        "run-20261203-120000-aaaa".parse().unwrap(),
+        at.parse().unwrap(),
+        role,
+        cli,
+        usage,
+    )
+}
+
+#[test]
+fn reported_first_context_is_summed_per_day_and_group_and_runs_without_it_are_left_out() {
+    let mut cache = SizeCache::default();
+    let now = "2026-12-03T12:00:00Z".parse().unwrap();
+
+    let usages = cache
+        .refresh_usages_with(now, Zone::Utc, |_, _| {
+            Ok(vec![
+                usage_row("2026-12-02T10:00:00Z", Role::Member, CliKind::Codex, Some(30_000)),
+                usage_row("2026-12-02T11:00:00Z", Role::Member, CliKind::Codex, Some(40_000)),
+                usage_row("2026-12-02T12:00:00Z", Role::Member, CliKind::Codex, None),
+                usage_row("2026-12-03T10:00:00Z", Role::Coordinator, CliKind::Claude, Some(1_000)),
+            ])
+        })
+        .unwrap();
+    let fresh = cache
+        .refresh_usages_with("2026-12-03T12:00:59Z".parse().unwrap(), Zone::Utc, |_, _| {
+            panic!("cache is fresh")
+        })
+        .unwrap();
+
+    let found: Vec<_> = usages
+        .iter()
+        .flat_map(|(day, groups)| {
+            groups
+                .iter()
+                .map(move |(group, reported)| (day.to_string(), *group, reported.runs(), reported.tokens()))
+        })
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            ("2026-12-02".to_owned(), (Role::Member, CliKind::Codex), 2, 70_000),
+            ("2026-12-03".to_owned(), (Role::Coordinator, CliKind::Claude), 1, 1_000),
+        ]
+    );
+    assert!(Arc::ptr_eq(&usages, &fresh));
+}
+
+/// Serves the rows that started in `[from, to)`, as the history's range query does.
+fn started_between(rows: Vec<RunUsageRow>) -> impl FnOnce(Timestamp, Timestamp) -> Result<Vec<RunUsageRow>, ReadError> {
+    move |from, to| Ok(rows.into_iter().filter(|(_, at, ..)| *at >= from && *at < to).collect())
+}
+
+#[test]
+fn usage_written_after_the_rollover_for_a_run_of_a_closed_day_is_counted() {
+    let mut cache = SizeCache::default();
+    let early = || usage_row("2026-12-02T10:00:00Z", Role::Member, CliKind::Codex, Some(30_000));
+    // Started before midnight; its usage row is written when it ends, after the first refresh of the next day.
+    let late = usage_row("2026-12-02T23:40:00Z", Role::Member, CliKind::Codex, Some(40_000));
+
+    cache
+        .refresh_usages_with(
+            "2026-12-02T23:50:00Z".parse().unwrap(),
+            Zone::Utc,
+            started_between(vec![early()]),
+        )
+        .unwrap();
+    cache
+        .refresh_usages_with(
+            "2026-12-03T00:01:00Z".parse().unwrap(),
+            Zone::Utc,
+            started_between(vec![early()]),
+        )
+        .unwrap();
+    let usages = cache
+        .refresh_usages_with(
+            "2026-12-03T00:02:00Z".parse().unwrap(),
+            Zone::Utc,
+            started_between(vec![early(), late]),
+        )
+        .unwrap();
+
+    let closed: Vec<_> = usages
+        .iter()
+        .filter(|(day, _)| day.to_string() == "2026-12-02")
+        .flat_map(|(_, groups)| {
+            groups
+                .iter()
+                .map(|(group, reported)| (*group, reported.runs(), reported.tokens()))
+        })
+        .collect();
+    assert_eq!(closed, vec![((Role::Member, CliKind::Codex), 2, 70_000)]);
+}
