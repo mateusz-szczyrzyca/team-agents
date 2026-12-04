@@ -162,7 +162,12 @@ async fn two_rounds_at_the_same_tip_produce_one_pr_on_the_team_branch() {
     let published = publish_at_once(INDEPENDENT_ITEMS, "1.1", &[BOTH_AT_MEMBER_TIP], 1).await;
 
     let team_branch = format!("agents/inv-lead/{}", published.lead);
-    assert_eq!(published.opened, [team_branch.clone()], "{:#?}", published.folds);
+    assert_eq!(
+        published.opened,
+        std::slice::from_ref(&team_branch),
+        "{:#?}",
+        published.folds
+    );
     assert_eq!(reviewed_on(&published.state, "1.1"), Some(team_branch.clone()));
     assert_eq!(reviewed_on(&published.state, "2.1"), Some(team_branch.clone()));
     assert_eq!(published.folds.len(), 1, "{:#?}", published.folds);
@@ -179,7 +184,12 @@ async fn the_team_branch_is_kept_when_another_branch_at_its_tip_is_planned_first
     let published = publish_at_once(LEAD_ITEM_FIRST, "2.1", &[BOTH_AT_MEMBER_TIP], 1).await;
 
     let team_branch = format!("agents/inv-lead/{}", published.lead);
-    assert_eq!(published.opened, [team_branch.clone()], "{:#?}", published.folds);
+    assert_eq!(
+        published.opened,
+        std::slice::from_ref(&team_branch),
+        "{:#?}",
+        published.folds
+    );
     assert_eq!(reviewed_on(&published.state, "1.1"), Some(team_branch.clone()));
     assert_eq!(reviewed_on(&published.state, "2.1"), Some(team_branch));
 }
