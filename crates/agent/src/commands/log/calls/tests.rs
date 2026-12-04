@@ -282,7 +282,7 @@ fn follow_prints_only_the_rows_recorded_after_the_first_read() {
     let initial = next_page(&reader, &query, &mut cursor, 1000).unwrap();
     assert_eq!(operations(&initial), ["old"]);
     let idle = next_page(&reader, &query, &mut cursor, 1000).unwrap();
-    assert!(idle.is_empty());
+    assert_eq!(idle.len(), 0);
     insert(&path, &[call_of(TASK, "new")]);
     let followed = next_page(&reader, &query, &mut cursor, 1000).unwrap();
     assert_eq!(operations(&followed), ["new"]);
@@ -295,7 +295,7 @@ fn follow_of_an_empty_result_starts_after_the_newest_row_of_the_history() {
     let reader = Reader::open(&path).unwrap();
     let query = task_query();
     let mut cursor = 0;
-    assert!(next_page(&reader, &query, &mut cursor, 1000).unwrap().is_empty());
+    assert_eq!(next_page(&reader, &query, &mut cursor, 1000).unwrap().len(), 0);
     assert_eq!(cursor, 0);
     cursor = newest_id(&reader).unwrap();
     assert_eq!(cursor, 1);
