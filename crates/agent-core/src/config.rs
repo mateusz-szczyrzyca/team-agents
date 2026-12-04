@@ -421,8 +421,7 @@ impl From<RawRepoConfig> for RepoConfig {
             }),
             commit_guard,
             versioned_dirs,
-            // RED stub: the key is read but not yet applied.
-            publication: PublicationMode::Integration,
+            publication: raw.publication,
         }
     }
 }
