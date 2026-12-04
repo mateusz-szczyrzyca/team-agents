@@ -243,3 +243,25 @@ async fn an_unreadable_notice_record_leaves_the_member_stopped_and_the_look_goin
 
     assert_eq!(status(&owner, 3), TaskStatus::Stopped);
 }
+
+/// A notice record that cannot be removed does not turn a stop that was already applied into a failed request.
+#[tokio::test]
+async fn a_stop_whose_notice_cannot_be_removed_still_answers() {
+    let daemon = Daemon::new(&team_with_open_round_and_pending_item(), None);
+    daemon.scenario(3, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.stop_outside_round(&task(3), &[], When::Start).await.unwrap();
+    let notice_path = daemon.home.task_dir(&task(3)).join("outside-round-notice.json");
+    std::fs::remove_file(&notice_path).unwrap();
+    std::fs::create_dir(&notice_path).unwrap();
+
+    let answer = owner
+        .control_request(
+            &agent_core::protocol::Client::Cli,
+            crate::daemon::control::Steer::Stop,
+            &agent_core::protocol::Target::Task(task(3)),
+        )
+        .await;
+
+    assert!(answer.is_ok(), "the stop is answered although its notice stays: {answer:?}");
+}
