@@ -127,6 +127,29 @@ pub enum LeadAnswer {
     SecondOpinion(Evidence),
 }
 
+/// The numbers of the findings that `text` answers on a line of its own outside a fenced block, in any form: the
+/// lines [`parse_lead`] would read, whether or not it accepts them.
+pub(crate) fn answered_numbers(text: &str) -> std::collections::BTreeSet<NonZeroU32> {
+    let mut numbers = std::collections::BTreeSet::new();
+    let mut fence = None;
+    for line in text.lines() {
+        match (fence, crate::review_findings::fence_marker(line)) {
+            (None, Some(marker)) => fence = Some(marker),
+            (Some(marker), Some(end)) if end.closes(marker) => fence = None,
+            (Some(_), _) => {}
+            (None, None) => {
+                let number: Option<NonZeroU32> = line
+                    .trim()
+                    .strip_prefix("FINDING ")
+                    .and_then(|value| value.split_once(':'))
+                    .and_then(|(number, _)| number.trim().parse().ok());
+                numbers.extend(number);
+            }
+        }
+    }
+    numbers
+}
+
 /// Reads all answers atomically, including eligible second-opinion requests.
 ///
 /// # Errors

@@ -35,7 +35,7 @@ fn version_49_history_keeps_logs_and_accepts_self_answer_events_after_upgrade() 
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 51);
+    assert_eq!(version, 52);
     for (id, event) in [(2, "questions_self_answered"), (3, "excluded_not_on_bus")] {
         let inserted = connection.execute(
             "INSERT INTO daemon_logs VALUES (?1, '2026-04-13T09:00:01Z', '2026-04-13T09:00:01Z', 'warn', \

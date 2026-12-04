@@ -556,6 +556,10 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
     },
     Migration {
         version: 51,
-        sql: include_str!("051-outside-calls.sql"),
+        sql: include_str!("051-plan-check-lock-busy.sql"),
+    },
+    Migration {
+        version: 52,
+        sql: include_str!("052-outside-calls.sql"),
     },
 ];

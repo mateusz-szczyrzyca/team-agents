@@ -800,9 +800,9 @@ ID. Retention never deletes this row, so a follower can resume after its last ID
 
 ### `outside_calls`
 
-Schema 51 adds `outside_calls` without changing existing rows. It records daemon git and agentbus subcommands
+Schema 52 adds `outside_calls` without changing existing rows. It records daemon git and agentbus subcommands
 independently of `log.level`; the table also reserves `github` for API calls. Older histories migrate forward to
-an empty table. Older binaries refuse schema 51, so retain a database backup before upgrading to allow downgrade.
+an empty table. Older binaries refuse schema 52, so retain a database backup before upgrading to allow downgrade.
 
 | Columns | Meaning |
 |---|---|
