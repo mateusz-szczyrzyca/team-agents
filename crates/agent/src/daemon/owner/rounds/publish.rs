@@ -287,7 +287,7 @@ fn items_of(publication: &Publication) -> Vec<String> {
     }
 }
 
-/// The items of `items` whose branch is part of the history of `tip`.
+/// The items whose branch is contained in `tip` as the same or equivalent commits.
 pub(super) async fn contained(git: &Git, items: &[Joining], tip: &CommitId) -> Result<Vec<ItemId>, PublishError> {
     let mut found = Vec::new();
     for joining in items {
@@ -297,7 +297,15 @@ pub(super) async fn contained(git: &Git, items: &[Joining], tip: &CommitId) -> R
                 &Revision::Commit(tip.clone()),
             )
             .await?;
-        if part {
+        if part
+            || git
+                .cherry(
+                    &Revision::Commit(tip.clone()),
+                    &Revision::Branch(joining.branch.clone()),
+                )
+                .await?
+                .carried()
+        {
             found.push(joining.item);
         }
     }
