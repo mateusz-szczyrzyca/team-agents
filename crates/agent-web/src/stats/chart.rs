@@ -2,7 +2,7 @@
 use super::{Error, ROLES};
 use crate::html::{Html, Markup};
 use agent_core::kinds::Role;
-use agent_core::prompt_stats::{DayStats, estimated_tokens};
+use agent_core::prompt_stats::{DayStats, SectionName, Totals, estimated_tokens};
 use std::collections::BTreeMap;
 use time::Date;
 
@@ -22,32 +22,134 @@ impl Measure {
             Self::Tokens => estimated_tokens(chars),
         }
     }
-    /// Stable DOM id and displayed unit.
+    /// Suffix of the chart's DOM id and displayed unit.
     fn labels(self) -> (&'static str, &'static str) {
         match self {
-            Self::Characters => ("stats-characters", "characters"),
-            Self::Tokens => ("stats-tokens", "≈tokens"),
+            Self::Characters => ("characters", "characters"),
+            Self::Tokens => ("tokens", "≈tokens"),
         }
     }
 }
-/// Values of one role on a day with runs.
+/// What one series plots.
+#[derive(Debug)]
+pub(super) enum Key {
+    /// The prompts of the runs of a role.
+    Role(Role),
+    /// One section, over the runs that hold it.
+    Section(SectionName),
+    /// The sections folded into "Other": per day, the sum of their averages.
+    Other(Vec<SectionName>),
+}
+impl Key {
+    /// The name shown in the legend, the tooltip and the table.
+    fn name(&self) -> String {
+        match self {
+            Self::Role(role) => role.to_string(),
+            Self::Section(name) => name.as_str().to_owned(),
+            Self::Other(_) => "Other".to_owned(),
+        }
+    }
+    /// The data attribute that names the series on a dot or a table cell.
+    fn attribute(&self) -> &'static str {
+        match self {
+            Self::Role(_) => "data-role",
+            Self::Section(_) | Self::Other(_) => "data-section",
+        }
+    }
+}
+/// The colour of a series: a categorical slot, or the neutral colour of "Other".
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Colour {
+    /// `--series-N`, 1 to 8.
+    Slot(usize),
+    /// `--text` at half opacity.
+    Other,
+}
+impl Colour {
+    /// The CSS class that carries the colour.
+    fn class(self) -> String {
+        match self {
+            Self::Slot(slot) => format!("series-{slot}"),
+            Self::Other => "series-other".to_owned(),
+        }
+    }
+}
+/// One line of a chart.
+#[derive(Debug)]
+pub(super) struct Series {
+    /// Its colour, kept when a filter hides another series.
+    pub(super) colour: Colour,
+    /// What it plots.
+    pub(super) key: Key,
+}
+/// Where a chart stands on the page, which decides its heading, title and plot class.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Place {
+    /// The pair of charts per role.
+    Roles,
+    /// The pair of charts of the largest sections.
+    Overview,
+    /// A small chart in the card of one section.
+    Card,
+}
+/// One chart to render.
+#[derive(Debug)]
+pub(super) struct Spec<'a> {
+    /// DOM id without the unit suffix (`stats` gives `stats-characters`).
+    pub(super) id: &'a str,
+    /// Where the chart stands.
+    pub(super) place: Place,
+    /// The lines, in legend order.
+    pub(super) series: &'a [Series],
+    /// The unit of the y axis.
+    pub(super) measure: Measure,
+}
+/// The runs behind a value; "Other" sums sections and has neither.
+#[derive(Debug)]
+struct Detail {
+    /// Runs behind the average.
+    runs: u64,
+    /// Largest prompt or section, in the chart's unit.
+    longest: u64,
+}
+/// Values of one series on a day with runs.
 #[derive(Debug)]
 struct Point {
     /// Average size, in the chart's unit.
     average: u64,
-    /// Runs behind the average.
-    runs: u64,
-    /// Largest prompt, in the chart's unit.
-    longest: u64,
+    /// Runs and longest, where the series has them.
+    detail: Option<Detail>,
+}
+/// The average of a group in the chart's unit; none when the group has no run.
+fn measured(totals: Totals, measure: Measure) -> Option<Point> {
+    Some(Point {
+        average: measure.value(totals.chars().checked_div(totals.runs())?),
+        detail: Some(Detail {
+            runs: totals.runs(),
+            longest: measure.value(totals.longest()),
+        }),
+    })
 }
 /// Missing runs produce no point, rather than a zero-sized prompt.
-fn point(stats: Option<&DayStats>, role: Role, measure: Measure) -> Option<Point> {
-    let total = stats?.role(role);
-    Some(Point {
-        average: measure.value(total.chars().checked_div(total.runs())?),
-        runs: total.runs(),
-        longest: measure.value(total.longest()),
-    })
+fn point(stats: Option<&DayStats>, key: &Key, measure: Measure) -> Option<Point> {
+    let stats = stats?;
+    match key {
+        Key::Role(role) => measured(stats.role(*role), measure),
+        Key::Section(name) => measured(stats.section(name.as_str()), measure),
+        Key::Other(names) => {
+            let mut sum: Option<u64> = None;
+            for name in names {
+                let totals = stats.section(name.as_str());
+                if let Some(average) = totals.chars().checked_div(totals.runs()) {
+                    sum = Some(sum.map_or(average, |s| s.saturating_add(average)));
+                }
+            }
+            Some(Point {
+                average: measure.value(sum?),
+                detail: None,
+            })
+        }
+    }
 }
 /// Plot coordinates: 52..620 horizontally, 20..230 vertically, in a 640×280 view box.
 fn x(index: usize, count: usize) -> Result<u128, Error> {
@@ -92,33 +194,36 @@ fn tick(value: u128) -> String {
     }
 }
 /// Attributes shared by table cells and hoverable points, kept in semantic order.
-fn attributes(h: &mut Html, day: Date, role: Role, point: Option<&Point>) {
+fn attributes(h: &mut Html, day: Date, key: &Key, point: Option<&Point>) {
     h.raw(" data-day=\"")
         .attr(&day.to_string())
-        .raw("\" data-role=\"")
-        .attr(&role.to_string())
+        .raw("\" ")
+        .raw(key.attribute())
+        .raw("=\"")
+        .attr(&key.name())
         .raw("\"");
     if let Some(p) = point {
-        h.raw(" data-value=\"")
-            .attr(&p.average.to_string())
-            .raw("\" data-runs=\"")
-            .attr(&p.runs.to_string())
-            .raw("\" data-longest=\"")
-            .attr(&p.longest.to_string())
-            .raw("\"");
+        h.raw(" data-value=\"").attr(&p.average.to_string()).raw("\"");
+        if let Some(d) = &p.detail {
+            h.raw(" data-runs=\"")
+                .attr(&d.runs.to_string())
+                .raw("\" data-longest=\"")
+                .attr(&d.longest.to_string())
+                .raw("\"");
+        }
     }
 }
-/// The legend preserves role slots even when another role is filtered out.
-fn legend(h: &mut Html, roles: &[(usize, Role)]) {
-    if roles.len() < 2 {
+/// The legend preserves colour slots even when another series is filtered out.
+fn legend(h: &mut Html, series: &[Series]) {
+    if series.len() < 2 {
         return;
     }
     h.raw("<ul class=\"stats-legend\" aria-label=\"Series\">");
-    for (slot, role) in roles {
-        h.raw("<li class=\"series-")
-            .attr(&slot.to_string())
+    for line in series {
+        h.raw("<li class=\"")
+            .attr(&line.colour.class())
             .raw("\"><span aria-hidden=\"true\"></span>")
-            .text(&role.to_string())
+            .text(&line.key.name())
             .raw("</li>");
     }
     h.raw("</ul>");
@@ -161,15 +266,14 @@ fn series(
     h: &mut Html,
     days: &[Date],
     stats: &BTreeMap<Date, DayStats>,
-    entry: (usize, Role),
+    line: &Series,
     measure: Measure,
     top: u128,
 ) -> Result<(), Error> {
-    let (slot, role) = entry;
     let mut path = String::new();
     let mut connected = false;
     for (i, day) in days.iter().enumerate() {
-        if let Some(p) = point(stats.get(day), role, measure) {
+        if let Some(p) = point(stats.get(day), &line.key, measure) {
             path.push_str(if connected { "L" } else { "M" });
             path.push_str(&x(i, days.len())?.to_string());
             path.push(' ');
@@ -181,16 +285,16 @@ fn series(
         }
     }
     h.raw("<g data-series=\"")
-        .attr(&role.to_string())
-        .raw("\" class=\"series-")
-        .attr(&slot.to_string())
+        .attr(&line.key.name())
+        .raw("\" class=\"")
+        .attr(&line.colour.class())
         .raw("\"><path d=\"")
         .attr(&path)
         .raw("\"></path>");
     for (i, day) in days.iter().enumerate() {
-        if let Some(p) = point(stats.get(day), role, measure) {
+        if let Some(p) = point(stats.get(day), &line.key, measure) {
             h.raw("<circle");
-            attributes(h, *day, role, Some(&p));
+            attributes(h, *day, &line.key, Some(&p));
             h.raw(" cx=\"")
                 .attr(&x(i, days.len())?.to_string())
                 .raw("\" cy=\"")
@@ -202,23 +306,33 @@ fn series(
     Ok(())
 }
 /// The complete numbers remain available without JavaScript or colour perception.
-fn table(h: &mut Html, days: &[Date], stats: &BTreeMap<Date, DayStats>, roles: &[(usize, Role)], measure: Measure) {
-    h.raw("<details><summary>Table</summary><div class=\"stats-table\"><table><caption>Daily average, runs and longest prompt</caption><thead><tr><th>Day</th>");
-    for (_, role) in roles {
-        h.raw("<th>")
-            .text(&role.to_string())
-            .raw(" — average / runs / longest</th>");
+fn table(h: &mut Html, days: &[Date], stats: &BTreeMap<Date, DayStats>, spec: &Spec<'_>) {
+    let (series, measure) = (spec.series, spec.measure);
+    h.raw("<details><summary>Table</summary><div class=\"stats-table\"><table><caption>")
+        .raw(match spec.place {
+            Place::Roles => "Daily average, runs and longest prompt",
+            Place::Overview | Place::Card => "Daily average, runs and longest section",
+        })
+        .raw("</caption><thead><tr><th>Day</th>");
+    for line in series {
+        h.raw("<th>").text(&line.key.name()).raw(match line.key {
+            Key::Role(_) | Key::Section(_) => " — average / runs / longest</th>",
+            Key::Other(_) => " — sum of the averages</th>",
+        });
     }
     h.raw("</tr></thead><tbody>");
     for day in days {
         h.raw("<tr><th scope=\"row\">").text(&day.to_string()).raw("</th>");
-        for (_, role) in roles {
-            let p = point(stats.get(day), *role, measure);
+        for line in series {
+            let p = point(stats.get(day), &line.key, measure);
             h.raw("<td");
-            attributes(h, *day, *role, p.as_ref());
+            attributes(h, *day, &line.key, p.as_ref());
             h.raw(">");
             if let Some(p) = p {
-                h.text(&format!("{} / {} / {}", p.average, p.runs, p.longest));
+                match p.detail {
+                    Some(d) => h.text(&format!("{} / {} / {}", p.average, d.runs, d.longest)),
+                    None => h.text(&p.average.to_string()),
+                };
             }
             h.raw("</td>");
         }
@@ -226,49 +340,90 @@ fn table(h: &mut Html, days: &[Date], stats: &BTreeMap<Date, DayStats>, roles: &
     }
     h.raw("</tbody></table></div></details>");
 }
-/// Renders one unit, its stable legend and an accessible equivalent table.
-pub(super) fn chart(days: &[Date], stats: &BTreeMap<Date, DayStats>, measure: Measure) -> Result<Markup, Error> {
-    let roles: Vec<_> = ROLES
+/// One series per role that has runs in the range, in the fixed slot order of [`ROLES`].
+fn role_series(stats: &BTreeMap<Date, DayStats>) -> Vec<Series> {
+    ROLES
         .iter()
         .copied()
         .enumerate()
         .filter(|(_, role)| stats.values().any(|s| s.role(*role).runs() > 0))
-        .map(|(i, role)| (i.saturating_add(1), role))
-        .collect();
+        .map(|(i, role)| Series {
+            colour: Colour::Slot(i.saturating_add(1)),
+            key: Key::Role(role),
+        })
+        .collect()
+}
+/// The chart of the average prompt per role in one unit.
+pub(super) fn chart(days: &[Date], stats: &BTreeMap<Date, DayStats>, measure: Measure) -> Result<Markup, Error> {
+    let series = role_series(stats);
+    plot(
+        days,
+        stats,
+        &Spec {
+            id: "stats",
+            place: Place::Roles,
+            series: &series,
+            measure,
+        },
+    )
+}
+/// Renders one unit, its legend and an accessible equivalent table.
+pub(super) fn plot(days: &[Date], stats: &BTreeMap<Date, DayStats>, spec: &Spec<'_>) -> Result<Markup, Error> {
     let maximum = stats
         .values()
-        .flat_map(|s| roles.iter().filter_map(move |(_, role)| point(Some(s), *role, measure)))
+        .flat_map(|s| {
+            spec.series
+                .iter()
+                .filter_map(move |line| point(Some(s), &line.key, spec.measure))
+        })
         .map(|p| p.average)
         .max()
         .unwrap_or(0);
     let top = scale(maximum);
-    let (id, unit) = measure.labels();
+    let (suffix, unit) = spec.measure.labels();
+    let id = format!("{}-{suffix}", spec.id);
+    let (heading, plot, title) = match spec.place {
+        Place::Roles => ("h2", "stats-plot", format!("Average prompt per role — {unit}")),
+        Place::Overview => (
+            "h2",
+            "stats-section-plot",
+            format!("Average size of the largest sections — {unit}"),
+        ),
+        Place::Card => {
+            let names: Vec<_> = spec.series.iter().map(|line| line.key.name()).collect();
+            ("h4", "stats-section-plot", format!("{} — {unit}", names.join(", ")))
+        }
+    };
     let mut h = Html::new();
     h.raw("<section class=\"stats-chart\" id=\"")
-        .attr(id)
-        .raw("\"><h2 id=\"")
-        .attr(id)
-        .raw("-title\">Average prompt per role — ")
-        .text(unit);
-    if let [(_, role)] = roles.as_slice() {
-        h.text(&format!(" ({role})"));
+        .attr(&id)
+        .raw("\"><")
+        .raw(heading)
+        .raw(" id=\"")
+        .attr(&id)
+        .raw("-title\">")
+        .text(&title);
+    if let (Place::Roles | Place::Overview, [line]) = (spec.place, spec.series) {
+        h.text(&format!(" ({})", line.key.name()));
     }
-    h.raw("</h2>");
-    legend(&mut h, &roles);
-    h.raw("<div class=\"stats-canvas\"><svg class=\"stats-plot\" role=\"img\" aria-labelledby=\"")
-        .attr(id)
+    h.raw("</").raw(heading).raw(">");
+    legend(&mut h, spec.series);
+    h.raw("<div class=\"stats-canvas\"><svg class=\"")
+        .raw(plot)
+        .raw("\" role=\"img\" aria-labelledby=\"")
+        .attr(&id)
         .raw("-title\" viewBox=\"0 0 640 280\" data-days=\"")
         .attr(&days.iter().map(ToString::to_string).collect::<Vec<_>>().join(","))
         .raw("\">");
     axes(&mut h, days, top)?;
-    for entry in &roles {
-        series(&mut h, days, stats, *entry, measure, top)?;
+    for line in spec.series {
+        series(&mut h, days, stats, line, spec.measure, top)?;
     }
     h.raw("<line class=\"stats-crosshair\" hidden y1=\"20\" y2=\"230\"></line></svg><div class=\"stats-tooltip\" role=\"status\" hidden></div></div>");
-    if roles.is_empty() {
+    if spec.series.is_empty() {
         h.raw("<p>No runs in this range.</p>");
     }
-    table(&mut h, days, stats, &roles, measure);
+    table(&mut h, days, stats, spec);
     h.raw("</section>");
     Ok(h.finish())
 }
