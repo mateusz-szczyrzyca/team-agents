@@ -1819,6 +1819,11 @@ item of the team is in review or approved on it, an item whose member finished w
 the lead is told again that the member finished when it merges, which wakes it. Split parts and returned deliveries keep their
 separate publication branches.
 
+Two branches of a team that point at the same commit are published as one pull request: the one on the team
+branch is kept (else the first planned) and lists the items of both. A branch whose tip is the head of an open
+pull request of the team is not published again: its work is already in that pull request. Each such fold is
+logged once as a `publish` decision with "same tip as another branch", and again only after the tip moves.
+
 Before publishing a lead's completed work, the harness fetches the configured base from `origin` and
 compares the item's tip with `origin/<base>`. A branch already contained in that remote base is sent back
 for having no commit of its own, even when the local base branch is stale. When only members' items await
