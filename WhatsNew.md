@@ -9,11 +9,10 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.222.0 · agent-runtime 0.169.0 — 04.12.2026 — PR #563
+## agent 0.222.0 · agent-runtime 0.169.0 — 04.12.2026 — PR pending
 
 ### Bug fixes
-- [agent] A member the harness stopped for being outside every round is now given the next item when its team assigns one: the member resumes to `queued` automatically and the log records the assignment. An `agent stop` of such a member clears its notice record and keeps the task stopped.
-- [agent-runtime] The `outside_round_notice::remove` function deletes the notice record of a task; a missing file is not an error (the record is already gone).
+- [agent] [agent-runtime] A member the harness stopped because it ran outside every open round is resumed when its team gives it the next item; a member you stopped with `agent stop` stays stopped.
 
 ## agent 0.221.0 · agent-core 0.206.0 · agent-runtime 0.168.0 — 03.12.2026 — PR #561
 
