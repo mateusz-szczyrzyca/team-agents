@@ -696,7 +696,7 @@ impl Owner {
         let slug =
             RepoSlug::from_remote_url(&origin).map_err(|error| internal("the origin of the repository", &error))?;
         let github = pulls
-            .client(slug)
+            .client(slug, self.shutdown.clone())
             .map_err(|error| internal("cannot make the GitHub client", &error))?;
         for branch in &plan.branches {
             let Some(pr) = github

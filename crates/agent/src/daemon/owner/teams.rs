@@ -520,8 +520,17 @@ impl Owner {
         self.deliver_due_reminders().await;
         self.tell_human_messages().await?;
         self.drop_closed_waits();
-        let looks = std::mem::take(&mut self.looks);
-        for team in looks {
+        // Once the daemon is stopping, no team is looked at: the teams not looked at yet stay due for the next start.
+        if self.shutdown.is_cancelled() {
+            return Ok(());
+        }
+        let mut looks = std::mem::take(&mut self.looks);
+        while let Some(team) = looks.pop_first() {
+            if self.shutdown.is_cancelled() {
+                looks.insert(team);
+                self.looks.append(&mut looks);
+                return Ok(());
+            }
             self.look_after(&team).await?;
         }
         Box::pin(self.serve_pool_requests()).await?;

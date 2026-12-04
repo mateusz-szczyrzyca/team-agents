@@ -33,6 +33,8 @@ use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 
+use tokio_util::sync::CancellationToken;
+
 use agent_core::config::{AbsolutePath, GithubLogin, InvalidValue, RepoName, Secret};
 use agent_core::ids::{AgentName, BranchName, GenerateIdError, InvalidBranchName, InvalidName, TaskId, TeamId};
 use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
@@ -120,12 +122,12 @@ impl Pulls {
         &self.checks
     }
 
-    /// A client of the repository `slug`.
+    /// A client of the repository `slug` that makes no call once `stop` is cancelled: the daemon is stopping.
     ///
     /// # Errors
     /// [`GitHubError::Client`] when the HTTP client cannot be built.
-    pub(super) fn client(&self, slug: RepoSlug) -> Result<GitHub, GitHubError> {
-        GitHub::new(self.settings.clone(), slug, &self.token, &self.trusted)
+    pub(super) fn client(&self, slug: RepoSlug, stop: CancellationToken) -> Result<GitHub, GitHubError> {
+        GitHub::new(self.settings.clone(), slug, &self.token, &self.trusted).map(|github| github.with_stop(stop))
     }
 }
 
@@ -645,7 +647,7 @@ impl Owner {
             return Ok(client.clone());
         }
         let slug = RepoSlug::from_remote_url(&git.origin_url().await?)?;
-        let client = pulls.client(slug)?;
+        let client = pulls.client(slug, self.shutdown.clone())?;
         self.github.insert(repo.clone(), client.clone());
         Ok(client)
     }

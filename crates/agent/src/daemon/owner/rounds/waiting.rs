@@ -7,7 +7,7 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::Variables;
 use agent_core::state::{ItemPhase, Member, OpinionStage, PrNumber, Round, RoundLife, Team, Timestamp};
 use agent_core::status::TaskStatus;
-use agent_runtime::github::Outlook;
+use agent_runtime::github::{GitHubError, Outlook};
 use agent_runtime::process::error_chain;
 
 use super::super::{Owner, OwnerError};
@@ -45,6 +45,11 @@ impl Owner {
         pr: Option<PrNumber>,
         error: &PublishError,
     ) -> Result<(), OwnerError> {
+        // The daemon is stopping: the call was stopped, not refused, so nothing is recorded or logged. The step is
+        // tried again after the next start, as every step is.
+        if matches!(error, PublishError::GitHub(GitHubError::Stopped { .. })) {
+            return Ok(());
+        }
         let now = Timestamp::now(&self.parts.clock)?;
         let outlook = outlook_of(error);
         let zone = self.parts.zone;
