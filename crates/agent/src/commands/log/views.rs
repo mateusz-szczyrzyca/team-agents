@@ -167,8 +167,8 @@ pub(super) fn print(
     out.flush().map_err(LogError::Output)
 }
 
-/// Prints the outside calls of the tasks in `tasks`, oldest first. A round asks for the calls between its opening and
-/// the end of its last run, or with no upper bound while one of its runs is still going; a team asks for all of them.
+/// Prints the outside calls of the tasks in `tasks`, oldest first. A round asks for the calls from its opening to its
+/// close (its `round_closed` record), with no upper bound while the round is still open; a team asks for all of them.
 ///
 /// # Errors
 /// [`LogError::Read`] when the history cannot be read, [`LogError::Output`] when `out` refuses the text.
