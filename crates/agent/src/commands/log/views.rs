@@ -100,7 +100,7 @@ pub(super) fn print(
     }
     if view == LogView::Calls {
         let tasks: BTreeSet<&TaskId> = chosen.iter().map(|r| &r.start.value.task).collect();
-        return print_calls(reader, &scope, &runs, &tasks, format, zone, out);
+        return print_calls(reader, &scope, &tasks, format, zone, out);
     }
     if matches!(
         view,
@@ -173,7 +173,6 @@ pub(super) fn print(
 fn print_calls(
     reader: &Reader,
     scope: &Selection,
-    runs: &[agent_runtime::history::RunRow],
     tasks: &BTreeSet<&TaskId>,
     format: Format,
     zone: Zone,
@@ -182,11 +181,7 @@ fn print_calls(
     let (since, until) = match scope {
         Selection::Round(round) => {
             let since = reader.round(round)?.map(|opening| opening.value.at);
-            let ends: Option<Vec<agent_core::state::Timestamp>> = runs
-                .iter()
-                .map(|run| run.end.as_ref().map(|end| end.value.at))
-                .collect();
-            (since, ends.and_then(|ends| ends.into_iter().max()))
+            (since, reader.round_closed_at(round)?)
         }
         Selection::Team(_) => (None, None),
     };

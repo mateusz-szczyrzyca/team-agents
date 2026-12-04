@@ -563,6 +563,15 @@ impl Reader {
         read_round(&snapshot, round)
     }
 
+    /// When the round `round` was closed, or `None` while it is open: the time of its last `round_closed` record.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the history cannot be read or the stored time does not parse.
+    pub fn round_closed_at(&self, round: &RoundId) -> Result<Option<Timestamp>, ReadError> {
+        let snapshot = self.snapshot("history_records")?;
+        read_round_closed(&snapshot, round)
+    }
+
     /// The rows of `outside_calls` that `query` asks for, in id order.
     ///
     /// # Errors
@@ -1292,6 +1301,24 @@ fn read_plan(snapshot: &Transaction<'_>, team: &TeamId) -> Result<Vec<PlanEntry>
         });
     }
     Ok(plan)
+}
+
+/// The time of the last `round_closed` record of `round`, `None` when there is none.
+///
+/// # Errors
+/// [`ReadError`] when the query fails or the stored time does not parse.
+fn read_round_closed(snapshot: &Transaction<'_>, round: &RoundId) -> Result<Option<Timestamp>, ReadError> {
+    let here = Row_::of("history_records", round.as_str());
+    let at = snapshot
+        .query_row(
+            "SELECT at FROM history_records WHERE kind = 'round_closed' AND json_extract(payload, '$.round') = ?1 \
+             ORDER BY sequence DESC LIMIT 1",
+            params![round.as_str()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(query("history_records"))?;
+    at.map(|text| here.value("at", text.parse::<Timestamp>())).transpose()
 }
 
 fn read_round(snapshot: &Transaction<'_>, round: &RoundId) -> Result<Option<Stored<RoundOpening>>, ReadError> {
