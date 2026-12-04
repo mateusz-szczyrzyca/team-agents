@@ -420,8 +420,8 @@ async fn a_daemon_told_to_stop_does_not_wait_for_a_hung_github_call_and_the_step
         approved(state, &first)
     })
     .await;
-    assert!(
-        rig.github.calls("GET", FIRST_PULL).len() > answered,
-        "the step was not tried again after the start"
-    );
+    rig.wait_for("the step tried again after the start", || {
+        rig.github.calls("GET", FIRST_PULL).len() > answered
+    })
+    .await;
 }
