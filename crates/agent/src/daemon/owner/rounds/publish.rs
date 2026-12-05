@@ -252,13 +252,24 @@ pub(super) struct Published {
 /// tree as `published`.
 async fn try_regraft(git: &Git, published: &CommitId, tip: &CommitId) -> Result<Option<CommitId>, PublishError> {
     let pub_tree = git.tree_hash(published).await?;
+    // The parent of the pushed commit: a rewrite of it keeps this parent. A commit with the same tree that was put on
+    // another base (a rebase onto other work) is not the lead's rewrite, and must not be re-grafted away.
+    let pushed_line = git.first_parent_line(published).await?;
+    let pushed_parent = pushed_line
+        .len()
+        .checked_sub(2)
+        .and_then(|i| pushed_line.get(i))
+        .cloned();
     let line = git.first_parent_line(tip).await?;
 
-    // Find the matching commit: walk newest first so the match is closest to the tip.
+    // Find the matching commit: walk newest first, and stop at the newest commit with the tree of the pushed one.
     let mut match_idx: Option<usize> = None;
     for (i, commit) in line.iter().enumerate().rev() {
         if git.tree_hash(commit).await? == pub_tree {
-            match_idx = Some(i);
+            let parent = i.checked_sub(1).and_then(|p| line.get(p)).cloned();
+            if parent == pushed_parent {
+                match_idx = Some(i);
+            }
             break;
         }
     }
