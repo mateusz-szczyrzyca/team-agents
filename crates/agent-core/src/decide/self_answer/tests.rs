@@ -386,3 +386,19 @@ fn an_expansion_that_assigns_in_any_command_before_a_reader_is_a_self_answer() {
         );
     }
 }
+
+#[test]
+fn a_test_builtin_with_v_before_a_reader_is_a_self_answer() {
+    for line in [
+        "test -v a[PATH=1]; grep x task-1/questions-2.md",
+        "[ -v 'a[PATH=1]' ]; grep x task-1/questions-2.md",
+        "test ! -v a[PATH=1] && grep x task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
