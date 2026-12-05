@@ -805,10 +805,7 @@ impl Owner {
 
     /// When a merge conflict asked the human and the lead later resolved it (merged the base, passed the gate,
     /// ended DONE) without the human answering, returns the recovered pass so that the merge can be tried again.
-    async fn recover_unasked_resolved_conflict(
-        &mut self,
-        team: &TeamId,
-    ) -> Result<Option<ConflictPass>, PublishError> {
+    async fn recover_unasked_resolved_conflict(&mut self, team: &TeamId) -> Result<Option<ConflictPass>, PublishError> {
         let Some((pr, at, items)) = self.conflict_asking_human(team) else {
             return Ok(None);
         };
@@ -847,10 +844,7 @@ impl Owner {
             return Ok(None);
         }
         if !git
-            .is_ancestor(
-                &Revision::Commit(approved_head.clone()),
-                &Revision::Commit(tip.clone()),
-            )
+            .is_ancestor(&Revision::Commit(approved_head.clone()), &Revision::Commit(tip.clone()))
             .await?
         {
             return Ok(None);
