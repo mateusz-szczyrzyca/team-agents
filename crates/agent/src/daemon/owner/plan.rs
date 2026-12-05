@@ -8,6 +8,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use agent_core::config::{AbsolutePath, InvalidValue, RepoName};
+use agent_core::decide::last_step::names_option_a;
 use agent_core::decide::plan::{
     DoneEnds, PlanFacts, PlanRead, PlanVerdict, another_item, decide_plan_for_item, done_ends_with,
 };
@@ -1884,21 +1885,28 @@ async fn read_plan(path: &Path) -> Found {
     Found { read, text: None }
 }
 
-/// What the human's answer `file` to the question about a plan says: the recommendation (`ok`) or an answer that starts
-/// with `a` is "go on as it is"; any other answer, the human's own words too, sends the run back once more, so that the
-/// agent reads it with the answers.
+/// What the human's answer `file` to the question about a plan says: the recommendation (`ok`) or an answer that names
+/// option `a` (including after a leading `ok`, such as `ok — a)`) is "go on as it is"; any other answer, the human's
+/// own words too, sends the run back once more, so that the agent reads it with the answers.
 fn plan_answer(file: &QuestionsFile) -> PlanAnswer {
     match file.entries().first().and_then(Entry::verdict) {
         Some(Verdict::Accept) => PlanAnswer::GoOn,
-        Some(Verdict::Own(text)) if starts_as_option_a(text.as_str()) => PlanAnswer::GoOn,
+        Some(Verdict::Own(text)) if names_option_a(without_ok(text.as_str())) => PlanAnswer::GoOn,
         Some(Verdict::Own(_)) | None => PlanAnswer::OnceMore,
     }
 }
 
-/// Whether `answer` names the option `a`: `a` alone, or `a` followed by what is not a letter or a digit (`a)`, `a —`).
-fn starts_as_option_a(answer: &str) -> bool {
-    let mut chars = answer.trim_start().chars();
-    matches!(chars.next(), Some('a' | 'A')) && chars.next().is_none_or(|next| !next.is_alphanumeric())
+/// Drops a leading `ok` (in any case, when not followed by an alphanumeric character) and any following non-letter
+/// characters after trimming leading whitespace; otherwise returns `text` unchanged.
+fn without_ok(text: &str) -> &str {
+    let mut chars = text.trim_start().chars();
+    if matches!((chars.next(), chars.next()), (Some('o' | 'O'), Some('k' | 'K'))) {
+        let rest = chars.as_str();
+        if rest.chars().next().is_none_or(|next| !next.is_alphanumeric()) {
+            return rest.trim_start_matches(|ch: char| !ch.is_alphabetic());
+        }
+    }
+    text
 }
 
 /// The permission bits of a questions file the harness writes: the human's to read and edit.
