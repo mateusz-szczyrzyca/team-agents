@@ -350,3 +350,103 @@ async fn a_non_done_non_sleeping_end_returns_none() {
         std::fs::remove_file(&path).unwrap();
     }
 }
+
+#[tokio::test]
+async fn a_checks_question_written_after_the_run_started_is_not_relayed() {
+    use std::num::NonZeroU32;
+
+    use agent_core::state::{Asked, ChecksRecord, RunEnd};
+    use agent_core::status::RunOutcome;
+
+    use crate::fixtures::at;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .begin_run("run-20261205-093000-0001".parse().unwrap(), at(1), None)
+        .unwrap();
+    let record = ChecksRecord {
+        asked: Some(Asked {
+            number: NonZeroU32::MIN,
+            at: at(2),
+            items: Vec::new(),
+            subjects: Vec::new(),
+            relays: 0,
+        }),
+        ..ChecksRecord::default()
+    };
+    owner.parts.store.save_checks_record(&task(1), &record).await.unwrap();
+
+    let result = owner
+        .unasked_question(
+            &task(1),
+            &located,
+            &RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .await;
+
+    assert_eq!(result, None);
+}
+
+#[tokio::test]
+async fn an_already_adopted_checks_question_is_not_relayed_again() {
+    use std::num::NonZeroU32;
+    use std::str::FromStr;
+
+    use agent_core::config::AbsolutePath;
+    use agent_core::state::{Asked, ChecksRecord, Question, RunEnd};
+    use agent_core::status::RunOutcome;
+
+    use crate::fixtures::at;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&task(1)).unwrap();
+        member
+            .begin_run("run-20261205-093000-0001".parse().unwrap(), at(2), None)
+            .unwrap();
+        member
+            .ask_question(Question::new(
+                NonZeroU32::MIN,
+                AbsolutePath::from_str(daemon.questions_file(1, 1).to_str().unwrap()).unwrap(),
+                at(1),
+            ))
+            .unwrap();
+    }
+    let record = ChecksRecord {
+        asked: Some(Asked {
+            number: NonZeroU32::MIN,
+            at: at(1),
+            items: Vec::new(),
+            subjects: Vec::new(),
+            relays: 0,
+        }),
+        ..ChecksRecord::default()
+    };
+    owner.parts.store.save_checks_record(&task(1), &record).await.unwrap();
+    let member = owner.parts.state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.questions()[0].number(), NonZeroU32::MIN);
+    assert_eq!(super::super::start::next_number(member), NonZeroU32::new(2));
+
+    let result = owner
+        .unasked_question(
+            &task(1),
+            &located,
+            &RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .await;
+
+    assert_eq!(result, None);
+}
