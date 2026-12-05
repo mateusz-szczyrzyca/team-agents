@@ -1947,6 +1947,113 @@ async fn a_lead_at_the_approved_head_does_not_loop_between_asking_and_recovering
     );
 }
 
+#[tokio::test]
+async fn a_lead_whose_conflict_run_failed_and_who_then_merges_the_base_is_merged_without_an_answer() {
+    use agent_core::state::{Completion, MergeConflict, PrNumber};
+    use std::num::NonZeroU32;
+
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,fail,merge-base"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.github.answer_merges(MergeAnswer::Refuse(405));
+    rig.start().await;
+
+    // The merge is refused, the lead's conflict run fails and the item asks the human.
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks[0].clone();
+    rig.state_where("the item to ask the human", |state| {
+        state.teams()[0]
+            .item("1.1".parse().unwrap())
+            .is_some_and(|item| matches!(item.merge_conflict(), Some(MergeConflict::AskingHuman { .. })))
+    })
+    .await;
+
+    // The human does not answer. The lead's next run merges the moved base and ends DONE.
+    rig.github.answer_merges(MergeAnswer::Allow);
+    move_base(&rig);
+    std::fs::write(rig.worktree(&task).join(".fake-base-ready"), "").unwrap();
+
+    let state = rig
+        .item_where("1.1", "done", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    rig.stop().await.unwrap();
+
+    assert!(matches!(
+        state.teams()[0].item("1.1".parse().unwrap()).unwrap().phase(),
+        ItemPhase::Done {
+            completion: Completion::Merged { pr, .. },
+        } if pr.number == PrNumber::new(NonZeroU32::MIN)
+    ));
+    assert_eq!(
+        rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len(),
+        2,
+        "the refusal and the merge tried again after the lead resolved the conflict"
+    );
+    assert!(
+        !rig.home.questions_file(&task, NonZeroU32::MIN).is_file(),
+        "no answer of the human is waited for"
+    );
+}
+
+#[tokio::test]
+async fn a_lead_that_rewrites_its_branch_after_the_human_is_asked_is_not_recovered() {
+    use agent_core::state::MergeConflict;
+    use agent_core::status::TaskStatus;
+
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,fail,script:rewrite"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    write_script(&rig, "rewrite", REWRITE_SCRIPT);
+    rig.github.answer_merges(MergeAnswer::Refuse(405));
+    rig.start().await;
+
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks[0].clone();
+
+    // After the failed conflict run the item asks the human; the lead's next run rewrites its branch, so that its tip
+    // no longer contains the approved head, and ends DONE without a question. The test waits until that run is over and
+    // the daemon has looked at the pull request a few more times.
+    rig.state_where("the lead's run after the question to be over", |state| {
+        state.find_task(&task).is_some_and(|found| {
+            found.member.runs().len() >= 3
+                && found.member.status() == TaskStatus::Waiting
+                && found.member.current_run().is_none()
+        })
+    })
+    .await;
+    looks(&rig, SETTLED_LOOKS).await;
+    let state = rig.state();
+    rig.stop().await.unwrap();
+
+    let lead = state.find_task(&task).unwrap().member;
+    assert_eq!(lead.runs().len(), 3, "the lead is not sent again");
+    assert_eq!(lead.status(), TaskStatus::Waiting);
+    assert!(matches!(
+        state.teams()[0].item("1.1".parse().unwrap()).unwrap().merge_conflict(),
+        Some(MergeConflict::AskingHuman { .. })
+    ));
+    assert_eq!(
+        rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len(),
+        1,
+        "a tip without the approved head is never merged"
+    );
+}
+
 /// How many further looks of the daemon at the pull request a test waits for before it reads that nothing more happened.
 const SETTLED_LOOKS: usize = 3;
 
