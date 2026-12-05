@@ -1,5 +1,6 @@
 //! What a team's run is told beyond the working context: the team it is in, why it starts now, and what it is asked.
 
+use agent_core::config::PublicationMode;
 use agent_core::ids::{BranchName, ItemId};
 use agent_core::kinds::Role;
 use agent_core::prompt::{PromptError, TeamPrompt, Variables, VariablesError};

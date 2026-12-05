@@ -87,6 +87,50 @@ async fn a_member_that_finished_work_without_an_item_has_the_plain_text_and_no_i
 }
 
 #[tokio::test]
+async fn a_per_item_team_is_told_the_harness_publishes_a_finished_item() {
+    let texts = texts().await;
+    let told = BusNotice::MemberFinished {
+        member: agent("claude-1"),
+        item: Some("1.1".parse().unwrap()),
+        branch: "agents/claude-1/task-x-1.1".parse().unwrap(),
+    };
+
+    let (_, _, per_item) = notice(render_notice_with_publication(&texts, &told, PublicationMode::PerItem).unwrap());
+    assert!(
+        per_item.contains("The harness makes the item's own branch"),
+        "{per_item}"
+    );
+    assert!(!per_item.contains("Integrate it"), "{per_item}");
+
+    let (_, _, integration) =
+        notice(render_notice_with_publication(&texts, &told, PublicationMode::Integration).unwrap());
+    assert_eq!(integration, notice(render_notice(&texts, &told).unwrap()).2);
+    assert!(integration.contains("Integrate it"), "{integration}");
+}
+
+#[tokio::test]
+async fn a_per_item_team_is_told_the_harness_publishes_finished_work() {
+    let texts = texts().await;
+    let told = BusNotice::MemberFinished {
+        member: agent("claude-1"),
+        item: None,
+        branch: "agents/claude-1/task-x".parse().unwrap(),
+    };
+
+    let (_, _, per_item) = notice(render_notice_with_publication(&texts, &told, PublicationMode::PerItem).unwrap());
+    assert!(
+        per_item.contains("The harness makes that work its own branch"),
+        "{per_item}"
+    );
+    assert!(!per_item.contains("Integrate it"), "{per_item}");
+
+    let (_, _, integration) =
+        notice(render_notice_with_publication(&texts, &told, PublicationMode::Integration).unwrap());
+    assert_eq!(integration, notice(render_notice(&texts, &told).unwrap()).2);
+    assert!(integration.contains("Integrate it"), "{integration}");
+}
+
+#[tokio::test]
 async fn a_member_that_failed_is_a_member_failed_notice_with_what_it_said() {
     let texts = texts().await;
 

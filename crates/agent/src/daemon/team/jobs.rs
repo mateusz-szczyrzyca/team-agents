@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use agent_core::config::PublicationMode;
 use agent_core::ids::{AgentName, BranchName, ItemId, TaskId};
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::state::{RunEnd, Team};
@@ -86,6 +87,18 @@ type Rendered = (NoticeKind, Vec<(&'static str, String)>, String);
 /// # Errors
 /// [`NoticeRenderError`].
 pub(in crate::daemon) fn render_notice(texts: &TeamPrompts, notice: &BusNotice) -> Result<Outgoing, NoticeRenderError> {
+    render_notice_with_publication(texts, notice, PublicationMode::Integration)
+}
+
+/// [`render_notice`] for a team that publishes its items with `publication`.
+///
+/// # Errors
+/// [`NoticeRenderError`].
+pub(in crate::daemon) fn render_notice_with_publication(
+    texts: &TeamPrompts,
+    notice: &BusNotice,
+    _publication: PublicationMode,
+) -> Result<Outgoing, NoticeRenderError> {
     let (kind, details, text) = match notice {
         BusNotice::SplitRequested { member, item, task } => (
             NoticeKind::MemberQuestions,
