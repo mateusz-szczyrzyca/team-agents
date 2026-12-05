@@ -640,6 +640,21 @@ pub(super) enum PlanAnswer {
     OnceMore,
 }
 
+/// What [`Owner::apply_plan_answer`] did with the human's answer to a questions file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PlanApplied {
+    /// The questions file was not the task's open plan question.
+    Other,
+    /// The human accepted going on as it is.
+    GoOn {
+        /// True when the asked run ended `DONE` and the task's role (`Solo` or `Member`) settles directly without
+        /// starting another run.
+        done: bool,
+    },
+    /// The human asked to send the task back once more.
+    OnceMore,
+}
+
 impl Owner {
     /// Writes the question to the human about the plan of `task`, sent back as often as `[plan] bounces` allows and still
     /// against its plan for `reason`, as the task's next questions file, and records that its plan waits for the answer.
@@ -717,28 +732,43 @@ impl Owner {
         task: &TaskId,
         number: NonZeroU32,
         file: &QuestionsFile,
-    ) -> Result<(), OwnerError> {
-        let stage = self
-            .parts
-            .state
-            .find_task(task)
-            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?
-            .member
-            .plan()
-            .map(PlanKeeping::stage);
-        if stage != Some(PlanStage::Asked { question: number }) {
-            return Ok(());
-        }
+    ) -> Result<PlanApplied, OwnerError> {
+        let done = {
+            let found = self
+                .parts
+                .state
+                .find_task(task)
+                .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+            if found.member.plan().map(PlanKeeping::stage) != Some(PlanStage::Asked { question: number }) {
+                return Ok(PlanApplied::Other);
+            }
+            let last_run_done = matches!(
+                found.member.runs().last().map(agent_core::state::Run::state),
+                Some(RunState::Ended {
+                    end: RunEnd::Reported {
+                        outcome: RunOutcome::Done
+                    },
+                    ..
+                })
+            );
+            last_run_done && matches!(found.role, Role::Solo | Role::Member)
+        };
         let answer = plan_answer(file);
         let (_, mut member) = self.member_mut(task)?;
-        match answer {
-            PlanAnswer::GoOn => member.release_plan(),
-            PlanAnswer::OnceMore => member.send_back_once_more(),
-        }
+        let applied = match answer {
+            PlanAnswer::GoOn => {
+                member.release_plan();
+                PlanApplied::GoOn { done }
+            }
+            PlanAnswer::OnceMore => {
+                member.send_back_once_more();
+                PlanApplied::OnceMore
+            }
+        };
         // The run before asked nothing: the next one is given the answers all the same.
         member.plan_answered(number);
         log_decision("plan_answer", &task.as_str(), &format!("{answer:?}"));
-        Ok(())
+        Ok(applied)
     }
 }
 

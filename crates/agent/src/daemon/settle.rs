@@ -65,7 +65,7 @@ pub(super) fn settle(role: Role, end: &RunEnd, pause: Option<&Pause>, final_mess
 
 /// Where a task goes when its agent reports `DONE`: a solo task and a review are over; a member of a team waits for
 /// its next assignment, a coordinator for the work of the others, a worker for its next request.
-const fn after_done(role: Role) -> TaskStatus {
+pub(super) const fn after_done(role: Role) -> TaskStatus {
     match role {
         Role::Solo | Role::Reviewer | Role::Investigator => TaskStatus::Done,
         Role::Coordinator | Role::Member | Role::Worker => TaskStatus::Waiting,
