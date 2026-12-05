@@ -280,6 +280,19 @@ async fn try_regraft(git: &Git, published: &CommitId, tip: &CommitId) -> Result<
     Ok(Some(new_tip))
 }
 
+/// Whether `commit` is the tip the harness itself last pushed to `branch`. `false` when the harness has pushed
+/// nothing to `branch`: a remote head that the harness did not push is never re-grafted.
+///
+/// # Errors
+/// [`PublishError`] when the harness's record of the pushed tip cannot be read.
+async fn harness_pushed(git: &Git, branch: &BranchName, commit: &CommitId) -> Result<bool, PublishError> {
+    match git.rev_parse(&Revision::Published(branch.clone())).await {
+        Ok(pushed) => Ok(&pushed == commit),
+        Err(GitError::UnknownRevision { .. }) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Makes `origin` carry `ready.tip` on the branch decided by [`agent_core::decide::publish::publish_decision`]: pushes it, unless `origin` has it
 /// there already (`carried`, what GitHub says the branch is at).
 async fn carry(
@@ -303,38 +316,31 @@ async fn carry(
         }
         None => agent_core::decide::publish::RemoteState::Behind,
     };
-    // When the remote has diverged, the lead may have rewritten a pushed commit (same tree,
-    // different message). Try to re-graft the later commits on top of the published head.
-    if let (agent_core::decide::publish::RemoteState::Diverged, Some(carried_commit)) = (remote_state, carried) {
-        if let Some(new_tip) = try_regraft(&ready.git, carried_commit, &ready.tip).await? {
-            // Re-grafting succeeded: adopt the new tip and move the branch.
-            let branch = branches.pr.unwrap_or_else(|| match round {
-                agent_core::decide::publish::RoundPublication::Item => branches.task,
-                agent_core::decide::publish::RoundPublication::Part
-                | agent_core::decide::publish::RoundPublication::ConflictPass
-                | agent_core::decide::publish::RoundPublication::FixPass => branches.part.unwrap_or(branches.task),
-            });
-            ready.git.adopt_pushed(branch, &new_tip).await?;
-            ready.git.branch_move_if_tree_clean(branch, &new_tip).await?;
-            return Ok(branch.clone());
+    // A lead may have rewritten a commit the harness pushed (same tree, other message). When the remote head is
+    // that pushed commit, the later commits are put back on top of it and the result is published as a fast-forward.
+    // Otherwise the state stays Diverged and the publication is refused, as before.
+    let (tip, remote_state) = match (remote_state, carried) {
+        (agent_core::decide::publish::RemoteState::Diverged, Some(published)) => {
+            let target = agent_core::decide::publish::publish_decision(round, branches, remote_state).branch;
+            if harness_pushed(&ready.git, target, published).await? {
+                let new_tip = try_regraft(&ready.git, published, &ready.tip)
+                    .await?
+                    .ok_or_else(|| PublishError::RewrittenBranchRefused { branch: target.clone() })?;
+                ready.git.branch_move_if_tree_clean(branches.task, &new_tip).await?;
+                (new_tip, agent_core::decide::publish::RemoteState::Behind)
+            } else {
+                (ready.tip.clone(), remote_state)
+            }
         }
-        // No matching tree on the first-parent line: the lead rewrote a pushed commit
-        // in a way that changed the tree (not just the message).
-        let branch = branches.pr.unwrap_or_else(|| match round {
-            agent_core::decide::publish::RoundPublication::Item => branches.task,
-            agent_core::decide::publish::RoundPublication::Part
-            | agent_core::decide::publish::RoundPublication::ConflictPass
-            | agent_core::decide::publish::RoundPublication::FixPass => branches.part.unwrap_or(branches.task),
-        });
-        return Err(PublishError::RewrittenBranchRefused { branch: branch.clone() });
-    }
+        _ => (ready.tip.clone(), remote_state),
+    };
     let decided = agent_core::decide::publish::publish_decision(round, branches, remote_state);
     match decided.action {
         agent_core::decide::publish::PublishAction::UpToDate => {
-            ready.git.adopt_pushed(decided.branch, &ready.tip).await?;
+            ready.git.adopt_pushed(decided.branch, &tip).await?;
         }
         agent_core::decide::publish::PublishAction::Push => {
-            ready.git.push_commit(decided.branch, &ready.tip).await?;
+            ready.git.push_commit(decided.branch, &tip).await?;
         }
         agent_core::decide::publish::PublishAction::Refused => {
             return Err(PublishError::Refused {
@@ -342,7 +348,7 @@ async fn carry(
             });
         }
     }
-    ready.git.branch_point_if_unheld(decided.branch, &ready.tip).await?;
+    ready.git.branch_point_if_unheld(decided.branch, &tip).await?;
     Ok(decided.branch.clone())
 }
 
