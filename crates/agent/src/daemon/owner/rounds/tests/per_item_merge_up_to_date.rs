@@ -908,14 +908,7 @@ async fn per_item_base_gate_on_a_not_clean_tree_does_not_fail_the_look() {
     shutdown.cancel();
     service.await.unwrap();
     started.writer.close().unwrap();
-    assert_eq!(
-        rig.github
-            .pulls()
-            .iter()
-            .filter(|pr| pr.merged)
-            .count(),
-        0
-    );
+    assert_eq!(rig.github.pulls().iter().filter(|pr| pr.merged).count(), 0);
     drop(owner);
     crate::daemon::history::close(writer).await;
 }
