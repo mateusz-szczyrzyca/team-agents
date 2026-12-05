@@ -409,4 +409,61 @@ mod git_foreign_commits {
 
         assert_eq!(foreign, Foreign::default());
     }
+
+    /// Makes `refs/heads/<name>` a branch of `count` commits after `origin/main`, through `git fast-import`.
+    fn branch_of_commits(repo: &Path, name: &str, count: u32) {
+        let base_oid = raw(repo, &["rev-parse", "origin/main"]);
+        let mut script = String::new();
+        for i in 1..=count {
+            writeln!(script, "commit refs/heads/{name}").unwrap();
+            writeln!(
+                script,
+                "committer Fixture <fixture@example.com> {} +0000",
+                1_700_000_000 + i
+            )
+            .unwrap();
+            let msg = format!("{name} {i}\n");
+            write!(script, "data {}\n{msg}", msg.len()).unwrap();
+            if i == 1 {
+                writeln!(script, "from {base_oid}").unwrap();
+            }
+            script.push_str("M 100644 inline count.txt\n");
+            let body = format!("{i}\n");
+            write!(script, "data {}\n{body}", body.len()).unwrap();
+        }
+        let mut child = Command::new("git")
+            .args(["fast-import", "--quiet"])
+            .current_dir(repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "fast-import failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // Finding 10 of PR #598: the bound holds for the range of another item's branch too, not only for the tip's.
+    #[tokio::test]
+    async fn another_items_branch_over_the_commit_bound_returns_too_many_commits_error() {
+        let (_tmp, _origin, repo) = repository_with_origin();
+        branch_of_commits(&repo, "item-huge", 502);
+        raw(&repo, &["switch", "-q", "-c", "item-x", "origin/main"]);
+        write(&repo, "x.txt", b"x\n");
+        let tip = commit_all(&repo, "X work");
+
+        let err = handle(&repo)
+            .foreign_commits(&Revision::RemoteBranch(branch("main")), tip, &[branch("item-huge")])
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, GitError::TooManyCommits { limit: 500 }), "{err:?}");
+    }
 }
