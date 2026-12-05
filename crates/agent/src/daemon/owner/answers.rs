@@ -15,16 +15,19 @@ use agent_core::history::HistoryEvent;
 use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{AnswerRequest, Client, EventKind, Failure, FailureKind, Reply};
-use agent_core::state::{AnsweredVia, Timestamp};
-use agent_core::status::TaskStatus;
+use agent_core::state::{AnsweredVia, RunEnd, Timestamp};
+use agent_core::status::{RunOutcome, TaskStatus};
+use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
 use agent_runtime::text_file::replace_text_file;
 
 use self::self_answer::{Judged, SaveJudged, Window};
+use super::plan::PlanApplied;
 use super::{Located, Owner, OwnerError};
 use crate::daemon::notice::Notice;
 use crate::daemon::questions::watch::{Report, Saved};
 use crate::daemon::questions::{self, Judgement, Loaded};
+use crate::daemon::settle::{Settled, after_done};
 
 /// The questions a task waits for answers to.
 struct WaitingQuestions {
@@ -484,11 +487,55 @@ impl Owner {
             number: open.number,
             via,
         });
-        self.apply_plan_answer(task, open.number, file)?;
-        let next = self.after_answer(task, &open.located, open.number, file)?;
-        self.move_to(task, &open.located.team, next, &mut events)?;
+        let applied = self.apply_plan_answer(task, open.number, file)?;
+        let settled_done = matches!(applied, PlanApplied::GoOn { done: true });
+        if settled_done {
+            let status = match self.solo_waits_for_its_items(
+                open.located.role,
+                &open.located.team,
+                Settled::Status(after_done(open.located.role)),
+            ) {
+                Settled::Status(status) => status,
+                Settled::Failed(_)
+                | Settled::Questions
+                | Settled::Paused(_)
+                | Settled::Hung
+                | Settled::TurnLimit
+                | Settled::NoStatus { .. } => after_done(open.located.role),
+            };
+            // `Questions` transitions only through `Queued -> Running -> <status>` without starting a CLI.
+            self.move_to(task, &open.located.team, TaskStatus::Queued, &mut events)?;
+            self.move_to(task, &open.located.team, TaskStatus::Running, &mut events)?;
+            self.move_to(task, &open.located.team, status, &mut events)?;
+            log_decision("plan_answer_settles_done", &task.as_str(), &format!("{status:?}"));
+        } else {
+            let next = self.after_answer(task, &open.located, open.number, file)?;
+            self.move_to(task, &open.located.team, next, &mut events)?;
+        }
         self.unwatch_task(task);
         self.commit(task, &open.located, now, events, None).await?;
+        if settled_done {
+            let message = match self.last_final_message(task).await {
+                Ok(message) => message.map(|last| last.text),
+                Err(error) => {
+                    tracing::warn!(
+                        event = LogEvent::HistoryRecordIncomplete.as_str(),
+                        task = %task,
+                        error = %error_chain(&error),
+                        "what the task's last run said cannot be read after settling its plan question"
+                    );
+                    None
+                }
+            };
+            self.after_run(
+                task,
+                &open.located,
+                &RunEnd::Reported {
+                    outcome: RunOutcome::Done,
+                },
+                message.as_deref(),
+            )?;
+        }
         // The file keeps the answers: what the human answered, whole, is what it says now.
         if let Some(text) = self
             .questions_text(
