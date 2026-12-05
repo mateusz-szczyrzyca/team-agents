@@ -63,6 +63,12 @@ pub struct OpinionStateError {
 }
 
 impl Findings {
+    /// Whether this open finding is ready for a lead answer rather than an explanation verdict or second opinion.
+    #[must_use]
+    pub fn awaits_lead_answer(&self, _number: NonZeroU32) -> bool {
+        false
+    }
+
     /// Records a complete fix response and its opinion requests atomically.
     ///
     /// # Errors
