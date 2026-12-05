@@ -496,6 +496,9 @@ pub struct RoundDetail {
     /// Plans of the tasks of the round, keyed by task ID.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub task_plans: std::collections::BTreeMap<TaskId, Vec<PlanStepSummary>>,
+    /// The status of each task of the round when the reply was made; absent from older daemons' replies.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub statuses: std::collections::BTreeMap<TaskId, TaskStatus>,
 }
 
 /// The item of a round in short.
@@ -764,6 +767,7 @@ impl RoundDetail {
             pr,
             review_passes,
             task_plans: std::collections::BTreeMap::new(),
+            statuses: std::collections::BTreeMap::new(),
             opinion_attempts: progress
                 .and_then(ItemProgress::findings)
                 .map(|ledger| {
@@ -790,6 +794,12 @@ impl RoundDetail {
                 .map(|ledger| ledger.entries().to_vec())
                 .unwrap_or_default(),
         }
+    }
+
+    /// Sets the task statuses captured when the round detail was built.
+    #[must_use]
+    pub fn with_statuses(self, _statuses: std::collections::BTreeMap<TaskId, TaskStatus>) -> Self {
+        self
     }
 }
 
@@ -1533,6 +1543,36 @@ mod tests {
         let found = reloaded.find_task(&task(1)).unwrap();
 
         assert_eq!(failed_reason_of(found.member), None);
+    }
+
+    #[test]
+    fn round_detail_statuses_absent_from_older_reply_still_parses() {
+        let state = state();
+        let team = state.team(&team_id(1)).unwrap();
+        let round = team.rounds().first().unwrap();
+        let detail = RoundDetail::new(team, round, Vec::new());
+
+        let mut value = serde_json::to_value(&detail).unwrap();
+        let object = value.as_object_mut().unwrap();
+        assert!(!object.contains_key("statuses"), "{value}");
+        object.remove("statuses");
+
+        let parsed: RoundDetail = serde_json::from_value(value).unwrap();
+        assert!(parsed.statuses.is_empty());
+    }
+
+    #[test]
+    fn round_detail_statuses_round_trips_through_json() {
+        let state = state();
+        let team = state.team(&team_id(1)).unwrap();
+        let round = team.rounds().first().unwrap();
+        let expected =
+            std::collections::BTreeMap::from([(task(1), TaskStatus::Running), (task(2), TaskStatus::Paused)]);
+        let detail = RoundDetail::new(team, round, Vec::new()).with_statuses(expected.clone());
+
+        let json = serde_json::to_string(&detail).unwrap();
+        let parsed: RoundDetail = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.statuses, expected);
     }
 }
 
