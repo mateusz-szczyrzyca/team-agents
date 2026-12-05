@@ -519,3 +519,81 @@ fn per_item_assignment_waiting_for_a_holder_is_logged_with_its_reason() {
         }
     }
 }
+
+/// The `assignable` results logged while `team` is asked what to assign, with what it assigns.
+fn logged_assignment(team: &Team) -> (Vec<String>, usize) {
+    use tracing_subscriber::layer::SubscriberExt;
+    let records = PublicationDecisions::default();
+    let assigned = tracing::subscriber::with_default(tracing_subscriber::registry().with(records.clone()), || {
+        crate::daemon::team::assignable(team).unwrap()
+    });
+    let results = records
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|record| record["decision"] == "assignable")
+        .map(|record| record["result"].clone())
+        .collect();
+    (results, assigned.len())
+}
+
+/// A team of one member, `claude-1`, with two parallel features, in `mode`; item 1.1 is in progress when `started`.
+fn two_feature_team(mode: agent_core::config::PublicationMode, started: bool) -> Team {
+    use agent_core::state::{Crew, MergeMode, TaskListText};
+    const TWO_FEATURES: &str = "Brief.\n\n1. First\n[ ] 1.1 One\n    Do it.\n\n2. Second\n[ ] 2.1 Two\n    Do that.\n";
+    let crew = Crew::solo(crate::fixtures::member(1, crate::fixtures::normal("claude-1"))).unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        crate::fixtures::repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(TWO_FEATURES.to_owned()).unwrap(),
+        crew,
+    );
+    team.record_publication(mode);
+    if started {
+        let item: ItemId = "1.1".parse().unwrap();
+        team.open_round("round-20261111-153001-test".parse().unwrap(), Some(item), at(1))
+            .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: format!("agents/claude-1/{}-1.1", task(1)).parse().unwrap(),
+            },
+        )
+        .unwrap();
+    }
+    team
+}
+
+// Rule: an integration team that assigns nothing logs no assignment decision, also when a ready item waits for its
+// busy member: only a per-item team logs its waits.
+#[test]
+fn an_integration_team_that_assigns_nothing_logs_no_decision_when_an_item_waits() {
+    use agent_core::config::PublicationMode::{Integration, PerItem};
+    for (mode, logged) in [(Integration, 0), (PerItem, 1)] {
+        let (results, assigned) = logged_assignment(&two_feature_team(mode, true));
+        assert_eq!(assigned, 0);
+        assert_eq!(results.len(), logged, "{mode:?}: {results:?}");
+    }
+}
+
+// Rule: a per-item team that assigns an item says that its successors start only after the merge of their predecessors;
+// an integration team says nothing of the mode.
+#[test]
+fn a_per_item_assignment_is_logged_with_the_merge_reason_and_an_integration_one_without() {
+    use agent_core::config::PublicationMode::{Integration, PerItem};
+    let (per_item, assigned) = logged_assignment(&two_feature_team(PerItem, false));
+    assert_eq!(assigned, 1);
+    assert_eq!(per_item.len(), 1);
+    assert!(
+        per_item[0].contains("per-item: successors start only after the merge of their predecessors"),
+        "{per_item:?}"
+    );
+    let (integration, assigned) = logged_assignment(&two_feature_team(Integration, false));
+    assert_eq!(assigned, 1);
+    assert_eq!(integration.len(), 1);
+    assert!(!integration[0].contains("per-item"), "{integration:?}");
+}
