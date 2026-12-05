@@ -49,9 +49,9 @@ use super::wakes::Wake;
 use super::{Located, Outcome, Owner, OwnerError};
 use crate::daemon::team::WorkerEnd;
 use crate::daemon::team::{
-    Assigned, BusJob, BusNotice, FormError, Formed, NoticeRenderError, RequestOutcome, Why, Workspace,
-    assignable_with_candidates, closing_transitions, failure_reason, form, is_finished, item_in_flight, notice_for,
-    reconcile, render_notice, render_notice_with_publication, request_outcome, shared_agents, start_item,
+    Assigned, BusJob, BusNotice, FormError, Formed, NoticeRenderError, RequestOutcome, TakenIds, Why, Workspace,
+    assignable_with_candidates, closing_transitions, failure_reason, form_avoiding, is_finished, item_in_flight,
+    notice_for, reconcile, render_notice, render_notice_with_publication, request_outcome, shared_agents, start_item,
     team_done_notification,
 };
 
@@ -219,12 +219,14 @@ impl Owner {
         if let Err(refusal) = self.check_disk_for_run() {
             return Ok(Err(refusal));
         }
-        let mut formed = match form(
+        // The IDs the new team must avoid are those of the state it is inserted into.
+        let mut formed = match form_avoiding(
             &request,
             &self.parts.settings.config,
             self.parts.store.home(),
             &self.parts.clock,
             &mut self.parts.rng,
+            &TakenIds::of(&self.parts.state),
         ) {
             Ok(formed) => formed,
             Err(refusal) => return Ok(Err(refusal_of(&refusal))),

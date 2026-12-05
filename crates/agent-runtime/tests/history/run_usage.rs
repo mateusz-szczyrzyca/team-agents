@@ -2,6 +2,7 @@
 //! never written has no row, which reads as "not told": the upgrade writes no usage of its own.
 
 use agent_core::cli::RunUsage;
+use agent_runtime::history::schema::MIGRATIONS;
 use agent_runtime::history::{HistoryDb, Reader, RunUsageRecord, Store};
 
 use super::support::{complete, database, roomy};
@@ -27,7 +28,7 @@ fn a_version_21_history_is_upgraded_to_version_23() {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
 
-    assert_eq!(version, 55);
+    assert_eq!(version, MIGRATIONS.last().unwrap().version);
 }
 
 #[test]

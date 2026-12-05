@@ -375,6 +375,9 @@ agent delegates a step). The next section describes what the daemon does, by top
 for each such agent: `  codex-1 is also in the open team team-20261119-165451-kfek (task task-20261119-165451-uv0g): its
 messages there do not reach this team`.
 
+After the tasks, `agent run` prints a line for each round the team starts with; a round an agent opens after the team
+started is not listed.
+
 `agent run` fetches the configured base branch from `origin` before creating a team, task directory or
 worktree. If the local base has unpublished commits, it refuses with their count and the first commit's short ID
 and subject. Push those commits, or review and manually run `git reset --hard origin/<base>` before trying again
@@ -1613,6 +1616,12 @@ is closed with how long it took (`took 3h 01m`). A round that goes on also says 
 
 The draft is told from the history (`history.db`), the rest from the daemon. When the history cannot be read — it is
 turned off, or its file is missing — such a round says `only local or PR draft`, and a last line says why.
+
+An open round's line names what it waits for only while the team listing agrees on the round's tasks: the daemon's round
+reply carries the status of each task of the round when it was made, and a round whose task the listing shows as still
+running keeps no wait line, so a round is not told to wait at its provider while its task still runs. The statuses are
+absent from an older daemon's reply, which keeps the previous behaviour; an older client refuses the field, which matters
+only across an upgrade, since the CLI and the daemon are the same binary.
 
 ### Questions
 

@@ -180,7 +180,9 @@ fn share(owner: &Owner, id: &str) -> Option<ShareState> {
 /// The chats the harness put on the bus, as (recipient, text), oldest first.
 fn chats(daemon: &Daemon) -> Vec<(String, String)> {
     let text = std::fs::read_to_string(daemon.home.root().join("bus/messages.jsonl")).unwrap_or_default();
-    text.lines()
+    // A line that does not end with a newline is one agentbus is still appending: it is left for the next read.
+    text.split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
         .filter(|line| !line.trim().is_empty())
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .filter(|message| message["from"] == "agentbus")
@@ -673,7 +675,9 @@ const TEAM: &[&str] = &["inv-1", "claude-1", "claude-2"];
 /// The chats the harness put on the bus of `rig`, as (recipient, text), oldest first.
 fn rig_chats(rig: &Rig) -> Vec<(String, String)> {
     let text = std::fs::read_to_string(rig.home.root().join("bus/messages.jsonl")).unwrap_or_default();
-    text.lines()
+    // A line that does not end with a newline is one agentbus is still appending: it is left for the next read.
+    text.split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
         .filter(|line| !line.trim().is_empty())
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .filter(|message| message["from"] == "agentbus")

@@ -51,7 +51,7 @@ fn a_state_without_escalations_loads_and_is_written_as_before() {
     assert_eq!(state.to_json().unwrap(), before);
     let value: Value = serde_json::from_str(&state.to_json().unwrap()).unwrap();
     assert_eq!(value.get("escalations"), None);
-    assert_eq!(value["schema_version"], 15);
+    assert_eq!(value["schema_version"], crate::state::SCHEMA_VERSION);
 }
 
 #[test]

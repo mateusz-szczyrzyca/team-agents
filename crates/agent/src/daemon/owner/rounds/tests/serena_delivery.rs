@@ -272,6 +272,13 @@ async fn a_reminder_the_history_holds_when_the_daemon_restarts_is_put_on_the_bus
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
     let task = tasks[0].clone();
     let expected = reminder_text(SEARCHES).await;
+    // The first run is saved to the state a little after `run` answers: wait for it before reading it.
+    rig.state_where("the task has a run", |state| {
+        state
+            .find_task(&task)
+            .is_some_and(|found| found.member.runs().last().is_some())
+    })
+    .await;
     // The engine recorded the reminder and the daemon went down before it put it on the bus.
     record_reminder(&rig, &team, &task, &last_run(&rig, &task), SEARCHES);
     rig.stop().await.unwrap();

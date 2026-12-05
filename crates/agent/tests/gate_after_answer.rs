@@ -15,6 +15,55 @@ mod gate_after_answer {
     use agent_runtime::store::Home;
     use rustix::process::{Pid, Signal};
 
+    /// A child process that is killed and waited for when the guard is dropped, so that a test that panics before it
+    /// stops the process leaves none behind. Dereferences to the [`Child`].
+    struct Reaped(Option<Child>);
+
+    impl Reaped {
+        /// Guards `child`.
+        fn new(child: Child) -> Self {
+            Self(Some(child))
+        }
+
+        /// Gives the child back, for a call that consumes it, and disarms the guard.
+        fn into_child(mut self) -> Child {
+            self.0.take().expect("the child is there until it is taken")
+        }
+    }
+
+    impl std::ops::Deref for Reaped {
+        type Target = Child;
+
+        fn deref(&self) -> &Child {
+            self.0.as_ref().expect("the child is there until it is taken")
+        }
+    }
+
+    impl std::ops::DerefMut for Reaped {
+        fn deref_mut(&mut self) -> &mut Child {
+            self.0.as_mut().expect("the child is there until it is taken")
+        }
+    }
+
+    impl Drop for Reaped {
+        fn drop(&mut self) {
+            // A guard whose child was taken has nothing to stop.
+            let Some(child) = self.0.as_mut() else {
+                return;
+            };
+            // `kill` refuses a child that is already gone (waited for by the test): the process is gone, which is what
+            // the guard is for. Any other failure is said on stderr, as a drop cannot return it.
+            if let Err(error) = child.kill()
+                && error.kind() != std::io::ErrorKind::InvalidInput
+            {
+                eprintln!("the process of a test was not killed: {error}");
+            }
+            if let Err(error) = child.wait() {
+                eprintln!("the process of a test was not waited for: {error}");
+            }
+        }
+    }
+
     /// The longest any wait of these tests lasts.
     const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -103,17 +152,19 @@ mod gate_after_answer {
         std::fs::write(worktree.join(".fake-scenario"), text).unwrap();
     }
 
-    fn start_daemon(home: &Home) -> Child {
-        let child = agent()
-            .arg("daemon")
-            .arg("--prompts-dir")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"))
-            .env("AGENTS_HOME", home.root())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+    fn start_daemon(home: &Home) -> Reaped {
+        let child = Reaped::new(
+            agent()
+                .arg("daemon")
+                .arg("--prompts-dir")
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"))
+                .env("AGENTS_HOME", home.root())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
         eventually("the socket", || home.socket_file().exists());
         child
     }
@@ -170,10 +221,10 @@ mod gate_after_answer {
         std::fs::read_to_string(log).unwrap()
     }
 
-    fn stop_daemon(daemon: Child) {
+    fn stop_daemon(daemon: Reaped) {
         let pid = Pid::from_raw(i32::try_from(daemon.id()).unwrap()).unwrap();
         rustix::process::kill_process(pid, Signal::TERM).unwrap();
-        let output = daemon.wait_with_output().unwrap();
+        let output = daemon.into_child().wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
     }
 

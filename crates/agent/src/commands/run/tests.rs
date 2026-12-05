@@ -543,6 +543,64 @@ team team-20261111-153000-t5m8 started on team-agents, merge: autopilot
     );
 }
 
+#[test]
+fn a_round_a_member_opened_after_the_start_is_not_shown_as_one_the_team_starts_with() {
+    let mut state = team_state();
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        for (n, item) in [(0, "1.1"), (1, "1.2")] {
+            team.open_round(
+                format!("round-20261111-1530{n:02}-q1w2").parse().unwrap(),
+                Some(item.parse().unwrap()),
+                crate::fixtures::at(n),
+            )
+            .unwrap();
+        }
+        team.item_mut("1.2".parse().unwrap())
+            .unwrap()
+            .advance(ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: "agents/claude-1/task-20261111-153002-k3x9-1.2".parse().unwrap(),
+            })
+            .unwrap();
+    }
+
+    let text = render_started_as_formed(&home(), &state.teams()[0]);
+
+    assert!(
+        text.contains("  round-20261111-153000-q1w2  item 1.1  open\n"),
+        "{text}"
+    );
+    assert!(!text.contains("round-20261111-153001-q1w2"), "{text}");
+    assert!(!text.contains("item 1.2"), "{text}");
+}
+
+#[test]
+fn a_team_whose_rounds_all_came_with_it_is_shown_as_started() {
+    let mut state = team_state();
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.open_round(
+            "round-20261111-153000-q1w2".parse().unwrap(),
+            Some("1.1".parse().unwrap()),
+            crate::fixtures::at(0),
+        )
+        .unwrap();
+        team.item_mut("1.1".parse().unwrap())
+            .unwrap()
+            .advance(ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: "agents/claude-1/task-20261111-153002-k3x9-1.1".parse().unwrap(),
+            })
+            .unwrap();
+    }
+
+    assert_eq!(
+        render_started_as_formed(&home(), &state.teams()[0]),
+        render_started(&home(), &state.teams()[0])
+    );
+}
+
 #[tokio::test]
 async fn rotation_advisory_is_present_only_when_the_local_roster_is_too_small() {
     let dir = tempfile::tempdir().unwrap();
