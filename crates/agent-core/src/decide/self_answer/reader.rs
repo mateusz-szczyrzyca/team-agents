@@ -9,11 +9,13 @@
 /// after which a heredoc body, a continued line or the end of a comment could start commands the parser does not follow.
 const OPAQUE: [&str; 5] = [">", "$(", "<(", "`", "\n"];
 
-/// Commands that change what a later command name runs (functions, aliases, variables, builtins) or run code the
-/// parser cannot see; a line with one of them as a command counts as a write.
-const RESOLVERS: [&str; 14] = [
-    ".", "alias", "builtin", "command", "declare", "enable", "eval", "export", "function", "hash", "readonly",
-    "source", "trap", "typeset",
+/// The only commands a line that reads may run, each called by its bare name: programs that cannot change the state
+/// of the shell that runs the line, and builtins that set nothing. Any other command counts as a write, because the
+/// builtins and keywords of a shell (`printf -v`, `read`, `for`, `export`, a function, `zsh`'s `print -v` and more)
+/// can change what a later reader on the line runs, and no list of them covers every shell.
+const COMMANDS: [&str; 23] = [
+    ":", "[", "cat", "cut", "date", "diff", "echo", "false", "git", "grep", "head", "ls", "nl", "pwd", "rg", "sed",
+    "sort", "tail", "test", "tr", "true", "uniq", "wc",
 ];
 
 /// A shell word with its quotes and escapes removed.
@@ -156,9 +158,9 @@ impl Splitter {
 
 /// Whether `line` only reads the file that `names` recognises in a text.
 ///
-/// True when the line has none of [`OPAQUE`], no subshell or function ([`Line::Opaque`]), no `tee`, no command
-/// of [`RESOLVERS`] and no variable assignment, and in every pipeline the first command naming the file and every
-/// command after it is a reader ([`reads`]).
+/// True when the line has none of [`OPAQUE`], no subshell or function ([`Line::Opaque`]) and no `tee`, every command
+/// on it is one of [`COMMANDS`] with a name that does not expand, and in every pipeline the first command naming the
+/// file and every command after it is a reader ([`reads`]).
 pub(super) fn reads_only(line: &str, names: impl Fn(&str) -> bool) -> bool {
     if OPAQUE.iter().any(|text| line.contains(text)) {
         return false;
@@ -171,7 +173,7 @@ pub(super) fn reads_only(line: &str, names: impl Fn(&str) -> bool) -> bool {
         return false;
     }
     let mut commands = pipelines.iter().flatten().filter_map(|stage| stage.first());
-    if commands.any(|command| RESOLVERS.contains(&command.text.as_str()) || command.text.contains('=')) {
+    if commands.any(|command| command.expands || !COMMANDS.contains(&command.text.as_str())) {
         return false;
     }
     pipelines.iter().all(|pipeline| {
