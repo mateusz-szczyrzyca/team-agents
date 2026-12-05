@@ -1720,6 +1720,8 @@ repository's candidates are ordered by lower PR number alone. The remaining PRs 
 Teams with `publication = "integration"` keep their existing merge behavior and do not enter this queue.
 The daemon logs its selection as `merge_queue_next`, with `repo`, `pr`, and the number of other PRs `waiting`.
 
+Before the merge, the daemon brings an approved per-item PR up to the current base itself, without a model: when the base moved, it merges the base into the item's branch, pushes the merge commit, and starts the harness's own gate on that head. The approval stays valid across this clean merge. A merge conflict goes to the conflict flow, and GitHub is asked to merge only after the gate has passed on the merged head.
+
 When an approved per-item PR fails its gate after the harness merges the base, its holder receives a fix pass before the fix is reviewed again. The saved state records the failed gate separately from the real review approvals. These passes use the gate send-back allowance and do not consume the review-fix allowance. Older state files remain readable and begin with no recorded base-gate fixes.
 
 A lead whose gate keeps failing is sent back at most three times before the human is told and the lead is held.
