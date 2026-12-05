@@ -286,19 +286,30 @@ async fn try_regraft(git: &Git, published: &CommitId, tip: &CommitId) -> Result<
 /// # Errors
 /// [`PublishError`] when git cannot read the pushed commit, the trees of the commits or move the branch.
 async fn regraft_rewritten(git: &Git, branch: &BranchName, tip: &CommitId) -> Result<Option<CommitId>, PublishError> {
-    let _ = (git, branch, tip);
-    Ok(None)
+    let Some(published) = pushed_by_harness(git, branch).await? else {
+        return Ok(None);
+    };
+    if git
+        .is_ancestor(&Revision::Commit(published.clone()), &Revision::Commit(tip.clone()))
+        .await?
+    {
+        return Ok(None);
+    }
+    let Some(new_tip) = try_regraft(git, &published, tip).await? else {
+        return Ok(None);
+    };
+    git.branch_move_if_tree_clean(branch, &new_tip).await?;
+    Ok(Some(new_tip))
 }
 
-/// Whether `commit` is the tip the harness itself last pushed to `branch`. `false` when the harness has pushed
-/// nothing to `branch`: a remote head that the harness did not push is never re-grafted.
+/// The commit the harness itself last pushed to `branch`, or `None` when the harness has pushed nothing to it.
 ///
 /// # Errors
-/// [`PublishError`] when the harness's record of the pushed tip cannot be read.
-async fn harness_pushed(git: &Git, branch: &BranchName, commit: &CommitId) -> Result<bool, PublishError> {
+/// [`PublishError`] when the harness's record of the pushed commit cannot be read.
+async fn pushed_by_harness(git: &Git, branch: &BranchName) -> Result<Option<CommitId>, PublishError> {
     match git.rev_parse(&Revision::Published(branch.clone())).await {
-        Ok(pushed) => Ok(&pushed == commit),
-        Err(GitError::UnknownRevision { .. }) => Ok(false),
+        Ok(pushed) => Ok(Some(pushed)),
+        Err(GitError::UnknownRevision { .. }) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
@@ -326,31 +337,21 @@ async fn carry(
         }
         None => agent_core::decide::publish::RemoteState::Behind,
     };
-    // A lead may have rewritten a commit the harness pushed (same tree, other message). When the remote head is
-    // that pushed commit, the later commits are put back on top of it and the result is published as a fast-forward.
-    // Otherwise the state stays Diverged and the publication is refused, as before.
-    let (tip, remote_state) = match (remote_state, carried) {
-        (agent_core::decide::publish::RemoteState::Diverged, Some(published)) => {
-            let target = agent_core::decide::publish::publish_decision(round, branches, remote_state).branch;
-            if harness_pushed(&ready.git, target, published).await? {
-                let new_tip = try_regraft(&ready.git, published, &ready.tip)
-                    .await?
-                    .ok_or_else(|| PublishError::RewrittenBranchRefused { branch: target.clone() })?;
-                ready.git.branch_move_if_tree_clean(branches.task, &new_tip).await?;
-                (new_tip, agent_core::decide::publish::RemoteState::Behind)
-            } else {
-                (ready.tip.clone(), remote_state)
-            }
+    // A lead that rewrote a commit the harness pushed is refused here: the later commits were not re-grafted before the
+    // gate (`regraft_rewritten`), and the harness does not put them back on the pushed head by itself.
+    if let (agent_core::decide::publish::RemoteState::Diverged, Some(published)) = (remote_state, carried) {
+        let target = agent_core::decide::publish::publish_decision(round, branches, remote_state).branch;
+        if pushed_by_harness(&ready.git, target).await?.as_ref() == Some(published) {
+            return Err(PublishError::RewrittenBranchRefused { branch: target.clone() });
         }
-        _ => (ready.tip.clone(), remote_state),
-    };
+    }
     let decided = agent_core::decide::publish::publish_decision(round, branches, remote_state);
     match decided.action {
         agent_core::decide::publish::PublishAction::UpToDate => {
-            ready.git.adopt_pushed(decided.branch, &tip).await?;
+            ready.git.adopt_pushed(decided.branch, &ready.tip).await?;
         }
         agent_core::decide::publish::PublishAction::Push => {
-            ready.git.push_commit(decided.branch, &tip).await?;
+            ready.git.push_commit(decided.branch, &ready.tip).await?;
         }
         agent_core::decide::publish::PublishAction::Refused => {
             return Err(PublishError::Refused {
@@ -358,7 +359,7 @@ async fn carry(
             });
         }
     }
-    ready.git.branch_point_if_unheld(decided.branch, &tip).await?;
+    ready.git.branch_point_if_unheld(decided.branch, &ready.tip).await?;
     Ok(decided.branch.clone())
 }
 
