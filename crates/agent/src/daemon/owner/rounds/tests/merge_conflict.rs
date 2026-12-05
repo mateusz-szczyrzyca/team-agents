@@ -1842,8 +1842,7 @@ async fn a_lead_that_resolves_a_conflict_after_the_human_is_asked_merges_without
     // The conflict pass budget is spent: the item asks the human. The lead is now Queued
     // and will run again with its next action (merge-base), waiting for .fake-base-ready.
     rig.wait_for("AskingHuman state", || {
-        rig.state()
-            .teams()[0]
+        rig.state().teams()[0]
             .item("1.1".parse().unwrap())
             .is_some_and(|item| matches!(item.merge_conflict(), Some(MergeConflict::AskingHuman { .. })))
     })
@@ -1914,8 +1913,7 @@ async fn a_lead_at_the_approved_head_does_not_loop_between_asking_and_recovering
 
     // The conflict pass budget is spent: the item asks the human.
     rig.wait_for("AskingHuman state", || {
-        rig.state()
-            .teams()[0]
+        rig.state().teams()[0]
             .item("1.1".parse().unwrap())
             .is_some_and(|item| matches!(item.merge_conflict(), Some(MergeConflict::AskingHuman { .. })))
     })
@@ -1941,10 +1939,7 @@ async fn a_lead_at_the_approved_head_does_not_loop_between_asking_and_recovering
 
     // Still asking the human: the lead did not produce a new tip.
     assert!(matches!(
-        state.teams()[0]
-            .item("1.1".parse().unwrap())
-            .unwrap()
-            .merge_conflict(),
+        state.teams()[0].item("1.1".parse().unwrap()).unwrap().merge_conflict(),
         Some(MergeConflict::AskingHuman { .. })
     ));
     assert_eq!(
