@@ -916,11 +916,7 @@ impl Git {
     /// # Errors
     /// [`GitError::WorkTreeDirty`] when the worktree has changes;
     /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`] and [`GitError::Unexpected`].
-    pub async fn branch_move_if_tree_clean(
-        &self,
-        branch: &BranchName,
-        commit: &CommitId,
-    ) -> Result<(), GitError> {
+    pub async fn branch_move_if_tree_clean(&self, branch: &BranchName, commit: &CommitId) -> Result<(), GitError> {
         let state = self.tree_state().await?;
         match state {
             TreeState::Clean => {}
@@ -954,7 +950,11 @@ impl Git {
         printed
             .lines()
             .filter(|line| !line.is_empty())
-            .map(|line| line.trim_end().parse().map_err(|source| GitError::NotACommit { operation, source }))
+            .map(|line| {
+                line.trim_end()
+                    .parse()
+                    .map_err(|source| GitError::NotACommit { operation, source })
+            })
             .collect()
     }
 
@@ -1919,11 +1919,8 @@ impl Git {
             for (name, value) in extra_env {
                 process.env(*name, *value);
             }
-            let attempt = crate::history::calls::Attempt::new(
-                crate::history::calls::Tool::Git,
-                operation.to_string(),
-                &process,
-            );
+            let attempt =
+                crate::history::calls::Attempt::new(crate::history::calls::Tool::Git, operation.to_string(), &process);
             let started = std::time::Instant::now();
             let mut partial = PartialOutput::default();
             let captured = capture_feeding(process, limits, None, self.deadline, &mut partial).await;
@@ -3893,16 +3890,16 @@ mod tests {
         let head = fixture.head();
         let meta = git.read_commit_metadata(&head).await.unwrap();
 
-        let recreated = git
-            .commit_tree_with_metadata(&meta.tree, &head, &meta)
-            .await
-            .unwrap();
+        let recreated = git.commit_tree_with_metadata(&meta.tree, &head, &meta).await.unwrap();
         // The recreated commit must be different from the original.
         assert_ne!(recreated, head, "recreated commit must differ from original");
 
         let recreated_meta = git.read_commit_metadata(&recreated).await.unwrap();
         assert_eq!(recreated_meta.author_time, meta.author_time, "author date preserved");
-        assert_eq!(recreated_meta.committer_time, meta.committer_time, "committer date preserved");
+        assert_eq!(
+            recreated_meta.committer_time, meta.committer_time,
+            "committer date preserved"
+        );
         assert!(!recreated_meta.author_time.is_empty(), "author time must not be empty");
     }
 

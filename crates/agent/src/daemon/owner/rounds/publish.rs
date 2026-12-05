@@ -250,11 +250,7 @@ pub(super) struct Published {
 /// (different hash, same tree) and made more commits on top. Returns `Some(new_tip)` when a matching tree was
 /// found and later commits were recreated; `None` when no commit on the first-parent line of `tip` has the same
 /// tree as `published`.
-async fn try_regraft(
-    git: &Git,
-    published: &CommitId,
-    tip: &CommitId,
-) -> Result<Option<CommitId>, PublishError> {
+async fn try_regraft(git: &Git, published: &CommitId, tip: &CommitId) -> Result<Option<CommitId>, PublishError> {
     let pub_tree = git.tree_hash(published).await?;
     let line = git.first_parent_line(tip).await?;
 
@@ -317,9 +313,7 @@ async fn carry(
                     agent_core::decide::publish::RoundPublication::Item => branches.task,
                     agent_core::decide::publish::RoundPublication::Part
                     | agent_core::decide::publish::RoundPublication::ConflictPass
-                    | agent_core::decide::publish::RoundPublication::FixPass => {
-                        branches.part.unwrap_or(branches.task)
-                    }
+                    | agent_core::decide::publish::RoundPublication::FixPass => branches.part.unwrap_or(branches.task),
                 });
                 ready.git.adopt_pushed(branch, &new_tip).await?;
                 ready.git.branch_move_if_tree_clean(branch, &new_tip).await?;
@@ -332,13 +326,9 @@ async fn carry(
                     agent_core::decide::publish::RoundPublication::Item => branches.task,
                     agent_core::decide::publish::RoundPublication::Part
                     | agent_core::decide::publish::RoundPublication::ConflictPass
-                    | agent_core::decide::publish::RoundPublication::FixPass => {
-                        branches.part.unwrap_or(branches.task)
-                    }
+                    | agent_core::decide::publish::RoundPublication::FixPass => branches.part.unwrap_or(branches.task),
                 });
-                return Err(PublishError::RewrittenBranchRefused {
-                    branch: branch.clone(),
-                });
+                return Err(PublishError::RewrittenBranchRefused { branch: branch.clone() });
             }
         }
     }
