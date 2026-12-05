@@ -297,10 +297,14 @@ impl Owner {
                     .team_texts
                     .render(TeamPrompt::NoticeSplitQuestion, &values)
                     .map_err(ProposalError::Render)?;
+                let now = Timestamp::now(&self.parts.clock)?;
                 super::question_files::set_aside_stray(self.parts.store.home(), task, number, &text)
                     .await
                     .map_err(ProposalError::SetAside)?;
                 replace_text_file(&self.parts.store.home().questions_file(task, number), &text, 0o600)
+                    .await
+                    .map_err(ProposalError::Question)?;
+                super::question_files::keep_as_asked(self.parts.store.home(), task, number, &text, now, 0o600)
                     .await
                     .map_err(ProposalError::Question)?;
                 keeping.asked(number);

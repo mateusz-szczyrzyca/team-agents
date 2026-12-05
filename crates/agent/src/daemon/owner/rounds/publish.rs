@@ -414,6 +414,21 @@ pub(crate) enum PublishQuestionError {
         #[source]
         source: agent_core::state::QuestionError,
     },
+    /// The next question number could not be determined for the task.
+    #[error("no next question number for task {task}")]
+    Number {
+        /// The task.
+        task: TaskId,
+    },
+    /// Reading the daemon clock failed while keeping the asked marker.
+    #[error("cannot read clock for publication question of task {task}")]
+    Clock {
+        /// The task.
+        task: TaskId,
+        /// What failed.
+        #[source]
+        source: agent_core::state::InvalidTimestamp,
+    },
 }
 
 /// Publications folded into another, or dropped for an open pull request, because their branches point at one commit.
@@ -2616,7 +2631,34 @@ impl Owner {
                 source,
             })?;
         match agent_runtime::text_file::create_new_text_file(path, &text, 0o600).await {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                let number = self
+                    .parts
+                    .state
+                    .find_task(&site.lead.task)
+                    .and_then(|found| super::super::start::next_number(found.member))
+                    .ok_or_else(|| PublishQuestionError::Number {
+                        task: site.lead.task.clone(),
+                    })?;
+                let now = Timestamp::now(&self.parts.clock).map_err(|source| PublishQuestionError::Clock {
+                    task: site.lead.task.clone(),
+                    source,
+                })?;
+                super::super::question_files::keep_as_asked(
+                    self.parts.store.home(),
+                    &site.lead.task,
+                    number,
+                    &text,
+                    now,
+                    0o600,
+                )
+                .await
+                .map_err(|source| PublishQuestionError::Write {
+                    task: site.lead.task.clone(),
+                    path: path.to_path_buf(),
+                    source,
+                })
+            }
             Err(agent_runtime::text_file::ReplaceError::Write { source, .. })
                 if source.kind() == std::io::ErrorKind::AlreadyExists =>
             {
