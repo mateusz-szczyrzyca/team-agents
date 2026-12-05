@@ -158,9 +158,10 @@ impl Splitter {
 
 /// Whether `line` only reads the file that `names` recognises in a text.
 ///
-/// True when the line has none of [`OPAQUE`], no subshell or function ([`Line::Opaque`]) and no `tee`, every command
-/// on it is one of [`COMMANDS`] with a name that does not expand, and in every pipeline the first command naming the
-/// file and every command after it is a reader ([`reads`]).
+/// True when the line has none of [`OPAQUE`], no subshell or function ([`Line::Opaque`]), no `tee` and no word that
+/// expands (an expansion such as `${PATH:=...}` can assign in the arguments of any command), every command on it is
+/// one of [`COMMANDS`], and in every pipeline the first command naming the file and every command after it is a reader
+/// ([`reads`]).
 pub(super) fn reads_only(line: &str, names: impl Fn(&str) -> bool) -> bool {
     if OPAQUE.iter().any(|text| line.contains(text)) {
         return false;
@@ -169,11 +170,11 @@ pub(super) fn reads_only(line: &str, names: impl Fn(&str) -> bool) -> bool {
         return false;
     };
     let mut words = pipelines.iter().flatten().flatten();
-    if words.any(|word| command_name(&word.text) == "tee") {
+    if words.any(|word| word.expands || command_name(&word.text) == "tee") {
         return false;
     }
     let mut commands = pipelines.iter().flatten().filter_map(|stage| stage.first());
-    if commands.any(|command| command.expands || !COMMANDS.contains(&command.text.as_str())) {
+    if commands.any(|command| !COMMANDS.contains(&command.text.as_str())) {
         return false;
     }
     pipelines.iter().all(|pipeline| {
@@ -190,14 +191,11 @@ fn command_name(word: &str) -> &str {
 }
 
 /// Whether `stage` is a command that cannot write: `grep`, `head`, `tail`, `wc`, `rg` without `--pre`, or a printing
-/// `sed -n` ([`sed_prints_only`]), with no expansion in its words.
+/// `sed -n` ([`sed_prints_only`]). [`reads_only`] has already refused a line with an expansion.
 fn reads(stage: &[Word]) -> bool {
     let Some((command, args)) = stage.split_first() else {
         return true;
     };
-    if stage.iter().any(|word| word.expands) {
-        return false;
-    }
     // A path such as `./grep` may name any program: only a bare name runs the reader found on the unchanged `PATH`.
     match command.text.as_str() {
         "grep" | "head" | "tail" | "wc" => true,
