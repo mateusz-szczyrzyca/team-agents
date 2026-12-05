@@ -733,3 +733,64 @@ async fn a_saved_file_that_ends_with_answered_without_its_stars_is_told_and_wait
     assert_eq!(answered_via(&state), AnsweredVia::SavedFile);
     daemon.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn an_unreadable_asked_copy_probe_warns_and_requires_the_self_answer_check() {
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Setup};
+    use std::sync::Arc;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[derive(Debug)]
+    struct Reporter;
+    impl agent_runtime::history::Reporter for Reporter {
+        fn report(&self, problem: &agent_runtime::history::Problem) {
+            panic!("unexpected history failure: {problem:?}");
+        }
+    }
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let directory = daemon.home.task_dir(&task(1));
+    if directory.exists() {
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+    std::fs::create_dir_all(directory.parent().unwrap()).unwrap();
+    std::fs::write(&directory, "a file prevents probing its children").unwrap();
+    let file = QuestionsFile::parse("# Questions\n\n## 1. Which?\n**Verdict:**\n").unwrap();
+    assert!(!file.is_checks());
+    let history_path = daemon.home.root().join("probe-warnings.db");
+    let started = History::start(
+        HistoryDb::open(&history_path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(Reporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Warn,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let required = owner
+        .needs_self_answer_check(&task(1), n(1), &file)
+        .with_subscriber(tracing_subscriber::registry().with(layer))
+        .await;
+    started.writer.close().unwrap();
+    assert!(required);
+    let rows = Reader::open(&history_path).unwrap().daemon_logs().unwrap();
+    let warnings: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::QuestionsFileInvalid)
+        .collect();
+    assert_eq!(warnings.len(), 1, "{rows:?}");
+    assert_eq!(warnings[0].task(), Some(&task(1)));
+    assert!(warnings[0].fields().contains_key("error"));
+    assert!(warnings[0].fields().contains_key("path"));
+}

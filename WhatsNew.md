@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.236.0 — 05.12.2026 — PR #605
+
+### Bug fixes
+- [agent] Answering a) to the question about a plan now counts the run as done at once, as the question says: no new run is started, and the lead is told.
+- [agent] An answer that a run of the team writes into any question the harness asked you (plan, tiers, split, last step, publication) is refused and the file put back, as for the checks.
+
 ## agent-web 0.135.0 — 05.12.2026 — PR #606
 
 ### New features

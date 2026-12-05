@@ -1,17 +1,23 @@
 //! Unit and daemon tests for setting aside stray questions files before the harness writes its own.
 
 use std::num::NonZeroU32;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
+use agent_core::cli::ActivityEvent;
 use agent_core::config::AbsolutePath;
 use agent_core::ids::{ItemId, TaskId};
+use agent_core::log::LogEvent;
 use agent_core::questions::QuestionsFile;
-use agent_core::state::PlanReason;
+use agent_core::state::{PlanKeeping, PlanReason, PlanStage, State, Timestamp};
+use agent_core::status::TaskStatus;
+use agent_runtime::history::Reader;
 use agent_runtime::store::Home;
 
-use super::super::fixture::Daemon;
+use super::super::fixture::{Daemon, PATIENCE, pair_state};
 use super::super::plan::PlanQuestion;
-use super::{SetAside, set_aside_stray};
-use crate::fixtures::{solo_state, task};
+use super::{SetAside, keep_as_asked, set_aside_stray};
+use crate::fixtures::{at, solo_state, task, team_id};
 
 /// Builds a temporary [`Home`] for unit tests.
 fn temp_home() -> (tempfile::TempDir, Home) {
@@ -149,4 +155,213 @@ async fn write_plan_question_sets_aside_an_existing_agent_questions_file() {
 
     let set_aside_path = daemon.home.questions_set_aside_file(&task(1), nz(1), nz(1));
     assert_eq!(std::fs::read_to_string(&set_aside_path).unwrap(), agent_text);
+}
+
+/// An unreadable plan, matching `plan::tests`'s parse-error test.
+const UNREADABLE_PLAN: &str = "1. Work\nnot a step — zażółć\n";
+
+/// A daemon whose `[plan] bounces` is `bounces`.
+fn with_bounces(state: &State, bounces: u32) -> Daemon {
+    let daemon = Daemon::new(state, None);
+    let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    std::fs::write(
+        daemon.home.config_file(),
+        config.replace("[plan]\nbounces = 0\n", &format!("[plan]\nbounces = {bounces}\n")),
+    )
+    .unwrap();
+    daemon
+}
+
+/// Waits until `condition` returns `true` or panics after [`PATIENCE`].
+async fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while Instant::now() < deadline {
+        if condition() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// Whether history already holds a `Write` step from task 1's run naming `questions_path`.
+fn task_one_wrote(daemon: &Daemon, questions_path: &Path) -> bool {
+    let Ok(reader) = Reader::open(&daemon.home.history_file()) else {
+        return false;
+    };
+    let Ok(runs) = reader.runs_of_team(&team_id(0)) else {
+        return false;
+    };
+    runs.into_iter()
+        .filter(|row| row.start.value.task == task(1))
+        .any(|row| {
+            reader.steps(&row.start.value.run).is_ok_and(|steps| {
+                steps.into_iter().any(|stored| {
+                    matches!(
+                        &stored.value.event,
+                        ActivityEvent::FileEdit { path } if Path::new(path) == questions_path
+                    )
+                })
+            })
+        })
+}
+
+/// Whether `daemon_logs` in history holds a [`LogEvent::QuestionsSelfAnswered`] row.
+fn has_self_answered_log(daemon: &Daemon) -> bool {
+    Reader::open(&daemon.home.history_file())
+        .and_then(|reader| reader.daemon_logs())
+        .is_ok_and(|logs| logs.iter().any(|row| row.event() == LogEvent::QuestionsSelfAnswered))
+}
+
+#[tokio::test]
+async fn keep_as_asked_writes_asked_copy_and_checked_since_marker() {
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    std::fs::create_dir_all(home.task_dir(&task_id)).unwrap();
+    let now: Timestamp = at(42);
+    let text = "# Questions — plan — zażółć\n\n## 1. Go on?\n**Verdict:**\n";
+
+    keep_as_asked(&home, &task_id, nz(1), text, now, 0o600).await.unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(home.questions_asked_file(&task_id, nz(1))).unwrap(),
+        text
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.questions_checked_since_file(&task_id, nz(1))).unwrap(),
+        now.to_string()
+    );
+}
+
+#[tokio::test]
+async fn a_team_run_answering_a_plan_question_is_refused_and_the_file_restored() {
+    let mut daemon = with_bounces(&pair_state(), 1);
+    let coord_dir = daemon.scenario(1, "answer-other-questions-held");
+    let member_dir = daemon.scenario(2, "done");
+    std::fs::create_dir_all(member_dir.join(".agent")).unwrap();
+    std::fs::write(member_dir.join(".agent/plan.md"), UNREADABLE_PLAN).unwrap();
+    daemon.start().await;
+
+    daemon
+        .state_where("task 2 to reach questions with question 1 open", |s| {
+            s.find_task(&task(2)).is_some_and(|f| {
+                f.member.status() == TaskStatus::Questions
+                    && f.member.open_question().map(agent_core::state::Question::number) == Some(nz(1))
+            })
+        })
+        .await;
+    let asked_path = daemon.home.questions_asked_file(&task(2), nz(1));
+    assert!(asked_path.exists(), "asked copy must exist at {}", asked_path.display());
+
+    let questions_path = daemon.questions_file(2, 1);
+    std::fs::write(coord_dir.join(".fake-continue"), "").unwrap();
+    wait_for("task 1 Write step in history", || {
+        task_one_wrote(&daemon, &questions_path)
+    })
+    .await;
+
+    std::fs::write(coord_dir.join(".fake-write"), "").unwrap();
+    wait_for("QuestionsSelfAnswered log row", || has_self_answered_log(&daemon)).await;
+    let state = daemon.state();
+    daemon.stop().await.unwrap();
+
+    assert!(has_self_answered_log(&daemon));
+    let member = state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Questions);
+    assert_eq!(
+        member.open_question().map(agent_core::state::Question::number),
+        Some(nz(1))
+    );
+    assert_eq!(
+        std::fs::read_to_string(&questions_path).unwrap(),
+        std::fs::read_to_string(&asked_path).unwrap()
+    );
+    assert_eq!(
+        member.plan().map(PlanKeeping::stage),
+        Some(PlanStage::Asked { question: nz(1) })
+    );
+}
+
+#[tokio::test]
+async fn the_humans_save_of_a_plan_question_is_taken() {
+    let mut daemon = with_bounces(&solo_state(), 1);
+    let dir = daemon.scenario(1, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(dir.join(".agent/plan.md"), UNREADABLE_PLAN).unwrap();
+    daemon.start().await;
+
+    daemon.status_is(1, TaskStatus::Questions).await;
+    let questions_path = daemon.questions_file(1, 1);
+    let asked = std::fs::read_to_string(&questions_path).unwrap();
+    let answered = format!("{}\n**ANSWERED**\n", asked.replace("**Verdict:**", "**Verdict:** a"));
+    std::fs::write(&questions_path, answered).unwrap();
+
+    daemon
+        .state_where("solo plan stage to leave Asked", |s| {
+            s.find_task(&task(1))
+                .and_then(|f| f.member.plan())
+                .is_some_and(|plan| !matches!(plan.stage(), PlanStage::Asked { .. }))
+        })
+        .await;
+    daemon.stop().await.unwrap();
+
+    assert!(!has_self_answered_log(&daemon));
+}
+
+#[tokio::test]
+async fn an_earlier_version_plan_question_without_asked_copy_takes_a_team_run_answer() {
+    let mut daemon = with_bounces(&pair_state(), 1);
+    let coord_dir = daemon.scenario(1, "answer-other-questions-held");
+    let member_dir = daemon.scenario(2, "done");
+    std::fs::create_dir_all(member_dir.join(".agent")).unwrap();
+    std::fs::write(member_dir.join(".agent/plan.md"), UNREADABLE_PLAN).unwrap();
+    daemon.start().await;
+
+    daemon
+        .state_where("task 2 to reach questions with question 1 open", |s| {
+            s.find_task(&task(2)).is_some_and(|f| {
+                f.member.status() == TaskStatus::Questions
+                    && f.member.open_question().map(agent_core::state::Question::number) == Some(nz(1))
+            })
+        })
+        .await;
+    let asked_path = daemon.home.questions_asked_file(&task(2), nz(1));
+    assert!(asked_path.exists(), "asked copy must exist before deleting it");
+    std::fs::remove_file(&asked_path).unwrap();
+
+    let questions_path = daemon.questions_file(2, 1);
+    std::fs::write(coord_dir.join(".fake-continue"), "").unwrap();
+    wait_for("task 1 Write step in history", || {
+        task_one_wrote(&daemon, &questions_path)
+    })
+    .await;
+
+    std::fs::write(coord_dir.join(".fake-write"), "").unwrap();
+    daemon
+        .state_where("task 2 plan stage to leave Asked without asked copy", |s| {
+            s.find_task(&task(2))
+                .and_then(|f| f.member.plan())
+                .is_some_and(|plan| !matches!(plan.stage(), PlanStage::Asked { .. }))
+        })
+        .await;
+    daemon.stop().await.unwrap();
+
+    assert!(!has_self_answered_log(&daemon));
+}
+
+#[tokio::test]
+async fn tier_question_keeps_self_answer_markers() {
+    let mut value = serde_json::to_value(solo_state()).unwrap();
+    value["teams"][0]["tier_waits"] = serde_json::json!({"1.1": "investigator"});
+    let state: State = serde_json::from_value(value).unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.ask_tier_waits(&team_id(0)).await.unwrap();
+    let text = std::fs::read(daemon.questions_file(1, 1)).unwrap();
+    assert_ne!(text, [] as [u8; 0]);
+    assert_eq!(
+        std::fs::read(daemon.home.questions_asked_file(&task(1), nz(1))).unwrap(),
+        text
+    );
+    assert!(daemon.home.questions_checked_since_file(&task(1), nz(1)).exists());
 }

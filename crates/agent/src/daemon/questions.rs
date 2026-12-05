@@ -228,7 +228,7 @@ pub(super) fn describe(file: &QuestionsFile, problems: &[(NonZeroU32, AnswerProb
 
 /// Why a text of the questions cannot be made.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum TextError {
+pub(crate) enum TextError {
     /// A text cannot be rendered.
     #[error("cannot render a text of the questions")]
     Render(#[from] RenderQuestionsTextError),

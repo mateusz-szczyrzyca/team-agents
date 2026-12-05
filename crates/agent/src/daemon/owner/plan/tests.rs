@@ -2621,8 +2621,13 @@ async fn mismatch_across_roles_statuses_and_refused_gate_across_restart() {
     let first_after_restart = daemon.recorded(1, ".fake-args");
     assert_eq!(first_after_restart.matches("## Step 1.1 check was refused").count(), 1);
 
-    daemon.ask(answer(1, 1, &[(1, "ok")])).await.unwrap();
-    let _at_done = daemon.status_is(1, TaskStatus::Done).await;
+    daemon.ask(answer(1, 1, &[(1, "b")])).await.unwrap();
+    let _at_questions_again = daemon
+        .state_where("task 1 third run to reach questions", |s| {
+            s.find_task(&task(1))
+                .is_some_and(|f| f.member.runs().len() == 3 && f.member.status() == TaskStatus::Questions)
+        })
+        .await;
     daemon.stop().await.unwrap();
     let second_after_restart = daemon.recorded(1, ".fake-args");
     assert_eq!(second_after_restart.matches("## Step 1.1 check was refused").count(), 0);
@@ -3849,4 +3854,375 @@ async fn a_failure_without_the_lock_message_runs_once_and_logs_no_refusal() {
     assert_eq!(checked.runs, 1);
     assert_eq!(checked.refusals, Vec::<String>::new());
     assert_eq!(checked.records[0].state, JudgementState::Mismatch);
+}
+
+#[tokio::test]
+async fn answering_a_to_a_plan_question_settles_a_solo_tasks_done_without_a_new_run() {
+    use agent_core::log::LogEvent;
+    use agent_runtime::history::Reader;
+
+    let mut daemon = with_bounces(&solo_state(), 1);
+    let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    std::fs::write(
+        daemon.home.config_file(),
+        format!("{config}\n[log]\nlevel = \"debug\"\n"),
+    )
+    .unwrap();
+    let dir = daemon.scenario(1, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(dir.join(".agent/plan.md"), "1. Work\nnot a step — zażółć\n").unwrap();
+    daemon.start().await;
+
+    let asked = daemon.status_is(1, TaskStatus::Questions).await;
+    assert_eq!(asked.find_task(&task(1)).unwrap().member.runs().len(), 2);
+
+    daemon.ask(answer(1, 1, &[(1, "a")])).await.unwrap();
+    let state = daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+
+    let member = state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.runs().len(), 2);
+    assert_eq!(keeping(&state).stage(), PlanStage::Released);
+
+    let logs = Reader::open(&daemon.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
+    let decisions: Vec<_> = logs
+        .iter()
+        .filter(|row| {
+            row.event() == LogEvent::DecisionTaken
+                && row.fields().get("decision").and_then(|value| value.as_str()) == Some("plan_answer_settles_done")
+        })
+        .collect();
+    assert_eq!(decisions.len(), 1, "{decisions:?}");
+    assert!(
+        decisions[0].fields()["result"].to_string().contains("Done"),
+        "{:?}",
+        decisions[0]
+    );
+}
+
+#[tokio::test]
+async fn answering_a_to_a_plan_question_settles_a_members_done_to_waiting_without_a_new_run() {
+    use super::super::fixture::pair_state;
+
+    let mut daemon = with_bounces(&pair_state(), 1);
+    daemon.scenario(1, "sleep");
+    let dir = daemon.scenario(2, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(dir.join(".agent/plan.md"), "1. Work\nnot a step — zażółć\n").unwrap();
+    daemon.start().await;
+
+    let asked = daemon.status_is(2, TaskStatus::Questions).await;
+    assert_eq!(asked.find_task(&task(2)).unwrap().member.runs().len(), 2);
+
+    daemon.ask(answer(2, 1, &[(1, "a")])).await.unwrap();
+    let state = daemon.status_is(2, TaskStatus::Waiting).await;
+    daemon.stop().await.unwrap();
+
+    let member = state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.runs().len(), 2);
+    assert_eq!(member.plan().unwrap().stage(), PlanStage::Released);
+}
+
+#[tokio::test]
+async fn answering_b_to_a_plan_question_still_starts_a_third_run() {
+    let mut daemon = running_with_plan(&solo_state(), 1, Some("1. Work\nnot a step — zażółć\n")).await;
+
+    let asked = daemon.status_is(1, TaskStatus::Questions).await;
+    assert_eq!(asked.find_task(&task(1)).unwrap().member.runs().len(), 2);
+
+    daemon.ask(answer(1, 1, &[(1, "b")])).await.unwrap();
+    let _note = daemon.notification_with("questions-2.md").await;
+    let state = daemon.status_is(1, TaskStatus::Questions).await;
+    daemon.stop().await.unwrap();
+
+    let member = state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.runs().len(), 3);
+}
+
+/// Leaves two DONE runs and the harness's plan question awaiting a human answer, without running a CLI.
+async fn prepare_done_plan_answer(owner: &mut super::super::Owner, daemon: &Daemon, number: u32) {
+    use agent_core::state::{NewRun, RunEnd};
+    use agent_core::status::RunOutcome;
+
+    let task = task(number);
+    for index in 1..=2 {
+        owner
+            .parts
+            .state
+            .begin_run(
+                &task,
+                NewRun {
+                    id: crate::fixtures::run(index),
+                    at: at(0),
+                    session: None,
+                    rounds: Vec::new(),
+                },
+            )
+            .unwrap();
+        let (_, mut member) = owner.parts.state.find_task_mut(&task).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member
+            .end_run(
+                at(0),
+                RunEnd::Reported {
+                    outcome: RunOutcome::Done,
+                },
+            )
+            .unwrap();
+        if index == 1 {
+            member.transition(TaskStatus::Queued).unwrap();
+        }
+    }
+    let located = owner.locate(&task).unwrap();
+    assert_eq!(
+        owner
+            .write_plan_question(&task, &located, &PlanReason::Missing)
+            .await
+            .unwrap(),
+        PlanQuestion::Written
+    );
+    let (_, mut member) = owner.parts.state.find_task_mut(&task).unwrap();
+    member
+        .ask_question(Question::new(
+            n(1),
+            AbsolutePath::from_str(daemon.questions_file(number, 1).to_str().unwrap()).unwrap(),
+            at(0),
+        ))
+        .unwrap();
+    member.transition(TaskStatus::Questions).unwrap();
+}
+
+/// Answers the prepared question through the same command path as the human's CLI.
+async fn accept_done_plan(owner: &mut super::super::Owner, number: u32) {
+    let agent_core::protocol::Command::Answer(request) = answer(number, 1, &[(1, "a")]) else {
+        panic!("expected answer request");
+    };
+    owner
+        .answer_request(&agent_core::protocol::Client::Cli, request)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// A member working on item 1.1, so that its final message can request a split.
+fn plan_answer_member_state() -> State {
+    let mut team = team_of_a_member();
+    team.open_round(round_n(1), Some("1.1".parse().unwrap()), at(0))
+        .unwrap();
+    team.advance_item(
+        "1.1".parse().unwrap(),
+        agent_core::state::ItemPhase::InProgress {
+            assignee: "claude-1".parse().unwrap(),
+            branch: "agents/claude-1/task-20261111-153002-k3x9-1.1".parse().unwrap(),
+        },
+    )
+    .unwrap();
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+}
+
+#[tokio::test]
+async fn accepting_a_done_members_plan_delivers_member_finished_to_the_lead() {
+    use super::super::fixture::agentbus_binary;
+    use agent_runtime::agentbus::{BusTier, MemberState, NewMember, NewTeam};
+
+    let daemon = Daemon::new(&plan_answer_member_state(), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let members = [(1, "lead"), (2, "claude-1")]
+        .into_iter()
+        .map(|(number, name)| {
+            (
+                name.parse().unwrap(),
+                NewMember {
+                    task: task(number),
+                    branch: format!("agents/{name}/test").parse().unwrap(),
+                    worktree: AbsolutePath::from_str(daemon.home.root().to_str().unwrap()).unwrap(),
+                    tier: BusTier::Normal,
+                    state: MemberState::Active,
+                    provider: None,
+                },
+            )
+        })
+        .collect();
+    owner
+        .parts
+        .bus
+        .team_create(&NewTeam {
+            id: team_id(0),
+            repo: repo(),
+            lead: Some("lead".parse().unwrap()),
+            members,
+        })
+        .await
+        .unwrap();
+    prepare_done_plan_answer(&mut owner, &daemon, 2).await;
+    accept_done_plan(&mut owner, 2).await;
+    owner.flush_outbox().await.unwrap();
+
+    let messages = std::fs::read_to_string(daemon.home.root().join("bus/messages.jsonl")).unwrap();
+    assert!(messages.contains("member_finished"), "{messages}");
+    assert!(messages.contains("claude-1 reported DONE on item 1.1"), "{messages}");
+    assert!(messages.contains("\"to\":\"lead\""), "{messages}");
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Waiting);
+    assert_eq!(member.runs().len(), 2);
+    assert_eq!(member.plan().unwrap().stage(), PlanStage::Released);
+}
+
+#[tokio::test]
+async fn accepting_a_done_members_plan_hands_its_last_final_message_to_after_run() {
+    use crate::daemon::team::{BusJob, BusNotice};
+
+    let daemon = Daemon::new(&plan_answer_member_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    prepare_done_plan_answer(&mut owner, &daemon, 2).await;
+    std::fs::create_dir_all(daemon.home.run_dir(&task(2), &crate::fixtures::run(2))).unwrap();
+    agent_runtime::run::outcome::write_outcome(
+        &daemon.home.run_dir(&task(2), &crate::fixtures::run(2)),
+        &agent_runtime::run::outcome::RunOutcome {
+            last_context: None,
+            final_message: Some("SPLIT: 1.1\nSTATUS: DONE".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    accept_done_plan(&mut owner, 2).await;
+
+    assert!(
+        owner.outbox.iter().any(|out| matches!(&out.job,
+            BusJob::Tell { to, notice: BusNotice::SplitRequested { item, task: split_task, .. } }
+            if to.as_str() == "lead" && *item == "1.1".parse().unwrap() && split_task == &task(2)
+        )),
+        "{:?}",
+        owner.outbox
+    );
+    assert_eq!(owner.parts.state.find_task(&task(2)).unwrap().member.runs().len(), 2);
+}
+
+#[tokio::test]
+async fn accepting_a_done_solos_plan_waits_for_its_item_in_flight_without_a_third_run() {
+    let mut state = solo_state();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .open_round(round_n(1), Some("1.1".parse().unwrap()), at(0))
+        .unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .advance_item(
+            "1.1".parse().unwrap(),
+            agent_core::state::ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: "agents/claude-1/test".parse().unwrap(),
+            },
+        )
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    prepare_done_plan_answer(&mut owner, &daemon, 1).await;
+    accept_done_plan(&mut owner, 1).await;
+
+    let member = owner.parts.state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Waiting);
+    assert_eq!(member.runs().len(), 2);
+    assert_eq!(member.plan().unwrap().stage(), PlanStage::Released);
+}
+
+#[tokio::test]
+async fn accepting_a_coordinators_done_plan_starts_a_third_run() {
+    use super::super::fixture::pair_state;
+
+    let mut daemon = with_bounces(&pair_state(), 1);
+    let dir = daemon.scenario(1, "done");
+    daemon.scenario(2, "sleep");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(dir.join(".agent/plan.md"), "1. Work\nnot a step — zażółć\n").unwrap();
+    daemon.start().await;
+    let state = daemon.status_is(1, TaskStatus::Questions).await;
+    assert_eq!(state.find_task(&task(1)).unwrap().member.runs().len(), 2);
+    daemon.ask(answer(1, 1, &[(1, "a")])).await.unwrap();
+    let state = daemon
+        .state_where("coordinator's third run", |state| {
+            state.find_task(&task(1)).unwrap().member.runs().len() == 3
+        })
+        .await;
+    daemon.stop().await.unwrap();
+    assert_eq!(keeping(&state).stage(), PlanStage::Released);
+}
+
+#[tokio::test]
+async fn an_unreadable_last_final_message_warns_and_still_reports_the_settled_member() {
+    use crate::daemon::team::{BusJob, BusNotice};
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup};
+    use std::sync::Arc;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[derive(Debug)]
+    struct Reporter;
+    impl agent_runtime::history::Reporter for Reporter {
+        fn report(&self, problem: &agent_runtime::history::Problem) {
+            panic!("unexpected history failure: {problem:?}");
+        }
+    }
+
+    let daemon = Daemon::new(&plan_answer_member_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    prepare_done_plan_answer(&mut owner, &daemon, 2).await;
+    let run_dir = daemon.home.run_dir(&task(2), &crate::fixtures::run(2));
+    std::fs::create_dir_all(&run_dir).unwrap();
+    std::fs::write(run_dir.join("outcome.json"), "invalid outcome").unwrap();
+    owner
+        .last_final_message(&task(2))
+        .await
+        .expect_err("invalid outcome without history must be unreadable");
+
+    let history_path = daemon.home.root().join("plan-answer-warnings.db");
+    let started = History::start(
+        HistoryDb::open(&history_path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(Reporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Warn,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    accept_done_plan(&mut owner, 2)
+        .with_subscriber(tracing_subscriber::registry().with(layer))
+        .await;
+    started.writer.close().unwrap();
+
+    let rows = Reader::open(&history_path).unwrap().daemon_logs().unwrap();
+    let warnings: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::HistoryRecordIncomplete)
+        .collect();
+    assert_eq!(warnings.len(), 1, "{rows:?}");
+    assert_eq!(warnings[0].task(), Some(&task(2)));
+    assert!(warnings[0].fields().contains_key("error"));
+    assert!(
+        owner.outbox.iter().any(|out| matches!(&out.job,
+            BusJob::Tell { to, notice: BusNotice::MemberFinished { item: Some(item), .. } }
+            if to.as_str() == "lead" && *item == "1.1".parse().unwrap()
+        )),
+        "{:?}",
+        owner.outbox
+    );
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Waiting);
+    assert_eq!(member.runs().len(), 2);
 }

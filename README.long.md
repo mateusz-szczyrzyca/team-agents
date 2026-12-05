@@ -1626,16 +1626,15 @@ moment the agent wrote it — are taken up when that run ends with its questions
 running and says so. A run that ends `DONE` or `SLEEPING` while the questions file it was told to use is open, and was
 written or changed during that run, is taken as `QUESTIONS` (a stale open file left from before the run is not asked
 and stays untouched). Likewise, a lead woken to put the checks question has it put to you when that run ends `DONE` or
-`SLEEPING`, so any answers saved during the run are adopted too. A task that waits for answers is not stopped, paused or resumed: answer it first. Every
+`SLEEPING`, so any answers saved during the run are adopted too. Answering `a)` to a plan question settles the `DONE` the asked run reported directly — no new run starts, except for a coordinator. A task that waits for answers is not stopped, paused or resumed: answer it first. Every
 control is written to the activity log of each task it reached, with who did it, and `agent status` shows the new status.
 Before the harness writes its own question, any different file that already has its number is renamed to
 `questions-<n>.set-aside-<k>.md` in the task's directory; nothing in it is read again.
 
-Only the human answers the questions of the checks before a review. When the answers of such a file are found marked
+Only the human answers any question the harness asks (checks before a review, plan, tiers, split, last step, or publication). When the answers of such a file are found marked
 `**ANSWERED**` and a recorded step of a run of the team — an edit, a shell command or a tool call that names the file — wrote
-it after the checks asked, the answers are not taken: the task stays on the same questions, the file is put back as the
-checks asked it (from `questions-<n>.asked.md` in the task's directory; a file asked by an earlier version has no copy and is
-left as it is, and the notification says so), `questions_self_answered` is logged as a warning with the `run`, the `at` and
+it after the harness asked, the answers are not taken: the task stays on the same questions, the file is put back as the
+harness asked it (from `questions-<n>.asked.md` in the task's directory; a non-checks question asked by an earlier version has no copy and is adopted as before, while an earlier-version checks file is left as it is and the notification says so), `questions_self_answered` is logged as a warning with the `run`, the `at` and
 the `evidence`, and you are told which run wrote them. Answer in the file again or with `agent answer`, which is never
 checked. Reading the file counts as touching it, since the daemon cannot tell a read from a write in a command; a history that
 cannot be read refuses the save the same way, without a notification. The harness keeps the time of the ask in
