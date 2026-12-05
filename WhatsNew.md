@@ -21,6 +21,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Enhancements
 - [agent-web] The dashboard's tests no longer fail on a busy machine: each server keeps its own port, and the answer form's deadline is tested on a real clock.
 
+## agent 0.241.0 — 05.12.2026 — PR #613
+
+### Bug fixes
+- [agent] A merge conflict that waited for you clears when the lead resolves it itself: the pull request is merged instead of waiting for an answer that is no longer needed.
+
 ## agent 0.240.0 — 05.12.2026 — PR #612
 
 ### Bug fixes
