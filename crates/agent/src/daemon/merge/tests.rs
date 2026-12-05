@@ -1,5 +1,7 @@
 //! Where a round is, what a verdict leads to, and what waits to be delivered.
 
+mod base_gate;
+
 use std::num::NonZeroU32;
 
 use agent_core::decide::round::{
