@@ -1,4 +1,4 @@
-//! A history written before version 53 keeps its log rows and admits the event `commit_refused_foreign_merge` once
+//! A history written before version 54 keeps its log rows and admits the event `commit_refused_foreign_merge` once
 //! upgraded, at the level the event itself names.
 
 use agent_runtime::history::schema::MIGRATIONS;
@@ -38,7 +38,7 @@ fn version_52_history_keeps_logs_and_accepts_the_refused_foreign_merge_event_aft
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 53);
+    assert_eq!(version, 54);
     let inserted = connection.execute(REFUSED, []);
     assert!(
         matches!(inserted, Ok(1)),
