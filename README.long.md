@@ -375,6 +375,9 @@ agent delegates a step). The next section describes what the daemon does, by top
 for each such agent: `  codex-1 is also in the open team team-20261119-165451-kfek (task task-20261119-165451-uv0g): its
 messages there do not reach this team`.
 
+After the tasks, `agent run` prints a line for each round the team starts with; a round an agent opens after the team
+started is not listed.
+
 `agent run` fetches the configured base branch from `origin` before creating a team, task directory or
 worktree. If the local base has unpublished commits, it refuses with their count and the first commit's short ID
 and subject. Push those commits, or review and manually run `git reset --hard origin/<base>` before trying again

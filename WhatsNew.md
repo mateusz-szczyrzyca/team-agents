@@ -13,6 +13,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Bug fixes
 - [agent] Two teams started in the same second no longer clash on their IDs: the second `agent run` is no longer refused with "the new team does not fit the state".
+- [agent] agent run prints the team as it was started: a round a member opened in the meantime is no longer listed as one the team starts with.
 - [agent-runtime] The prompt and the configuration files of a run are written whole: a CLI that reads one early no longer finds it empty.
 
 ## agent 0.238.0 · agent-core 0.218.0 — 05.12.2026 — PR #608
