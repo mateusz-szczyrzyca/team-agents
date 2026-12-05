@@ -1324,7 +1324,7 @@ fn per_item_review_fix_stays_with_holder_when_integration_uses_qualified_lead() 
         let mut team = publication_team(mode, false, false);
         publication_review(&mut team);
         assert_eq!(
-            fixer(&team, "1.1".parse().unwrap()).map(|member| member.task()),
+            fixer(&team, "1.1".parse().unwrap()).map(crate::state::Member::task),
             Some(&task(if mode == PerItem { 2 } else { 1 })),
             "{mode:?}"
         );
