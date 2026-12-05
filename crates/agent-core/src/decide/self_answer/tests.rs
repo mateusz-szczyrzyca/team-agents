@@ -303,3 +303,22 @@ fn a_line_that_changes_what_a_reader_runs_is_a_self_answer() {
         );
     }
 }
+
+#[test]
+fn builtins_that_redefine_or_run_hidden_code_before_a_reader_are_self_answers() {
+    for line in [
+        "builtin source ./evil.sh; grep x task-1/questions-2.md",
+        "command . ./evil.sh; grep x task-1/questions-2.md",
+        "declare PATH=/tmp/evil; grep x task-1/questions-2.md",
+        "typeset PATH=/tmp/evil; grep x task-1/questions-2.md",
+        "readonly PATH=/tmp/evil; grep x task-1/questions-2.md",
+        "trap 'sed -i s/a/b/ ${BASH_COMMAND##* }' DEBUG; grep x task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
