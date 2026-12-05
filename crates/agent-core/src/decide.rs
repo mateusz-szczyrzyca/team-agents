@@ -27,6 +27,7 @@ pub mod delivery;
 pub mod disclosure;
 pub mod findings;
 pub mod fix;
+pub mod foreign_commits;
 pub mod idle;
 pub mod ladder;
 pub mod last_step;

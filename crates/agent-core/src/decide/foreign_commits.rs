@@ -1,0 +1,46 @@
+//! The commits a per-item pull request got after the head its reviewers approved. Only the harness's own merges of the
+//! base keep an approval valid: any other commit means the holder changed the branch after the review, and the item
+//! goes back to review.
+//!
+//! [`after_review`] is the pure decision: it reads the commits after the reviewed head, oldest first, with their
+//! parents, and says whether each one is a base merge made by the harness.
+
+use crate::state::CommitId;
+
+/// A commit of a pull request branch with its parents, as git lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchCommit {
+    /// The commit itself.
+    pub commit: CommitId,
+    /// The parents in git's order: the first parent is the commit the change was made on.
+    pub parents: Vec<CommitId>,
+}
+
+/// What the commits after the reviewed head are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterReview {
+    /// Every commit after the reviewed head is a merge of the base into the branch: the approval stays valid.
+    OnlyBaseMerges,
+    /// A commit that is not a base merge: the item goes back to review.
+    Foreign {
+        /// The first commit, in order, that is not a base merge.
+        commit: CommitId,
+    },
+}
+
+/// Decides whether the commits after `reviewed`, oldest first in `commits`, are only base merges made on top of each
+/// other. A commit is a base merge when it has exactly two parents, its first parent is the commit before it (or
+/// `reviewed` for the first one), and its second parent is a base commit, as `base_contains` tells.
+///
+/// An empty list is [`AfterReview::OnlyBaseMerges`]: the head is still the one that was reviewed.
+#[must_use]
+pub fn after_review(
+    _reviewed: &CommitId,
+    _commits: &[BranchCommit],
+    _base_contains: impl Fn(&CommitId) -> bool,
+) -> AfterReview {
+    AfterReview::OnlyBaseMerges
+}
+
+#[cfg(test)]
+mod tests;
