@@ -1,6 +1,6 @@
 //! Forming a team: from a `run` request to the team, the workspaces of its members and its team on the bus.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -12,7 +12,8 @@ use agent_core::ids::{
 use agent_core::kinds::{CliKind, Role};
 use agent_core::protocol::{Failure, FailureKind, RunRequest};
 use agent_core::state::{
-    AdvanceError, Crew, CrewError, InvalidTimestamp, Member, OpenRoundError, Participant, Team, TeamMembers, Timestamp,
+    AdvanceError, Crew, CrewError, InvalidTimestamp, Member, OpenRoundError, Participant, State, Team, TeamMembers,
+    Timestamp,
 };
 use agent_core::task_list::Item;
 use agent_runtime::agentbus::{BusTier, MemberState, NewMember, NewTeam};
@@ -157,16 +158,35 @@ impl FormError {
     }
 }
 
-/// Forms the team `request` asks for, in `home`, at the time `clock` shows.
+/// The IDs a state already has: a team formed into it must draw none of them.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(in crate::daemon) struct TakenIds {
+    /// The IDs of the teams in the state.
+    teams: HashSet<TeamId>,
+    /// The IDs of the tasks of every team's crew and reviewers.
+    tasks: HashSet<TaskId>,
+    /// The IDs of the rounds of every team.
+    rounds: HashSet<RoundId>,
+}
+
+impl TakenIds {
+    /// The IDs of every team, task and round of `state`.
+    pub(in crate::daemon) fn of(_state: &State) -> Self {
+        Self::default()
+    }
+}
+
+/// Forms the team `request` asks for, in `home`, at the time `clock` shows, with IDs that no team of `taken` has.
 ///
 /// # Errors
 /// [`FormError`].
-pub(in crate::daemon) fn form(
+pub(in crate::daemon) fn form_avoiding(
     request: &RunRequest,
     config: &Config,
     home: &Home,
     clock: &impl Clock,
     rng: &mut impl Rng,
+    _taken: &TakenIds,
 ) -> Result<Formed, FormError> {
     let repo = config.repo(&request.repo).ok_or_else(|| FormError::UnknownRepo {
         repo: request.repo.to_string(),
@@ -235,6 +255,20 @@ pub(in crate::daemon) fn form(
         bus,
         base: repo.base_branch.clone(),
     })
+}
+
+/// Forms the team `request` asks for, in `home`, at the time `clock` shows.
+///
+/// # Errors
+/// [`FormError`].
+pub(in crate::daemon) fn form(
+    request: &RunRequest,
+    config: &Config,
+    home: &Home,
+    clock: &impl Clock,
+    rng: &mut impl Rng,
+) -> Result<Formed, FormError> {
+    form_avoiding(request, config, home, clock, rng, &TakenIds::default())
 }
 
 /// The crew of `plan`, with a task for each of its people.

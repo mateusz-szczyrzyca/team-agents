@@ -414,3 +414,30 @@ fn a_team_whose_tasks_cannot_get_ids_of_their_own_is_not_formed() {
 
     assert!(matches!(found, Err(FormError::IdCollision)), "{found:?}");
 }
+
+/// Every ID of `team`: its own, its tasks' and its rounds', as text.
+fn ids_of(team: &Team) -> Vec<String> {
+    let mut ids = vec![team.id().to_string()];
+    ids.extend(team.crew().roster().into_iter().map(|(_, member)| member.task().to_string()));
+    ids.extend(team.rounds().iter().map(|round| round.id().to_string()));
+    ids
+}
+
+#[test]
+fn a_team_formed_in_the_same_second_with_the_same_draws_shares_no_id_with_the_team_taken() {
+    let request = request(&["claude-1"], PLAIN);
+    let first = formed(&request).unwrap();
+    let mut state = State::new();
+    state.insert_team(first.team.clone()).unwrap();
+    let taken = TakenIds::of(&state);
+    let mut rng = Xoshiro256PlusPlus::seed_from_u64(11);
+
+    let second = form_avoiding(&request, &config(), &home(), &clock(), &mut rng, &taken).unwrap();
+
+    let first_ids = ids_of(&first.team);
+    let shared: Vec<String> = ids_of(&second.team)
+        .into_iter()
+        .filter(|id| first_ids.contains(id))
+        .collect();
+    assert_eq!(shared, Vec::<String>::new());
+}
