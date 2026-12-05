@@ -135,17 +135,16 @@ async fn the_split_refusals_survive_a_restart() {
 async fn the_head_moved_retries_survive_a_restart() {
     let mut rig = solo("work,sleep").await;
     rig.github.answer_merges(MergeAnswer::HeadMovedTimes(5));
-    rig.start().await;
-    let (team, _) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let merge_path = format!("/repos/{SLUG}/pulls/1/merge");
     let pull_path = format!("/repos/{SLUG}/pulls/1");
+    // The fake starts failing the reads of the pull request itself once two merges were seen: a poll of the test
+    // could come after the daemon had made its next read and a third merge.
+    rig.github
+        .fail_calls_after(("PUT", &merge_path, 2), ("GET", &pull_path, 503));
+    rig.start().await;
+    let (team, _) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     rig.wait_for("two head-moved refusals", || {
-        if rig.github.calls("PUT", &merge_path).len() == 2 {
-            rig.github.fail_calls_to("GET", &pull_path, 503);
-            true
-        } else {
-            false
-        }
+        rig.github.calls("PUT", &merge_path).len() == 2
     })
     .await;
     rig.stop().await.unwrap();
