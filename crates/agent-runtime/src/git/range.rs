@@ -6,7 +6,7 @@
 //! commits and the added lines are read as text with the bytes that are not UTF-8 replaced: only ASCII words and
 //! markers are looked for in them.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use agent_core::decide::checks::versions::{MANIFEST, package_version};
 use agent_core::decide::checks::{
@@ -150,33 +150,28 @@ pub struct CommitMessage {
 impl Git {
     /// The commits of `checked` that belong to another item, and its merges of anything but `base`.
     ///
+    /// A commit of `base..tip` that is also in the whole `base..other` range of one of `others` is foreign, except:
+    /// - a commit the branch's own pull request carries already (`checked.published`): it was checked when it was
+    ///   published and is this item's own work;
+    /// - every commit shared with an item still in work whose branch holds the whole tip: that item was built on this
+    ///   one, or points at the same commit and comes later, so the commits are this item's. A published item never
+    ///   gives way: what its pull request carries is its own.
+    ///
+    /// A merge commit of `base..tip` with a parent other than the first that is not an ancestor of `base` is foreign.
+    ///
     /// # Errors
-    /// As [`Git::foreign_commits`].
+    /// [`GitError::TooManyCommits`] when `base..tip`, `base..<published>` or any `base..other` has more than
+    /// [`GitLimits::max_commits`](super::GitLimits) commits; [`GitError::Failed`] when git refuses;
+    /// [`GitError::Run`], [`GitError::OutputTooLong`], [`GitError::NotACommit`], [`GitError::NotUtf8`] and
+    /// [`GitError::Unexpected`].
     pub async fn foreign_commits_of(
         &self,
         base: &Revision,
         checked: &CheckedTip,
         others: &[OtherItem],
     ) -> Result<Foreign, GitError> {
-        let branches: Vec<BranchName> = others.iter().map(|other| other.branch.clone()).collect();
-        self.foreign_commits(base, checked.tip.clone(), &branches).await
-    }
-
-    /// Commits in `base..tip` that also belong to `base..other` for one of `others`, and merge commits in `base..tip`
-    /// with a parent other than the first that is not an ancestor of `base`.
-    ///
-    /// # Errors
-    /// [`GitError::TooManyCommits`] when `base..tip` or any `base..other` has more than
-    /// [`GitLimits::max_commits`](super::GitLimits) commits; [`GitError::Failed`] when git refuses;
-    /// [`GitError::Run`], [`GitError::OutputTooLong`], [`GitError::NotACommit`], [`GitError::NotUtf8`] and
-    /// [`GitError::Unexpected`].
-    pub async fn foreign_commits(
-        &self,
-        base: &Revision,
-        tip: CommitId,
-        others: &[BranchName],
-    ) -> Result<Foreign, GitError> {
         let operation = GitOperation::Log;
+        let tip = &checked.tip;
         let range = format!("{base}..{tip}");
         let one_more = self.limits.max_commits.saturating_add(1).to_string();
         let captured = self
@@ -218,42 +213,36 @@ impl Git {
             }
         }
 
+        let own: HashSet<CommitId> = match &checked.published {
+            Some(published) => self.commits_after(base, published).await?.into_iter().collect(),
+            None => HashSet::new(),
+        };
         let by_id: HashMap<&CommitId, (usize, &str)> = commits
             .iter()
             .enumerate()
+            .filter(|(_, commit)| !own.contains(&commit.id))
             .map(|(order, commit)| (&commit.id, (order, commit.subject.as_str())))
             .collect();
         let mut found: BTreeMap<usize, ForeignCommit> = BTreeMap::new();
         for other in others {
-            let Some(other_tip) = self.branch_tip(other).await? else {
+            let Some(other_tip) = self.branch_tip(&other.branch).await? else {
                 continue;
             };
-            let other_range = format!("{base}..{other_tip}");
-            let other_captured = self
-                .run_ok(
-                    operation,
-                    Reach::Local,
-                    &[
-                        arg("rev-list"),
-                        arg("--first-parent"),
-                        arg("--max-count"),
-                        arg(&one_more),
-                        arg(&other_range),
-                        arg("--"),
-                    ],
-                )
-                .await?;
-            let other_ids = parse_rev_list(operation, whole(operation, &other_captured.stdout, self.limits)?)?;
-            if other_ids.len() > self.limits.max_commits {
-                return Err(GitError::TooManyCommits {
-                    limit: self.limits.max_commits,
-                });
+            let built_on_this = match other.stage {
+                OtherStage::InWork => {
+                    self.is_ancestor(&Revision::Commit(tip.clone()), &Revision::Commit(other_tip.clone()))
+                        .await?
+                }
+                OtherStage::Published => false,
+            };
+            if built_on_this {
+                continue;
             }
-            for id in other_ids {
+            for id in self.commits_after(base, &other_tip).await? {
                 if let Some(&(order, subject)) = by_id.get(&id) {
                     found.entry(order).or_insert_with(|| ForeignCommit {
                         commit: id,
-                        branch: other.clone(),
+                        branch: other.branch.clone(),
                         subject: subject.to_owned(),
                     });
                 }
@@ -264,6 +253,61 @@ impl Git {
             from_items: found.into_values().collect(),
             merges,
         })
+    }
+
+    /// Commits in `base..tip` that belong to another item, and merge commits in `base..tip` with a parent other than
+    /// the first that is not an ancestor of `base`: [`Git::foreign_commits_of`] for a branch not published yet,
+    /// against `others` that are all still in work.
+    ///
+    /// # Errors
+    /// As [`Git::foreign_commits_of`].
+    pub async fn foreign_commits(
+        &self,
+        base: &Revision,
+        tip: CommitId,
+        others: &[BranchName],
+    ) -> Result<Foreign, GitError> {
+        let others: Vec<OtherItem> = others
+            .iter()
+            .map(|branch| OtherItem {
+                branch: branch.clone(),
+                stage: OtherStage::InWork,
+            })
+            .collect();
+        self.foreign_commits_of(base, &CheckedTip { tip, published: None }, &others)
+            .await
+    }
+
+    /// Every commit of `base..tip`, in no particular order: the whole range, through every parent of a merge.
+    ///
+    /// # Errors
+    /// [`GitError::TooManyCommits`] when the range has more than [`GitLimits::max_commits`](super::GitLimits) commits;
+    /// [`GitError::Failed`], [`GitError::Run`], [`GitError::OutputTooLong`], [`GitError::NotACommit`],
+    /// [`GitError::NotUtf8`] and [`GitError::Unexpected`].
+    async fn commits_after(&self, base: &Revision, tip: &CommitId) -> Result<Vec<CommitId>, GitError> {
+        let operation = GitOperation::Log;
+        let range = format!("{base}..{tip}");
+        let one_more = self.limits.max_commits.saturating_add(1).to_string();
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[
+                    arg("rev-list"),
+                    arg("--max-count"),
+                    arg(&one_more),
+                    arg(&range),
+                    arg("--"),
+                ],
+            )
+            .await?;
+        let ids = parse_rev_list(operation, whole(operation, &captured.stdout, self.limits)?)?;
+        if ids.len() > self.limits.max_commits {
+            return Err(GitError::TooManyCommits {
+                limit: self.limits.max_commits,
+            });
+        }
+        Ok(ids)
     }
 
     /// The commits after `base` up to `head`, oldest first, each with its whole message and none of the files it changed:
