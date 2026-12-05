@@ -2,8 +2,11 @@
 
 You ended your turn with `STATUS: DONE`. The harness could not publish your branch `{{branch}}`: {{reason}}
 
-A commit you pushed earlier was rewritten — its message changed but its tree (the files it holds) stayed the same. The harness re-grafted the commits after it onto what was pushed, so your work is published.
+A commit that the harness had already pushed to `origin` was rewritten, and its files changed, so the harness cannot put your later commits back on top of the pushed branch by itself. Do it yourself, in your worktree (do not switch your worktree to another branch):
 
-However, if a pushed commit's tree changed (the files are different), the harness cannot publish your work automatically. Check whether the rewrite was intentional. If it was, say so in your questions file and wait for the human. If it was not, fix your branch so that every commit that was pushed stays as it was — do not rewrite commits that were already pushed — then commit any new work on top and end with `STATUS: DONE`.
+1. `git fetch origin {{branch}}` brings the pushed head of the branch.
+2. Put the commits you made after the pushed commit on top of `origin/{{branch}}`: `git rebase --onto origin/{{branch}} <the commit your branch was based on> {{branch}}`, or cherry-pick those commits one by one onto `origin/{{branch}}`. A commit that was pushed must stay as origin has it.
+3. Never force-push, and never rewrite a commit that was pushed.
+4. Check with `agent gate` that the gate passes and end your turn with `STATUS: DONE`. If you cannot make it pass, say why and ask with `STATUS: QUESTIONS`.
 
 Do not push, and do not open or update the pull request: the harness does both when the gate has passed.
