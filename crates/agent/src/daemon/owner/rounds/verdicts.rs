@@ -688,10 +688,19 @@ impl Owner {
             return Ok(None);
         };
         let name: AgentName = member.agent().name().parse()?;
+        if team.publication() == agent_core::config::PublicationMode::PerItem {
+            log_decision(
+                "after_verdict",
+                &format!("item={id}, pr={}", pr.number),
+                &format!(
+                    "fixer={name}, branch={}; per-item: fixes stay with the holder",
+                    pr.branch
+                ),
+            );
+            return Ok(Some((name, pr.branch.clone())));
+        }
         let roster = team.crew().roster();
-        if team.publication() == agent_core::config::PublicationMode::PerItem
-            || roster.first().is_some_and(|(_, lead)| lead.task() == member.task())
-        {
+        if roster.first().is_some_and(|(_, lead)| lead.task() == member.task()) {
             return Ok(Some((name, pr.branch.clone())));
         }
         let suffix = team

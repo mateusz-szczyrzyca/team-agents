@@ -100,19 +100,29 @@ pub(in crate::daemon) fn assignable_with_candidates(
         .map(|(_, member)| Ok((agent_name(member.agent())?, member.task())))
         .collect::<Result<Vec<_>, InvalidName>>()?;
     let available: Vec<AgentName> = takers.iter().map(|(name, _)| name.clone()).collect();
-    let decided = dispatch_refusing(team, mode, configured_replacements, outside, refused).assigned;
-    if !decided.is_empty() {
+    let dispatch = dispatch_refusing(team, mode, configured_replacements, outside, refused);
+    let decided = dispatch.assigned;
+    let per_item = team.publication() == agent_core::config::PublicationMode::PerItem;
+    if !decided.is_empty() || per_item {
         let span = tracing::error_span!("team", team = %team.id());
         let _entered = span.enter();
         let formatted: Vec<String> = decided
             .iter()
             .map(|(item, agent)| format!("{item} -> {}", agent.name()))
             .collect();
-        agent_runtime::history::log_decision(
-            "assignable",
-            &format!("team={}, available={available:?}", team.id()),
-            &formatted,
-        );
+        let input = format!("team={}, available={available:?}", team.id());
+        if per_item {
+            agent_runtime::history::log_decision(
+                "assignable",
+                &input,
+                &format!(
+                    "assigned={formatted:?}, waiting={:?}; per-item: open items retain their holders; per-item: successors wait for merge",
+                    dispatch.waiting
+                ),
+            );
+        } else {
+            agent_runtime::history::log_decision("assignable", &input, &formatted);
+        }
         log_split_assignments(team, &decided, mode);
     }
     decided

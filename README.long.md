@@ -1853,9 +1853,13 @@ team is created, and the team keeps its mode in `state.json`; a team created bef
 unchanged. In the per-item mode a team of several members publishes each finished item from its holder's own branch,
 by its holder's task and with its holder's gate, whether or not the coordinator is still working; a fix goes to the same
 pull request, and a pull request never takes another item. A pull request whose branch no task of the team has out is
-left alone with a warning. A solo task is published as before. The per-item mode is not complete yet: its dispatch,
-prompts, checks of the item branch, merge and versions come in later changes, so do not set the key before the version
-that completes it says so.
+left alone with a warning. A solo task is published as before. A member or coordinator that holds an item in progress,
+in review, being fixed or approved takes no other item until its pull request merges or closes. Review fixes go to
+that holder on the existing pull request branch, including after an agent handover on the same task. The next item
+of a feature waits for its predecessor to be done, also under `--no-merge`: approving 1.1 does not start 1.2 before
+1.1 merges. The `assignable` and `after_verdict` debug decisions explain these choices with a `per-item` reason.
+The per-item mode is not complete yet: its prompts, checks of the item branch, merge and versions come in later
+changes, so do not set the key before the version that completes it says so.
 
 Before publishing a lead's completed work, the harness fetches the configured base from `origin` and
 compares the item's tip with `origin/<base>`. A branch already contained in that remote base is sent back
