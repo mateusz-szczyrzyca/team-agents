@@ -303,3 +303,50 @@ fn per_item_merge_queue_event_has_stable_name_and_info_severity() {
     assert_eq!(LogEvent::MergeQueueNext.as_str(), "merge_queue_next");
     assert_eq!(LogEvent::MergeQueueNext.level(), LogLevel::Info);
 }
+
+/// The queue's choice is logged when it changes, not at every look: a pull request that waits for its gate or its
+/// review would otherwise add a record to the history at every tick.
+#[tokio::test]
+async fn per_item_merge_queue_logs_a_repository_s_choice_once_while_it_does_not_change() {
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let (rig, _teams) = approved_pair(true, false).await;
+    let mut stepped = stepped(&rig).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let started = agent_runtime::history::History::start(
+        agent_runtime::history::HistoryDb::open(&path, agent_core::history::MaxTextBytes::default()).unwrap(),
+        agent_runtime::history::Setup {
+            reporter: Arc::new(agent_runtime::history::TracingReporter),
+            capacity: agent_runtime::history::DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = agent_runtime::history::HistoryLayer::new(
+        agent_core::log::LogLevel::Info,
+        stepped.owner.parts.clock.clone(),
+        agent_core::config::Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    async {
+        stepped.owner.refresh_merge_queue();
+        stepped.owner.refresh_merge_queue();
+    }
+    .with_subscriber(dispatch)
+    .await;
+    started.writer.close().unwrap();
+
+    let logs = agent_runtime::history::Reader::open(&path)
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
+    let chosen = logs
+        .iter()
+        .filter(|entry| entry.event() == agent_core::log::LogEvent::MergeQueueNext)
+        .count();
+    assert_eq!(chosen, 1, "{logs:?}");
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}

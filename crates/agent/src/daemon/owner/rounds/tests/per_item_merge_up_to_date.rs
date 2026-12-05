@@ -959,3 +959,422 @@ async fn per_item_base_update_is_refused_when_the_branch_carries_a_commit_of_ano
     drop(stepped.owner);
     crate::daemon::history::close(stepped.writer).await;
 }
+
+/// The gate service the daemon runs, started beside a stepped owner: without it a look cannot gate a merged head.
+struct GateService {
+    /// Stops the service.
+    shutdown: CancellationToken,
+    /// The service's task.
+    service: tokio::task::JoinHandle<()>,
+    /// The history the service writes to, closed at the end.
+    started: agent_runtime::history::Started,
+    /// Keeps the history's directory alive.
+    _dir: tempfile::TempDir,
+    /// Keeps the gate's events open.
+    _kept: broadcast::Receiver<agent_core::protocol::Event>,
+}
+
+impl GateService {
+    /// Starts the service for `owner`, which learns where to queue its gates.
+    fn start(owner: Owner) -> (Owner, Self) {
+        let (gates, jobs) = crate::daemon::gate::GateQueue::new();
+        let owner = owner.with_gate(gates);
+        let dir = tempfile::tempdir().unwrap();
+        let started = History::start(
+            HistoryDb::open(&dir.path().join("history.db"), MaxTextBytes::default()).unwrap(),
+            Setup {
+                reporter: Arc::new(TracingReporter),
+                capacity: DEFAULT_QUEUE,
+            },
+        )
+        .unwrap();
+        let (events, kept) = broadcast::channel(64);
+        let shutdown = CancellationToken::new();
+        let parts = crate::daemon::gate::GateParts {
+            store: Arc::clone(&owner.parts.store),
+            clock: owner.parts.clock.clone(),
+            events,
+            agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
+            agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
+            stop_grace: Duration::from_secs(5),
+        };
+        let build = *owner.parts.settings.config.build();
+        let service = tokio::spawn(crate::daemon::gate::run_configured(
+            jobs,
+            parts,
+            started.history.clone(),
+            build,
+            shutdown.clone(),
+        ));
+        (
+            owner,
+            Self {
+                shutdown,
+                service,
+                started,
+                _dir: dir,
+                _kept: kept,
+            },
+        )
+    }
+
+    /// Stops the service and closes its history.
+    async fn stop(self) {
+        self.shutdown.cancel();
+        self.service.await.unwrap();
+        self.started.writer.close().unwrap();
+    }
+}
+
+/// Polls until the gate of `head` that the harness started for `task` has ended, then lets the next look read it.
+async fn gate_ended(owner: &mut Owner, task: &agent_core::ids::TaskId, head: &str) {
+    let head: agent_core::state::CommitId = head.parse().unwrap();
+    for _ in 0..GATE_POLLS {
+        if matches!(
+            owner.own_gate_state(task, &head),
+            crate::daemon::owner::rounds::publish::Own::Ran { .. }
+        ) {
+            break;
+        }
+        tokio::time::sleep(GATE_POLL_PAUSE).await;
+    }
+    // The fixed test clock has not moved: the look after the poll interval is the next one for the pull request.
+    owner.watch.polled.clear();
+}
+
+/// The queue's pull request of the first team, its publisher and the publisher's worktree.
+fn queue_head(
+    rig: &Rig,
+    owner: &mut Owner,
+    team: &agent_core::ids::TeamId,
+) -> (
+    agent_core::state::PullRequest,
+    crate::daemon::owner::rounds::Lead,
+    std::path::PathBuf,
+) {
+    owner.refresh_merge_queue();
+    let number = *owner.watch.merge_queue.values().next().unwrap();
+    let pr = owner
+        .approved_pull_requests(team)
+        .into_iter()
+        .find(|(pr, _)| pr.number == number)
+        .unwrap()
+        .0;
+    let publisher = owner.pr_publisher(team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    (pr, publisher, tree)
+}
+
+/// Advances `main` of the fixture's repository by a commit that writes `file`.
+fn advance_main(rig: &Rig, file: &str, content: &str) -> String {
+    std::fs::write(rig.repo.join(file), content).unwrap();
+    super::rig::git(&rig.repo, &["add", file]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Advance main after approval"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+    super::rig::git(&rig.repo, &["rev-parse", "HEAD"])
+}
+
+/// The `sha` of every request that asked GitHub to merge a pull request, in the order they came.
+fn merged_shas(rig: &Rig) -> Vec<String> {
+    rig.github
+        .requests()
+        .iter()
+        .filter(|request| request.method == "PUT" && request.target.ends_with("/merge"))
+        .map(|request| {
+            let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+            body["sha"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+/// The prompt the autopilot adds to the next run of `task`.
+async fn run_addition(owner: &Owner, task: &agent_core::ids::TaskId, working: &Path) -> String {
+    let pulls = owner.pulls.clone().unwrap();
+    let ctx = crate::daemon::owner::start::Context {
+        state: &owner.parts.state,
+        settings: &owner.parts.settings,
+        texts: &owner.parts.texts,
+        team_texts: &owner.parts.team_texts,
+        question_texts: &owner.parts.question_texts,
+        rules: &owner.parts.rules,
+        home: owner.parts.store.home(),
+        clock: &owner.parts.clock,
+        why: owner.reasons.get(task),
+        autopilot: Some(&pulls.texts),
+        checks: Some(&pulls.checks),
+    };
+    let found = owner.parts.state.find_task(task).unwrap();
+    match crate::daemon::owner::rounds::prompts::sections_for(&ctx, &pulls.texts, &found, working, ctx.why)
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        crate::daemon::owner::rounds::prompts::Addition::Append(text)
+        | crate::daemon::owner::rounds::prompts::Addition::Replace(text) => text,
+    }
+}
+
+/// The base merge is pushed, gated, and GitHub is asked to merge the commit the gate passed, not whatever head it has.
+#[tokio::test]
+async fn per_item_merge_asks_github_for_exactly_the_gated_merge_commit() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (mut owner, gate) = GateService::start(owner);
+    let (pr, publisher, tree) = queue_head(&rig, &mut owner, &teams[0]);
+    let old_head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    // The files the fake CLIs leave untracked would make the gate run on a tree that is not clean.
+    super::rig::git(&tree, &["clean", "-fdq"]);
+    let base = advance_main(&rig, "new-base.txt", "base advanced\n");
+
+    merge_look(&mut owner, &teams).await.unwrap();
+    let merged = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    gate_ended(&mut owner, &publisher.task, &merged).await;
+    merge_look(&mut owner, &teams).await.unwrap();
+
+    assert_eq!(
+        super::rig::git(&tree, &["show", "-s", "--format=%P", &merged]),
+        format!("{old_head} {base}")
+    );
+    assert_eq!(merged_shas(&rig), vec![merged.clone()]);
+    assert_eq!(super::rig::git(&rig.origin, &["rev-parse", pr.branch.as_str()]), merged);
+    gate.stop().await;
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
+
+/// A head that already holds the base and was gated is merged in the look that finds it, and no commit is added.
+#[tokio::test]
+async fn per_item_merge_of_an_up_to_date_gated_head_adds_no_commit() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        mut owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (pr, _publisher, tree) = queue_head(&rig, &mut owner, &teams[0]);
+    let head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+
+    merge_look(&mut owner, &teams).await.unwrap();
+
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(merged_shas(&rig), vec![head]);
+    assert_eq!(
+        rig.github
+            .pulls()
+            .iter()
+            .filter(|found| found.merged)
+            .map(|found| found.number)
+            .collect::<Vec<_>>(),
+        vec![pr.number.get().get()]
+    );
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
+
+/// An integration team's approved pull request is merged as before: the harness does not merge the base into it.
+#[tokio::test]
+async fn integration_pull_request_is_merged_without_a_base_merge_when_main_moved() {
+    let (rig, teams) = approved_pair(false, false).await;
+    let Stepped {
+        mut owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    owner.refresh_merge_queue();
+    let (pr, items) = owner.approved_pull_requests(&teams[0]).remove(0);
+    let publisher = owner.pr_publisher(&teams[0], &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    let head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    assert!(!items.is_empty());
+    advance_main(&rig, "new-base.txt", "base advanced\n");
+
+    merge_look(&mut owner, &teams).await.unwrap();
+
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), head);
+    assert!(!merged_shas(&rig).is_empty(), "the pull request is merged as before");
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
+
+/// A holder that still runs has no merge committed under it: the look waits.
+#[tokio::test]
+async fn per_item_base_is_not_merged_while_the_holder_runs() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        mut owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (_pr, publisher, tree) = queue_head(&rig, &mut owner, &teams[0]);
+    let head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    for status in [
+        agent_core::status::TaskStatus::Queued,
+        agent_core::status::TaskStatus::Running,
+    ] {
+        owner
+            .move_to(&publisher.task, &teams[0], status, &mut Vec::new())
+            .unwrap();
+    }
+    advance_main(&rig, "new-base.txt", "base advanced\n");
+
+    merge_look(&mut owner, &teams).await.unwrap();
+
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), head);
+    assert!(merged_shas(&rig).is_empty());
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
+
+/// A holder whose tree has an uncommitted change to a tracked file has no merge committed over it: the look waits.
+#[tokio::test]
+async fn per_item_base_is_not_merged_over_uncommitted_work_of_the_holder() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        mut owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (_pr, _publisher, tree) = queue_head(&rig, &mut owner, &teams[0]);
+    let head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    std::fs::write(tree.join("a.txt"), "uncommitted work\n").unwrap();
+    super::rig::git(&tree, &["add", "a.txt"]);
+    advance_main(&rig, "new-base.txt", "base advanced\n");
+
+    merge_look(&mut owner, &teams).await.unwrap();
+
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), head);
+    assert!(merged_shas(&rig).is_empty());
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
+
+/// A base that does not merge cleanly leaves no commit and a clean tree on the branch, and the holder, not the lead of
+/// the team, is sent to merge it.
+#[tokio::test]
+async fn per_item_base_conflict_is_given_to_the_holder_and_leaves_the_tree_clean() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        mut owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (pr, publisher, tree) = queue_head(&rig, &mut owner, &teams[0]);
+    let head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    // The queue's pull request adds a file: main adds the same file with other content.
+    let added = super::rig::git(&tree, &["diff", "--name-only", "origin/main", "HEAD"]);
+    let added = added.lines().next().unwrap().to_owned();
+    advance_main(&rig, &added, "main wrote it differently\n");
+
+    merge_look(&mut owner, &teams).await.unwrap();
+
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        super::rig::git(&tree, &["status", "--porcelain", "--untracked-files=no"]),
+        ""
+    );
+    assert!(merged_shas(&rig).is_empty());
+    let team = owner.parts.state.team(&teams[0]).unwrap();
+    assert!(
+        team.items()
+            .iter()
+            .filter(|item| matches!(item.phase(), ItemPhase::Approved { pr: found, .. } if found.number == pr.number))
+            .all(|item| item.merge_conflict().is_some()),
+        "the conflict is recorded on the items of the pull request"
+    );
+    assert_eq!(
+        owner.reasons.get(&publisher.task),
+        Some(&crate::daemon::owner::Why::MergeConflict)
+    );
+    let text = run_addition(&owner, &publisher.task, &tree).await;
+    assert!(text.contains(&format!("#{}", pr.number)), "{text}");
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
+
+/// A base merge that could not be pushed is not merged on GitHub as if it had been: GitHub is asked to merge only a head
+/// that holds the base and was gated, so the look publishes the gated commit first and merges nothing when it cannot.
+#[tokio::test]
+async fn per_item_merge_does_not_ask_github_for_a_head_that_lacks_the_unpushed_base_merge() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (mut owner, gate) = GateService::start(owner);
+    let (_pr, publisher, tree) = queue_head(&rig, &mut owner, &teams[0]);
+    let old_head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    super::rig::git(&tree, &["clean", "-fdq"]);
+    advance_main(&rig, "new-base.txt", "base advanced\n");
+    // From now on origin refuses every push: the base merge stays in the worktree only.
+    let hook = rig.origin.join("hooks/pre-receive");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    merge_look(&mut owner, &teams).await.unwrap();
+    owner.watch.polled.clear();
+    merge_look(&mut owner, &teams).await.unwrap();
+    let merged = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    gate_ended(&mut owner, &publisher.task, &merged).await;
+    merge_look(&mut owner, &teams).await.unwrap();
+
+    assert_ne!(merged, old_head, "the base was merged in the worktree");
+    assert!(
+        merged_shas(&rig).is_empty(),
+        "GitHub was asked to merge a head that lacks the base merge: {:?}",
+        merged_shas(&rig)
+    );
+    gate.stop().await;
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
+
+/// The holder of an item whose gate failed after the base merge is told so, with the gate's summary and log, not the
+/// text of a review fix pass.
+#[tokio::test]
+async fn per_item_base_gate_failure_tells_the_holder_what_failed() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (mut owner, gate) = GateService::start(owner);
+    let (pr, publisher, tree) = queue_head(&rig, &mut owner, &teams[0]);
+    super::rig::git(&tree, &["clean", "-fdq"]);
+    advance_main(&rig, "gate-fails", "the merged head fails its gate\n");
+
+    merge_look(&mut owner, &teams).await.unwrap();
+    let merged = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    gate_ended(&mut owner, &publisher.task, &merged).await;
+    merge_look(&mut owner, &teams).await.unwrap();
+
+    let text = run_addition(&owner, &publisher.task, &tree).await;
+    assert!(
+        text.contains(&format!(
+            "Your approved PR #{} fails the gate after `main` was merged into it",
+            pr.number
+        )),
+        "{text}"
+    );
+    assert!(text.contains("failed (exit"), "the gate's outcome is told: {text}");
+    assert!(
+        text.contains("its whole output is in"),
+        "the gate's log is named: {text}"
+    );
+    gate.stop().await;
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
