@@ -6,7 +6,7 @@ use agent_core::decide::publish::{GateHold, GateStep, HarnessGate, Waiting, gate
 use agent_core::decide::round::{RoundEvent, RoundPolicy, RoundState, Stage};
 use agent_core::decide::wait::Obligation;
 use agent_core::history::{CheckpointCause, HistoryEvent};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU32;
 
 use crate::daemon::pr::description::RequestWithSummary;
@@ -19,7 +19,7 @@ use agent_core::repo_path::PathPatterns;
 use agent_core::state::{CommitId, Completion, GateRecord, ItemPhase, PullRequest, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{DelegationStatus, TaskRequest};
-use agent_runtime::git::{Foreign, Git, GitError, Revision};
+use agent_runtime::git::{CheckedTip, Foreign, Git, GitError, OtherItem, OtherStage, Revision};
 use agent_runtime::github::{NewPullRequest, PullRequestUpdate, PullState, Readiness, RemotePullRequest, RepoSlug};
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
@@ -1283,7 +1283,10 @@ impl Owner {
                 Attempt::Nothing
             });
         }
-        if let Some(foreign) = self.check_per_item_foreign(site, head_branch, &ids, ready).await? {
+        if let Some(foreign) = self
+            .check_per_item_foreign(site, head_branch, &ids, (ready, None))
+            .await?
+        {
             return Ok(foreign);
         }
         let github = self.github_for(pulls, &lead.repo, &ready.git).await?;
@@ -1504,7 +1507,10 @@ impl Owner {
         let mut ids = fixing.to_vec();
         ids.extend(joined.iter().copied());
         let ids = self.in_list_order(team, &ids);
-        if let Some(foreign) = self.check_per_item_foreign(site, &pr.branch, &ids, ready).await? {
+        if let Some(foreign) = self
+            .check_per_item_foreign(site, &pr.branch, &ids, (ready, Some(&before.head)))
+            .await?
+        {
             return Ok(foreign);
         }
         // A head the checks hold back is not pushed: the reviewers keep the head they reviewed.
@@ -2146,16 +2152,18 @@ impl Owner {
     }
 
     /// Collects the branches of every other active item across all teams on `repo` (in `InProgress`, `InReview`,
-    /// `Fixing`, or `Approved`). The part branches are among them: the phase of a split item names the branch of its
-    /// part in work, and a part already merged is on the base, so none of its commits is foreign.
+    /// `Fixing`, or `Approved`), each with whether a pull request carries it already: an item in progress is still in
+    /// work; an item in review, approved or being fixed is published, both its fix branch and its pull request's. The
+    /// part branches are among them: the phase of a split item names the branch of its part in work, and a part
+    /// already merged is on the base, so none of its commits is foreign.
     fn other_item_branches(
         &self,
         team_id: &TeamId,
         repo: &RepoName,
         current_items: &[ItemId],
         head_branch: &BranchName,
-    ) -> Vec<BranchName> {
-        let mut branches = BTreeSet::new();
+    ) -> Vec<OtherItem> {
+        let mut branches: BTreeMap<BranchName, OtherStage> = BTreeMap::new();
         for team in self.parts.state.teams() {
             if team.repo() != repo {
                 continue;
@@ -2164,36 +2172,47 @@ impl Owner {
                 if team.id() == team_id && current_items.contains(&item.id()) {
                     continue;
                 }
-                let mut item_branches: Vec<&BranchName> = Vec::new();
+                let mut item_branches: Vec<(&BranchName, OtherStage)> = Vec::new();
                 match item.phase() {
-                    ItemPhase::InProgress { branch, .. } => item_branches.push(branch),
-                    ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } => item_branches.push(&pr.branch),
+                    ItemPhase::InProgress { branch, .. } => item_branches.push((branch, OtherStage::InWork)),
+                    ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } => {
+                        item_branches.push((&pr.branch, OtherStage::Published));
+                    }
                     ItemPhase::Fixing { branch, pr, .. } => {
-                        item_branches.push(branch);
+                        item_branches.push((branch, OtherStage::Published));
                         if &pr.branch != branch {
-                            item_branches.push(&pr.branch);
+                            item_branches.push((&pr.branch, OtherStage::Published));
                         }
                     }
                     ItemPhase::Pending | ItemPhase::Done { .. } => continue,
                 }
-                for branch in item_branches {
-                    if branch != head_branch {
-                        branches.insert(branch.clone());
+                for (branch, stage) in item_branches {
+                    if branch == head_branch {
+                        continue;
+                    }
+                    // A branch two items name is published when either of them has published it.
+                    let known = branches.entry(branch.clone()).or_insert(stage);
+                    if stage == OtherStage::Published {
+                        *known = OtherStage::Published;
                     }
                 }
             }
         }
-        branches.into_iter().collect()
+        branches
+            .into_iter()
+            .map(|(branch, stage)| OtherItem { branch, stage })
+            .collect()
     }
 
     /// For a `PerItem` team, checks whether `ready.tip` carries commits from another active item branch or a merge of a
-    /// branch other than `origin/<base>`. Always returns `Ok(None)` for `Integration` teams.
+    /// branch other than `origin/<base>`; `published` is the head the item's own pull request carries already (`None`
+    /// before it is opened), whose commits are the item's own. Always returns `Ok(None)` for `Integration` teams.
     async fn check_per_item_foreign(
         &self,
         site: Site<'_>,
         head_branch: &BranchName,
         ids: &[ItemId],
-        ready: &Ready,
+        (ready, published): (&Ready, Option<&CommitId>),
     ) -> Result<Option<Attempt>, PublishError> {
         let Some(team) = self.parts.state.team(site.team) else {
             return Ok(None);
@@ -2204,7 +2223,11 @@ impl Owner {
         let base_branch = self.base_branch(&site.lead.repo)?;
         let base = Revision::RemoteBranch(base_branch.clone());
         let others = self.other_item_branches(site.team, &site.lead.repo, ids, head_branch);
-        let foreign = ready.git.foreign_commits(&base, ready.tip.clone(), &others).await?;
+        let checked = CheckedTip {
+            tip: ready.tip.clone(),
+            published: published.cloned(),
+        };
+        let foreign = ready.git.foreign_commits_of(&base, &checked, &others).await?;
         if foreign.is_empty() {
             return Ok(None);
         }
