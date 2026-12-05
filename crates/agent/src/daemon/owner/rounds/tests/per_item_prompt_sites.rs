@@ -80,7 +80,10 @@ async fn a_per_item_member_is_told_to_fix_its_own_pull_request_in_its_fix_pass()
     .await;
     rig.stop().await.unwrap();
 
-    assert!(prompt.contains("Your item's pull request is open on your branch"), "{prompt}");
+    assert!(
+        prompt.contains("Your item's pull request is open on your branch"),
+        "{prompt}"
+    );
     assert!(!prompt.contains("Your coordinator publishes"), "{prompt}");
 }
 
@@ -108,7 +111,9 @@ async fn the_notice_of_a_finished_member_follows_the_mode_of_the_team() {
         rig.run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
             .await;
         rig.wait_for("the coordinator was told that the member finished", || {
-            bus_to(&rig, "inv-lead").iter().any(|text| text.contains("reported DONE"))
+            bus_to(&rig, "inv-lead")
+                .iter()
+                .any(|text| text.contains("reported DONE"))
         })
         .await;
         let told = bus_to(&rig, "inv-lead");
@@ -116,10 +121,18 @@ async fn the_notice_of_a_finished_member_follows_the_mode_of_the_team() {
         texts.push(told.into_iter().find(|text| text.contains("reported DONE")).unwrap());
     }
 
-    assert!(texts[0].contains("The harness makes the item's own branch"), "{}", texts[0]);
+    assert!(
+        texts[0].contains("The harness makes the item's own branch"),
+        "{}",
+        texts[0]
+    );
     assert!(!texts[0].contains("Integrate it"), "{}", texts[0]);
     assert!(texts[1].contains("Integrate it"), "{}", texts[1]);
-    assert!(!texts[1].contains("The harness makes the item's own branch"), "{}", texts[1]);
+    assert!(
+        !texts[1].contains("The harness makes the item's own branch"),
+        "{}",
+        texts[1]
+    );
 }
 
 // Rule: the lead that is given the work of a member that is gone is briefed with the per-item text in a per-item team

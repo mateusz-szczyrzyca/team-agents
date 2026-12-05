@@ -2,7 +2,7 @@
 
 use super::tier::{TierChoice, choose_agent};
 use crate::config::PublicationMode;
-use crate::ids::{AgentName, ItemId};
+use crate::ids::{AgentName, BranchName, ItemId, TaskId};
 use crate::kinds::Role;
 use crate::kinds::Tier;
 use crate::state::{ItemPhase, Member, MergeMode, Participant, Team};
@@ -167,6 +167,24 @@ pub fn dispatch_refusing(
     result
 }
 
+/// The name of the branch `agent` works `item` of `task` on: the one place that builds it, which [`names_task`] reads.
+#[must_use]
+pub fn item_branch_name(agent: &AgentName, task: &TaskId, item: ItemId) -> String {
+    format!("agents/{agent}/{task}-{item}")
+}
+
+/// Whether `branch` is the item branch of `task`, whichever agent holds the task: the agent in the name changes when
+/// another agent takes the task over, the task does not.
+#[must_use]
+pub fn names_task(branch: &BranchName, task: &TaskId) -> bool {
+    branch
+        .as_str()
+        .splitn(3, '/')
+        .nth(2)
+        .and_then(|named| named.strip_prefix(task.as_str()))
+        .is_some_and(|rest| rest.starts_with('-'))
+}
+
 /// The task whose worktree owns an open item, including review phases without an assignee.
 fn item_holder(team: &Team, item: ItemId) -> Option<&Member> {
     let roster = team.crew().roster();
@@ -177,15 +195,10 @@ fn item_holder(team: &Team, item: ItemId) -> Option<&Member> {
             .map(|(_, member)| member),
         ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } => {
             // The durable task survives replacement of the agent named in the branch.
-            let named = pr.branch.as_str().splitn(3, '/').nth(2)?;
             roster
                 .into_iter()
                 .map(|(_, member)| member)
-                .filter(|member| {
-                    named
-                        .strip_prefix(member.task().as_str())
-                        .is_some_and(|rest| rest.starts_with('-'))
-                })
+                .filter(|member| names_task(&pr.branch, member.task()))
                 .max_by_key(|member| member.task().as_str().len())
         }
         ItemPhase::Pending | ItemPhase::Done { .. } => None,

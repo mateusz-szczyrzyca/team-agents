@@ -1360,3 +1360,16 @@ fn per_item_review_holds_coordinator_when_integration_allows_another_item() {
         assert_eq!(dispatch(&team), expected, "{mode:?}");
     }
 }
+
+#[test]
+fn an_item_branch_names_its_task_whichever_agent_holds_it_and_no_other_task() {
+    let held = task(2);
+    let item: ItemId = "1.1".parse().unwrap();
+    for agent in ["claude-1", "inv-opus"] {
+        let branch: BranchName = item_branch_name(&agent.parse().unwrap(), &held, item).parse().unwrap();
+        assert!(names_task(&branch, &held), "{branch}");
+        assert!(!names_task(&branch, &task(3)), "{branch}");
+    }
+    let foreign: BranchName = "main".parse().unwrap();
+    assert!(!names_task(&foreign, &held));
+}

@@ -221,7 +221,7 @@ pub(in crate::daemon) fn item_branch(
     task: &TaskId,
     item: ItemId,
 ) -> Result<BranchName, InvalidBranchName> {
-    format!("agents/{agent}/{task}-{item}").parse()
+    agent_core::decide::assign::dispatch::item_branch_name(agent, task, item).parse()
 }
 
 /// The branch a task's worktree starts on, before it works on an item.
