@@ -13,6 +13,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Bug fixes
 - [agent] [agent-core] The correction of a fix response no longer asks about findings it then refuses as unknown.
+- [agent] [agent-core] Your answers are no longer refused as written by the agent when its run only read the questions file.
 
 ## agent 0.242.0 · agent-core 0.219.0 — 05.12.2026 — PR #614
 

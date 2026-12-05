@@ -162,3 +162,43 @@ fn a_file_edit_requires_a_component_boundary_for_the_task_suffix() {
     });
     assert_eq!(written_by_a_run(&[edit], Path::new(FILE), at()), None);
 }
+
+#[test]
+fn read_only_commands_naming_the_questions_file_are_not_self_answers() {
+    for line in [
+        "git status --short | head; git log --oneline -3; grep -n 'Verdict' task-1/questions-2.md",
+        "rg -n Verdict task-1/questions-2.md",
+        "head -n 20 task-1/questions-2.md",
+        "tail -n 20 task-1/questions-2.md",
+        "wc -l task-1/questions-2.md",
+        "sed -n '1,20p' task-1/questions-2.md",
+        "grep -E 'a|b' task-1/questions-2.md && rg -n Verdict task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            None,
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn commands_that_write_redirect_or_tee_the_questions_file_are_self_answers() {
+    for line in [
+        "sed -i 's/a/b/' task-1/questions-2.md",
+        "sed -ni 's/a/b/' task-1/questions-2.md",
+        "sed --in-place -n '1p' task-1/questions-2.md",
+        "sed 's/a/b/' task-1/questions-2.md",
+        "grep x task-1/questions-2.md > task-1/questions-2.md",
+        "grep x task-1/questions-2.md | tee out.md",
+        "cat task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
