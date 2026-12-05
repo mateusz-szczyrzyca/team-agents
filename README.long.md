@@ -1661,7 +1661,10 @@ request, `[review] min_first_full_reviews` investigators from outside the team r
 the passing gated commit directly to the pull request branch without switching worktree branches; agents do not switch
 branches in their worktree. All their approvals merge it and start the next item. A pull request merged on GitHub by
 a human while in review or during a fix pass also completes its items, closes their rounds as merged, and announces
-the merge. A pull request closed on GitHub without being merged is left in its phase. Before publishing a fix,
+the merge. Other in-progress items of the same team also close with that pull request when their exact branch
+commits are now ancestors of the base through a merge. Their rounds close as merged without another round or pull
+request. An untouched branch at a fork point on the base's first-parent history stays in progress. A pull request
+closed on GitHub without being merged is left in its phase. Before publishing a fix,
 the daemon checks GitHub again: a merged or closed pull request receives no push, description update or fix-update
 comment. It logs `publish_skipped` with `reason = "pull_request_not_open"`; a merged pull request is checked for
 completion on the next look. History schema 39 admits this event while preserving existing logs, links, search
