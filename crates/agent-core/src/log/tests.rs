@@ -227,6 +227,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
             "merge_conflict_investigated",
             LogLevel::Info,
         ),
+        (LogEvent::MergeQueueNext, "merge_queue_next", LogLevel::Info),
         (
             LogEvent::InvestigationKindUnknown,
             "investigation_kind_unknown",

@@ -149,6 +149,8 @@ pub(super) struct PullWatch {
     opinion_activity: HashMap<TaskId, (agent_core::ids::RunId, u64, Timestamp)>,
     /// When each accepted delivery round last checked its owning PR, independently of review approval.
     delivery_polled: HashMap<agent_core::ids::RoundId, Timestamp>,
+    /// The one per-item PR selected per repository, frozen before all teams take a look.
+    merge_queue: HashMap<RepoName, PrNumber>,
     /// When each approved pull request was last looked at, so that one that waits is not asked about at every look.
     polled: HashMap<(TeamId, PrNumber), Timestamp>,
     /// When each PR of an in-review or fixing item was last checked on GitHub for merges elsewhere.
@@ -1360,3 +1362,7 @@ mod publication_state_tests;
 #[cfg(test)]
 #[path = "rounds/tests/carried_work.rs"]
 mod carried_work_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/per_item_merge_queue.rs"]
+mod per_item_merge_queue;

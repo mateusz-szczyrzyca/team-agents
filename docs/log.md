@@ -416,6 +416,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `investigation_answered` | `info` | A completed answer is saved and delivered: `id`, `investigator`, `chars`. Automatic conflict answers are consumed by the merge round and do not emit this event; their requests emit `merge_conflict_investigated`. |
 | `investigation_undelivered` | `warn` | A refused answer or failure notice is retained for retry: `team`, `id`, `to_task`, `error`. Warned once per entry until restart; `dropped: true` means its requester ended and the notice was discarded. |
 | `merge_conflict_investigated` | `info` | The daemon files a conflict investigation after the lead passes are spent: `item`, `id`. |
+| `merge_queue_next` | `info` | The daemon selected the next pull request to merge from the queue, following oldest-approved-first ordering with lower PR number as tiebreaker. Fields: `repo` (repository name), `pr` (pull request number being merged), `waiting` (count of pull requests still waiting in queue). |
 | `investigation_kind_unknown` | `warn` | An unsupported request kind is failed without starting a task, once per request: `id`, `kind`. |
 | `investigation_requeued` | `info` | An unsuccessful attempt is requeued privately: `id`, `investigator`, `reason`. |
 | `investigation_failed` | `info` | A request ends unsuccessfully: `id`, `reason`. |

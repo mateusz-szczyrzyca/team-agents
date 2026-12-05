@@ -276,6 +276,8 @@ pub enum LogEvent {
     InvestigationUndelivered,
     /// The daemon filed an automatic conflict investigation for an item.
     MergeConflictInvestigated,
+    /// The daemon selected one approved per-item PR for a repository in this look.
+    MergeQueueNext,
     /// An investigation with an unsupported kind is failed without starting a task.
     InvestigationKindUnknown,
     /// An unfinished investigation is queued for a different investigator.
@@ -419,6 +421,7 @@ impl LogEvent {
             | Self::TaskAgentChanged
             | Self::InvestigationStarted
             | Self::MergeConflictInvestigated
+            | Self::MergeQueueNext
             | Self::InvestigationAnswered
             | Self::InvestigationRequeued
             | Self::InvestigationFailed
