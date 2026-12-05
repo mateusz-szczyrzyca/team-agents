@@ -9,6 +9,22 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.234.0 · agent-core 0.217.0 · agent-runtime 0.177.0 — 05.12.2026 — PR #599
+
+### New features
+- [agent] [agent-core] In a per-item team the harness merges one approved PR per repository at a time: the one approved first (the lower number when two were approved together), across all per-item teams of the repository. The others wait for the next look, and `merge_queue_next` is logged with the repository, the PR and how many wait. Integration teams are merged as before.
+- [agent] [agent-core] Before it merges an approved per-item PR, the harness merges the base into the PR's branch itself, pushes that merge, runs the gate on the new head and merges exactly what passed. Nobody is asked to bring the branch up to date; `merge_base_updated` is logged with the old and the new head. A base that does not merge cleanly goes to the existing conflict flow, and the branch is left as it was.
+- [agent] [agent-core] If the gate fails after the base merge, the item goes back to its holder with the failed steps (`prompts/harness/pr/base-gate-failed.md`), is fixed on the same branch and reviewed again; `merge_base_gate_failed` is logged. After three such send-backs the human is asked.
+- [agent] [agent-core] An approval stays valid across the harness's own base merge only: a commit the holder adds after the approval, or an approval whose reviewed head is not kept, sends the item back to review instead of being merged.
+- [agent] [agent-core] The harness also refuses to merge the base into a branch that carries commits of another item or a merge of anything but the base (`publish_foreign_commits`); the human is asked.
+
+### Bug fixes
+- [agent] A gate that passed on a worktree that was not clean no longer makes the whole merge look fail; the human is asked.
+
+### Enhancements
+- [agent-core] [agent-runtime] The history database is upgraded to version 55 without losing history: it records the new events `merge_queue_next`, `merge_base_updated` and `merge_base_gate_failed`.
+- [agent-core] The persisted item state can record that a fix pass was caused by a failed base gate (`base_gate_fix_passes`, empty in old state files, which load unchanged).
+
 ## agent 0.233.0 · agent-core 0.216.0 · agent-runtime 0.176.0 — 05.12.2026 — PR #598
 
 ### Enhancements
