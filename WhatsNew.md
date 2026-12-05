@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.239.0 · agent-core 0.219.0 — 05.12.2026 — PR #TBD
+
+### Bug fixes
+- [agent] [agent-core] A reviewer whose account is held for longer than the wait limit is replaced at once: the review no longer waits days for the quota.
+
 ## agent 0.239.0 · agent-runtime 0.179.0 — 05.12.2026 — PR #611
 
 ### Bug fixes
