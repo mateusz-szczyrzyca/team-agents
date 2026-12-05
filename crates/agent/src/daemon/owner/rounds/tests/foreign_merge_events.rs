@@ -9,8 +9,8 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use agent_core::config::AbsolutePath;
-use agent_core::log::{LogEntry, LogEvent, LogLevel};
 use agent_core::local_time::Zone;
+use agent_core::log::{LogEntry, LogEvent, LogLevel};
 use agent_core::state::MergeMode;
 use agent_runtime::clock::SharedClock;
 use agent_runtime::history::Reader;
@@ -29,10 +29,7 @@ const PRELUDE: &str = "set -eu\ncommit() { git -c user.name=Fake -c user.email=f
 
 /// The rows of `daemon_logs` in the history file of the home of `rig`.
 fn logs(rig: &Rig) -> Vec<LogEntry> {
-    Reader::open(&rig.home.history_file())
-        .unwrap()
-        .daemon_logs()
-        .unwrap()
+    Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap()
 }
 
 /// The text of the field `name` of `entry`.
@@ -50,14 +47,9 @@ fn field<'a>(entry: &'a LogEntry, name: &str) -> &'a str {
 /// prompt catalog of the repository, from which the guard renders its refusal texts.
 fn configure(rig: &Rig) {
     let text = std::fs::read_to_string(rig.home.config_file()).unwrap();
-    let publication = text.replace(
-        "[repos.example]\n",
-        "[repos.example]\npublication = \"per-item\"\n",
-    );
+    let publication = text.replace("[repos.example]\n", "[repos.example]\npublication = \"per-item\"\n");
     assert_ne!(publication, text, "the repository of the rig is not configured");
-    let configured = format!(
-        "{publication}[repos.example.checks]\ntest_paths = [\"tests/\"]\n"
-    );
+    let configured = format!("{publication}[repos.example.checks]\ntest_paths = [\"tests/\"]\n");
     std::fs::write(rig.home.config_file(), configured).unwrap();
     std::os::unix::fs::symlink(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
@@ -140,11 +132,7 @@ async fn start_with_guard(rig: &Rig) -> GuardDaemon {
     let socket = rig.home.socket_file();
     let deadline = Instant::now() + PATIENCE;
     'attempts: loop {
-        let daemon = tokio::spawn(run_in(
-            guard_setup(rig),
-            guard_surroundings(rig),
-            shutdown.clone(),
-        ));
+        let daemon = tokio::spawn(run_in(guard_setup(rig), guard_surroundings(rig), shutdown.clone()));
         while !socket.exists() {
             if daemon.is_finished() {
                 match daemon.await.unwrap() {
@@ -200,13 +188,8 @@ pub(super) async fn record_foreign_merge_refused(observed: &mut BTreeSet<LogEven
     configure(&rig);
     write_script(&rig);
     let daemon = start_with_guard(&rig).await;
-    rig.run(
-        &["inv-lead", "claude-1"],
-        ONE,
-        MergeMode::NoMerge,
-        Some("inv-lead"),
-    )
-    .await;
+    rig.run(&["inv-lead", "claude-1"], ONE, MergeMode::NoMerge, Some("inv-lead"))
+        .await;
     rig.wait_for("the refused foreign merge of the run to be logged", || {
         logs(&rig)
             .iter()
@@ -239,8 +222,5 @@ pub(super) async fn record_foreign_merge_refused(observed: &mut BTreeSet<LogEven
 async fn a_foreign_merge_the_run_refused_is_logged_with_its_commit_and_base() {
     let mut observed = BTreeSet::new();
     record_foreign_merge_refused(&mut observed).await;
-    assert_eq!(
-        observed,
-        BTreeSet::from([LogEvent::CommitRefusedForeignMerge])
-    );
+    assert_eq!(observed, BTreeSet::from([LogEvent::CommitRefusedForeignMerge]));
 }
