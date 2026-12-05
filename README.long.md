@@ -1536,6 +1536,12 @@ A running task outside every open round has `, outside an open round` appended, 
 round. Tasks whose runs name an open round and holders of a given share of its item belong to that round.
 This changes only the text view; existing state, history, task files and JSON status replies keep their formats.
 
+When `agent status` asks the daemon for an open round's details, the daemon includes the task statuses (`statuses`) from
+the same snapshot as the round's wait line; `agent status` shows that wait line only when those statuses agree with the
+team listing (an older daemon that omits `statuses` keeps the previous behaviour). Because `RoundDetail` rejects unknown
+fields, an older `agent` client refuses the new `statuses` field from a newer daemon; the CLI and the daemon are shipped
+as the same binary, as for `waiting` and `task_plans`.
+
 In the full team list, and in the running view for teams with open rounds, every task has a line, whatever its
 status: a reviewer is listed after its review as it is while it works,
 with when its review finished, or how it stopped or failed. `--task` lists every task, and under each its plan
