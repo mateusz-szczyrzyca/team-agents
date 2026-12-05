@@ -184,15 +184,56 @@ impl Owner {
         let Some(reviewed) = git.reviewed_tip(&pr.branch).await? else {
             return Ok(None);
         };
+        self.read_after(publisher, pr, reviewed).await.map(Some)
+    }
+
+    /// Whether the commits the branch of `pr` got after `reviewed` are only clean merges of the base. A fixing item
+    /// whose findings were dismissed is judged by the head its reviewers saw, which the state keeps.
+    ///
+    /// # Errors
+    /// [`PublishError`] when git cannot be read or the base cannot be fetched.
+    pub(super) async fn only_base_merges_since(
+        &self,
+        publisher: &Lead,
+        pr: &PullRequest,
+        reviewed: CommitId,
+    ) -> Result<bool, PublishError> {
+        let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
+        let base = self.base_branch(&publisher.repo)?;
+        git.fetch(&base).await?;
+        let after = self.read_after(publisher, pr, reviewed).await?;
+        Ok(matches!(
+            after_review_clean(
+                &after.reviewed,
+                &after.commits,
+                |id| after.base_parents.contains(id),
+                |merge| after.clean_merges.contains(&merge.commit),
+            ),
+            AfterReview::OnlyBaseMerges
+        ))
+    }
+
+    /// Reads the commits the branch of `pr` got after `reviewed`, as [`Owner::read_after_approval`] does.
+    ///
+    /// # Errors
+    /// [`PublishError`] when git cannot be read.
+    async fn read_after(
+        &self,
+        publisher: &Lead,
+        pr: &PullRequest,
+        reviewed: CommitId,
+    ) -> Result<AfterApproval, PublishError> {
+        let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
+        let base = self.base_branch(&publisher.repo)?;
         let ItemTip { tip, checked_out } = self.item_tip(publisher, &pr.branch).await?;
         if !checked_out {
             // The branch is not out in the worktree: `update_base` sends it to the human, and nothing is read here.
-            return Ok(Some(AfterApproval {
+            return Ok(AfterApproval {
                 reviewed,
                 commits: Vec::new(),
                 base_parents: BTreeSet::new(),
                 clean_merges: BTreeSet::new(),
-            }));
+            });
         }
         let commits = git.commits_after(&reviewed, &tip).await?;
         let mut base_parents = BTreeSet::new();
@@ -209,12 +250,12 @@ impl Owner {
                 }
             }
         }
-        Ok(Some(AfterApproval {
+        Ok(AfterApproval {
             reviewed,
             commits,
             base_parents,
             clean_merges,
-        }))
+        })
     }
 
     /// Sends the items of an approved pull request back to their holder as a base-gate fix, which keeps the failed gate

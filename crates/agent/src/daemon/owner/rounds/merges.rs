@@ -205,11 +205,39 @@ impl Owner {
         else {
             return Ok(false);
         };
-        Ok(item
+        let Some(reviewed) = item
             .findings()
             .and_then(|ledger| ledger.verification())
-            .and_then(|context| context.reviewed_head.as_ref())
-            == Some(&head))
+            .and_then(|context| context.reviewed_head.clone())
+        else {
+            return Ok(false);
+        };
+        if reviewed == head {
+            return Ok(true);
+        }
+        // The harness's own clean merge of the base moves the head of a per-item pull request away from the head its
+        // reviewers saw without a change of the holder's: the approval stands, as for an approved item.
+        let per_item = self
+            .parts
+            .state
+            .team(team_id)
+            .is_some_and(|team| team.publication() == PublicationMode::PerItem);
+        if !per_item {
+            return Ok(false);
+        }
+        match self.only_base_merges_since(publisher, pr, reviewed).await {
+            Ok(only_base_merges) => Ok(only_base_merges),
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %team_id,
+                    pr = %pr.number,
+                    reason = %error_chain(&error),
+                    "the commits after the review of a fixing pull request cannot be read: it is looked at again in a while"
+                );
+                Ok(false)
+            }
+        }
     }
 
     /// Merges approved pull requests and completes their items.
