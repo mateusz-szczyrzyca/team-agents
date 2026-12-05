@@ -405,3 +405,98 @@ async fn record_base_update(file: &str, expected: &[LogEvent], observed: &mut BT
     drop(owner);
     crate::daemon::history::close(writer).await;
 }
+
+/// A gate that fails on the merged head of an approved per-item pull request sends its item back to the holder as a
+/// base-gate fix, keeps the failed gate as the cause, and leaves the pull request unmerged.
+#[tokio::test]
+async fn per_item_base_gate_failure_sends_the_item_back_to_its_holder() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        mut owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (gates, jobs) = crate::daemon::gate::GateQueue::new();
+    owner = owner.with_gate(gates);
+    let dir = tempfile::tempdir().unwrap();
+    let started = History::start(
+        HistoryDb::open(&dir.path().join("history.db"), MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let (gate_events, _gate_kept) = tokio::sync::broadcast::channel(64);
+    let shutdown = CancellationToken::new();
+    let gate_parts = crate::daemon::gate::GateParts {
+        store: Arc::clone(&owner.parts.store),
+        clock: owner.parts.clock.clone(),
+        events: gate_events,
+        agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
+        agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
+        stop_grace: Duration::from_secs(5),
+    };
+    let build = *owner.parts.settings.config.build();
+    let service = tokio::spawn(crate::daemon::gate::run_configured(
+        jobs,
+        gate_parts,
+        started.history.clone(),
+        build,
+        shutdown.clone(),
+    ));
+
+    owner.refresh_merge_queue();
+    let team = &teams[0];
+    let number = *owner.watch.merge_queue.values().next().unwrap();
+    let pr = owner
+        .approved_pull_requests(team)
+        .into_iter()
+        .find(|(pr, _)| pr.number == number)
+        .unwrap()
+        .0;
+    let publisher = owner.pr_publisher(team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    std::fs::write(rig.repo.join("gate-fails"), "the merged head fails its gate\n").unwrap();
+    super::rig::git(&rig.repo, &["add", "gate-fails"]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Advance main with a failing gate"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+
+    merge_look(&mut owner, &teams).await.unwrap();
+    let head: agent_core::state::CommitId = super::rig::git(&tree, &["rev-parse", "HEAD"]).parse().unwrap();
+    for _ in 0..GATE_POLLS {
+        if matches!(
+            owner.own_gate_state(&publisher.task, &head),
+            crate::daemon::owner::rounds::publish::Own::Ran { .. }
+        ) {
+            break;
+        }
+        tokio::time::sleep(GATE_POLL_PAUSE).await;
+    }
+    owner.watch.polled.clear();
+    merge_look(&mut owner, &teams).await.unwrap();
+
+    let state = &owner.parts.state;
+    let team_state = state.team(team).unwrap();
+    let fixing: Vec<_> = team_state
+        .items()
+        .iter()
+        .filter(|item| matches!(item.phase(), ItemPhase::Fixing { .. }))
+        .collect();
+    assert_eq!(fixing.len(), 1, "the failed gate must send exactly one item back");
+    assert_eq!(fixing[0].base_gate_fix_passes().len(), 1);
+    assert_eq!(
+        rig.github
+            .requests()
+            .iter()
+            .filter(|request| request.method == "PUT" && request.target.ends_with("/merge"))
+            .count(),
+        0,
+        "a pull request whose gate failed is not merged"
+    );
+    shutdown.cancel();
+    service.await.unwrap();
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
