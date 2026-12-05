@@ -144,7 +144,7 @@ fn base_gate_fix_refuses_invalid_stored_causes_and_keeps_ordinary_review_rules()
                 .push(original["base_gate_fix_passes"][0].clone()),
             "passed_gate" => wire["base_gate_fix_passes"][0]["gate"]["outcome"] = serde_json::json!({"kind":"passed"}),
             "request_changes" => {
-                wire["fix_passes"][0]["requested_by"][0]["outcome"]["verdict"] = serde_json::json!("REQUEST_CHANGES")
+                wire["fix_passes"][0]["requested_by"][0]["outcome"]["verdict"] = serde_json::json!("REQUEST_CHANGES");
             }
             "duplicate_reviewer" => wire["fix_passes"][0]["requested_by"]
                 .as_array_mut()
