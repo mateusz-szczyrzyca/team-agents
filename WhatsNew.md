@@ -13,6 +13,10 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Bug fixes
 - [agent] [agent-core] A crate's required version raise is no longer sent to you as a change of a protected file.
+- [agent] [agent-core] A reviewer whose account is held for longer than the wait limit is replaced at once: the review no longer waits days for the quota.
+
+### Configuration
+- [agent] changed: `[replacement] limit_wait_minutes` (default `60`) — also limits how long a queued or paused reviewer waits for an account hold before another provider takes its review.
 
 ## agent 0.241.0 — 05.12.2026 — PR #613
 
