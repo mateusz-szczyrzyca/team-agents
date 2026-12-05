@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.241.0 · agent-core 0.219.0 · agent-runtime 0.180.0 — 05.12.2026 — PR #PRNUM
+## agent 0.241.0 · agent-core 0.219.0 · agent-runtime 0.180.0 · agent-web 0.136.0 — 05.12.2026 — PR #PRNUM
 
 ### Bug fixes
 - [agent] Two teams started in the same second no longer clash on their IDs: the second `agent run` is no longer refused with "the new team does not fit the state".
@@ -17,6 +17,9 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent] [agent-core] agent status no longer says a round waits at its provider while its task still runs.
 - [agent-runtime] The prompt and the configuration files of a run are written whole: a CLI that reads one early no longer finds it empty.
 - [agent-runtime] On a busy machine the history no longer loses what a run changed: git gets 15 s instead of 2 s. The warning about lost history records now has a time and the event `history_record_incomplete`.
+
+### Enhancements
+- [agent-web] The dashboard's tests no longer fail on a busy machine: each server keeps its own port, and the answer form's deadline is tested on a real clock.
 
 ## agent 0.240.0 — 05.12.2026 — PR #612
 
