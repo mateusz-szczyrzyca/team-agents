@@ -13,7 +13,7 @@ use tracing_subscriber::layer::SubscriberExt;
 
 use super::{HistoryLayer, install_panic_hook, log_decision, log_outside_call};
 use crate::clock::SharedClock;
-use crate::history::{DEFAULT_QUEUE, History, HistoryDb, Problem, Reader, Reporter, Setup};
+use crate::history::{Cause, DEFAULT_QUEUE, History, HistoryDb, Problem, Reader, Reporter, Setup, TracingReporter};
 
 /// Monotonically advancing clock for deterministic log timestamps.
 struct StepClock(AtomicI64);
@@ -660,4 +660,36 @@ fn previous_panic_hook_child_process() {
         *observed.lock().unwrap(),
         vec![("another test failed: λ".to_owned(), file!().to_owned(), line)]
     );
+}
+
+#[test]
+fn the_reporters_warning_has_its_time_and_event_on_stderr_and_never_enters_the_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let (started, path) = started_history(dir.path());
+    let layer = HistoryLayer::new(
+        LogLevel::Info,
+        SharedClock::new(StepClock::new(1_700_000_000)),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let stderr = stderr_capture(&layer);
+    let subscriber = tracing_subscriber::registry().with(layer);
+
+    tracing::subscriber::with_default(subscriber, || {
+        TracingReporter.report(&Problem {
+            cause: Cause::Unavailable,
+            detail: "simulated history write loss".to_owned(),
+        });
+    });
+    started.writer.close().unwrap();
+
+    // A record of a lost record that itself reached the history could be lost again, and be told again.
+    assert_eq!(Reader::open(&path).unwrap().daemon_logs().unwrap(), []);
+    let lines = stderr.lock().unwrap();
+    let line = lines
+        .iter()
+        .find(|line| line.contains("the history cannot keep some records"))
+        .unwrap_or_else(|| panic!("the warning is not on stderr: {lines:?}"));
+    assert!(line.contains("event=history_record_incomplete"), "{line}");
+    assert!(line.contains("2023-"), "the line starts with its time: {line}");
 }
