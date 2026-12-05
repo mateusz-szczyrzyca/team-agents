@@ -66,6 +66,8 @@ has a **crew**: one **coordinator** and at least one **member**. A team works in
 
 **Coordinator (lead).** The agent that leads the team: it gives guidance, takes the members' finished work into its
 own branch, publishes it and answers the review. It takes an item itself only when no member meets the item's tier.
+In a team of the `per-item` publication mode (`[repos.NAME] publication`) the coordinator does not integrate: it
+plans, splits, answers questions and delegates, and never merges or copies a member's branch.
 "The lead" of a round is the agent whose branch the pull request is made from — the coordinator in a team, the agent
 itself in a solo team. With `[limits] lead_shift_minutes` the lead role passes between agents in turns.
 
@@ -126,7 +128,9 @@ shared resources (for example `rust-tests`), the team's board, worker requests, 
 ## How the work is delivered
 
 **Round.** The work of a team on **one item**, from the moment the item is first given to a member to its merge (or
-its approval with `--no-merge`). One round, one lead branch, **one pull request**. A round is `open`, or `closed` as
+its approval with `--no-merge`). One round, one lead branch, **one pull request**. In the `per-item` mode the
+round's branch is the branch of the agent that holds the item, and that agent keeps the item until its pull request
+merges or closes (under `--no-merge` too: the next item of the feature waits for the merge). A round is `open`, or `closed` as
 `merged`, `approved` or `abandoned`; a closed round does not reopen (an abandoned one may, under strict rules). Each
 run names the rounds it works for. With `[limits] round_minutes` set, an agent that works on a round that long
 without its pull request in review is stopped and the task handed over. "Round" means only this: questions files
@@ -141,7 +145,8 @@ work be published. A gate run any other way does not count.
 changed, frozen tests edited outside a `TEST-FIX:` commit, code without tests, unexplained suppressions. Some findings
 go back to the team; some only the human may allow, in a **checks questions file**.
 
-**Pull request (PR).** Opened by the daemon from the lead's branch: first as a draft, then ready once the prechecks
+**Pull request (PR).** Opened by the daemon from the lead's branch (in the `per-item` mode, from the item holder's own
+branch, with no other item in it): first as a draft, then ready once the prechecks
 pass. Its description is the lead's `description.md` plus the harness's sections (gate, size, allowances).
 
 **Review pass.** The reviews asked for one head of a pull request. The first pass is independent: the reviewers do not
@@ -185,7 +190,7 @@ questions, merges, failures, stops.
 | step | plan | `Files:`, `Check:`, `For:` | `[x]` with its check passing |
 | run | task | one CLI start, many recorded steps | a `STATUS:` line |
 | session | task | the CLI's conversation | a new session |
-| round | team, for one item | one lead branch, one pull request | `merged`, `approved` or `abandoned` |
+| round | team, for one item | one lead branch (`per-item`: the holder's branch), one pull request | `merged`, `approved` or `abandoned` |
 | review pass | pull request | the reviews of one head | all approve, or a fix pass |
 | fix pass | round | answers to findings, commits | the next review pass |
 | questions file | task | numbered questions | `**ANSWERED**` |
