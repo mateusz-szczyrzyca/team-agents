@@ -1414,3 +1414,87 @@ async fn per_item_holder_merge_of_the_base_with_a_change_of_its_own_sends_the_it
     drop(owner);
     crate::daemon::history::close(writer).await;
 }
+
+/// An item that is still fixing, whose findings the second opinions all dismissed, is merged like an approved one: the
+/// harness's own base merge moves its head away from the reviewed head and the approval stays valid.
+#[tokio::test]
+async fn per_item_fixing_item_with_dismissed_findings_is_merged_after_the_base_merge() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,opinion-ask"),
+            investigator("inv-r1", "opinion-probe:NOT CONFIRMED"),
+            investigator("inv-r2", "opinion-probe:NOT CONFIRMED"),
+            investigator("inv-r3", "opinion-probe:NOT CONFIRMED"),
+            investigator("inv-r4", "opinion-probe:NOT CONFIRMED"),
+        ],
+        1,
+        false,
+    )
+    .await;
+    {
+        let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+        std::fs::write(
+            rig.home.config_file(),
+            format!("{config}\npublication = \"per-item\"\n"),
+        )
+        .unwrap();
+    }
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    rig.state_where(
+        "every second opinion dismissed the findings of the fixing item",
+        |state| {
+            state.team(&team).unwrap().items().iter().all(|item| {
+                matches!(item.phase(), ItemPhase::Fixing { .. })
+                    && item.findings().is_some_and(|ledger| {
+                        !ledger.opinions().is_empty()
+                            && ledger.opinions().values().all(|opinion| {
+                                matches!(opinion.stage, agent_core::state::OpinionStage::Reported { .. })
+                            })
+                    })
+            })
+        },
+    )
+    .await;
+    rig.stop().await.unwrap();
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(rig.home.state_file()).unwrap()).unwrap();
+    for team in state["teams"].as_array_mut().unwrap() {
+        team["merge"] = serde_json::json!("autopilot");
+    }
+    std::fs::write(rig.home.state_file(), serde_json::to_vec(&state).unwrap()).unwrap();
+    let teams = vec![team];
+
+    let Stepped {
+        owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (mut owner, service) = GateService::start(owner);
+    let (pr, publisher, tree) = queue_head(&rig, &mut owner, &teams[0]);
+    let reviewed = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    let base_head = advance_main(&rig, "new-base.txt", "base advanced\n");
+
+    merge_look(&mut owner, &teams).await.unwrap();
+    let merged = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        super::rig::git(&tree, &["show", "-s", "--format=%P", "HEAD"]),
+        format!("{reviewed} {base_head}")
+    );
+    gate_ended(&mut owner, &publisher.task, &merged).await;
+    merge_look(&mut owner, &teams).await.unwrap();
+
+    service.stop().await;
+    assert_eq!(merged_shas(&rig), vec![merged]);
+    assert_eq!(
+        rig.github
+            .pulls()
+            .iter()
+            .filter(|found| found.merged)
+            .map(|found| found.number)
+            .collect::<Vec<_>>(),
+        vec![pr.number.get().get()]
+    );
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
