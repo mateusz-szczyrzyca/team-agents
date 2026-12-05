@@ -1475,11 +1475,8 @@ impl Owner {
         // What the reviewers saw is what the harness put in review, not what GitHub carries: a fix may be on `origin`
         // before the harness looks (the agent pushed it, or GitHub showed the harness's own push late). A branch that
         // went in review before the harness kept this is judged by what GitHub carries.
-        let reviewed = ready
-            .git
-            .reviewed_tip(&pr.branch)
-            .await?
-            .unwrap_or_else(|| before.head.clone());
+        let recorded = ready.git.reviewed_tip(&pr.branch).await?;
+        let reviewed = recorded.clone().unwrap_or_else(|| before.head.clone());
         if reviewed == ready.tip {
             if !lead.done {
                 return Ok(Attempt::Nothing);
@@ -1507,8 +1504,10 @@ impl Owner {
         let mut ids = fixing.to_vec();
         ids.extend(joined.iter().copied());
         let ids = self.in_list_order(team, &ids);
+        // Only the head the harness itself put in review was checked: what GitHub carries now may have been pushed by
+        // the agent, around the check, so it vouches for nothing.
         if let Some(foreign) = self
-            .check_per_item_foreign(site, &pr.branch, &ids, (ready, Some(&before.head)))
+            .check_per_item_foreign(site, &pr.branch, &ids, (ready, recorded.as_ref()))
             .await?
         {
             return Ok(foreign);
@@ -2205,8 +2204,8 @@ impl Owner {
     }
 
     /// For a `PerItem` team, checks whether `ready.tip` carries commits from another active item branch or a merge of a
-    /// branch other than `origin/<base>`; `published` is the head the item's own pull request carries already (`None`
-    /// before it is opened), whose commits are the item's own. Always returns `Ok(None)` for `Integration` teams.
+    /// branch other than `origin/<base>`; `published` is the head of the item's own pull request that the harness put in
+    /// review (`None` before it is opened, or when the harness kept none), whose commits are the item's own. Always returns `Ok(None)` for `Integration` teams.
     async fn check_per_item_foreign(
         &self,
         site: Site<'_>,
