@@ -105,7 +105,7 @@ pub(in crate::daemon) fn assignable_with_candidates(
     let dispatch = dispatch_refusing(team, mode, configured_replacements, outside, refused);
     let decided = dispatch.assigned;
     let per_item = team.publication() == agent_core::config::PublicationMode::PerItem;
-    if !decided.is_empty() || !dispatch.waiting.is_empty() {
+    if !decided.is_empty() || (per_item && !dispatch.waiting.is_empty()) {
         let span = tracing::error_span!("team", team = %team.id());
         let _entered = span.enter();
         let formatted: Vec<String> = decided
