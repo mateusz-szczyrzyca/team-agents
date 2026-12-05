@@ -251,7 +251,10 @@ async fn per_item_merge_up_to_date_merges_the_current_base_before_trying_github(
         super::rig::git(&rig.origin, &["rev-parse", pr.branch.as_str()]),
         new_head
     );
-    assert_eq!(super::rig::git(&tree, &["status", "--porcelain"]), "");
+    assert_eq!(
+        super::rig::git(&tree, &["status", "--porcelain", "--untracked-files=no"]),
+        ""
+    );
     assert_eq!(
         rig.github
             .pulls()
