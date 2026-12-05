@@ -500,42 +500,33 @@ async fn looked_again(rig: &Rig) {
 }
 
 #[tokio::test]
-async fn a_lead_that_does_not_put_the_question_is_woken_twice_and_then_the_human_is_told_once() {
-    // The lead edits a test and then ends its turn with `done` whenever it is asked to put the question.
+async fn a_lead_that_does_not_put_the_question_has_it_put_to_the_human_when_its_run_ends() {
+    // The lead edits a test and then ends its turn with `done` when woken to put the checks question.
     let mut rig = checking_rig("script:edit-test,done", 2, SILENT, SILENT).await;
     scripts(&rig);
     rig.start().await;
 
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
-    let notice = rig.notification_with("no question was put to you").await;
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+    rig.notification_with("questions-1.md").await;
     looked_again(&rig).await;
     rig.stop().await.unwrap();
 
-    assert!(notice.starts_with("❓ example\n"), "{notice}");
-    assert!(notice.contains("\nStatus: ❓ needs your decision\n"), "{notice}");
+    assert_eq!(rig.runs(&tasks[0]), 2);
+    let state = rig.state();
+    let questions = state.team(&team).unwrap().find(&tasks[0]).unwrap().1.questions();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(questions[0].number(), NonZeroU32::MIN);
+    assert!(questions[0].is_open());
+    assert_eq!(record(&rig, &tasks[0]).await.asked.map(|asked| asked.relays), Some(0));
     assert!(
-        notice.contains(&format!(
-            "Note: The checks of team {team} wait for you, but no question was put to you"
-        )),
-        "{notice}"
-    );
-    assert!(notice.contains(tasks[0].as_str()), "{notice}");
-    assert!(notice.contains(team.as_str()), "{notice}");
-    // The run that edited the test, and the two that were asked to put the question and did not, and the one after them.
-    assert_eq!(rig.runs(&tasks[0]), 4);
-    assert_eq!(
         rig.notifications()
             .iter()
-            .filter(|text| text.contains("no question was put to you"))
-            .count(),
-        1
+            .all(|text| !text.contains("no question was put to you")),
+        "{:?}",
+        rig.notifications()
     );
-    assert_eq!(record(&rig, &tasks[0]).await.asked.map(|asked| asked.relays), Some(2));
     assert_eq!(phase(&rig).kind(), PhaseKind::InProgress);
-    assert_eq!(
-        rig.state().team(&team).unwrap().find(&tasks[0]).unwrap().1.questions(),
-        []
-    );
 }
 
 #[tokio::test]
