@@ -2785,6 +2785,7 @@ mod tests {
     async fn commits_after_lists_each_commit_with_its_parents_oldest_first() {
         let fixture = Fixture::new();
         topic_branch(&fixture);
+        fixture.commit("base.txt", "base\n", "Advance main after the topic");
         raw(&fixture.repo, &["checkout", "-q", "topic"]);
         let reviewed = fixture.head();
         fixture.commit("holder.txt", "holder\n", "Holder work");
