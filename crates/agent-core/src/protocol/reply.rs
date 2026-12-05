@@ -798,7 +798,8 @@ impl RoundDetail {
 
     /// Sets the task statuses captured when the round detail was built.
     #[must_use]
-    pub fn with_statuses(self, _statuses: std::collections::BTreeMap<TaskId, TaskStatus>) -> Self {
+    pub fn with_statuses(mut self, statuses: std::collections::BTreeMap<TaskId, TaskStatus>) -> Self {
+        self.statuses = statuses;
         self
     }
 }
