@@ -809,11 +809,59 @@ impl Owner {
         &mut self,
         team: &TeamId,
     ) -> Result<Option<ConflictPass>, PublishError> {
-        let Some((_pr, _at, _items)) = self.conflict_asking_human(team) else {
+        let Some((pr, at, items)) = self.conflict_asking_human(team) else {
             return Ok(None);
         };
-        // Stub: never recover — the tests must fail on this.
-        Ok(None)
+        let lead = self.conflict_lead(team, &pr)?;
+        let member = self
+            .parts
+            .state
+            .find_task(&lead.task)
+            .map(|found| found.member)
+            .ok_or_else(|| OwnerError::LostTask {
+                task: lead.task.clone(),
+            })?;
+        if !matches!(member.status(), TaskStatus::Waiting | TaskStatus::Failed)
+            || member.current_run().is_some()
+            || member.questions().iter().any(agent_core::state::Question::is_open)
+            || !ran_since(member, at)
+        {
+            return Ok(None);
+        }
+        let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
+        let tip = match git.branch_tip(&pr.branch).await? {
+            Some(tip) => tip,
+            None => return Ok(None),
+        };
+        let approved_head = self
+            .parts
+            .state
+            .team(team)
+            .and_then(|found| items.first().and_then(|id| found.item(*id)))
+            .and_then(|item| item.conflict_approved_head().cloned());
+        let Some(approved_head) = approved_head else {
+            return Ok(None);
+        };
+        // Guard: the tip must differ from the approved head to avoid a loop (R2).
+        if tip == approved_head {
+            return Ok(None);
+        }
+        if !git
+            .is_ancestor(
+                &Revision::Commit(approved_head.clone()),
+                &Revision::Commit(tip.clone()),
+            )
+            .await?
+        {
+            return Ok(None);
+        }
+        Ok(Some(ConflictPass {
+            pr,
+            approved_head,
+            at,
+            items,
+            origin: ConflictPassOrigin::Recovered,
+        }))
     }
 
     /// The task allowances of `team`.
