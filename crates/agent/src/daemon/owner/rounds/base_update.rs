@@ -115,6 +115,7 @@ impl Owner {
                 }
                 MergeOutcome::AlreadyUpToDate => {}
                 MergeOutcome::Merged { head } => {
+                    // FOREIGN-CHECK-PENDING: the foreign-commit check of part 3 is for the coordinator to integrate after part 3 lands.
                     git.push_commit(&pr.branch, &head).await?;
                     tracing::info!(
                         event = LogEvent::MergeBaseUpdated.as_str(),
