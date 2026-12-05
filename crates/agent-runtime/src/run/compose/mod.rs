@@ -161,9 +161,9 @@ pub fn compose(texts: &PromptTexts<'_>, input: &PromptInput<'_>) -> Result<Strin
 pub fn compose_with_publication(
     texts: &PromptTexts<'_>,
     input: &PromptInput<'_>,
-    _publication: PublicationMode,
+    publication: PublicationMode,
 ) -> Result<String, ComposeError> {
-    compose_with_plan(texts, input, PlanStart::Continued)
+    compose_with_plan_and_publication(texts, input, PlanStart::Continued, publication)
 }
 
 /// The prompt of `input`, told when `plan` is [`PlanStart::Closed`] that the plan starts anew.
@@ -395,9 +395,18 @@ pub fn with_coordinator_role(prompt: String, texts: &PromptTexts<'_>) -> Result<
 pub fn with_coordinator_role_for_publication(
     prompt: String,
     texts: &PromptTexts<'_>,
-    _publication: PublicationMode,
+    publication: PublicationMode,
 ) -> Result<String, ComposeError> {
-    with_coordinator_role(prompt, texts)
+    let role = texts
+        .harness
+        .render(role_prompt(Role::Coordinator, publication), &Variables::new())?;
+    let mut prompt = prompt;
+    let kept = prompt.trim_end().len();
+    prompt.truncate(kept);
+    prompt.push_str(SECTION_SEPARATOR);
+    prompt.push_str(role.trim_end());
+    prompt.push('\n');
+    Ok(prompt)
 }
 
 /// Seconds in a minute.

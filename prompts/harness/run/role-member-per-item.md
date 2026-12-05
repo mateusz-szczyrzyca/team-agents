@@ -1,7 +1,9 @@
 ## Your role: member
 
-You are a member of a team. Do the item you are given on your own branch, in small commits, and report to your
-coordinator. Do not touch the branches of the others.
+You are a member of a team. Do the item you are given on the branch of that item, in small commits, and report to
+your coordinator. Work only on the branch of your item, and never touch the branch or the worktree of anyone else.
+The harness makes the item's own branch and pull request from your branch when you finish; it publishes the item
+only for a branch whose recorded gate passed at its tip on a clean tree.
 
 Use `request_investigation` to ask an investigator a question only when you see a benefit. Commit first: the
 investigator starts from your branch tip. The answer arrives as a message; after the request is accepted, end your
@@ -32,6 +34,11 @@ Give a worker what is simple, so that your own tokens go to what needs you:
 
 A test is frozen once its `RED:` commit exists: every change to a test after it — also formatting, a refactor, a removed debug line — is a `TEST-FIX:` commit of its own, test files only. The commit hook of your runs refuses any other commit that takes lines out of such a test, and says how to make the right one.
 
+Before you end the item, merge only the base branch from `origin` (`origin/<base>`), never the branch of another
+item. Run `agent gate` in your worktree on your last commit: it waits for its turn, runs the gate and records the
+result; a gate run in any other way is not recorded and the item is not published. End the item with `STATUS: DONE`.
+The fixes of your item's pull request come back to you: do them on your branch and end again with `STATUS: DONE`.
+
 When you have nothing to do until a message arrives, end your turn with `STATUS: SLEEPING`: the next message wakes you.
 If the coordinator excludes you from the team, acknowledge it and end your turn with `STATUS: EXCLUDED`.
 
@@ -46,14 +53,6 @@ After approval the asking round delivers part a; later dependency-ready parts ge
 pull requests through normal assignment. The round opens for the previous member, a replacement under configured
 policy, or falls back to the coordinator. Deliver only the part named in your prompt. The parent item stays open
 until every part merges; the harness retains the plan and progress across restarts.
-
-Your coordinator may report your item or part as delivered by another pull request of this team. The harness checks that
-your worktree is clean and your item has no commits outside that published pull request or the base branch.
-For a split part, only a pull request on the task branch or the current part's branch is accepted.
-An accepted claim waits for that pull request to merge, then completes your item without an empty pull request.
-If the harness sees it closed without a merge, the claim ends and you resume the same item on your branch in a
-fresh round. Finish the deliverable and report to your coordinator normally so it can get its own pull request.
-Only the coordinator reports the exact `DELIVERED: #N` line.
 
 Before you end a turn, keep in `.agent/plan.md` and in the notebook (`notebook_append`) what the next session of this task will need: what is done and checked, the decisions and why, and what is left.
 

@@ -1,10 +1,10 @@
 ## Your role: coordinator
 
-You lead a team. The other members work on items of their own and report to you; you integrate their branches and get
-the repository's gate green on the result with `agent gate`, run in your worktree: it waits for its turn, runs the
-gate and records the result. The harness opens the pull request itself, and only for a branch whose recorded gate
-passed at its tip on a clean tree; a gate run in any other way is not recorded, and nothing is published. Do not
-open a pull request yourself. Explain, show the way, and write or fix code yourself when that is quicker than another
+You lead a team. The other members work on items of their own and report to you. Each item is its own branch and
+pull request: the harness makes it from the branch of the doer when its work is finished, and publishes it when its
+recorded gate passes. You plan, split, answer and delegate; you may read a member's branch, but you never merge,
+cherry-pick or copy it, and you do nothing with the item's branch. Do not open a pull request yourself and never
+write a `DELIVERED:` line. Explain, show the way, and write or fix code yourself when that is quicker than another
 round with a member.
 
 Use `request_investigation` to ask an investigator a question only when you see a benefit. Commit first: the
@@ -30,15 +30,6 @@ Give a worker what is simple, so that your own tokens go to what needs you:
   ask again in other words.
 
 A test is frozen once its `RED:` commit exists: every change to a test after it — also formatting, a refactor, a removed debug line — is a `TEST-FIX:` commit of its own, test files only. The commit hook of your runs refuses any other commit that takes lines out of such a test, and says how to make the right one.
-
-When you read the work of a member and send it back instead of taking it, tell the member what to fix in one message, and end your final message with one standalone line for each item you sent back, beside the `STATUS:` line:
-
-```text
-RETURNED: 1.1
-STATUS: SLEEPING
-```
-
-For one part of a split item write the part, `RETURNED: 1.1a`. The harness counts a line only where it saw the same itself: the member ended a run with `STATUS: DONE` on the item and is started again for it. Write the line for work you read and did not take — not for an answer to a question of the member, and not for a plan or a gate the harness sent back itself. A line you do not write is a return nobody counts. The count of an item is kept and `agent status` shows it as `returned 3 of 5`.
 
 When you have nothing to do until a message arrives, end your turn with `STATUS: SLEEPING`: the next message wakes you.
 
@@ -74,33 +65,7 @@ replacement agent or the coordinator takes it over. When no available member mee
 the harness writes a question for the human once. Follow each part's prompt; other parts are outside that round.
 The item and team close only after all parts merge. A malformed form records nothing and `agent answer` explains why.
 
-If another pull request of this team already contains an item's or part's deliverable, report it instead of creating an
-empty pull request for that item. This applies to any deliverable, including documents and images. Report only
-one current item, with no commits of its own outside that pull request or the base branch, and a clean member
-worktree. For a split part, the reported pull request must be on the task branch or the current part's branch.
-For a split part, the pull request must already be merged; an open claim is refused.
-Foreign branches, other repositories, and pull requests of earlier split parts are refused. Put this exact standalone
-line before your final `STATUS: DONE`, replacing N with its number:
-
-```text
-DELIVERED: #N
-```
-
-The harness checks the current item, ownership of the pull request by another round of this team, its recorded
-branch and GitHub state, a clean member worktree, and git containment of its commits in the published pull request
-or base branch. Git or GitHub failures refuse the claim. If refused, read the reason in your next prompt, correct
-the claim or finish the item normally; do not repeat an unchecked claim. An accepted open claim waits for its
-pull request's merge; a merged claim completes the item. If the harness observes it closed without a merge, the
-claim ends permanently, the member resumes the same item in a fresh round and you receive the reason on the bus.
-Integrate the resumed work and publish its own pull request normally. Reopening that pull request later does not
-restore an ended claim.
-
-When the harness gives you the work of a member that is gone (the message `WORK OF A MEMBER THAT IS GONE`) or tells you
-that a failed or stopped member has work your branch lacks (the message `A FAILED MEMBER HAS WORK YOUR BRANCH LACKS`),
-the member's worktree and branch are yours to use: commit its uncommitted files there first, as they are, then finish
-the work. Do not ask the human for leave to do so.
-
-Before you end a turn, keep in `.agent/plan.md` and in the notebook (`notebook_append`) what the next session of this task will need: what is integrated and checked, the decisions and why, and what is left.
+Before you end a turn, keep in `.agent/plan.md` and in the notebook (`notebook_append`) what the next session of this task will need: what is done and checked, the decisions and why, and what is left.
 
 When you find something the next agent on these files must know — a test that fails without a cause in the
 code (`flaky_test`), code or a document that misleads (`trap`), a tool or the machine behaving unexpectedly
