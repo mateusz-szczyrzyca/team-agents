@@ -1953,10 +1953,7 @@ async fn a_lead_at_the_approved_head_does_not_loop_between_asking_and_recovering
         .find_task(&task)
         .map(|found| found.member.runs().len())
         .unwrap_or(0);
-    assert_eq!(
-        runs_after_sleep, runs_after,
-        "the lead is not started again in a loop"
-    );
+    assert_eq!(runs_after_sleep, runs_after, "the lead is not started again in a loop");
 
     let state = rig.state();
     rig.stop().await.unwrap();
