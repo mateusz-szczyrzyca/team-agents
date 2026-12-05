@@ -763,6 +763,17 @@ impl Git {
             .collect()
     }
 
+    /// Whether `merge`, a commit with two parents, holds exactly what git merges of its parents by itself: a merge that
+    /// carries a change of its own, a conflict resolution or an edited file, is not clean. A commit with another number
+    /// of parents is not a merge and is not clean.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when git cannot merge the trees of the parents for another reason than a conflict, or a
+    /// revision names no commit; [`GitError::Run`]; [`GitError::Unexpected`].
+    pub async fn merge_is_clean(&self, _merge: &BranchCommit) -> Result<bool, GitError> {
+        Ok(true)
+    }
+
     /// The tip of `branch`, or `None` when there is no such branch.
     ///
     /// # Errors
@@ -2852,6 +2863,38 @@ mod tests {
                 },
             ]
         );
+    }
+
+    // Rule: a merge is clean when its tree is the one git makes of its parents; a change of its own makes it unclean.
+    #[tokio::test]
+    async fn merge_is_clean_tells_a_plain_merge_from_one_with_a_change_of_its_own() {
+        let fixture = Fixture::new();
+        topic_branch(&fixture);
+        fixture.commit("base.txt", "base\n", "Advance main after the topic");
+        raw(&fixture.repo, &["checkout", "-q", "topic"]);
+        let reviewed = fixture.head();
+        raw(&fixture.repo, &["merge", "--no-ff", "-q", "-m", "Merge main", "main"]);
+        let plain = fixture.git().commits_after(&reviewed, &fixture.head()).await.unwrap().remove(0);
+        raw(&fixture.repo, &["reset", "-q", "--hard", reviewed.as_str()]);
+        raw(&fixture.repo, &["merge", "--no-ff", "--no-commit", "-q", "main"]);
+        std::fs::write(fixture.repo.join("extra.txt"), "a change the merge does not make\n").unwrap();
+        raw(&fixture.repo, &["add", "extra.txt"]);
+        raw(&fixture.repo, &["commit", "-q", "-m", "Merge main with a change"]);
+        let edited = fixture.git().commits_after(&reviewed, &fixture.head()).await.unwrap().remove(0);
+
+        assert!(fixture.git().merge_is_clean(&plain).await.unwrap());
+        assert!(!fixture.git().merge_is_clean(&edited).await.unwrap());
+    }
+
+    // Rule: a commit that is not a merge is not a clean merge.
+    #[tokio::test]
+    async fn merge_is_clean_is_false_for_a_commit_with_one_parent() {
+        let fixture = Fixture::new();
+        let first = fixture.head();
+        fixture.commit("holder.txt", "holder\n", "Holder work");
+        let listed = fixture.git().commits_after(&first, &fixture.head()).await.unwrap().remove(0);
+
+        assert!(!fixture.git().merge_is_clean(&listed).await.unwrap());
     }
 
     // Rule: nothing after the reviewed head is an empty answer, not a failure.
