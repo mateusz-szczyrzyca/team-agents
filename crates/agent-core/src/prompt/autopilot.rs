@@ -120,6 +120,8 @@ pub enum AutopilotPrompt {
     ReviewGateMissing,
     /// What the lead is told when publication cannot succeed.
     PublishFailed,
+    /// What the lead is told when publication cannot succeed because it rewrote a pushed commit whose tree changed.
+    RewrittenBranch,
     /// The question written for the human when publication cannot succeed.
     NoticePublishQuestion,
     /// What the lead is told when it is done and the gate has not passed at the tip of its branch.
@@ -345,6 +347,7 @@ impl AutopilotPrompt {
         Self::ReviewGate,
         Self::ReviewGateMissing,
         Self::PublishFailed,
+        Self::RewrittenBranch,
         Self::NoticePublishQuestion,
         Self::GateNotPassed,
         Self::BranchNotJoined,
@@ -522,6 +525,7 @@ impl AutopilotPrompt {
             Self::PrMergeConflict => "harness/pr/merge-conflict.md",
             Self::PrMergeConflictAsk => "harness/pr/merge-conflict-ask.md",
             Self::PublishFailed => "harness/pr/publish-failed.md",
+            Self::RewrittenBranch => "harness/pr/rewritten-branch.md",
             Self::NoticePublishQuestion => "harness/pr/notice-publish-question.md",
             Self::PrGate => "harness/pr/gate.md",
             Self::PrGateRetry => "harness/pr/gate-retry.md",
@@ -682,6 +686,7 @@ impl AutopilotPrompt {
             Self::PrSplit => &["split"],
             Self::PrMergeConflict => &["pr", "base", "branch", "pass", "passes", "investigator_answer"],
             Self::PublishFailed => &["branch", "reason"],
+            Self::RewrittenBranch => &["branch", "reason"],
             Self::NoticePublishQuestion => &["task", "items", "branch", "reason"],
             Self::PrMergeConflictAsk => &["pr", "base", "passes"],
             Self::PrGate | Self::ReviewGate => &["head", "finished", "result", "log"],
