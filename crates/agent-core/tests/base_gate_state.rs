@@ -5,7 +5,11 @@ use agent_core::state::State;
 #[test]
 fn old_state_defaults_base_gate_fix_passes_to_empty() {
     let state = State::from_json(include_str!("fixtures/state-before-base-gate-fixes.json")).unwrap();
-    let items = state.teams().iter().flat_map(|team| team.items()).collect::<Vec<_>>();
+    let items = state
+        .teams()
+        .iter()
+        .flat_map(agent_core::state::Team::items)
+        .collect::<Vec<_>>();
     assert_eq!(items.len(), 4);
     for item in items {
         assert_eq!(item.base_gate_fix_passes(), &[]);
