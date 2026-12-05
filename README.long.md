@@ -1616,6 +1616,8 @@ the right form, once for each saved version. Answers saved in the file while the
 moment the agent wrote it — are taken up when that run ends with its questions; `agent answer` refuses a task that is still
 running and says so. A task that waits for answers is not stopped, paused or resumed: answer it first. Every
 control is written to the activity log of each task it reached, with who did it, and `agent status` shows the new status.
+Before the harness writes its own question, any different file that already has its number is renamed to
+`questions-<n>.set-aside-<k>.md` in the task's directory; nothing in it is read again.
 
 Only the human answers the questions of the checks before a review. When the answers of such a file are found marked
 `**ANSWERED**` and a recorded step of a run of the team — an edit, a shell command or a tool call that names the file — wrote
