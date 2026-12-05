@@ -418,7 +418,12 @@ fn a_team_whose_tasks_cannot_get_ids_of_their_own_is_not_formed() {
 /// Every ID of `team`: its own, its tasks' and its rounds', as text.
 fn ids_of(team: &Team) -> Vec<String> {
     let mut ids = vec![team.id().to_string()];
-    ids.extend(team.crew().roster().into_iter().map(|(_, member)| member.task().to_string()));
+    ids.extend(
+        team.crew()
+            .roster()
+            .into_iter()
+            .map(|(_, member)| member.task().to_string()),
+    );
     ids.extend(team.rounds().iter().map(|round| round.id().to_string()));
     ids
 }
