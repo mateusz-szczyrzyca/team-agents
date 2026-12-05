@@ -167,10 +167,17 @@ pub fn dispatch_refusing(
     result
 }
 
-/// The name of the branch `agent` works `item` of `task` on: the one place that builds it, which [`names_task`] reads.
+/// The name of the branch `agent` works the item or part `label` of `task` on: the one place that builds it, which
+/// [`names_task`] reads.
+#[must_use]
+pub fn work_branch_name(agent: &AgentName, task: &TaskId, label: impl std::fmt::Display) -> String {
+    format!("agents/{agent}/{task}-{label}")
+}
+
+/// The name of the branch `agent` works `item` of `task` on.
 #[must_use]
 pub fn item_branch_name(agent: &AgentName, task: &TaskId, item: ItemId) -> String {
-    format!("agents/{agent}/{task}-{item}")
+    work_branch_name(agent, task, item)
 }
 
 /// Whether `branch` is the item branch of `task`, whichever agent holds the task: the agent in the name changes when

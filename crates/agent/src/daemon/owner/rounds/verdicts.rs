@@ -707,16 +707,17 @@ impl Owner {
             .round_of(id)
             .and_then(agent_core::state::Round::part)
             .map_or_else(String::new, |key| key.to_string());
-        let branch = format!("agents/{name}/{}-{id}{suffix}", member.task())
-            .parse()
-            .map_err(|source| OwnerError::Assign {
-                team: team_id.clone(),
-                source: crate::daemon::team::AssignmentError::Branch {
-                    item: id,
-                    task: member.task().clone(),
-                    source,
-                },
-            })?;
+        let branch =
+            agent_core::decide::assign::dispatch::work_branch_name(&name, member.task(), format!("{id}{suffix}"))
+                .parse()
+                .map_err(|source| OwnerError::Assign {
+                    team: team_id.clone(),
+                    source: crate::daemon::team::AssignmentError::Branch {
+                        item: id,
+                        task: member.task().clone(),
+                        source,
+                    },
+                })?;
         Ok(Some((name, branch)))
     }
 

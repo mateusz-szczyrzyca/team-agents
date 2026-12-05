@@ -139,7 +139,7 @@ pub(in crate::daemon) fn assignable_with_candidates(
                 })
                 .ok_or_else(|| AssignmentError::UnknownMember { member: member.clone() })?;
             let branch = match team.next_part(item) {
-                Some((part, _)) => format!("agents/{member}/{task}-{part}").parse(),
+                Some((part, _)) => agent_core::decide::assign::dispatch::work_branch_name(&member, task, part).parse(),
                 None => item_branch(&member, task, item),
             }
             .map_err(|source| AssignmentError::Branch {
