@@ -162,4 +162,35 @@ mod tests {
 
         assert_eq!(saw(home, VARIABLE).await, UNSET);
     }
+
+    /// Runs `test` of this file in a process of its own whose environment holds `AGENT_PUBLICATION=per-item`, as a
+    /// daemon started from a shell that has the variable would; returns what the test harness printed.
+    fn rerun_with_an_inherited_mode(test: &str) -> String {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("tests::{test}"), "--test-threads", "1"])
+            .env(VARIABLE, "per-item")
+            .output()
+            .unwrap();
+        let printed = format!(
+            "{}{}",
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap()
+        );
+        assert!(output.status.success(), "{printed}");
+        printed
+    }
+
+    // Finding 5 of PR #598: the variable the daemon inherited never reaches a run it did not tell a mode, so an
+    // integration run keeps its merges unjudged and a task outside a team is not told it is per-item.
+    #[test]
+    fn a_publication_mode_the_daemon_inherited_does_not_reach_a_run_it_did_not_tell() {
+        for test in [
+            "the_run_of_an_integration_team_is_not_told_the_publication_mode",
+            "the_run_of_a_task_outside_a_team_is_not_told_the_publication_mode",
+        ] {
+            let printed = rerun_with_an_inherited_mode(test);
+
+            assert!(printed.contains("test result: ok. 1 passed"), "{test}: {printed}");
+        }
+    }
 }
