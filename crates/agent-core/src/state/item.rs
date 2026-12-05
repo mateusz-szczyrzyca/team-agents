@@ -16,6 +16,9 @@ use crate::kinds::{Keyword, UnknownKeyword};
 use crate::status::{ItemStatus, ReviewVerdict};
 use crate::task_list::ItemMark;
 
+mod base_gate;
+pub use base_gate::{BaseGateFixPass, StartBaseGateFixError};
+
 /// The phases of an item, which are its [`ItemStatus`]es with the fix pass told apart from the first work.
 ///
 /// Allowed changes ([`PhaseKind::successors`]); each is also a change its [`ItemStatus`] allows:
