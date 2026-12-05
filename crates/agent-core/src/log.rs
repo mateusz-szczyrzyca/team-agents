@@ -266,6 +266,9 @@ pub enum LogEvent {
     /// The harness was to publish an item's branch while the lead's worktree had another branch out and no gate had passed at
     /// the tip of the item's branch: nothing was pushed, and the lead was sent back to switch and run the gate.
     PublishOffBranch,
+    /// A `PerItem` branch carried commits from another item or a merge of a branch other than the base: nothing was
+    /// pushed, and the holder was sent back to clean its branch. Fields: `team`, `item`, `from_items`, `merges`.
+    PublishForeignCommits,
     /// Publication stopped because GitHub reports that the pull request is merged or closed.
     PublishSkipped,
     /// An investigator starts a new task for a queued request.
@@ -366,6 +369,7 @@ impl LogEvent {
             | Self::DeliveryClosed
             | Self::WorktreeSwitchRefused
             | Self::PublishOffBranch
+            | Self::PublishForeignCommits
             | Self::InvestigationUndelivered
             | Self::InvestigationKindUnknown
             | Self::SplitRefusedSolo

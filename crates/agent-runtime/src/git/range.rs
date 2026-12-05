@@ -13,6 +13,7 @@ use agent_core::decide::checks::{
     AddedLine, Change, CommitFacts, CrateVersion, DirVersions, FileChange, Lines, RoundFacts, TargetVersion,
     UnchangedLine, markers,
 };
+use agent_core::ids::BranchName;
 use agent_core::repo_path::RepoPath;
 use agent_core::state::CommitId;
 
@@ -70,6 +71,45 @@ pub enum StagedAgainst {
     EmptyTree,
 }
 
+/// A commit on a branch that also belongs to another item's branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignCommit {
+    /// The commit ID.
+    pub commit: CommitId,
+    /// The other item's branch that carries this commit.
+    pub branch: BranchName,
+    /// The commit's subject line.
+    pub subject: String,
+}
+
+/// A merge commit on a branch that brought in a parent not on the base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignMerge {
+    /// The merge commit ID.
+    pub commit: CommitId,
+    /// A parent (other than the first) that is not an ancestor of the base.
+    pub parent: CommitId,
+    /// The merge commit's subject line.
+    pub subject: String,
+}
+
+/// Commits on a branch that belong to another item or came from a non-base merge.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Foreign {
+    /// Commits in `base..tip` that are also in `base..other` for one of the other item branches.
+    pub from_items: Vec<ForeignCommit>,
+    /// Merge commits in `base..tip` with a non-first parent not an ancestor of `base`.
+    pub merges: Vec<ForeignMerge>,
+}
+
+impl Foreign {
+    /// Whether no foreign commits or non-base merges were found.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.from_items.is_empty() && self.merges.is_empty()
+    }
+}
+
 /// A commit with its whole message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitMessage {
@@ -80,6 +120,110 @@ pub struct CommitMessage {
 }
 
 impl Git {
+    /// Commits in `base..tip` that also belong to `base..other` for one of `others`, and merge commits in `base..tip`
+    /// with a parent other than the first that is not an ancestor of `base`.
+    ///
+    /// # Errors
+    /// [`GitError::TooManyCommits`] when `base..tip` or any `base..other` has more than
+    /// [`GitLimits::max_commits`](super::GitLimits) commits; [`GitError::Failed`] when git refuses;
+    /// [`GitError::Run`], [`GitError::OutputTooLong`], [`GitError::NotACommit`], [`GitError::NotUtf8`] and
+    /// [`GitError::Unexpected`].
+    pub async fn foreign_commits(
+        &self,
+        base: &Revision,
+        tip: CommitId,
+        others: &[BranchName],
+    ) -> Result<Foreign, GitError> {
+        let operation = GitOperation::Log;
+        let range = format!("{base}..{tip}");
+        let one_more = self.limits.max_commits.saturating_add(1).to_string();
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[
+                    arg("log"),
+                    arg("--topo-order"),
+                    arg("--reverse"),
+                    arg("--max-count"),
+                    arg(&one_more),
+                    arg("--format=%H%x00%P%x00%s%x00"),
+                    arg(&range),
+                    arg("--"),
+                ],
+            )
+            .await?;
+        let commits = parse_commit_summaries(operation, whole(operation, &captured.stdout, self.limits)?)?;
+        if commits.len() > self.limits.max_commits {
+            return Err(GitError::TooManyCommits {
+                limit: self.limits.max_commits,
+            });
+        }
+        if commits.is_empty() {
+            return Ok(Foreign::default());
+        }
+
+        let mut merges = Vec::new();
+        for commit in &commits {
+            for parent in commit.parents.iter().skip(1) {
+                if !self.is_ancestor(&Revision::Commit(parent.clone()), base).await? {
+                    merges.push(ForeignMerge {
+                        commit: commit.id.clone(),
+                        parent: parent.clone(),
+                        subject: commit.subject.clone(),
+                    });
+                }
+            }
+        }
+
+        let by_id: HashMap<&CommitId, (usize, &str)> = commits
+            .iter()
+            .enumerate()
+            .map(|(order, commit)| (&commit.id, (order, commit.subject.as_str())))
+            .collect();
+        let mut found: BTreeMap<usize, ForeignCommit> = BTreeMap::new();
+        for other in others {
+            let Some(other_tip) = self.branch_tip(other).await? else {
+                continue;
+            };
+            let other_range = format!("{base}..{other_tip}");
+            let other_captured = self
+                .run_ok(
+                    operation,
+                    Reach::Local,
+                    &[
+                        arg("rev-list"),
+                        arg("--first-parent"),
+                        arg("--max-count"),
+                        arg(&one_more),
+                        arg(&other_range),
+                        arg("--"),
+                    ],
+                )
+                .await?;
+            let other_ids = parse_rev_list(operation, whole(operation, &other_captured.stdout, self.limits)?)?;
+            if other_ids.len() > self.limits.max_commits {
+                return Err(GitError::TooManyCommits {
+                    limit: self.limits.max_commits,
+                });
+            }
+            for id in other_ids {
+                if let Some(&(order, subject)) = by_id.get(&id) {
+                    found.entry(order).or_insert_with(|| ForeignCommit {
+                        commit: id,
+                        branch: other.clone(),
+                        subject: subject.to_owned(),
+                    });
+                }
+            }
+        }
+
+        Ok(Foreign {
+            from_items: found.into_values().collect(),
+            merges,
+        })
+    }
+
     /// The commits after `base` up to `head`, oldest first, each with its whole message and none of the files it changed:
     /// what a look at the `Step:` trailers needs, without a git call for each commit. A bad byte of a message is replaced.
     ///
@@ -658,6 +802,50 @@ fn parse_log(operation: GitOperation, bytes: &[u8]) -> Result<Vec<CommitFacts>, 
         });
     }
     Ok(commits)
+}
+
+/// A commit's ID, parents and subject line, as read from `git log --format=%H%x00%P%x00%s%x00`.
+struct CommitSummary {
+    /// The commit ID.
+    id: CommitId,
+    /// The commit's parents, in git's order (first parent first).
+    parents: Vec<CommitId>,
+    /// The commit's subject line.
+    subject: String,
+}
+
+/// Reads the output of `git log --format=%H%x00%P%x00%s%x00`: ID, space-separated parents and subject, each ended by NUL.
+fn parse_commit_summaries(operation: GitOperation, bytes: &[u8]) -> Result<Vec<CommitSummary>, GitError> {
+    let mut fields: Vec<&[u8]> = bytes.split(|byte| *byte == 0).collect();
+    match fields.pop() {
+        Some(rest) if rest.iter().all(u8::is_ascii_whitespace) => {}
+        Some(rest) => return Err(unexpected(operation, rest)),
+        None => return Ok(Vec::new()),
+    }
+    let mut commits = Vec::new();
+    for record in fields.chunks(3) {
+        let &[id, parents, subject] = record else {
+            return Err(unexpected(operation, &record.concat()));
+        };
+        commits.push(CommitSummary {
+            id: commit_id(operation, utf8(operation, id)?.trim())?,
+            parents: utf8(operation, parents)?
+                .split_whitespace()
+                .map(|parent| commit_id(operation, parent))
+                .collect::<Result<_, _>>()?,
+            subject: String::from_utf8_lossy(subject).trim().to_owned(),
+        });
+    }
+    Ok(commits)
+}
+
+/// Reads the output of `git rev-list`: one commit ID per line.
+fn parse_rev_list(operation: GitOperation, bytes: &[u8]) -> Result<Vec<CommitId>, GitError> {
+    let text = utf8(operation, bytes)?;
+    text.lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| commit_id(operation, line.trim()))
+        .collect()
 }
 
 /// Reads the output of `git log --format=%H%x00%B%x00`: the ID and the whole message of each commit, each ended by a NUL,

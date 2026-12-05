@@ -1,9 +1,12 @@
 //! An item of a per-item team whose branch points at the commit that is the head of another item's open pull request
-//! still gets a pull request of its own: it is neither dropped nor folded into the other.
+//! is refused as carrying a foreign commit: the holder is sent back with `ForeignCommits`, `publish_foreign_commits`
+//! is logged, and no second pull request opens.
 
 use std::fmt::Write as _;
 
+use agent_core::log::LogEvent;
 use agent_core::state::{ItemPhase, MergeMode};
+use agent_runtime::history::Reader;
 
 use super::rig::{PARALLEL, Rig, investigator, normal};
 
@@ -33,15 +36,16 @@ export GIT_AUTHOR_NAME=Fake GIT_AUTHOR_EMAIL=fake@example.com GIT_COMMITTER_NAME
 git -c commit.gpgsign=false commit -q -m 'Same work'
 ";
 
-// Rule: in the per-item mode an item whose tip is the head of an open pull request of the team is published on its own
-// branch, not dropped as the same work.
+// Rule: in the per-item mode an item whose tip is the head of another item's open pull request is refused by the
+// foreign-commit guard: its holder is sent back with `ForeignCommits`, `publish_foreign_commits` is logged, and no
+// second pull request opens.
 #[tokio::test]
 async fn an_item_at_the_tip_of_another_items_open_pull_request_still_opens_its_own() {
     let mut rig = Rig::new(
         &[
             investigator("inv-lead", "sleep"),
             normal("claude-1", "script:open-tip-first"),
-            normal("claude-2", "script:open-tip-second"),
+            normal("claude-2", "script:open-tip-second,sleep"),
             investigator("inv-r1", HELD),
             investigator("inv-r2", HELD),
         ],
@@ -58,7 +62,7 @@ async fn an_item_at_the_tip_of_another_items_open_pull_request_still_opens_its_o
     std::fs::write(directory.join("open-tip-second.sh"), SECOND).unwrap();
     rig.start().await;
 
-    let (team, _tasks) = rig
+    let (team, tasks) = rig
         .run(
             &["inv-lead", "claude-1", "claude-2"],
             PARALLEL,
@@ -66,18 +70,33 @@ async fn an_item_at_the_tip_of_another_items_open_pull_request_still_opens_its_o
             Some("inv-lead"),
         )
         .await;
-    rig.state_where("both items are in review", |state| {
+    rig.state_where("first item is in review", |state| {
         state.team(&team).is_some_and(|team| {
-            ["1.1", "2.1"].iter().all(|id| {
-                team.item(id.parse().unwrap())
-                    .is_some_and(|item| matches!(item.phase(), ItemPhase::InReview { .. }))
-            })
+            team.item("1.1".parse().unwrap())
+                .is_some_and(|item| matches!(item.phase(), ItemPhase::InReview { .. }))
         })
     })
     .await;
+    let prompt2 = rig.prompt(&tasks[2], 2).await;
     rig.stop().await.unwrap();
 
+    assert!(
+        prompt2.contains("FOREIGN COMMITS"),
+        "expected ForeignCommits prompt, got:\n{prompt2}"
+    );
+    assert!(
+        prompt2.contains("Same work"),
+        "expected ForeignCommits prompt to name the shared commit, got:\n{prompt2}"
+    );
+    let logged: Vec<_> = Reader::open(&rig.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.event() == LogEvent::PublishForeignCommits)
+        .collect();
+    assert!(!logged.is_empty(), "expected publish_foreign_commits log entry");
+
     let pulls = rig.github.pulls();
-    assert_eq!(pulls.len(), 2, "{pulls:#?}");
-    assert_ne!(pulls[0].head, pulls[1].head);
+    assert_eq!(pulls.len(), 1, "no second pull request may open: {pulls:#?}");
 }

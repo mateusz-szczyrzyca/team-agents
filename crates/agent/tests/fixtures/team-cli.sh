@@ -1066,6 +1066,43 @@ case $action in
     record_gate
     result 'Finished the item.\nSTATUS: DONE'
     ;;
+  merge-other-work)
+    # Waits until another item branch in the repository has at least one commit ahead of origin/main, commits its own
+    # unique file, merges that other item branch, records a passing gate, and reports DONE.
+    current=$(git rev-parse --abbrev-ref HEAD)
+    other=""
+    for _ in $(seq 300); do
+      for cand in $(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/*/task-*-*.*'); do
+        [[ $cand == "$current" ]] && continue
+        if [[ $(git rev-list --count "origin/main..$cand") -gt 0 ]]; then
+          other=$cand
+          break
+        fi
+      done
+      [[ -n $other ]] && break
+      sleep 0.1
+    done
+    echo "own run $n of $name" > "own-$name-$n.txt"
+    git add "own-$name-$n.txt"
+    git "${GIT_FIXTURE[@]}" commit -q -m "Own work of run $n of $name"
+    git "${GIT_FIXTURE[@]}" merge -q --no-ff --no-edit "$other"
+    record_gate
+    result 'Merged another item branch.\nSTATUS: DONE'
+    ;;
+  rebuild-clean)
+    # Resets the branch back to origin/main, commits only its own clean file, records a passing gate, and reports DONE.
+    git reset --hard -q origin/main
+    echo "clean run $n of $name" > "own-$name-$n.txt"
+    git add "own-$name-$n.txt"
+    git "${GIT_FIXTURE[@]}" commit -q -m "Clean work of run $n of $name"
+    record_gate
+    result 'Rebuilt cleanly without foreign commits.\nSTATUS: DONE'
+    ;;
+  re-gate-done)
+    # Records a passing gate at the unchanged HEAD and reports DONE without cleaning the branch.
+    record_gate
+    result 'Still done.\nSTATUS: DONE'
+    ;;
   target-work)
     # Like `work`, and leaves the build directory a build would leave, excluded from git so the tree stays clean.
     printf 'target/\n' >> "$(git rev-parse --git-path info/exclude)"

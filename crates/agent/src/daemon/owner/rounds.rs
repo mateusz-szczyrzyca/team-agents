@@ -1334,6 +1334,9 @@ mod publisher_tests;
 #[path = "rounds/tests/per_item_description.rs"]
 mod per_item_description_tests;
 #[cfg(test)]
+#[path = "rounds/tests/per_item_foreign.rs"]
+mod per_item_foreign_tests;
+#[cfg(test)]
 #[path = "rounds/tests/per_item_publish.rs"]
 mod per_item_publish_tests;
 

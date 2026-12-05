@@ -1869,7 +1869,11 @@ In the per-item mode the coordinator integrates nothing: it plans, splits, answe
 member's branch, but never merges, cherry-picks or copies it, and a `DELIVERED: #N` claim is refused (the refusal says
 "this team publishes each item from its own branch; nothing is delivered through another pull request"). A member
 works only on its item's branch, merges only `origin/<base>` into it, runs `agent gate` on it and ends with
-`STATUS: DONE`; the harness publishes the item, and the fix of its pull request comes back to it. The coordinator is
+`STATUS: DONE`; the harness publishes the item, and the fix of its pull request comes back to it. Before pushing a
+per-item branch, the harness checks it against `origin/<base>` and every other active item branch on the same
+repository: if the branch carries commits from another item or merges anything other than `origin/<base>`, nothing is
+pushed, `publish_foreign_commits` is logged, and the holder is sent back to remove those commits (and held for the human
+after three refusals in a row, like the gate). The coordinator is
 not told again when a member's item merges, and no branch is sent back as not joined. The roles, the team's items, the
 context, the assignment, the lead's briefing and the notices of a finished member have texts of their own in this
 mode (`*-per-item.md`); a team in the integration mode gets the old texts unchanged.
