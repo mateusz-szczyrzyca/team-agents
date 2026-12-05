@@ -1339,7 +1339,7 @@ fn per_item_review_holds_coordinator_when_integration_allows_another_item() {
         team.find_mut(&task(2))
             .unwrap()
             .1
-            .transition(TaskStatus::Running)
+            .transition(TaskStatus::Stopped)
             .unwrap();
         publication_review(&mut team);
         let expected = if mode == PerItem {
