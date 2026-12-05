@@ -87,8 +87,10 @@ pub fn last_step_answer(verdict: Option<&Verdict>) -> LastStepAnswer {
     }
 }
 
-/// Whether `answer` names the option `a`: `a` alone, or `a` followed by what is not a letter or a digit (`a)`, `a —`).
-fn names_option_a(answer: &str) -> bool {
+/// `names_option_a` reports whether `answer` names the option `a`: `a` alone, or `a` followed by what is not a letter
+/// or a digit (`a)`, `a —`).
+#[must_use]
+pub fn names_option_a(answer: &str) -> bool {
     let mut chars = answer.trim_start().chars();
     matches!(chars.next(), Some('a' | 'A')) && chars.next().is_none_or(|next| !next.is_alphanumeric())
 }
