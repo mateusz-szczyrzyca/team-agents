@@ -46,8 +46,15 @@ pub enum StartBaseGateFixError {
 }
 
 /// Numbers the next pass without truncation or arithmetic overflow.
-fn number_pass(_count: usize) -> Result<NonZeroU32, StartBaseGateFixError> {
-    Ok(NonZeroU32::MIN)
+fn number_pass(count: usize) -> Result<NonZeroU32, StartBaseGateFixError> {
+    let number = u32::try_from(count).map_err(|source| StartBaseGateFixError::PassLimit {
+        count,
+        source: Some(source),
+    })?;
+    number
+        .checked_add(1)
+        .and_then(NonZeroU32::new)
+        .ok_or(StartBaseGateFixError::PassLimit { count, source: None })
 }
 
 /// An invalid gate cause found at the storage boundary.
@@ -132,7 +139,7 @@ impl ItemProgress {
         gate: GateResult,
         requested_at: Timestamp,
     ) -> Result<(), StartBaseGateFixError> {
-        let ItemPhase::Approved { pr, .. } = &self.phase else {
+        let ItemPhase::Approved { pr, reviews } = &mut self.phase else {
             return Err(InvalidAdvance {
                 item: self.id,
                 from: self.phase.kind(),
@@ -150,15 +157,9 @@ impl ItemProgress {
             branch: pr.branch.clone(),
             pr: pr.clone(),
         };
-        let ItemPhase::Approved { reviews, .. } = std::mem::replace(&mut self.phase, next) else {
-            return Err(InvalidAdvance {
-                item: self.id,
-                from: self.phase.kind(),
-                to: PhaseKind::Fixing,
-            }
-            .into());
-        };
-        self.fix_passes.push(super::FixPass { requested_by: reviews });
+        let requested_by = std::mem::take(reviews);
+        self.phase = next;
+        self.fix_passes.push(super::FixPass { requested_by });
         self.base_gate_fix_passes.push(BaseGateFixPass {
             pass,
             requested_at,
