@@ -2621,8 +2621,13 @@ async fn mismatch_across_roles_statuses_and_refused_gate_across_restart() {
     let first_after_restart = daemon.recorded(1, ".fake-args");
     assert_eq!(first_after_restart.matches("## Step 1.1 check was refused").count(), 1);
 
-    daemon.ask(answer(1, 1, &[(1, "ok")])).await.unwrap();
-    let _at_done = daemon.status_is(1, TaskStatus::Done).await;
+    daemon.ask(answer(1, 1, &[(1, "b")])).await.unwrap();
+    let _at_questions_again = daemon
+        .state_where("task 1 third run to reach questions", |s| {
+            s.find_task(&task(1))
+                .is_some_and(|f| f.member.runs().len() == 3 && f.member.status() == TaskStatus::Questions)
+        })
+        .await;
     daemon.stop().await.unwrap();
     let second_after_restart = daemon.recorded(1, ".fake-args");
     assert_eq!(second_after_restart.matches("## Step 1.1 check was refused").count(), 0);
