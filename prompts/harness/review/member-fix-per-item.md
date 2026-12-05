@@ -1,4 +1,4 @@
-Your coordinator publishes the integrated pull request. Before fixing, merge its branch into your
-own branch named above. Keep your findings response in your final message, including when a correction is requested.
-Tell the coordinator which branch to integrate after you finish. The coordinator must integrate your commits and
-run `agent gate` on the pull request branch before the harness asks for verification.
+Your item's pull request is open on your branch. Fix it there: the harness publishes it again when you finish, for a
+branch whose recorded gate passed at its tip. Merge only the base branch from `origin` (`origin/<base>`), never the
+branch of another item. Keep your findings response in your final message, including when a correction is requested.
+End with `STATUS: DONE` when your branch has the fix.

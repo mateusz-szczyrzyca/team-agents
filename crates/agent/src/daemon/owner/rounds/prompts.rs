@@ -675,13 +675,17 @@ async fn fix_pass_text(
 /// `publication`: its own pull request in a per-item team, the integration branch otherwise.
 fn render_member_fix(
     texts: &AutopilotPrompts,
-    _publication: PublicationMode,
+    publication: PublicationMode,
     integration: &str,
 ) -> Result<String, SectionError> {
-    Ok(texts.render(
-        AutopilotPrompt::ReviewMemberFix,
-        &Variables::new().with("integration", integration)?,
-    )?)
+    let (text, values) = match publication {
+        PublicationMode::Integration => (
+            AutopilotPrompt::ReviewMemberFix,
+            Variables::new().with("integration", integration)?,
+        ),
+        PublicationMode::PerItem => (AutopilotPrompt::ReviewMemberFixPerItem, Variables::new()),
+    };
+    Ok(texts.render(text, &values)?)
 }
 
 /// The findings of the pass `asked` as the lead is given them: the open findings, the offer of a second opinion and the

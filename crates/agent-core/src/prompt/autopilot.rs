@@ -653,6 +653,7 @@ impl AutopilotPrompt {
             | Self::ReviewVerifierPending
             | Self::ReviewVerifierResolved
             | Self::ReviewVerdictMissing
+            | Self::ReviewMemberFixPerItem
             | Self::SoloWake => &[],
             Self::ReviewFixNoCommit => &["branch", "tip", "sent", "limit"],
             Self::ReviewFixNoCommitReason => &["tip"],
@@ -702,7 +703,6 @@ impl AutopilotPrompt {
             Self::ReviewComment => &["reviewer", "client", "verdict", "pass", "commit", "report"],
             Self::ReviewVerdictApprove | Self::ReviewVerdictRequestChanges => &["icon"],
             Self::ReviewMemberFix => &["integration"],
-            Self::ReviewMemberFixPerItem => &[],
             Self::ReviewFixPass | Self::ReviewFixResponse => FIX_PASS_VARIABLES,
             Self::ReviewFixPassOpen => &["pr", "pass"],
             Self::ReviewFixPassFile => &["path"],
