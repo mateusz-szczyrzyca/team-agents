@@ -3850,3 +3850,89 @@ async fn a_failure_without_the_lock_message_runs_once_and_logs_no_refusal() {
     assert_eq!(checked.refusals, Vec::<String>::new());
     assert_eq!(checked.records[0].state, JudgementState::Mismatch);
 }
+
+#[tokio::test]
+async fn answering_a_to_a_plan_question_settles_a_solo_tasks_done_without_a_new_run() {
+    use agent_core::log::LogEvent;
+    use agent_runtime::history::Reader;
+
+    let mut daemon = with_bounces(&solo_state(), 1);
+    let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    std::fs::write(
+        daemon.home.config_file(),
+        format!("{config}\n[log]\nlevel = \"debug\"\n"),
+    )
+    .unwrap();
+    let dir = daemon.scenario(1, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(dir.join(".agent/plan.md"), "1. Work\nnot a step — zażółć\n").unwrap();
+    daemon.start().await;
+
+    let asked = daemon.status_is(1, TaskStatus::Questions).await;
+    assert_eq!(asked.find_task(&task(1)).unwrap().member.runs().len(), 2);
+
+    daemon.ask(answer(1, 1, &[(1, "a")])).await.unwrap();
+    let state = daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+
+    let member = state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.runs().len(), 2);
+    assert_eq!(keeping(&state).stage(), PlanStage::Released);
+
+    let logs = Reader::open(&daemon.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
+    let decisions: Vec<_> = logs
+        .iter()
+        .filter(|row| {
+            row.event() == LogEvent::DecisionTaken
+                && row.fields().get("decision").and_then(|value| value.as_str()) == Some("plan_answer_settles_done")
+        })
+        .collect();
+    assert_eq!(decisions.len(), 1, "{decisions:?}");
+    assert!(
+        decisions[0].fields()["result"].to_string().contains("Done"),
+        "{:?}",
+        decisions[0]
+    );
+}
+
+#[tokio::test]
+async fn answering_a_to_a_plan_question_settles_a_members_done_to_waiting_without_a_new_run() {
+    use super::super::fixture::pair_state;
+
+    let mut daemon = with_bounces(&pair_state(), 1);
+    daemon.scenario(1, "sleep");
+    let dir = daemon.scenario(2, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(dir.join(".agent/plan.md"), "1. Work\nnot a step — zażółć\n").unwrap();
+    daemon.start().await;
+
+    let asked = daemon.status_is(2, TaskStatus::Questions).await;
+    assert_eq!(asked.find_task(&task(2)).unwrap().member.runs().len(), 2);
+
+    daemon.ask(answer(2, 1, &[(1, "a")])).await.unwrap();
+    let state = daemon.status_is(2, TaskStatus::Waiting).await;
+    daemon.stop().await.unwrap();
+
+    let member = state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.runs().len(), 2);
+    assert_eq!(member.plan().unwrap().stage(), PlanStage::Released);
+}
+
+#[tokio::test]
+async fn answering_b_to_a_plan_question_still_starts_a_third_run() {
+    let mut daemon = running_with_plan(&solo_state(), 1, Some("1. Work\nnot a step — zażółć\n")).await;
+
+    let asked = daemon.status_is(1, TaskStatus::Questions).await;
+    assert_eq!(asked.find_task(&task(1)).unwrap().member.runs().len(), 2);
+
+    daemon.ask(answer(1, 1, &[(1, "b")])).await.unwrap();
+    let _note = daemon.notification_with("questions-2.md").await;
+    let state = daemon.status_is(1, TaskStatus::Questions).await;
+    daemon.stop().await.unwrap();
+
+    let member = state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.runs().len(), 3);
+}
