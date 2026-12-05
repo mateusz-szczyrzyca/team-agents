@@ -598,3 +598,165 @@ async fn per_item_base_gate_failure_asks_the_human_after_the_send_backs_are_used
     drop(owner);
     crate::daemon::history::close(writer).await;
 }
+
+/// A commit the holder makes after its approval is not a base merge: the look sends the item back to review, and
+/// GitHub is not asked to merge the pull request.
+#[tokio::test]
+async fn per_item_holder_commit_after_approval_sends_the_item_back_to_review() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.refresh_merge_queue();
+    let team = &teams[0];
+    let number = *stepped.owner.watch.merge_queue.values().next().unwrap();
+    let pr = stepped
+        .owner
+        .approved_pull_requests(team)
+        .into_iter()
+        .find(|(pr, _)| pr.number == number)
+        .unwrap()
+        .0;
+    let publisher = stepped.owner.pr_publisher(team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+
+    std::fs::write(tree.join("holder.txt"), "holder after approval\n").unwrap();
+    super::rig::git(&tree, &["add", "holder.txt"]);
+    super::rig::git(&tree, &["commit", "-m", "Holder change after approval"]);
+    super::rig::git(&tree, &["push", "origin", &format!("HEAD:{}", pr.branch.as_str())]);
+
+    merge_look(&mut stepped.owner, &teams).await.unwrap();
+
+    assert_eq!(
+        rig.github
+            .pulls()
+            .iter()
+            .map(|pr| (pr.number, pr.merged))
+            .collect::<Vec<_>>(),
+        vec![(1, false), (2, false)]
+    );
+    assert_eq!(
+        rig.github
+            .requests()
+            .iter()
+            .filter(|request| request.method == "PUT" && request.target.ends_with("/merge"))
+            .count(),
+        0
+    );
+    let back_in_review = stepped
+        .owner
+        .parts
+        .state
+        .team(team)
+        .unwrap()
+        .items()
+        .iter()
+        .filter(|item| matches!(item.phase(), ItemPhase::InReview { pr: review, .. } if review.number == number))
+        .count();
+    assert_eq!(back_in_review, 1);
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
+/// The harness's own merge of the base, once its gate passed on the merged head, is merged by the next look: the
+/// approval holds across that merge.
+#[tokio::test]
+async fn per_item_base_merge_alone_is_merged_once_its_gate_passed() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (gates, jobs) = crate::daemon::gate::GateQueue::new();
+    let mut owner = owner.with_gate(gates);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let (gate_events, _gate_kept) = tokio::sync::broadcast::channel(64);
+    let shutdown = CancellationToken::new();
+    let gate_parts = crate::daemon::gate::GateParts {
+        store: Arc::clone(&owner.parts.store),
+        clock: owner.parts.clock.clone(),
+        events: gate_events,
+        agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
+        agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
+        stop_grace: Duration::from_secs(5),
+    };
+    let build = *owner.parts.settings.config.build();
+    let service = tokio::spawn(crate::daemon::gate::run_configured(
+        jobs,
+        gate_parts,
+        started.history.clone(),
+        build,
+        shutdown.clone(),
+    ));
+    let layer = HistoryLayer::new(
+        LogLevel::Info,
+        owner.parts.clock.clone(),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    let mut merged_number = None;
+    Box::pin(async {
+        owner.refresh_merge_queue();
+        let team = &teams[0];
+        let number = *owner.watch.merge_queue.values().next().unwrap();
+        merged_number = Some(number);
+        let pr = owner
+            .approved_pull_requests(team)
+            .into_iter()
+            .find(|(pr, _)| pr.number == number)
+            .unwrap()
+            .0;
+        let publisher = owner.pr_publisher(team, &pr).unwrap().unwrap();
+        let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+
+        super::rig::git(&tree, &["clean", "-fdq"]);
+        std::fs::write(rig.repo.join("new-base.txt"), "base advanced\n").unwrap();
+        super::rig::git(&rig.repo, &["add", "new-base.txt"]);
+        super::rig::git(&rig.repo, &["commit", "-m", "Advance main after approval"]);
+        super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+
+        merge_look(&mut owner, &teams).await.unwrap();
+        let head = super::rig::git(&tree, &["rev-parse", "HEAD"]).parse().unwrap();
+        for _ in 0..GATE_POLLS {
+            if matches!(
+                owner.own_gate_state(&publisher.task, &head),
+                crate::daemon::owner::rounds::publish::Own::Ran { .. }
+            ) {
+                break;
+            }
+            tokio::time::sleep(GATE_POLL_PAUSE).await;
+        }
+        owner.watch.polled.clear();
+        merge_look(&mut owner, &teams).await.unwrap();
+    })
+    .with_subscriber(dispatch)
+    .await;
+
+    shutdown.cancel();
+    service.await.unwrap();
+    started.writer.close().unwrap();
+    assert_eq!(
+        rig.github
+            .pulls()
+            .iter()
+            .filter(|pr| pr.merged)
+            .map(|pr| pr.number)
+            .collect::<Vec<_>>(),
+        merged_number
+            .map(|number: agent_core::state::PrNumber| number.get().get())
+            .into_iter()
+            .collect::<Vec<_>>()
+    );
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
