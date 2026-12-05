@@ -826,9 +826,8 @@ impl Owner {
             return Ok(None);
         }
         let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
-        let tip = match git.branch_tip(&pr.branch).await? {
-            Some(tip) => tip,
-            None => return Ok(None),
+        let Some(tip) = git.branch_tip(&pr.branch).await? else {
+            return Ok(None);
         };
         let approved_head = self
             .parts
