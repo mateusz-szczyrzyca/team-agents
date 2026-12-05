@@ -1608,7 +1608,7 @@ async fn per_item_queue_passes_over_a_pull_request_that_waits_for_the_human() {
         .items()
         .iter()
         .filter(|item| matches!(item.phase(), ItemPhase::Approved { pr, .. } if pr.number == oldest.number))
-        .map(|item| item.id())
+        .map(agent_core::state::ItemProgress::id)
         .collect();
     let at = agent_core::state::Timestamp::now(&owner.parts.clock).unwrap();
     for id in &waiting {
