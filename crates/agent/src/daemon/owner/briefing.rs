@@ -7,7 +7,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::Path;
 use std::str::FromStr;
 
-use agent_core::config::{AbsolutePath, InvalidValue};
+use agent_core::config::{AbsolutePath, InvalidValue, PublicationMode};
 use agent_core::decide::ladder::Trouble;
 use agent_core::history::{CommitRecord, Record};
 use agent_core::ids::{AgentName, BranchName, InvalidName, ItemId, RoundId, RunId, TaskId};
@@ -755,7 +755,12 @@ impl Owner {
         checkpoint: Option<&str>,
         task: &TaskId,
     ) -> Result<String, ComposeError> {
-        let mut text = draft.render_for_lead(&self.parts.texts, task)?;
+        let publication = self
+            .parts
+            .state
+            .find_task(task)
+            .map_or(PublicationMode::Integration, |found| found.team.publication());
+        let mut text = draft.render_for_lead_with_publication(&self.parts.texts, task, publication)?;
         if let Some(checkpoint) = checkpoint {
             let values = Variables::new().with("checkpoint", checkpoint)?;
             text.push_str("\n\n");
@@ -886,6 +891,19 @@ impl BriefingDraft {
     /// [`ComposeError`] when the text cannot be filled.
     pub(super) fn render_for_lead(&self, texts: &HarnessPrompts, task: &TaskId) -> Result<String, ComposeError> {
         self.facts.render_for_lead(texts, task, &self.history)
+    }
+
+    /// [`render_for_lead`](Self::render_for_lead) for a team that publishes its items with `publication`.
+    ///
+    /// # Errors
+    /// [`ComposeError`] when the text cannot be filled.
+    pub(super) fn render_for_lead_with_publication(
+        &self,
+        texts: &HarnessPrompts,
+        task: &TaskId,
+        _publication: PublicationMode,
+    ) -> Result<String, ComposeError> {
+        self.render_for_lead(texts, task)
     }
 }
 

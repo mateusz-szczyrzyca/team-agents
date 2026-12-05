@@ -473,4 +473,28 @@ mod run_compose {
             "{coordinator}"
         );
     }
+
+    #[tokio::test]
+    async fn a_per_item_team_gets_the_per_item_team_items_text_and_an_integration_team_the_old_one() {
+        let f = fixture().await;
+        let texts = PromptTexts {
+            harness: &f.harness,
+            rules: &f.rules,
+        };
+        let one = item(None, None);
+        let items = [TeamItem {
+            item: &one,
+            assignee: Some("gemini-1"),
+        }];
+        let mut input = f.input(Role::Coordinator, Tier::Normal);
+        input.team_items = &items;
+
+        let per_item = compose_with_publication(&texts, &input, PublicationMode::PerItem).unwrap();
+        assert!(per_item.contains("[harness/run/team-items-per-item.md]"), "{per_item}");
+        assert!(!per_item.contains("[harness/run/team-items.md]"), "{per_item}");
+
+        let integration = compose_with_publication(&texts, &input, PublicationMode::Integration).unwrap();
+        assert_eq!(integration, f.compose(&input));
+        assert!(integration.contains("[harness/run/team-items.md]"), "{integration}");
+    }
 }

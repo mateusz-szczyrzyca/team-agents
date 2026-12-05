@@ -46,6 +46,8 @@ pub enum HarnessPrompt {
     ItemExpected,
     /// The checks of an item, for an item that has them.
     ItemChecks,
+    /// What comes before the items of a team that publishes each item on its own, for its coordinator.
+    TeamItemsPerItem,
     /// What comes before the items of a team, for its coordinator.
     TeamItems,
     /// An item of the team a coordinator leads: its number, title, description and who has it.
@@ -70,6 +72,9 @@ pub enum HarnessPrompt {
     NoToolCall,
     /// The briefing of a task started in a new session after its runs went bad.
     Briefing,
+    /// What the runs of a member's task left, as its lead is told when the work is its own, in a team that publishes each
+    /// item on its own: the briefing without the task's prompt.
+    LeadBriefingPerItem,
     /// What the runs of a member's task left, as its lead is told when the work is its own: the briefing without the
     /// task's prompt.
     LeadBriefing,
@@ -248,6 +253,7 @@ impl HarnessPrompt {
         Self::Item,
         Self::ItemExpected,
         Self::ItemChecks,
+        Self::TeamItemsPerItem,
         Self::TeamItems,
         Self::TeamItem,
         Self::Checkpoint,
@@ -260,6 +266,7 @@ impl HarnessPrompt {
         Self::ResumeReported,
         Self::NoToolCall,
         Self::Briefing,
+        Self::LeadBriefingPerItem,
         Self::LeadBriefing,
         Self::LeadBriefingLastMessage,
         Self::LeadBriefingCheckpoint,
@@ -377,6 +384,7 @@ impl HarnessPrompt {
             ),
             Self::ItemExpected => PromptSpec::new("harness/run/item-expected.md", Audience::Model, &["expected"]),
             Self::ItemChecks => PromptSpec::new("harness/run/item-checks.md", Audience::Model, &["checks"]),
+            Self::TeamItemsPerItem => PromptSpec::new("harness/run/team-items-per-item.md", Audience::Model, &[]),
             Self::TeamItems => PromptSpec::new("harness/run/team-items.md", Audience::Model, &[]),
             Self::TeamItem => PromptSpec::new(
                 "harness/run/team-item.md",
@@ -423,7 +431,8 @@ impl HarnessPrompt {
                     "reason_note",
                 ],
             ),
-            Self::LeadBriefing => lead_briefing_spec(),
+            Self::LeadBriefingPerItem => lead_briefing_spec("harness/run/lead-briefing-per-item.md"),
+            Self::LeadBriefing => lead_briefing_spec("harness/run/lead-briefing.md"),
             Self::LeadBriefingLastMessage => PromptSpec::new(
                 "harness/run/lead-briefing-last-message.md",
                 Audience::Model,
@@ -679,9 +688,9 @@ impl HarnessPrompt {
 }
 
 /// The briefing of a member's work as its lead is told: the facts of [`HarnessPrompt::Briefing`] without the prompt.
-const fn lead_briefing_spec() -> PromptSpec {
+const fn lead_briefing_spec(path: &'static str) -> PromptSpec {
     PromptSpec::new(
-        "harness/run/lead-briefing.md",
+        path,
         Audience::Model,
         &[
             "reason",
