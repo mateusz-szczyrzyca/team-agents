@@ -333,3 +333,47 @@ async fn a_valid_multi_item_report_records_the_same_answers_in_both_items() {
     }
     assert_eq!(owner.watch.bounces.get(&task(3)), None);
 }
+
+#[tokio::test]
+async fn per_item_fix_uses_holders_task_and_exact_pr_branch_while_integration_uses_lead() {
+    use agent_core::config::PublicationMode::{Integration, PerItem};
+    for mode in [Integration, PerItem] {
+        let fixture = crate::fixtures::team_state();
+        let mut team = fixture.team(&team_id(0)).unwrap().clone();
+        team.record_publication(mode);
+        let item: ItemId = "1.1".parse().unwrap();
+        let mut opened = pr(1);
+        // A task remains the holder even when a takeover changes its agent name.
+        opened.branch = format!("agents/previous-agent/{}-1.1", task(2)).parse().unwrap();
+        team.open_round("round-20261111-153001-test".parse().unwrap(), Some(item), at(1))
+            .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: opened.branch.clone(),
+            },
+        )
+        .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InReview {
+                pr: opened.clone(),
+                reviews: vec![],
+            },
+        )
+        .unwrap();
+        let mut state = State::new();
+        state.insert_team(team).unwrap();
+        let daemon = Daemon::new(&state, None);
+        let (owner, _sinks) = daemon.bare_owner().await;
+        assert_eq!(
+            owner.fix_assignment(&team_id(0), item, &opened).unwrap(),
+            Some((
+                if mode == PerItem { "claude-1" } else { "inv-opus" }.parse().unwrap(),
+                opened.branch.clone(),
+            )),
+            "{mode:?}"
+        );
+    }
+}

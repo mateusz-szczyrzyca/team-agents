@@ -1316,3 +1316,17 @@ fn per_item_approved_predecessor_waits_for_merge_even_with_no_merge() {
         );
     }
 }
+
+#[test]
+fn per_item_review_fix_stays_with_holder_when_integration_uses_qualified_lead() {
+    use crate::config::PublicationMode::{Integration, PerItem};
+    for mode in [Integration, PerItem] {
+        let mut team = publication_team(mode, false, false);
+        publication_review(&mut team);
+        assert_eq!(
+            fixer(&team, "1.1".parse().unwrap()).map(|member| member.task()),
+            Some(&task(if mode == PerItem { 2 } else { 1 })),
+            "{mode:?}"
+        );
+    }
+}
