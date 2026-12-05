@@ -99,6 +99,14 @@ async fn one_line_of_a_note_becomes_one_commit_refused_foreign_merge_event() {
     assert_eq!(event.fields.get("base").map(String::as_str), Some(BASE));
 }
 
+/// A run that refused nothing has no note, and its end logs nothing extra: the usual case costs no record among
+/// the run's own.
+#[tokio::test]
+async fn a_run_without_a_note_logs_nothing() {
+    let events = logged(None).await;
+    assert!(events.is_empty(), "{events:?}");
+}
+
 /// A file that holds no refusal cannot be told apart from a note a stranger wrote: nothing is logged as a refusal,
 /// and the run's files get their warning with `git_call_failed`, so the line is not dropped unnoticed.
 #[tokio::test]
