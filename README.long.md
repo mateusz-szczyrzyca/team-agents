@@ -1711,6 +1711,17 @@ split rounds whose resolutions were never published resume merge attempts automa
 
 A merge GitHub refuses with 409 "Head branch was modified" is retried automatically at the next look (up to three times in a row for the same pull request) after reading the fresh head from GitHub, without notifying you or marking the pull request refused. On the third refusal in a row, you are told and the pull request is marked refused, as for any other non-conflict refusal. The count survives a restart of the daemon. A refused merge remains refused after a restart.
 
+### How a per-item PR is merged
+
+When using per-item mode (`[rounds] mode = "per_item"`), each item gets its own pull request. These pull requests are merged in a specific order:
+
+- Oldest approved pull request is merged first
+- For ties (pull requests approved at the same time), the one with the lower PR number is merged first
+- This ordering applies across teams, ensuring fairness between different teams working on the same repository
+- Integration behavior is unchanged: the lead's fix message answers every open blocking finding before STATUS:
+
+This queue-based merging ensures that work is integrated in a predictable order while maintaining consistency across teams working on the same codebase.
+
 A lead whose gate keeps failing is sent back at most three times before the human is told and the lead is held.
 The count survives a restart of the daemon. The hold also survives a restart.
 `agent say <task>` ends the hold and wakes the lead; its send-backs start again from zero.
@@ -2558,3 +2569,5 @@ still use `cargo test`. One test run at a time on the machine
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+Step: 2.1

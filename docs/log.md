@@ -416,6 +416,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `investigation_answered` | `info` | A completed answer is saved and delivered: `id`, `investigator`, `chars`. Automatic conflict answers are consumed by the merge round and do not emit this event; their requests emit `merge_conflict_investigated`. |
 | `investigation_undelivered` | `warn` | A refused answer or failure notice is retained for retry: `team`, `id`, `to_task`, `error`. Warned once per entry until restart; `dropped: true` means its requester ended and the notice was discarded. |
 | `merge_conflict_investigated` | `info` | The daemon files a conflict investigation after the lead passes are spent: `item`, `id`. |
+| `merge_queue_next` | `info` | The daemon selected the next pull request to merge from the queue, following oldest-approved-first ordering with lower PR number as tiebreaker. Fields: `repo` (repository name), `pr` (pull request number being merged), `waiting` (count of pull requests still waiting in queue). |
 | `investigation_kind_unknown` | `warn` | An unsupported request kind is failed without starting a task, once per request: `id`, `kind`. |
 | `investigation_requeued` | `info` | An unsuccessful attempt is requeued privately: `id`, `investigator`, `reason`. |
 | `investigation_failed` | `info` | A request ends unsuccessfully: `id`, `reason`. |
@@ -468,3 +469,5 @@ that were shown to the agent. These events are recorded in both the daemon's std
 | `commit_guard_bypassed` | `warn` | A run of a task made a commit or changed a file that would have been refused by the guard had it worked. The `commit` field is the hash of the commit; `paths` lists the file paths of the commit that are test files. Fields: `task`, `run`, `commit`, `paths`. |
 | `questions_self_answered` | `warn` | A run of the team wrote the answers of a checks questions file itself, so the answers were not taken and the file was restored to the text the harness asked. `run` is the run that wrote, `at` the time of the step and `evidence` the path or the command line (cut to 200 characters); `history unreadable` means the history could not be read, so nothing was taken and nobody was told. Fields: `task`, `run`, `at`, `evidence`. |
 | `excluded_not_on_bus` | `warn` | A run reported `STATUS: EXCLUDED` although the bus does not show its member as excluded (or the run is not a member's), so the run ended with no status. `bus_state` is the member's state on the bus (`active`, `sleeping`, ...), `absent` when the run is not a member's or the bus does not list the member, or `unreadable` when the bus cannot be read (then `cause` says why). Fields: `task`, `run`, `role`, `bus_state`, `cause`. |
+
+Step: 2.1
