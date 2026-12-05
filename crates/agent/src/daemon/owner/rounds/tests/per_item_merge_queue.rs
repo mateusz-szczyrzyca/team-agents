@@ -247,6 +247,22 @@ async fn per_item_merge_queue_merges_only_oldest_pr_per_look_within_and_across_t
                     ],
                 );
                 super::rig::git(&tree, &["push", "origin", &format!("HEAD:{}", pr.branch)]);
+                let mut gate = stepped
+                    .owner
+                    .parts
+                    .store
+                    .load_gate_record(&publisher.task)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                gate.result.head = super::rig::git(&tree, &["rev-parse", "HEAD"]).parse().unwrap();
+                stepped
+                    .owner
+                    .parts
+                    .store
+                    .save_gate_record(&publisher.task, &gate)
+                    .await
+                    .unwrap();
             }
         }
         merge_look(&mut stepped.owner, &teams).await.unwrap();
