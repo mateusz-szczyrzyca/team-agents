@@ -10,7 +10,7 @@ use agent_core::log::LogEvent;
 use agent_core::state::{ItemPhase, MergeMode};
 use agent_runtime::history::Reader;
 
-use super::rig::{ONE, Rig, investigator, normal};
+use super::rig::{ONE, PARALLEL, Rig, investigator, normal};
 
 /// A reviewer that approves.
 const APPROVING: &str = "verify:VERDICT: APPROVE\\nSUMMARY: fine";
@@ -32,6 +32,19 @@ git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false com
 git switch -q $current
 git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false merge -q --no-ff --no-verify --no-edit -m 'Merge side work' side-work
 ";
+
+/// The fix of the member, pushed by the member itself and not by the harness: a commit made from `origin/main` becomes
+/// the tip of the other item's branch, and the member's branch is rebased onto it and force-pushed to `origin`, so that
+/// GitHub carries the foreign commit before the member reports DONE.
+const PUSH_FOREIGN: &str = r#"set -eu
+other=$(git for-each-ref --format='%(refname)' 'refs/heads/agents/claude-2/*' | head -n 1)
+test -n "$other"
+tree=$(git rev-parse 'origin/main^{tree}')
+foreign=$(printf 'Foreign work\n' | git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit-tree $tree -p origin/main)
+git update-ref $other $foreign
+git -c user.name=Fake -c user.email=fake@example.com -c core.hooksPath=/dev/null rebase -q --onto $foreign origin/main
+git push -q --force-with-lease origin HEAD
+"#;
 
 /// The subject of the commit that `branch` of the remote `origin` points at, read from the checkout `worktree`.
 fn remote_subject(worktree: &Path, branch: &str) -> String {
@@ -106,6 +119,71 @@ async fn a_fix_pass_that_merges_anything_but_the_base_is_not_pushed_onto_the_ope
     assert_eq!(logged.len(), 1, "{logged:#?}");
     assert_eq!(
         logged[0].fields().get("merges").and_then(serde_json::Value::as_u64),
+        Some(1)
+    );
+}
+
+// Rule: in a fix pass only the head the harness put in review counts as checked; a fix the member pushed to GitHub
+// itself, built on another item's commit, is refused like any other foreign commit (finding 11 of PR #598).
+#[tokio::test]
+async fn a_fix_the_member_pushed_itself_onto_another_items_commit_is_still_refused() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep"),
+            normal("claude-1", "work,fix-script:push-foreign,sleep"),
+            normal("claude-2", "sleep"),
+            investigator("inv-r1", CHANGES_ONCE),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        true,
+    )
+    .await;
+    let mut config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    writeln!(config, "publication = \"per-item\"").unwrap();
+    std::fs::write(rig.home.config_file(), config).unwrap();
+    let directory = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("push-foreign.sh"), PUSH_FOREIGN).unwrap();
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1", "claude-2"],
+            PARALLEL,
+            MergeMode::NoMerge,
+            Some("inv-lead"),
+        )
+        .await;
+
+    let state = rig
+        .state_where("1.1 approved, or its holder sent back after the fix", |state| {
+            state.team(&team).is_some_and(|team| {
+                team.item("1.1".parse().unwrap())
+                    .is_some_and(|item| matches!(item.phase(), ItemPhase::Approved { .. }))
+                    || team.find(&tasks[1]).is_some_and(|(_, member)| member.runs().len() >= 3)
+            })
+        })
+        .await;
+    rig.stop().await.unwrap();
+
+    let phase = state
+        .team(&team)
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap()
+        .phase()
+        .clone();
+    assert!(!matches!(phase, ItemPhase::Approved { .. }), "{phase:?}");
+    let logged: Vec<_> = Reader::open(&rig.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.event() == LogEvent::PublishForeignCommits)
+        .collect();
+    assert_eq!(logged.len(), 1, "{logged:#?}");
+    assert_eq!(
+        logged[0].fields().get("from_items").and_then(serde_json::Value::as_u64),
         Some(1)
     );
 }
