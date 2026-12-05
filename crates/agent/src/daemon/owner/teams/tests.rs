@@ -2697,6 +2697,44 @@ async fn a_round_is_found_by_its_id_in_status_and_show_an_unknown_one_is_not_fou
     assert_eq!(refused(stopped), FailureKind::Invalid);
 }
 
+// Rule: the daemon's `Show` of a round tells the status of each of its tasks when the reply was made.
+#[tokio::test]
+async fn the_show_of_a_round_of_a_running_task_gives_its_status_in_statuses() {
+    let mut f = Fixture::new(&[
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+        investigator("inv-gemini", "sleep"),
+        normal("claude-1", "slowdone"),
+    ]);
+    f.start().await;
+    let (team, tasks) = f.start_team(&["inv-opus", "claude-1"], CHAIN).await;
+    let state = f.status_is(&tasks[1], TaskStatus::Running).await;
+    let round = state.team(&team).unwrap().rounds()[0].id().clone();
+
+    let shown = f
+        .connect()
+        .await
+        .request(
+            Client::Cli,
+            Command::Show(agent_core::protocol::ShowRequest {
+                target: Target::Round(round),
+            }),
+        )
+        .await
+        .unwrap();
+    f.stop().await.unwrap();
+
+    let Reply::Round { round: detail } = shown else {
+        panic!("not a round: {shown:?}");
+    };
+    assert_eq!(
+        detail.statuses.get(&tasks[1]),
+        Some(&TaskStatus::Running),
+        "{:?}",
+        detail.statuses
+    );
+}
+
 /// A bare origin whose main branch initially equals the local base.
 fn base_origin(f: &Fixture) -> PathBuf {
     let origin = f
