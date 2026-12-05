@@ -14,7 +14,7 @@ use agent_core::prompt::{AutopilotPrompt, PromptError, Variables, VariablesError
 use agent_core::protocol::{
     AgentList, AgentListError, Client, Command, Reply, RunRequest, SharedAgent, ShowRequest, Target,
 };
-use agent_core::state::{ItemPhase, MergeMode, TaskListText, Team};
+use agent_core::state::{ItemPhase, MergeMode, Round, TaskListText, Team};
 use agent_core::task_list::{MAX_TASK_LIST_BYTES, SuspectLine, TaskListError, suspect_item_lines};
 use agent_runtime::git::{CommitIdentity, Git, GitError};
 use agent_runtime::store::Home;
@@ -256,7 +256,9 @@ fn without_credentials(url: &str) -> String {
 const GIT_SUFFIX: &str = ".git";
 
 /// What started, as text: the team, and a line for each of its tasks with where it works.
-pub(crate) fn render_started(home: &Home, team: &Team) -> String {
+///
+/// `rounds` chooses the team's rounds to print; a member's current item is printed only when its round is one of them.
+fn render_team(home: &Home, team: &Team, rounds: impl Fn(&Round) -> bool) -> String {
     let roster = team.crew().roster();
     let role_width = roster.iter().map(|(role, _)| role.to_string().len()).max().unwrap_or(0);
     let agent_width = roster
@@ -299,6 +301,8 @@ pub(crate) fn render_started(home: &Home, team: &Team) -> String {
             | ItemPhase::Approved { .. }
             | ItemPhase::Done { .. } => None,
         });
+        // A current item is hidden only when its round is not printed; an item with no round has none to hide it.
+        let item = item.filter(|item| team.round_of(*item).is_none_or(&rounds));
         let with_item = item.map_or_else(String::new, |item| format!("  item {item}"));
         lines.push(format!(
             "  {}  {:<role_width$}  {:<agent_width$}  {}{with_item}\n",
@@ -309,13 +313,32 @@ pub(crate) fn render_started(home: &Home, team: &Team) -> String {
         ));
     }
     // The rounds come after the tasks, whose lines are the first of the output.
-    lines.extend(team.rounds().iter().map(|round| format!("  {}\n", round_line(round))));
+    lines.extend(
+        team.rounds()
+            .iter()
+            .filter(|round| rounds(round))
+            .map(|round| format!("  {}\n", round_line(round))),
+    );
     lines.concat()
 }
 
+/// What started, as text: the team and all of its rounds.
+///
+/// In production `start` prints [`render_started_as_formed`]; this one stays for the tests that pin every round.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept for the tests that pin render_started's output; start prints render_started_as_formed"
+    )
+)]
+pub(crate) fn render_started(home: &Home, team: &Team) -> String {
+    render_team(home, team, |_| true)
+}
+
 /// What started, as it was formed: without the rounds a member opened after the team started.
-pub(crate) fn render_started_as_formed(_home: &Home, _team: &Team) -> String {
-    String::new()
+pub(crate) fn render_started_as_formed(home: &Home, team: &Team) -> String {
+    render_team(home, team, |round| round.opened_at() == team.created_at())
 }
 
 /// A line for each agent of a team that has just started that is in another open team too: its messages there are not
@@ -483,7 +506,7 @@ pub(crate) async fn start(
     let Reply::Team { team } = shown else {
         return Err(RunError::UnexpectedReply { kind: kind_of(&shown) });
     };
-    out.write_all(render_started(home, &team).as_bytes())
+    out.write_all(render_started_as_formed(home, &team).as_bytes())
         .map_err(RunError::Output)?;
     out.write_all(render_shared(&shared, &team, &limits, &replacement).as_bytes())
         .map_err(RunError::Output)?;
