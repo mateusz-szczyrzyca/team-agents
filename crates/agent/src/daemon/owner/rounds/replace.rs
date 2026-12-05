@@ -386,8 +386,10 @@ impl Owner {
             let mut item = team.item_mut(*id).ok_or(PublishError::Lost)?;
             item.replace_review(&gone.task, review.clone())?;
         }
+        // A paused or queued reviewer would start once its pause or its account's hold ends, for a review that is not
+        // its any more: it is stopped and its account let go.
         if let Some((_, mut gone_member)) = next.find_task_mut(&gone.task)
-            && gone_member.status() == TaskStatus::Paused
+            && matches!(gone_member.status(), TaskStatus::Paused | TaskStatus::Queued)
         {
             gone_member.transition(TaskStatus::Stopped).map_err(|source| {
                 PublishError::Owner(Box::new(OwnerError::Status {
