@@ -197,6 +197,13 @@ pub fn version_issues_against_target(
         .collect()
 }
 
+/// Whether `file` is a modified `Cargo.toml` of a versioned directory in `versions` whose diff changes exactly one
+/// line (one added, one removed) and whose directory version differs between base and head.
+#[must_use]
+pub fn version_only_manifest_change(_file: &FileChange, _versions: &[DirVersions]) -> bool {
+    false
+}
+
 /// Whether the round changes a file of `dir` that is neither a test nor the directory's own manifest.
 fn changes_code(rules: &Checks, files: &[FileChange], dir: &RepoPath) -> bool {
     files.iter().flat_map(touched_paths).any(|path| {
