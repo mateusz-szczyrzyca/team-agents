@@ -45,7 +45,7 @@ async fn merging_one_item_does_not_resend_member_finished_in_per_item_mode() {
     let mut rig = Rig::new(
         &[
             investigator("inv-lead", "sleep"),
-            normal("claude-1", "work"),
+            normal("claude-1", "work-hidden"),
             normal("claude-2", "script:per-item-m2-clean"),
             investigator("inv-r1", APPROVING),
             investigator("inv-r2", APPROVING),
