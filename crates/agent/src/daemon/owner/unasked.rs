@@ -78,8 +78,8 @@ impl Owner {
         if !matches!(
             end,
             RunEnd::Reported {
-                outcome: RunOutcome::Done | RunOutcome::Sleeping
-            }
+                outcome: RunOutcome::Done | RunOutcome::Sleeping | RunOutcome::Failed
+            } | RunEnd::NoStatus { .. }
         ) {
             return None;
         }
@@ -159,17 +159,17 @@ impl Owner {
 }
 
 /// Whether the questions file at `next` was written or changed since the run was planned.
-fn changed_since_start(at_start: Option<(NonZeroU32, AtStart)>, next: NonZeroU32, current: &str) -> bool {
+fn changed_since_start(at_start: Option<(NonZeroU32, AtStart)>, next: NonZeroU32, _current: &str) -> bool {
     let Some((number, snapshot)) = at_start else {
-        return true;
+        return false;
     };
     if number != next {
-        return false;
+        return true;
     }
     match snapshot {
         AtStart::Absent => true,
-        AtStart::Text(before) => before != current,
-        AtStart::Unreadable => false,
+        AtStart::Text(_) => false,
+        AtStart::Unreadable => true,
     }
 }
 

@@ -198,3 +198,155 @@ async fn an_unreadable_checks_record_returns_none_and_logs_a_warning() {
     assert_eq!(warnings[0].task(), Some(&task(1)));
     assert!(warnings[0].fields().contains_key("error"), "{:?}", warnings[0]);
 }
+
+/// A second valid open questions file whose text differs from [`STALE_QUESTIONS`].
+const UPDATED_QUESTIONS: &str = "# Questions — updated\n\n## 1. New question?\na) ship\nb) wait\n\n**Recommended:** a) — ship (updated)\n\n**Verdict:**\n";
+
+#[tokio::test]
+async fn a_changed_existing_questions_file_triggers_file() {
+    use std::num::NonZeroU32;
+
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    use super::Unasked;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let path = daemon.questions_file(1, 1);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, STALE_QUESTIONS).unwrap();
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+    owner.remember_questions_at_start(&task(1)).await;
+    std::fs::write(&path, UPDATED_QUESTIONS).unwrap();
+
+    let result = owner
+        .unasked_question(
+            &task(1),
+            &located,
+            &RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .await;
+
+    assert_eq!(result, Some((NonZeroU32::MIN, Unasked::File)));
+}
+
+#[tokio::test]
+async fn an_unreadable_start_snapshot_never_triggers_file() {
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let path = daemon.questions_file(1, 1);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, [0xff_u8, 0xfe]).unwrap();
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+    owner.remember_questions_at_start(&task(1)).await;
+    std::fs::write(&path, UPDATED_QUESTIONS).unwrap();
+
+    let result = owner
+        .unasked_question(
+            &task(1),
+            &located,
+            &RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .await;
+
+    assert_eq!(result, None);
+}
+
+#[tokio::test]
+async fn a_mismatched_snapshot_number_never_triggers_file() {
+    use std::num::NonZeroU32;
+
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    use super::AtStart;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let path = daemon.questions_file(1, 1);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, UPDATED_QUESTIONS).unwrap();
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+    owner
+        .questions_at_start
+        .insert(task(1), (NonZeroU32::new(2).unwrap(), AtStart::Absent));
+
+    let result = owner
+        .unasked_question(
+            &task(1),
+            &located,
+            &RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .await;
+
+    assert_eq!(result, None);
+}
+
+#[tokio::test]
+async fn a_missing_start_snapshot_counts_as_absent_and_triggers_file() {
+    use std::num::NonZeroU32;
+
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    use super::Unasked;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let path = daemon.questions_file(1, 1);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, UPDATED_QUESTIONS).unwrap();
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+
+    let result = owner
+        .unasked_question(
+            &task(1),
+            &located,
+            &RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .await;
+
+    assert_eq!(result, Some((NonZeroU32::MIN, Unasked::File)));
+}
+
+#[tokio::test]
+async fn a_non_done_non_sleeping_end_returns_none() {
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let path = daemon.questions_file(1, 1);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+
+    for end in [
+        RunEnd::Reported {
+            outcome: RunOutcome::Failed,
+        },
+        RunEnd::NoStatus { exit_code: Some(0) },
+    ] {
+        owner.remember_questions_at_start(&task(1)).await;
+        std::fs::write(&path, UPDATED_QUESTIONS).unwrap();
+        let result = owner.unasked_question(&task(1), &located, &end).await;
+        assert_eq!(result, None, "expected None for {end:?}");
+        std::fs::remove_file(&path).unwrap();
+    }
+}
