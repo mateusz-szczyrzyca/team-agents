@@ -2,6 +2,7 @@
 //! itself, and completing the items of a pull request that is merged.
 
 use super::waiting::{WaitingStep, finished_member};
+use agent_core::config::PublicationMode;
 use agent_core::decide::merge_refusal::{AfterRefusal, ConflictBudget, Refusal, after_refusal};
 use agent_core::decide::merged_pull::{MergedStep, PullSeen, merged_step};
 use agent_core::history::HistoryEvent;
@@ -786,6 +787,9 @@ impl Owner {
             .state
             .team(team)
             .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
+        if team.publication() == PublicationMode::PerItem {
+            return Ok(());
+        }
         let mut resends = Vec::new();
         let mut members = std::collections::HashSet::new();
         for round in team.open_rounds() {

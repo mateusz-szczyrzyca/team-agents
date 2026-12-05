@@ -12,6 +12,7 @@ use agent_core::history::CheckpointCause;
 use std::path::Path;
 use std::str::FromStr;
 
+use agent_core::config::PublicationMode;
 use agent_core::decide::delivered::{Delivered, Delivery, Told, delivered_step};
 use agent_core::ids::{AgentName, BranchName, ItemId, RoundId, TaskId, TeamId};
 use agent_core::kinds::Role;
@@ -138,6 +139,9 @@ impl Owner {
         let Some(team) = self.parts.state.team(team_id) else {
             return Vec::new();
         };
+        if team.publication() == PublicationMode::PerItem {
+            return Vec::new();
+        }
         let roster = team.crew().roster();
         let mut holders: Vec<FailedHolder> = Vec::new();
         for progress in team.items() {
@@ -435,6 +439,15 @@ impl Owner {
         let Some(pulls) = self.pulls.clone() else {
             return Ok(());
         };
+        if !pending.is_empty() {
+            debug_assert!(
+                self.parts
+                    .state
+                    .team(team_id)
+                    .is_none_or(|team| team.publication() != PublicationMode::PerItem),
+                "MemberWorkLacks is never sent for a PerItem team"
+            );
+        }
         let mut texts: Vec<String> = Vec::new();
         let mut included: Vec<(FailedHolder, Lacking)> = Vec::new();
         for (holder, lacking) in pending {
@@ -551,6 +564,13 @@ impl Owner {
         lacking: &Lacking,
         snapshot: &str,
     ) -> Result<String, DeliveredError> {
+        debug_assert!(
+            self.parts
+                .state
+                .find_task(&holder.task)
+                .is_none_or(|found| found.team.publication() != PublicationMode::PerItem),
+            "MemberWorkLacks is never sent for a PerItem team"
+        );
         let repo = self.repo_of(&holder.task).map_err(|source| DeliveredError::Read {
             task: holder.task.clone(),
             source,
