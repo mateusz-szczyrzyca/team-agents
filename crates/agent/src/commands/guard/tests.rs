@@ -108,3 +108,25 @@ async fn the_text_of_a_foreign_merge_names_the_merged_commit_and_the_base() {
         "what the agent must run instead is not named: {text}"
     );
 }
+
+// Rule: when the refusal of a foreign merge cannot be left in the run's log, the agent is told so, with the reason, in
+// a text of the catalog.
+#[tokio::test]
+async fn the_text_of_an_unnoted_refusal_names_why_the_note_is_missing() {
+    use agent_core::config::Language;
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let texts = HarnessPrompts::load(&dir, &Language::default()).await.unwrap();
+    let error = RefusalNoteError::NotRunDirectory {
+        path: PathBuf::from("/tmp/elsewhere/run-ä"),
+        task: "task-20261121-190924-k3x9".to_owned(),
+    };
+
+    let text = unnoted_merge_text(&texts, &error).unwrap();
+
+    assert!(text.contains("/tmp/elsewhere/run-ä"), "the reason is not named: {text}");
+    assert!(
+        text.contains("task-20261121-190924-k3x9"),
+        "the task of the reason is not named: {text}"
+    );
+}

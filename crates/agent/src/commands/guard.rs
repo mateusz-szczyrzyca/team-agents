@@ -271,6 +271,16 @@ fn foreign_merge_text(
         .map_err(RefusalTextError::Render)
 }
 
+/// What a participant is told when the refusal of its foreign merge could not be left in the log of its run: the
+/// refusal stands, and `error` says why the note is missing.
+///
+/// # Errors
+/// [`RefusalTextError::Variable`] when the error does not fit the text's variable;
+/// [`RefusalTextError::Render`] when the text of the catalog cannot be rendered.
+fn unnoted_merge_text(_texts: &HarnessPrompts, _error: &RefusalNoteError) -> Result<String, RefusalTextError> {
+    Ok(String::new())
+}
+
 /// Why the refusal of a foreign merge could not be left in the run directory of the run that made it.
 #[derive(Debug, thiserror::Error)]
 enum RefusalNoteError {
@@ -457,9 +467,7 @@ async fn judge(
         told.push(foreign_merge_text(&texts, merged, &repo.base_branch)?);
         if let Err(error) = note_foreign_merge(&home, &task, run_dir, merged, &repo.base_branch).await {
             // The refusal stands; only the run's log goes without it, so the agent is told in the same text.
-            told.push(format!(
-                "The refusal could not be left in the log of this run ({error})."
-            ));
+            told.push(unnoted_merge_text(&texts, &error)?);
         }
     }
     if let Some(refusals) = frozen {
