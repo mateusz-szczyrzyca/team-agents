@@ -89,6 +89,9 @@ enum ClaimError {
     /// The PR branch does not match the item's or part's branch.
     #[error("the delivering pull request does not use the task's or part's branch")]
     ForeignBranch,
+    /// In the per-item mode every item is published from its own branch, so no item is delivered through another's PR.
+    #[error("this team publishes each item from its own branch; nothing is delivered through another pull request")]
+    PerItemTeam,
     /// A persisted holder name cannot identify a branch.
     #[error("cannot identify the original delivery holder")]
     HolderName(#[from] agent_core::ids::InvalidName),
@@ -564,3 +567,6 @@ fn check_remote_claim(
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
