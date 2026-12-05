@@ -202,3 +202,61 @@ fn commands_that_write_redirect_or_tee_the_questions_file_are_self_answers() {
         );
     }
 }
+
+#[test]
+fn writes_hidden_in_sed_scripts_quoting_background_jobs_or_pipes_are_self_answers() {
+    for line in [
+        "sed -n 'w task-1/questions-2.md' /dev/null",
+        "sed -n '1w task-1/questions-2.md' task-1/questions-2.md",
+        "sed -n 's/a/b/w task-1/questions-2.md' task-1/questions-2.md",
+        "sed -n -e '1p' -e 'w task-1/questions-2.md' task-1/questions-2.md",
+        "sed -n -f edit.sed task-1/questions-2.md",
+        "sed -n \"-i\" 's/a/b/p' task-1/questions-2.md",
+        "sed -n \\-i 's/a/b/p' task-1/questions-2.md",
+        "sed -n $flags '1p' task-1/questions-2.md",
+        "grep a task-1/questions-2.md & sed -i 's/a/b/' task-1/questions-2.md",
+        "grep -l a task-1/questions-2.md | xargs sed -i 's/a/b/'",
+        "rg --pre ./rewrite.sh a task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_write_through_command_substitution_in_a_reader_is_a_self_answer() {
+    for line in [
+        "grep \"$(sed -i 's/a/b/' task-1/questions-2.md)\" task-1/questions-2.md",
+        "grep `sed -i 's/a/b/' task-1/questions-2.md` task-1/questions-2.md",
+        "grep a <(sed -i 's/a/b/' task-1/questions-2.md) task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn sed_printing_by_line_or_pattern_address_and_piped_readers_are_not_self_answers() {
+    for line in [
+        "sed -n '/Verdict/,/^$/p' task-1/questions-2.md",
+        "sed -nE '/^## [0-9]+\\./p' task-1/questions-2.md",
+        "sed -n -e '1,5p' -e '$p' task-1/questions-2.md",
+        "grep -n Verdict task-1/questions-2.md | head -5",
+        "grep -n \"Verdict\" \"task-1/questions-2.md\"",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            None,
+            "{line}"
+        );
+    }
+}
