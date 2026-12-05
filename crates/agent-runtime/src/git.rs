@@ -320,6 +320,12 @@ pub enum GitOperation {
     /// `git switch <branch>`, to put a worktree on an existing branch.
     #[strum(serialize = "switch branch")]
     SwitchBranch,
+    /// `git rev-parse <commit>^{tree}`, to read the tree hash of a commit.
+    #[strum(serialize = "tree hash")]
+    TreeHash,
+    /// `git log -1 --format=...`, to read the metadata (tree, author, committer, message) of a commit.
+    #[strum(serialize = "read commit metadata")]
+    ReadCommitMetadata,
 }
 
 /// Why the scratch area of a read of the uncommitted changes cannot be made.
@@ -1892,9 +1898,36 @@ impl Git {
     /// # Errors
     /// [`GitError::UnknownRevision`] when `commit` names nothing; [`GitError::Run`], [`GitError::Failed`],
     /// [`GitError::OutputTooLong`], [`GitError::NotUtf8`] and [`GitError::Unexpected`].
-    pub async fn tree_hash(&self, _commit: &CommitId) -> Result<CommitId, GitError> {
-        // RED: stub returns the commit itself, not its tree.
-        Ok(_commit.clone())
+    pub async fn tree_hash(&self, commit: &CommitId) -> Result<CommitId, GitError> {
+        let operation = GitOperation::TreeHash;
+        let spec = format!("{commit}^{{tree}}");
+        let captured = self
+            .run(
+                operation,
+                Reach::Local,
+                &[
+                    arg("rev-parse"),
+                    arg("--verify"),
+                    arg("--quiet"),
+                    arg("--end-of-options"),
+                    arg(&spec),
+                ],
+            )
+            .await?;
+        match captured.exit {
+            ExitReport::Exited { code: 0 } => {}
+            ExitReport::Exited { code: 1 } => {
+                return Err(GitError::UnknownRevision {
+                    revision: commit.to_string(),
+                });
+            }
+            ExitReport::Exited { .. } | ExitReport::Signaled { .. } => return Err(failed(operation, &captured)),
+        }
+        let printed = text(operation, &captured.stdout)?;
+        printed
+            .trim_end()
+            .parse()
+            .map_err(|source| GitError::NotACommit { operation, source })
     }
 
     /// The metadata of `commit` needed to recreate it with [`Git::commit_tree_with_metadata`].
@@ -1902,17 +1935,46 @@ impl Git {
     /// # Errors
     /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`], [`GitError::NotUtf8`],
     /// [`GitError::Unexpected`], [`GitError::NotACommit`] and [`GitError::UnknownRevision`].
-    pub async fn read_commit_metadata(&self, _commit: &CommitId) -> Result<CommitMetadata, GitError> {
-        // RED: stub returns empty metadata.
+    pub async fn read_commit_metadata(&self, commit: &CommitId) -> Result<CommitMetadata, GitError> {
+        let operation = GitOperation::ReadCommitMetadata;
+        // Fields separated by NUL bytes: tree, author name, author email, author time (Unix),
+        // committer name, committer email, committer time (Unix), message.
+        let format = format!("--format=%T%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%B");
+        let format_arg = OsString::from(&format);
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[
+                    arg("log"),
+                    arg("-1"),
+                    &format_arg,
+                    arg("--end-of-options"),
+                    arg(commit.as_str()),
+                ],
+            )
+            .await?;
+        let printed = text(operation, &captured.stdout)?;
+        let fields: Vec<&str> = printed.split('\0').collect();
+        if fields.len() < 8 {
+            return Err(GitError::Unexpected {
+                operation,
+                output: printed.to_owned(),
+            });
+        }
+        let tree: CommitId = fields[0]
+            .trim_end()
+            .parse()
+            .map_err(|source| GitError::NotACommit { operation, source })?;
         Ok(CommitMetadata {
-            tree: "0000000000000000000000000000000000000000".parse().unwrap_or_else(|_| unreachable!()),
-            author_name: String::new(),
-            author_email: String::new(),
-            author_time: String::new(),
-            committer_name: String::new(),
-            committer_email: String::new(),
-            committer_time: String::new(),
-            message: String::new(),
+            tree,
+            author_name: fields[1].to_owned(),
+            author_email: fields[2].to_owned(),
+            author_time: fields[3].to_owned(),
+            committer_name: fields[4].to_owned(),
+            committer_email: fields[5].to_owned(),
+            committer_time: fields[6].to_owned(),
+            message: fields[7].trim_end().to_owned(),
         })
     }
 
@@ -1927,12 +1989,41 @@ impl Git {
     /// [`GitError::Unexpected`] and [`GitError::NotACommit`].
     pub async fn commit_tree_with_metadata(
         &self,
-        _tree: &CommitId,
+        tree: &CommitId,
         parent: &CommitId,
-        _metadata: &CommitMetadata,
+        metadata: &CommitMetadata,
     ) -> Result<CommitId, GitError> {
-        // RED: stub returns the parent as the new commit — it should be a different commit.
-        Ok(parent.clone())
+        let operation = GitOperation::CommitTree;
+        let captured = self
+            .run_with_extra_env(
+                operation,
+                Reach::Local,
+                &[
+                    arg("commit-tree"),
+                    arg(tree.as_str()),
+                    arg("-p"),
+                    arg(parent.as_str()),
+                    arg("-m"),
+                    arg(&metadata.message),
+                ],
+                &[
+                    ("GIT_AUTHOR_NAME", &metadata.author_name),
+                    ("GIT_AUTHOR_EMAIL", &metadata.author_email),
+                    ("GIT_AUTHOR_DATE", &metadata.author_time),
+                    ("GIT_COMMITTER_NAME", &metadata.committer_name),
+                    ("GIT_COMMITTER_EMAIL", &metadata.committer_email),
+                    ("GIT_COMMITTER_DATE", &metadata.committer_time),
+                ],
+            )
+            .await?;
+        if !captured.exit.succeeded() {
+            return Err(failed(operation, &captured));
+        }
+        let printed = text(operation, &captured.stdout)?;
+        printed
+            .trim_end()
+            .parse()
+            .map_err(|source| GitError::NotACommit { operation, source })
     }
 }
 
@@ -3667,20 +3758,6 @@ mod tests {
     }
 
     // ---- tree_hash, read_commit_metadata, commit_tree_with_metadata ---------------------------------------
-
-    /// Returns a [`CommitMetadata`] with placeholder values that makes tests fail noisily.
-    fn empty_metadata() -> CommitMetadata {
-        CommitMetadata {
-            tree: "0000000000000000000000000000000000000000".parse().unwrap(),
-            author_name: String::new(),
-            author_email: String::new(),
-            author_time: String::new(),
-            committer_name: String::new(),
-            committer_email: String::new(),
-            committer_time: String::new(),
-            message: String::new(),
-        }
-    }
 
     #[tokio::test]
     async fn tree_hash_returns_the_tree_of_a_commit() {
