@@ -560,6 +560,15 @@ Worktrees, the worktrees the state names for the tasks of those teams. A scale o
 `agents.toml` cannot be read, the Models gauge says `N of ?` and its title says why. The gauges stand in one row
 (two per row on a screen under 600px) and reload from `/fragment/gauges` on each `sse:state`.
 
+Between the gauges and the current teams, **Running now** lists the models at work: one row per running run of a
+team that is not closed, ordered by agent name. A row names the agent (linked to `/model/<name>`), its model — or
+`<cli>, default model` when `agents.toml` leaves the model to the CLI —, its task (linked to `/task/<id>`), the time
+of its newest tool call, and that call whole: a command in full, every line of it, in the black command style; any
+other call as `file edit: <path>`, `bus call: <tool> <arguments>` or `tool call: <name> <summary>`; `starting`
+before the first call. With nothing running it says `No model is running.` The rows come from the history; when it
+cannot be read, a line gives the reason. The section reloads from `/fragment/running-now` on each `sse:tick`.
+Unlike `Current model actions` below, the command is never cut.
+
 Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
 come first inside each group. Closed teams are omitted: every item must be done and every crew task done,
 stopped or failed; an itemless team also needs a reported DONE from its lead. Waiting teams remain visible.
