@@ -43,5 +43,6 @@ The messages to the member that no run of it read, oldest first (none when the l
 
 {{messages}}
 
-The member's worktree and branch are yours to use now: you may commit there. Commit the files listed as uncommitted above
-first, as they are, then integrate the branch into yours.
+The member's worktree and branch are not yours to use: do not commit there, merge the branch, cherry-pick it or copy it.
+The harness makes each finished item its own branch and pull request from the doer's branch; if the item is unfinished,
+the harness gives it a new round. You do nothing with its branch.

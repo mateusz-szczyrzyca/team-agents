@@ -202,7 +202,7 @@ pub fn compose_with_plan_and_publication(
             sections.extend(new_plan_section(texts, item, plan)?);
         }
         if input.role == Role::Coordinator {
-            sections.extend(team_item_sections(texts, input.team_items)?);
+            sections.extend(team_item_sections(texts, input.team_items, publication)?);
         }
     }
     if let Some(checkpoint) = input.checkpoint {
@@ -255,7 +255,7 @@ fn first_sections(
         sections.extend(numbered_item_sections(texts, item)?);
         sections.extend(new_plan_section(texts, item, plan)?);
     }
-    sections.extend(team_item_sections(texts, input.team_items)?);
+    sections.extend(team_item_sections(texts, input.team_items, publication)?);
     Ok(sections)
 }
 
@@ -274,11 +274,19 @@ pub fn new_plan_section(texts: &PromptTexts<'_>, item: &Item, plan: PlanStart) -
 }
 
 /// The sections of the items of a team, for its coordinator: none when there are no items.
-fn team_item_sections(texts: &PromptTexts<'_>, items: &[TeamItem<'_>]) -> Result<Vec<String>, ComposeError> {
+fn team_item_sections(
+    texts: &PromptTexts<'_>,
+    items: &[TeamItem<'_>],
+    publication: PublicationMode,
+) -> Result<Vec<String>, ComposeError> {
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    let mut sections = vec![texts.harness.render(HarnessPrompt::TeamItems, &Variables::new())?];
+    let text = match publication {
+        PublicationMode::PerItem => HarnessPrompt::TeamItemsPerItem,
+        PublicationMode::Integration => HarnessPrompt::TeamItems,
+    };
+    let mut sections = vec![texts.harness.render(text, &Variables::new())?];
     for TeamItem { item, assignee } in items {
         let who = assignee.map_or_else(|| NOBODY_HAS_IT.to_owned(), |name| format!("{name} works on it"));
         let values = Variables::new()

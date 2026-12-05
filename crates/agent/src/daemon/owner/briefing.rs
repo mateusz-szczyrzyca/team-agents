@@ -901,9 +901,15 @@ impl BriefingDraft {
         &self,
         texts: &HarnessPrompts,
         task: &TaskId,
-        _publication: PublicationMode,
+        publication: PublicationMode,
     ) -> Result<String, ComposeError> {
-        self.render_for_lead(texts, task)
+        match publication {
+            PublicationMode::Integration => self.render_for_lead(texts, task),
+            PublicationMode::PerItem => {
+                self.facts
+                    .render_for_lead_with_publication(texts, task, &self.history, publication)
+            }
+        }
     }
 }
 
@@ -950,6 +956,32 @@ impl BriefingFacts {
         task: &TaskId,
         history: &BriefingHistory,
     ) -> Result<String, ComposeError> {
+        self.render_for_lead_with(texts, task, history, HarnessPrompt::LeadBriefing)
+    }
+
+    /// [`render_for_lead`](Self::render_for_lead) for a team that publishes its items with `publication`.
+    fn render_for_lead_with_publication(
+        &self,
+        texts: &HarnessPrompts,
+        task: &TaskId,
+        history: &BriefingHistory,
+        publication: PublicationMode,
+    ) -> Result<String, ComposeError> {
+        let text = match publication {
+            PublicationMode::PerItem => HarnessPrompt::LeadBriefingPerItem,
+            PublicationMode::Integration => HarnessPrompt::LeadBriefing,
+        };
+        self.render_for_lead_with(texts, task, history, text)
+    }
+
+    /// The lead's briefing of `task` with `history`, rendered through `texts` as `text`.
+    fn render_for_lead_with(
+        &self,
+        texts: &HarnessPrompts,
+        task: &TaskId,
+        history: &BriefingHistory,
+        text: HarnessPrompt,
+    ) -> Result<String, ComposeError> {
         let all = self.variables(texts, task, "", (history, &BriefingReview::default(), None))?;
         let mut values = Variables::new();
         // The lead's briefing has neither the task's prompt nor the item's pull request.
@@ -961,7 +993,7 @@ impl BriefingFacts {
                 values = values.with(name.as_str(), value)?;
             }
         }
-        Ok(texts.render(HarnessPrompt::LeadBriefing, &values)?)
+        Ok(texts.render(text, &values)?)
     }
 
     /// The values of the briefing of `task`, whose own prompt is `prompt`, with `history`.
