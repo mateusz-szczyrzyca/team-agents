@@ -20,8 +20,12 @@ pub enum HarnessPrompt {
     RoleSolo,
     /// Findings from other agents on paths the run touches.
     Findings,
+    /// The role of the coordinator of a team that publishes each item on its own.
+    RoleCoordinatorPerItem,
     /// The role of the coordinator of a team.
     RoleCoordinator,
+    /// The role of a member of a team that publishes each item on its own.
+    RoleMemberPerItem,
     /// The role of a member of a team.
     RoleMember,
     /// The role of a worker.
@@ -231,7 +235,9 @@ impl HarnessPrompt {
         Self::SerenaRemind,
         Self::RoleSolo,
         Self::Findings,
+        Self::RoleCoordinatorPerItem,
         Self::RoleCoordinator,
+        Self::RoleMemberPerItem,
         Self::RoleMember,
         Self::RoleWorker,
         Self::RoleReviewer,
@@ -340,7 +346,11 @@ impl HarnessPrompt {
             Self::SerenaRemind => PromptSpec::new("harness/run/serena-remind.md", Audience::Model, &["count"]),
             Self::Findings => PromptSpec::new("harness/run/findings.md", Audience::Model, &["findings"]),
             Self::RoleSolo => PromptSpec::new("harness/run/role-solo.md", Audience::Model, &[]),
+            Self::RoleCoordinatorPerItem => {
+                PromptSpec::new("harness/run/role-coordinator-per-item.md", Audience::Model, &[])
+            }
             Self::RoleCoordinator => PromptSpec::new("harness/run/role-coordinator.md", Audience::Model, &[]),
+            Self::RoleMemberPerItem => PromptSpec::new("harness/run/role-member-per-item.md", Audience::Model, &[]),
             Self::RoleMember => PromptSpec::new("harness/run/role-member.md", Audience::Model, &[]),
             Self::RoleWorker => PromptSpec::new("harness/run/role-worker.md", Audience::Model, &[]),
             Self::RoleReviewer => PromptSpec::new("harness/run/role-reviewer.md", Audience::Model, &[]),
