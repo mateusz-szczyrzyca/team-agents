@@ -444,6 +444,25 @@ async fn the_briefing_of_a_lead_tells_the_runs_the_judged_steps_and_the_answers_
     }
 }
 
+#[tokio::test]
+async fn the_lead_of_a_per_item_team_is_told_the_members_branch_is_not_its_own() {
+    let task: TaskId = "task-20261120-144101-r7q2".parse().unwrap();
+    let draft = draft_with_history();
+    let texts = texts().await;
+
+    let per_item = draft
+        .render_for_lead_with_publication(&texts, &task, PublicationMode::PerItem)
+        .unwrap();
+    assert!(per_item.contains("not yours to use"), "{per_item}");
+    assert!(!per_item.contains("are yours to use"), "{per_item}");
+
+    let integration = draft
+        .render_for_lead_with_publication(&texts, &task, PublicationMode::Integration)
+        .unwrap();
+    assert_eq!(integration, draft.render_for_lead(&texts, &task).unwrap());
+    assert!(integration.contains("are yours to use"), "{integration}");
+}
+
 // ---- the answers of one questions file -----------------------------------------------------------------------------
 
 #[test]

@@ -90,6 +90,14 @@ Both parse with `TaskList::parse`.
   a feature defined *earlier* in the text, so dependencies can never form a cycle. The features it names must be merged
   before this feature starts. Items of a feature are taken in the order written. Without the line a feature waits for
   nothing.
+
+  **Publication modes.** In the default `integration` mode the coordinator takes the members' finished items into
+  its own branch and publishes them, so items that depend on each other can share a pull request. In the `per-item`
+  mode (`[repos.NAME] publication = "per-item"`) every item is published as a pull request of its own from the branch
+  of the agent that did it, and the coordinator integrates nothing. Write coupled work in that mode as **one item**
+  (up to the size limit of a pull request) or as a later feature with `Depends on:`: item N.2 starts only when N.1 has
+  merged (under `--no-merge` too), so it begins from a base that contains N.1. Items of different features never
+  share a pull request.
 - **An item** — `[ ] N.M Title` or `[x] N.M Title` (`[X]` too) at column 0, in the feature `N`: the mark, a space, an
   item number (`2.3`, as `ItemId`: two numbers without leading zeros), a space, the title. Item numbers are unique.
   `[x]` means the author says it is done; it is only a mark on the item (`Item::mark`).

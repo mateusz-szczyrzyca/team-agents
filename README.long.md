@@ -1853,9 +1853,21 @@ team is created, and the team keeps its mode in `state.json`; a team created bef
 unchanged. In the per-item mode a team of several members publishes each finished item from its holder's own branch,
 by its holder's task and with its holder's gate, whether or not the coordinator is still working; a fix goes to the same
 pull request, and a pull request never takes another item. A pull request whose branch no task of the team has out is
-left alone with a warning. A solo task is published as before. The per-item mode is not complete yet: its dispatch,
-prompts, checks of the item branch, merge and versions come in later changes, so do not set the key before the version
-that completes it says so.
+left alone with a warning. A solo task is published as before. A member or coordinator that holds an item in progress,
+in review, being fixed or approved takes no other item until its pull request merges or closes. Review fixes go to
+that holder on the existing pull request branch, including after an agent handover on the same task. The next item
+of a feature waits for its predecessor to be done, also under `--no-merge`: approving 1.1 does not start 1.2 before
+1.1 merges. The `assignable` and `after_verdict` debug decisions explain these choices with a `per-item` reason.
+In the per-item mode the coordinator integrates nothing: it plans, splits, answers questions, delegates and may read a
+member's branch, but never merges, cherry-picks or copies it, and a `DELIVERED: #N` claim is refused (the refusal says
+"this team publishes each item from its own branch; nothing is delivered through another pull request"). A member
+works only on its item's branch, merges only `origin/<base>` into it, runs `agent gate` on it and ends with
+`STATUS: DONE`; the harness publishes the item, and the fix of its pull request comes back to it. The coordinator is
+not told again when a member's item merges, and no branch is sent back as not joined. The roles, the team's items, the
+context, the assignment, the lead's briefing and the notices of a finished member have texts of their own in this
+mode (`*-per-item.md`); a team in the integration mode gets the old texts unchanged. The per-item mode is not complete
+yet: checks of the item branch and its merge come in later changes, so do not set the key before the version that
+completes it says so.
 
 Before publishing a lead's completed work, the harness fetches the configured base from `origin` and
 compares the item's tip with `origin/<base>`. A branch already contained in that remote base is sent back

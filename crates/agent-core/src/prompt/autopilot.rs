@@ -170,6 +170,8 @@ pub enum AutopilotPrompt {
     ReviewFixPass,
     /// Explains how a qualified member hands its fixes back to the integration lead.
     ReviewMemberFix,
+    /// Explains how a member of a team that publishes each item on its own fixes its own pull request.
+    ReviewMemberFixPerItem,
     /// The one-time explanation protocol.
     ReviewExplanationVote,
     /// The one-time explanation protocol.
@@ -364,6 +366,7 @@ impl AutopilotPrompt {
         Self::ReviewVerdictRequestChanges,
         Self::ReviewFixPass,
         Self::ReviewMemberFix,
+        Self::ReviewMemberFixPerItem,
         Self::ReviewExplanationVote,
         Self::ReviewExplanation,
         Self::ReviewDisputes,
@@ -545,6 +548,7 @@ impl AutopilotPrompt {
             Self::ReviewVerdictApprove => "harness/review/verdict-approve.md",
             Self::ReviewVerdictRequestChanges => "harness/review/verdict-request-changes.md",
             Self::ReviewMemberFix => "harness/review/member-fix.md",
+            Self::ReviewMemberFixPerItem => "harness/review/member-fix-per-item.md",
             Self::ReviewFixPass => "harness/review/fix-pass.md",
             Self::ReviewFixResponse => "harness/review/fix-response.md",
             Self::ReviewFixPassOpen => "harness/review/fix-pass-open.md",
@@ -649,6 +653,7 @@ impl AutopilotPrompt {
             | Self::ReviewVerifierPending
             | Self::ReviewVerifierResolved
             | Self::ReviewVerdictMissing
+            | Self::ReviewMemberFixPerItem
             | Self::SoloWake => &[],
             Self::ReviewFixNoCommit => &["branch", "tip", "sent", "limit"],
             Self::ReviewFixNoCommitReason => &["tip"],

@@ -1,0 +1,5 @@
+claude-1 reported DONE on item 1.1. Its branch is `agents/claude-1/task-20261121-101500-k2m4-1.1`.
+
+The harness makes the item's own branch and pull request from it. Do not merge the branch into yours, cherry-pick it
+or copy it: what is wrong goes back to claude-1 in one message, with what to fix. Then end your turn with
+`STATUS: SLEEPING` or `STATUS: DONE`.

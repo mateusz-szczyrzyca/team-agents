@@ -1186,3 +1186,190 @@ fn refused_configured_outside_split_replacement_waits_until_available() {
         1
     );
 }
+
+/// A holder's PR keeps its durable task identifier even after an agent handover.
+fn publication_team(mode: crate::config::PublicationMode, second: bool, lead_holds: bool) -> Team {
+    let mut members = vec![member(2, normal("m1"))];
+    if second {
+        members.push(member(3, normal("m2")));
+    }
+    let mut team = Team::new(
+        team_id(1),
+        "example".parse().unwrap(),
+        at(0),
+        MergeMode::NoMerge,
+        TaskListText::new("Brief.\n\n1. First\n[ ] 1.1 One\n[ ] 1.2 Next\n\n2. Parallel\n[ ] 2.1 Other\n".to_owned())
+            .unwrap(),
+        Crew::team(TeamMembers {
+            coordinator: member(1, inv("lead")),
+            members,
+            workers: vec![],
+        })
+        .unwrap(),
+    );
+    team.record_publication(mode);
+    let holder = if lead_holds { "lead" } else { "m1" };
+    let task_number = if lead_holds { 1 } else { 2 };
+    let branch = format!("agents/{holder}/{}-1.1", task(task_number)).parse().unwrap();
+    team.open_round(crate::state::fixtures::round_id(1), Some("1.1".parse().unwrap()), at(1))
+        .unwrap();
+    team.advance_item(
+        "1.1".parse().unwrap(),
+        ItemPhase::InProgress {
+            assignee: holder.parse().unwrap(),
+            branch,
+        },
+    )
+    .unwrap();
+    team
+}
+
+/// Moves an assigned item to review on its actual item branch.
+fn publication_review(team: &mut Team) {
+    let ItemPhase::InProgress { branch, .. } = team.item("1.1".parse().unwrap()).unwrap().phase() else {
+        panic!("assigned")
+    };
+    let mut pr = crate::state::fixtures::pr(1);
+    pr.branch = branch.clone();
+    team.advance_item("1.1".parse().unwrap(), ItemPhase::InReview { pr, reviews: vec![] })
+        .unwrap();
+}
+
+#[test]
+fn per_item_review_holds_member_until_merge_and_integration_releases_it() {
+    use crate::config::PublicationMode::{Integration, PerItem};
+    for mode in [Integration, PerItem] {
+        for second in [false, true] {
+            let mut team = publication_team(mode, second, false);
+            publication_review(&mut team);
+            let expected = if mode == Integration {
+                Dispatch {
+                    assigned: vec![("2.1".parse().unwrap(), normal("m1"))],
+                    waiting: vec![],
+                }
+            } else if second {
+                Dispatch {
+                    assigned: vec![("2.1".parse().unwrap(), normal("m2"))],
+                    waiting: vec![],
+                }
+            } else {
+                Dispatch {
+                    assigned: vec![],
+                    waiting: vec![Waiting {
+                        item: "2.1".parse().unwrap(),
+                        required: Tier::Normal,
+                        reason: WaitReason::Busy,
+                    }],
+                }
+            };
+            assert_eq!(dispatch(&team), expected, "{mode:?}, second={second}");
+        }
+    }
+}
+
+#[test]
+fn per_item_approved_predecessor_waits_for_merge_even_with_no_merge() {
+    use crate::config::PublicationMode::{Integration, PerItem};
+    for mode in [Integration, PerItem] {
+        let mut team = publication_team(mode, true, false);
+        publication_review(&mut team);
+        let mut item = team.item_mut("1.1".parse().unwrap()).unwrap();
+        item.ask_reviews(vec![crate::state::fixtures::review(
+            "reviewer",
+            21,
+            crate::state::ReviewOutcome::Pending,
+        )])
+        .unwrap();
+        item.submit_review(&task(21), crate::status::ReviewVerdict::Approve, at(40))
+            .unwrap();
+        let ItemPhase::InReview { pr, reviews } = item.phase().clone() else {
+            panic!("review")
+        };
+        item.advance(ItemPhase::Approved {
+            pr: pr.clone(),
+            reviews,
+        })
+        .unwrap();
+        let decided = dispatch(&team);
+        let expected = if mode == Integration {
+            vec![
+                ("1.2".parse().unwrap(), normal("m1")),
+                ("2.1".parse().unwrap(), normal("m2")),
+            ]
+        } else {
+            vec![("2.1".parse().unwrap(), normal("m2"))]
+        };
+        assert_eq!(decided.assigned, expected, "{mode:?}");
+        team.advance_item(
+            "1.1".parse().unwrap(),
+            ItemPhase::Done {
+                completion: crate::state::Completion::Merged { pr, at: at(50) },
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            dispatch(&team).assigned,
+            vec![
+                ("1.2".parse().unwrap(), normal("m1")),
+                ("2.1".parse().unwrap(), normal("m2"))
+            ]
+        );
+    }
+}
+
+#[test]
+fn per_item_review_fix_stays_with_holder_when_integration_uses_qualified_lead() {
+    use crate::config::PublicationMode::{Integration, PerItem};
+    for mode in [Integration, PerItem] {
+        let mut team = publication_team(mode, false, false);
+        publication_review(&mut team);
+        assert_eq!(
+            fixer(&team, "1.1".parse().unwrap()).map(crate::state::Member::task),
+            Some(&task(if mode == PerItem { 2 } else { 1 })),
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn per_item_review_holds_coordinator_when_integration_allows_another_item() {
+    use crate::config::PublicationMode::{Integration, PerItem};
+    for mode in [Integration, PerItem] {
+        let mut team = publication_team(mode, false, true);
+        team.find_mut(&task(2))
+            .unwrap()
+            .1
+            .transition(TaskStatus::Stopped)
+            .unwrap();
+        publication_review(&mut team);
+        let expected = if mode == PerItem {
+            Dispatch {
+                assigned: vec![],
+                waiting: vec![Waiting {
+                    item: "2.1".parse().unwrap(),
+                    required: Tier::Normal,
+                    reason: WaitReason::Busy,
+                }],
+            }
+        } else {
+            Dispatch {
+                assigned: vec![("2.1".parse().unwrap(), inv("lead"))],
+                waiting: vec![],
+            }
+        };
+        assert_eq!(dispatch(&team), expected, "{mode:?}");
+    }
+}
+
+#[test]
+fn an_item_branch_names_its_task_whichever_agent_holds_it_and_no_other_task() {
+    let held = task(2);
+    let item: ItemId = "1.1".parse().unwrap();
+    for agent in ["claude-1", "inv-opus"] {
+        let branch: BranchName = item_branch_name(&agent.parse().unwrap(), &held, item).parse().unwrap();
+        assert!(names_task(&branch, &held), "{branch}");
+        assert!(!names_task(&branch, &task(3)), "{branch}");
+    }
+    let foreign: BranchName = "main".parse().unwrap();
+    assert!(!names_task(&foreign, &held));
+}

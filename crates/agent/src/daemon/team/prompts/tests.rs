@@ -198,6 +198,44 @@ async fn a_resumed_member_that_is_given_an_item_gets_the_item_its_branch_and_its
 }
 
 #[tokio::test]
+async fn a_per_item_team_context_reads_a_branch_but_does_not_merge_it() {
+    let texts = texts().await;
+    let mut team = crew_of(CHAIN, 1, 1);
+    team.record_publication(PublicationMode::PerItem);
+
+    let prompt = shaped(&texts, &team, 2, None, true);
+
+    assert!(prompt.contains("never merge, cherry-pick or copy it"), "{prompt}");
+    assert!(!prompt.contains("branch it names into yours"), "{prompt}");
+    let integration = shaped(&texts, &crew_of(CHAIN, 1, 1), 2, None, true);
+    assert!(integration.contains("branch it names into yours"), "{integration}");
+}
+
+#[tokio::test]
+async fn a_per_item_team_assignment_gives_the_item_its_own_branch_and_gate() {
+    let texts = texts().await;
+    let mut team = crew_of(CHAIN, 1, 0);
+    team.record_publication(PublicationMode::PerItem);
+
+    let prompt = shaped(&texts, &team, 2, Some(&Why::Assigned("1.2".parse().unwrap())), false);
+
+    assert!(prompt.contains("origin/<base>"), "{prompt}");
+    assert!(prompt.contains("agent gate"), "{prompt}");
+    let integration = shaped(
+        &texts,
+        &crew_of(CHAIN, 1, 0),
+        2,
+        Some(&Why::Assigned("1.2".parse().unwrap())),
+        false,
+    );
+    assert!(
+        integration.contains("the coordinator integrates your branch"),
+        "{integration}"
+    );
+    assert!(!prompt.contains("the coordinator integrates your branch"), "{prompt}");
+}
+
+#[tokio::test]
 async fn a_new_session_given_an_item_keeps_its_prompt_which_has_the_item_and_adds_the_team() {
     let texts = texts().await;
     let team = crew_of(CHAIN, 1, 0);

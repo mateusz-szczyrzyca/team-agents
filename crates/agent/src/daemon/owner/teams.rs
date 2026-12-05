@@ -14,7 +14,7 @@ use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use agent_core::cli::{McpServerKind, RunMode};
-use agent_core::config::{AbsolutePath, CommandLine, Config};
+use agent_core::config::{AbsolutePath, CommandLine, Config, PublicationMode};
 use agent_core::decide::account_slot::{AccountSlot, slot_of};
 use agent_core::decide::assign::first_free_worker;
 use agent_core::decide::pool::{
@@ -51,7 +51,8 @@ use crate::daemon::team::WorkerEnd;
 use crate::daemon::team::{
     Assigned, BusJob, BusNotice, FormError, Formed, NoticeRenderError, RequestOutcome, Why, Workspace,
     assignable_with_candidates, closing_transitions, failure_reason, form, is_finished, item_in_flight, notice_for,
-    reconcile, render_notice, request_outcome, shared_agents, start_item, team_done_notification,
+    reconcile, render_notice, render_notice_with_publication, request_outcome, shared_agents, start_item,
+    team_done_notification,
 };
 
 /// The name the harness puts on the messages it writes to the bus, as the bus itself does.
@@ -715,7 +716,17 @@ impl Owner {
         let bus = &self.parts.bus;
         Ok(match &outbound.job {
             BusJob::Tell { to, notice } => {
-                let message = render_notice(&self.parts.team_texts, notice)?;
+                let publication = self
+                    .parts
+                    .state
+                    .team(&outbound.team)
+                    .map_or(PublicationMode::Integration, Team::publication);
+                let message = match publication {
+                    PublicationMode::Integration => render_notice(&self.parts.team_texts, notice)?,
+                    PublicationMode::PerItem => {
+                        render_notice_with_publication(&self.parts.team_texts, notice, publication)?
+                    }
+                };
                 let from: AgentName = BUS_SENDER.parse()?;
                 // A solo task is on no team of the bus, which would refuse the notice for good.
                 let to = match self.solo_task_of(&outbound.team, to) {

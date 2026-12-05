@@ -219,3 +219,26 @@ async fn a_missing_conflict_investigator_answer_refuses_the_extra_pass() {
     let result = conflict_investigator_answer(&path).await;
     assert!(matches!(result, Err(SectionError::MissingInvestigationAnswer { path: missing }) if missing == path));
 }
+
+#[tokio::test]
+async fn a_per_item_member_fixes_its_own_pull_request_not_the_integration_branch() {
+    let texts = repository_texts().await;
+    let integration = "agents/claude-1/task-20261111-153002-k3x9-integration";
+
+    let per_item = render_member_fix(&texts, PublicationMode::PerItem, integration).unwrap();
+    assert!(per_item.contains("Your item's pull request"), "{per_item}");
+    assert!(!per_item.contains("Your coordinator publishes"), "{per_item}");
+
+    let old = render_member_fix(&texts, PublicationMode::Integration, integration).unwrap();
+    assert_eq!(
+        old,
+        texts
+            .render(
+                AutopilotPrompt::ReviewMemberFix,
+                &Variables::new().with("integration", integration).unwrap()
+            )
+            .unwrap()
+    );
+    assert!(old.contains("Your coordinator publishes"), "{old}");
+    assert!(old.contains(integration), "{old}");
+}

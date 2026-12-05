@@ -344,3 +344,73 @@ async fn resend_skips_a_member_whose_newest_run_did_not_end_done() {
         assert_eq!(owner.outbox.len(), 0, "newest run ended {ending:?}");
     }
 }
+
+#[tokio::test]
+async fn resend_finished_members_is_skipped_for_per_item_team() {
+    use crate::fixtures::{LIST, investigator, member, normal, repo, run, task, team_id, worker};
+    use agent_core::config::PublicationMode;
+    use agent_core::state::{Crew, MergeMode, NewRun, State, TaskListText, Team, TeamMembers};
+    use agent_core::status::TaskStatus;
+
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, investigator("inv-opus")),
+        members: vec![member(2, normal("claude-1"))],
+        workers: vec![member(3, worker("glm-1"))],
+    })
+    .unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(LIST.to_owned()).unwrap(),
+        crew,
+    );
+    team.record_publication(PublicationMode::PerItem);
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    let team_id = team_id(0);
+    let round: agent_core::ids::RoundId = "round-20261205-010000-pi01".parse().unwrap();
+    {
+        let mut team = state.team_mut(&team_id).unwrap();
+        let item = "1.1".parse().unwrap();
+        team.open_round(round.clone(), Some(item), at(10)).unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: "agents/claude-1/item-1.1".parse().unwrap(),
+            },
+        )
+        .unwrap();
+        team.begin_run(
+            &task(2),
+            NewRun {
+                id: run(2),
+                at: at(11),
+                session: None,
+                rounds: vec![round],
+            },
+        )
+        .unwrap();
+        let (_, mut member) = team.find_mut(&task(2)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member
+            .end_run(
+                at(12),
+                RunEnd::Reported {
+                    outcome: RunOutcome::Done,
+                },
+            )
+            .unwrap();
+        member.transition(TaskStatus::Waiting).unwrap();
+    }
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.resend_finished_members(&team_id).unwrap();
+    assert!(
+        owner.outbox.is_empty(),
+        "expected no resends for PerItem team, got {:?}",
+        owner.outbox
+    );
+}

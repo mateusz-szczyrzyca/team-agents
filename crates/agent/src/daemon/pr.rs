@@ -337,15 +337,10 @@ pub(super) fn publisher_of_pr(team: &Team, pr: &PullRequest) -> Option<TaskId> {
     if !is_per_item(team, *role) {
         return Some(lead.task().clone());
     }
-    let named = pr.branch.as_str().splitn(3, '/').nth(2)?;
     roster
         .iter()
         .map(|(_, member)| member.task())
-        .filter(|task| {
-            named
-                .strip_prefix(task.as_str())
-                .is_some_and(|rest| rest.starts_with('-'))
-        })
+        .filter(|task| agent_core::decide::assign::dispatch::names_task(&pr.branch, task))
         .max_by_key(|task| task.as_str().len())
         .cloned()
 }

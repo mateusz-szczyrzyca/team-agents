@@ -1,6 +1,7 @@
 //! Execution ownership shared by pool and team request settlement.
 
-use crate::daemon::team::{BusNotice, render_notice};
+use crate::daemon::team::{BusNotice, render_notice, render_notice_with_publication};
+use agent_core::config::PublicationMode;
 use agent_core::decide::worker_result::WorkerEnding;
 use agent_core::ids::{RoundId, RunId, TaskId};
 use agent_core::log::LogEvent;
@@ -683,7 +684,16 @@ impl Owner {
                 return Err(OwnerError::RequestOwnership);
             }
         };
-        let text = match render_notice(&self.parts.team_texts, notice)? {
+        let publication = self
+            .parts
+            .state
+            .find_task(&pending.requester_task)
+            .map_or(PublicationMode::Integration, |found| found.team.publication());
+        let rendered = match publication {
+            PublicationMode::Integration => render_notice(&self.parts.team_texts, notice)?,
+            PublicationMode::PerItem => render_notice_with_publication(&self.parts.team_texts, notice, publication)?,
+        };
+        let text = match rendered {
             Outgoing::Notice { text, .. } | Outgoing::Chat { text } => text,
         };
         let outcome = self

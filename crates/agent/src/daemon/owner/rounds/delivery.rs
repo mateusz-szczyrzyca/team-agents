@@ -1,5 +1,6 @@
 //! Harness verification of coordinator delivery claims before publication.
 
+use agent_core::config::PublicationMode;
 use agent_core::decide::delivery::{
     DeliveryAction, DeliveryObservation, DeliveryReportFacts, DeliveryVerdict, bind_delivery, delivery_action,
     delivery_report, evaluate_delivery_report,
@@ -89,6 +90,9 @@ enum ClaimError {
     /// The PR branch does not match the item's or part's branch.
     #[error("the delivering pull request does not use the task's or part's branch")]
     ForeignBranch,
+    /// In the per-item mode every item is published from its own branch, so no item is delivered through another's PR.
+    #[error("this team publishes each item from its own branch; nothing is delivered through another pull request")]
+    PerItemTeam,
     /// A persisted holder name cannot identify a branch.
     #[error("cannot identify the original delivery holder")]
     HolderName(#[from] agent_core::ids::InvalidName),
@@ -171,6 +175,9 @@ impl Owner {
         number: PrNumber,
     ) -> Result<(RoundId, agent_core::state::PullRequest, PullState), ClaimError> {
         let team = self.parts.state.team(team_id).ok_or(ClaimError::Member)?;
+        if team.publication() == PublicationMode::PerItem {
+            return Err(ClaimError::PerItemTeam);
+        }
         let run = team
             .find(task)
             .and_then(|(_, member)| member.runs().last())
@@ -564,3 +571,6 @@ fn check_remote_claim(
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

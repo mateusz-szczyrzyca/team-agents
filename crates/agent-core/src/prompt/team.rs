@@ -17,6 +17,9 @@ pub enum TeamPrompt {
     MemberStuck,
     /// What a lead is told when a member slept on after it was told so.
     LeadMemberStuck,
+    /// What the first run of a team's member is told about the team that publishes each item on its own: who is in it, its
+    /// branch, how it talks to the others.
+    ContextPerItem,
     /// What the first run of a team's member is told about the team: who is in it, its branch, how it talks to the others.
     Context,
     /// A member asks its coordinator to submit a split proposal.
@@ -55,6 +58,9 @@ pub enum TeamPrompt {
     SplitUnreadable,
     /// The independent deliverable and checks of the active split part.
     Part,
+    /// What a member that already has a session is told when it is given its next item, in a team that publishes each item
+    /// on its own.
+    AssignmentPerItem,
     /// What a member that already has a session is told when it is given its next item.
     Assignment,
     /// The selected member meets the minimum capability.
@@ -72,8 +78,13 @@ pub enum TeamPrompt {
     /// What a worker is told, after the delegation, when the request was given to another worker before and that result was
     /// wrong, including a declared FAILED or QUESTIONS ending.
     DelegationAgain,
+    /// The message to the coordinator that a member is done with an item, in a team that publishes each item on its own.
+    MemberFinishedPerItem,
     /// The message to the coordinator that a member is done with an item.
     MemberFinished,
+    /// The message to the coordinator that a member is done, in a team that publishes each item on its own and whose
+    /// task list has no items.
+    MemberFinishedPlainPerItem,
     /// The message to the coordinator that a member is done, in a team whose task list has no items.
     MemberFinishedPlain,
     /// The message to the coordinator that a member failed.
@@ -173,6 +184,7 @@ impl TeamPrompt {
         Self::LeadMemberStuck,
         Self::DeliveryClosed,
         Self::ItemHandedOver,
+        Self::ContextPerItem,
         Self::Context,
         Self::SplitRequested,
         Self::NoticeSplitQuestion,
@@ -192,6 +204,7 @@ impl TeamPrompt {
         Self::SplitChecks,
         Self::SplitUnreadable,
         Self::Part,
+        Self::AssignmentPerItem,
         Self::Assignment,
         Self::TierMember,
         Self::TierCoordinator,
@@ -200,7 +213,9 @@ impl TeamPrompt {
         Self::InvestigationFailed,
         Self::Delegation,
         Self::DelegationAgain,
+        Self::MemberFinishedPerItem,
         Self::MemberFinished,
+        Self::MemberFinishedPlainPerItem,
         Self::MemberFinishedPlain,
         Self::MemberFailed,
         Self::MemberFailedItem,
@@ -319,10 +334,20 @@ impl TeamPrompt {
                 &["item", "from", "to", "task", "branch"],
             ),
             Self::Part => part_spec(),
+            Self::ContextPerItem => PromptSpec::new(
+                "harness/team/context-per-item.md",
+                Audience::Model,
+                &["team", "coordinator", "members", "workers", "branch", "base"],
+            ),
             Self::Context => PromptSpec::new(
                 "harness/team/context.md",
                 Audience::Model,
                 &["team", "coordinator", "members", "workers", "branch", "base"],
+            ),
+            Self::AssignmentPerItem => PromptSpec::new(
+                "harness/team/assignment-per-item.md",
+                Audience::Model,
+                &["item_id", "branch", "base"],
             ),
             Self::Assignment => PromptSpec::new(
                 "harness/team/assignment.md",
@@ -343,10 +368,20 @@ impl TeamPrompt {
                 &["investigation_id", "reason"],
             ),
             Self::Delegation => delegation_spec(),
+            Self::MemberFinishedPerItem => PromptSpec::new(
+                "harness/team/bus-member-finished-per-item.md",
+                Audience::Model,
+                &["member", "item", "branch"],
+            ),
             Self::MemberFinished => PromptSpec::new(
                 "harness/team/bus-member-finished.md",
                 Audience::Model,
                 &["member", "item", "branch"],
+            ),
+            Self::MemberFinishedPlainPerItem => PromptSpec::new(
+                "harness/team/bus-member-finished-plain-per-item.md",
+                Audience::Model,
+                &["member", "branch"],
             ),
             Self::MemberFinishedPlain => PromptSpec::new(
                 "harness/team/bus-member-finished-plain.md",

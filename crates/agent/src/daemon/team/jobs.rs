@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use agent_core::config::PublicationMode;
 use agent_core::ids::{AgentName, BranchName, ItemId, TaskId};
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::state::{RunEnd, Team};
@@ -86,6 +87,18 @@ type Rendered = (NoticeKind, Vec<(&'static str, String)>, String);
 /// # Errors
 /// [`NoticeRenderError`].
 pub(in crate::daemon) fn render_notice(texts: &TeamPrompts, notice: &BusNotice) -> Result<Outgoing, NoticeRenderError> {
+    render_notice_with_publication(texts, notice, PublicationMode::Integration)
+}
+
+/// [`render_notice`] for a team that publishes its items with `publication`.
+///
+/// # Errors
+/// [`NoticeRenderError`].
+pub(in crate::daemon) fn render_notice_with_publication(
+    texts: &TeamPrompts,
+    notice: &BusNotice,
+    publication: PublicationMode,
+) -> Result<Outgoing, NoticeRenderError> {
     let (kind, details, text) = match notice {
         BusNotice::SplitRequested { member, item, task } => (
             NoticeKind::MemberQuestions,
@@ -98,7 +111,9 @@ pub(in crate::daemon) fn render_notice(texts: &TeamPrompts, notice: &BusNotice) 
                     .with("task", task.as_str())?,
             )?,
         ),
-        BusNotice::MemberFinished { member, item, branch } => member_finished(texts, member, item.as_ref(), branch)?,
+        BusNotice::MemberFinished { member, item, branch } => {
+            member_finished(texts, member, item.as_ref(), branch, publication)?
+        }
         BusNotice::MemberFailed { member, message } => (
             NoticeKind::MemberFailed,
             vec![("member", member.to_string())],
@@ -240,17 +255,25 @@ fn member_finished(
     member: &AgentName,
     item: Option<&ItemId>,
     branch: &BranchName,
+    publication: PublicationMode,
 ) -> Result<Rendered, NoticeRenderError> {
     let common = Variables::new()
         .with("member", member.as_str())?
         .with("branch", branch.as_str())?;
     let mut details = vec![("member", member.to_string()), ("branch", branch.to_string())];
-    let text = match item {
-        Some(item) => {
-            details.push(("item", item.to_string()));
-            texts.render(TeamPrompt::MemberFinished, &common.with("item", item.to_string())?)?
-        }
-        None => texts.render(TeamPrompt::MemberFinishedPlain, &common)?,
+    let text = if let Some(item) = item {
+        details.push(("item", item.to_string()));
+        let text = match publication {
+            PublicationMode::PerItem => TeamPrompt::MemberFinishedPerItem,
+            PublicationMode::Integration => TeamPrompt::MemberFinished,
+        };
+        texts.render(text, &common.with("item", item.to_string())?)?
+    } else {
+        let text = match publication {
+            PublicationMode::PerItem => TeamPrompt::MemberFinishedPlainPerItem,
+            PublicationMode::Integration => TeamPrompt::MemberFinishedPlain,
+        };
+        texts.render(text, &common)?
     };
     Ok((NoticeKind::MemberFinished, details, text))
 }

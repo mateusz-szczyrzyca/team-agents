@@ -8,7 +8,7 @@
 use std::num::NonZeroU32;
 use std::path::Path;
 
-use agent_core::config::{Minutes, RepoName};
+use agent_core::config::{Minutes, PublicationMode, RepoName};
 use agent_core::ids::TaskId;
 use agent_core::kinds::{Role, Tier};
 use agent_core::prompt::{HarnessPrompt, PromptId, Variables, VariablesError};
@@ -151,7 +151,19 @@ pub enum PlanStart {
 /// [`ComposeError`] when a text does not take the values this module gives it: a mistake of the installation's
 /// prompt files that [`HarnessPrompts::load`] checks at start, or of the program.
 pub fn compose(texts: &PromptTexts<'_>, input: &PromptInput<'_>) -> Result<String, ComposeError> {
-    compose_with_plan(texts, input, PlanStart::Continued)
+    compose_with_publication(texts, input, PublicationMode::Integration)
+}
+
+/// The prompt of `input` for a team that publishes its items with `publication`.
+///
+/// # Errors
+/// [`ComposeError`] as for [`compose`].
+pub fn compose_with_publication(
+    texts: &PromptTexts<'_>,
+    input: &PromptInput<'_>,
+    publication: PublicationMode,
+) -> Result<String, ComposeError> {
+    compose_with_plan_and_publication(texts, input, PlanStart::Continued, publication)
 }
 
 /// The prompt of `input`, told when `plan` is [`PlanStart::Closed`] that the plan starts anew.
@@ -163,8 +175,22 @@ pub fn compose_with_plan(
     input: &PromptInput<'_>,
     plan: PlanStart,
 ) -> Result<String, ComposeError> {
+    compose_with_plan_and_publication(texts, input, plan, PublicationMode::Integration)
+}
+
+/// The prompt of `input` for a team that publishes its items with `publication`, told when `plan` is
+/// [`PlanStart::Closed`] that the plan starts anew.
+///
+/// # Errors
+/// [`ComposeError`] as for [`compose`].
+pub fn compose_with_plan_and_publication(
+    texts: &PromptTexts<'_>,
+    input: &PromptInput<'_>,
+    plan: PlanStart,
+    publication: PublicationMode,
+) -> Result<String, ComposeError> {
     let mut sections = match input.kind {
-        PromptKind::First => first_sections(texts, input, plan)?,
+        PromptKind::First => first_sections(texts, input, plan, publication)?,
         PromptKind::Resume(reason) => vec![resume_section(texts, reason, input.session_prompt)?],
     };
     if input.kind == PromptKind::Resume(ResumeReason::Reported) {
@@ -176,7 +202,7 @@ pub fn compose_with_plan(
             sections.extend(new_plan_section(texts, item, plan)?);
         }
         if input.role == Role::Coordinator {
-            sections.extend(team_item_sections(texts, input.team_items)?);
+            sections.extend(team_item_sections(texts, input.team_items, publication)?);
         }
     }
     if let Some(checkpoint) = input.checkpoint {
@@ -200,6 +226,7 @@ fn first_sections(
     texts: &PromptTexts<'_>,
     input: &PromptInput<'_>,
     plan: PlanStart,
+    publication: PublicationMode,
 ) -> Result<Vec<String>, ComposeError> {
     let context = Variables::new()
         .with("agent", input.agent)?
@@ -213,7 +240,9 @@ fn first_sections(
         sections.push(texts.harness.render(section, &Variables::new())?);
     }
     sections.extend([
-        texts.harness.render(role_prompt(input.role), &Variables::new())?,
+        texts
+            .harness
+            .render(role_prompt(input.role, publication), &Variables::new())?,
         texts
             .rules
             .render(rules_prompt(input.role, input.tier), &Variables::new())?,
@@ -226,7 +255,7 @@ fn first_sections(
         sections.extend(numbered_item_sections(texts, item)?);
         sections.extend(new_plan_section(texts, item, plan)?);
     }
-    sections.extend(team_item_sections(texts, input.team_items)?);
+    sections.extend(team_item_sections(texts, input.team_items, publication)?);
     Ok(sections)
 }
 
@@ -245,11 +274,19 @@ pub fn new_plan_section(texts: &PromptTexts<'_>, item: &Item, plan: PlanStart) -
 }
 
 /// The sections of the items of a team, for its coordinator: none when there are no items.
-fn team_item_sections(texts: &PromptTexts<'_>, items: &[TeamItem<'_>]) -> Result<Vec<String>, ComposeError> {
+fn team_item_sections(
+    texts: &PromptTexts<'_>,
+    items: &[TeamItem<'_>],
+    publication: PublicationMode,
+) -> Result<Vec<String>, ComposeError> {
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    let mut sections = vec![texts.harness.render(HarnessPrompt::TeamItems, &Variables::new())?];
+    let text = match publication {
+        PublicationMode::PerItem => HarnessPrompt::TeamItemsPerItem,
+        PublicationMode::Integration => HarnessPrompt::TeamItems,
+    };
+    let mut sections = vec![texts.harness.render(text, &Variables::new())?];
     for TeamItem { item, assignee } in items {
         let who = assignee.map_or_else(|| NOBODY_HAS_IT.to_owned(), |name| format!("{name} works on it"));
         let values = Variables::new()
@@ -356,9 +393,21 @@ fn resume_section(
 /// # Errors
 /// [`ComposeError`] when the role text does not render.
 pub fn with_coordinator_role(prompt: String, texts: &PromptTexts<'_>) -> Result<String, ComposeError> {
+    with_coordinator_role_for_publication(prompt, texts, PublicationMode::Integration)
+}
+
+/// [`with_coordinator_role`], with the role text of a team that publishes its items with `publication`.
+///
+/// # Errors
+/// [`ComposeError`] when the role text does not render.
+pub fn with_coordinator_role_for_publication(
+    prompt: String,
+    texts: &PromptTexts<'_>,
+    publication: PublicationMode,
+) -> Result<String, ComposeError> {
     let role = texts
         .harness
-        .render(role_prompt(Role::Coordinator), &Variables::new())?;
+        .render(role_prompt(Role::Coordinator, publication), &Variables::new())?;
     let mut prompt = prompt;
     let kept = prompt.trim_end().len();
     prompt.truncate(kept);
@@ -372,13 +421,15 @@ pub fn with_coordinator_role(prompt: String, texts: &PromptTexts<'_>) -> Result<
 const SECS_PER_MINUTE: u64 = 60;
 
 /// The text that tells an agent its role.
-const fn role_prompt(role: Role) -> HarnessPrompt {
-    match role {
-        Role::Solo => HarnessPrompt::RoleSolo,
-        Role::Coordinator => HarnessPrompt::RoleCoordinator,
-        Role::Member => HarnessPrompt::RoleMember,
-        Role::Worker => HarnessPrompt::RoleWorker,
-        Role::Reviewer | Role::Investigator => HarnessPrompt::RoleReviewer,
+const fn role_prompt(role: Role, publication: PublicationMode) -> HarnessPrompt {
+    match (role, publication) {
+        (Role::Coordinator, PublicationMode::PerItem) => HarnessPrompt::RoleCoordinatorPerItem,
+        (Role::Coordinator, PublicationMode::Integration) => HarnessPrompt::RoleCoordinator,
+        (Role::Member, PublicationMode::PerItem) => HarnessPrompt::RoleMemberPerItem,
+        (Role::Member, PublicationMode::Integration) => HarnessPrompt::RoleMember,
+        (Role::Solo, _) => HarnessPrompt::RoleSolo,
+        (Role::Worker, _) => HarnessPrompt::RoleWorker,
+        (Role::Reviewer | Role::Investigator, _) => HarnessPrompt::RoleReviewer,
     }
 }
 

@@ -688,6 +688,17 @@ impl Owner {
             return Ok(None);
         };
         let name: AgentName = member.agent().name().parse()?;
+        if team.publication() == agent_core::config::PublicationMode::PerItem {
+            log_decision(
+                "after_verdict",
+                &format!("item={id}, pr={}", pr.number),
+                &format!(
+                    "fixer={name}, branch={}; per-item: fixes stay with the holder",
+                    pr.branch
+                ),
+            );
+            return Ok(Some((name, pr.branch.clone())));
+        }
         let roster = team.crew().roster();
         if roster.first().is_some_and(|(_, lead)| lead.task() == member.task()) {
             return Ok(Some((name, pr.branch.clone())));
@@ -696,16 +707,17 @@ impl Owner {
             .round_of(id)
             .and_then(agent_core::state::Round::part)
             .map_or_else(String::new, |key| key.to_string());
-        let branch = format!("agents/{name}/{}-{id}{suffix}", member.task())
-            .parse()
-            .map_err(|source| OwnerError::Assign {
-                team: team_id.clone(),
-                source: crate::daemon::team::AssignmentError::Branch {
-                    item: id,
-                    task: member.task().clone(),
-                    source,
-                },
-            })?;
+        let branch =
+            agent_core::decide::assign::dispatch::work_branch_name(&name, member.task(), format!("{id}{suffix}"))
+                .parse()
+                .map_err(|source| OwnerError::Assign {
+                    team: team_id.clone(),
+                    source: crate::daemon::team::AssignmentError::Branch {
+                        item: id,
+                        task: member.task().clone(),
+                        source,
+                    },
+                })?;
         Ok(Some((name, branch)))
     }
 

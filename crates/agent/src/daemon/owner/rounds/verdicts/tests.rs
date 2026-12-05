@@ -333,3 +333,267 @@ async fn a_valid_multi_item_report_records_the_same_answers_in_both_items() {
     }
     assert_eq!(owner.watch.bounces.get(&task(3)), None);
 }
+
+#[tokio::test]
+async fn per_item_fix_uses_holders_task_and_exact_pr_branch_while_integration_uses_lead() {
+    use agent_core::config::PublicationMode::{Integration, PerItem};
+    for mode in [Integration, PerItem] {
+        let fixture = crate::fixtures::team_state();
+        let mut team = fixture.team(&team_id(0)).unwrap().clone();
+        team.record_publication(mode);
+        let item: ItemId = "1.1".parse().unwrap();
+        let mut opened = pr(1);
+        // A task remains the holder even when a takeover changes its agent name.
+        opened.branch = format!("agents/previous-agent/{}-1.1", task(2)).parse().unwrap();
+        team.open_round("round-20261111-153001-test".parse().unwrap(), Some(item), at(1))
+            .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: opened.branch.clone(),
+            },
+        )
+        .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InReview {
+                pr: opened.clone(),
+                reviews: vec![],
+            },
+        )
+        .unwrap();
+        let mut state = State::new();
+        state.insert_team(team).unwrap();
+        let daemon = Daemon::new(&state, None);
+        let (owner, _sinks) = daemon.bare_owner().await;
+        assert_eq!(
+            owner.fix_assignment(&team_id(0), item, &opened).unwrap(),
+            Some((
+                if mode == PerItem { "claude-1" } else { "inv-opus" }.parse().unwrap(),
+                opened.branch.clone(),
+            )),
+            "{mode:?}"
+        );
+    }
+}
+
+/// Decision fields observed synchronously without installing a global subscriber.
+#[derive(Clone, Default)]
+struct PublicationDecisions(Arc<std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for PublicationDecisions {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        /// The fields of one decision event.
+        #[derive(Default)]
+        struct Fields(std::collections::BTreeMap<String, String>);
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.insert(field.name().to_owned(), format!("{value:?}"));
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                self.0.insert(field.name().to_owned(), value.to_owned());
+            }
+        }
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        if fields.0.get("event").map(String::as_str) == Some("decision_taken") {
+            self.0.lock().unwrap().push(fields.0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn per_item_dispatch_and_fix_decisions_explain_holder_and_merge_policy() {
+    use agent_core::config::PublicationMode::{Integration, PerItem};
+    use tracing_subscriber::layer::SubscriberExt;
+    for mode in [Integration, PerItem] {
+        let fixture = crate::fixtures::team_state();
+        let mut team = fixture.team(&team_id(0)).unwrap().clone();
+        team.record_publication(mode);
+        let item: ItemId = "1.1".parse().unwrap();
+        let mut opened = pr(1);
+        opened.branch = format!("agents/claude-1/{}-1.1", task(2)).parse().unwrap();
+        team.open_round("round-20261111-153001-test".parse().unwrap(), Some(item), at(1))
+            .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: opened.branch.clone(),
+            },
+        )
+        .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InReview {
+                pr: opened.clone(),
+                reviews: vec![],
+            },
+        )
+        .unwrap();
+        let mut state = State::new();
+        state.insert_team(team.clone()).unwrap();
+        let daemon = Daemon::new(&state, None);
+        let (owner, _sinks) = daemon.bare_owner().await;
+        let records = PublicationDecisions::default();
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(records.clone()), || {
+            assert_eq!(crate::daemon::team::assignable(&team).unwrap(), vec![]);
+            let expected = if mode == PerItem { "claude-1" } else { "inv-opus" };
+            assert_eq!(
+                owner.fix_assignment(&team_id(0), item, &opened).unwrap(),
+                Some((expected.parse().unwrap(), opened.branch.clone()))
+            );
+        });
+        let records = records.0.lock().unwrap();
+        if mode == PerItem {
+            let names: Vec<_> = records.iter().map(|record| record["decision"].as_str()).collect();
+            assert_eq!(names, ["after_verdict"]);
+            let fix: String = serde_json::from_str(&records[0]["result"]).unwrap();
+            assert!(fix.contains("per-item: fixes stay with the holder"), "{fix}");
+        } else {
+            assert_eq!(records.len(), 0);
+        }
+    }
+}
+
+// Rule: a per-item team logs its assignment decision with the reasons that explain it: a ready item that waits because
+// its only member holds an open item says so, and an integration team logs no reason of the mode.
+#[test]
+fn per_item_assignment_waiting_for_a_holder_is_logged_with_its_reason() {
+    use agent_core::config::PublicationMode::{Integration, PerItem};
+    use agent_core::state::{Crew, MergeMode, TaskListText, Team};
+    use tracing_subscriber::layer::SubscriberExt;
+    const TWO_FEATURES: &str = "Brief.\n\n1. First\n[ ] 1.1 One\n    Do it.\n\n2. Second\n[ ] 2.1 Two\n    Do that.\n";
+    for mode in [Integration, PerItem] {
+        let crew = Crew::solo(crate::fixtures::member(1, crate::fixtures::normal("claude-1"))).unwrap();
+        let mut team = Team::new(
+            team_id(0),
+            crate::fixtures::repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(TWO_FEATURES.to_owned()).unwrap(),
+            crew,
+        );
+        team.record_publication(mode);
+        let item: ItemId = "1.1".parse().unwrap();
+        let mut opened = pr(1);
+        opened.branch = format!("agents/claude-1/{}-1.1", task(1)).parse().unwrap();
+        team.open_round("round-20261111-153001-test".parse().unwrap(), Some(item), at(1))
+            .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: opened.branch.clone(),
+            },
+        )
+        .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InReview {
+                pr: opened,
+                reviews: vec![],
+            },
+        )
+        .unwrap();
+        let records = PublicationDecisions::default();
+        let assigned = tracing::subscriber::with_default(tracing_subscriber::registry().with(records.clone()), || {
+            crate::daemon::team::assignable(&team).unwrap()
+        });
+        let records = records.0.lock().unwrap();
+        match mode {
+            PerItem => {
+                assert_eq!(assigned, vec![]);
+                assert_eq!(records.len(), 1);
+                assert_eq!(records[0]["decision"], "assignable");
+                let result: String = serde_json::from_str(&records[0]["result"]).unwrap();
+                assert!(result.contains("per-item: open items retain their holders"), "{result}");
+                assert!(!result.contains("successors start only after"), "{result}");
+            }
+            Integration => {
+                assert_eq!(assigned.len(), 1);
+                let logged: String = records.iter().map(|record| record["result"].clone()).collect();
+                assert!(!logged.contains("per-item"), "{logged}");
+            }
+        }
+    }
+}
+
+/// The `assignable` results logged while `team` is asked what to assign, with what it assigns.
+fn logged_assignment(team: &Team) -> (Vec<String>, usize) {
+    use tracing_subscriber::layer::SubscriberExt;
+    let records = PublicationDecisions::default();
+    let assigned = tracing::subscriber::with_default(tracing_subscriber::registry().with(records.clone()), || {
+        crate::daemon::team::assignable(team).unwrap()
+    });
+    let results = records
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|record| record["decision"] == "assignable")
+        .map(|record| record["result"].clone())
+        .collect();
+    (results, assigned.len())
+}
+
+/// A team of one member, `claude-1`, with two parallel features, in `mode`; item 1.1 is in progress when `started`.
+fn two_feature_team(mode: agent_core::config::PublicationMode, started: bool) -> Team {
+    use agent_core::state::{Crew, MergeMode, TaskListText};
+    const TWO_FEATURES: &str = "Brief.\n\n1. First\n[ ] 1.1 One\n    Do it.\n\n2. Second\n[ ] 2.1 Two\n    Do that.\n";
+    let crew = Crew::solo(crate::fixtures::member(1, crate::fixtures::normal("claude-1"))).unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        crate::fixtures::repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(TWO_FEATURES.to_owned()).unwrap(),
+        crew,
+    );
+    team.record_publication(mode);
+    if started {
+        let item: ItemId = "1.1".parse().unwrap();
+        team.open_round("round-20261111-153001-test".parse().unwrap(), Some(item), at(1))
+            .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: format!("agents/claude-1/{}-1.1", task(1)).parse().unwrap(),
+            },
+        )
+        .unwrap();
+    }
+    team
+}
+
+// Rule: an integration team that assigns nothing logs no assignment decision, also when a ready item waits for its
+// busy member: only a per-item team logs its waits.
+#[test]
+fn an_integration_team_that_assigns_nothing_logs_no_decision_when_an_item_waits() {
+    use agent_core::config::PublicationMode::{Integration, PerItem};
+    for (mode, logged) in [(Integration, 0), (PerItem, 1)] {
+        let (results, assigned) = logged_assignment(&two_feature_team(mode, true));
+        assert_eq!(assigned, 0);
+        assert_eq!(results.len(), logged, "{mode:?}: {results:?}");
+    }
+}
+
+// Rule: a per-item team that assigns an item says that its successors start only after the merge of their predecessors;
+// an integration team says nothing of the mode.
+#[test]
+fn a_per_item_assignment_is_logged_with_the_merge_reason_and_an_integration_one_without() {
+    use agent_core::config::PublicationMode::{Integration, PerItem};
+    let (per_item, assigned) = logged_assignment(&two_feature_team(PerItem, false));
+    assert_eq!(assigned, 1);
+    assert_eq!(per_item.len(), 1);
+    assert!(
+        per_item[0].contains("per-item: successors start only after the merge of their predecessors"),
+        "{per_item:?}"
+    );
+    let (integration, assigned) = logged_assignment(&two_feature_team(Integration, false));
+    assert_eq!(assigned, 1);
+    assert_eq!(integration.len(), 1);
+    assert!(!integration[0].contains("per-item"), "{integration:?}");
+}

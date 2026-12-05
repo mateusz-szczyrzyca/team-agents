@@ -1,6 +1,8 @@
 //! Which item goes to which member next, and the branch names that go with it.
 
-use agent_core::decide::assign::dispatch::{dispatch_refusing, required_tier, reusable_split_member};
+use agent_core::decide::assign::dispatch::{
+    WaitReason, Waiting, dispatch_refusing, required_tier, reusable_split_member,
+};
 use agent_core::decide::replacement::ReplacementMode;
 use agent_core::ids::{AgentName, BranchName, InvalidBranchName, InvalidName, ItemId, TaskId};
 use agent_core::state::{AdvanceError, ItemMut, ItemPhase, Participant, Team};
@@ -100,19 +102,30 @@ pub(in crate::daemon) fn assignable_with_candidates(
         .map(|(_, member)| Ok((agent_name(member.agent())?, member.task())))
         .collect::<Result<Vec<_>, InvalidName>>()?;
     let available: Vec<AgentName> = takers.iter().map(|(name, _)| name.clone()).collect();
-    let decided = dispatch_refusing(team, mode, configured_replacements, outside, refused).assigned;
-    if !decided.is_empty() {
+    let dispatch = dispatch_refusing(team, mode, configured_replacements, outside, refused);
+    let decided = dispatch.assigned;
+    let per_item = team.publication() == agent_core::config::PublicationMode::PerItem;
+    if !decided.is_empty() || (per_item && !dispatch.waiting.is_empty()) {
         let span = tracing::error_span!("team", team = %team.id());
         let _entered = span.enter();
         let formatted: Vec<String> = decided
             .iter()
             .map(|(item, agent)| format!("{item} -> {}", agent.name()))
             .collect();
-        agent_runtime::history::log_decision(
-            "assignable",
-            &format!("team={}, available={available:?}", team.id()),
-            &formatted,
-        );
+        let input = format!("team={}, available={available:?}", team.id());
+        if per_item {
+            agent_runtime::history::log_decision(
+                "assignable",
+                &input,
+                &format!(
+                    "assigned={formatted:?}, waiting={:?}{}",
+                    dispatch.waiting,
+                    per_item_reasons(&decided, &dispatch.waiting)
+                ),
+            );
+        } else {
+            agent_runtime::history::log_decision("assignable", &input, &formatted);
+        }
         log_split_assignments(team, &decided, mode);
     }
     decided
@@ -129,7 +142,7 @@ pub(in crate::daemon) fn assignable_with_candidates(
                 })
                 .ok_or_else(|| AssignmentError::UnknownMember { member: member.clone() })?;
             let branch = match team.next_part(item) {
-                Some((part, _)) => format!("agents/{member}/{task}-{part}").parse(),
+                Some((part, _)) => agent_core::decide::assign::dispatch::work_branch_name(&member, task, part).parse(),
                 None => item_branch(&member, task, item),
             }
             .map_err(|source| AssignmentError::Branch {
@@ -145,6 +158,19 @@ pub(in crate::daemon) fn assignable_with_candidates(
             })
         })
         .collect()
+}
+
+/// The per-item reasons that explain what the decision did: a waiting item whose members are busy waits because open
+/// items keep their holders, and an assigned item starts because its predecessors are merged.
+fn per_item_reasons(decided: &[(ItemId, Participant)], waiting: &[Waiting]) -> String {
+    let mut reasons = String::new();
+    if waiting.iter().any(|wait| wait.reason == WaitReason::Busy) {
+        reasons.push_str("; per-item: open items retain their holders");
+    }
+    if !decided.is_empty() {
+        reasons.push_str("; per-item: successors start only after the merge of their predecessors");
+    }
+    reasons
 }
 
 /// Records the selected holder and reason for every assigned split part.
@@ -211,7 +237,7 @@ pub(in crate::daemon) fn item_branch(
     task: &TaskId,
     item: ItemId,
 ) -> Result<BranchName, InvalidBranchName> {
-    format!("agents/{agent}/{task}-{item}").parse()
+    agent_core::decide::assign::dispatch::item_branch_name(agent, task, item).parse()
 }
 
 /// The branch a task's worktree starts on, before it works on an item.
