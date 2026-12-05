@@ -2146,7 +2146,8 @@ impl Owner {
     }
 
     /// Collects the branches of every other active item across all teams on `repo` (in `InProgress`, `InReview`,
-    /// `Fixing`, or `Approved`), together with their split part branches.
+    /// `Fixing`, or `Approved`). The part branches are among them: the phase of a split item names the branch of its
+    /// part in work, and a part already merged is on the base, so none of its commits is foreign.
     fn other_item_branches(
         &self,
         team_id: &TeamId,
@@ -2178,33 +2179,6 @@ impl Owner {
                 for branch in item_branches {
                     if branch != head_branch {
                         branches.insert(branch.clone());
-                    }
-                    for round in team.rounds() {
-                        if round.item() != Some(item.id()) {
-                            continue;
-                        }
-                        let Some(part) = round.part() else {
-                            continue;
-                        };
-                        let suffix = part.to_string();
-                        if !branch.as_str().ends_with(&suffix) {
-                            match format!("{branch}{suffix}").parse::<BranchName>() {
-                                Ok(part_branch) if &part_branch != head_branch => {
-                                    branches.insert(part_branch);
-                                }
-                                Ok(_) => {}
-                                Err(error) => {
-                                    // A part suffix on an already-valid branch name fails only when it exceeds the
-                                    // branch-name length bound; skip that candidate rather than aborting the check.
-                                    tracing::debug!(
-                                        %branch,
-                                        part = %suffix,
-                                        %error,
-                                        "derived part branch name is invalid: skipping"
-                                    );
-                                }
-                            }
-                        }
                     }
                 }
             }
