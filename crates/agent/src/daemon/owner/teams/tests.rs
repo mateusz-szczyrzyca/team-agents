@@ -24,11 +24,13 @@ use agent_runtime::disk::{FakeFreeSpace, GIBIBYTE, SharedFreeSpace};
 use agent_runtime::history::Reader;
 use agent_runtime::run::RunTimings;
 use agent_runtime::store::Home;
+use rand::SeedableRng;
+use rand::rngs::StdRng;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::client::{ClientError, Connection};
-use crate::daemon::{DaemonError, DaemonSetup, Surroundings, Timings, run, run_in};
+use crate::daemon::{DaemonError, DaemonSetup, Surroundings, Timings, run, run_in, run_with_rng};
 use crate::testing::ManualClock;
 
 /// The longest any wait of these tests lasts.
@@ -3650,5 +3652,63 @@ async fn a_pool_worker_run_gets_investigations_off() {
     assert!(
         args.windows(2).any(|pair| pair == ["--investigations", "off"]),
         "{args:?}"
+    );
+}
+
+impl Fixture {
+    /// Starts the daemon with the random draws of `seed` in place of the operating system's, with the fake free space of
+    /// [`Fixture::start`]: two daemons started with one seed make the same draws.
+    async fn start_seeded(&mut self, seed: u64) {
+        self.shutdown = CancellationToken::new();
+        let surroundings = Surroundings {
+            free_space: SharedFreeSpace::new(FakeFreeSpace::new(200 * GIBIBYTE)),
+            ..Surroundings::from_process()
+        };
+        let daemon = tokio::spawn(run_with_rng(
+            self.setup(),
+            surroundings,
+            StdRng::seed_from_u64(seed),
+            self.shutdown.clone(),
+        ));
+        let socket = self.home.socket_file();
+        let deadline = Instant::now() + PATIENCE;
+        while !socket.exists() {
+            assert!(!daemon.is_finished(), "the seeded daemon ended at its start");
+            assert!(Instant::now() < deadline, "timed out waiting for the socket");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.daemon = Some(daemon);
+    }
+}
+
+#[tokio::test]
+async fn a_team_started_in_the_same_second_with_the_same_draws_gets_ids_no_other_team_has() {
+    let agents = [
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+        investigator("inv-gemini", "sleep"),
+        normal("claude-1", "sleep"),
+    ];
+    let mut first = Fixture::new(&agents);
+    first.start_seeded(1).await;
+    let (team, tasks) = first.start_team(&["claude-1"], PLAIN).await;
+    for task in &tasks {
+        first.status_is(task, TaskStatus::Waiting).await;
+    }
+    let state = first.state();
+    first.stop().await.unwrap();
+
+    // The second daemon starts from the state of the first, in the same second and with the same draws.
+    let mut second = Fixture::new(&agents);
+    second.clock = first.clock.clone();
+    std::fs::write(second.home.state_file(), state.to_json().unwrap()).unwrap();
+    second.start_seeded(1).await;
+    let (other, other_tasks) = second.start_team(&["claude-1"], PLAIN).await;
+    second.stop().await.unwrap();
+
+    assert_ne!(other, team);
+    assert!(
+        other_tasks.iter().all(|task| !tasks.contains(task)),
+        "{other_tasks:?} against {tasks:?}"
     );
 }
