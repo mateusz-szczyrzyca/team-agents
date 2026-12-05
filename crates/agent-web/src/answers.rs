@@ -21,7 +21,7 @@ pub(crate) const MAX_FORM_BYTES: usize = 65536;
 /// Maximum time spent connecting to the daemon.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum time spent writing the request and receiving its answer.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 /// A control acknowledgement or refusal must fit in 64 KiB, including its newline.
 const MAX_REPLY_BYTES: usize = 65536;
 

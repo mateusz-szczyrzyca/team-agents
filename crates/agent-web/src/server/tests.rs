@@ -712,6 +712,48 @@ impl ServedAuth {
         }
     }
 
+    /// Starts the dashboard on a listener it keeps from the first bind, so that no other server can take its port, with
+    /// `answer_timeout` as the deadline of one answer sent to the daemon.
+    async fn start_answering_within(allowed: &[&str], answer_timeout: std::time::Duration) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_str().unwrap().parse().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        std::fs::write(
+            directory.path().join("agents.toml"),
+            format!("[web]\nlisten = \"{address}\"\nallowed_logins = {allowed:?}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            directory.path().join("state.json"),
+            agent_core::state::State::new().to_json().unwrap(),
+        )
+        .unwrap();
+        let home = Home::new(&root);
+        let settings = Settings::load(&home).await.unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            serve_listening(
+                &home,
+                settings,
+                listener,
+                async move {
+                    stopped.await.unwrap();
+                },
+                std::time::Duration::from_secs(5),
+                answer_timeout,
+            )
+            .await
+        });
+        assert!(wait_until_listening(address).await);
+        Self {
+            _directory: directory,
+            address,
+            stop,
+            task,
+        }
+    }
+
     fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.address)
     }
@@ -1446,4 +1488,73 @@ async fn answered_line_shows_the_time_of_day_as_the_other_dashboard_times() {
         .and_then(|rest| rest.strip_suffix(".</p>"))
         .unwrap();
     assert!(is_dashboard_clock(clock), "{clock}");
+}
+
+#[tokio::test]
+async fn serve_listening_answers_on_the_listener_it_is_given_not_on_the_configured_address() {
+    use agent_core::config::AbsolutePath;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root: AbsolutePath = directory.path().to_str().unwrap().parse().unwrap();
+    let configured = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let configured_address = configured.local_addr().unwrap();
+    drop(configured);
+    std::fs::write(
+        directory.path().join("agents.toml"),
+        format!("[web]\nlisten = \"{configured_address}\"\n"),
+    )
+    .unwrap();
+    let home = Home::new(&root);
+    let settings = Settings::load(&home).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        serve_listening(
+            &home,
+            settings,
+            listener,
+            async move {
+                stopped.await.unwrap();
+            },
+            std::time::Duration::from_secs(5),
+            crate::answers::ANSWER_TIMEOUT,
+        )
+        .await
+    });
+    assert!(wait_until_listening(address).await);
+
+    let response = reqwest::get(format!("http://{address}/")).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    stop.send(()).unwrap();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(6), server)
+        .await
+        .expect("the server ends after the shutdown signal");
+    assert!(matches!(ended.unwrap(), Ok(())));
+}
+
+#[tokio::test]
+async fn an_answer_to_a_silent_daemon_gives_up_after_the_deadline_the_server_was_given() {
+    let server =
+        ServedAuth::start_answering_within(&["alice@example.com"], std::time::Duration::from_millis(300)).await;
+    answer_fixture(&server, ANSWER_SOURCE);
+    // The daemon's socket takes the connection into its backlog and never answers it.
+    let _silent = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
+
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        submit_answer(&server, &format!("/answer/{ANSWER_TASK}/1"), "q1=b"),
+    )
+    .await
+    .expect("the answer's own deadline of 300 ms comes before five seconds");
+
+    server.finish().await;
+    assert_eq!(
+        answered,
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("the daemon is not running; answer with agent answer {ANSWER_TASK}")
+        )
+    );
 }

@@ -160,6 +160,22 @@ async fn serve_until_within(
     stopped.map_err(ServeError::Sampler)
 }
 
+/// Serves the dashboard on `listener`, which the caller bound, with the time `grace` for the connections to end after
+/// the shutdown came and `answer_timeout` as the deadline of one answer sent to the daemon.
+///
+/// # Errors
+/// The errors of [`serve`], except that the listener is already bound.
+pub(crate) async fn serve_listening(
+    _home: &Home,
+    _settings: Settings,
+    _listener: tokio::net::TcpListener,
+    _shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    _grace: std::time::Duration,
+    _answer_timeout: std::time::Duration,
+) -> Result<(), ServeError> {
+    Ok(())
+}
+
 /// Navigation order shared by the dashboard and placeholder pages.
 const MENU: [(&str, &str, &str); 12] = [
     ("/", "Dashboard", "home"),
