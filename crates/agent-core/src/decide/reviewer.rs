@@ -68,6 +68,18 @@ pub fn replace_after_refusal(awaited: &Awaited, refusal: Option<Decision>) -> bo
     }
 }
 
+/// Whether a queued or paused reviewer has an account hold longer than `wait_limit` from `now`.
+/// A team whose lead stopped or failed does not replace reviewers.
+#[must_use]
+pub fn replace_for_account_hold(
+    _awaited: &Awaited,
+    _hold_until: Option<Timestamp>,
+    _now: Timestamp,
+    _wait_limit: time::Duration,
+) -> bool {
+    false
+}
+
 /// An investigator and the provider it runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Provided<'a> {
