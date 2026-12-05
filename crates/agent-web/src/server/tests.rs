@@ -743,13 +743,8 @@ struct ServedAuth {
 }
 
 impl ServedAuth {
-    /// The server of [`Self::start`] whose answers to the daemon are given `answer_timeout` each.
+    /// Starts the dashboard as [`Self::start`] does, with its answers to the daemon given `answer_timeout` each.
     async fn start_answering_within(allowed: &[&str], answer_timeout: std::time::Duration) -> Self {
-        let _ = answer_timeout;
-        Self::start(allowed).await
-    }
-
-    async fn start(allowed: &[&str]) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().to_str().unwrap().parse().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -776,7 +771,7 @@ impl ServedAuth {
                     stopped.await.unwrap();
                 },
                 std::time::Duration::from_secs(5),
-                ANSWER_TIMEOUT,
+                answer_timeout,
             )
             .await
         });
@@ -787,6 +782,10 @@ impl ServedAuth {
             stop,
             task,
         }
+    }
+
+    async fn start(allowed: &[&str]) -> Self {
+        Self::start_answering_within(allowed, ANSWER_TIMEOUT).await
     }
 
     fn url(&self, path: &str) -> String {
