@@ -96,8 +96,8 @@ impl Owner {
 
     /// Whether the commits the approved branch got after the head its reviewers approved are only the harness's base
     /// merges. Any other commit, which the holder made after the approval, sends `items` back to review: the reviewers
-    /// look at the branch again and GitHub is not asked to merge it. Without a reviewed head nothing can be decided, so
-    /// the pull request waits.
+    /// look at the branch again and GitHub is not asked to merge it. Without a kept reviewed head the approval cannot be
+    /// checked either, so `items` go back to review as well.
     ///
     /// # Errors
     /// [`OwnerError`] when the items cannot be sent back to review or the store cannot be saved.
@@ -111,11 +111,17 @@ impl Owner {
         let after = match self.read_after_approval(publisher, pr).await {
             Ok(Some(after)) => after,
             Ok(None) => {
+                // Without the reviewed head nothing proves the branch is the one approved: a fresh review re-establishes
+                // the approval and keeps a reviewed tip. The reopen happens once, so the look logs it once per pull request.
                 log_decision(
                     "foreign_commit_check",
                     &format!("team={team}, pr={}", pr.number),
-                    &"waits: no reviewed head is kept for the branch",
+                    &"back to review: no reviewed head is kept for the branch",
                 );
+                self.each_item(team, items, |item: &mut ItemMut<'_>| {
+                    item.reopen_review_after_conflict()
+                })?;
+                self.save().await?;
                 return Ok(false);
             }
             Err(error) => {
