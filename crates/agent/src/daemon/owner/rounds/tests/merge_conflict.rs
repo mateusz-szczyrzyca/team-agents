@@ -1881,7 +1881,6 @@ async fn a_lead_that_resolves_a_conflict_after_the_human_is_asked_merges_without
 #[tokio::test]
 async fn a_lead_at_the_approved_head_does_not_loop_between_asking_and_recovering() {
     use agent_core::state::MergeConflict;
-    use agent_core::status::TaskStatus;
     use std::io::Write as _;
     use std::time::Duration;
 
@@ -1931,8 +1930,7 @@ async fn a_lead_at_the_approved_head_does_not_loop_between_asking_and_recovering
     let runs_before = rig
         .state()
         .find_task(&task)
-        .map(|found| found.member.runs().len())
-        .unwrap_or(0);
+        .map_or(0, |found| found.member.runs().len());
     rig.wait_for("lead has an extra run after clean-done", || {
         rig.state()
             .find_task(&task)
@@ -1945,14 +1943,12 @@ async fn a_lead_at_the_approved_head_does_not_loop_between_asking_and_recovering
     let runs_after = rig
         .state()
         .find_task(&task)
-        .map(|found| found.member.runs().len())
-        .unwrap_or(0);
+        .map_or(0, |found| found.member.runs().len());
     tokio::time::sleep(Duration::from_secs(1)).await;
     let runs_after_sleep = rig
         .state()
         .find_task(&task)
-        .map(|found| found.member.runs().len())
-        .unwrap_or(0);
+        .map_or(0, |found| found.member.runs().len());
     assert_eq!(runs_after_sleep, runs_after, "the lead is not started again in a loop");
 
     let state = rig.state();
