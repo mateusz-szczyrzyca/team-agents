@@ -71,3 +71,75 @@ async fn a_verifier_is_shown_a_form_for_every_open_finding_minor_ones_included()
     assert!(forms.contains("FINDING 1:"), "{forms}");
     assert!(forms.contains("FINDING 2:"), "{forms}");
 }
+
+#[tokio::test]
+async fn lead_forms_omit_findings_awaiting_an_explanation_verdict_or_opinion() {
+    use agent_core::review_findings::{Finding, Report, Severity};
+    use agent_core::state::{Findings, Review, ReviewOutcome};
+    use std::num::NonZeroU32;
+    let texts = agent_runtime::autopilot_prompts::AutopilotPrompts::load(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
+        &agent_core::config::Language::default(),
+    )
+    .await
+    .unwrap();
+    let pass = NonZeroU32::MIN;
+    let head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".parse().unwrap();
+    let review = Review {
+        reviewer: "inv-codex".parse().unwrap(),
+        task: "task-20261111-193007-k3x9".parse().unwrap(),
+        requested_at: "2026-11-11T19:30:07Z".parse().unwrap(),
+        outcome: ReviewOutcome::Pending,
+    };
+    let mut ledger = Findings::verifying(
+        agent_core::config::Config::from_toml_str("")
+            .unwrap()
+            .review()
+            .min_first_full_reviews(),
+    );
+    ledger.record(
+        review.task.clone(),
+        Report {
+            findings: [Severity::Major, Severity::Blocker, Severity::Major, Severity::Minor]
+                .into_iter()
+                .map(|severity| Finding {
+                    severity,
+                    rule: "ERR-1".into(),
+                    place: "src/lib.rs:1".into(),
+                    text: "café defect".into(),
+                    check: "read src/lib.rs:1".into(),
+                })
+                .collect(),
+            answers: vec![],
+        },
+    );
+    ledger.finish(&[review], pass).unwrap();
+    ledger.answer_opinions(
+        "FINDING 1: EXPLAINED — the contract covers it\nFINDING 2: SECOND OPINION — the branch is unreachable\nFINDING 3: FIXED",
+        pass,
+        &head,
+        Permission::Enabled,
+    ).unwrap();
+
+    let forms = lead_forms(&texts, &ledger, Permission::Enabled).unwrap();
+
+    assert_eq!(
+        forms,
+        texts
+            .render(
+                AutopilotPrompt::ReviewResponseForm,
+                &Variables::new()
+                    .with("number", "3")
+                    .unwrap()
+                    .with(
+                        "allowed",
+                        texts
+                            .render(AutopilotPrompt::ReviewResponseExplain, &Variables::new())
+                            .unwrap()
+                            .trim_end()
+                    )
+                    .unwrap(),
+            )
+            .unwrap()
+    );
+}
