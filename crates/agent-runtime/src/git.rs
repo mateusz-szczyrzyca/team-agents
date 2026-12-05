@@ -245,6 +245,9 @@ pub enum GitOperation {
     /// `git merge-base --is-ancestor`.
     #[strum(serialize = "merge-base")]
     MergeBase,
+    /// `git rev-list --parents`, to list the commits of a branch after a reviewed head.
+    #[strum(serialize = "rev-list")]
+    RevList,
     /// `git cherry`, to compare commits by their patches.
     #[strum(serialize = "cherry")]
     Cherry,
@@ -727,14 +730,34 @@ impl Git {
         }
     }
 
-    /// The commits reachable from `tip` and not from `reviewed`, oldest first, each with its parents: what a branch
-    /// got after the head its reviewers approved.
+    /// The commits on the first-parent line from `tip` back to `reviewed`, oldest first, each with its parents: what a
+    /// branch got after the head its reviewers approved. The commits a merged base brings in on the second parent are
+    /// not listed; the merge itself is, with its parents.
     ///
     /// # Errors
     /// [`GitError::Failed`] when a revision names no commit; [`GitError::Run`]; [`GitError::NotACommit`].
     pub async fn commits_after(&self, reviewed: &CommitId, tip: &CommitId) -> Result<Vec<BranchCommit>, GitError> {
-        let _ = (reviewed, tip);
-        Ok(Vec::new())
+        let operation = GitOperation::RevList;
+        let range = format!("{reviewed}..{tip}");
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[
+                    arg("rev-list"),
+                    arg("--reverse"),
+                    arg("--parents"),
+                    arg("--first-parent"),
+                    arg(&range),
+                ],
+            )
+            .await?;
+        let printed = text(operation, &captured.stdout)?;
+        printed
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| parse_commit_line(operation, line))
+            .collect()
     }
 
     /// The tip of `branch`, or `None` when there is no such branch.
@@ -1817,6 +1840,23 @@ fn whole(operation: GitOperation, stream: &Stream, limits: GitLimits) -> Result<
 }
 
 /// The text of `stream`.
+/// Reads one line of `git rev-list --parents`: the commit, then its parents, all as commit IDs.
+fn parse_commit_line(operation: GitOperation, line: &str) -> Result<BranchCommit, GitError> {
+    let parse = |id: &str| id.parse().map_err(|source| GitError::NotACommit { operation, source });
+    let mut ids = line.split_whitespace();
+    let Some(commit) = ids.next() else {
+        return Err(GitError::Unexpected {
+            operation,
+            output: line.to_owned(),
+        });
+    };
+    let parents = ids.map(parse).collect::<Result<Vec<CommitId>, GitError>>()?;
+    Ok(BranchCommit {
+        commit: parse(commit)?,
+        parents,
+    })
+}
+
 fn text(operation: GitOperation, stream: &Stream) -> Result<String, GitError> {
     String::from_utf8(stream.bytes.clone()).map_err(|source| GitError::NotUtf8 { operation, source })
 }
