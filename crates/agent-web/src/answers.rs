@@ -123,16 +123,22 @@ pub(crate) enum DaemonError {
     Unexpected,
 }
 
-/// Sends a single Answer and returns either acceptance or the daemon's refusal message.
+/// Sends a single Answer and returns either acceptance or the daemon's refusal message. The daemon has `answer_timeout`
+/// from the moment the request is on the socket to reply.
 ///
 /// # Errors
 /// [`DaemonError`] for socket, timeout, encoding or response-protocol failures.
-pub(crate) async fn send(home: &Home, login: TailscaleLogin, answer: AnswerRequest) -> Result<Submission, DaemonError> {
+pub(crate) async fn send(
+    home: &Home,
+    login: TailscaleLogin,
+    answer: AnswerRequest,
+    answer_timeout: Duration,
+) -> Result<Submission, DaemonError> {
     let task = answer.task.clone();
     let request = Request::new(RequestId(1), Client::Dashboard { login }, Command::Answer(answer));
     let line = request.to_line()?;
     let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, UnixStream::connect(home.socket_file())).await??;
-    tokio::time::timeout(ANSWER_TIMEOUT, async {
+    tokio::time::timeout(answer_timeout, async {
         stream.write_all(line.as_bytes()).await?;
         let mut line = String::new();
         // One byte past the limit tells an oversized reply from one exactly at it.
