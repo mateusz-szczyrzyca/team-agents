@@ -118,6 +118,8 @@
 #                   `.fake-continue` exists, writes nothing and ends with STATUS: QUESTIONS: the test saves the answer meanwhile
 #   checks-lead-answers-holds  like `checks-lead-answers`, but after it saved the answers it holds until `.fake-continue`
 #                   exists: the test works on the daemon while the run's write is recorded and the run is live
+#   checks-lead-greps  like `checks-lead-holds`, and after `.fake-continue` appears it streams a `Bash` tool_use that
+#                   greps the questions file and ends with STATUS: QUESTIONS
 #   answer-other-questions-held  waits for `.fake-continue`, streams a `Write` for every unanswered questions-<digits>.md
 #                   of another task, waits for `.fake-write`, answers it `a` with **ANSWERED**, and ends STATUS: SLEEPING
 #   ask-answered    writes questions-1.md in this task's directory with its own verdict and the marker **ANSWERED**, as an agent
@@ -1417,6 +1419,25 @@ case $action in
         sleep 0.05
       done
       result 'I put the question.\nSTATUS: QUESTIONS'
+    elif grep -q 'THE HUMAN ANSWERED THE QUESTIONS OF THE ROUND CHECKS' <<< "$prompt"; then
+      result 'Nothing to change.\nSTATUS: DONE'
+    else
+      current=$(git rev-parse --abbrev-ref HEAD)
+      for other in $(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/*/task-*-*.*'); do
+        [[ $other == "$current" ]] || git "${GIT_FIXTURE[@]}" merge --no-edit "$other" > /dev/null
+      done
+      record_gate
+      result 'Integrated.\nSTATUS: DONE'
+    fi
+    ;;
+  checks-lead-greps)
+    if grep -q "THE ROUND WAITS FOR THE HUMAN'S WORD" <<< "$prompt"; then
+      file=$(grep -o '/[^`[:space:]]*questions-[0-9]*\.md' <<< "$prompt" | head -n 1)
+      while [[ ! -f .fake-continue ]]; do
+        sleep 0.05
+      done
+      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"g1","name":"Bash","input":{"command":"grep -n Verdict %s"}}]}}\n' "$file"
+      result 'I checked the questions file.\nSTATUS: QUESTIONS'
     elif grep -q 'THE HUMAN ANSWERED THE QUESTIONS OF THE ROUND CHECKS' <<< "$prompt"; then
       result 'Nothing to change.\nSTATUS: DONE'
     else
