@@ -266,6 +266,9 @@ pub enum LogEvent {
     /// The harness was to publish an item's branch while the lead's worktree had another branch out and no gate had passed at
     /// the tip of the item's branch: nothing was pushed, and the lead was sent back to switch and run the gate.
     PublishOffBranch,
+    /// A `PerItem` branch carried commits from another item or a merge of a branch other than the base: nothing was
+    /// pushed, and the holder was sent back to clean its branch. Fields: `team`, `item`, `from_items`, `merges`.
+    PublishForeignCommits,
     /// Publication stopped because GitHub reports that the pull request is merged or closed.
     PublishSkipped,
     /// An investigator starts a new task for a queued request.
@@ -307,6 +310,10 @@ pub enum LogEvent {
     /// A run of a task made a commit or committed a file that would have been refused by the guard had it worked.
     /// The `commit` field is the commit's hash; `paths` lists the files of the commit that are test files.
     CommitGuardBypassed,
+    /// A run's commit guard refused a merge that would have brought in a commit no part of `origin/<base>` has: the
+    /// run of a team that publishes every item from its own branch. `merged` is the commit the merge would have
+    /// brought in, `base` the branch that may be merged instead.
+    CommitRefusedForeignMerge,
     /// A run of the team wrote the answers of a checks questions file itself; they were not taken and the file was
     /// restored. The fields are `run`, `at` and `evidence`.
     QuestionsSelfAnswered,
@@ -362,6 +369,7 @@ impl LogEvent {
             | Self::DeliveryClosed
             | Self::WorktreeSwitchRefused
             | Self::PublishOffBranch
+            | Self::PublishForeignCommits
             | Self::InvestigationUndelivered
             | Self::InvestigationKindUnknown
             | Self::SplitRefusedSolo
@@ -372,6 +380,7 @@ impl LogEvent {
             | Self::HistoryRecordIncomplete
             | Self::CommitGuardOff
             | Self::CommitGuardBypassed
+            | Self::CommitRefusedForeignMerge
             | Self::QuestionsSelfAnswered
             | Self::ExcludedNotOnBus
             | Self::ShareReturned => LogLevel::Warn,

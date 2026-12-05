@@ -84,6 +84,10 @@ const COMMIT_GUARD_OFF_FILE: &str = "commit-guard-off";
 /// The file in a run's directory that holds the commits that bypassed the commit guard.
 const COMMIT_GUARD_BYPASSED_FILE: &str = "commit-guard-bypassed";
 
+/// The file in a run's directory that holds the merges the commit guard of the run refused because they bring in a
+/// commit outside `origin/<base>`: one `<merged> <base>` line for each refusal, written by the run's hooks.
+const COMMIT_REFUSED_FOREIGN_MERGE_FILE: &str = "commit-refused-foreign-merge";
+
 /// The layout of `AGENTS_HOME`: where each file and directory of the harness lives.
 ///
 /// Paths are derived from the root and the validated IDs, so no input can name a place outside the home.
@@ -323,6 +327,13 @@ impl Home {
     #[must_use]
     pub fn commit_guard_bypassed_file(&self, task: &TaskId, run: &RunId) -> PathBuf {
         self.run_dir(task, run).join(COMMIT_GUARD_BYPASSED_FILE)
+    }
+
+    /// The file in the run directory of `task`/`run` that holds the merges the commit guard refused, one
+    /// `<merged> <base>` line each, for the `commit_refused_foreign_merge` event of the run's end.
+    #[must_use]
+    pub fn commit_refused_foreign_merge_file(&self, task: &TaskId, run: &RunId) -> PathBuf {
+        self.run_dir(task, run).join(COMMIT_REFUSED_FOREIGN_MERGE_FILE)
     }
 
     /// The repository and the task of `directory` when it is `<repository>/<task>` or deeper under

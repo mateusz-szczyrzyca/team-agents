@@ -6,7 +6,7 @@ use agent_core::decide::publish::{GateHold, GateStep, HarnessGate, Waiting, gate
 use agent_core::decide::round::{RoundEvent, RoundPolicy, RoundState, Stage};
 use agent_core::decide::wait::Obligation;
 use agent_core::history::{CheckpointCause, HistoryEvent};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU32;
 
 use crate::daemon::pr::description::RequestWithSummary;
@@ -19,7 +19,7 @@ use agent_core::repo_path::PathPatterns;
 use agent_core::state::{CommitId, Completion, GateRecord, ItemPhase, PullRequest, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{DelegationStatus, TaskRequest};
-use agent_runtime::git::{Git, GitError, Revision};
+use agent_runtime::git::{CheckedTip, Foreign, Git, GitError, OtherItem, OtherStage, Revision};
 use agent_runtime::github::{NewPullRequest, PullRequestUpdate, PullState, Readiness, RemotePullRequest, RepoSlug};
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
@@ -182,6 +182,18 @@ pub(super) enum Attempt {
         /// The finished items, none of whose branches the tip contains.
         missing: Vec<Joining>,
     },
+    /// A `PerItem` branch carries commits from another item or a merge of a branch other than the base: nothing is
+    /// pushed, and the holder is sent back to clean its branch.
+    ForeignCommits {
+        /// The tip of the branch.
+        tip: CommitId,
+        /// The repository's base branch name.
+        base: BranchName,
+        /// The items being published on this branch.
+        items: Vec<ItemId>,
+        /// The foreign commits and non-base merges found.
+        foreign: Foreign,
+    },
 }
 
 /// Responsibilities behind a no-commit publication, before matching finished branches to its head.
@@ -212,8 +224,8 @@ struct Back {
     count: Count,
     /// The text it is given.
     prompt: AutopilotPrompt,
-    /// The variable of that text that says what is wrong, beside the branch and the count: its name and its value.
-    variable: (&'static str, String),
+    /// The variables of that text that say what is wrong, beside the branch and the count: each its name and value.
+    variables: Vec<(&'static str, String)>,
     /// The outcome the log names.
     outcome: &'static str,
     /// What is wrong, as the human is told it when the lead was sent back in vain: a sentence.
@@ -520,6 +532,32 @@ fn fold_by_tip(
     (slots.into_iter().flatten().collect(), folds)
 }
 
+/// Formats the foreign commits and non-base merges as one line per commit for `AutopilotPrompt::ForeignCommits`:
+/// short commit ID, subject, and where it came from.
+fn format_foreign_commits(foreign: &Foreign) -> String {
+    fn short(id: &CommitId) -> &str {
+        id.as_str().get(..12).unwrap_or(id.as_str())
+    }
+    let mut lines = Vec::with_capacity(foreign.from_items.len().saturating_add(foreign.merges.len()));
+    for entry in &foreign.from_items {
+        lines.push(format!(
+            "- {} {} (from branch `{}`)",
+            short(&entry.commit),
+            entry.subject,
+            entry.branch
+        ));
+    }
+    for entry in &foreign.merges {
+        lines.push(format!(
+            "- {} {} (merge of non-base parent {})",
+            short(&entry.commit),
+            entry.subject,
+            short(&entry.parent)
+        ));
+    }
+    lines.join("\n")
+}
+
 /// The branch of the item in `phase`, when it has one.
 fn phase_branch(phase: &ItemPhase) -> Option<&BranchName> {
     match phase {
@@ -688,21 +726,8 @@ impl Owner {
                         .await?;
                 }
                 Ok(Attempt::Uncommitted { tip, reason }) => {
-                    // Only a lead that is really sent back may answer again: one held for the human has no run to read it.
-                    if self.parts.state.escalations().sent_back(&lead.task) < GATE_SEND_BACKS
-                        && let Publish::Update { fixing, .. } = &publication.publish
-                    {
-                        self.reopen_fix_answers(team_id, fixing);
-                    }
-                    let back = Back {
-                        count: Count::Told,
-                        prompt: AutopilotPrompt::ReviewFixNoCommit,
-                        variable: ("tip", tip.to_string()),
-                        outcome: "fix_without_commit",
-                        told: reason,
-                        undone: include_str!("../../../../../../prompts/harness/review/fix-no-commit-undone.md"),
-                    };
-                    self.send_lead_back(site, &publication, &tip, &back, now, look).await?;
+                    self.send_back_uncommitted(site, &publication, (&tip, reason), now, look)
+                        .await?;
                 }
                 Ok(Attempt::OffBranch {
                     tip,
@@ -714,6 +739,15 @@ impl Owner {
                 }
                 Ok(Attempt::NotJoined { tip, missing }) => {
                     self.send_back_to_join(site, &publication, (&tip, &missing), now, look)
+                        .await?;
+                }
+                Ok(Attempt::ForeignCommits {
+                    tip,
+                    base,
+                    items,
+                    foreign,
+                }) => {
+                    self.send_back_foreign_commits(site, &publication, (&tip, &base, &items, &foreign), now, look)
                         .await?;
                 }
                 Err(error) => self.publish_failed(site, &publication, &error, now, look).await?,
@@ -935,7 +969,8 @@ impl Owner {
                 | Attempt::SentBack { .. }
                 | Attempt::OffBranch { .. }
                 | Attempt::Uncommitted { .. }
-                | Attempt::NotJoined { .. },
+                | Attempt::NotJoined { .. }
+                | Attempt::ForeignCommits { .. },
             ) => Some(Obligation::LeadCorrection),
             Err(_) => Some(Obligation::Review),
         };
@@ -1248,6 +1283,12 @@ impl Owner {
                 Attempt::Nothing
             });
         }
+        if let Some(foreign) = self
+            .check_per_item_foreign(site, head_branch, &ids, (ready, None))
+            .await?
+        {
+            return Ok(foreign);
+        }
         let github = self.github_for(pulls, &lead.repo, &ready.git).await?;
         let existing = github.find_open_pull_request(head_branch).await?;
         let published_branch =
@@ -1434,11 +1475,8 @@ impl Owner {
         // What the reviewers saw is what the harness put in review, not what GitHub carries: a fix may be on `origin`
         // before the harness looks (the agent pushed it, or GitHub showed the harness's own push late). A branch that
         // went in review before the harness kept this is judged by what GitHub carries.
-        let reviewed = ready
-            .git
-            .reviewed_tip(&pr.branch)
-            .await?
-            .unwrap_or_else(|| before.head.clone());
+        let recorded = ready.git.reviewed_tip(&pr.branch).await?;
+        let reviewed = recorded.clone().unwrap_or_else(|| before.head.clone());
         if reviewed == ready.tip {
             if !lead.done {
                 return Ok(Attempt::Nothing);
@@ -1466,6 +1504,14 @@ impl Owner {
         let mut ids = fixing.to_vec();
         ids.extend(joined.iter().copied());
         let ids = self.in_list_order(team, &ids);
+        // Only the head the harness itself put in review was checked: what GitHub carries now may have been pushed by
+        // the agent, around the check, so it vouches for nothing.
+        if let Some(foreign) = self
+            .check_per_item_foreign(site, &pr.branch, &ids, (ready, recorded.as_ref()))
+            .await?
+        {
+            return Ok(foreign);
+        }
         // A head the checks hold back is not pushed: the reviewers keep the head they reviewed.
         let reviewing = Reviewing {
             items: &ids,
@@ -1980,6 +2026,33 @@ impl Owner {
         }
     }
 
+    /// A fix pass claimed a fix but handed back the reviewed commit: reopens its fix answers while send-backs remain
+    /// and sends the lead back, or holds it for the human after [`GATE_SEND_BACKS`] times.
+    async fn send_back_uncommitted(
+        &mut self,
+        site: Site<'_>,
+        publication: &Publication,
+        (tip, reason): (&CommitId, String),
+        now: Timestamp,
+        look: &mut Look,
+    ) -> Result<(), OwnerError> {
+        // Only a lead that is really sent back may answer again: one held for the human has no run to read it.
+        if self.parts.state.escalations().sent_back(&site.lead.task) < GATE_SEND_BACKS
+            && let Publish::Update { fixing, .. } = &publication.publish
+        {
+            self.reopen_fix_answers(site.team, fixing);
+        }
+        let back = Back {
+            count: Count::Told,
+            prompt: AutopilotPrompt::ReviewFixNoCommit,
+            variables: vec![("tip", tip.to_string())],
+            outcome: "fix_without_commit",
+            told: reason,
+            undone: include_str!("../../../../../../prompts/harness/review/fix-no-commit-undone.md"),
+        };
+        self.send_lead_back(site, publication, tip, &back, now, look).await
+    }
+
     /// The lead is done and the gate has not passed at the tip of its branch: it is sent back with the reason, and after
     /// [`GATE_SEND_BACKS`] times the human is told.
     async fn send_back_for_gate(
@@ -1993,7 +2066,7 @@ impl Owner {
         let back = Back {
             count: Count::Told,
             prompt: AutopilotPrompt::GateNotPassed,
-            variable: ("reason", hold.to_string()),
+            variables: vec![("reason", hold.to_string())],
             outcome: "gate_sent_back",
             told: format!(
                 "the gate has not passed at the tip of the branch {}: {hold}",
@@ -2027,7 +2100,7 @@ impl Owner {
         let back = Back {
             count: Count::Silent,
             prompt: AutopilotPrompt::ReviewOffBranch,
-            variable: ("checked_out", checked_out.to_owned()),
+            variables: vec![("checked_out", checked_out.to_owned())],
             outcome: "off_branch",
             told: format!(
                 "the worktree has {checked_out} out, and no gate has passed at the tip of the branch {branch}."
@@ -2065,7 +2138,7 @@ impl Owner {
         let back = Back {
             count: Count::Told,
             prompt: AutopilotPrompt::BranchNotJoined,
-            variable: ("missing", lines.join("\n")),
+            variables: vec![("missing", lines.join("\n"))],
             outcome: "not_joined_sent_back",
             told: format!(
                 "the gate passed, but the branch {} contains the branch of none of the finished items ({}).",
@@ -2073,6 +2146,141 @@ impl Owner {
                 named.join("; ")
             ),
             undone: "their branches merged",
+        };
+        self.send_lead_back(site, publication, tip, &back, now, look).await
+    }
+
+    /// Collects the branches of every other active item across all teams on `repo` (in `InProgress`, `InReview`,
+    /// `Fixing`, or `Approved`), each with whether a pull request carries it already: an item in progress is still in
+    /// work; an item in review, approved or being fixed is published, both its fix branch and its pull request's. The
+    /// part branches are among them: the phase of a split item names the branch of its part in work, and a part
+    /// already merged is on the base, so none of its commits is foreign.
+    fn other_item_branches(
+        &self,
+        team_id: &TeamId,
+        repo: &RepoName,
+        current_items: &[ItemId],
+        head_branch: &BranchName,
+    ) -> Vec<OtherItem> {
+        let mut branches: BTreeMap<BranchName, OtherStage> = BTreeMap::new();
+        for team in self.parts.state.teams() {
+            if team.repo() != repo {
+                continue;
+            }
+            for item in team.items() {
+                if team.id() == team_id && current_items.contains(&item.id()) {
+                    continue;
+                }
+                let mut item_branches: Vec<(&BranchName, OtherStage)> = Vec::new();
+                match item.phase() {
+                    ItemPhase::InProgress { branch, .. } => item_branches.push((branch, OtherStage::InWork)),
+                    ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } => {
+                        item_branches.push((&pr.branch, OtherStage::Published));
+                    }
+                    ItemPhase::Fixing { branch, pr, .. } => {
+                        item_branches.push((branch, OtherStage::Published));
+                        if &pr.branch != branch {
+                            item_branches.push((&pr.branch, OtherStage::Published));
+                        }
+                    }
+                    ItemPhase::Pending | ItemPhase::Done { .. } => continue,
+                }
+                for (branch, stage) in item_branches {
+                    if branch == head_branch {
+                        continue;
+                    }
+                    // A branch two items name is published when either of them has published it.
+                    let known = branches.entry(branch.clone()).or_insert(stage);
+                    if stage == OtherStage::Published {
+                        *known = OtherStage::Published;
+                    }
+                }
+            }
+        }
+        branches
+            .into_iter()
+            .map(|(branch, stage)| OtherItem { branch, stage })
+            .collect()
+    }
+
+    /// For a `PerItem` team, checks whether `ready.tip` carries commits from another active item branch or a merge of a
+    /// branch other than `origin/<base>`; `published` is the head of the item's own pull request that the harness put in
+    /// review (`None` before it is opened, or when the harness kept none), whose commits are the item's own. Always returns `Ok(None)` for `Integration` teams.
+    async fn check_per_item_foreign(
+        &self,
+        site: Site<'_>,
+        head_branch: &BranchName,
+        ids: &[ItemId],
+        (ready, published): (&Ready, Option<&CommitId>),
+    ) -> Result<Option<Attempt>, PublishError> {
+        let Some(team) = self.parts.state.team(site.team) else {
+            return Ok(None);
+        };
+        if team.publication() != PublicationMode::PerItem {
+            return Ok(None);
+        }
+        let base_branch = self.base_branch(&site.lead.repo)?;
+        let base = Revision::RemoteBranch(base_branch.clone());
+        let others = self.other_item_branches(site.team, &site.lead.repo, ids, head_branch);
+        let checked = CheckedTip {
+            tip: ready.tip.clone(),
+            published: published.cloned(),
+        };
+        let foreign = ready.git.foreign_commits_of(&base, &checked, &others).await?;
+        if foreign.is_empty() {
+            return Ok(None);
+        }
+        // Only send the holder back when it is waiting after a finished run (`STATUS: DONE`). While it is already
+        // queued or running its rebuild turn, do not push and do not send it back a second time.
+        let waiting = self
+            .parts
+            .state
+            .find_task(&site.lead.task)
+            .is_some_and(|found| found.member.status() == TaskStatus::Waiting);
+        if !site.lead.done || !waiting {
+            return Ok(Some(Attempt::Nothing));
+        }
+        Ok(Some(Attempt::ForeignCommits {
+            tip: ready.tip.clone(),
+            base: base_branch,
+            items: ids.to_vec(),
+            foreign,
+        }))
+    }
+
+    /// A `PerItem` branch carries foreign commits or a non-base merge: nothing is pushed, `publish_foreign_commits` is
+    /// logged, and the holder is sent back with `AutopilotPrompt::ForeignCommits` (or held for the human after
+    /// [`GATE_SEND_BACKS`] refusals).
+    async fn send_back_foreign_commits(
+        &mut self,
+        site: Site<'_>,
+        publication: &Publication,
+        (tip, base, items, foreign): (&CommitId, &BranchName, &[ItemId], &Foreign),
+        now: Timestamp,
+        look: &mut Look,
+    ) -> Result<(), OwnerError> {
+        let item_label = items.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+        tracing::warn!(
+            event = LogEvent::PublishForeignCommits.as_str(),
+            team = %site.team,
+            item = %item_label,
+            from_items = foreign.from_items.len(),
+            merges = foreign.merges.len(),
+            "the PerItem branch carries foreign commits or a non-base merge: nothing is pushed"
+        );
+        let commits = format_foreign_commits(foreign);
+        let back = Back {
+            count: Count::Silent,
+            prompt: AutopilotPrompt::ForeignCommits,
+            variables: vec![("base", base.to_string()), ("commits", commits)],
+            outcome: "foreign_commits",
+            told: format!(
+                "the branch {} carries {} commit(s) from other items and {} non-base merge(s).",
+                publication.head_branch,
+                foreign.from_items.len(),
+                foreign.merges.len()
+            ),
+            undone: "removing the foreign commits",
         };
         self.send_lead_back(site, publication, tip, &back, now, look).await
     }
@@ -2146,9 +2354,11 @@ impl Owner {
             return Ok(());
         }
         let sent = sent.saturating_add(1);
-        let text = Variables::new()
-            .with("branch", publication.head_branch.as_str())
-            .and_then(|values| values.with(back.variable.0, back.variable.1.as_str()))
+        let mut values = Variables::new().with("branch", publication.head_branch.as_str());
+        for (name, value) in &back.variables {
+            values = values.and_then(|vars| vars.with(name, value.as_str()));
+        }
+        let text = values
             .and_then(|values| match back.count {
                 Count::Told => values
                     .with("sent", sent.to_string())

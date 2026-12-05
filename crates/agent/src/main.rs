@@ -329,6 +329,10 @@ struct RunArgs {
 struct GuardCommitArgs {
     /// The file that holds the message of the commit, which git gives its `commit-msg` hook.
     message_file: PathBuf,
+    /// The directory of the run whose hook asks: where the refusal of a merge leaves its note for the daemon. No
+    /// value for a direct call of the command or a hook of an older run, which has no run to note a refusal in.
+    #[arg(long, value_name = "DIR")]
+    run_dir: Option<PathBuf>,
 }
 
 /// The arguments of `agent checkpoints`.
@@ -920,7 +924,9 @@ fn execute_blocking(environment: &Environment, work: Work, out: &mut impl Write)
             Work::Run(args) => execute_run(environment, args, out).await,
             Work::Steer(steer) => execute_steer(environment, steer, out).await,
             Work::Gate(args) => execute_gate(environment, args, out).await,
-            Work::GuardCommit(args) => Ok(guard_commit(environment, &args.message_file, out).await?),
+            Work::GuardCommit(args) => {
+                Ok(guard_commit(environment, args.run_dir.as_deref(), &args.message_file, out).await?)
+            }
             Work::Debug(args) => execute_debug_cmd(environment, args, out).await,
         }
     })

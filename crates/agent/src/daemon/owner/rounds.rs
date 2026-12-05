@@ -1109,6 +1109,10 @@ mod daemon_log_cause_tests;
 mod commit_guard_event_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/foreign_merge_events.rs"]
+mod foreign_merge_event_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/history_queries.rs"]
 mod history_queries_tests;
 
@@ -1329,6 +1333,12 @@ mod publisher_tests;
 #[cfg(test)]
 #[path = "rounds/tests/per_item_description.rs"]
 mod per_item_description_tests;
+#[cfg(test)]
+#[path = "rounds/tests/per_item_foreign_fix.rs"]
+mod per_item_foreign_fix_tests;
+#[cfg(test)]
+#[path = "rounds/tests/per_item_foreign.rs"]
+mod per_item_foreign_tests;
 #[cfg(test)]
 #[path = "rounds/tests/per_item_publish.rs"]
 mod per_item_publish_tests;

@@ -1869,7 +1869,15 @@ In the per-item mode the coordinator integrates nothing: it plans, splits, answe
 member's branch, but never merges, cherry-picks or copies it, and a `DELIVERED: #N` claim is refused (the refusal says
 "this team publishes each item from its own branch; nothing is delivered through another pull request"). A member
 works only on its item's branch, merges only `origin/<base>` into it, runs `agent gate` on it and ends with
-`STATUS: DONE`; the harness publishes the item, and the fix of its pull request comes back to it. The coordinator is
+`STATUS: DONE`; the harness publishes the item, and the fix of its pull request comes back to it. Before pushing a
+per-item branch, the harness checks it against `origin/<base>` and every other active item branch on the same
+repository: if the branch carries commits from another item or merges anything other than `origin/<base>`, nothing is
+pushed, `publish_foreign_commits` is logged, and the holder is sent back to remove those commits (and held for the human
+after three refusals in a row, like the gate). The same check runs before a fix is pushed onto an open pull request; there only the head the harness
+itself put in review counts as checked, so a fix the agent pushed to GitHub on its own is checked whole. A
+shared commit is counted against the branch that took it: an item whose pull request is open keeps what it carries, an
+item still in work keeps the commits that another item's branch was built on, and of two items in work at the same
+commit the first one published keeps it and the other is sent back. The coordinator is
 not told again when a member's item merges, and no branch is sent back as not joined. The roles, the team's items, the
 context, the assignment, the lead's briefing and the notices of a finished member have texts of their own in this
 mode (`*-per-item.md`); a team in the integration mode gets the old texts unchanged.
@@ -2091,9 +2099,17 @@ files only, is not made. The agent is told the rule, which file and which `RED:`
 allowed (a `TEST-FIX:` commit of the test files; the rest in a commit of its own). The hook costs no question to you, works
 for every CLI that commits through `git`, reads the branch and writes nothing, so a commit that is already made — on the remote
 or not — is never touched, and it never tells anyone to rewrite published history. Commits made by a merge, a cherry-pick, a
-revert or a rebase are not judged, an amend is judged against the parent of the commit it replaces, and the worktree of a
-repository with no `[repos.NAME.checks]` table or with `commit_guard = false`, a directory that is no task's worktree and a
-home that cannot be read are not judged (the last one says so). Only the guard's refusal, which has a status of its own
+revert or a rebase are not judged, except a merge in a team that publishes every item from its own branch
+(`[repos.NAME] publication = "per-item"`): every commit such a merge brings in has to be a commit of `origin/<base>` as it
+was last fetched, and a merge that brings in any other commit is refused before it is made — another item's work must not
+enter this item's branch. The agent is told which commit it tried to merge, that only `origin/<base>` may be merged and
+that `git merge --abort` undoes the merge; the refusal is left as `<merged> <base>` in `commit-refused-foreign-merge` in
+the run's directory, and the daemon logs one `commit_refused_foreign_merge` (warn, with `task`, `run`, `merged` and `base`)
+when the run's process is gone. It is an early warning: `git merge --no-verify` skips the hook, and a branch carrying
+another item's commits is still not published. An amend is judged against the parent of the commit it replaces, and the
+worktree of a repository with `commit_guard = false`, a commit other than such a merge in a repository with no
+`[repos.NAME.checks]` table, a directory that is no task's
+worktree and a home that cannot be read are not judged (the last one says so). Only the guard's refusal, which has a status of its own
 (86), stops a commit; any other status of `agent` lets it through. An amend is recognised from the command line of `git`
 (`--amend` and its abbreviations, a value of `-m` is not an option); an alias that hides `--amend` in its definition is
 judged as a new commit. `git commit --no-verify`, `git -c core.hooksPath= commit` and a commit in a cleaned environment skip

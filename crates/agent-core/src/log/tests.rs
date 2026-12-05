@@ -210,6 +210,11 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
             LogLevel::Warn,
         ),
         (LogEvent::PublishOffBranch, "publish_off_branch", LogLevel::Warn),
+        (
+            LogEvent::PublishForeignCommits,
+            "publish_foreign_commits",
+            LogLevel::Warn,
+        ),
         (LogEvent::PublishSkipped, "publish_skipped", LogLevel::Info),
         (LogEvent::InvestigationStarted, "investigation_started", LogLevel::Info),
         (
@@ -249,6 +254,11 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::RunOutsideRound, "run_outside_round", LogLevel::Info),
         (LogEvent::CommitGuardOff, "commit_guard_off", LogLevel::Warn),
         (LogEvent::CommitGuardBypassed, "commit_guard_bypassed", LogLevel::Warn),
+        (
+            LogEvent::CommitRefusedForeignMerge,
+            "commit_refused_foreign_merge",
+            LogLevel::Warn,
+        ),
         (
             LogEvent::QuestionsSelfAnswered,
             "questions_self_answered",
