@@ -469,3 +469,86 @@ async fn idle_round_lines_and_details_say_what_the_daemon_waits_for() {
         "{detailed}"
     );
 }
+
+#[tokio::test]
+async fn wait_line_is_kept_only_when_round_statuses_match_listing() {
+    use std::collections::BTreeMap;
+
+    use agent_core::status::TaskStatus;
+
+    let mut state = rounds_state();
+    let member_task: TaskId = "task-20261111-153002-k3x9".parse().unwrap();
+    let unlisted_task: TaskId = "task-20261111-153059-k3x9".parse().unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .crew_mut()
+        .find_mut(&member_task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let team = state.teams()[0].clone();
+    let round = team.round(&round_id(2)).unwrap().clone();
+
+    let cases = [
+        (
+            "mismatched status drops wait line",
+            BTreeMap::from([(member_task.clone(), TaskStatus::Paused)]),
+            false,
+        ),
+        (
+            "matching status keeps wait line",
+            BTreeMap::from([(member_task.clone(), TaskStatus::Running)]),
+            true,
+        ),
+        (
+            "empty statuses from older daemon keeps wait line",
+            BTreeMap::new(),
+            true,
+        ),
+        (
+            "task absent from listing counts as equal",
+            BTreeMap::from([
+                (member_task.clone(), TaskStatus::Running),
+                (unlisted_task, TaskStatus::Paused),
+            ]),
+            true,
+        ),
+    ];
+
+    for (label, statuses, expect_wait) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let mut detail = RoundDetail::new(&team, &round, Vec::new()).with_statuses(statuses);
+        detail.waiting = Some("the provider of claude-1 until 2026-11-11 20:30 UTC".to_owned());
+        let team_for_daemon = team.clone();
+        let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| {
+            let reply = match &request.command {
+                Command::Status(_) => Reply::Teams {
+                    teams: vec![TeamSummary::from(&team_for_daemon)],
+                },
+                Command::Show(_) => Reply::Round {
+                    round: Box::new(detail.clone()),
+                },
+                other => panic!("unexpected status request: {other:?}"),
+            };
+            Answer::Lines(vec![
+                Frame::Response(Response::ok(request.id, reply)).to_line().unwrap(),
+            ])
+        });
+        let mut connection = Connection::connect(daemon.socket()).await.unwrap();
+        let mut out = Vec::new();
+        status_running(
+            &mut connection,
+            &Activity::new(home(dir.path()), Zone::Fixed(warsaw())),
+            &mut out,
+        )
+        .await
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let has_wait = text
+            .lines()
+            .any(|line| line.contains(round_id(2).as_str()) && line.contains("waits for the provider of claude-1"));
+        assert_eq!(has_wait, expect_wait, "{label}: {text}");
+    }
+}

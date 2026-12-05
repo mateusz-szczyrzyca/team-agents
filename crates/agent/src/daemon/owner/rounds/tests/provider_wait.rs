@@ -82,3 +82,52 @@ async fn a_round_with_a_reviewer_refused_by_its_provider_waits_at_the_provider()
     assert!(!waiting.contains("the human"), "{waiting}");
     rig.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn show_of_a_round_of_a_running_task_reports_its_status_in_statuses() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-2", "sleep"),
+            investigator("inv-r1", "sleep"),
+            investigator("inv-r2", "sleep"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-2"], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks[0].clone();
+    let item = "1.1".parse().unwrap();
+
+    let state = rig
+        .state_where("the task of the round to be running", |state| {
+            state.team(&team).is_some_and(|found| {
+                found.round_of(item).is_some()
+                    && found
+                        .crew()
+                        .find(&task)
+                        .is_some_and(|(_, member)| member.status() == TaskStatus::Running)
+            })
+        })
+        .await;
+    let round = state.team(&team).unwrap().round_of(item).unwrap().id().clone();
+
+    let reply = crate::client::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Show(ShowRequest {
+                target: Target::Round(round),
+            }),
+        )
+        .await
+        .unwrap();
+    let Reply::Round { round: detail } = reply else {
+        panic!("expected the detail of a round: {reply:?}");
+    };
+
+    assert_eq!(detail.statuses.get(&task), Some(&TaskStatus::Running));
+    rig.stop().await.unwrap();
+}
