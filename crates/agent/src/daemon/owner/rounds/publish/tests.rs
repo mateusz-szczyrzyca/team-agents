@@ -1,5 +1,8 @@
 //! Unit tests for publication preparation and error handling.
 
+use std::path::Path;
+use std::process::Command as Process;
+use std::str::FromStr;
 use std::sync::Arc;
 
 use super::*;
@@ -7,7 +10,10 @@ use crate::daemon::owner::fixture::{Daemon, Sinks};
 use crate::daemon::owner::rounds::Pulls;
 use crate::daemon::owner::rounds::publish::PublishQuestionError;
 use crate::daemon::pr::plan_publications;
+use agent_core::config::AbsolutePath;
+use agent_core::state::CommitId;
 use agent_core::status::TaskStatus;
+use agent_runtime::git::{CommitIdentity, Git};
 
 fn n(value: u32) -> std::num::NonZeroU32 {
     std::num::NonZeroU32::new(value).unwrap()
@@ -921,4 +927,147 @@ async fn publication_question_keeps_self_answer_markers_only_for_a_new_file() {
             assert!(checked.exists());
         }
     }
+}
+
+// ---- try_regraft tests --------------------------------------------------------------------------------------
+
+/// Runs git with `args` in `dir` and returns stdout trimmed.
+fn raw_git(dir: &Path, args: &[&str]) -> String {
+    let output = Process::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// Commits a file in `dir` with a given message using hardcoded author identity.
+fn commit_file(dir: &Path, file: &str, content: &str, message: &str) -> String {
+    std::fs::write(dir.join(file), content).unwrap();
+    raw_git(dir, &["add", file]);
+    raw_git(dir, &[
+        "-c", "user.name=Test Author",
+        "-c", "user.email=test@example.com",
+        "-c", "commit.gpgsign=false",
+        "commit", "-q", "-m", message,
+    ]);
+    raw_git(dir, &["rev-parse", "HEAD"])
+}
+
+/// A git repository in a temporary directory with an identity set up.
+struct GitFixture {
+    dir: tempfile::TempDir,
+    identity: CommitIdentity,
+}
+
+impl GitFixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        raw_git(dir.path(), &["init", "-q", "-b", "main"]);
+        // Create an initial commit so the repo is not empty.
+        commit_file(dir.path(), "initial.txt", "initial\n", "Initial commit");
+        let identity = CommitIdentity::new(
+            "Test Author".to_owned(),
+            "test@example.com".to_owned(),
+            None,
+        );
+        Self { dir, identity }
+    }
+
+    fn git(&self) -> Git {
+        let path = AbsolutePath::from_str(self.dir.path().to_str().unwrap()).unwrap();
+        Git::new(path, self.identity.clone())
+    }
+
+    fn head(&self) -> CommitId {
+        raw_git(self.dir.path(), &["rev-parse", "HEAD"])
+            .parse()
+            .unwrap()
+    }
+
+    fn commit(&self, file: &str, content: &str, message: &str) -> CommitId {
+        commit_file(self.dir.path(), file, content, message)
+            .parse()
+            .unwrap()
+    }
+}
+
+/// Given a published commit `A` and a tip `B` where `B`'s first parent is a rewrite of `A`
+/// (same tree, different message), `try_regraft` recreates `B` on top of `A`.
+#[tokio::test]
+async fn try_regraft_succeeds_when_tree_matches() {
+    let fixture = GitFixture::new();
+    let git = fixture.git();
+
+    // Published commit A.
+    let a = fixture.head();
+    let a_tree = git.tree_hash(&a).await.unwrap();
+
+    // Rewrite A to A' with a different message but same tree.
+    // Use git commit --amend to keep the same tree.
+    raw_git(fixture.dir.path(), &[
+        "-c", "user.name=Test Author",
+        "-c", "user.email=test@example.com",
+        "-c", "commit.gpgsign=false",
+        "commit", "--amend", "-m", "Rewritten message", "--allow-empty",
+    ]);
+    let a_prime = fixture.head();
+    // Verify A' has the same tree as A.
+    assert_eq!(git.tree_hash(&a_prime).await.unwrap(), a_tree);
+
+    // Add a second commit B on top of A'.
+    let b = fixture.commit("file.txt", "content\n", "Commit B");
+
+    // try_regraft: published is A, tip is B.
+    let result = try_regraft(&git, &a, &b).await.unwrap();
+    let new_tip = result.expect("re-grafting should succeed when tree matches");
+
+    // The new tip should be different from B (recreated on top of A).
+    assert_ne!(new_tip, b);
+    // The new tip's tree should match B's tree.
+    let b_meta = git.read_commit_metadata(&b).await.unwrap();
+    let new_meta = git.read_commit_metadata(&new_tip).await.unwrap();
+    assert_eq!(new_meta.tree, b_meta.tree, "recreated commit should have same tree");
+    assert_eq!(new_meta.message, b_meta.message, "recreated commit should have same message");
+    assert_eq!(new_meta.author_name, b_meta.author_name);
+}
+
+/// When no commit on the first-parent line shares the published head's tree,
+/// `try_regraft` returns `None`.
+#[tokio::test]
+async fn try_regraft_returns_none_when_tree_does_not_match() {
+    let fixture = GitFixture::new();
+    let git = fixture.git();
+
+    // Published commit A (the initial commit).
+    let a = fixture.head();
+
+    // Rewrite A with a different tree (not just a message change).
+    raw_git(fixture.dir.path(), &[
+        "-c", "user.name=Test Author",
+        "-c", "user.email=test@example.com",
+        "-c", "commit.gpgsign=false",
+        "commit", "--amend", "-m", "Rewritten with tree change", "--allow-empty",
+    ]);
+    // Add a file to change the tree.
+    std::fs::write(fixture.dir.path().join("changed.txt"), "changed\n").unwrap();
+    raw_git(fixture.dir.path(), &["add", "changed.txt"]);
+    raw_git(fixture.dir.path(), &[
+        "-c", "user.name=Test Author",
+        "-c", "user.email=test@example.com",
+        "-c", "commit.gpgsign=false",
+        "commit", "--amend", "--no-edit",
+    ]);
+    let a_prime = fixture.head();
+    // A' has a different tree than A.
+    assert_ne!(git.tree_hash(&a_prime).await.unwrap(), git.tree_hash(&a).await.unwrap());
+
+    // Add a second commit on top of A'.
+    let b = fixture.commit("file.txt", "content\n", "Commit B");
+
+    // try_regraft: published is A, tip is B. A's tree is not on the first-parent line
+    // because A' replaced it with a different tree.
+    let result = try_regraft(&git, &a, &b).await.unwrap();
+    assert!(result.is_none(), "re-grafting should return None when no tree matches");
 }
