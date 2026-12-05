@@ -519,6 +519,8 @@ pub struct ItemProgress {
     phase: ItemPhase,
     /// The fix passes so far, oldest first; their number is what the configured limit is compared with.
     fix_passes: Vec<FixPass>,
+    /// Gate failures that caused numbered fix passes; empty in older state.
+    base_gate_fix_passes: Vec<BaseGateFixPass>,
     /// The last gate result for this item, if the gate has run.
     pub gate: Option<GateResult>,
     /// The numbered protocol, absent for rounds opened by an earlier daemon.
@@ -556,6 +558,9 @@ struct ItemProgressWireRef<'a> {
     /// The fix passes so far, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     fix_passes: &'a Vec<FixPass>,
+    /// Failed base gates that caused fix passes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    base_gate_fix_passes: &'a Vec<BaseGateFixPass>,
     /// The last gate result for this item, if the gate has run.
     #[serde(skip_serializing_if = "Option::is_none")]
     gate: Option<&'a GateResult>,
@@ -609,6 +614,7 @@ impl Serialize for ItemProgress {
             id: self.id,
             phase: &self.phase,
             fix_passes: &self.fix_passes,
+            base_gate_fix_passes: &self.base_gate_fix_passes,
             gate: self.gate.as_ref(),
             findings: self.findings.as_ref(),
             merge_passes: self.merge_passes,
@@ -691,6 +697,9 @@ struct ItemProgressWire {
     /// See [`ItemProgress`]; an item written without fix passes has none.
     #[serde(default)]
     fix_passes: Vec<FixPass>,
+    /// Gate failures that caused numbered fix passes; empty in older state.
+    #[serde(default)]
+    base_gate_fix_passes: Vec<BaseGateFixPass>,
     /// See [`ItemProgress`]; absent until the gate has run.
     #[serde(default)]
     gate: Option<GateResult>,
@@ -774,6 +783,7 @@ impl<'de> Deserialize<'de> for ItemProgress {
             id: wire.id,
             phase: wire.phase,
             fix_passes: wire.fix_passes,
+            base_gate_fix_passes: wire.base_gate_fix_passes,
             gate: wire.gate,
             findings: wire.findings,
             merge_passes: wire.merge_passes,
@@ -1306,7 +1316,16 @@ fn check_has_fix_pass(progress: &ItemProgress) -> Result<(), FixingWithoutFixPas
 fn check_item_progress(progress: &ItemProgress) -> Result<(), InvalidItemProgress> {
     check_has_fix_pass(progress)?;
     for (index, pass) in progress.fix_passes.iter().enumerate() {
-        check_fix_pass(&pass.requested_by).map_err(|source| InvalidFixPass {
+        let reviews = if progress
+            .base_gate_fix_passes
+            .iter()
+            .any(|cause| usize::try_from(cause.pass.get()).is_ok_and(|number| number == index.saturating_add(1)))
+        {
+            check_review_pass(&pass.requested_by).and_then(|()| check_approving(&pass.requested_by))
+        } else {
+            check_fix_pass(&pass.requested_by)
+        };
+        reviews.map_err(|source| InvalidFixPass {
             item: progress.id,
             pass: index.saturating_add(1),
             source,
@@ -1474,6 +1493,7 @@ impl ItemProgress {
             id,
             phase,
             fix_passes: Vec::new(),
+            base_gate_fix_passes: Vec::new(),
             gate: None,
             findings: None,
             merge_passes: 0,
@@ -1960,6 +1980,9 @@ mod tests {
         /// See [`ItemProgress`].
         #[serde(default)]
         fix_passes: Vec<FixPass>,
+        /// Gate failures that caused numbered fix passes; empty in older state.
+        #[serde(default)]
+        base_gate_fix_passes: Vec<BaseGateFixPass>,
         /// See [`ItemProgress`].
         #[serde(default)]
         gate: Option<GateResult>,
@@ -1973,6 +1996,7 @@ mod tests {
                 id: wire.id,
                 phase: wire.phase,
                 fix_passes: wire.fix_passes,
+                base_gate_fix_passes: wire.base_gate_fix_passes,
                 gate: wire.gate,
                 ..Self::new(wire.id, ItemMark::Open)
             };
