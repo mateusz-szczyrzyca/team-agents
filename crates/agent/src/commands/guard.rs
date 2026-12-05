@@ -277,8 +277,13 @@ fn foreign_merge_text(
 /// # Errors
 /// [`RefusalTextError::Variable`] when the error does not fit the text's variable;
 /// [`RefusalTextError::Render`] when the text of the catalog cannot be rendered.
-fn unnoted_merge_text(_texts: &HarnessPrompts, _error: &RefusalNoteError) -> Result<String, RefusalTextError> {
-    Ok(String::new())
+fn unnoted_merge_text(texts: &HarnessPrompts, error: &RefusalNoteError) -> Result<String, RefusalTextError> {
+    let values = Variables::new()
+        .with("error", error_chain(error))
+        .map_err(RefusalTextError::Variable)?;
+    texts
+        .render(HarnessPrompt::ForeignMergeUnnoted, &values)
+        .map_err(RefusalTextError::Render)
 }
 
 /// Why the refusal of a foreign merge could not be left in the run directory of the run that made it.

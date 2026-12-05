@@ -234,6 +234,9 @@ pub enum HarnessPrompt {
     /// merge commit would bring in a commit no part of `origin/<base>`: which commit the merge brings in, the base
     /// that may be merged instead, and what to run to undo the merge.
     ForeignMerge,
+    /// What the hook of `git commit` adds to [`HarnessPrompt::ForeignMerge`] when the refusal could not be left in the
+    /// log of the run: the refusal stands, and the text says why the note is missing.
+    ForeignMergeUnnoted,
 }
 
 impl HarnessPrompt {
@@ -339,6 +342,7 @@ impl HarnessPrompt {
         Self::CommitRefusedMixed,
         Self::CommitRefusedStep,
         Self::ForeignMerge,
+        Self::ForeignMergeUnnoted,
     ];
 
     /// Where the text is, who reads it and which variables it uses.
@@ -689,6 +693,9 @@ impl HarnessPrompt {
                 &["named", "steps"],
             ),
             Self::ForeignMerge => PromptSpec::new("harness/run/foreign-merge.md", Audience::Model, &["merged", "base"]),
+            Self::ForeignMergeUnnoted => {
+                PromptSpec::new("harness/run/foreign-merge-unnoted.md", Audience::Model, &["error"])
+            }
         }
     }
 }
