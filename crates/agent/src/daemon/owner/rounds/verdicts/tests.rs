@@ -456,3 +456,66 @@ async fn per_item_dispatch_and_fix_decisions_explain_holder_and_merge_policy() {
         }
     }
 }
+
+// Rule: a per-item team logs its assignment decision with the reasons that explain it: a ready item that waits because
+// its only member holds an open item says so, and an integration team logs no reason of the mode.
+#[test]
+fn per_item_assignment_waiting_for_a_holder_is_logged_with_its_reason() {
+    use agent_core::config::PublicationMode::{Integration, PerItem};
+    use agent_core::state::{Crew, MergeMode, TaskListText, Team};
+    use tracing_subscriber::layer::SubscriberExt;
+    const TWO_FEATURES: &str = "Brief.\n\n1. First\n[ ] 1.1 One\n    Do it.\n\n2. Second\n[ ] 2.1 Two\n    Do that.\n";
+    for mode in [Integration, PerItem] {
+        let crew = Crew::solo(crate::fixtures::member(1, crate::fixtures::normal("claude-1"))).unwrap();
+        let mut team = Team::new(
+            team_id(0),
+            crate::fixtures::repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(TWO_FEATURES.to_owned()).unwrap(),
+            crew,
+        );
+        team.record_publication(mode);
+        let item: ItemId = "1.1".parse().unwrap();
+        let mut opened = pr(1);
+        opened.branch = format!("agents/claude-1/{}-1.1", task(1)).parse().unwrap();
+        team.open_round("round-20261111-153001-test".parse().unwrap(), Some(item), at(1))
+            .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: opened.branch.clone(),
+            },
+        )
+        .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InReview {
+                pr: opened,
+                reviews: vec![],
+            },
+        )
+        .unwrap();
+        let records = PublicationDecisions::default();
+        let assigned = tracing::subscriber::with_default(tracing_subscriber::registry().with(records.clone()), || {
+            crate::daemon::team::assignable(&team).unwrap()
+        });
+        let records = records.0.lock().unwrap();
+        match mode {
+            PerItem => {
+                assert_eq!(assigned, vec![]);
+                assert_eq!(records.len(), 1);
+                assert_eq!(records[0]["decision"], "assignable");
+                let result: String = serde_json::from_str(&records[0]["result"]).unwrap();
+                assert!(result.contains("per-item: open items retain their holders"), "{result}");
+                assert!(!result.contains("successors start only after"), "{result}");
+            }
+            Integration => {
+                assert_eq!(assigned.len(), 1);
+                let logged: String = records.iter().map(|record| record["result"].clone()).collect();
+                assert!(!logged.contains("per-item"), "{logged}");
+            }
+        }
+    }
+}

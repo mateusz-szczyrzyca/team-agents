@@ -1,6 +1,8 @@
 //! Which item goes to which member next, and the branch names that go with it.
 
-use agent_core::decide::assign::dispatch::{dispatch_refusing, required_tier, reusable_split_member};
+use agent_core::decide::assign::dispatch::{
+    WaitReason, Waiting, dispatch_refusing, required_tier, reusable_split_member,
+};
 use agent_core::decide::replacement::ReplacementMode;
 use agent_core::ids::{AgentName, BranchName, InvalidBranchName, InvalidName, ItemId, TaskId};
 use agent_core::state::{AdvanceError, ItemMut, ItemPhase, Participant, Team};
@@ -103,7 +105,7 @@ pub(in crate::daemon) fn assignable_with_candidates(
     let dispatch = dispatch_refusing(team, mode, configured_replacements, outside, refused);
     let decided = dispatch.assigned;
     let per_item = team.publication() == agent_core::config::PublicationMode::PerItem;
-    if !decided.is_empty() || per_item {
+    if !decided.is_empty() || !dispatch.waiting.is_empty() {
         let span = tracing::error_span!("team", team = %team.id());
         let _entered = span.enter();
         let formatted: Vec<String> = decided
@@ -116,8 +118,9 @@ pub(in crate::daemon) fn assignable_with_candidates(
                 "assignable",
                 &input,
                 &format!(
-                    "assigned={formatted:?}, waiting={:?}; per-item: open items retain their holders; per-item: successors wait for merge",
-                    dispatch.waiting
+                    "assigned={formatted:?}, waiting={:?}{}",
+                    dispatch.waiting,
+                    per_item_reasons(&decided, &dispatch.waiting)
                 ),
             );
         } else {
@@ -155,6 +158,19 @@ pub(in crate::daemon) fn assignable_with_candidates(
             })
         })
         .collect()
+}
+
+/// The per-item reasons that explain what the decision did: a waiting item whose members are busy waits because open
+/// items keep their holders, and an assigned item starts because its predecessors are merged.
+fn per_item_reasons(decided: &[(ItemId, Participant)], waiting: &[Waiting]) -> String {
+    let mut reasons = String::new();
+    if waiting.iter().any(|wait| wait.reason == WaitReason::Busy) {
+        reasons.push_str("; per-item: open items retain their holders");
+    }
+    if !decided.is_empty() {
+        reasons.push_str("; per-item: successors start only after the merge of their predecessors");
+    }
+    reasons
 }
 
 /// Records the selected holder and reason for every assigned split part.
