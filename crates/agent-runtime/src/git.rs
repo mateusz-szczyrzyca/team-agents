@@ -922,7 +922,22 @@ impl Git {
             TreeState::Clean => {}
             TreeState::Dirty(_) => return Err(GitError::WorkTreeDirty),
         }
-        self.branch_point(branch, commit).await
+        // `git branch -f` refuses a branch checked out in a worktree, so the reference is moved directly. The old
+        // value is given, so that a branch that moved meanwhile is not overwritten. The index and the files stay
+        // right only because the caller passes a commit with the tree of the clean worktree.
+        let current = self.rev_parse(&Revision::Branch(branch.clone())).await?;
+        self.run_ok(
+            GitOperation::UpdateRef,
+            Reach::Local,
+            &[
+                arg("update-ref"),
+                arg(&format!("refs/heads/{branch}")),
+                arg(commit.as_str()),
+                arg(current.as_str()),
+            ],
+        )
+        .await
+        .map(drop)
     }
 
     /// The commits on the first-parent line of `commit`, oldest first, as `git log --first-parent
