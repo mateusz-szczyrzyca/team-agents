@@ -4,14 +4,17 @@
 //! ends with `DONE` or `SLEEPING` instead of `QUESTIONS`, the owner rewrites the run end to `QUESTIONS` so the human
 //! is asked and any answers saved during the run are adopted.
 
+use std::io;
 use std::num::NonZeroU32;
 
 use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
-use agent_core::questions::{MAX_QUESTIONS_BYTES, QuestionsFile};
+use agent_core::questions::MAX_QUESTIONS_BYTES;
 use agent_core::state::RunEnd;
 use agent_core::status::RunOutcome;
 use agent_runtime::text_file::read_text_file;
+
+use crate::daemon::questions::{self, QuestionsProblem};
 
 use super::start::next_number;
 use super::{Located, Owner, error_chain};
@@ -78,8 +81,8 @@ impl Owner {
         if !matches!(
             end,
             RunEnd::Reported {
-                outcome: RunOutcome::Done | RunOutcome::Sleeping | RunOutcome::Failed
-            } | RunEnd::NoStatus { .. }
+                outcome: RunOutcome::Done | RunOutcome::Sleeping
+            }
         ) {
             return None;
         }
@@ -121,37 +124,23 @@ impl Owner {
         }
 
         let path = self.parts.store.home().questions_file(task, next);
-        let current = match read_text_file(&path, MAX_QUESTIONS_BYTES).await {
-            Ok(Some(file)) => file.text,
-            Ok(None) => return None,
+        let loaded = match questions::read(&path).await {
+            Ok(loaded) => loaded,
+            Err(QuestionsProblem::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                return None;
+            }
             Err(error) => {
                 tracing::debug!(
                     team = %located.team,
                     task = %task,
                     path = %path.display(),
                     error = %error_chain(&error),
-                    "questions file unreadable while checking for unasked questions"
+                    "questions file unreadable or invalid while checking for unasked questions"
                 );
                 return None;
             }
         };
-        if !changed_since_start(at_start, next, &current) {
-            return None;
-        }
-        let parsed = match QuestionsFile::parse(&current) {
-            Ok(file) => file,
-            Err(error) => {
-                tracing::debug!(
-                    team = %located.team,
-                    task = %task,
-                    path = %path.display(),
-                    error = %error_chain(&error),
-                    "questions file invalid while checking for unasked questions"
-                );
-                return None;
-            }
-        };
-        if parsed.is_answered() {
+        if loaded.file.is_answered() || !changed_since_start(at_start, next, &loaded.text) {
             return None;
         }
         Some((next, Unasked::File))
@@ -159,17 +148,17 @@ impl Owner {
 }
 
 /// Whether the questions file at `next` was written or changed since the run was planned.
-fn changed_since_start(at_start: Option<(NonZeroU32, AtStart)>, next: NonZeroU32, _current: &str) -> bool {
+fn changed_since_start(at_start: Option<(NonZeroU32, AtStart)>, next: NonZeroU32, current: &str) -> bool {
     let Some((number, snapshot)) = at_start else {
-        return false;
+        return true;
     };
     if number != next {
-        return true;
+        return false;
     }
     match snapshot {
         AtStart::Absent => true,
-        AtStart::Text(_) => false,
-        AtStart::Unreadable => true,
+        AtStart::Text(before) => before != current,
+        AtStart::Unreadable => false,
     }
 }
 
