@@ -160,12 +160,16 @@ impl Owner {
 
 /// Whether the questions file at `next` was written or changed since the run was planned.
 fn changed_since_start(at_start: Option<(NonZeroU32, AtStart)>, next: NonZeroU32, current: &str) -> bool {
-    match at_start {
-        None => true,
-        Some((number, _)) if number != next => false,
-        Some((_, AtStart::Absent)) => true,
-        Some((_, AtStart::Text(before))) => before != current,
-        Some((_, AtStart::Unreadable)) => false,
+    let Some((number, snapshot)) = at_start else {
+        return true;
+    };
+    if number != next {
+        return false;
+    }
+    match snapshot {
+        AtStart::Absent => true,
+        AtStart::Text(before) => before != current,
+        AtStart::Unreadable => false,
     }
 }
 
