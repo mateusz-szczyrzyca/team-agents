@@ -125,14 +125,6 @@ fn identity_env(identity: &CommitIdentity, hooks: Option<&Path>) -> Result<Vec<(
     Ok(env)
 }
 
-/// The name of the environment variable that tells a run how the team it runs for publishes its items, so that the
-/// commit guard of the run can tell an item's own branch from one carrying another item's work.
-const PUBLICATION_VARIABLE: &str = "AGENT_PUBLICATION";
-
-/// What [`PUBLICATION_VARIABLE`] holds for a team that publishes every item from its own branch: the same spelling
-/// `publication = "per-item"` has in the configuration.
-const PER_ITEM_PUBLICATION: &str = "per-item";
-
 /// The variables a run of `task` gets from how its team publishes its items: `AGENT_PUBLICATION` for a team that
 /// publishes every item from its own branch, and nothing for an integration team or a task outside any team — without
 /// the variable the commit guard judges a merge the way it does today.
@@ -146,7 +138,7 @@ async fn publication_env(store: &StateStore, task: &TaskId) -> Result<Vec<(&'sta
         return Ok(Vec::new());
     };
     let told = match found.team.publication() {
-        PublicationMode::PerItem => Some((PUBLICATION_VARIABLE, PER_ITEM_PUBLICATION)),
+        PublicationMode::PerItem => Some((PublicationMode::ENVIRONMENT_VARIABLE, PublicationMode::PER_ITEM_VALUE)),
         PublicationMode::Integration => None,
     };
     Ok(told.into_iter().collect())

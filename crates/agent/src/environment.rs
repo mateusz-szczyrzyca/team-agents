@@ -84,8 +84,11 @@ fn tz_is_known(value: &OsStr) -> bool {
 /// not text — publishes through: the mode is `per-item` only for the value the daemon sets, and every other run —
 /// one outside the daemon, or one of this version of the daemon knows nothing else — is an integration run, whose
 /// merges keep the judging they have today.
-fn publication_of(_value: Option<&str>) -> PublicationMode {
-    PublicationMode::Integration
+fn publication_of(value: Option<&str>) -> PublicationMode {
+    match value {
+        Some(PublicationMode::PER_ITEM_VALUE) => PublicationMode::PerItem,
+        _ => PublicationMode::Integration,
+    }
 }
 
 /// Why `AGENTS_HOME` cannot be used.
