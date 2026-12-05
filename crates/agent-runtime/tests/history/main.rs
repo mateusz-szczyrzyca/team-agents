@@ -127,6 +127,7 @@ mod itemless_work;
 mod outside_round;
 #[cfg(test)]
 mod plan_unreadable;
+mod refused_foreign_merge;
 mod self_answer_events;
 #[cfg(test)]
 mod share_events;

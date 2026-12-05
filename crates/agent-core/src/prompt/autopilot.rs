@@ -126,6 +126,8 @@ pub enum AutopilotPrompt {
     GateNotPassed,
     /// What the lead is told when it is done, the gate passed, and its branch contains none of the finished items.
     BranchNotJoined,
+    /// What the holder of a `PerItem` branch is told when its branch carries commits from another item or a non-base merge.
+    ForeignCommits,
     /// What the lead is told when every task of its team sleeps and an item is unfinished.
     TeamAsleep,
     /// The notification that a team sleeps with work unfinished after its lead was woken for it.
@@ -346,6 +348,7 @@ impl AutopilotPrompt {
         Self::NoticePublishQuestion,
         Self::GateNotPassed,
         Self::BranchNotJoined,
+        Self::ForeignCommits,
         Self::TeamAsleep,
         Self::NoticeTeamAsleep,
         Self::NoticeMemberStuck,
@@ -529,6 +532,7 @@ impl AutopilotPrompt {
             Self::ReviewGateMissing => "harness/review/gate-missing.md",
             Self::GateNotPassed => "harness/pr/gate-not-passed.md",
             Self::BranchNotJoined => "harness/pr/branch-not-joined.md",
+            Self::ForeignCommits => "harness/pr/foreign-commits.md",
             Self::TeamAsleep => "harness/pr/team-asleep.md",
             Self::NoticeTeamAsleep => "harness/pr/notice-team-asleep.md",
             Self::NoticeMemberStuck => "harness/pr/notice-member-stuck.md",
@@ -686,6 +690,7 @@ impl AutopilotPrompt {
             Self::ReviewGateMissing => &["head"],
             Self::GateNotPassed => &["branch", "reason", "sent", "limit"],
             Self::BranchNotJoined => BRANCH_VARIABLES,
+            Self::ForeignCommits => &["branch", "base", "commits"],
             Self::TeamAsleep => &["team", "items", "minutes", "tasks", "woken", "limit"],
             Self::NoticeTeamAsleep => &["team", "items", "minutes", "tasks", "woken", "lead"],
             Self::NoticeMemberStuck => &["team", "member", "item", "minutes", "tasks", "lead"],

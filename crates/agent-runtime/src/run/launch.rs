@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::cli::{OutputParser, RunMode, RunRequest};
-use agent_core::config::{AbsolutePath, AccountName, CommitGuard, EnvName, EnvValue, RepoName, Secret};
+use agent_core::config::{
+    AbsolutePath, AccountName, CommitGuard, EnvName, EnvValue, PublicationMode, RepoName, Secret,
+};
+use agent_core::ids::TaskId;
 use agent_core::log::{GuardOff, LogEvent};
 use agent_core::prompt::{HarnessPrompt, Variables};
 
@@ -15,7 +18,7 @@ use crate::cli::adapter_for;
 use crate::commit_guard::hooks::{HooksError, install_hooks};
 use crate::git::{CommitIdentity, Git};
 use crate::process::{ProcessSpec, error_chain};
-use crate::store::HOME_VARIABLE;
+use crate::store::{HOME_VARIABLE, StateStore};
 use tokio::io::AsyncWriteExt;
 
 /// The file of a run's standard output, in its directory.
@@ -120,6 +123,25 @@ fn identity_env(identity: &CommitIdentity, hooks: Option<&Path>) -> Result<Vec<(
         env.push((value_variable, value));
     }
     Ok(env)
+}
+
+/// The variables a run of `task` gets from how its team publishes its items: `AGENT_PUBLICATION` for a team that
+/// publishes every item from its own branch, and nothing for an integration team or a task outside any team — without
+/// the variable the commit guard judges a merge the way it does today.
+///
+/// # Errors
+/// [`RunError::State`] when the state of the home cannot be read: how the run's team publishes is then unknown, and
+/// the run is not told a mode the state did not say.
+async fn publication_env(store: &StateStore, task: &TaskId) -> Result<Vec<(&'static str, &'static str)>, RunError> {
+    let state = store.load().await.map_err(|source| RunError::State { source })?;
+    let Some(found) = state.find_task(task) else {
+        return Ok(Vec::new());
+    };
+    let told = match found.team.publication() {
+        PublicationMode::PerItem => Some((PublicationMode::ENVIRONMENT_VARIABLE, PublicationMode::PER_ITEM_VALUE)),
+        PublicationMode::Integration => None,
+    };
+    Ok(told.into_iter().collect())
 }
 
 /// Makes the hooks directory of a run in its `run_dir`, which `core.hooksPath` is to name. A checkout that cannot be
@@ -295,6 +317,11 @@ pub(super) async fn prepare(
         &job.identity,
         hooks_path,
     )?;
+    // How the team publishes is told only to a team that publishes every item from its own branch, and wins over a
+    // secret of the same name: a run of such a team must never look like an integration run to its hook.
+    for (name, value) in publication_env(parts.store.as_ref(), &job.task).await? {
+        env.insert(env_name(name)?, value.to_owned());
+    }
     // What the adapter sets is what its CLI needs to work: it wins over a secret of the same name.
     env.extend(spec.env);
     // The configured cache policy wins over inherited and secret environment values.

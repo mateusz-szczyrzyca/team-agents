@@ -438,6 +438,17 @@ pub enum PublicationMode {
     PerItem,
 }
 
+impl PublicationMode {
+    /// The environment variable via which the daemon tells a run how the team of that run publishes its items: the
+    /// same spelling `publication` has in the configuration file for a team that gives every item its own branch, and
+    /// set to nothing else.
+    pub const ENVIRONMENT_VARIABLE: &str = "AGENT_PUBLICATION";
+
+    /// The value [`PublicationMode::ENVIRONMENT_VARIABLE`] holds for a team that publishes every item from its own
+    /// branch: the same spelling `publication` has in the configuration file for such a team.
+    pub const PER_ITEM_VALUE: &str = "per-item";
+}
+
 /// Whether the hook of an agent's runs refuses a commit that takes lines out of a test a `RED:` commit froze, outside a
 /// `TEST-FIX:` commit. In the file it is a boolean.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

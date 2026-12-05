@@ -7,7 +7,7 @@
 pub mod hooks;
 pub mod text;
 
-use agent_core::config::Checks;
+use agent_core::config::{Checks, PublicationMode};
 use agent_core::decide::commit_guard::{PendingCommit, Verdict, frozen_tests, judge_commit};
 use agent_core::ids::BranchName;
 use agent_core::repo_path::RepoPath;
@@ -46,6 +46,9 @@ pub enum GuardStep {
     /// Reading what the index changes.
     #[strum(serialize = "reading the staged changes")]
     Staged,
+    /// Checking whether a commit the merge in progress brings in belongs to the base branch.
+    #[strum(serialize = "checking whether the merge brings in a commit of the base")]
+    Ancestor,
 }
 
 /// Why a commit cannot be judged.
@@ -66,6 +69,22 @@ pub enum GuardError {
         path: std::path::PathBuf,
         /// What the operating system said.
         source: std::io::Error,
+    },
+    /// The file that names the commits of a merge in progress cannot be read.
+    #[error("cannot read the commits of the merge in progress at {path:?}")]
+    MergeCommits {
+        /// The file (`MERGE_HEAD`).
+        path: std::path::PathBuf,
+        /// What the operating system said.
+        source: std::io::Error,
+    },
+    /// The file that names the commits of a merge in progress holds a line that is no commit ID.
+    #[error("the merge in progress names {value:?}, which is no commit ID")]
+    MergeCommitValue {
+        /// What the file says instead of a commit ID, cut to a line.
+        value: String,
+        /// Why the text is not a commit ID.
+        source: agent_core::state::InvalidCommitId,
     },
 }
 
@@ -89,11 +108,20 @@ pub enum Judged {
     Verdict(Verdict),
     /// The commit is made by an operation that replays or joins other commits: it is not judged here.
     NotAuthored(Operation),
+    /// The commit is the merge of a team that publishes every item from its own branch, and the merge brings in a
+    /// commit that is no part of `origin/<base>` as last fetched: another item's work.
+    ForeignMerge {
+        /// The commit the merge in progress brings in that is no part of `origin/<base>`.
+        merged: CommitId,
+    },
 }
+
+/// The file git keeps the commits of a merge in progress in: one per line.
+const MERGE_HEAD_FILE: &str = "MERGE_HEAD";
 
 /// The files whose presence in the git directory says which [`Operation`] is under way, in the order they are looked for.
 const OPERATION_FILES: [(&str, Operation); 5] = [
-    ("MERGE_HEAD", Operation::Merge),
+    (MERGE_HEAD_FILE, Operation::Merge),
     ("CHERRY_PICK_HEAD", Operation::CherryPick),
     ("REVERT_HEAD", Operation::Revert),
     ("rebase-merge", Operation::Rebase),
@@ -124,21 +152,86 @@ fn at(step: GuardStep) -> impl Fn(GitError) -> GuardError {
     move |source| GuardError::Git { step, source }
 }
 
+/// The first commit the merge in progress brings in that is no part of `base` as last fetched, or nothing when every
+/// commit it brings in is part of it. Each line of [`MERGE_HEAD_FILE`] is such a commit, and merging it brings exactly
+/// that commit into the branch: a commit of another item's work, which a team that publishes every item from its own
+/// branch must not merge. Nothing is fetched and nothing is changed.
+///
+/// # Errors
+/// [`GuardError::Git`] when git cannot look for the file or cannot say whether a commit is part of the base;
+/// [`GuardError::MergeCommits`] when the file cannot be read; [`GuardError::MergeCommitValue`] when a line is no
+/// commit ID.
+async fn foreign_merged(git: &Git, base: &BranchName) -> Result<Option<CommitId>, GuardError> {
+    let path = git.git_path(MERGE_HEAD_FILE).await.map_err(at(GuardStep::Operation))?;
+    let commits = tokio::fs::read_to_string(&path)
+        .await
+        .map_err(|source| GuardError::MergeCommits { path, source })?;
+    for line in commits.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let merged = line
+            .parse::<CommitId>()
+            .map_err(|source| GuardError::MergeCommitValue {
+                value: line.to_owned(),
+                source,
+            })?;
+        let in_base = git
+            .is_ancestor(&Revision::Commit(merged.clone()), &Revision::RemoteBranch(base.clone()))
+            .await
+            .map_err(at(GuardStep::Ancestor))?;
+        if !in_base {
+            return Ok(Some(merged));
+        }
+    }
+    Ok(None)
+}
+
+/// The commit that a merge in progress in the checkout of `git` brings in and that is no part of `origin/<base>` as
+/// last fetched, for the `publication` of a team that publishes every item from its own branch; nothing for any other
+/// team, and when no merge is in progress. It needs none of the test files of a repository's checks, so a repository
+/// without them has its merges judged too.
+///
+/// # Errors
+/// [`GuardError::Git`] for a step git fails; [`GuardError::Look`]; [`GuardError::MergeCommits`];
+/// [`GuardError::MergeCommitValue`].
+pub async fn foreign_merge(
+    git: &Git,
+    base: &BranchName,
+    publication: PublicationMode,
+) -> Result<Option<CommitId>, GuardError> {
+    match publication {
+        PublicationMode::Integration => Ok(None),
+        PublicationMode::PerItem => match operation_in_progress(git).await? {
+            Some(Operation::Merge) => foreign_merged(git, base).await,
+            Some(Operation::CherryPick | Operation::Revert | Operation::Rebase) | None => Ok(None),
+        },
+    }
+}
+
 /// Whether the commit with `subject` that is about to be made in the checkout of `git` may be made, for the branch that
 /// started at the base branch `base`, under the test files of `rules`.
 ///
-/// The base is the remote-tracking branch as it was last fetched: nothing is fetched here.
+/// The base is the remote-tracking branch as it was last fetched: nothing is fetched here. A merge is judged only for
+/// the `publication` of a team that publishes every item from its own branch: every commit it brings in has then to be
+/// a commit of `origin/<base>` — [`Judged::ForeignMerge`] says which one of them is not. Every other run's merge keeps
+/// the judging it has today: it is not judged.
 ///
 /// # Errors
-/// [`GuardError::Git`] for a step git fails; [`GuardError::Look`].
+/// [`GuardError::Git`] for a step git fails; [`GuardError::Look`]; [`GuardError::MergeCommits`];
+/// [`GuardError::MergeCommitValue`].
 pub async fn judge_staged(
     git: &Git,
     rules: &Checks,
     base: &BranchName,
     subject: &str,
     kind: CommitKind,
+    publication: PublicationMode,
 ) -> Result<Judged, GuardError> {
     if let Some(operation) = operation_in_progress(git).await? {
+        if operation == Operation::Merge
+            && publication == PublicationMode::PerItem
+            && let Some(merged) = foreign_merged(git, base).await?
+        {
+            return Ok(Judged::ForeignMerge { merged });
+        }
         return Ok(Judged::NotAuthored(operation));
     }
     let head = git.rev_parse(&Revision::Head).await.map_err(at(GuardStep::Head))?;

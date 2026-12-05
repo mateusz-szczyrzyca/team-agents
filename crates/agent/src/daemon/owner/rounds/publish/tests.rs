@@ -563,6 +563,33 @@ async fn a_plan_without_an_opening_forgets_the_teams_logged_tips() {
     assert_eq!(owner.logged_tip_folds, HashSet::from([(other, commit('a'))]));
 }
 
+// Rule: in per-item mode `fold_same_tip` never folds or drops openings at the publication-plan layer.
+#[tokio::test]
+async fn fold_same_tip_leaves_per_item_openings_untouched() {
+    let base = crate::daemon::owner::fixture::pair_state();
+    let ours = crate::fixtures::team_id(0);
+    let mut team = base.team(&ours).unwrap().clone();
+    team.record_publication(agent_core::config::PublicationMode::PerItem);
+    let mut state = agent_core::state::State::new();
+    state.insert_team(team).unwrap();
+    let (_daemon, mut owner, _sinks, _pulls) = owner_of(&state).await;
+    let lead = Lead {
+        repo: crate::fixtures::repo(),
+        task: crate::fixtures::task(1),
+        agent: "claude-1".parse().unwrap(),
+        done: true,
+    };
+    let plan = vec![
+        opening("agents/claude-1/task-1-1.1", &["1.1"]),
+        opening("agents/claude-2/task-2-2.1", &["2.1"]),
+    ];
+
+    let kept = owner.fold_same_tip(&ours, &lead, plan.clone()).await.unwrap();
+
+    assert_eq!(kept, plan);
+    assert!(owner.logged_tip_folds.is_empty());
+}
+
 #[tokio::test]
 async fn publisher_of_builds_lead_for_any_crew_member_and_rejects_unknown_team_or_task() {
     let mut state = crate::fixtures::team_state();

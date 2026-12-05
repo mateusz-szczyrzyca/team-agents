@@ -112,7 +112,8 @@ fn hook_text(name: &str, agent: &Path, common_dir: &Path, original: &Path) -> Re
         // is a fault of the harness, and the checks before the review look at the commit again. The line goes into the
         // run's record either way, so a commit nobody could judge is seen afterwards: a record that cannot be written
         // never stands between the guard and the commit (`|| :`), because the answer must reach the commit even when
-        // there is nowhere to write it.
+        // there is nowhere to write it. The guard is told the directory of this run so that it can leave the refusals
+        // of a merge it does not allow there, where the daemon reads them back at the run's end.
         format!(
             "agent={agent}\n\
              here=$({PLAIN_GIT} git rev-parse --path-format=absolute --git-common-dir)\n\
@@ -122,7 +123,7 @@ fn hook_text(name: &str, agent: &Path, common_dir: &Path, original: &Path) -> Re
              elif [ ! -x \"$agent\" ]; then\n\
              \tline='skipped no-agent'\n\
              else\n\
-             \t\"$agent\" guard-commit \"$1\"\n\
+             \t\"$agent\" guard-commit --run-dir \"$(dirname \"$0\")/..\" \"$1\"\n\
              \tcode=$?\n\
              \tline=\"guard $code\"\n\
              fi\n\

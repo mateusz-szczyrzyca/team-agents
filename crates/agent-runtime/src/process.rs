@@ -16,7 +16,7 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use agent_core::config::{AbsolutePath, EnvName, Program};
+use agent_core::config::{AbsolutePath, EnvName, Program, PublicationMode};
 use rustix::process::{Pid, Signal};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
@@ -132,6 +132,12 @@ impl From<ExitReport> for agent_core::story::RunExit {
         }
     }
 }
+
+/// The variables of the supervisor's own environment that no process inherits: the daemon decides them for each
+/// process it starts. `AGENT_PUBLICATION` tells a run that its team publishes every item from its own branch, and a value
+/// the daemon was started with must not make the guard of any other run judge its merges. A process that is to have
+/// one of them gets it in [`ProcessSpec::env`].
+const NOT_INHERITED: [&str; 1] = [PublicationMode::ENVIRONMENT_VARIABLE];
 
 /// What to run, where, and where its output goes.
 #[derive(Clone, PartialEq, Eq)]
@@ -318,6 +324,9 @@ impl Supervisor {
         let stdout = open_output(&spec.stdout_file).await?;
         let stderr = open_output(&spec.stderr_file).await?;
         let mut command = Command::new(spec.program.as_path());
+        for name in NOT_INHERITED {
+            command.env_remove(name);
+        }
         command
             .args(&spec.args)
             .envs(spec.env.iter().map(|(name, value)| (name.as_str(), value)))
