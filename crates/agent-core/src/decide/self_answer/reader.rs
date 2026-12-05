@@ -160,7 +160,7 @@ impl Splitter {
 ///
 /// True when the line has none of [`OPAQUE`], no subshell or function ([`Line::Opaque`]), no `tee` and no word that
 /// expands (an expansion such as `${PATH:=...}` can assign in the arguments of any command), every command on it is
-/// one of [`COMMANDS`], and in every pipeline the first command naming the file and every command after it is a reader
+/// one of [`COMMANDS`], no `test` or `[` on it has `-v` ([`tests_a_variable`]), and in every pipeline the first command naming the file and every command after it is a reader
 /// ([`reads`]).
 pub(super) fn reads_only(line: &str, names: impl Fn(&str) -> bool) -> bool {
     if OPAQUE.iter().any(|text| line.contains(text)) {
@@ -177,12 +177,24 @@ pub(super) fn reads_only(line: &str, names: impl Fn(&str) -> bool) -> bool {
     if commands.any(|command| !COMMANDS.contains(&command.text.as_str())) {
         return false;
     }
+    if pipelines.iter().flatten().any(|stage| tests_a_variable(stage)) {
+        return false;
+    }
     pipelines.iter().all(|pipeline| {
         let first = pipeline
             .iter()
             .position(|stage| stage.iter().any(|word| names(&word.text)));
         first.is_none_or(|first| pipeline.iter().skip(first).all(|stage| reads(stage)))
     })
+}
+
+/// Whether `stage` is a `test` or `[` with `-v`: bash evaluates the subscript of `-v NAME[sub]` as arithmetic, and
+/// that arithmetic can assign (`test -v a[PATH=1]` sets `PATH`).
+fn tests_a_variable(stage: &[Word]) -> bool {
+    let Some((command, args)) = stage.split_first() else {
+        return false;
+    };
+    matches!(command.text.as_str(), "test" | "[") && args.iter().any(|arg| arg.text == "-v")
 }
 
 /// The executable name of `word`, without its directory.
