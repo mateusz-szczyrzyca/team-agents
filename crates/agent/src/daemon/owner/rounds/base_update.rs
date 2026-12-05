@@ -437,7 +437,7 @@ fn gate_at(record: Option<&GateRecord>, tip: &CommitId) -> Option<GateResult> {
 /// leave behind, do not stop a merge of the base and are not the holder's work in progress.
 ///
 /// # Errors
-/// [`GitError`] when git cannot say.
+/// [`agent_runtime::git::GitError`] when git cannot say.
 async fn tracked_files_clean(git: &Git) -> Result<bool, agent_runtime::git::GitError> {
     Ok(match git.tree_state().await? {
         TreeState::Clean => true,
