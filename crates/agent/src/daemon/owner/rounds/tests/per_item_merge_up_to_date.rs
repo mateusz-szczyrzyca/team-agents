@@ -1473,6 +1473,8 @@ async fn per_item_fixing_item_with_dismissed_findings_is_merged_after_the_base_m
     let (mut owner, service) = GateService::start(owner);
     let (pr, publisher, tree) = queue_head(&rig, &mut owner, &teams[0]);
     let reviewed = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    // The fake CLIs leave files that are not committed; a gate on such a tree does not count as passed.
+    super::rig::git(&tree, &["clean", "-fdq"]);
     let base_head = advance_main(&rig, "new-base.txt", "base advanced\n");
 
     merge_look(&mut owner, &teams).await.unwrap();
