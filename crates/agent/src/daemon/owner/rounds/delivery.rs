@@ -1,5 +1,6 @@
 //! Harness verification of coordinator delivery claims before publication.
 
+use agent_core::config::PublicationMode;
 use agent_core::decide::delivery::{
     DeliveryAction, DeliveryObservation, DeliveryReportFacts, DeliveryVerdict, bind_delivery, delivery_action,
     delivery_report, evaluate_delivery_report,
@@ -174,6 +175,9 @@ impl Owner {
         number: PrNumber,
     ) -> Result<(RoundId, agent_core::state::PullRequest, PullState), ClaimError> {
         let team = self.parts.state.team(team_id).ok_or(ClaimError::Member)?;
+        if team.publication() == PublicationMode::PerItem {
+            return Err(ClaimError::PerItemTeam);
+        }
         let run = team
             .find(task)
             .and_then(|(_, member)| member.runs().last())
