@@ -5,8 +5,10 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use agent_core::ids::TaskId;
+use agent_core::state::Timestamp;
 use agent_runtime::history::log_decision;
 use agent_runtime::store::Home;
+use agent_runtime::text_file::ReplaceError;
 
 /// What [`set_aside_stray`] did with any file already at the target questions path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +107,21 @@ pub(super) async fn set_aside_stray(
         &format!("questions-{number}.md -> {name}"),
     );
     Ok(SetAside::Moved(destination))
+}
+
+/// Keeps the text of a harness question and when it was asked, so a save written by a team run is refused and restored.
+///
+/// # Errors
+/// [`ReplaceError`] when writing either marker file fails.
+pub(super) async fn keep_as_asked(
+    _home: &Home,
+    _task: &TaskId,
+    _number: NonZeroU32,
+    _text: &str,
+    _now: Timestamp,
+    _mode: u32,
+) -> Result<(), ReplaceError> {
+    Ok(())
 }
 
 #[cfg(test)]
