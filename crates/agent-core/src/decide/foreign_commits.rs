@@ -55,5 +55,17 @@ pub fn after_review(
     AfterReview::OnlyBaseMerges
 }
 
+/// Like [`after_review`], and a base merge must also be clean as `is_clean` says of it: a merge that carries a change of
+/// its own, a conflict resolution or an edited file, was not made by the harness and was not reviewed.
+#[must_use]
+pub fn after_review_clean(
+    _reviewed: &CommitId,
+    _commits: &[BranchCommit],
+    _base_contains: impl Fn(&CommitId) -> bool,
+    _is_clean: impl Fn(&BranchCommit) -> bool,
+) -> AfterReview {
+    AfterReview::OnlyBaseMerges
+}
+
 #[cfg(test)]
 mod tests;

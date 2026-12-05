@@ -89,3 +89,34 @@ fn a_holder_commit_before_a_base_merge_is_reported_first() {
         AfterReview::Foreign { commit: commit('4') }
     );
 }
+
+#[test]
+fn a_base_merge_that_carries_a_change_of_its_own_is_foreign() {
+    let commits = [with_parents('2', &['1', '5']), with_parents('3', &['2', '6'])];
+    let clean = |merge: &BranchCommit| merge.commit != commit('3');
+
+    assert_eq!(
+        after_review_clean(&commit('1'), &commits, base_contains, clean),
+        AfterReview::Foreign { commit: commit('3') }
+    );
+}
+
+#[test]
+fn clean_base_merges_are_accepted_by_the_clean_check() {
+    let commits = [with_parents('2', &['1', '5']), with_parents('3', &['2', '6'])];
+
+    assert_eq!(
+        after_review_clean(&commit('1'), &commits, base_contains, |_| true),
+        AfterReview::OnlyBaseMerges
+    );
+}
+
+#[test]
+fn a_plain_commit_is_foreign_before_the_clean_check_is_asked() {
+    let commits = [with_parents('2', &['1'])];
+
+    assert_eq!(
+        after_review_clean(&commit('1'), &commits, base_contains, |_| unreachable!("a plain commit is not a merge")),
+        AfterReview::Foreign { commit: commit('2') }
+    );
+}
