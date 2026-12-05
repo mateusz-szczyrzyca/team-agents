@@ -1,0 +1,181 @@
+//! A merge in the run of a team that publishes every item from its own branch: the `commit-msg` hook of the run's
+//! directory refuses a merge that brings in a commit no part of `origin/<base>` may have, leaves the merge in
+//! progress with the refusal in front of the agent, and leaves the refusal in the run's directory, where the daemon
+//! reads it for the log event of the run's end.
+
+#[cfg(test)]
+mod guard_merge_process {
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+    use std::str::FromStr;
+
+    use agent_core::config::{AbsolutePath, PublicationMode};
+    use agent_runtime::commit_guard::hooks::install_hooks;
+    use agent_runtime::git::{CommitIdentity, Git};
+
+    /// The name of the task whose worktree the merges happen in.
+    const TASK: &str = "task-20261121-190924-k3x9";
+
+    /// The name of the run whose directory the refusal is left in.
+    const RUN: &str = "run-20261112-100001-r1r1";
+
+    /// The stderr git printed, as text.
+    fn stderr(output: &Output) -> String {
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    }
+
+    /// Runs `git` in `dir` under the home `home` with the hooks `hooks`; `publication` is the value given to
+    /// `AGENT_PUBLICATION`, and no variable is set for `None` — the guard then judges a merge as it judges today.
+    fn git_in(dir: &Path, home: &Path, hooks: Option<&Path>, publication: Option<&str>, args: &[&str]) -> Output {
+        let mut command = Command::new("git");
+        command.args(["-c", "commit.gpgsign=false"]);
+        if let Some(hooks) = hooks {
+            command.arg("-c").arg(format!("core.hooksPath={}", hooks.display()));
+        }
+        command
+            .args(args)
+            .current_dir(dir)
+            .env("AGENTS_HOME", home)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Fixture Author")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.com")
+            .env("GIT_COMMITTER_NAME", "Fixture Author")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.com");
+        if let Some(mode) = publication {
+            command.env(PublicationMode::ENVIRONMENT_VARIABLE, mode);
+        }
+        command.output().unwrap()
+    }
+
+    /// A home with a repository `example`, the worktree of a task of it on its own branch, and the hooks of one run of
+    /// it in that run's directory: the setup of a per-item team's run, without the daemon.
+    struct Scenario {
+        _tmp: tempfile::TempDir,
+        home: PathBuf,
+        worktree: PathBuf,
+        hooks: PathBuf,
+        run_dir: PathBuf,
+    }
+
+    impl Scenario {
+        async fn new() -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            let home = root.join("home");
+            std::fs::create_dir(&home).unwrap();
+            let config = "[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n\
+                 [repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n\
+                 [repos.example.checks]\ntest_paths = [\"tests/\"]\n";
+            std::fs::write(home.join("agents.toml"), config).unwrap();
+            std::os::unix::fs::symlink(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
+                home.join("prompts"),
+            )
+            .unwrap();
+            let repo = root.join("example");
+            std::fs::create_dir(&repo).unwrap();
+            let run = |dir: &Path, args: &[&str]| {
+                let output = git_in(dir, &home, None, None, args);
+                assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+            };
+            run(&repo, &["init", "-q", "-b", "main"]);
+            std::fs::write(repo.join("README.md"), "readme\n").unwrap();
+            run(&repo, &["add", "-A"]);
+            run(&repo, &["commit", "-q", "-m", "Start"]);
+            run(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            // The branch of the other item: one commit that is no part of `origin/main`.
+            run(&repo, &["checkout", "-q", "-b", "other"]);
+            std::fs::write(repo.join("other.txt"), "another item\n").unwrap();
+            run(&repo, &["add", "-A"]);
+            run(&repo, &["commit", "-q", "-m", "The work of the other item"]);
+            run(&repo, &["checkout", "-q", "main"]);
+            let worktree = home.join("worktrees/example").join(TASK);
+            std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+            run(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    "feature",
+                    worktree.to_str().unwrap(),
+                    "main",
+                ],
+            );
+            let git = Git::new(
+                AbsolutePath::from_str(worktree.to_str().unwrap()).unwrap(),
+                CommitIdentity::new("t".to_owned(), "t@example.com".to_owned(), None),
+            );
+            let run_dir = home.join("tasks").join(TASK).join("runs").join(RUN);
+            let hooks = install_hooks(&git, &run_dir.join("hooks"), Path::new(env!("CARGO_BIN_EXE_agent")))
+                .await
+                .unwrap();
+            Self {
+                _tmp: tmp,
+                home,
+                worktree,
+                hooks,
+                run_dir,
+            }
+        }
+
+        /// The git of the run: its hooks, and the publication mode of a team that gives every item its own branch.
+        fn per_item(&self, args: &[&str]) -> Output {
+            git_in(
+                &self.worktree,
+                &self.home,
+                Some(&self.hooks),
+                Some(PublicationMode::PER_ITEM_VALUE),
+                args,
+            )
+        }
+
+        /// Whether the worktree still has a merge in progress.
+        fn merging(&self) -> bool {
+            let output = self.per_item(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+            output.status.success()
+        }
+
+        /// The commit the merge in progress brings in.
+        fn merged(&self) -> String {
+            let output = self.per_item(&["rev-parse", "MERGE_HEAD"]);
+            assert!(output.status.success(), "{}", stderr(&output));
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        }
+    }
+
+    // R5: with the variable, `git merge other-branch` is refused and the tree is left in the merge state; the refusal
+    // carries the merged commit into the run's directory for the daemon's `commit_refused_foreign_merge` event.
+    #[tokio::test]
+    async fn a_refused_foreign_merge_is_noted_in_the_run_directory() {
+        let scenario = Scenario::new().await;
+        // A commit of its own: without one `git merge` only fast-forwards, and no commit is judged.
+        std::fs::write(scenario.worktree.join("feature.txt"), "mine\n").unwrap();
+        let staged = scenario.per_item(&["add", "-A"]);
+        assert!(staged.status.success(), "{}", stderr(&staged));
+        let made = scenario.per_item(&["commit", "-q", "-m", "Add my feature"]);
+        assert!(made.status.success(), "{}", stderr(&made));
+
+        let output = scenario.per_item(&["merge", "-q", "other"]);
+
+        assert!(
+            !output.status.success(),
+            "the foreign merge must be refused: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("Another item's work is published in its own pull request"),
+            "the refusal must tell why: {}",
+            stderr(&output)
+        );
+        assert!(
+            scenario.merging(),
+            "the tree stays in the merge state, where the agent can abort it"
+        );
+        let note = std::fs::read_to_string(scenario.run_dir.join("commit-refused-foreign-merge"))
+            .expect("the refusal must be left in the run directory");
+        assert_eq!(note, format!("{} main\n", scenario.merged()));
+    }
+}
