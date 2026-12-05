@@ -1614,6 +1614,12 @@ is closed with how long it took (`took 3h 01m`). A round that goes on also says 
 The draft is told from the history (`history.db`), the rest from the daemon. When the history cannot be read — it is
 turned off, or its file is missing — such a round says `only local or PR draft`, and a last line says why.
 
+An open round's line names what it waits for only while the team listing agrees on the round's tasks: the daemon's round
+reply carries the status of each task of the round when it was made, and a round whose task the listing shows as still
+running keeps no wait line, so a round is not told to wait at its provider while its task still runs. The statuses are
+absent from an older daemon's reply, which keeps the previous behaviour; an older client refuses the field, which matters
+only across an upgrade, since the CLI and the daemon are the same binary.
+
 ### Questions
 
 A run that ends with questions leaves `questions-<n>.md` in the task's directory and a notification file; with
