@@ -689,7 +689,9 @@ impl Owner {
         };
         let name: AgentName = member.agent().name().parse()?;
         let roster = team.crew().roster();
-        if roster.first().is_some_and(|(_, lead)| lead.task() == member.task()) {
+        if team.publication() == agent_core::config::PublicationMode::PerItem
+            || roster.first().is_some_and(|(_, lead)| lead.task() == member.task())
+        {
             return Ok(Some((name, pr.branch.clone())));
         }
         let suffix = team
