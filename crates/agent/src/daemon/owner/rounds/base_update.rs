@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use agent_core::decide::foreign_commits::{AfterReview, BranchCommit, after_review};
 use agent_core::ids::{BranchName, ItemId, TeamId};
 use agent_core::log::LogEvent;
-use agent_core::state::{CommitId, GateResult, ItemMut, PullRequest, Timestamp};
+use agent_core::state::{CommitId, GateOutcome, GateResult, ItemMut, PullRequest, Timestamp};
 use agent_runtime::git::{MergeOutcome, Revision};
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
@@ -333,10 +333,13 @@ impl Owner {
                     "the gate did not pass on the approved pull request after its base merge: its items are sent back"
                 );
                 match record {
-                    Some(record) if record.result.head == tip => Ok(BaseStep::GateFailed {
-                        base,
-                        gate: record.result,
-                    }),
+                    // A gate that passed on a tree that was not clean is no failure to send back: the human decides.
+                    Some(record) if record.result.head == tip && record.result.outcome != GateOutcome::Passed => {
+                        Ok(BaseStep::GateFailed {
+                            base,
+                            gate: record.result,
+                        })
+                    }
                     _ => Ok(BaseStep::Conflict {
                         step: ConflictStep::AskHuman,
                         head: tip,
