@@ -618,6 +618,28 @@ enum AmbientConfig {
     Dropped,
 }
 
+/// The metadata of a commit needed to recreate it with [`Git::commit_tree_with_metadata`]:
+/// the tree, the message and the author and committer identity with their Unix timestamps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitMetadata {
+    /// The tree hash of the commit.
+    pub tree: CommitId,
+    /// The author's name.
+    pub author_name: String,
+    /// The author's e-mail.
+    pub author_email: String,
+    /// The author's Unix timestamp, as git prints it.
+    pub author_time: String,
+    /// The committer's name.
+    pub committer_name: String,
+    /// The committer's e-mail.
+    pub committer_email: String,
+    /// The committer's Unix timestamp, as git prints it.
+    pub committer_time: String,
+    /// The full commit message.
+    pub message: String,
+}
+
 impl Git {
     /// Git in `dir`, committing as `identity`.
     #[must_use]
@@ -1808,6 +1830,109 @@ impl Git {
         } else {
             Err(failed(operation, &captured))
         }
+    }
+
+    /// Runs git with `args` and `extra_env` set on the command, overriding the defaults set by
+    /// [`Git::command`]; the span and the history call are the same as for [`Git::run`].
+    async fn run_with_extra_env(
+        &self,
+        operation: GitOperation,
+        reach: Reach,
+        args: &[&OsStr],
+        extra_env: &[(&str, &str)],
+    ) -> Result<Captured, GitError> {
+        let span = git_span(operation);
+        async move {
+            let timeout = match reach {
+                Reach::Local => self.limits.local_timeout,
+                Reach::Network => self.limits.network_timeout,
+            };
+            let limits = CaptureLimits {
+                timeout: self.deadline.map_or(timeout, |deadline| {
+                    timeout.min(deadline.saturating_duration_since(tokio::time::Instant::now()))
+                }),
+                max_bytes: self.limits.max_output_bytes,
+            };
+            let mut process = self.command(args);
+            for (name, value) in extra_env {
+                process.env(*name, *value);
+            }
+            let attempt = crate::history::calls::Attempt::new(
+                crate::history::calls::Tool::Git,
+                operation.to_string(),
+                &process,
+            );
+            let started = std::time::Instant::now();
+            let mut partial = PartialOutput::default();
+            let captured = capture_feeding(process, limits, None, self.deadline, &mut partial).await;
+            let duration = started.elapsed();
+            crate::history::calls::record(attempt, duration, &captured, &partial);
+            match captured {
+                Ok(captured) => {
+                    let code = match captured.exit {
+                        ExitReport::Exited { code } => Some(code),
+                        ExitReport::Signaled { .. } => None,
+                    };
+                    let outcome = if captured.exit.succeeded() { "ok" } else { "failed" };
+                    crate::history::log_outside_call("git", &operation.to_string(), duration, code, outcome);
+                    Ok(captured)
+                }
+                Err(source) => {
+                    crate::history::log_outside_call("git", &operation.to_string(), duration, None, "error");
+                    Err(GitError::Run { operation, source })
+                }
+            }
+        }
+        .instrument(span)
+        .await
+    }
+
+    /// The tree hash of `commit`.
+    ///
+    /// # Errors
+    /// [`GitError::UnknownRevision`] when `commit` names nothing; [`GitError::Run`], [`GitError::Failed`],
+    /// [`GitError::OutputTooLong`], [`GitError::NotUtf8`] and [`GitError::Unexpected`].
+    pub async fn tree_hash(&self, _commit: &CommitId) -> Result<CommitId, GitError> {
+        // RED: stub returns the commit itself, not its tree.
+        Ok(_commit.clone())
+    }
+
+    /// The metadata of `commit` needed to recreate it with [`Git::commit_tree_with_metadata`].
+    ///
+    /// # Errors
+    /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`], [`GitError::NotUtf8`],
+    /// [`GitError::Unexpected`], [`GitError::NotACommit`] and [`GitError::UnknownRevision`].
+    pub async fn read_commit_metadata(&self, _commit: &CommitId) -> Result<CommitMetadata, GitError> {
+        // RED: stub returns empty metadata.
+        Ok(CommitMetadata {
+            tree: "0000000000000000000000000000000000000000".parse().unwrap_or_else(|_| unreachable!()),
+            author_name: String::new(),
+            author_email: String::new(),
+            author_time: String::new(),
+            committer_name: String::new(),
+            committer_email: String::new(),
+            committer_time: String::new(),
+            message: String::new(),
+        })
+    }
+
+    /// Creates a commit from `tree` as a child of `parent`, with the author and committer taken from
+    /// `metadata`. Uses `git commit-tree` which writes the commit object and prints its hash to stdout.
+    ///
+    /// The harness's own identity (in [`Git::command`]) is overridden: the new commit keeps the original
+    /// author, committer and dates.
+    ///
+    /// # Errors
+    /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`], [`GitError::NotUtf8`],
+    /// [`GitError::Unexpected`] and [`GitError::NotACommit`].
+    pub async fn commit_tree_with_metadata(
+        &self,
+        _tree: &CommitId,
+        parent: &CommitId,
+        _metadata: &CommitMetadata,
+    ) -> Result<CommitId, GitError> {
+        // RED: stub returns the parent as the new commit — it should be a different commit.
+        Ok(parent.clone())
     }
 }
 
@@ -3539,5 +3664,108 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    // ---- tree_hash, read_commit_metadata, commit_tree_with_metadata ---------------------------------------
+
+    /// Returns a [`CommitMetadata`] with placeholder values that makes tests fail noisily.
+    fn empty_metadata() -> CommitMetadata {
+        CommitMetadata {
+            tree: "0000000000000000000000000000000000000000".parse().unwrap(),
+            author_name: String::new(),
+            author_email: String::new(),
+            author_time: String::new(),
+            committer_name: String::new(),
+            committer_email: String::new(),
+            committer_time: String::new(),
+            message: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn tree_hash_returns_the_tree_of_a_commit() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let head = fixture.head();
+
+        let tree = git.tree_hash(&head).await.unwrap();
+        assert_ne!(tree, head, "the tree hash must differ from the commit id itself");
+    }
+
+    #[tokio::test]
+    async fn tree_hash_returns_unknown_revision_for_bogus_commit() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let bogus: CommitId = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef".parse().unwrap();
+
+        let result = git.tree_hash(&bogus).await;
+        assert!(
+            matches!(&result, Err(GitError::UnknownRevision { revision }) if *revision == bogus.to_string()),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_commit_metadata_reads_author_and_committer() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let head = fixture.head();
+
+        let meta = git.read_commit_metadata(&head).await.unwrap();
+        // RED: stub returns empty metadata — the real commit has an author and a message.
+        assert!(!meta.author_name.is_empty(), "RED: stub returns empty author");
+        assert_eq!(meta.message, "First", "RED: stub returns empty message");
+        assert!(meta.tree != head, "tree should differ from the commit itself");
+    }
+
+    #[tokio::test]
+    async fn commit_tree_with_metadata_creates_a_new_commit_and_preserves_metadata() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let head = fixture.head();
+        let meta = git.read_commit_metadata(&head).await.unwrap();
+
+        // Recreate the commit with a different message on top of the same head.
+        let new_meta = CommitMetadata {
+            message: "Recreated with commit-tree".to_owned(),
+            ..meta.clone()
+        };
+        let new_commit = git
+            .commit_tree_with_metadata(&meta.tree, &head, &new_meta)
+            .await
+            .unwrap();
+
+        // The new commit must be different from the parent.
+        assert_ne!(new_commit, head, "commit_tree must create a new commit");
+
+        // The new commit should have the expected tree and message.
+        let new_meta = git.read_commit_metadata(&new_commit).await.unwrap();
+        assert_eq!(new_meta.tree, meta.tree, "tree should be the same");
+        assert_eq!(new_meta.message, "Recreated with commit-tree");
+        // Author and committer should be preserved from the original.
+        assert_eq!(new_meta.author_name, meta.author_name);
+        assert_eq!(new_meta.author_email, meta.author_email);
+        assert_eq!(new_meta.committer_name, meta.committer_name);
+        assert_eq!(new_meta.committer_email, meta.committer_email);
+    }
+
+    #[tokio::test]
+    async fn commit_tree_with_metadata_preserves_dates() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let head = fixture.head();
+        let meta = git.read_commit_metadata(&head).await.unwrap();
+
+        let recreated = git
+            .commit_tree_with_metadata(&meta.tree, &head, &meta)
+            .await
+            .unwrap();
+        // The recreated commit must be different from the original.
+        assert_ne!(recreated, head, "recreated commit must differ from original");
+
+        let recreated_meta = git.read_commit_metadata(&recreated).await.unwrap();
+        assert_eq!(recreated_meta.author_time, meta.author_time, "author date preserved");
+        assert_eq!(recreated_meta.committer_time, meta.committer_time, "committer date preserved");
+        assert!(!recreated_meta.author_time.is_empty(), "author time must not be empty");
     }
 }
