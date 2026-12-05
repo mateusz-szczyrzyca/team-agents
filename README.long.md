@@ -1873,7 +1873,10 @@ works only on its item's branch, merges only `origin/<base>` into it, runs `agen
 per-item branch, the harness checks it against `origin/<base>` and every other active item branch on the same
 repository: if the branch carries commits from another item or merges anything other than `origin/<base>`, nothing is
 pushed, `publish_foreign_commits` is logged, and the holder is sent back to remove those commits (and held for the human
-after three refusals in a row, like the gate). The coordinator is
+after three refusals in a row, like the gate). The same check runs before a fix is pushed onto an open pull request. A
+shared commit is counted against the branch that took it: an item whose pull request is open keeps what it carries, an
+item still in work keeps the commits that another item's branch was built on, and of two items in work at the same
+commit the first one published keeps it and the other is sent back. The coordinator is
 not told again when a member's item merges, and no branch is sent back as not joined. The roles, the team's items, the
 context, the assignment, the lead's briefing and the notices of a finished member have texts of their own in this
 mode (`*-per-item.md`); a team in the integration mode gets the old texts unchanged.
