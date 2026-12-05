@@ -98,7 +98,7 @@ impl Owner {
             (number, (found.member.agent().name().to_owned(), held))
         };
         let path = self.parts.store.home().questions_file(task, number);
-        if let Err(error) = self.put_last_step_question(task, &values, trouble, number).await {
+        if let Err(error) = self.put_last_step_question(task, &values, trouble, number, now).await {
             // The human is told the task failed, as before the question existed: a task asked nothing is not held.
             tracing::warn!(
                 event = LogEvent::QuestionsFileInvalid.as_str(),
@@ -161,6 +161,7 @@ impl Owner {
         values: &(String, String),
         trouble: Trouble,
         number: NonZeroU32,
+        now: Timestamp,
     ) -> Result<(), LastStepQuestionError> {
         let (agent, held) = values;
         let values = Variables::new()
@@ -180,6 +181,7 @@ impl Owner {
         }
         super::question_files::set_aside_stray(self.parts.store.home(), task, number, &text).await?;
         replace_text_file(&path, &text, QUESTIONS_MODE).await?;
+        super::question_files::keep_as_asked(self.parts.store.home(), task, number, &text, now, QUESTIONS_MODE).await?;
         Ok(())
     }
 

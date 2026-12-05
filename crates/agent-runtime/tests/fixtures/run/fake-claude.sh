@@ -83,6 +83,8 @@
 #                         second.txt and ends like `done`
 #   dirty-late            holds until .fake-more exists, then writes dirty.txt of 400 lines, holds until .fake-continue
 #                         exists and ends like `done`
+#   answer-other-questions-held  waits for .fake-continue, streams a Write for every unanswered questions-<digits>.md
+#                         of another task under AGENTS_HOME, waits for .fake-write, answers it `a` + **ANSWERED**, and sleeps
 #
 # Every run records its arguments, one a line, in `.fake-args`.
 set -eu
@@ -732,6 +734,30 @@ case $scenario in
     write_400_lines dirty.txt
     hold_until .fake-continue
     result false 'Finished the item.\nSTATUS: DONE'
+    ;;
+  # Waits for .fake-continue, streams a Write tool_use for other tasks' open questions files, waits for .fake-write, answers them `a` + **ANSWERED**, and sleeps.
+  answer-other-questions-held)
+    init
+    hold_until .fake-continue
+    own_task=$(basename "$PWD")
+    targets=()
+    for qfile in "$AGENTS_HOME"/tasks/*/questions-[0-9]*.md; do
+      [[ -f $qfile ]] || continue
+      qbase=$(basename "$qfile")
+      [[ $qbase =~ ^questions-[0-9]+\.md$ ]] || continue
+      qdir=$(dirname "$qfile")
+      [[ $qdir == "$AGENTS_HOME/tasks/$own_task" ]] && continue
+      if ! grep -Fxq '**ANSWERED**' "$qfile"; then
+        targets+=("$qfile")
+        printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"w1","name":"Write","input":{"file_path":"%s"}}]},"session_id":"%s"}\n' "$qfile" "$session"
+      fi
+    done
+    hold_until .fake-write
+    for qfile in "${targets[@]}"; do
+      sed -i 's/^\*\*Verdict:\*\*.*$/**Verdict:** a/' "$qfile"
+      printf '\n**ANSWERED**\n' >> "$qfile"
+    done
+    result false 'Answered the other questions.\nSTATUS: SLEEPING'
     ;;
   *) echo "unknown scenario: $scenario" >&2; exit 64 ;;
 esac

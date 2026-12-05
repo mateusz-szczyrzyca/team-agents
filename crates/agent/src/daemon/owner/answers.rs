@@ -355,8 +355,11 @@ impl Owner {
                 Ok(Judged::Settled)
             }
             Judgement::Answered => {
-                // A checks file that a run of the team wrote is not answered by the human, whatever it says.
-                if loaded.file.is_checks() {
+                // A harness question file that a run of the team wrote is not answered by the human, whatever it says.
+                if self
+                    .needs_self_answer_check(&saved.task, open.number, &loaded.file)
+                    .await
+                {
                     match self.judge_saved_checks(&saved.task, &open, loaded.mode, window).await {
                         SaveJudged::Human => {}
                         SaveJudged::Refused => return Ok(Judged::Settled),
@@ -381,6 +384,33 @@ impl Owner {
                 }
                 self.tell_about_save(&saved.task, &open, &SaveProblem::Incomplete(text));
                 Ok(Judged::Settled)
+            }
+        }
+    }
+
+    /// Whether a saved questions file belongs to the harness and must pass the self-answer check before adoption.
+    async fn needs_self_answer_check(
+        &self,
+        task: &TaskId,
+        number: std::num::NonZeroU32,
+        file: &agent_core::questions::QuestionsFile,
+    ) -> bool {
+        if file.is_checks() {
+            return true;
+        }
+        let asked = self.parts.store.home().questions_asked_file(task, number);
+        match tokio::fs::try_exists(&asked).await {
+            Ok(exists) => exists,
+            Err(error) => {
+                // Probing the asked copy failed: judge on the safe side rather than adopting an unchecked save.
+                tracing::warn!(
+                    event = LogEvent::QuestionsFileInvalid.as_str(),
+                    task = %task,
+                    path = %asked.display(),
+                    error = %error,
+                    "cannot check whether the questions file has an asked copy; running the self-answer check"
+                );
+                true
             }
         }
     }

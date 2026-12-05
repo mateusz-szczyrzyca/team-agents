@@ -676,8 +676,9 @@ impl Owner {
             let number = next_number(found.member).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
             (number, found.member.plan().map_or(0, PlanKeeping::sent_back))
         };
+        let now = Timestamp::now(&self.parts.clock)?;
         let path = self.parts.store.home().questions_file(task, number);
-        if let Err(error) = self.put_plan_question(task, located, reason, count, number).await {
+        if let Err(error) = self.put_plan_question(task, located, reason, count, number, now).await {
             // The human is not asked, and the run's end is the done it reported: losing the run would be worse.
             tracing::warn!(
                 event = LogEvent::QuestionsFileInvalid.as_str(),
@@ -700,6 +701,7 @@ impl Owner {
         reason: &PlanReason,
         count: u32,
         number: NonZeroU32,
+        now: Timestamp,
     ) -> Result<(), PlanQuestionError> {
         let told = correction(&self.parts.texts, reason)?;
         let values = Variables::new()
@@ -719,6 +721,7 @@ impl Owner {
         }
         super::question_files::set_aside_stray(self.parts.store.home(), task, number, &text).await?;
         replace_text_file(&path, &text, QUESTIONS_MODE).await?;
+        super::question_files::keep_as_asked(self.parts.store.home(), task, number, &text, now, QUESTIONS_MODE).await?;
         Ok(())
     }
 

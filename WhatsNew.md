@@ -13,6 +13,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Bug fixes
 - [agent] Answering a) to the question about a plan now counts the run as done at once, as the question says: no new run is started, and the lead is told.
+- [agent] An answer that a run of the team writes into any question the harness asked you (plan, tiers, split, last step, publication) is refused and the file put back, as for the checks.
 
 ## agent 0.235.0 · agent-runtime 0.177.0 — 05.12.2026 — PR #602
 
