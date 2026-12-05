@@ -1614,7 +1614,10 @@ down is found when it starts). Only `**ANSWERED**` with both pairs of stars is t
 word without them (`ANSWERED`, `*ANSWERED*`) stays unanswered, and the daemon sends a notification that names the file and
 the right form, once for each saved version. Answers saved in the file while the run that asked is still going — the file is there from the
 moment the agent wrote it — are taken up when that run ends with its questions; `agent answer` refuses a task that is still
-running and says so. A task that waits for answers is not stopped, paused or resumed: answer it first. Every
+running and says so. A run that ends `DONE` or `SLEEPING` while the questions file it was told to use is open, and was
+written or changed during that run, is taken as `QUESTIONS` (a stale open file left from before the run is not asked
+and stays untouched). Likewise, a lead woken to put the checks question has it put to you when that run ends `DONE` or
+`SLEEPING`, so any answers saved during the run are adopted too. A task that waits for answers is not stopped, paused or resumed: answer it first. Every
 control is written to the activity log of each task it reached, with who did it, and `agent status` shows the new status.
 
 Only the human answers the questions of the checks before a review. When the answers of such a file are found marked

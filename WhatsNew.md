@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.234.0 — 05.12.2026 — PR #601
+
+### Bug fixes
+- [agent] A run that writes its questions file but ends with DONE or SLEEPING now has its questions put to you instead of losing them, and a lead that does not put the checks question when woken for it has it put to you at the end of that run, without being woken twice more.
+
 ## agent 0.233.0 · agent-core 0.216.0 · agent-runtime 0.176.0 — 05.12.2026 — PR #598
 
 ### Enhancements
