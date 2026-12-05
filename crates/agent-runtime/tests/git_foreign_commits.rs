@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 mod git_foreign_commits {
+    use std::fmt::Write as _;
     use std::io::Write as _;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
@@ -221,7 +222,7 @@ mod git_foreign_commits {
                 subject: "Y base work".to_owned(),
             }]
         );
-        assert!(foreign.merges.is_empty());
+        assert_eq!(foreign.merges, []);
     }
 
     #[tokio::test]
@@ -233,18 +234,20 @@ mod git_foreign_commits {
         let mut script = String::new();
         for i in 1..=502_u32 {
             script.push_str("commit refs/heads/item-huge\n");
-            script.push_str(&format!(
-                "committer Fixture <fixture@example.com> {} +0000\n",
+            writeln!(
+                script,
+                "committer Fixture <fixture@example.com> {} +0000",
                 1_700_000_000 + i
-            ));
+            )
+            .unwrap();
             let msg = format!("commit {i}\n");
-            script.push_str(&format!("data {}\n{msg}", msg.len()));
+            write!(script, "data {}\n{msg}", msg.len()).unwrap();
             if i == 1 {
-                script.push_str(&format!("from {base_oid}\n"));
+                writeln!(script, "from {base_oid}").unwrap();
             }
             script.push_str("M 100644 inline count.txt\n");
             let body = format!("{i}\n");
-            script.push_str(&format!("data {}\n{body}", body.len()));
+            write!(script, "data {}\n{body}", body.len()).unwrap();
         }
         let mut child = Command::new("git")
             .args(["fast-import", "--quiet"])
