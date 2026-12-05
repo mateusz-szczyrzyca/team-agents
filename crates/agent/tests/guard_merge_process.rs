@@ -53,6 +53,7 @@ mod guard_merge_process {
     struct Scenario {
         _tmp: tempfile::TempDir,
         home: PathBuf,
+        repo: PathBuf,
         worktree: PathBuf,
         hooks: PathBuf,
         run_dir: PathBuf,
@@ -115,6 +116,7 @@ mod guard_merge_process {
             Self {
                 _tmp: tmp,
                 home,
+                repo,
                 worktree,
                 hooks,
                 run_dir,
@@ -130,6 +132,17 @@ mod guard_merge_process {
                 Some(PublicationMode::PER_ITEM_VALUE),
                 args,
             )
+        }
+
+        /// The git of the worktree with the hooks of the run but no publication mode told: an integration run, or a run
+        /// of a daemon that knows no team that gives each item its own branch.
+        fn without_mode(&self, args: &[&str]) -> Output {
+            git_in(&self.worktree, &self.home, Some(&self.hooks), None, args)
+        }
+
+        /// The git of the repository itself, without the hooks or the environment of a run.
+        fn in_repo(&self, args: &[&str]) -> Output {
+            git_in(&self.repo, &self.home, None, None, args)
         }
 
         /// Whether the worktree still has a merge in progress.
@@ -177,5 +190,80 @@ mod guard_merge_process {
         let note = std::fs::read_to_string(scenario.run_dir.join("commit-refused-foreign-merge"))
             .expect("the refusal must be left in the run directory");
         assert_eq!(note, format!("{} main\n", scenario.merged()));
+    }
+
+    // R5: with the variable, `git merge origin/main` is made: every commit it brings in is an ancestor of the base.
+    #[tokio::test]
+    async fn a_merge_of_origin_main_is_made_in_a_per_item_run() {
+        let scenario = Scenario::new().await;
+        // A commit of this item's branch, so that `origin/main` cannot fast-forward past it.
+        std::fs::write(scenario.worktree.join("feature.txt"), "mine\n").unwrap();
+        let staged = scenario.per_item(&["add", "-A"]);
+        assert!(staged.status.success(), "{}", stderr(&staged));
+        let made = scenario.per_item(&["commit", "-q", "-m", "Add my feature"]);
+        assert!(made.status.success(), "{}", stderr(&made));
+        // The base moves on, and the remote tip moves with it.
+        std::fs::write(scenario.repo.join("base.txt"), "from the base\n").unwrap();
+        let add_base = scenario.in_repo(&["add", "-A"]);
+        assert!(add_base.status.success(), "{}", stderr(&add_base));
+        let base = scenario.in_repo(&["commit", "-q", "-m", "The base moves on"]);
+        assert!(base.status.success(), "{}", stderr(&base));
+        let moved = scenario.in_repo(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert!(moved.status.success(), "{}", stderr(&moved));
+
+        let output = scenario.per_item(&["merge", "-q", "origin/main"]);
+
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(!scenario.merging(), "the merge must have been committed");
+        let parents = scenario.per_item(&["rev-list", "--parents", "-n", "1", "HEAD"]);
+        assert_eq!(
+            String::from_utf8(parents.stdout).unwrap().split_whitespace().count(),
+            3,
+            "the new head has two parents: the merge brought the base into the branch of the item"
+        );
+        assert!(
+            !scenario.run_dir.join("commit-refused-foreign-merge").exists(),
+            "a merge the guard allows leaves no refusal"
+        );
+    }
+
+    // R5: without the variable, both merges are made: a guard that is told no per-item mode judges a merge as it
+    // does today.
+    #[tokio::test]
+    async fn both_merges_are_made_without_the_publication_mode() {
+        let scenario = Scenario::new().await;
+        std::fs::write(scenario.worktree.join("feature.txt"), "mine\n").unwrap();
+        let staged = scenario.without_mode(&["add", "-A"]);
+        assert!(staged.status.success(), "{}", stderr(&staged));
+        let made = scenario.without_mode(&["commit", "-q", "-m", "Add my feature"]);
+        assert!(made.status.success(), "{}", stderr(&made));
+
+        let foreign = scenario.without_mode(&["merge", "-q", "other"]);
+        assert!(
+            foreign.status.success(),
+            "the foreign merge is made: {}",
+            stderr(&foreign)
+        );
+        assert!(!scenario.merging(), "the merge must have been committed");
+
+        // The base moves on, and its merge is made too.
+        std::fs::write(scenario.repo.join("base.txt"), "from the base\n").unwrap();
+        let add_base = scenario.in_repo(&["add", "-A"]);
+        assert!(add_base.status.success(), "{}", stderr(&add_base));
+        let base = scenario.in_repo(&["commit", "-q", "-m", "The base moves on"]);
+        assert!(base.status.success(), "{}", stderr(&base));
+        let moved = scenario.in_repo(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert!(moved.status.success(), "{}", stderr(&moved));
+
+        let output = scenario.without_mode(&["merge", "-q", "origin/main"]);
+        assert!(
+            output.status.success(),
+            "the merge of the base is made: {}",
+            stderr(&output)
+        );
+        assert!(
+            !scenario.run_dir.join("commit-refused-foreign-merge").exists(),
+            "no merge was refused, so nothing is noted"
+        );
     }
 }
