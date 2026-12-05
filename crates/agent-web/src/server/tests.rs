@@ -225,6 +225,58 @@ async fn the_server_ends_and_stops_the_sampler_when_the_shutdown_signal_comes() 
     assert!(matches!(result, Ok(())));
 }
 
+#[tokio::test]
+async fn serve_listening_answers_on_the_listener_it_is_given_and_not_on_the_configured_address() {
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::store::Home;
+
+    use crate::answers::ANSWER_TIMEOUT;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root: AbsolutePath = directory.path().to_str().unwrap().parse().unwrap();
+    // The configured address is another free port; the listener given to the server is a third one.
+    let configured = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let configured_address = configured.local_addr().unwrap();
+    drop(configured);
+    std::fs::write(
+        directory.path().join("agents.toml"),
+        format!("[web]\nlisten = \"{configured_address}\"\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        directory.path().join("state.json"),
+        agent_core::state::State::new().to_json().unwrap(),
+    )
+    .unwrap();
+    let home = Home::new(&root);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let settings = agent_runtime::settings::Settings::load(&home).await.unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        serve_listening(
+            &home,
+            settings,
+            listener,
+            async move {
+                stopped.await.unwrap();
+            },
+            SHUTDOWN_GRACE,
+            ANSWER_TIMEOUT,
+        )
+        .await
+    });
+    assert!(wait_until_listening(address).await);
+
+    let response = reqwest::get(format!("http://{address}/")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    stop.send(()).unwrap();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+    let result = ended.expect("the server must end after the shutdown signal").unwrap();
+    assert!(matches!(result, Ok(())));
+}
+
 /// Polls until a TCP connection to `address` is accepted; answers whether it was within five seconds.
 async fn wait_until_listening(address: std::net::SocketAddr) -> bool {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -676,6 +728,12 @@ struct ServedAuth {
 }
 
 impl ServedAuth {
+    /// The server of [`Self::start`] whose answers to the daemon are given `answer_timeout` each.
+    async fn start_answering_within(allowed: &[&str], answer_timeout: std::time::Duration) -> Self {
+        let _ = answer_timeout;
+        Self::start(allowed).await
+    }
+
     async fn start(allowed: &[&str]) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().to_str().unwrap().parse().unwrap();
@@ -1390,6 +1448,29 @@ async fn answer_to_a_daemon_that_never_replies_times_out_with_the_cli_fallback()
     )
     .await
     .expect("the dashboard answers before 60 s");
+    server.finish().await;
+    assert_eq!(
+        answered,
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("the daemon is not running; answer with agent answer {ANSWER_TASK}")
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_answer_to_a_silent_daemon_is_given_up_at_the_dashboards_own_deadline() {
+    let server =
+        ServedAuth::start_answering_within(&["alice@example.com"], std::time::Duration::from_millis(300)).await;
+    answer_fixture(&server, ANSWER_SOURCE);
+    // The daemon's socket takes the connection into its backlog and never answers it.
+    let _silent = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        submit_answer(&server, &format!("/answer/{ANSWER_TASK}/1"), "q1=b"),
+    )
+    .await
+    .expect("the dashboard gives up on the silent daemon within 5 s");
     server.finish().await;
     assert_eq!(
         answered,
