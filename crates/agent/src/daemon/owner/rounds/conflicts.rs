@@ -59,7 +59,8 @@ enum Judgement {
 enum ConflictPassOrigin {
     /// A fresh merge conflict pass initiated during normal round execution.
     Fresh,
-    /// Recovered from an exhausted split round with valid gated work ready.
+    /// Recovered without a fresh refusal or an answer of the human: from an exhausted split round with valid gated work
+    /// ready, or from a lead that moved its branch past the approved head after the human was asked.
     Recovered,
 }
 
@@ -468,14 +469,18 @@ impl Owner {
                 Ok(None) => match self.recover_unasked_resolved_conflict(team).await {
                     Ok(Some(recovered)) => recovered,
                     Ok(None) => return self.wake_unasked_conflict_lead(team, look).await,
+                    Err(PublishError::Owner(error)) => return Err(*error),
                     Err(error) => {
+                        // Only a lead that ran since the question, with an approved head on record, reaches the git
+                        // reads: the human's answer to it would have made a pass above, so waking the lead has
+                        // nothing to do, and the next look reads the tip again.
                         tracing::warn!(
                             event = LogEvent::GitCallFailed.as_str(),
                             team = %team,
                             error = %error_chain(&error),
-                            "cannot read the lead's tip after an unasked conflict: falling through to wake the lead"
+                            "cannot read the lead's tip after an unasked conflict: tried again at the next look"
                         );
-                        return self.wake_unasked_conflict_lead(team, look).await;
+                        return Ok(());
                     }
                 },
                 Err(error) => {
@@ -803,9 +808,14 @@ impl Owner {
         Ok(())
     }
 
-    /// When a merge conflict asked the human and the lead later resolved it (merged the base, passed the gate,
-    /// ended DONE) without the human answering, returns the recovered pass so that the merge can be tried again.
-    async fn recover_unasked_resolved_conflict(&mut self, team: &TeamId) -> Result<Option<ConflictPass>, PublishError> {
+    /// When a merge conflict asked the human and, without an answer, the lead ran again and left its item's tip past the
+    /// approved head (a tip that differs from it and contains it), returns the recovered pass, so that the normal
+    /// pipeline judges and gates that tip and tries the merge again. `None` while the lead runs, waits for an open
+    /// question, has not run since the conflict or left no such tip, and for an item without a recorded approved head.
+    ///
+    /// # Errors
+    /// [`PublishError`] when the lead's task is lost or its tip cannot be read.
+    async fn recover_unasked_resolved_conflict(&self, team: &TeamId) -> Result<Option<ConflictPass>, PublishError> {
         let Some((pr, at, items)) = self.conflict_asking_human(team) else {
             return Ok(None);
         };
@@ -825,10 +835,6 @@ impl Owner {
         {
             return Ok(None);
         }
-        let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
-        let Some(tip) = git.branch_tip(&pr.branch).await? else {
-            return Ok(None);
-        };
         let approved_head = self
             .parts
             .state
@@ -838,10 +844,13 @@ impl Owner {
         let Some(approved_head) = approved_head else {
             return Ok(None);
         };
-        // Guard: the tip must differ from the approved head to avoid a loop.
+        let tip = self.item_tip(&lead, &pr.branch).await?.tip;
+        // A tip at the approved head is no resolution: recovering it would ask the human again, and the item would go
+        // round between asking and recovering.
         if tip == approved_head {
             return Ok(None);
         }
+        let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
         if !git
             .is_ancestor(&Revision::Commit(approved_head.clone()), &Revision::Commit(tip.clone()))
             .await?
