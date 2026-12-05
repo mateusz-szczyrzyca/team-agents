@@ -6,7 +6,7 @@ use agent_core::decide::foreign_commits::{AfterReview, BranchCommit, after_revie
 use agent_core::ids::{BranchName, ItemId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::state::{CommitId, GateOutcome, GateResult, ItemMut, PullRequest, Timestamp};
-use agent_runtime::git::{MergeOutcome, Revision};
+use agent_runtime::git::{CheckedTip, MergeOutcome, Revision};
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
 
@@ -66,7 +66,7 @@ impl Owner {
         if !self.approval_holds(team, publisher, pr, items).await? {
             return Ok(false);
         }
-        let step = match self.update_base(team, publisher, pr).await {
+        let step = match self.update_base(team, publisher, (pr, items)).await {
             Ok(step) => step,
             Err(error) => {
                 tracing::warn!(
@@ -246,7 +246,7 @@ impl Owner {
         &mut self,
         team: &TeamId,
         publisher: &Lead,
-        pr: &PullRequest,
+        (pr, items): (&PullRequest, &[ItemId]),
     ) -> Result<BaseStep, PublishError> {
         let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
         let base = self.base_branch(&publisher.repo)?;
@@ -265,6 +265,30 @@ impl Owner {
             .await?;
         let reviewed_here = git.reviewed_tip(&pr.branch).await?.as_ref() == Some(&tip);
         if !base_contained {
+            // The base merge adds only commits that are on the base, so the commits that could be foreign are the
+            // item's own: they are checked before the merge, which leaves nothing to undo when one is found.
+            let others = self.other_item_branches(team, &publisher.repo, items, &pr.branch);
+            let checked = CheckedTip {
+                tip: tip.clone(),
+                published: None,
+            };
+            let foreign = git
+                .foreign_commits_of(&Revision::RemoteBranch(base.clone()), &checked, &others)
+                .await?;
+            if !foreign.is_empty() {
+                tracing::warn!(
+                    event = LogEvent::PublishForeignCommits.as_str(),
+                    team = %team,
+                    pr = %pr.number,
+                    from_items = foreign.from_items.len(),
+                    merges = foreign.merges.len(),
+                    "the approved branch carries foreign commits or a non-base merge: the base is not merged into it"
+                );
+                return Ok(BaseStep::Conflict {
+                    step: ConflictStep::AskHuman,
+                    head: tip,
+                });
+            }
             let message = format!("Merge {base} into {} before the merge", pr.branch);
             match git.merge_remote_no_ff(&base, &message).await? {
                 MergeOutcome::Conflicted => {
@@ -276,7 +300,6 @@ impl Owner {
                 }
                 MergeOutcome::AlreadyUpToDate => {}
                 MergeOutcome::Merged { head } => {
-                    // FOREIGN-CHECK-PENDING: the foreign-commit check of part 3 is for the coordinator to integrate after part 3 lands.
                     git.push_commit(&pr.branch, &head).await?;
                     tracing::info!(
                         event = LogEvent::MergeBaseUpdated.as_str(),
