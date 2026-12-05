@@ -17,8 +17,8 @@ pub struct BeforeMerge {
     /// The head of the pull request branch: what the gate must have run on for the merge to be allowed.
     pub head: CommitId,
     /// The result of the gate that ran on [`head`](Self::head), when the daemon has one, or `None` when the branch was
-    /// never gated at this commit; a result recorded for another commit is passed as `None` as well, so the gate runs
-    /// again.
+    /// never gated; a result recorded for another commit does not count either, so the gate runs again. The daemon
+    /// passes `None` for it; the decision ignores it too, so a stale result can never be merged.
     pub gate: Option<GateResult>,
     /// The status of the task that holds the pull request.
     pub holder: TaskStatus,
@@ -45,10 +45,30 @@ pub enum MergeStep {
     GateFailed,
 }
 
-/// The next step for an approved per-item pull request.
+/// The next step for an approved per-item pull request, decided in this order.
+///
+/// The branch is brought up to date with the base first, one merge at a time: while the holder still works or its tree
+/// is not clean nothing is touched; a conflict that a previous merge of the base left takes the conflict path; and
+/// otherwise `origin/<base>` is merged into the branch. Once the branch holds the base, the head must be gated: no
+/// gate at [`BeforeMerge::head`] starts one, a failed gate sends the holder back, and only a gate that passed on the
+/// head is merged.
 #[must_use]
-pub fn before_merge(_facts: &BeforeMerge) -> MergeStep {
-    MergeStep::Merge
+pub fn before_merge(facts: &BeforeMerge) -> MergeStep {
+    if !facts.holds_base {
+        if facts.holder == TaskStatus::Running || !facts.tree_clean {
+            return MergeStep::WaitHolder;
+        }
+        if facts.base_merge_conflicted {
+            return MergeStep::Conflict;
+        }
+        return MergeStep::UpdateBase;
+    }
+    match &facts.gate {
+        None => MergeStep::StartGate,
+        Some(gate) if gate.head != facts.head => MergeStep::StartGate,
+        Some(gate) if gate.outcome == GateOutcome::Passed => MergeStep::Merge,
+        Some(_) => MergeStep::GateFailed,
+    }
 }
 
 #[cfg(test)]
