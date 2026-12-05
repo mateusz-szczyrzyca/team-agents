@@ -1636,7 +1636,12 @@ Only the human answers any question the harness asks (checks before a review, pl
 it after the harness asked, the answers are not taken: the task stays on the same questions, the file is put back as the
 harness asked it (from `questions-<n>.asked.md` in the task's directory; a non-checks question asked by an earlier version has no copy and is adopted as before, while an earlier-version checks file is left as it is and the notification says so), `questions_self_answered` is logged as a warning with the `run`, the `at` and
 the `evidence`, and you are told which run wrote them. Answer in the file again or with `agent answer`, which is never
-checked. Reading the file counts as touching it, since the daemon cannot tell a read from a write in a command; a history that
+checked. A shell command that only reads the file does not count: one whose commands naming the file are `grep`, `head`,
+`tail`, `wc`, `rg` without `--pre`, or `sed -n` with scripts that only print lines by number or pattern (`sed -n '1,20p'`,
+`sed -n '/Verdict/p'`), each piped only into such readers. Every other command naming the file counts as writing it, `cat`
+included, and so does a reader on a line with `>`, `tee`, `$(`, `<(` or a backquote, a `$` expansion in a reader, a `sed`
+script with any other command (such as `w` or `s`) or an option other than `-n`, `-E`, `-r`, `-s`, `-u`, `-z` and `-e`:
+the daemon cannot always tell a read from a write, and a wrong refusal only asks you again. A history that
 cannot be read refuses the save the same way, without a notification. The harness keeps the time of the ask in
 `questions-<n>.checked-since`, and `questions-<n>.run-judged` once the run that put the questions has been looked at, so
 that a daemon that went down in between still judges a save from the ask.

@@ -20,10 +20,12 @@ pub struct SelfAnswer {
 
 /// Returns the first recorded write of `file` at or after `since`, in input order.
 ///
-/// Reading the file is never a write event. A shell command whose segments (split on `;`, `&&`, `||`, `|`) name the file
-/// only as an argument of `grep`, `rg`, `head`, `tail`, `wc`, or `sed -n` without `-i`, on a line with no `>` and no
-/// `tee`, does not count. Any other command (including `cat`) or tool summary naming the full path or its last two
-/// components counts: a false refusal only asks the human again, whereas a missed write lets an agent through.
+/// Reading the file is never a write event. A shell command that names the file only in commands that read it does
+/// not count: `grep`, `rg` (without `--pre`), `head`, `tail`, `wc`, or `sed -n` whose scripts only print by line or
+/// pattern address, each piped only into such readers, on a line with no `>`, `tee`, `$(`, `<(` or backquote and with
+/// no `$` expansion in those commands. Any other command (including `cat`) or tool summary naming the
+/// full path or its last two components counts: a false refusal only asks the human again, whereas a missed write lets
+/// an agent through.
 #[must_use]
 pub fn written_by_a_run(steps: &[Step], file: &Path, since: Timestamp) -> Option<SelfAnswer> {
     let suffix = file
@@ -41,7 +43,8 @@ pub fn written_by_a_run(steps: &[Step], file: &Path, since: Timestamp) -> Option
                 // Command text is UTF-8, so a non-UTF-8 path cannot appear in it verbatim.
                 let full = file.to_str().filter(|path| !path.is_empty());
                 let tail = suffix.as_ref().and_then(|path| path.to_str());
-                (mentions_file(line, full, tail) && !is_read_only_command(line, full, tail)).then_some(line.as_str())
+                (mentions_file(line, full, tail) && !reader::reads_only(line, |text| mentions_file(text, full, tail)))
+                    .then_some(line.as_str())
             }
             ActivityEvent::ToolCall { summary: line, .. } => {
                 // Tool summary text is UTF-8, so a non-UTF-8 path cannot appear in it verbatim.
@@ -68,142 +71,7 @@ fn mentions_file(text: &str, full: Option<&str>, tail: Option<&str>) -> bool {
     full.is_some_and(|path| text.contains(path)) || tail.is_some_and(|path| text.contains(path))
 }
 
-/// The executable name of `token`, stripping any leading directory path.
-fn command_name(token: &str) -> &str {
-    token.rsplit_once('/').map_or(token, |(_, name)| name)
-}
-
-/// Whether `line` only names the questions file as an argument of a read-only command, with no `>`, `tee`, or command
-/// substitution.
-fn is_read_only_command(line: &str, full: Option<&str>, tail: Option<&str>) -> bool {
-    if line.contains('>') || line.contains("$(") || line.contains('`') {
-        return false;
-    }
-    let segments = split_segments(line);
-    if segments
-        .iter()
-        .any(|segment| segment.split_whitespace().any(|word| command_name(word) == "tee"))
-    {
-        return false;
-    }
-    segments
-        .iter()
-        .filter(|segment| mentions_file(segment, full, tail))
-        .all(|segment| is_read_only_segment(segment))
-}
-
-/// Whether `segment` is a read-only command (`grep`, `rg`, `head`, `tail`, `wc`, or `sed -n` without `-i`).
-fn is_read_only_segment(segment: &str) -> bool {
-    let mut words = segment.split_whitespace();
-    let Some(first) = words.next() else {
-        return false;
-    };
-    match command_name(first) {
-        "grep" | "rg" | "head" | "tail" | "wc" => true,
-        "sed" => is_read_only_sed(words),
-        _ => false,
-    }
-}
-
-/// Whether the arguments of `sed` include `-n` (`--quiet` / `--silent`) and do not include `-i` (`--in-place`).
-fn is_read_only_sed<'a>(mut args: impl Iterator<Item = &'a str>) -> bool {
-    let mut has_n = false;
-    let mut has_i = false;
-    while let Some(arg) = args.next() {
-        if arg == "--" {
-            break;
-        }
-        if arg == "--quiet" || arg == "--silent" {
-            has_n = true;
-        } else if arg == "--in-place" || arg.starts_with("--in-place=") {
-            has_i = true;
-        } else if let Some(flags) = arg.strip_prefix('-').filter(|rest| !rest.starts_with('-')) {
-            let mut takes_next = false;
-            for ch in flags.chars() {
-                match ch {
-                    'n' => has_n = true,
-                    'i' => {
-                        has_i = true;
-                        break;
-                    }
-                    'e' | 'f' => {
-                        takes_next = flags.ends_with(ch);
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            if takes_next {
-                args.next();
-            }
-        }
-    }
-    has_n && !has_i
-}
-
-/// Splits a shell command line into segments on `;`, `&&`, `||`, `|` and newlines, respecting single and double quotes.
-fn split_segments(line: &str) -> Vec<String> {
-    let mut segments = Vec::new();
-    let mut current = String::new();
-    let mut chars = line.chars().peekable();
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-
-    while let Some(ch) = chars.next() {
-        if escaped {
-            current.push(ch);
-            escaped = false;
-            continue;
-        }
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-            current.push(ch);
-            continue;
-        }
-        if in_double {
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-            current.push(ch);
-            continue;
-        }
-        match ch {
-            '\\' => {
-                escaped = true;
-                current.push(ch);
-            }
-            '\'' => {
-                in_single = true;
-                current.push(ch);
-            }
-            '"' => {
-                in_double = true;
-                current.push(ch);
-            }
-            ';' | '\n' => {
-                segments.push(std::mem::take(&mut current));
-            }
-            '|' => {
-                if chars.peek() == Some(&'|') {
-                    chars.next();
-                }
-                segments.push(std::mem::take(&mut current));
-            }
-            '&' if chars.peek() == Some(&'&') => {
-                chars.next();
-                segments.push(std::mem::take(&mut current));
-            }
-            _ => current.push(ch),
-        }
-    }
-    segments.push(current);
-    segments
-}
+mod reader;
 
 #[cfg(test)]
 mod tests;
