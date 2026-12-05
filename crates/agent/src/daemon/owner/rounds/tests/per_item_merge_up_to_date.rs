@@ -936,7 +936,7 @@ async fn per_item_base_update_is_refused_when_the_branch_carries_a_commit_of_ano
 
     // The other item's published branch now carries the commits of this one.
     super::rig::git(
-        &rig.origin,
+        &tree,
         &[
             "update-ref",
             &format!("refs/heads/{}", other.branch.as_str()),
