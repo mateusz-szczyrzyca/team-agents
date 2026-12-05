@@ -726,21 +726,8 @@ impl Owner {
                         .await?;
                 }
                 Ok(Attempt::Uncommitted { tip, reason }) => {
-                    // Only a lead that is really sent back may answer again: one held for the human has no run to read it.
-                    if self.parts.state.escalations().sent_back(&lead.task) < GATE_SEND_BACKS
-                        && let Publish::Update { fixing, .. } = &publication.publish
-                    {
-                        self.reopen_fix_answers(team_id, fixing);
-                    }
-                    let back = Back {
-                        count: Count::Told,
-                        prompt: AutopilotPrompt::ReviewFixNoCommit,
-                        variables: vec![("tip", tip.to_string())],
-                        outcome: "fix_without_commit",
-                        told: reason,
-                        undone: include_str!("../../../../../../prompts/harness/review/fix-no-commit-undone.md"),
-                    };
-                    self.send_lead_back(site, &publication, &tip, &back, now, look).await?;
+                    self.send_back_uncommitted(site, &publication, (&tip, reason), now, look)
+                        .await?;
                 }
                 Ok(Attempt::OffBranch {
                     tip,
@@ -2032,6 +2019,33 @@ impl Owner {
                 );
             }
         }
+    }
+
+    /// A fix pass claimed a fix but handed back the reviewed commit: reopens its fix answers while send-backs remain
+    /// and sends the lead back, or holds it for the human after [`GATE_SEND_BACKS`] times.
+    async fn send_back_uncommitted(
+        &mut self,
+        site: Site<'_>,
+        publication: &Publication,
+        (tip, reason): (&CommitId, String),
+        now: Timestamp,
+        look: &mut Look,
+    ) -> Result<(), OwnerError> {
+        // Only a lead that is really sent back may answer again: one held for the human has no run to read it.
+        if self.parts.state.escalations().sent_back(&site.lead.task) < GATE_SEND_BACKS
+            && let Publish::Update { fixing, .. } = &publication.publish
+        {
+            self.reopen_fix_answers(site.team, fixing);
+        }
+        let back = Back {
+            count: Count::Told,
+            prompt: AutopilotPrompt::ReviewFixNoCommit,
+            variables: vec![("tip", tip.to_string())],
+            outcome: "fix_without_commit",
+            told: reason,
+            undone: include_str!("../../../../../../prompts/harness/review/fix-no-commit-undone.md"),
+        };
+        self.send_lead_back(site, publication, tip, &back, now, look).await
     }
 
     /// The lead is done and the gate has not passed at the tip of its branch: it is sent back with the reason, and after
