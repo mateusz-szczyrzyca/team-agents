@@ -143,6 +143,34 @@ mod history_process {
             self.daemon = Some(daemon);
         }
 
+        /// Starts the daemon as [`World::start`] does, with `path` as its `PATH`: a directory of a shim `git` first.
+        fn start_with_path(&mut self, path: &str) {
+            let log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.log())
+                .unwrap();
+            match std::fs::remove_file(self.home.join("agent.sock")) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("{error}"),
+            }
+            let daemon = agent()
+                .arg("daemon")
+                .arg("--prompts-dir")
+                .arg(prompts())
+                .env("AGENTS_HOME", &self.home)
+                .env("PATH", path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(log)
+                .spawn()
+                .unwrap();
+            let socket = self.home.join("agent.sock");
+            eventually("the socket", || socket.exists());
+            self.daemon = Some(daemon);
+        }
+
         /// Ends the daemon by `signal` and waits for it.
         fn end(&mut self, signal: Signal) {
             let mut daemon = self.daemon.take().unwrap();
@@ -255,6 +283,74 @@ mod history_process {
         world.end(Signal::TERM);
         let log = std::fs::read_to_string(world.log()).unwrap();
         assert_eq!(log.matches("the history cannot keep some records").count(), 1, "{log}");
+    }
+
+    #[test]
+    fn a_history_in_the_way_is_told_on_stderr_with_its_time_and_the_event_history_record_incomplete() {
+        let mut world = World::new("done");
+        std::fs::create_dir(world.home.join("history.db")).unwrap();
+        world.start();
+
+        let output = world.agent(&["run", "claude-1", "Fix the typo in the README."]);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        world.status_where("the task to be done", |status| {
+            status.contains("solo") && status.contains("done")
+        });
+        world.end(Signal::TERM);
+
+        let log = std::fs::read_to_string(world.log()).unwrap();
+        let line = log
+            .lines()
+            .find(|line| line.contains("the history cannot keep some records"))
+            .unwrap();
+        assert!(line.contains(" event=history_record_incomplete "), "{line}");
+        let time = line.split(' ').next().unwrap();
+        assert!(
+            time.len() >= 20 && time.as_bytes()[4] == b'-' && time.as_bytes()[10] == b'T',
+            "the line starts with the time of the record: {line}"
+        );
+    }
+
+    /// The real `git` found on the `PATH` of the test process.
+    fn real_git() -> PathBuf {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join("git"))
+            .find(|candidate| candidate.is_file())
+            .unwrap()
+    }
+
+    #[test]
+    fn a_git_add_that_takes_three_seconds_loses_no_history_record_of_a_solo_run() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut world = World::new("done");
+        let shim = tempfile::tempdir().unwrap();
+        let script = shim.path().join("git");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = add ]; then sleep 3; break; fi\ndone\nexec {} \"$@\"\n",
+                real_git().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", shim.path().display(), std::env::var("PATH").unwrap());
+        world.start_with_path(&path);
+
+        let output = world.agent(&["run", "claude-1", "Fix the typo in the README."]);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let status = world.status_where("the task to be done", |status| {
+            status.contains("solo") && status.contains("done")
+        });
+        assert!(!status.contains("records lost"), "{status}");
+        world.end(Signal::TERM);
+
+        let reader = Reader::open(&world.home.join("history.db")).unwrap();
+        let runs = reader.runs_of_team(world.state().teams()[0].id()).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert!(runs[0].end.is_some());
+        assert!(reader.changes(&runs[0].start.value.run).unwrap().is_some());
     }
 
     #[test]
