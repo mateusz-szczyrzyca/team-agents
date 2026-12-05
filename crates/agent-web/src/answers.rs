@@ -20,7 +20,7 @@ pub(crate) const MAX_FORM_BYTES: usize = 65536;
 
 /// Maximum time spent connecting to the daemon.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Maximum time spent writing the request and receiving its answer.
+/// The default for the maximum time spent writing the request and receiving its answer.
 pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 /// A control acknowledgement or refusal must fit in 64 KiB, including its newline.
 const MAX_REPLY_BYTES: usize = 65536;
@@ -123,16 +123,22 @@ pub(crate) enum DaemonError {
     Unexpected,
 }
 
-/// Sends a single Answer and returns either acceptance or the daemon's refusal message.
+/// Sends a single Answer and returns either acceptance or the daemon's refusal message; the request and its reply
+/// have `answer_timeout` together once the connection is made.
 ///
 /// # Errors
 /// [`DaemonError`] for socket, timeout, encoding or response-protocol failures.
-pub(crate) async fn send(home: &Home, login: TailscaleLogin, answer: AnswerRequest) -> Result<Submission, DaemonError> {
+pub(crate) async fn send(
+    home: &Home,
+    login: TailscaleLogin,
+    answer: AnswerRequest,
+    answer_timeout: Duration,
+) -> Result<Submission, DaemonError> {
     let task = answer.task.clone();
     let request = Request::new(RequestId(1), Client::Dashboard { login }, Command::Answer(answer));
     let line = request.to_line()?;
     let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, UnixStream::connect(home.socket_file())).await??;
-    tokio::time::timeout(ANSWER_TIMEOUT, async {
+    tokio::time::timeout(answer_timeout, async {
         stream.write_all(line.as_bytes()).await?;
         let mut line = String::new();
         // One byte past the limit tells an oversized reply from one exactly at it.

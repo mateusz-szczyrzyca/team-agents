@@ -16,6 +16,7 @@ use axum::response::{Html as ResponseHtml, IntoResponse, Response};
 use axum::routing::{get, post};
 use tokio::signal::unix::{SignalKind, signal};
 
+use crate::answers::ANSWER_TIMEOUT;
 use crate::clock::{machine_zone, page_clock};
 use crate::facts::Facts;
 use crate::html::{Html, Markup};
@@ -112,15 +113,38 @@ async fn serve_until_within(
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(|source| ServeError::Bind { address, source })?;
+    serve_listening(home, settings, listener, shutdown, grace, ANSWER_TIMEOUT).await
+}
+
+/// Serves the dashboard on `listener`, which the caller bound, with the time `grace` for the connections to end after
+/// the shutdown came and `answer_timeout` as the deadline of one answer sent to the daemon. A caller that keeps its
+/// listener from the first bind (the tests) never loses its port to another server in between.
+///
+/// # Errors
+/// [`ServeError::Bind`] when the address of `listener` cannot be read, [`ServeError::Serve`] for a listener failure,
+/// [`ServeError::Sampler`] when the CPU sampler failed.
+pub(crate) async fn serve_listening(
+    home: &Home,
+    settings: Settings,
+    listener: tokio::net::TcpListener,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    grace: std::time::Duration,
+    answer_timeout: std::time::Duration,
+) -> Result<(), ServeError> {
+    let address = listener.local_addr().map_err(|source| ServeError::Bind {
+        address: settings.config.web().listen.as_socket_addr(),
+        source,
+    })?;
     let readings = Arc::new(crate::instances::Readings::default());
     let hub = Arc::new(crate::live::Hub::start(home));
     let allowed = settings.config.web().allowed_logins.clone();
-    let router = router_with_auth(
+    let router = router_with_auth_within(
         home.clone(),
         machine_zone(),
         Arc::clone(&readings),
         Arc::clone(&hub),
         allowed,
+        answer_timeout,
     );
     // The open event streams never end by themselves: they are stopped before the graceful shutdown waits for them.
     let streams = Arc::clone(&hub);
@@ -158,22 +182,6 @@ async fn serve_until_within(
     // stopping is reported when the listener ended without one.
     ended.map_err(|source| ServeError::Serve { address, source })?;
     stopped.map_err(ServeError::Sampler)
-}
-
-/// Serves the dashboard on `listener`, which the caller bound, with the time `grace` for the connections to end after
-/// the shutdown came and `answer_timeout` as the deadline of one answer sent to the daemon.
-///
-/// # Errors
-/// The errors of [`serve`], except that the listener is already bound.
-pub(crate) async fn serve_listening(
-    _home: &Home,
-    _settings: Settings,
-    _listener: tokio::net::TcpListener,
-    _shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-    _grace: std::time::Duration,
-    _answer_timeout: std::time::Duration,
-) -> Result<(), ServeError> {
-    Ok(())
 }
 
 /// Navigation order shared by the dashboard and placeholder pages.
@@ -224,6 +232,7 @@ pub fn router_with_log_program(home: Home, program: std::path::PathBuf) -> Route
         hub,
         Vec::new(),
         TaskLogs::new(program),
+        ANSWER_TIMEOUT,
     )
 }
 
@@ -259,6 +268,18 @@ fn router_with_auth(
     hub: Arc<crate::live::Hub>,
     allowed: Vec<TailscaleLogin>,
 ) -> Router {
+    router_with_auth_within(home, zone, host, hub, allowed, ANSWER_TIMEOUT)
+}
+
+/// [`router_with_auth`] with `answer_timeout` as the deadline of one answer sent to the daemon.
+fn router_with_auth_within(
+    home: Home,
+    zone: Zone,
+    host: Arc<crate::instances::Readings>,
+    hub: Arc<crate::live::Hub>,
+    allowed: Vec<TailscaleLogin>,
+    answer_timeout: std::time::Duration,
+) -> Router {
     router_with_logs(
         home,
         zone,
@@ -266,10 +287,12 @@ fn router_with_auth(
         hub,
         allowed,
         TaskLogs::new(task_log::default_program()),
+        answer_timeout,
     )
 }
 
-/// Builds the routes of [`router_with_auth`] with the task logs started by `logs`.
+/// Builds the routes of [`router_with_auth`] with the task logs started by `logs` and `answer_timeout` as the deadline
+/// of one answer sent to the daemon.
 fn router_with_logs(
     home: Home,
     zone: Zone,
@@ -277,6 +300,7 @@ fn router_with_logs(
     hub: Arc<crate::live::Hub>,
     allowed: Vec<TailscaleLogin>,
     logs: TaskLogs,
+    answer_timeout: std::time::Duration,
 ) -> Router {
     // The CPU sampler starts with the router when a runtime is running; otherwise the first request to the page
     // starts it.
@@ -358,7 +382,7 @@ fn router_with_logs(
                               target: Path<(String, String)>,
                               headers: axum::http::HeaderMap,
                               body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>| {
-                            answer_route(home, target, headers, body, zone)
+                            answer_route(home, target, headers, body, zone, answer_timeout)
                         },
                     ),
                 )
@@ -1123,14 +1147,15 @@ fn check_auth(
     Ok(())
 }
 
-/// Validates the current questions file and submits every verdict through the daemon socket; the time of an accepted
-/// answer is shown in `zone`.
+/// Validates the current questions file and submits every verdict through the daemon socket, waiting at most
+/// `answer_timeout` for the daemon's reply; the time of an accepted answer is shown in `zone`.
 async fn answer_route(
     State(home): State<Home>,
     Path((raw_task, raw_number)): Path<(String, String)>,
     headers: axum::http::HeaderMap,
     body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
     zone: Zone,
+    answer_timeout: std::time::Duration,
 ) -> Response {
     let task = match TaskId::from_str(&raw_task) {
         Ok(task) => task,
@@ -1204,7 +1229,7 @@ async fn answer_route(
         number,
         answers,
     };
-    match crate::answers::send(&home, identity, answer).await {
+    match crate::answers::send(&home, identity, answer, answer_timeout).await {
         Ok(crate::answers::Submission::Accepted) => {
             let mut html = Html::new();
             html.raw("<p class=\"answered\">Answered by ").text(&login);
