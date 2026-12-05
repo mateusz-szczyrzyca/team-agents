@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.239.0 — 05.12.2026 — PR #XXX
+
+### Bug fixes
+- [agent] A merge conflict that waited for you clears when the lead resolves it itself: the pull request is merged instead of waiting for an answer that is no longer needed.
+
 ## agent 0.238.0 · agent-core 0.218.0 — 05.12.2026 — PR #608
 
 ### Bug fixes
