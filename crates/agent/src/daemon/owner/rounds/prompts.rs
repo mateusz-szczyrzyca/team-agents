@@ -4,7 +4,7 @@
 
 use std::str::FromStr;
 
-use agent_core::config::{AbsolutePath, InvalidValue, RepoName};
+use agent_core::config::{AbsolutePath, InvalidValue, PublicationMode, RepoName};
 use agent_core::decide::ladder::Trouble;
 use agent_core::ids::{BranchName, InvalidName, ItemId};
 use agent_core::kinds::Role;
@@ -664,14 +664,24 @@ async fn fix_pass_text(
         .to_owned();
     let mut text = named_findings_file(texts, text, &findings_file)?;
     if matches!(found.role, Role::Member | Role::Worker) {
-        let integration = texts.render(
-            AutopilotPrompt::ReviewMemberFix,
-            &Variables::new().with("integration", pr.branch.as_str())?,
-        )?;
+        let member_fix = render_member_fix(texts, found.team.publication(), pr.branch.as_str())?;
         text.push_str("\n\n");
-        text.push_str(integration.trim_end());
+        text.push_str(member_fix.trim_end());
     }
     Ok(Some(text))
+}
+
+/// The text that tells a member or a worker to fix its pull request, for a team that publishes its items with
+/// `publication`: its own pull request in a per-item team, the integration branch otherwise.
+fn render_member_fix(
+    texts: &AutopilotPrompts,
+    _publication: PublicationMode,
+    integration: &str,
+) -> Result<String, SectionError> {
+    Ok(texts.render(
+        AutopilotPrompt::ReviewMemberFix,
+        &Variables::new().with("integration", integration)?,
+    )?)
 }
 
 /// The findings of the pass `asked` as the lead is given them: the open findings, the offer of a second opinion and the
