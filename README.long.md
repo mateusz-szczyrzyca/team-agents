@@ -1640,7 +1640,7 @@ checked. A one-line shell command that only reads the file does not count: one w
 `grep`, `head`, `tail`, `wc`, `rg` without `--pre`, or `sed -n` with scripts that only print lines by number or pattern
 (`sed -n '1,20p'`, `sed -n '/Verdict/p'`), called by their bare names and each piped only into such readers. Every other
 command naming the file counts as writing it, `cat` included, and so does a reader on a line with a newline, `>`, `tee`,
-`$(`, `<(`, a backquote, an unquoted `(` or `)`, a `$` expansion in a reader, any other command on the line than
+`$(`, `<(`, a backquote, an unquoted `(` or `)`, a `$` or `{` expansion anywhere on the line (`${PATH:=...}` assigns), any other command on the line than
 `grep`, `rg`, `head`, `tail`, `wc`, `sed`, `cat`, `cut`, `date`, `diff`, `git`, `ls`, `nl`, `sort`, `tr`, `uniq`, `echo`,
 `pwd`, `test`, `[`, `true`, `false` and `:` (so a variable assignment, `export`, `printf -v`, `read`, `cd`, `for` and every
 other builtin or keyword that could change what the reader runs count), a `sed` script with any other command (such as `w` or `s`) or a `sed` option other than `-n`, `-E`, `-r`, `-s`,
