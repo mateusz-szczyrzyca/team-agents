@@ -560,6 +560,15 @@ Worktrees, the worktrees the state names for the tasks of those teams. A scale o
 `agents.toml` cannot be read, the Models gauge says `N of ?` and its title says why. The gauges stand in one row
 (two per row on a screen under 600px) and reload from `/fragment/gauges` on each `sse:state`.
 
+Between the gauges and the current teams, **Running now** lists the models at work: one row per running run of a
+team that is not closed, ordered by agent name. A row names the agent (linked to `/model/<name>`), its model — or
+`<cli>, default model` when `agents.toml` leaves the model to the CLI —, its task (linked to `/task/<id>`), the time
+of its newest tool call, and that call whole: a command in full, every line of it, in the black command style; any
+other call as `file edit: <path>`, `bus call: <tool> <arguments>` or `tool call: <name> <summary>`; `starting`
+before the first call. With nothing running it says `No model is running.` The rows come from the history; when it
+cannot be read, a line gives the reason. The section reloads from `/fragment/running-now` on each `sse:tick`.
+Unlike `Current model actions` below, the command is never cut.
+
 Current teams appear once each, running first, then asking, waiting, paused and the rest; newest teams
 come first inside each group. Closed teams are omitted: every item must be done and every crew task done,
 stopped or failed; an itemless team also needs a reported DONE from its lead. Waiting teams remain visible.
@@ -1617,16 +1626,15 @@ moment the agent wrote it — are taken up when that run ends with its questions
 running and says so. A run that ends `DONE` or `SLEEPING` while the questions file it was told to use is open, and was
 written or changed during that run, is taken as `QUESTIONS` (a stale open file left from before the run is not asked
 and stays untouched). Likewise, a lead woken to put the checks question has it put to you when that run ends `DONE` or
-`SLEEPING`, so any answers saved during the run are adopted too. A task that waits for answers is not stopped, paused or resumed: answer it first. Every
+`SLEEPING`, so any answers saved during the run are adopted too. Answering `a)` to a plan question settles the `DONE` the asked run reported directly — no new run starts, except for a coordinator. A task that waits for answers is not stopped, paused or resumed: answer it first. Every
 control is written to the activity log of each task it reached, with who did it, and `agent status` shows the new status.
 Before the harness writes its own question, any different file that already has its number is renamed to
 `questions-<n>.set-aside-<k>.md` in the task's directory; nothing in it is read again.
 
-Only the human answers the questions of the checks before a review. When the answers of such a file are found marked
+Only the human answers any question the harness asks (checks before a review, plan, tiers, split, last step, or publication). When the answers of such a file are found marked
 `**ANSWERED**` and a recorded step of a run of the team — an edit, a shell command or a tool call that names the file — wrote
-it after the checks asked, the answers are not taken: the task stays on the same questions, the file is put back as the
-checks asked it (from `questions-<n>.asked.md` in the task's directory; a file asked by an earlier version has no copy and is
-left as it is, and the notification says so), `questions_self_answered` is logged as a warning with the `run`, the `at` and
+it after the harness asked, the answers are not taken: the task stays on the same questions, the file is put back as the
+harness asked it (from `questions-<n>.asked.md` in the task's directory; a non-checks question asked by an earlier version has no copy and is adopted as before, while an earlier-version checks file is left as it is and the notification says so), `questions_self_answered` is logged as a warning with the `run`, the `at` and
 the `evidence`, and you are told which run wrote them. Answer in the file again or with `agent answer`, which is never
 checked. Reading the file counts as touching it, since the daemon cannot tell a read from a write in a command; a history that
 cannot be read refuses the save the same way, without a notification. The harness keeps the time of the ask in

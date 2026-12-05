@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.236.0 · agent-core 0.217.0 · agent-runtime 0.178.0 — 05.12.2026 — PR #600
+## agent 0.237.0 · agent-core 0.217.0 · agent-runtime 0.178.0 — 05.12.2026 — PR #600
 
 ### New features
 - [agent] [agent-core] In a per-item team the harness merges one approved PR per repository at a time: the one approved first (the lower number when two were approved together), across all per-item teams of the repository. The others wait for the next look, and `merge_queue_next` is logged with the repository, the PR and how many wait. Integration teams are merged as before.
@@ -25,6 +25,17 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent] The queue's choice (`merge_queue_next`) is logged when it changes instead of at every look, and a PR that waits for the human or for a conflict pass no longer holds the queue.
 - [agent-core] [agent-runtime] The history database is upgraded to version 55 without losing history: it records the new events `merge_queue_next`, `merge_base_updated` and `merge_base_gate_failed`.
 - [agent-core] The persisted item state can record that a fix pass was caused by a failed base gate (`base_gate_fix_passes`, empty in old state files, which load unchanged).
+
+## agent 0.236.0 — 05.12.2026 — PR #605
+
+### Bug fixes
+- [agent] Answering a) to the question about a plan now counts the run as done at once, as the question says: no new run is started, and the lead is told.
+- [agent] An answer that a run of the team writes into any question the harness asked you (plan, tiers, split, last step, publication) is refused and the file put back, as for the checks.
+
+## agent-web 0.135.0 — 05.12.2026 — PR #606
+
+### New features
+- [agent-web] The start page shows **Running now** above the current teams: every model at work, its model name, its task and the whole command it is running, never cut; it refreshes every 2 seconds.
 
 ## agent 0.235.0 · agent-runtime 0.177.0 — 05.12.2026 — PR #602
 

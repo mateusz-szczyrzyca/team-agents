@@ -18,6 +18,12 @@ pub(crate) enum TierQuestionError {
     /// The installed catalog cannot render the question.
     #[error("cannot render the capability question")]
     Render(#[from] RenderTeamTextError),
+    /// The rendered capability question is not a valid questions document.
+    #[error("cannot parse the capability question")]
+    Parse(#[from] agent_core::questions::ParseError),
+    /// The human's instructions cannot be rendered before saving the asked copy.
+    #[error("cannot prepare capability question instructions")]
+    Instructions(#[from] crate::daemon::questions::TextError),
     /// A stray questions file cannot be moved aside before writing the capability question.
     #[error("cannot set aside an existing questions file")]
     SetAside(#[from] super::question_files::SetAsideError),
@@ -48,14 +54,17 @@ impl Owner {
             })?;
         let number = super::start::next_number(&self.member_mut(&task)?.1)
             .ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
+        let now = Timestamp::now(&self.parts.clock)?;
         super::question_files::set_aside_stray(self.parts.store.home(), &task, number, &text)
             .await
             .map_err(TierQuestionError::SetAside)?;
         replace_text_file(&self.parts.store.home().questions_file(&task, number), &text, 0o600)
             .await
             .map_err(TierQuestionError::Write)?;
+        super::question_files::keep_as_asked(self.parts.store.home(), &task, number, &text, now, 0o600)
+            .await
+            .map_err(TierQuestionError::Write)?;
         let located = self.locate(&task)?;
-        let now = Timestamp::now(&self.parts.clock)?;
         let mut events = Vec::new();
         let (status, notice) = match self.ask(&task, &located, now, &mut events).await? {
             Asked::Recorded(notice) => {
@@ -108,10 +117,15 @@ impl Owner {
             .with("task", task.as_str())
             .and_then(|values| values.with("waiting", waiting.trim_end()))
             .map_err(TierQuestionError::Variables)?;
-        self.parts
+        let text = self
+            .parts
             .team_texts
             .render(TeamPrompt::NoticeTierQuestion, &values)
-            .map_err(TierQuestionError::Render)
-            .map_err(OwnerError::from)
+            .map_err(TierQuestionError::Render)?;
+        let file = agent_core::questions::QuestionsFile::parse(&text).map_err(TierQuestionError::Parse)?;
+        // ask() installs these same instructions; save the exact human-facing text as asked.
+        let prepared = crate::daemon::questions::with_instructions(&file, &self.parts.question_texts, task)
+            .map_err(TierQuestionError::Instructions)?;
+        Ok(prepared.render())
     }
 }

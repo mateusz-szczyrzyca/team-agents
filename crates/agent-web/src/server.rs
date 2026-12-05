@@ -272,6 +272,7 @@ fn router_with_logs(
     let answer_home = home.clone();
     Router::new()
         .merge(stats_routes(zone))
+        .merge(start_page_fragments(zone))
         .route("/", get(move |State(home): State<Home>| current_teams_page(home, zone)))
         .route(
             "/events",
@@ -279,17 +280,6 @@ fn router_with_logs(
                 let hub = Arc::clone(&hub);
                 async move { crate::live::events_response(&hub) }
             }),
-        )
-        .route("/fragment/current-teams", get(current_teams_fragment))
-        .route("/fragment/gauges", get(gauges_fragment))
-        .route("/fragment/current-actions", get(current_actions_fragment))
-        .route(
-            "/fragment/current-pauses",
-            get(move |State(home): State<Home>| current_pauses_fragment(home, zone)),
-        )
-        .route(
-            "/fragment/current-shifts",
-            get(move |State(home): State<Home>| current_shifts_fragment(home, zone)),
         )
         .route("/static/{file}", get(async |path| static_file(path)))
         .route(
@@ -415,12 +405,14 @@ async fn current_teams_page(home: Home, zone: Zone) -> Response {
         Ok(state) => {
             let counts = counts_from(&state);
             let gauges = crate::gauges::block(&home, &state).await;
+            let running = crate::running_now::block(&home, &state).await;
             let block = crate::current_teams::block(&home, &state).await;
             let pauses = crate::current_pauses::block(&home, &state, zone).await;
             let shifts = crate::current_shifts::block(&home, &state, zone).await;
             let actions = crate::current_actions::block(&home, &state).await;
             page_response(StatusCode::OK, &counts, |html| {
                 html.trusted(&gauges);
+                html.trusted(&running);
                 html.trusted(&block);
                 html.trusted(&pauses);
                 html.trusted(&shifts);
@@ -435,6 +427,14 @@ async fn current_teams_page(home: Home, zone: Zone) -> Response {
 async fn current_teams_fragment(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => ResponseHtml(crate::current_teams::block(&home, &state).await.into_string()).into_response(),
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// Only the "Running now" section is returned to htmx, retaining its refresh attributes after replacement.
+async fn running_now_fragment(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => ResponseHtml(crate::running_now::block(&home, &state).await.into_string()).into_response(),
         Err(error) => unavailable(&error),
     }
 }
@@ -1301,6 +1301,24 @@ fn layout_with(body: &Markup, counts: impl Into<crate::menu_counts::MenuBadges>)
     html.raw("</nav><main id=\"dashboard\">").trusted(body);
     html.raw("</main></body></html>");
     html.finish().into_string()
+}
+
+/// The fragments of the sections of `/`, which htmx asks again on its live events; pauses and shifts show their times
+/// in `zone`.
+fn start_page_fragments(zone: Zone) -> Router<Home> {
+    Router::new()
+        .route("/fragment/current-teams", get(current_teams_fragment))
+        .route("/fragment/gauges", get(gauges_fragment))
+        .route("/fragment/running-now", get(running_now_fragment))
+        .route("/fragment/current-actions", get(current_actions_fragment))
+        .route(
+            "/fragment/current-pauses",
+            get(move |State(home): State<Home>| current_pauses_fragment(home, zone)),
+        )
+        .route(
+            "/fragment/current-shifts",
+            get(move |State(home): State<Home>| current_shifts_fragment(home, zone)),
+        )
 }
 
 /// A separate route builder keeps the router-owned cache with its handler.

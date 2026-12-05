@@ -196,3 +196,29 @@ async fn after_answer_clears_retry_timers_only_for_matching_branches() {
         "unrelated branch retry timer in same team must NOT be cleared"
     );
 }
+
+#[tokio::test]
+async fn last_step_question_keeps_self_answer_markers() {
+    let daemon = Daemon::new(&crate::fixtures::solo_state(), None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .put_last_step_question(
+            &task(1),
+            &("agent".into(), "none".into()),
+            agent_core::decide::ladder::Trouble::NoStatus,
+            nz(1),
+            at(42),
+        )
+        .await
+        .unwrap();
+    let text = std::fs::read(daemon.questions_file(1, 1)).unwrap();
+    assert_ne!(text, [] as [u8; 0]);
+    assert_eq!(
+        std::fs::read(daemon.home.questions_asked_file(&task(1), nz(1))).unwrap(),
+        text
+    );
+    assert_eq!(
+        std::fs::read_to_string(daemon.home.questions_checked_since_file(&task(1), nz(1))).unwrap(),
+        at(42).to_string()
+    );
+}

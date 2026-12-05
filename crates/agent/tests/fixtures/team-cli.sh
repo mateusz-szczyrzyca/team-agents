@@ -118,6 +118,8 @@
 #                   `.fake-continue` exists, writes nothing and ends with STATUS: QUESTIONS: the test saves the answer meanwhile
 #   checks-lead-answers-holds  like `checks-lead-answers`, but after it saved the answers it holds until `.fake-continue`
 #                   exists: the test works on the daemon while the run's write is recorded and the run is live
+#   answer-other-questions-held  waits for `.fake-continue`, streams a `Write` for every unanswered questions-<digits>.md
+#                   of another task, waits for `.fake-write`, answers it `a` with **ANSWERED**, and ends STATUS: SLEEPING
 #   ask-answered    writes questions-1.md in this task's directory with its own verdict and the marker **ANSWERED**, as an agent
 #                   that answers its own questions does, and ends with STATUS: QUESTIONS
 #   return:M:TEXT   as a lead that sends the work of its member M back: tells M TEXT on the bus (TEXT has no quotes), then ends
@@ -1425,6 +1427,33 @@ case $action in
       record_gate
       result 'Integrated.\nSTATUS: DONE'
     fi
+    ;;
+  # Waits for .fake-continue, streams a Write tool_use for other tasks' open questions files, waits for .fake-write, answers them `a` + **ANSWERED**, and sleeps.
+  answer-other-questions-held)
+    while [[ ! -f .fake-continue ]]; do
+      sleep 0.05
+    done
+    own_task=$(basename "$PWD")
+    targets=()
+    for qfile in "$home"/tasks/*/questions-[0-9]*.md; do
+      [[ -f $qfile ]] || continue
+      qbase=$(basename "$qfile")
+      [[ $qbase =~ ^questions-[0-9]+\.md$ ]] || continue
+      qdir=$(dirname "$qfile")
+      [[ $qdir == "$home/tasks/$own_task" ]] && continue
+      if ! grep -Fxq '**ANSWERED**' "$qfile"; then
+        targets+=("$qfile")
+        printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"w1","name":"Write","input":{"file_path":"%s"}}]}}\n' "$qfile"
+      fi
+    done
+    while [[ ! -f .fake-write ]]; do
+      sleep 0.05
+    done
+    for qfile in "${targets[@]}"; do
+      sed -i 's/^\*\*Verdict:\*\*.*$/**Verdict:** a/' "$qfile"
+      printf '\n**ANSWERED**\n' >> "$qfile"
+    done
+    result 'Answered the other questions.\nSTATUS: SLEEPING'
     ;;
   ask-worker:*)
     # Asks for workers as the agent of this run does, through the agentbus server of the MCP configuration the daemon

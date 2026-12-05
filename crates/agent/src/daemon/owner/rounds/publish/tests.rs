@@ -885,3 +885,40 @@ async fn carried_work_delivery_refused_for_an_abandoned_round_leaves_the_item_an
     assert_eq!(round.ended(), Some(agent_core::state::RoundEnd::Abandoned));
     assert_eq!(round.delivered_by(), None);
 }
+
+#[tokio::test]
+async fn publication_question_keeps_self_answer_markers_only_for_a_new_file() {
+    for existing in [false, true] {
+        let (state, team_id) = state_with_waiting_lead();
+        let (daemon, owner, _sinks, pulls) = owner_of(&state).await;
+        let lead = owner.lead_of(&team_id).unwrap();
+        let site = Site {
+            pulls: &pulls,
+            team: &team_id,
+            lead: &lead,
+        };
+        let plan = plan_publications(owner.parts.state.team(&team_id).unwrap()).unwrap();
+        let path = daemon.home.questions_file(&lead.task, n(1));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let old = "# Questions\n\n## 1. Existing?\n**Verdict:**\n";
+        if existing {
+            std::fs::write(&path, old).unwrap();
+        }
+        owner
+            .prepare_publish_question_file(site, &plan[0], &path, "refused")
+            .await
+            .unwrap();
+        let asked = daemon.home.questions_asked_file(&lead.task, n(1));
+        let checked = daemon.home.questions_checked_since_file(&lead.task, n(1));
+        if existing {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), old);
+            assert!(!asked.exists());
+            assert!(!checked.exists());
+        } else {
+            let text = std::fs::read(path).unwrap();
+            assert_ne!(text, [] as [u8; 0]);
+            assert_eq!(std::fs::read(asked).unwrap(), text);
+            assert!(checked.exists());
+        }
+    }
+}
