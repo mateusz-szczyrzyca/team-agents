@@ -25,7 +25,9 @@ pub(super) use self::assign::{
     task_branch,
 };
 pub(super) use self::close::{closing_transitions, is_finished, item_in_flight};
-pub(super) use self::form::{FormError, Formed, Workspace, form};
+#[cfg(test)]
+pub(super) use self::form::form;
+pub(super) use self::form::{FormError, Formed, TakenIds, Workspace, form_avoiding};
 pub(super) use self::jobs::{
     BusJob, DoneNoticeError, NoticeRenderError, StepResults, delegation_again, failure_reason, render_notice,
     render_notice_with_publication, team_done_notification, worker_result_brought, worker_result_conflict,

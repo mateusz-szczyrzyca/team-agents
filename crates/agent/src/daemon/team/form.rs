@@ -171,8 +171,21 @@ pub(in crate::daemon) struct TakenIds {
 
 impl TakenIds {
     /// The IDs of every team, task and round of `state`.
-    pub(in crate::daemon) fn of(_state: &State) -> Self {
-        Self::default()
+    pub(in crate::daemon) fn of(state: &State) -> Self {
+        let mut taken = Self::default();
+        for team in state.teams() {
+            taken.teams.insert(team.id().clone());
+            for (_, member) in team.crew().roster() {
+                taken.tasks.insert(member.task().clone());
+            }
+            for reviewer in team.reviewers() {
+                taken.tasks.insert(reviewer.task().clone());
+            }
+            for round in team.rounds() {
+                taken.rounds.insert(round.id().clone());
+            }
+        }
+        taken
     }
 }
 
@@ -186,7 +199,7 @@ pub(in crate::daemon) fn form_avoiding(
     home: &Home,
     clock: &impl Clock,
     rng: &mut impl Rng,
-    _taken: &TakenIds,
+    taken: &TakenIds,
 ) -> Result<Formed, FormError> {
     let repo = config.repo(&request.repo).ok_or_else(|| FormError::UnknownRepo {
         repo: request.repo.to_string(),
@@ -216,9 +229,9 @@ pub(in crate::daemon) fn form_avoiding(
         }),
     };
     log_decision("plan_team", &input, &result);
-    let id = TeamId::generate(clock, rng)?;
+    let id = fresh_team(clock, rng, taken)?;
     let created_at = Timestamp::now(clock)?;
-    let crew = make_crew(plan, clock, rng)?;
+    let crew = make_crew(plan, clock, rng, taken)?;
     let mut team = Team::new(
         id,
         request.repo.clone(),
@@ -232,7 +245,7 @@ pub(in crate::daemon) fn form_avoiding(
     let mut rounds: Vec<RoundId> = Vec::new();
     for assigned in &given {
         // The item is given out together with its round: an item has one as soon as it leaves `pending`.
-        let round = fresh_round(clock, rng, &rounds)?;
+        let round = fresh_round(clock, rng, &rounds, taken)?;
         rounds.push(round.clone());
         team.open_round(round, Some(assigned.item), created_at)?;
         let mut item = team
@@ -245,7 +258,7 @@ pub(in crate::daemon) fn form_avoiding(
     }
     if team.items().is_empty() {
         // A list without items is one piece of work, and one round, from the start of the team.
-        team.open_round(fresh_round(clock, rng, &rounds)?, None, created_at)?;
+        team.open_round(fresh_round(clock, rng, &rounds, taken)?, None, created_at)?;
     }
     let workspaces = workspaces(&team, &given, home)?;
     let bus = bus_team(&team, &workspaces, config)?;
@@ -261,6 +274,7 @@ pub(in crate::daemon) fn form_avoiding(
 ///
 /// # Errors
 /// [`FormError`].
+#[cfg(test)]
 pub(in crate::daemon) fn form(
     request: &RunRequest,
     config: &Config,
@@ -272,10 +286,10 @@ pub(in crate::daemon) fn form(
 }
 
 /// The crew of `plan`, with a task for each of its people.
-fn make_crew(plan: TeamPlan, clock: &impl Clock, rng: &mut impl Rng) -> Result<Crew, FormError> {
+fn make_crew(plan: TeamPlan, clock: &impl Clock, rng: &mut impl Rng, taken: &TakenIds) -> Result<Crew, FormError> {
     let mut used: Vec<TaskId> = Vec::new();
     let mut member = |participant: Participant| -> Result<Member, FormError> {
-        let task = fresh_task(clock, rng, &used)?;
+        let task = fresh_task(clock, rng, &used, taken)?;
         used.push(task.clone());
         Ok(Member::new(task, participant))
     };
@@ -302,22 +316,38 @@ fn make_crew(plan: TeamPlan, clock: &impl Clock, rng: &mut impl Rng) -> Result<C
     }
 }
 
-/// A task ID that is not in `used`.
-fn fresh_task(clock: &impl Clock, rng: &mut impl Rng, used: &[TaskId]) -> Result<TaskId, FormError> {
+/// A team ID that no team of `taken` has.
+fn fresh_team(clock: &impl Clock, rng: &mut impl Rng, taken: &TakenIds) -> Result<TeamId, FormError> {
+    for _ in 0..ID_ATTEMPTS {
+        let team = TeamId::generate(clock, rng)?;
+        if !taken.teams.contains(&team) {
+            return Ok(team);
+        }
+    }
+    Err(FormError::IdCollision)
+}
+
+/// A task ID that is neither in `used` nor a task of `taken`.
+fn fresh_task(clock: &impl Clock, rng: &mut impl Rng, used: &[TaskId], taken: &TakenIds) -> Result<TaskId, FormError> {
     for _ in 0..ID_ATTEMPTS {
         let task = TaskId::generate(clock, rng)?;
-        if !used.contains(&task) {
+        if !used.contains(&task) && !taken.tasks.contains(&task) {
             return Ok(task);
         }
     }
     Err(FormError::IdCollision)
 }
 
-/// A round ID that is not in `used`.
-fn fresh_round(clock: &impl Clock, rng: &mut impl Rng, used: &[RoundId]) -> Result<RoundId, FormError> {
+/// A round ID that is neither in `used` nor a round of `taken`.
+fn fresh_round(
+    clock: &impl Clock,
+    rng: &mut impl Rng,
+    used: &[RoundId],
+    taken: &TakenIds,
+) -> Result<RoundId, FormError> {
     for _ in 0..ID_ATTEMPTS {
         let round = RoundId::generate(clock, rng)?;
-        if !used.contains(&round) {
+        if !used.contains(&round) && !taken.rounds.contains(&round) {
             return Ok(round);
         }
     }
