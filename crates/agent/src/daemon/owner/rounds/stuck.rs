@@ -201,10 +201,10 @@ impl Owner {
         match self.step_of(candidate, context, asking) {
             StuckStep::Nothing => false,
             StuckStep::WakeMember | StuckStep::TellLead => true,
-            StuckStep::TellHuman => candidate.last.as_ref().is_some_and(|(at, _)| {
+            StuckStep::TellHuman => candidate.item.as_deref().is_some_and(|item| {
                 !self.watch.announced.contains(&Announcement::MemberStuck {
                     task: candidate.task.clone(),
-                    since: *at,
+                    item: item.to_owned(),
                 })
             }),
         }
@@ -377,9 +377,9 @@ impl Owner {
             StuckStep::TellHuman => {
                 let announcement = Announcement::MemberStuck {
                     task: candidate.task.clone(),
-                    since: *at,
+                    item: item.to_owned(),
                 };
-                // The human is told once for a stretch of sleep: later looks have nothing to do or to log.
+                // Further SLEEPING runs on this item have nothing to notify or log.
                 if !self.watch.announced.insert(announcement) {
                     return Ok(());
                 }

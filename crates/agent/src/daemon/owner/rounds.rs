@@ -271,8 +271,8 @@ pub(super) enum Announcement {
     MemberStuck {
         /// The member's task.
         task: TaskId,
-        /// When its last run ended: a member that worked since and sleeps again is told again.
-        since: Timestamp,
+        /// The unfinished item for which the human was told.
+        item: String,
     },
     /// A team's item is blocked behind a failed member while its lead is done.
     ItemBlocked {
