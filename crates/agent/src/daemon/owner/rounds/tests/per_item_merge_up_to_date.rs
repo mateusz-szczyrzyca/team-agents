@@ -912,3 +912,50 @@ async fn per_item_base_gate_on_a_not_clean_tree_does_not_fail_the_look() {
     drop(owner);
     crate::daemon::history::close(writer).await;
 }
+
+/// A branch that carries a commit of another item's branch is not brought up to date: the base merge is not even made,
+/// nothing is pushed, GitHub is not asked to merge it, and the item goes to the human.
+#[tokio::test]
+async fn per_item_base_update_is_refused_when_the_branch_carries_a_commit_of_another_item() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.refresh_merge_queue();
+    let team = &teams[0];
+    let number = *stepped.owner.watch.merge_queue.values().next().unwrap();
+    let approved = stepped.owner.approved_pull_requests(team);
+    let pr = approved.iter().find(|(pr, _)| pr.number == number).unwrap().0.clone();
+    let other = approved
+        .iter()
+        .find(|(other, _)| other.number != number)
+        .unwrap()
+        .0
+        .clone();
+    let publisher = stepped.owner.pr_publisher(team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    let old_head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+
+    // The other item's published branch now carries the commits of this one.
+    super::rig::git(
+        &rig.origin,
+        &[
+            "update-ref",
+            &format!("refs/heads/{}", other.branch.as_str()),
+            &old_head,
+        ],
+    );
+    std::fs::write(rig.repo.join("new-base.txt"), "base advanced\n").unwrap();
+    super::rig::git(&rig.repo, &["add", "new-base.txt"]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Advance main after approval"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+
+    merge_look(&mut stepped.owner, &teams).await.unwrap();
+
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), old_head);
+    assert_eq!(
+        super::rig::git(&rig.origin, &["rev-parse", pr.branch.as_str()]),
+        old_head
+    );
+    assert_eq!(rig.github.pulls().iter().filter(|pr| pr.merged).count(), 0);
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
