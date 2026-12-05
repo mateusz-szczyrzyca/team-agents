@@ -64,3 +64,20 @@ fn an_environment_made_by_hand_is_in_utc_and_has_no_complaint() {
     assert_eq!(environment.local_offset(), time::UtcOffset::UTC);
     assert!(environment.offset_error().is_none());
 }
+
+// Rule: the daemon tells a run of a team that publishes every item from its own branch its mode through
+// AGENT_PUBLICATION, read once, here, at the start of the command: only the value the daemon sets names `per-item`,
+// while an absent variable, one that is not text and a value this version does not know all name an integration run,
+// whose commits keep the judging they have today. The name is the one the run environment writes.
+#[test]
+fn the_publication_of_a_run_is_read_out_of_the_process_environment() {
+    assert_eq!(publication_of(Some("per-item")), PublicationMode::PerItem);
+    assert_eq!(publication_of(Some("integration")), PublicationMode::Integration);
+    assert_eq!(publication_of(Some("per_item")), PublicationMode::Integration);
+    assert_eq!(publication_of(None), PublicationMode::Integration);
+    assert_eq!(
+        PublicationMode::ENVIRONMENT_VARIABLE,
+        "AGENT_PUBLICATION",
+        "the run environment writes this name and this command reads it"
+    );
+}

@@ -84,3 +84,27 @@ fn a_command_line_amends_only_when_git_reads_an_amend_option_in_it() {
         assert_eq!(is_amend(cmdline), want, "{cmdline:?}");
     }
 }
+
+// Rule: the refusal of a merge that would bring another item's commits into this branch names the commit the merge
+// brings in and the base that may be merged instead, and tells the agent what to run to undo the merge.
+#[tokio::test]
+async fn the_text_of_a_foreign_merge_names_the_merged_commit_and_the_base() {
+    use agent_core::config::Language;
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let texts = HarnessPrompts::load(&dir, &Language::default()).await.unwrap();
+    let merged: CommitId = "6b65de7e4076596768ca96b48a7f94799c938740".parse().unwrap();
+    let base: BranchName = "main".parse().unwrap();
+
+    let text = foreign_merge_text(&texts, &merged, &base).unwrap();
+
+    assert!(text.contains(merged.as_str()), "the merged commit is not named: {text}");
+    assert!(
+        text.contains("origin/main"),
+        "the base that may be merged is not named: {text}"
+    );
+    assert!(
+        text.contains("git merge --abort"),
+        "what the agent must run instead is not named: {text}"
+    );
+}

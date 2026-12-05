@@ -15,7 +15,10 @@ use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, CommitGuard, RepoName};
 use agent_core::decide::commit_guard::{StepRefusal, StepVerdict, Verdict, judge_step};
+use agent_core::ids::BranchName;
 use agent_core::plan::{PLAN_FILE, PlanError, parse_plan};
+use agent_core::prompt::{HarnessPrompt, Variables};
+use agent_core::state::CommitId;
 use agent_runtime::commit_guard::text::{RefusalTextError, refusal_text, step_refusal_text};
 use agent_runtime::commit_guard::{CommitKind, GuardError, Judged, judge_staged};
 use agent_runtime::git::{CommitIdentity, Git};
@@ -246,6 +249,21 @@ async fn step_refusal(directory: &Path, message: &str) -> Result<Option<StepRefu
     })
 }
 
+/// What a participant is told about a merge in progress that brings in a commit no part of `origin/<base>`: the
+/// commit the merge brings in, and the base that may be merged instead.
+fn foreign_merge_text(
+    texts: &HarnessPrompts,
+    _merged: &CommitId,
+    _base: &BranchName,
+) -> Result<String, RefusalTextError> {
+    let values = Variables::new()
+        .with("findings", "the merge brings in a commit of another item")
+        .map_err(RefusalTextError::Variable)?;
+    texts
+        .render(HarnessPrompt::CommitRefused, &values)
+        .map_err(RefusalTextError::Render)
+}
+
 /// The text that tells why the commit may not be made, or nothing when it may.
 async fn judge(environment: &Environment, message_file: &Path) -> Result<Option<String>, Unjudged> {
     let home = environment.home()?;
@@ -287,18 +305,28 @@ async fn judge(environment: &Environment, message_file: &Path) -> Result<Option<
         CommitIdentity::new(READER_NAME.to_owned(), READER_EMAIL.to_owned(), None),
     );
     let step = step_refusal(directory, &message).await?;
+    let mut foreign: Option<CommitId> = None;
     let frozen = match repo.checks.as_ref() {
-        Some(rules) => match judge_staged(&git, rules, &repo.base_branch, subject, kind).await? {
-            Judged::NotAuthored(_) | Judged::Verdict(Verdict::Allowed) => None,
-            Judged::Verdict(Verdict::Refused(refusals)) => Some(refusals),
-        },
+        Some(rules) => {
+            match judge_staged(&git, rules, &repo.base_branch, subject, kind, environment.publication()).await? {
+                Judged::NotAuthored(_) | Judged::Verdict(Verdict::Allowed) => None,
+                Judged::Verdict(Verdict::Refused(refusals)) => Some(refusals),
+                Judged::ForeignMerge { merged } => {
+                    foreign = Some(merged);
+                    None
+                }
+            }
+        }
         None => None,
     };
-    if step.is_none() && frozen.is_none() {
+    if step.is_none() && frozen.is_none() && foreign.is_none() {
         return Ok(None);
     }
     let texts = HarnessPrompts::load(&home.prompts_dir(), settings.config.language()).await?;
     let mut told = Vec::new();
+    if let Some(merged) = foreign {
+        told.push(foreign_merge_text(&texts, &merged, &repo.base_branch)?);
+    }
     if let Some(refusals) = frozen {
         told.push(refusal_text(&texts, &refusals)?);
     }

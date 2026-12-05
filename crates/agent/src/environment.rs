@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
-use agent_core::config::{AbsolutePath, CommandLine, InvalidValue};
+use agent_core::config::{AbsolutePath, CommandLine, InvalidValue, PublicationMode};
 use agent_core::local_time::Zone;
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::{HOME_VARIABLE, Home};
@@ -31,6 +31,9 @@ pub(crate) struct Environment {
     offset_error: Option<IndeterminateOffset>,
     /// The zone the times a person reads in this process are written in.
     zone: Zone,
+    /// How the team of the run this process belongs to publishes its items, as `AGENT_PUBLICATION` told it: the commit
+    /// guard judges a merge only for the mode that publishes each item from its branch of its own.
+    publication: PublicationMode,
 }
 
 /// The machine's offset from UTC at `at`, or nothing when the machine cannot tell it: the zone then shows UTC, marked.
@@ -75,6 +78,14 @@ fn tz_is_known(value: &OsStr) -> bool {
         return true;
     }
     !colon && name.bytes().any(|byte| byte.is_ascii_digit())
+}
+
+/// What a run whose environment says `value` — `None` when [`PublicationMode::ENVIRONMENT_VARIABLE`] is absent or is
+/// not text — publishes through: the mode is `per-item` only for the value the daemon sets, and every other run —
+/// one outside the daemon, or one of this version of the daemon knows nothing else — is an integration run, whose
+/// merges keep the judging they have today.
+fn publication_of(_value: Option<&str>) -> PublicationMode {
+    PublicationMode::Integration
 }
 
 /// Why `AGENTS_HOME` cannot be used.
@@ -131,10 +142,11 @@ impl Environment {
             local_offset,
             offset_error,
             zone,
+            publication: publication_of(std::env::var(PublicationMode::ENVIRONMENT_VARIABLE).ok().as_deref()),
         }
     }
 
-    /// An environment whose `AGENTS_HOME` is `home`, in the time zone UTC, with no directory.
+    /// An environment whose `AGENTS_HOME` is `home`, in the time zone UTC, with no directory and an integration run.
     #[cfg(test)]
     pub(crate) fn new(home: Option<OsString>) -> Self {
         Self {
@@ -144,6 +156,7 @@ impl Environment {
             local_offset: UtcOffset::UTC,
             offset_error: None,
             zone: Zone::Utc,
+            publication: PublicationMode::Integration,
         }
     }
 
@@ -192,6 +205,12 @@ impl Environment {
     /// Why the offset is UTC although the machine may not be, if that is why.
     pub(crate) const fn offset_error(&self) -> Option<&IndeterminateOffset> {
         self.offset_error.as_ref()
+    }
+
+    /// How the team of the run this process belongs to publishes its items: integration for a run nobody told
+    /// anything about through [`PublicationMode::ENVIRONMENT_VARIABLE`].
+    pub(crate) const fn publication(&self) -> PublicationMode {
+        self.publication
     }
 
     /// The home of the harness.

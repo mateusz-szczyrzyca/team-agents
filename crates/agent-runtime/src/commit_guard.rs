@@ -7,7 +7,7 @@
 pub mod hooks;
 pub mod text;
 
-use agent_core::config::Checks;
+use agent_core::config::{Checks, PublicationMode};
 use agent_core::decide::commit_guard::{PendingCommit, Verdict, frozen_tests, judge_commit};
 use agent_core::ids::BranchName;
 use agent_core::repo_path::RepoPath;
@@ -89,6 +89,12 @@ pub enum Judged {
     Verdict(Verdict),
     /// The commit is made by an operation that replays or joins other commits: it is not judged here.
     NotAuthored(Operation),
+    /// The commit is the merge of a team that publishes every item from its own branch, and the merge brings in a
+    /// commit that is no part of `origin/<base>` as last fetched: another item's work.
+    ForeignMerge {
+        /// The commit the merge in progress brings in that is no part of `origin/<base>`.
+        merged: CommitId,
+    },
 }
 
 /// The files whose presence in the git directory says which [`Operation`] is under way, in the order they are looked for.
@@ -137,6 +143,7 @@ pub async fn judge_staged(
     base: &BranchName,
     subject: &str,
     kind: CommitKind,
+    _publication: PublicationMode,
 ) -> Result<Judged, GuardError> {
     if let Some(operation) = operation_in_progress(git).await? {
         return Ok(Judged::NotAuthored(operation));

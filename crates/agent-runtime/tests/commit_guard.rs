@@ -8,7 +8,7 @@ mod commit_guard {
     use std::process::Command;
     use std::str::FromStr;
 
-    use agent_core::config::{AbsolutePath, Checks};
+    use agent_core::config::{AbsolutePath, Checks, PublicationMode};
     use agent_core::decide::checks::{Change, Lines};
     use agent_core::decide::commit_guard::{Refusal, Taken, Verdict};
     use agent_core::ids::BranchName;
@@ -95,7 +95,15 @@ mod commit_guard {
     }
 
     async fn judged(round: &Round, subject: &str, kind: CommitKind) -> Result<Judged, GuardError> {
-        judge_staged(&handle(&round.repo), &rules(), &base(), subject, kind).await
+        judge_staged(
+            &handle(&round.repo),
+            &rules(),
+            &base(),
+            subject,
+            kind,
+            PublicationMode::Integration,
+        )
+        .await
     }
 
     fn refused_for_a(red: &CommitId, taken: Taken) -> Judged {
