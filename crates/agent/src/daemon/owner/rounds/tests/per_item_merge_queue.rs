@@ -173,7 +173,7 @@ async fn approved_pair(per_item: bool, separate_teams: bool) -> (Rig, Vec<agent_
         state
             .teams()
             .iter()
-            .flat_map(|team| team.items())
+            .flat_map(agent_core::state::Team::items)
             .filter(|item| matches!(item.phase(), ItemPhase::Approved { .. }))
             .count()
             == 2
