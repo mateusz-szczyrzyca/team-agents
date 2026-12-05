@@ -327,3 +327,69 @@ async fn the_human_is_told_once_that_a_refused_reviewer_was_replaced() {
     assert!(told.contains("the provider claude refused inv-1"), "{told}");
     assert_eq!(tellings, 1);
 }
+
+#[tokio::test]
+async fn a_held_account_reviewer_is_replaced_without_retrying_on_the_same_provider() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-1", "turn-limit-quota"),
+            investigator("inv-2", "opencode-verdict:APPROVE"),
+            investigator("inv-3", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-4", "opencode-verdict:APPROVE"),
+        ],
+        1,
+        false,
+    )
+    .await;
+    rig.pin_turn_limit_clock();
+    with_opencode_investigators(&rig, &["inv-2", "inv-4"]);
+    slow_patience_and_long_quota_pause(&rig);
+    let path = rig.home.config_file();
+    let config = std::fs::read_to_string(&path).unwrap();
+    let header = "[investigators.inv-1]\n";
+    assert!(config.contains(header));
+    let config = config.replace(header, &format!("{header}account = \"review-account\"\n"));
+    std::fs::write(
+        path,
+        format!("{config}\n[accounts.review-account]\nowner = \"inv\"\nhold_at = 0.5\n"),
+    )
+    .unwrap();
+    rig.start_with_rng(rand::rngs::StdRng::seed_from_u64(0)).await;
+    rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let paused = rig
+        .state_where("the first quota refusal", |state| reviewer_paused(state, "inv-1"))
+        .await;
+    let refused = review_task_of(&paused, "inv-1").unwrap();
+    assert_eq!(rig.runs(&refused), 1);
+    let member = paused.find_task(&refused).unwrap().member;
+    assert!(matches!(
+        member.runs().last().unwrap().state(),
+        agent_core::state::RunState::Ended {
+            end: agent_core::state::RunEnd::QuotaExhausted { resets_at: None },
+            ..
+        }
+    ));
+    rig.stop().await.unwrap();
+
+    // Persist the account hold as a limit reading would while the first run was going.
+    let mut state = rig.state();
+    let now = agent_core::ids::Clock::now(rig.clock_of());
+    let until = agent_core::state::Timestamp::from_utc(now + time::Duration::days(5)).unwrap();
+    let account = "review-account".parse().unwrap();
+    state.record_account_hold(account, Some(until));
+    std::fs::write(rig.home.state_file(), state.to_json().unwrap()).unwrap();
+    rig.start_with_rng(rand::rngs::StdRng::seed_from_u64(0)).await;
+    let replaced = tokio::time::timeout(
+        super::rig::PATIENCE,
+        rig.state_where("the held account's review assigned to another provider", |state| {
+            let names = reviewer_names(state);
+            names.iter().any(|name| name == "inv-4") && !names.iter().any(|name| name == "inv-1")
+        }),
+    )
+    .await
+    .expect("a held account reviewer is replaced without waiting for its quota pause");
+    rig.stop().await.unwrap();
+    assert_eq!(rig.runs(&refused), 1);
+    assert!(!reviewer_names(&replaced).iter().any(|name| name == "inv-3"));
+}
