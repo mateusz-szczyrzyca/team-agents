@@ -1881,6 +1881,7 @@ async fn a_lead_at_the_approved_head_does_not_loop_between_asking_and_recovering
     use agent_core::state::MergeConflict;
     use agent_core::status::TaskStatus;
     use std::io::Write as _;
+    use std::time::Duration;
 
     let mut rig = Rig::new(
         &[
@@ -1920,19 +1921,40 @@ async fn a_lead_at_the_approved_head_does_not_loop_between_asking_and_recovering
     })
     .await;
 
-    // The lead runs again and leaves the branch unchanged: the tip stays at the approved
-    // head. The harness must NOT try to recover the conflict pass — the tip equals the
-    // approved head, so there is no new resolution to push. Without this guard the item
-    // loops between asking and recovering.
-    rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
-
-    // The lead should end up Waiting after doing nothing.
-    rig.wait_for("lead is waiting after clean-done", || {
+    // The daemon auto-runs the lead with its next action (clean-done:no change), which
+    // leaves the branch unchanged: the tip stays at the approved head. The harness must
+    // NOT try to recover the conflict pass — the tip equals the approved head, so there is
+    // no new resolution to push. Without this guard the item loops between asking and
+    // recovering.
+    let runs_before = rig
+        .state()
+        .find_task(&task)
+        .map(|found| found.member.runs().len())
+        .unwrap_or(0);
+    rig.wait_for("lead has an extra run after clean-done", || {
         rig.state()
             .find_task(&task)
-            .is_some_and(|found| found.member.status() == TaskStatus::Waiting)
+            .is_some_and(|found| found.member.runs().len() > runs_before)
     })
     .await;
+
+    // A few more looks: the guard must prevent further runs — the lead is not started
+    // again in a loop.
+    let runs_after = rig
+        .state()
+        .find_task(&task)
+        .map(|found| found.member.runs().len())
+        .unwrap_or(0);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let runs_after_sleep = rig
+        .state()
+        .find_task(&task)
+        .map(|found| found.member.runs().len())
+        .unwrap_or(0);
+    assert_eq!(
+        runs_after_sleep, runs_after,
+        "the lead is not started again in a loop"
+    );
 
     let state = rig.state();
     rig.stop().await.unwrap();
