@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.244.0 · agent-core 0.221.0 — 06.12.2026 — PR #616
+
+### Bug fixes
+- [agent] [agent-core] The correction of a fix response no longer asks about findings it then refuses as unknown.
+- [agent] [agent-core] Your answers are no longer refused as written by the agent when its run only read the questions file.
+
 ## agent 0.243.0 · agent-core 0.220.0 · agent-runtime 0.180.0 · agent-web 0.136.0 — 05.12.2026 — PR #615
 
 ### Bug fixes

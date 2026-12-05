@@ -360,3 +360,41 @@ async fn a_run_is_not_noted_as_judged_while_the_history_cannot_be_read_and_its_a
     assert_eq!(waiting_number(&rig, &tasks[0]), NonZeroU32::new(1));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), asked);
 }
+
+#[tokio::test]
+async fn a_run_that_only_greps_the_questions_file_does_not_refuse_the_humans_answers() {
+    let mut rig = checking_rig("script:edit-test,checks-lead-greps").await;
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.prompt(&tasks[0], 2).await;
+
+    let file = questions_file(&rig, &tasks[0]);
+    let asked = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, answered(&asked)).unwrap();
+    std::fs::write(rig.worktree(&tasks[0]).join(".fake-continue"), "").unwrap();
+
+    rig.wait_for("review asked or self-answer refused", || {
+        let in_review = rig
+            .state()
+            .team(&team)
+            .and_then(|found| found.item("1.1".parse().unwrap()))
+            .is_some_and(|item| matches!(item.phase(), ItemPhase::InReview { reviews, .. } if reviews.len() == 2));
+        in_review || self_answer_notices(&rig) > 0
+    })
+    .await;
+    let state = rig.state();
+    rig.stop().await.unwrap();
+
+    assert!(
+        matches!(
+            state.team(&team).unwrap().item("1.1".parse().unwrap()).unwrap().phase(),
+            ItemPhase::InReview { reviews, .. } if reviews.len() == 2
+        ),
+        "the human's answers must be taken when the lead only grepped the questions file"
+    );
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    assert!(
+        logs.iter().all(|row| row.event() != LogEvent::QuestionsSelfAnswered),
+        "{logs:?}"
+    );
+}
