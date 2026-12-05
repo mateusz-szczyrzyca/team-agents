@@ -112,11 +112,11 @@ fn clean_base_merges_are_accepted_by_the_clean_check() {
 }
 
 #[test]
-fn a_plain_commit_is_foreign_before_the_clean_check_is_asked() {
+fn a_plain_commit_is_foreign_whatever_the_clean_check_says() {
     let commits = [with_parents('2', &['1'])];
 
     assert_eq!(
-        after_review_clean(&commit('1'), &commits, base_contains, |_| unreachable!("a plain commit is not a merge")),
+        after_review_clean(&commit('1'), &commits, base_contains, |_| true),
         AfterReview::Foreign { commit: commit('2') }
     );
 }
