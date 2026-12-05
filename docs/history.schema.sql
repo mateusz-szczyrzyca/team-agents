@@ -1,4 +1,4 @@
-PRAGMA user_version = 52;
+PRAGMA user_version = 53;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -346,6 +346,30 @@ CREATE TABLE run_exits (
     CHECK ((code IS NULL) <> (signal IS NULL))
 ) STRICT, WITHOUT ROWID;
 
+CREATE TABLE outside_calls (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    tool TEXT NOT NULL CHECK (tool IN ('git', 'agentbus', 'github')),
+    operation TEXT NOT NULL CHECK (operation <> ''),
+    args TEXT NOT NULL CHECK (json_valid(args) AND json_type(args) = 'array'),
+    dir TEXT,
+    team TEXT,
+    task TEXT,
+    run TEXT,
+    duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0),
+    code INTEGER,
+    outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'failed', 'error')),
+    stdout TEXT NOT NULL,
+    stdout_bytes INTEGER NOT NULL CHECK (stdout_bytes >= 0),
+    stderr TEXT NOT NULL,
+    stderr_bytes INTEGER NOT NULL CHECK (stderr_bytes >= 0),
+    CHECK (run IS NULL OR task IS NOT NULL)
+) STRICT;
+
+CREATE INDEX outside_calls_by_task ON outside_calls (task, id) WHERE task IS NOT NULL;
+
+CREATE INDEX outside_calls_by_at ON outside_calls (at);
+
 CREATE TABLE daemon_logs (
     id INTEGER PRIMARY KEY,
     first_at TEXT NOT NULL,
@@ -364,7 +388,7 @@ CREATE TABLE daemon_logs (
         'outside_call_completed', 'peer_gone', 'github_step_waiting', 'github_step_resumed', 'snapshot_failed', 'snapshot_large', 'delivery_closed',
         'task_handed_over', 'task_waits_for_agent', 'worker_request_damaged', 'run_no_tool_retry',
         'commit_reminded', 'commit_followed', 'context_reminded', 'commit_cut', 'worker_request_returned', 'worker_request_requeued', 'worker_wait_returned', 'worker_request_ended', 'task_agent_changed', 'task_wait_for_free_agent', 'worktree_switched', 'worktree_switch_refused', 'publish_off_branch', 'checkpoint_failed', 'investigation_started', 'investigation_answered', 'investigation_requeued', 'investigation_failed', 'merge_conflict_investigated', 'investigation_kind_unknown', 'findings_shown', 'findings_unavailable', 'investigation_undelivered', 'shift_no_free_agent', 'publish_skipped', 'members_traded', 'itemless_work_unpublished', 'plan_unreadable_told', 'split_refused_solo', 'gate_plan_unreadable', 'share_given', 'share_reminded', 'share_returned', 'share_dropped', 'run_outside_round',
-        'commit_guard_off', 'commit_guard_bypassed', 'questions_self_answered', 'excluded_not_on_bus', 'plan_check_lock_busy'
+        'commit_guard_off', 'commit_guard_bypassed', 'questions_self_answered', 'excluded_not_on_bus', 'plan_check_lock_busy', 'merge_queue_next'
     )),
     team TEXT,
     task TEXT,
@@ -393,7 +417,7 @@ CREATE TABLE daemon_logs (
             'daemon_started', 'daemon_stop_requested', 'daemon_stopped', 'request_delegated', 'questions_answered',
             'control_used', 'serena_reminded', 'checks_decided', 'reviews_requested', 'review_report_late', 'notification_sent',
             'questions_file_opened', 'build_directory_removed', 'github_step_resumed', 'task_handed_over',
-            'task_waits_for_agent', 'run_no_tool_retry', 'commit_reminded', 'commit_followed', 'context_reminded', 'commit_cut', 'worker_request_returned', 'worker_request_requeued', 'worker_wait_returned', 'worker_request_ended', 'task_agent_changed', 'task_wait_for_free_agent', 'worktree_switched', 'investigation_started', 'investigation_answered', 'investigation_requeued', 'investigation_failed', 'merge_conflict_investigated', 'findings_shown', 'shift_no_free_agent', 'publish_skipped', 'members_traded', 'share_given', 'share_reminded', 'share_dropped', 'run_outside_round', 'plan_check_lock_busy'
+            'task_waits_for_agent', 'run_no_tool_retry', 'commit_reminded', 'commit_followed', 'context_reminded', 'commit_cut', 'worker_request_returned', 'worker_request_requeued', 'worker_wait_returned', 'worker_request_ended', 'task_agent_changed', 'task_wait_for_free_agent', 'worktree_switched', 'investigation_started', 'investigation_answered', 'investigation_requeued', 'investigation_failed', 'merge_conflict_investigated', 'findings_shown', 'shift_no_free_agent', 'publish_skipped', 'members_traded', 'share_given', 'share_reminded', 'share_dropped', 'run_outside_round', 'plan_check_lock_busy', 'merge_queue_next'
         ))
         OR (level = 'debug' AND event IN ('decision_taken', 'outside_call_completed', 'peer_gone'))
     )
@@ -430,28 +454,4 @@ CREATE INDEX daemon_logs_by_time ON daemon_logs((substr(at,1,19)||'.'||substr(CA
 CREATE TRIGGER daemon_logs_cursor AFTER INSERT ON daemon_logs BEGIN
  UPDATE history_cursors SET value = max(value, new.id) WHERE name = 'daemon_logs';
 END;
-
-CREATE TABLE outside_calls (
-    id INTEGER PRIMARY KEY,
-    at TEXT NOT NULL,
-    tool TEXT NOT NULL CHECK (tool IN ('git', 'agentbus', 'github')),
-    operation TEXT NOT NULL CHECK (operation <> ''),
-    args TEXT NOT NULL CHECK (json_valid(args) AND json_type(args) = 'array'),
-    dir TEXT,
-    team TEXT,
-    task TEXT,
-    run TEXT,
-    duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0),
-    code INTEGER,
-    outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'failed', 'error')),
-    stdout TEXT NOT NULL,
-    stdout_bytes INTEGER NOT NULL CHECK (stdout_bytes >= 0),
-    stderr TEXT NOT NULL,
-    stderr_bytes INTEGER NOT NULL CHECK (stderr_bytes >= 0),
-    CHECK (run IS NULL OR task IS NOT NULL)
-) STRICT;
-
-CREATE INDEX outside_calls_by_task ON outside_calls (task, id) WHERE task IS NOT NULL;
-
-CREATE INDEX outside_calls_by_at ON outside_calls (at);
 
