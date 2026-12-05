@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.232.0 · agent-core 0.215.0 — 05.12.2026 — PR pending
+
+### Enhancements
+- [agent-core] Members and coordinators in per-item teams keep their open item through review and approval before taking another.
+- [agent] [agent-core] Review fixes in per-item teams stay with the item’s holder on its existing pull request branch, including after an agent handover.
+- [agent-core] The next item of a feature in a per-item team waits for its predecessor to merge, also under `--no-merge`.
+- [agent] Debug decisions explain per-item holder retention, fix routing and the wait for a predecessor’s merge.
+
 ## agent 0.231.0 — 05.12.2026 — PR #592
 
 ### Enhancements
