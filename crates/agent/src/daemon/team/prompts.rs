@@ -319,6 +319,15 @@ fn join_sections(first: &str, second: &str) -> String {
     format!("{}{SECTION_SEPARATOR}{second}", first.trim_end())
 }
 
+/// The team text of a team that publishes its items with `publication`: `per_item` when each item has its own branch
+/// and pull request, `integration` when the items are published together.
+const fn by_publication(publication: PublicationMode, integration: TeamPrompt, per_item: TeamPrompt) -> TeamPrompt {
+    match publication {
+        PublicationMode::Integration => integration,
+        PublicationMode::PerItem => per_item,
+    }
+}
+
 /// The team the member is in: who, and on which branch it works.
 fn context(texts: &TeamPrompts, run: &TeamRun<'_>) -> Result<String, TeamPromptError> {
     let crew = run.team.crew();
@@ -343,7 +352,10 @@ fn context(texts: &TeamPrompts, run: &TeamRun<'_>) -> Result<String, TeamPromptE
         .with("workers", names(Role::Worker))?
         .with("branch", run.branch.as_str())?
         .with("base", run.base.as_str())?;
-    Ok(texts.render(TeamPrompt::Context, &values)?)
+    Ok(texts.render(
+        by_publication(run.team.publication(), TeamPrompt::Context, TeamPrompt::ContextPerItem),
+        &values,
+    )?)
 }
 
 /// What a run is told when it is resumed after the harness cut it for ignoring the reminder to commit: `lines` changed
@@ -386,7 +398,14 @@ fn assignment(
         .with("item_id", item.to_string())?
         .with("branch", run.branch.as_str())?
         .with("base", run.base.as_str())?;
-    let mut sections = vec![texts.render(TeamPrompt::Assignment, &values)?];
+    let mut sections = vec![texts.render(
+        by_publication(
+            run.team.publication(),
+            TeamPrompt::Assignment,
+            TeamPrompt::AssignmentPerItem,
+        ),
+        &values,
+    )?];
     sections.extend(numbered_item_sections(harness, listed)?);
     sections.extend(new_plan_section(harness, listed, plan)?);
     Ok(sections)
