@@ -1,10 +1,11 @@
 //! Tier eligibility and availability for dependency-ready items and split parts.
 
 use super::tier::{TierChoice, choose_agent};
+use crate::config::PublicationMode;
 use crate::ids::{AgentName, ItemId};
 use crate::kinds::Role;
 use crate::kinds::Tier;
-use crate::state::{ItemPhase, Member, Participant, Team};
+use crate::state::{ItemPhase, Member, MergeMode, Participant, Team};
 use crate::status::TaskStatus;
 
 /// Why a ready item cannot start yet.
@@ -82,10 +83,16 @@ pub fn dispatch_refusing(
 ) -> Dispatch {
     let sets = super::ItemSets::of(team.items());
     let features = team.task_list().list().features();
+    // An approved per-item predecessor has not reached the base its successor needs.
+    let settlement = if team.publication() == PublicationMode::PerItem {
+        MergeMode::Autopilot
+    } else {
+        team.merge()
+    };
     let ready = features
         .iter()
         .filter(|feature| super::dependencies_merged(feature, features, &sets))
-        .filter_map(|feature| super::next_item(feature, &sets, team.merge()));
+        .filter_map(|feature| super::next_item(feature, &sets, settlement));
     let roster = team.crew().roster();
     let members: Vec<_> = roster
         .iter()
@@ -99,6 +106,7 @@ pub fn dispatch_refusing(
         let available = |member: &Member| {
             matches!(member.status(), TaskStatus::Queued | TaskStatus::Waiting)
                 && !sets.busy.iter().any(|name| name.as_str() == member.agent().name())
+                && !holds_per_item(team, member, None)
                 && !reserved.contains(member.agent().name())
                 && !refused.iter().any(|name| name.as_str() == member.agent().name())
         };
@@ -157,6 +165,40 @@ pub fn dispatch_refusing(
         }
     }
     result
+}
+
+/// The task whose worktree owns an open item, including review phases without an assignee.
+fn item_holder(team: &Team, item: ItemId) -> Option<&Member> {
+    let roster = team.crew().roster();
+    match team.item(item)?.phase() {
+        ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. } => roster
+            .into_iter()
+            .find(|(_, member)| member.agent().name() == assignee.as_str())
+            .map(|(_, member)| member),
+        ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } => {
+            // The durable task survives replacement of the agent named in the branch.
+            let named = pr.branch.as_str().splitn(3, '/').nth(2)?;
+            roster
+                .into_iter()
+                .map(|(_, member)| member)
+                .filter(|member| {
+                    named
+                        .strip_prefix(member.task().as_str())
+                        .is_some_and(|rest| rest.starts_with('-'))
+                })
+                .max_by_key(|member| member.task().as_str().len())
+        }
+        ItemPhase::Pending | ItemPhase::Done { .. } => None,
+    }
+}
+
+/// Whether another open per-item PR reserves this member's sole worktree.
+fn holds_per_item(team: &Team, member: &Member, except: Option<ItemId>) -> bool {
+    team.publication() == PublicationMode::PerItem
+        && team.items().iter().any(|item| {
+            Some(item.id()) != except
+                && item_holder(team, item.id()).is_some_and(|holder| holder.task() == member.task())
+        })
 }
 
 /// Finds the durable task that can carry a subsequent split part's replacement.
@@ -235,7 +277,7 @@ fn dispatch_split_item<'a>(
         agent: member.agent(),
         status: member.status(),
         handed_over: member.owes_lead(),
-        busy: busy_on_other(member.agent().name()),
+        busy: busy_on_other(member.agent().name()) || holds_per_item(ctx.team, member, Some(item)),
     };
     let prev_member = reusable_split_member(ctx.team, item);
     let is_coord = |m: &Member| ctx.team.crew().coordinator().is_some_and(|c| c.task() == m.task());
