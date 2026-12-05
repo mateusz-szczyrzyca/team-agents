@@ -54,7 +54,7 @@ use crate::run::output::{OutputTail, read_end};
 pub use crate::run::serena::DueReminder;
 use crate::run::serena::{SessionWatch, Watched as WatchStep};
 
-use crate::store::StateStore;
+use crate::store::{StateStore, StoreError};
 pub use hold::{HoldGuard, WatchdogHold};
 pub use launch::{agent_path_directories, keep_out_of_git};
 pub use readings::RunReadings;
@@ -333,6 +333,12 @@ pub enum RunError {
     /// The time of the clock cannot be a timestamp.
     #[error("the clock gives a time that cannot be recorded")]
     Clock(#[from] InvalidTimestamp),
+    /// The state of the home cannot be read, so how the run's team publishes its items is unknown.
+    #[error("cannot read the state of the home to know how the run's team publishes")]
+    State {
+        /// What went wrong.
+        source: StoreError,
+    },
 }
 
 /// Why the file `info/exclude` of a worktree cannot be used.
