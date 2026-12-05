@@ -12,6 +12,7 @@ mod guard_merges {
     use agent_core::ids::BranchName;
     use agent_core::repo_path::{PathPattern, PathPatterns};
     use agent_core::state::CommitId;
+    use agent_runtime::commit_guard::foreign_merge;
     use agent_runtime::commit_guard::{CommitKind, GuardError, Judged, Operation, judge_staged};
     use agent_runtime::git::{CommitIdentity, Git};
 
@@ -171,5 +172,99 @@ mod guard_merges {
         let got = judged(&fixture, PublicationMode::Integration).await.unwrap();
 
         assert_eq!(got, Judged::NotAuthored(Operation::Merge));
+    }
+
+    /// Replaces what `MERGE_HEAD` of the merge in progress in `fixture` names with `lines`: an octopus merge names one
+    /// commit a line.
+    fn merge_heads(fixture: &Fixture, lines: &[&str]) {
+        let mut text = lines.join("\n");
+        text.push('\n');
+        std::fs::write(merge_in_progress(&fixture.repo), text).unwrap();
+    }
+
+    // Rule: every commit a merge brings in is judged, not only the first: a later line that names another item's work
+    // is the one the refusal names.
+    #[tokio::test]
+    async fn a_later_merge_head_that_is_no_part_of_the_base_is_refused() {
+        let fixture = fixture();
+        merging(&fixture.repo, "origin/main");
+        let base_tip = raw(&fixture.repo, &["rev-parse", "origin/main"]);
+        merge_heads(&fixture, &[&base_tip, fixture.foreign.as_str()]);
+
+        let got = judged(&fixture, PublicationMode::PerItem).await.unwrap();
+
+        assert_eq!(
+            got,
+            Judged::ForeignMerge {
+                merged: fixture.foreign.clone()
+            }
+        );
+    }
+
+    // Rule: a merge whose every head is part of the base brings in no other item's work.
+    #[tokio::test]
+    async fn merge_heads_that_are_all_part_of_the_base_are_not_judged() {
+        let fixture = fixture();
+        merging(&fixture.repo, "origin/main");
+        let base_tip = raw(&fixture.repo, &["rev-parse", "origin/main"]);
+        let start = raw(&fixture.repo, &["rev-parse", "main"]);
+        merge_heads(&fixture, &[&base_tip, &start]);
+
+        let got = judged(&fixture, PublicationMode::PerItem).await.unwrap();
+
+        assert_eq!(got, Judged::NotAuthored(Operation::Merge));
+    }
+
+    // Rule: a `MERGE_HEAD` that cannot be read fails the judging with the file that could not be read, so the commit is
+    // let through as not judged, never refused or allowed on a guess.
+    #[tokio::test]
+    async fn a_merge_head_that_cannot_be_read_names_the_file() {
+        let fixture = fixture();
+        merging(&fixture.repo, "origin/main");
+        let file = merge_in_progress(&fixture.repo);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+
+        let got = judged(&fixture, PublicationMode::PerItem).await;
+
+        let Err(GuardError::MergeCommits { path, .. }) = got else {
+            panic!("expected MergeCommits, got {got:?}");
+        };
+        assert_eq!(fixture.repo.join(&path).canonicalize().unwrap(), file);
+    }
+
+    // Rule: a line of `MERGE_HEAD` that is no commit ID fails the judging with that line.
+    #[tokio::test]
+    async fn a_merge_head_line_that_is_no_commit_id_is_named() {
+        let fixture = fixture();
+        merging(&fixture.repo, "origin/main");
+        merge_heads(&fixture, &["not-a-commit-ü"]);
+
+        let got = judged(&fixture, PublicationMode::PerItem).await;
+
+        let Err(GuardError::MergeCommitValue { value, .. }) = got else {
+            panic!("expected MergeCommitValue, got {got:?}");
+        };
+        assert_eq!(value, "not-a-commit-ü");
+    }
+
+    // Rule: the merge check alone — what a repository without a checks table is judged by — names the foreign commit
+    // in a per-item run, and nothing in an integration run or without a merge in progress.
+    #[tokio::test]
+    async fn the_merge_check_alone_judges_only_a_per_item_merge_in_progress() {
+        let fixture = fixture();
+        let git = handle(&fixture.repo);
+
+        let before = foreign_merge(&git, &base(), PublicationMode::PerItem).await.unwrap();
+        merging(&fixture.repo, "other");
+        let per_item = foreign_merge(&git, &base(), PublicationMode::PerItem).await.unwrap();
+        let integration = foreign_merge(&git, &base(), PublicationMode::Integration)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            (before, per_item, integration),
+            (None, Some(fixture.foreign.clone()), None)
+        );
     }
 }
