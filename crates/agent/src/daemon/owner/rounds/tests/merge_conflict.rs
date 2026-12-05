@@ -1867,7 +1867,9 @@ async fn a_lead_that_resolves_a_conflict_after_the_human_is_asked_merges_without
 
     assert!(matches!(
         state.teams()[0].item("1.1".parse().unwrap()).unwrap().phase(),
-        ItemPhase::Done { .. }
+        ItemPhase::Done {
+            completion: agent_core::state::Completion::Merged { pr, .. },
+        } if pr.number == agent_core::state::PrNumber::new(std::num::NonZeroU32::MIN)
     ));
     assert_eq!(
         rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len(),
