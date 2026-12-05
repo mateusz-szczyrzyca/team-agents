@@ -2103,7 +2103,8 @@ that `git merge --abort` undoes the merge; the refusal is left as `<merged> <bas
 the run's directory, and the daemon logs one `commit_refused_foreign_merge` (warn, with `task`, `run`, `merged` and `base`)
 when the run's process is gone. It is an early warning: `git merge --no-verify` skips the hook, and a branch carrying
 another item's commits is still not published. An amend is judged against the parent of the commit it replaces, and the
-worktree of a repository with no `[repos.NAME.checks]` table or with `commit_guard = false`, a directory that is no task's
+worktree of a repository with `commit_guard = false`, a commit other than such a merge in a repository with no
+`[repos.NAME.checks]` table, a directory that is no task's
 worktree and a home that cannot be read are not judged (the last one says so). Only the guard's refusal, which has a status of its own
 (86), stops a commit; any other status of `agent` lets it through. An amend is recognised from the command line of `git`
 (`--amend` and its abbreviations, a value of `-m` is not an option); an alias that hides `--amend` in its definition is
