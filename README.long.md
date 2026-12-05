@@ -1713,14 +1713,12 @@ A merge GitHub refuses with 409 "Head branch was modified" is retried automatica
 
 ### How a per-item PR is merged
 
-When using per-item mode (`[rounds] mode = "per_item"`), each item gets its own pull request. These pull requests are merged in a specific order:
-
-- Oldest approved pull request is merged first
-- For ties (pull requests approved at the same time), the one with the lower PR number is merged first
-- This ordering applies across teams, ensuring fairness between different teams working on the same repository
-- Integration behavior is unchanged: the lead's fix message answers every open blocking finding before STATUS:
-
-This queue-based merging ensures that work is integrated in a predictable order while maintaining consistency across teams working on the same codebase.
+For teams with `publication = "per-item"` in their repository configuration, the daemon tries only one approved
+pull request per repository in each look, across all such teams. It selects the earliest final approving verdict;
+approvals at the same time are ordered by lower PR number. When an approval has no retained verdict time, the
+repository's candidates are ordered by lower PR number alone. The remaining PRs wait for the next look.
+Teams with `publication = "integration"` keep their existing merge behavior and do not enter this queue.
+The daemon logs its selection as `merge_queue_next`, with `repo`, `pr`, and the number of other PRs `waiting`.
 
 A lead whose gate keeps failing is sent back at most three times before the human is told and the lead is held.
 The count survives a restart of the daemon. The hold also survives a restart.
@@ -2569,5 +2567,3 @@ still use `cargo test`. One test run at a time on the machine
 ## License
 
 MIT — see [LICENSE](LICENSE).
-
-Step: 2.1
