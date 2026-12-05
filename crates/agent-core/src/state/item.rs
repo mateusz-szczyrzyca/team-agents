@@ -1980,9 +1980,6 @@ mod tests {
         /// See [`ItemProgress`].
         #[serde(default)]
         fix_passes: Vec<FixPass>,
-        /// Gate failures that caused numbered fix passes; empty in older state.
-        #[serde(default)]
-        base_gate_fix_passes: Vec<BaseGateFixPass>,
         /// See [`ItemProgress`].
         #[serde(default)]
         gate: Option<GateResult>,
@@ -1996,7 +1993,6 @@ mod tests {
                 id: wire.id,
                 phase: wire.phase,
                 fix_passes: wire.fix_passes,
-                base_gate_fix_passes: wire.base_gate_fix_passes,
                 gate: wire.gate,
                 ..Self::new(wire.id, ItemMark::Open)
             };
