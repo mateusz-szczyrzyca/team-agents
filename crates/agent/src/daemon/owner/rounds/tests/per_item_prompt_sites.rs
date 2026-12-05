@@ -172,3 +172,79 @@ async fn the_briefing_of_a_lead_that_takes_a_gone_members_work_follows_the_mode_
     assert!(!briefings[0].contains("are yours to use"), "{}", briefings[0]);
     assert!(briefings[1].contains("are yours to use"), "{}", briefings[1]);
 }
+
+// Rule: the first prompts of the coordinator and of a member are composed with the role and the items text of the
+// team's mode: the per-item ones in a per-item team, the old ones in an integration team.
+#[tokio::test]
+async fn the_first_prompts_of_a_coordinator_and_a_member_follow_the_mode_of_the_team() {
+    let mut prompts = Vec::new();
+    for per_item in [true, false] {
+        let mut rig = Rig::new(
+            &[
+                investigator("inv-lead", "sleep"),
+                normal("claude-1", "work"),
+                investigator("inv-r1", APPROVING),
+                investigator("inv-r2", APPROVING),
+            ],
+            5,
+            true,
+        )
+        .await;
+        if per_item {
+            configure(&rig, "publication = \"per-item\"");
+        }
+        rig.start().await;
+        let (_, tasks) = rig
+            .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+            .await;
+        let coordinator = rig.prompt(&tasks[0], 1).await;
+        let member = rig.prompt(&tasks[1], 1).await;
+        rig.stop().await.unwrap();
+        prompts.push((coordinator, member));
+    }
+    let [
+        (per_item_coordinator, per_item_member),
+        (integration_coordinator, integration_member),
+    ] = &prompts[..]
+    else {
+        panic!("one pair of prompts for each mode");
+    };
+
+    assert!(
+        per_item_coordinator.contains("You plan, split, answer and delegate"),
+        "{per_item_coordinator}"
+    );
+    assert!(
+        per_item_coordinator.contains("you do not integrate that branch"),
+        "{per_item_coordinator}"
+    );
+    assert!(
+        !per_item_coordinator.contains("you integrate their branches"),
+        "{per_item_coordinator}"
+    );
+    assert!(
+        per_item_member.contains("The harness makes the item's own branch and pull request"),
+        "{per_item_member}"
+    );
+    assert!(
+        !per_item_member.contains("Do not touch the branches of the others."),
+        "{per_item_member}"
+    );
+
+    assert!(
+        integration_coordinator.contains("you integrate their branches"),
+        "{integration_coordinator}"
+    );
+    assert!(
+        !integration_coordinator.contains("you do not integrate that branch"),
+        "{integration_coordinator}"
+    );
+    assert!(
+        integration_member.contains("Do not touch the branches of the others."),
+        "{integration_member}"
+    );
+    assert!(
+        !integration_member.contains("The harness makes the item's own branch and pull request"),
+        "{integration_member}"
+    );
+}
