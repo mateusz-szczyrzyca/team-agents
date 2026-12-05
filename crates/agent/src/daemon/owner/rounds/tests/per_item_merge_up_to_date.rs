@@ -820,3 +820,102 @@ async fn per_item_base_merge_alone_is_merged_once_its_gate_passed() {
     drop(owner);
     crate::daemon::history::close(writer).await;
 }
+
+/// A gate that passed on a tree that was not clean does not count as a pass, and it is not a failed gate to send back:
+/// the look hands the item to the human and does not fail. The tree is left as the fixture leaves it, with its files
+/// that are not committed.
+#[tokio::test]
+async fn per_item_base_gate_on_a_not_clean_tree_does_not_fail_the_look() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (gates, jobs) = crate::daemon::gate::GateQueue::new();
+    let mut owner = owner.with_gate(gates);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let (gate_events, _gate_kept) = tokio::sync::broadcast::channel(64);
+    let shutdown = CancellationToken::new();
+    let gate_parts = crate::daemon::gate::GateParts {
+        store: Arc::clone(&owner.parts.store),
+        clock: owner.parts.clock.clone(),
+        events: gate_events,
+        agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
+        agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
+        stop_grace: Duration::from_secs(5),
+    };
+    let build = *owner.parts.settings.config.build();
+    let service = tokio::spawn(crate::daemon::gate::run_configured(
+        jobs,
+        gate_parts,
+        started.history.clone(),
+        build,
+        shutdown.clone(),
+    ));
+    let layer = HistoryLayer::new(
+        LogLevel::Info,
+        owner.parts.clock.clone(),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    Box::pin(async {
+        owner.refresh_merge_queue();
+        let team = &teams[0];
+        let number = *owner.watch.merge_queue.values().next().unwrap();
+        let pr = owner
+            .approved_pull_requests(team)
+            .into_iter()
+            .find(|(pr, _)| pr.number == number)
+            .unwrap()
+            .0;
+        let publisher = owner.pr_publisher(team, &pr).unwrap().unwrap();
+        let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+
+        std::fs::write(rig.repo.join("new-base.txt"), "base advanced\n").unwrap();
+        super::rig::git(&rig.repo, &["add", "new-base.txt"]);
+        super::rig::git(&rig.repo, &["commit", "-m", "Advance main after approval"]);
+        super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+
+        merge_look(&mut owner, &teams).await.unwrap();
+        let head = super::rig::git(&tree, &["rev-parse", "HEAD"]).parse().unwrap();
+        for _ in 0..GATE_POLLS {
+            if matches!(
+                owner.own_gate_state(&publisher.task, &head),
+                crate::daemon::owner::rounds::publish::Own::Ran { .. }
+            ) {
+                break;
+            }
+            tokio::time::sleep(GATE_POLL_PAUSE).await;
+        }
+        owner.watch.polled.clear();
+        merge_look(&mut owner, &teams).await.unwrap();
+    })
+    .with_subscriber(dispatch)
+    .await;
+
+    shutdown.cancel();
+    service.await.unwrap();
+    started.writer.close().unwrap();
+    assert_eq!(
+        rig.github
+            .pulls()
+            .iter()
+            .filter(|pr| pr.merged)
+            .count(),
+        0
+    );
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
