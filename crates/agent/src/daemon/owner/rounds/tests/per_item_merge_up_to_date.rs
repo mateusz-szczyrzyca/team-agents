@@ -1377,3 +1377,40 @@ async fn per_item_base_gate_failure_tells_the_holder_what_failed() {
     drop(owner);
     crate::daemon::history::close(writer).await;
 }
+
+/// A merge of the base that the holder made itself and that carries a change of its own is not the harness's clean base
+/// merge: it was not reviewed, so the approval does not cover it and the item goes back to review.
+#[tokio::test]
+async fn per_item_holder_merge_of_the_base_with_a_change_of_its_own_sends_the_item_back_to_review() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        mut owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (pr, _publisher, tree) = queue_head(&rig, &mut owner, &teams[0]);
+    advance_main(&rig, "new-base.txt", "base advanced\n");
+    super::rig::git(&tree, &["fetch", "origin"]);
+    super::rig::git(&tree, &["merge", "--no-ff", "--no-commit", "origin/main"]);
+    std::fs::write(tree.join("unreviewed.txt"), "a change the merge does not make\n").unwrap();
+    super::rig::git(&tree, &["add", "unreviewed.txt"]);
+    super::rig::git(&tree, &["commit", "-m", "Merge main and change something else"]);
+    super::rig::git(&tree, &["push", "origin", &format!("HEAD:{}", pr.branch.as_str())]);
+
+    merge_look(&mut owner, &teams).await.unwrap();
+
+    assert_eq!(merged_shas(&rig), Vec::<String>::new());
+    let back_in_review = owner
+        .parts
+        .state
+        .team(&teams[0])
+        .unwrap()
+        .items()
+        .iter()
+        .filter(|item| matches!(item.phase(), ItemPhase::InReview { pr: review, .. } if review.number == pr.number))
+        .count();
+    assert_eq!(back_in_review, 1);
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
