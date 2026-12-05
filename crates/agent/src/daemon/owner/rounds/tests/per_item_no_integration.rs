@@ -141,10 +141,7 @@ async fn delivery_claim_is_refused_in_per_item_mode_and_item_keeps_its_own_pr_fl
     let release_file = rig.home.root().join("release-m2");
     let script = format!(
         "set -eu\n\
-         for _ in $(seq 1 300); do\n\
-           if [ -f '{}' ]; then break; fi\n\
-           sleep 0.1\n\
-         done\n\
+         until [ -f '{}' ]; do sleep 0.1; done\n\
          echo 'item 2.1' > item-2-1.txt\n\
          git add item-2-1.txt\n\
          export GIT_AUTHOR_NAME=Fake GIT_AUTHOR_EMAIL=fake@example.com GIT_COMMITTER_NAME=Fake GIT_COMMITTER_EMAIL=fake@example.com\n\
