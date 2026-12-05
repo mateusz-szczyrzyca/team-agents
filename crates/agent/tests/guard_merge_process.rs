@@ -330,4 +330,36 @@ mod guard_merge_process {
             "no note beside the hooks that named this home"
         );
     }
+
+    // A repository without a `[repos.NAME.checks]` table still has its foreign merges refused in a per-item run: the
+    // table names the test files of the other checks, and the merge check needs none of them.
+    #[tokio::test]
+    async fn a_foreign_merge_is_refused_in_a_repository_without_a_checks_table() {
+        let scenario = Scenario::new().await;
+        let config = "[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n\
+             [repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n";
+        std::fs::write(scenario.home.join("agents.toml"), config).unwrap();
+        std::fs::write(scenario.worktree.join("feature.txt"), "mine\n").unwrap();
+        let staged = scenario.per_item(&["add", "-A"]);
+        assert!(staged.status.success(), "{}", stderr(&staged));
+        let made = scenario.per_item(&["commit", "-q", "-m", "Add my feature"]);
+        assert!(made.status.success(), "{}", stderr(&made));
+
+        let output = scenario.per_item(&["merge", "-q", "other"]);
+
+        assert!(
+            !output.status.success(),
+            "the foreign merge must be refused: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("Another item's work is published in its own pull request"),
+            "the refusal must tell why: {}",
+            stderr(&output)
+        );
+        assert!(
+            scenario.merging(),
+            "the tree stays in the merge state, where the agent can abort it"
+        );
+    }
 }
