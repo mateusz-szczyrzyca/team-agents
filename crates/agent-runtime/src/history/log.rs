@@ -241,7 +241,14 @@ impl HistoryLayer {
         fields.insert("location".to_owned(), Value::String(location));
         fields.insert("message".to_owned(), Value::String(message.clone()));
         fields.insert("thread".to_owned(), Value::String(thread));
-        self.dispatch_record("panic", LogEvent::DaemonPanicked, scope, message, fields);
+        self.dispatch_record(
+            "panic",
+            LogEvent::DaemonPanicked,
+            scope,
+            message,
+            fields,
+            Destination::HistoryAndStderr,
+        );
     }
 
     /// Builds, redacts, and routes a [`LogRecord`] to `history.db` or `stderr`.
@@ -252,6 +259,7 @@ impl HistoryLayer {
         scope: SpanScope,
         message: String,
         fields: BTreeMap<String, Value>,
+        destination: Destination,
     ) {
         let (clock, redactor, history, stderr_sink, dual_stderr) = {
             let state = locked(&self.state);
@@ -292,10 +300,10 @@ impl HistoryLayer {
         if !redactor.log_record(&mut record) {
             return;
         }
-        if stderr_sink.is_some() || history.is_none() || dual_stderr {
+        if stderr_sink.is_some() || history.is_none() || dual_stderr || destination == Destination::StderrOnly {
             write_stderr_line(stderr_sink.as_ref(), &format_stderr_line(&record));
         }
-        if let Some(history) = history {
+        if let (Some(history), Destination::HistoryAndStderr) = (history, destination) {
             history.record_log(record);
         }
     }
@@ -387,6 +395,15 @@ impl HistoryLayer {
         let redacted = redactor.text(text);
         write_stderr_line(stderr_sink.as_ref(), &redacted);
     }
+}
+
+/// Where a record of the log goes besides the fallback rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Destination {
+    /// The history when it is open, and `stderr` when it is not or when the daemon mirrors its records there.
+    HistoryAndStderr,
+    /// `stderr` only: the record tells a failure of the history itself, which it would meet again if it were kept there.
+    StderrOnly,
 }
 
 /// Formats a redacted [`LogRecord`] as a single fallback line for `stderr`.
@@ -715,7 +732,19 @@ where
         } else {
             visitor.message
         };
-        self.dispatch_record(event.metadata().target(), log_event, scope, message, visitor.fields);
+        let destination = if event.metadata().target() == super::handle::REPORTER_TARGET {
+            Destination::StderrOnly
+        } else {
+            Destination::HistoryAndStderr
+        };
+        self.dispatch_record(
+            event.metadata().target(),
+            log_event,
+            scope,
+            message,
+            visitor.fields,
+            destination,
+        );
     }
 }
 
