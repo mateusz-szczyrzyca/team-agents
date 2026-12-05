@@ -857,6 +857,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::RequestRefused,
             LogEvent::WorktreeSwitchRefused,
             LogEvent::PublishOffBranch,
+            LogEvent::PublishForeignCommits,
             LogEvent::InvestigationUndelivered,
             LogEvent::InvestigationKindUnknown,
             LogEvent::FindingsUnavailable,
@@ -1545,6 +1546,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     crate::daemon::owner::worker_result::tests::record_worker_request_ended(&mut observed).await;
     super::item_branch_tests::record_worktree_switch_events(&mut observed).await;
     super::item_tip_tests::record_publish_off_branch(&mut observed).await;
+    super::per_item_foreign_tests::record_publish_foreign_commits(&mut observed).await;
     super::checkpoints_tests::record_checkpoint_failed(&mut observed).await;
     record_no_tool_startup_events(&mut observed).await;
     super::investigations_tests::record_investigation_events(&mut observed).await;

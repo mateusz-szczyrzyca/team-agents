@@ -26,11 +26,11 @@ fn rows(rig: &Rig, event: LogEvent) -> Vec<LogEntry> {
         .collect()
 }
 
-/// The pull request branch of item `id` of `team` in `state`, once it is in review.
+/// The pull request branch of item `id` of `team` in `state`, once it is in review or approved.
 fn review_branch(state: &State, team: &TeamId, id: &str) -> String {
     let progress = state.team(team).unwrap().item(id.parse().unwrap()).unwrap();
-    let ItemPhase::InReview { pr, .. } = progress.phase() else {
-        panic!("item {id} is not in review: {:?}", progress.phase())
+    let (ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. }) = progress.phase() else {
+        panic!("item {id} is not in review or approved: {:?}", progress.phase())
     };
     pr.branch.to_string()
 }
@@ -65,7 +65,7 @@ pub(in crate::daemon::owner) async fn record_publish_foreign_commits(observed: &
         state.team(&team).is_some_and(|team| {
             ["1.1", "2.1"].iter().all(|id| {
                 team.item(id.parse().unwrap())
-                    .is_some_and(|item| matches!(item.phase(), ItemPhase::InReview { .. }))
+                    .is_some_and(|item| matches!(item.phase(), ItemPhase::InReview { .. } | ItemPhase::Approved { .. }))
             })
         })
     })
@@ -110,8 +110,9 @@ async fn per_item_branch_with_foreign_commits_is_refused_until_rebuilt_cleanly()
         .state_where("both items in review after clean rebuild", |state| {
             state.team(&team).is_some_and(|team| {
                 ["1.1", "2.1"].iter().all(|id| {
-                    team.item(id.parse().unwrap())
-                        .is_some_and(|item| matches!(item.phase(), ItemPhase::InReview { .. }))
+                    team.item(id.parse().unwrap()).is_some_and(|item| {
+                        matches!(item.phase(), ItemPhase::InReview { .. } | ItemPhase::Approved { .. })
+                    })
                 })
             })
         })
@@ -233,7 +234,7 @@ async fn integration_team_publishes_merged_item_branch_without_foreign_refusal()
         state.team(&team).is_some_and(|team| {
             ["1.1", "2.1"].iter().all(|id| {
                 team.item(id.parse().unwrap())
-                    .is_some_and(|item| matches!(item.phase(), ItemPhase::InReview { .. }))
+                    .is_some_and(|item| matches!(item.phase(), ItemPhase::InReview { .. } | ItemPhase::Approved { .. }))
             })
         })
     })
