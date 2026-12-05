@@ -1099,6 +1099,10 @@ impl Owner {
                                 items: split.undelivered.into_iter().map(|joining| joining.item).collect(),
                             }
                         } else {
+                            debug_assert!(
+                                team.publication() != PublicationMode::PerItem,
+                                "NotJoined is never chosen for a PerItem team"
+                            );
                             Attempt::NotJoined { tip, missing }
                         });
                     }
@@ -1229,6 +1233,13 @@ impl Owner {
             // A lead that is done handed its branch over: with none of the finished items in it nothing would ever be
             // published, and nobody would be told. A lead that is not done is still at it.
             return Ok(if lead.done && !items.is_empty() {
+                debug_assert!(
+                    self.parts
+                        .state
+                        .team(team)
+                        .is_none_or(|found| found.publication() != PublicationMode::PerItem),
+                    "NotJoined is never chosen for a PerItem team"
+                );
                 Attempt::NotJoined {
                     tip: ready.tip.clone(),
                     missing: items.to_vec(),
@@ -2036,6 +2047,13 @@ impl Owner {
         now: Timestamp,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
+        debug_assert!(
+            self.parts
+                .state
+                .team(site.team)
+                .is_none_or(|found| found.publication() != PublicationMode::PerItem),
+            "BranchNotJoined is never sent for a PerItem team"
+        );
         let lines: Vec<String> = missing
             .iter()
             .map(|joining| format!("- item {}: `{}`", joining.item, joining.branch))

@@ -1346,6 +1346,10 @@ mod per_item_open_tip_tests;
 mod per_item_unowned_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/per_item_no_integration.rs"]
+mod per_item_no_integration_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/publication_state.rs"]
 mod publication_state_tests;
 

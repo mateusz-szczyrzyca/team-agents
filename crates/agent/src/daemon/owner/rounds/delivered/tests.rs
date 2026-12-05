@@ -69,3 +69,51 @@ async fn release_member_marks_released_to_lead_and_stops_holding_the_round() {
         "{line:?}"
     );
 }
+
+#[tokio::test]
+async fn failed_holders_is_empty_for_per_item_team() {
+    use crate::fixtures::{LIST, investigator, member, normal, repo, worker};
+    use agent_core::config::PublicationMode;
+    use agent_core::state::{Crew, MergeMode, State, TaskListText, Team, TeamMembers};
+
+    for (mode, expected_len) in [(PublicationMode::Integration, 1), (PublicationMode::PerItem, 0)] {
+        let crew = Crew::team(TeamMembers {
+            coordinator: member(1, investigator("inv-opus")),
+            members: vec![member(2, normal("claude-1"))],
+            workers: vec![member(3, worker("glm-1"))],
+        })
+        .unwrap();
+        let mut team = Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(LIST.to_owned()).unwrap(),
+            crew,
+        );
+        team.record_publication(mode);
+        let mut state = State::new();
+        state.insert_team(team).unwrap();
+        let item: ItemId = "1.1".parse().unwrap();
+        let round: RoundId = "round-20261205-010000-fh01".parse().unwrap();
+        {
+            let mut found = state.team_mut(&team_id(0)).unwrap();
+            found.open_round(round.clone(), Some(item), at(10)).unwrap();
+            found
+                .advance_item(
+                    item,
+                    ItemPhase::InProgress {
+                        assignee: "claude-1".parse().unwrap(),
+                        branch: "agents/claude-1/task-2-1.1".parse().unwrap(),
+                    },
+                )
+                .unwrap();
+            let (_, mut member) = found.find_mut(&task(2)).unwrap();
+            member.transition(TaskStatus::Stopped).unwrap();
+        }
+        let daemon = Daemon::new(&state, None);
+        let (owner, _sinks) = daemon.bare_owner().await;
+        let holders = owner.failed_holders(&team_id(0));
+        assert_eq!(holders.len(), expected_len, "mode {mode:?}");
+    }
+}
