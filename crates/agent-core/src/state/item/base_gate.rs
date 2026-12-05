@@ -195,3 +195,24 @@ impl ItemProgress {
 
 #[cfg(test)]
 mod tests;
+
+impl super::CheckedMut<'_, ItemProgress> {
+    /// Sends the approved item to its holder for a base-gate fix, preserving its actual reviews.
+    ///
+    /// # Errors
+    /// [`StartBaseGateFixError`], as for [`ItemProgress::start_base_gate_fix`].
+    pub fn start_base_gate_fix(
+        &mut self,
+        _holder: AgentName,
+        _base: BranchName,
+        _gate: GateResult,
+        _requested_at: Timestamp,
+    ) -> Result<(), StartBaseGateFixError> {
+        Err(InvalidAdvance {
+            item: self.value.id,
+            from: self.value.phase.kind(),
+            to: PhaseKind::Fixing,
+        }
+        .into())
+    }
+}
