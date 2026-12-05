@@ -490,24 +490,7 @@ impl Owner {
         let applied = self.apply_plan_answer(task, open.number, file)?;
         let settled_done = matches!(applied, PlanApplied::GoOn { done: true });
         if settled_done {
-            let status = match self.solo_waits_for_its_items(
-                open.located.role,
-                &open.located.team,
-                Settled::Status(after_done(open.located.role)),
-            ) {
-                Settled::Status(status) => status,
-                Settled::Failed(_)
-                | Settled::Questions
-                | Settled::Paused(_)
-                | Settled::Hung
-                | Settled::TurnLimit
-                | Settled::NoStatus { .. } => after_done(open.located.role),
-            };
-            // `Questions` transitions only through `Queued -> Running -> <status>` without starting a CLI.
-            self.move_to(task, &open.located.team, TaskStatus::Queued, &mut events)?;
-            self.move_to(task, &open.located.team, TaskStatus::Running, &mut events)?;
-            self.move_to(task, &open.located.team, status, &mut events)?;
-            log_decision("plan_answer_settles_done", &task.as_str(), &format!("{status:?}"));
+            self.settle_plan_answer_done(task, &open.located, &mut events)?;
         } else {
             let next = self.after_answer(task, &open.located, open.number, file)?;
             self.move_to(task, &open.located.team, next, &mut events)?;
@@ -515,26 +498,7 @@ impl Owner {
         self.unwatch_task(task);
         self.commit(task, &open.located, now, events, None).await?;
         if settled_done {
-            let message = match self.last_final_message(task).await {
-                Ok(message) => message.map(|last| last.text),
-                Err(error) => {
-                    tracing::warn!(
-                        event = LogEvent::HistoryRecordIncomplete.as_str(),
-                        task = %task,
-                        error = %error_chain(&error),
-                        "what the task's last run said cannot be read after settling its plan question"
-                    );
-                    None
-                }
-            };
-            self.after_run(
-                task,
-                &open.located,
-                &RunEnd::Reported {
-                    outcome: RunOutcome::Done,
-                },
-                message.as_deref(),
-            )?;
+            self.notify_plan_answer_settled_done(task, &open.located).await?;
         }
         // The file keeps the answers: what the human answered, whole, is what it says now.
         if let Some(text) = self
@@ -573,6 +537,56 @@ impl Owner {
         );
         self.look_at(&open.located.team);
         Ok(decision.acknowledgement)
+    }
+
+    /// Moves a task whose plan question was answered `a)` directly to its post-`DONE` status without starting a CLI.
+    fn settle_plan_answer_done(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        events: &mut Vec<EventKind>,
+    ) -> Result<(), OwnerError> {
+        let status =
+            match self.solo_waits_for_its_items(located.role, &located.team, Settled::Status(after_done(located.role)))
+            {
+                Settled::Status(status) => status,
+                Settled::Failed(_)
+                | Settled::Questions
+                | Settled::Paused(_)
+                | Settled::Hung
+                | Settled::TurnLimit
+                | Settled::NoStatus { .. } => after_done(located.role),
+            };
+        // `Questions` transitions only through `Queued -> Running -> <status>` without starting a CLI.
+        self.move_to(task, &located.team, TaskStatus::Queued, events)?;
+        self.move_to(task, &located.team, TaskStatus::Running, events)?;
+        self.move_to(task, &located.team, status, events)?;
+        log_decision("plan_answer_settles_done", &task.as_str(), &format!("{status:?}"));
+        Ok(())
+    }
+
+    /// Runs the post-`DONE` follow-up (`after_run`) after committing a plan question settled directly as `DONE`.
+    async fn notify_plan_answer_settled_done(&mut self, task: &TaskId, located: &Located) -> Result<(), OwnerError> {
+        let message = match self.last_final_message(task).await {
+            Ok(message) => message.map(|last| last.text),
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::HistoryRecordIncomplete.as_str(),
+                    task = %task,
+                    error = %error_chain(&error),
+                    "what the task's last run said cannot be read after settling its plan question"
+                );
+                None
+            }
+        };
+        self.after_run(
+            task,
+            located,
+            &RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+            message.as_deref(),
+        )
     }
 }
 
