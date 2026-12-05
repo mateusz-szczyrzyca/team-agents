@@ -326,6 +326,9 @@ pub enum GitOperation {
     /// `git log -1 --format=...`, to read the metadata (tree, author, committer, message) of a commit.
     #[strum(serialize = "read commit metadata")]
     ReadCommitMetadata,
+    /// `git branch -f` of a clean worktree, to refuse losing uncommitted changes.
+    #[strum(serialize = "branch move clean")]
+    BranchMoveIfTreeClean,
 }
 
 /// Why the scratch area of a read of the uncommitted changes cannot be made.
@@ -487,6 +490,9 @@ pub enum GitError {
     /// A merge is already under way: it must be finished or aborted first.
     #[error("a merge is already in progress; resolve its conflicts or abort it first")]
     MergeInProgress,
+    /// The worktree has uncommitted changes; a branch move that would lose them is refused.
+    #[error("the worktree has uncommitted changes")]
+    WorkTreeDirty,
 }
 
 /// The branch a new worktree has out.
@@ -900,6 +906,24 @@ impl Git {
         }
         self.branch_point(branch, commit).await?;
         Ok(true)
+    }
+
+    /// Moves `branch` to `commit`, but only when the worktree has no uncommitted changes.
+    ///
+    /// # Errors
+    /// [`GitError::WorkTreeDirty`] when the worktree has changes;
+    /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`] and [`GitError::Unexpected`].
+    pub async fn branch_move_if_tree_clean(
+        &self,
+        branch: &BranchName,
+        commit: &CommitId,
+    ) -> Result<(), GitError> {
+        let state = self.tree_state().await?;
+        match state {
+            TreeState::Clean => {}
+            TreeState::Dirty(_) => return Err(GitError::WorkTreeDirty),
+        }
+        self.branch_point(branch, commit).await
     }
 
     /// Lists every local branch of this repository, in the order git prints them.
@@ -1939,8 +1963,8 @@ impl Git {
         let operation = GitOperation::ReadCommitMetadata;
         // Fields separated by NUL bytes: tree, author name, author email, author time (Unix),
         // committer name, committer email, committer time (Unix), message.
-        let format = format!("--format=%T%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%B");
-        let format_arg = OsString::from(&format);
+        let format_str = "--format=%T%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%B";
+        let format_arg = OsString::from(format_str);
         let captured = self
             .run_ok(
                 operation,
@@ -1959,23 +1983,27 @@ impl Git {
         if fields.len() < 8 {
             return Err(GitError::Unexpected {
                 operation,
-                output: printed.to_owned(),
+                output: printed.clone(),
             });
         }
-        let tree: CommitId = fields[0]
-            .trim_end()
-            .parse()
-            .map_err(|source| GitError::NotACommit { operation, source })?;
-        Ok(CommitMetadata {
-            tree,
-            author_name: fields[1].to_owned(),
-            author_email: fields[2].to_owned(),
-            author_time: fields[3].to_owned(),
-            committer_name: fields[4].to_owned(),
-            committer_email: fields[5].to_owned(),
-            committer_time: fields[6].to_owned(),
-            message: fields[7].trim_end().to_owned(),
-        })
+        // SAFETY: the length check above ensures indices 0..=7 are valid.
+        #[expect(clippy::indexing_slicing, reason = "bounds checked above")]
+        {
+            let tree: CommitId = fields[0]
+                .trim_end()
+                .parse()
+                .map_err(|source| GitError::NotACommit { operation, source })?;
+            Ok(CommitMetadata {
+                tree,
+                author_name: fields[1].to_owned(),
+                author_email: fields[2].to_owned(),
+                author_time: fields[3].to_owned(),
+                committer_name: fields[4].to_owned(),
+                committer_email: fields[5].to_owned(),
+                committer_time: fields[6].to_owned(),
+                message: fields[7].trim_end().to_owned(),
+            })
+        }
     }
 
     /// Creates a commit from `tree` as a child of `parent`, with the author and committer taken from
@@ -3844,5 +3872,45 @@ mod tests {
         assert_eq!(recreated_meta.author_time, meta.author_time, "author date preserved");
         assert_eq!(recreated_meta.committer_time, meta.committer_time, "committer date preserved");
         assert!(!recreated_meta.author_time.is_empty(), "author time must not be empty");
+    }
+
+    // ---- branch_move_if_tree_clean --------------------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn branch_move_if_tree_clean_moves_a_branch_when_the_worktree_is_clean() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let first = fixture.head();
+        // Make a second commit so we have something to move to.
+        fixture.commit("second.txt", "second\n", "Second commit");
+        let second = fixture.head();
+        let branch = branch("test-move");
+
+        // Create the branch at the first commit.
+        git.branch_point(&branch, &first).await.unwrap();
+        assert_eq!(git.branch_tip(&branch).await.unwrap(), Some(first.clone()));
+
+        // Move it to the second commit; the worktree is clean.
+        git.branch_move_if_tree_clean(&branch, &second).await.unwrap();
+        assert_eq!(git.branch_tip(&branch).await.unwrap(), Some(second));
+    }
+
+    #[tokio::test]
+    async fn branch_move_if_tree_clean_refuses_when_the_worktree_is_dirty() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let first = fixture.head();
+        fixture.commit("second.txt", "second\n", "Second commit");
+        let second = fixture.head();
+        let branch = branch("test-move");
+
+        git.branch_point(&branch, &first).await.unwrap();
+        // Dirty the worktree with an unstaged change.
+        std::fs::write(fixture.repo.join("unstaged.txt"), "dirty\n").unwrap();
+
+        let result = git.branch_move_if_tree_clean(&branch, &second).await;
+        assert!(matches!(result, Err(GitError::WorkTreeDirty)), "{result:?}");
+        // The branch was not moved.
+        assert_eq!(git.branch_tip(&branch).await.unwrap(), Some(first));
     }
 }
