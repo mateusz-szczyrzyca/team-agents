@@ -1528,3 +1528,105 @@ async fn per_item_base_is_not_merged_over_an_unstaged_change_of_a_tracked_file()
     drop(owner);
     crate::daemon::history::close(writer).await;
 }
+
+/// GitHub is asked to merge the head the gate passed on, also when its own head of the branch is another one by then:
+/// a refusal because the head moved counts for nothing and is not retried blindly.
+#[tokio::test]
+async fn per_item_merge_asks_for_the_gated_head_when_the_branch_on_origin_moved_after_the_push() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (mut owner, gate) = GateService::start(owner);
+    let (pr, publisher, tree) = queue_head(&rig, &mut owner, &teams[0]);
+    super::rig::git(&tree, &["clean", "-fdq"]);
+    advance_main(&rig, "new-base.txt", "base advanced\n");
+    // The push of the base merge is refused, so the gated head reaches origin only in the look that merges it.
+    let hook_dir = rig.origin.join("hooks");
+    let refuse = hook_dir.join("pre-receive");
+    std::fs::write(&refuse, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&refuse, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    merge_look(&mut owner, &teams).await.unwrap();
+    owner.watch.polled.clear();
+    merge_look(&mut owner, &teams).await.unwrap();
+    let gated = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    gate_ended(&mut owner, &publisher.task, &gated).await;
+    std::fs::remove_file(&refuse).unwrap();
+    // Once the gated head has been pushed, another commit lands on the branch before GitHub is asked to merge it.
+    let branch = pr.branch.as_str();
+    let mover = hook_dir.join("post-receive");
+    std::fs::write(
+        &mover,
+        format!(
+            "#!/bin/sh\nset -eu\nexport GIT_AUTHOR_NAME=Other GIT_AUTHOR_EMAIL=other@example.com \
+             GIT_COMMITTER_NAME=Other GIT_COMMITTER_EMAIL=other@example.com\n\
+             tree=$(git rev-parse 'refs/heads/{branch}^{{tree}}')\n\
+             moved=$(git commit-tree \"$tree\" -p 'refs/heads/{branch}' -m 'Another commit')\n\
+             git update-ref 'refs/heads/{branch}' \"$moved\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&mover, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    rig.github
+        .answer_merges(super::fake_github::MergeAnswer::HeadMovedTimes(1));
+
+    merge_look(&mut owner, &teams).await.unwrap();
+
+    assert_ne!(
+        super::rig::git(&rig.origin, &["rev-parse", branch]),
+        gated,
+        "the branch on origin moved"
+    );
+    assert_eq!(merged_shas(&rig), vec![gated]);
+    assert!(rig.github.pulls().iter().all(|found| !found.merged));
+    assert_eq!(owner.parts.state.escalations().head_moved(&teams[0], pr.number), 0);
+    gate.stop().await;
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
+
+/// The oldest approved pull request of a repository that waits for the human does not hold the queue: the next one is
+/// merged in its place.
+#[tokio::test]
+async fn per_item_queue_passes_over_a_pull_request_that_waits_for_the_human() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        mut owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (oldest, _publisher, _tree) = queue_head(&rig, &mut owner, &teams[0]);
+    let waiting: Vec<_> = owner
+        .parts
+        .state
+        .team(&teams[0])
+        .unwrap()
+        .items()
+        .iter()
+        .filter(|item| matches!(item.phase(), ItemPhase::Approved { pr, .. } if pr.number == oldest.number))
+        .map(|item| item.id())
+        .collect();
+    let at = agent_core::state::Timestamp::now(&owner.parts.clock).unwrap();
+    for id in &waiting {
+        let mut team = owner.parts.state.team_mut(&teams[0]).unwrap();
+        team.item_mut(*id).unwrap().ask_human_about_merge_conflict(at);
+    }
+
+    merge_look(&mut owner, &teams).await.unwrap();
+
+    let merged: Vec<_> = rig
+        .github
+        .pulls()
+        .iter()
+        .filter(|found| found.merged)
+        .map(|found| found.number)
+        .collect();
+    assert_eq!(merged.len(), 1, "the next pull request was merged: {merged:?}");
+    assert_ne!(merged, vec![oldest.number.get().get()]);
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
