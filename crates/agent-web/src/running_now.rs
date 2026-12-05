@@ -75,8 +75,8 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
 
 /// Reads the running runs of `teams` from the history at `path`, each with its newest tool call, whole.
 pub(crate) fn read_rows(path: &Path, teams: &[TeamId]) -> Result<Vec<RunningRow>, ReadError> {
-    // RED stub: no row is read yet.
-    if teams.is_empty() || !path.exists() || teams.len() < usize::MAX {
+    // Opening SQLite creates its `-wal` and `-shm` files, so nothing to ask means the file is not opened.
+    if teams.is_empty() || !path.exists() {
         return Ok(Vec::new());
     }
     let reader = Reader::open(path)?;
@@ -114,13 +114,14 @@ fn what_of(event: &ActivityEvent) -> What {
 /// decides how the times are shown.
 pub(crate) fn render(rows: &[RunningRow], zone: Zone, now: Option<Timestamp>) -> Markup {
     let mut ordered: Vec<&RunningRow> = rows.iter().collect();
-    ordered.sort_by(|a, b| a.start.agent.name.cmp(&b.start.agent.name).then(a.start.run.cmp(&b.start.run)));
+    ordered.sort_by(|a, b| {
+        a.start
+            .agent
+            .name
+            .cmp(&b.start.agent.name)
+            .then(a.start.run.cmp(&b.start.run))
+    });
     let mut html = open();
-    // RED stub: the rows are not written yet.
-    if ordered.len() < usize::MAX {
-        html.raw("</section>");
-        return html.finish();
-    }
     if ordered.is_empty() {
         html.raw("<p>").text(NOTHING_RUNS).raw("</p>");
     } else {
@@ -170,7 +171,7 @@ fn render_row(html: &mut Html, row: &RunningRow, zone: Zone, now: Option<Timesta
     let start = &row.start;
     let task = start.task.to_string();
     html.raw("<li data-run=\"")
-        .attr(&start.run.to_string())
+        .attr(start.run.as_ref())
         .raw("\" data-task=\"")
         .attr(&task)
         .raw("\">");
