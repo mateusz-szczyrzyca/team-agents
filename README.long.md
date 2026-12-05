@@ -2091,9 +2091,16 @@ files only, is not made. The agent is told the rule, which file and which `RED:`
 allowed (a `TEST-FIX:` commit of the test files; the rest in a commit of its own). The hook costs no question to you, works
 for every CLI that commits through `git`, reads the branch and writes nothing, so a commit that is already made — on the remote
 or not — is never touched, and it never tells anyone to rewrite published history. Commits made by a merge, a cherry-pick, a
-revert or a rebase are not judged, an amend is judged against the parent of the commit it replaces, and the worktree of a
-repository with no `[repos.NAME.checks]` table or with `commit_guard = false`, a directory that is no task's worktree and a
-home that cannot be read are not judged (the last one says so). Only the guard's refusal, which has a status of its own
+revert or a rebase are not judged, except a merge in a team that publishes every item from its own branch
+(`[repos.NAME] publication = "per-item"`): every commit such a merge brings in has to be a commit of `origin/<base>` as it
+was last fetched, and a merge that brings in any other commit is refused before it is made — another item's work must not
+enter this item's branch. The agent is told which commit it tried to merge, that only `origin/<base>` may be merged and
+that `git merge --abort` undoes the merge; the refusal is left as `<merged> <base>` in `commit-refused-foreign-merge` in
+the run's directory, and the daemon logs one `commit_refused_foreign_merge` (warn, with `task`, `run`, `merged` and `base`)
+when the run's process is gone. It is an early warning: `git merge --no-verify` skips the hook, and a branch carrying
+another item's commits is still not published. An amend is judged against the parent of the commit it replaces, and the
+worktree of a repository with no `[repos.NAME.checks]` table or with `commit_guard = false`, a directory that is no task's
+worktree and a home that cannot be read are not judged (the last one says so). Only the guard's refusal, which has a status of its own
 (86), stops a commit; any other status of `agent` lets it through. An amend is recognised from the command line of `git`
 (`--amend` and its abbreviations, a value of `-m` is not an option); an alias that hides `--amend` in its definition is
 judged as a new commit. `git commit --no-verify`, `git -c core.hooksPath= commit` and a commit in a cleaned environment skip
