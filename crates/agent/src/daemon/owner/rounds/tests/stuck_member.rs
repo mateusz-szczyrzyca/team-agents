@@ -570,3 +570,33 @@ async fn a_member_with_a_completed_plan_is_not_reported_as_stuck() {
             && entry.fields().get("outcome").and_then(serde_json::Value::as_str) == Some("member_stuck")
     }));
 }
+
+// Rule: a later SLEEPING run with the same unfinished item does not repeat the human's notice.
+#[tokio::test]
+async fn a_member_with_an_unfinished_plan_is_announced_once_across_sleeping_runs() {
+    let mut rig = crew("plan-sleep:unfinished", "work").await;
+    let plans = rig.home.root().join("fake-plans");
+    std::fs::create_dir_all(&plans).unwrap();
+    std::fs::write(
+        plans.join("unfinished.md"),
+        "Finish the assigned item.\n\n1. Implement\n[x] 1.1 Finish the work\n    Check: reviewer\n[ ] 1.2 Verify the work\n    Check: reviewer\n",
+    )
+    .unwrap();
+    let (_, tasks) = started(&mut rig).await;
+    rig.notification_with("claude-1 is stuck with item 1.1").await;
+    let runs = rig.runs(&tasks[1]);
+    let next_run = usize::try_from(runs + 1).unwrap();
+    say(&rig, &tasks[1], "Please continue item 1.1.").await;
+    rig.state_where("the member slept again with its unfinished plan", |state| {
+        ended_with(state, &tasks[1], next_run, RunOutcome::Sleeping)
+    })
+    .await;
+
+    let_a_sleep_pass(&rig);
+    looked_again(&rig).await;
+    rig.stop().await.unwrap();
+
+    assert!(runs >= 2, "the stuck-member wake already ran");
+    assert_eq!(rig.runs(&tasks[1]), runs + 1);
+    assert_eq!(stuck_notices(&rig).len(), 1);
+}
