@@ -18,6 +18,47 @@ mod tests {
     use agent_core::state::Timestamp;
     use agent_runtime::history::{HistoryDb, Store};
 
+    /// A child process that is killed and waited for when the guard is dropped, so that a test that panics before it
+    /// stops the process leaves none behind. Dereferences to the [`Child`].
+    struct Reaped(Child);
+
+    impl Reaped {
+        /// Guards `child`.
+        fn new(child: Child) -> Self {
+            Self(child)
+        }
+    }
+
+    impl std::ops::Deref for Reaped {
+        type Target = Child;
+
+        fn deref(&self) -> &Child {
+            &self.0
+        }
+    }
+
+    impl std::ops::DerefMut for Reaped {
+        fn deref_mut(&mut self) -> &mut Child {
+            &mut self.0
+        }
+    }
+
+    impl Drop for Reaped {
+        fn drop(&mut self) {
+            let child = &mut self.0;
+            // `kill` refuses a child that is already gone (waited for by the test): the process is gone, which is what
+            // the guard is for. Any other failure is said on stderr, as a drop cannot return it.
+            if let Err(error) = child.kill()
+                && error.kind() != std::io::ErrorKind::InvalidInput
+            {
+                eprintln!("the process of a test was not killed: {error}");
+            }
+            if let Err(error) = child.wait() {
+                eprintln!("the process of a test was not waited for: {error}");
+            }
+        }
+    }
+
     /// How long a test waits for the following to print a line the daemon has written.
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -125,7 +166,7 @@ mod tests {
     /// A following of `agent log` in `home` that ends when the child does.
     struct Follower {
         /// The command.
-        child: Child,
+        child: Reaped,
         /// Its lines, as it prints them.
         lines: Receiver<String>,
         /// The thread that reads them.
@@ -135,17 +176,19 @@ mod tests {
     impl Follower {
         /// Starts `agent log` with `args` in `home`.
         fn start(home: &Path, args: &[&str]) -> Self {
-            let mut child = Command::new(env!("CARGO_BIN_EXE_agent"))
-                .env_clear()
-                .env("AGENTS_HOME", home)
-                // Fixed zone: the follow writes the times of the zone of the process, so the expected lines name it.
-                .env("TZ", "CET-1CEST,M3.5.0,M10.5.0/3")
-                .args(["log", "--follow"])
-                .args(args)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("agent log follows");
+            let mut child = Reaped::new(
+                Command::new(env!("CARGO_BIN_EXE_agent"))
+                    .env_clear()
+                    .env("AGENTS_HOME", home)
+                    // Fixed zone: the follow writes the times of the zone of the process, so the expected lines name it.
+                    .env("TZ", "CET-1CEST,M3.5.0,M10.5.0/3")
+                    .args(["log", "--follow"])
+                    .args(args)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .expect("agent log follows"),
+            );
             let stdout = child.stdout.take().expect("the following has output");
             let (sender, lines) = channel();
             let reader = std::thread::spawn(move || {
@@ -351,5 +394,28 @@ mod tests {
             found.contains(&"2026-11-21 13:50:02 codex-1 command: cargo clippy".to_owned()),
             "{found:?}"
         );
+    }
+
+    #[test]
+    fn a_follower_dropped_without_a_stop_leaves_no_process() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("history.db");
+        let _db = history(&path);
+        let follower = Follower::start(dir.path(), &["--task", "task-20261121-132909-0001", "-n", "1"]);
+        // The first line shows the process is up and following.
+        follower.line();
+        let proc_entry = Path::new("/proc").join(follower.child.id().to_string());
+        assert!(proc_entry.exists(), "the following runs before it is dropped");
+
+        drop(follower);
+
+        let deadline = std::time::Instant::now() + WAIT;
+        while proc_entry.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the following outlived its guard: {proc_entry:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
