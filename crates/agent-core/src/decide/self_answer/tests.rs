@@ -322,3 +322,49 @@ fn builtins_that_redefine_or_run_hidden_code_before_a_reader_are_self_answers() 
         );
     }
 }
+
+#[test]
+fn builtins_and_keywords_that_set_a_variable_before_a_reader_are_self_answers() {
+    for line in [
+        "printf -v PATH /tmp/evil; grep x task-1/questions-2.md",
+        "printf -v PATH '%s' '/tmp/evil'; grep x task-1/questions-2.md",
+        "read -r PATH <<< /tmp/evil; grep x task-1/questions-2.md",
+        "read -r PATH < /tmp/evil-path; grep x task-1/questions-2.md",
+        "mapfile -t PATH < /tmp/evil-path; grep x task-1/questions-2.md",
+        "readarray -t PATH < /tmp/evil-path; grep x task-1/questions-2.md",
+        "getopts p: PATH -p; grep x task-1/questions-2.md",
+        "let PATH=1; grep x task-1/questions-2.md",
+        "local PATH; grep x task-1/questions-2.md",
+        "unset PATH; grep x task-1/questions-2.md",
+        "shopt -s expand_aliases; grep x task-1/questions-2.md",
+        "set -o posix; grep x task-1/questions-2.md",
+        "for PATH in /tmp/evil; do :; done; grep x task-1/questions-2.md",
+        "select PATH in /tmp/evil; do break; done < /tmp/one; grep x task-1/questions-2.md",
+        "fc -s; grep x task-1/questions-2.md",
+        "\"$r\" -r PATH < /tmp/evil-path; grep x task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn programs_and_harmless_builtins_around_a_reader_are_not_self_answers() {
+    for line in [
+        "echo ---; grep -n Verdict task-1/questions-2.md; pwd",
+        "true && git log --oneline -3 && grep -n Verdict task-1/questions-2.md || false",
+        "test -d task-1 && head -n 5 task-1/questions-2.md",
+        "[ -d task-1 ] && wc -l task-1/questions-2.md; : done",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            None,
+            "{line}"
+        );
+    }
+}
