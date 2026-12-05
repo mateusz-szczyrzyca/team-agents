@@ -1,16 +1,18 @@
 //! Pull requests: which items are published through which branch, and what is written on the pull request.
 //!
-//! A pull request is made of the branch of the lead of the team: the coordinator integrates the members' branches into
-//! its own and gets the gate green on it, and a solo agent's pull request is made of the branch of its item. The
-//! daemon publishes that branch when the lead's last gate result passes on a clean tree at its tip; what is decided
-//! here is which items go in which pull request, and the texts. Pushing and talking to GitHub is the owner's
+//! In the integration mode a pull request is made of the branch of the lead of the team: the coordinator integrates the
+//! members' branches into its own and gets the gate green on it, and a solo agent's pull request is made of the branch of
+//! its item. The daemon publishes that branch when the lead's last gate result passes on a clean tree at its tip. In the
+//! per-item mode (a team of several members whose repository says `publication = "per-item"`) every item is published
+//! from its own branch by its holder's task, with the holder's gate, whatever the lead does. What is decided here is which
+//! items go in which pull request, who publishes it, and the texts. Pushing and talking to GitHub is the owner's
 //! (`owner/rounds.rs`).
 
-use agent_core::config::RepoName;
-use agent_core::ids::{BranchName, InvalidBranchName, InvalidName, ItemId, TaskId};
+use agent_core::config::{PublicationMode, RepoName};
+use agent_core::ids::{AgentName, BranchName, InvalidBranchName, InvalidName, ItemId, TaskId};
 use agent_core::kinds::Role;
 use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
-use agent_core::state::{GateRecord, ItemPhase, Member, PullRequest, RunEnd, RunState, Team};
+use agent_core::state::{GateRecord, ItemPhase, ItemProgress, Member, PrNumber, PullRequest, RunEnd, RunState, Team};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_core::task_list::Item;
 use agent_runtime::autopilot_prompts::{AutopilotPrompts, RenderAutopilotTextError};
@@ -94,8 +96,11 @@ fn lead_branch(role: Role, lead: &Member) -> Result<Option<BranchName>, PlanErro
     }
 }
 
-/// The branches of `team` that are ready to be published: the lead has finished (its task waits) and has something to
-/// publish.
+/// The branches of `team` that are ready to be published.
+///
+/// In the integration mode the lead has finished (its task waits) and has something to publish, and the lead publishes
+/// every branch. In the per-item mode (see [`plan_per_item`]) each item is looked at on its own, the lead need not wait,
+/// and the holder of an item publishes it. The rules below are those of the integration mode.
 ///
 /// - A finished item (its member waits, or its member is stopped or gone and the lead ended with `STATUS: DONE`) with
 ///   no pull request opens one. A branch has one pull request at a time: while
@@ -110,15 +115,14 @@ pub(super) fn plan_publications(team: &Team) -> Result<Vec<Publication>, PlanErr
     let Some((role, lead)) = roster.first() else {
         return Ok(Vec::new());
     };
+    if is_per_item(team, *role) {
+        return Ok(plan_per_item(team, &roster));
+    }
     // The lead that works may still change its branch: what it has done is published when it is done.
     if lead.status() != TaskStatus::Waiting {
         return Ok(Vec::new());
     }
-    let current = |assignee: &agent_core::ids::AgentName| {
-        agent_core::decide::fix::current_fix(team, assignee.as_str())
-            .and_then(|id| team.item(id))
-            .and_then(super::merge::pull_of)
-    };
+    let current = |assignee: &AgentName| current_pull(team, assignee);
     // A member's earlier delivery cannot publish a new fix before that fix run finishes.
     if team.items().iter().any(|item| {
         let ItemPhase::Fixing { assignee, branch, pr } = item.phase() else {
@@ -199,11 +203,151 @@ pub(super) fn plan_publications(team: &Team) -> Result<Vec<Publication>, PlanErr
     Ok(groups.into_iter().filter_map(Group::publication).collect())
 }
 
+/// Whether `team` publishes each of its items on its own: a team of several members in the per-item mode. A solo task is
+/// published as before, whatever the mode of its repository.
+fn is_per_item(team: &Team, role: Role) -> bool {
+    team.publication() == PublicationMode::PerItem && !matches!(role, Role::Solo)
+}
+
+/// The number of the pull request of the fix that `assignee` is selected for, if there is one.
+fn current_pull(team: &Team, assignee: &AgentName) -> Option<PrNumber> {
+    agent_core::decide::fix::current_fix(team, assignee.as_str())
+        .and_then(|id| team.item(id))
+        .and_then(super::merge::pull_of)
+}
+
+/// The publications of a per-item team: an item is looked at on its own and is published from its holder's own branch,
+/// by the holder's task, whatever the other items and the lead do. No pull request takes another item, so `joining` is
+/// always empty.
+///
+/// - An item in progress whose holder has finished opens a pull request of its branch: the holder's task waits and its
+///   last run reported `STATUS: DONE`, or the holder is stopped and the lead reported `STATUS: DONE`. A holder that is no
+///   longer in the crew has no worktree: the lead, when it reported `STATUS: DONE`, publishes the item's branch.
+/// - An item that is being fixed updates its own pull request when its holder waits after the fix run.
+fn plan_per_item(team: &Team, roster: &[(Role, &Member)]) -> Vec<Publication> {
+    let lead = roster.first().map(|(_, lead)| *lead);
+    let mut plan = Vec::new();
+    for progress in team.items() {
+        if held_back(team, progress) {
+            continue;
+        }
+        match progress.phase() {
+            ItemPhase::InProgress { assignee, branch } => {
+                let Some(holder) = holder_of(roster, assignee) else {
+                    // No task of the crew has the item's branch out: the lead, when it ended DONE, publishes it.
+                    if let Some(lead) = lead.filter(|lead| reported_done(lead)) {
+                        plan.push(open_of(progress.id(), branch, lead));
+                    }
+                    continue;
+                };
+                let finished = match holder.status() {
+                    TaskStatus::Waiting => reported_done(holder),
+                    TaskStatus::Stopped => lead.is_some_and(reported_done),
+                    TaskStatus::Queued
+                    | TaskStatus::Running
+                    | TaskStatus::Questions
+                    | TaskStatus::Paused
+                    | TaskStatus::Done
+                    | TaskStatus::Failed => false,
+                };
+                if finished {
+                    plan.push(open_of(progress.id(), branch, holder));
+                }
+            }
+            ItemPhase::Fixing { assignee, pr, .. } => {
+                let Some(holder) = holder_of(roster, assignee) else {
+                    continue;
+                };
+                if holder.status() == TaskStatus::Waiting && fix_run_is_over(progress, holder) {
+                    plan.push(Publication {
+                        head_branch: pr.branch.clone(),
+                        publisher: holder.task().clone(),
+                        publish: Publish::Update {
+                            pr: pr.clone(),
+                            fixing: vec![progress.id()],
+                            joining: Vec::new(),
+                        },
+                    });
+                }
+            }
+            ItemPhase::InReview { .. } | ItemPhase::Approved { .. } | ItemPhase::Pending | ItemPhase::Done { .. } => {}
+        }
+    }
+    plan
+}
+
+/// The publication that opens the pull request of `item` on its own `branch`, published by the task of `publisher`.
+fn open_of(item: ItemId, branch: &BranchName, publisher: &Member) -> Publication {
+    Publication {
+        head_branch: branch.clone(),
+        publisher: publisher.task().clone(),
+        publish: Publish::Open {
+            items: vec![Joining {
+                item,
+                branch: branch.clone(),
+            }],
+        },
+    }
+}
+
+/// Whether `progress` waits in the per-item planner: a fix handover does not finish the same assignee's unrelated work
+/// in progress, and an accepted delivery waits for the merge of another pull request.
+fn held_back(team: &Team, progress: &ItemProgress) -> bool {
+    let fix_busy = match progress.phase() {
+        ItemPhase::InProgress { assignee, .. } => current_pull(team, assignee).is_some(),
+        ItemPhase::Fixing { assignee, pr, .. } => current_pull(team, assignee) != Some(pr.number),
+        ItemPhase::Pending | ItemPhase::InReview { .. } | ItemPhase::Approved { .. } | ItemPhase::Done { .. } => false,
+    };
+    fix_busy
+        || team.delivery_waits().any(|round| round.item() == Some(progress.id()))
+        || team
+            .round_of(progress.id())
+            .is_some_and(|round| round.delivery_closed_at().is_some())
+}
+
+/// The member of `roster` whose agent is `assignee`, if it is in the crew.
+fn holder_of<'m>(roster: &[(Role, &'m Member)], assignee: &AgentName) -> Option<&'m Member> {
+    roster
+        .iter()
+        .find(|(_, member)| member.agent().name() == assignee.as_str())
+        .map(|(_, member)| *member)
+}
+
+/// Whether the last run of `member` reported `STATUS: DONE` after every review that asked for the fix of `item`: an
+/// earlier delivery of the member is not the answer to the review.
+fn fix_run_is_over(item: &ItemProgress, member: &Member) -> bool {
+    reported_done(member)
+        && member.runs().last().is_some_and(|run| {
+            item.fix_passes().last().is_some_and(|pass| {
+                pass.requested_by
+                    .iter()
+                    .all(|review| review.requested_at <= run.started_at())
+            })
+        })
+}
+
 /// The task whose worktree publishes `pr` in `team`, if the team has one.
 ///
-/// In integration mode every pull request is published from the lead's worktree.
-pub(super) fn publisher_of_pr(team: &Team, _pr: &PullRequest) -> Option<TaskId> {
-    team.crew().roster().first().map(|(_, lead)| lead.task().clone())
+/// In integration mode every pull request is published from the lead's worktree. In the per-item mode it is the task
+/// named in the head branch (`agents/<agent>/<task>` followed by `-<item>` or `-<part>`), when that task is in the crew;
+/// a task whose id is only the start of the named one does not count.
+pub(super) fn publisher_of_pr(team: &Team, pr: &PullRequest) -> Option<TaskId> {
+    let roster = team.crew().roster();
+    let (role, lead) = roster.first()?;
+    if !is_per_item(team, *role) {
+        return Some(lead.task().clone());
+    }
+    let named = pr.branch.as_str().splitn(3, '/').nth(2)?;
+    roster
+        .iter()
+        .map(|(_, member)| member.task())
+        .filter(|task| {
+            named
+                .strip_prefix(task.as_str())
+                .is_some_and(|rest| rest.starts_with('-'))
+        })
+        .max_by_key(|task| task.as_str().len())
+        .cloned()
 }
 
 /// Whether an observed closed claim requires independent publication of this item's replacement round.
@@ -211,6 +355,14 @@ pub(super) fn returned_delivery(team: &Team, item: ItemId) -> bool {
     team.rounds()
         .iter()
         .any(|round| round.item() == Some(item) && round.delivery_closed_at().is_some())
+}
+
+/// Whether the pull request of `item` is made of a branch of its own that the harness creates at the lead's tip: the item
+/// is a split part or a delivery that was returned. A per-item team has no such branch: its item branch, or the part
+/// branch of the member, already exists and is the head.
+pub(super) fn wants_part_head(team: &Team, item: ItemId) -> bool {
+    team.publication() != PublicationMode::PerItem
+        && (returned_delivery(team, item) || team.round_of(item).is_some_and(|round| round.part().is_some()))
 }
 
 /// What is known of one branch while the items are looked at.
@@ -425,6 +577,8 @@ fn item_section(texts: &AutopilotPrompts, item: &Item) -> Result<String, PullTex
         .join(SECTION_SEPARATOR))
 }
 
+#[cfg(test)]
+mod per_item_tests;
 #[cfg(test)]
 mod tests;
 

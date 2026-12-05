@@ -89,18 +89,34 @@ pub(super) enum Merge {
     },
 }
 
+/// Tells that no task of the crew publishes the branch of `pr`: the pull request is skipped, not given to the lead.
+pub(super) fn warn_without_publisher(team: &TeamId, pr: &PullRequest) {
+    tracing::warn!(
+        event = LogEvent::PublishSkipped.as_str(),
+        team = %team,
+        pr = %pr.number,
+        branch = %pr.branch,
+        "no task of the team publishes the branch of this pull request: it is left alone"
+    );
+}
+
 impl Owner {
-    /// The publisher [`Lead`] view for `pr` of `team_id`, falling back to the lead when no publisher is resolved.
-    fn pr_publisher(&self, team_id: &TeamId, pr: &PullRequest) -> Result<Lead, OwnerError> {
+    /// The publisher [`Lead`] view for `pr` of `team_id`, or `None` when no task of the crew publishes its branch: the
+    /// pull request is then left alone and the warning says so.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTeam`] when `team_id` is not in the state, and what [`Owner::publisher_of`] returns.
+    pub(super) fn pr_publisher(&self, team_id: &TeamId, pr: &PullRequest) -> Result<Option<Lead>, OwnerError> {
         let team = self
             .parts
             .state
             .team(team_id)
             .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
         let Some(task) = publisher_of_pr(team, pr) else {
-            return self.lead_of(team_id);
+            warn_without_publisher(team_id, pr);
+            return Ok(None);
         };
-        self.publisher_of(team_id, &task)
+        self.publisher_of(team_id, &task).map(Some)
     }
 
     /// Merges the pull requests of `team_id` that both reviewers approved, and completes the items of those that are
@@ -119,7 +135,9 @@ impl Owner {
             if self.in_merge_conflict(team_id, &items) {
                 continue;
             }
-            let publisher = self.pr_publisher(team_id, &pr)?;
+            let Some(publisher) = self.pr_publisher(team_id, &pr)? else {
+                continue;
+            };
             let fixing = self
                 .parts
                 .state
@@ -744,8 +762,9 @@ impl Owner {
             values,
             now,
         );
-        let publisher = self.pr_publisher(site.team, pr)?;
-        self.fetch_base(&publisher).await;
+        if let Some(publisher) = self.pr_publisher(site.team, pr)? {
+            self.fetch_base(&publisher).await;
+        }
         // A member that finished on another open round while the lead's pull request was open is told DONE again: its
         // work waited for this merge, and the lead is woken for it. It comes last: a notice that cannot be built must
         // not skip the human's announcement or the fetch of the base.

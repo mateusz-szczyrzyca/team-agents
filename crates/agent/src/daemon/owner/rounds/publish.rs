@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::num::NonZeroU32;
 
 use crate::daemon::pr::description::RequestWithSummary;
+use agent_core::config::PublicationMode;
 use agent_core::ids::{AgentName, BranchName, ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
@@ -28,8 +29,8 @@ use crate::daemon::team::Why;
 
 use super::super::teams::Look;
 use crate::daemon::pr::{
-    Joining, Publication, Publish, plan_publications, publisher_of_pr, pull_text, reported_done, returned_delivery,
-    team_branch,
+    Joining, Publication, Publish, plan_publications, publisher_of_pr, pull_text, reported_done, team_branch,
+    wants_part_head,
 };
 
 use super::super::{Owner, OwnerError};
@@ -331,11 +332,7 @@ async fn carry_open_pull(
     existing: Option<&RemotePullRequest>,
 ) -> Result<BranchName, PublishError> {
     let pr_branch = existing.as_ref().map(|found| &found.head_branch);
-    let part_branch = if ids.iter().any(|id| {
-        team.is_some_and(|team| {
-            returned_delivery(team, *id) || team.round_of(*id).is_some_and(|round| round.part().is_some())
-        })
-    }) {
+    let part_branch = if ids.iter().any(|id| team.is_some_and(|team| wants_part_head(team, *id))) {
         Some(head_branch)
     } else {
         None
@@ -729,6 +726,8 @@ impl Owner {
     /// request, and drops those whose commit is the head of an open pull request of the team: two pull requests of one
     /// commit would review the same work twice. A branch whose tip cannot be read is published as planned.
     ///
+    /// A team in the per-item mode is not folded: each of its items is published on its own.
+    ///
     /// Each fold or drop is logged once per (team, tip); the pairs of the team whose tip no open publication points at
     /// any more are forgotten, so that a tip that moves away and comes back is logged again.
     async fn fold_same_tip(
@@ -748,6 +747,10 @@ impl Owner {
         let Some(team) = self.parts.state.team(team_id) else {
             return Ok(plan);
         };
+        if team.publication() == PublicationMode::PerItem {
+            // Every item has a pull request of its own, whatever the tips of the branches: none joins another's.
+            return Ok(plan);
+        }
         let team_branch = team_branch(team).map_err(|source| OwnerError::Publications {
             team: team_id.clone(),
             source,
@@ -1131,7 +1134,7 @@ impl Owner {
         existing: Option<RemotePullRequest>,
     ) -> Result<RemotePullRequest, PublishError> {
         let Site { pulls, team, lead } = site;
-        let text = self.pull_text_of(pulls, team, &lead.repo, ids, &ready.record).await?;
+        let text = self.pull_text_of(pulls, team, lead, ids, &ready.record).await?;
         let base = self.base_branch(&lead.repo)?;
         let github = self.github_for(pulls, &lead.repo, &ready.git).await?;
         if let Some(mut found) = existing {
@@ -1183,7 +1186,7 @@ impl Owner {
         remote: &RemotePullRequest,
     ) -> Result<(), PublishError> {
         let Site { pulls, team, lead } = site;
-        let text = self.pull_text_of(pulls, team, &lead.repo, ids, &ready.record).await?;
+        let text = self.pull_text_of(pulls, team, lead, ids, &ready.record).await?;
         let body = self.disclosed(lead, ready, &text.body).await?;
         let body = if body == remote.body {
             body
@@ -1359,7 +1362,7 @@ impl Owner {
         before: &RemotePullRequest,
     ) -> Result<RemotePullRequest, PublishError> {
         let Site { pulls, team, lead } = site;
-        let text = self.pull_text_of(pulls, team, &lead.repo, ids, &ready.record).await?;
+        let text = self.pull_text_of(pulls, team, lead, ids, &ready.record).await?;
         let mut update = PullRequestUpdate::default();
         if text.title != before.title {
             update.title = Some(text.title);
@@ -1511,7 +1514,11 @@ impl Owner {
         for (number, (pr, ids)) in open {
             let publisher_task = {
                 let found = self.parts.state.team(team).ok_or(PublishError::Lost)?;
-                publisher_of_pr(found, &pr).ok_or(PublishError::Lost)?
+                publisher_of_pr(found, &pr)
+            };
+            let Some(publisher_task) = publisher_task else {
+                super::merges::warn_without_publisher(team, &pr);
+                continue;
             };
             let publisher = self.publisher_of(team, &publisher_task)?;
             let Some(record) = self.parts.store.load_gate_record(&publisher.task).await? else {
@@ -1528,7 +1535,7 @@ impl Owner {
                 tip: remote.head.clone(),
                 record: record.clone(),
             };
-            let text = self.pull_text_of(pulls, team, &publisher.repo, &ids, &record).await?;
+            let text = self.pull_text_of(pulls, team, &publisher, &ids, &record).await?;
             let body = self.disclosed(&publisher, &ready, &text.body).await?;
             let body = refresh_harness_files(&self.origin_url_of(&publisher.repo, &git).await, &body, &text.body);
             let body = self.link_commits(&publisher.repo, &git, &remote.head, &body).await;
@@ -1611,23 +1618,26 @@ impl Owner {
         Ok(size)
     }
 
-    /// The title and the description of the pull request of `ids`.
+    /// The title and the description of the pull request of `ids`, which `publisher` publishes.
+    ///
+    /// `record` is the gate of `publisher`, and the previous gate and the contribution are read from
+    /// `publisher` too: in a per-item team the holder of an item publishes it, not the lead.
     pub(super) async fn pull_text_of(
         &self,
         pulls: &Pulls,
         team_id: &TeamId,
-        repo: &RepoName,
+        publisher: &Lead,
         ids: &[ItemId],
         record: &GateRecord,
     ) -> Result<crate::daemon::pr::PullText, PublishError> {
+        let repo = &publisher.repo;
         let team = self
             .parts
             .state
             .team(team_id)
             .ok_or_else(|| PublishError::RepoGone { repo: repo.clone() })?;
-        let (_, lead) = team.crew().roster().into_iter().next().ok_or(PublishError::Lost)?;
-        let git = self.worktree_git(repo, lead.task(), &lead.agent().name().parse()?)?;
-        let mut contribution = self.lead_description_of(lead.task(), ids.first().copied()).await?;
+        let git = self.worktree_git(repo, &publisher.task, &publisher.agent)?;
+        let mut contribution = self.lead_description_of(&publisher.task, ids.first().copied()).await?;
         if contribution.is_empty() {
             contribution = pulls.texts.render(AutopilotPrompt::PrNoLead, &Variables::new())?;
         }
@@ -1641,7 +1651,7 @@ impl Owner {
             .and_then(|repo| repo.checks.as_ref())
             .map_or(&empty, |checks| &checks.test_paths);
         let size = self.size_of(repo, &git, &base, &record.result.head, tests).await?;
-        let previous = self.parts.store.previous_gate_record(lead.task()).await?;
+        let previous = self.parts.store.previous_gate_record(&publisher.task).await?;
         let measured = crate::daemon::pr::description::measured_sections_in(
             &pulls.texts,
             size,

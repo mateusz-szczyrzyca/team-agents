@@ -1327,6 +1327,25 @@ mod same_tip_tests;
 mod publisher_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/per_item_description.rs"]
+mod per_item_description_tests;
+#[cfg(test)]
+#[path = "rounds/tests/per_item_publish.rs"]
+mod per_item_publish_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/per_item_same_tip.rs"]
+mod per_item_same_tip_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/per_item_open_tip.rs"]
+mod per_item_open_tip_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/per_item_unowned.rs"]
+mod per_item_unowned_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/publication_state.rs"]
 mod publication_state_tests;
 
