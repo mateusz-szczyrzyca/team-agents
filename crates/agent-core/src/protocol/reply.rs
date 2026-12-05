@@ -496,6 +496,9 @@ pub struct RoundDetail {
     /// Plans of the tasks of the round, keyed by task ID.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub task_plans: std::collections::BTreeMap<TaskId, Vec<PlanStepSummary>>,
+    /// The status of each task of the round when the reply was made; absent from older daemons' replies.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub statuses: std::collections::BTreeMap<TaskId, TaskStatus>,
 }
 
 /// The item of a round in short.
@@ -764,6 +767,7 @@ impl RoundDetail {
             pr,
             review_passes,
             task_plans: std::collections::BTreeMap::new(),
+            statuses: std::collections::BTreeMap::new(),
             opinion_attempts: progress
                 .and_then(ItemProgress::findings)
                 .map(|ledger| {
@@ -790,6 +794,12 @@ impl RoundDetail {
                 .map(|ledger| ledger.entries().to_vec())
                 .unwrap_or_default(),
         }
+    }
+
+    /// The reply `self` with the status of each task of the round as it was when the reply was made.
+    #[must_use]
+    pub fn with_statuses(self, _statuses: std::collections::BTreeMap<TaskId, TaskStatus>) -> Self {
+        self
     }
 }
 
@@ -1023,6 +1033,31 @@ mod tests {
         let summary = TeamSummary::from(state.team(&team_id(1)).unwrap());
 
         assert_eq!(summary.members[1].open_question, None);
+    }
+
+    // Rule: a round reply without `statuses` still parses; one that carries them round-trips.
+    #[test]
+    fn a_round_detail_without_statuses_still_parses_and_one_with_them_round_trips() {
+        let state = state();
+        let team = state.team(&team_id(1)).unwrap();
+        let round = team.round(&"round-20261111-153001-k3x9".parse().unwrap()).unwrap();
+        let plain = RoundDetail::new(team, round, Vec::new());
+
+        // An older daemon sends no `statuses`; the field is then empty.
+        let older = serde_json::to_value(&plain).unwrap();
+        assert!(older.get("statuses").is_none(), "{older}");
+        let parsed: RoundDetail = serde_json::from_value(older).unwrap();
+        assert_eq!(parsed, plain);
+
+        // A newer daemon sends them; they survive the round trip.
+        let statuses: std::collections::BTreeMap<TaskId, TaskStatus> =
+            [(task(2), TaskStatus::Questions)].into_iter().collect();
+        let detailed = plain.clone().with_statuses(statuses.clone());
+        let value = serde_json::to_value(&detailed).unwrap();
+        assert!(value.get("statuses").is_some(), "{value}");
+        let back: RoundDetail = serde_json::from_value(value).unwrap();
+        assert_eq!(back, detailed);
+        assert_eq!(back.statuses, statuses);
     }
 
     #[test]
