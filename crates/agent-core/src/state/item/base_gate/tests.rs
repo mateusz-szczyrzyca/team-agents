@@ -117,3 +117,80 @@ fn base_gate_fix_rejects_nonapproval_and_successful_gate_without_mutation() {
     assert!(matches!(result, Err(StartBaseGateFixError::PassedGate { head: actual }) if actual == head));
     assert_eq!(item, before);
 }
+
+#[test]
+fn base_gate_fix_refuses_invalid_stored_causes_and_keeps_ordinary_review_rules() {
+    let mut item = approved();
+    item.start_base_gate_fix("member".parse().unwrap(), "main".parse().unwrap(), failed(), at())
+        .unwrap();
+    let original = serde_json::to_value(&item).unwrap();
+    for case in [
+        "missing_pass",
+        "zero_pass",
+        "past_history",
+        "duplicate",
+        "passed_gate",
+        "request_changes",
+        "duplicate_reviewer",
+    ] {
+        let mut wire = original.clone();
+        match case {
+            "missing_pass" => wire["base_gate_fix_passes"] = serde_json::json!([]),
+            "zero_pass" => wire["base_gate_fix_passes"][0]["pass"] = serde_json::json!(0),
+            "past_history" => wire["base_gate_fix_passes"][0]["pass"] = serde_json::json!(2),
+            "duplicate" => wire["base_gate_fix_passes"]
+                .as_array_mut()
+                .unwrap()
+                .push(original["base_gate_fix_passes"][0].clone()),
+            "passed_gate" => wire["base_gate_fix_passes"][0]["gate"]["outcome"] = serde_json::json!({"kind":"passed"}),
+            "request_changes" => {
+                wire["fix_passes"][0]["requested_by"][0]["outcome"]["verdict"] = serde_json::json!("REQUEST_CHANGES")
+            }
+            "duplicate_reviewer" => wire["fix_passes"][0]["requested_by"]
+                .as_array_mut()
+                .unwrap()
+                .push(original["fix_passes"][0]["requested_by"][0].clone()),
+            _ => panic!("unknown case"),
+        }
+        let result = serde_json::from_value::<ItemProgress>(wire);
+        assert!(
+            matches!(result, Err(ref error) if error.classify() == serde_json::error::Category::Data),
+            "invalid stored cause {case}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn base_gate_fix_timeout_and_later_review_fix_keep_separate_budgets_and_numbering() {
+    let mut item = approved();
+    let mut gate = failed();
+    gate.outcome = GateOutcome::TimedOut;
+    item.start_base_gate_fix("member".parse().unwrap(), "main".parse().unwrap(), gate.clone(), at())
+        .unwrap();
+    let ItemPhase::Approved { pr, mut reviews } = approved().phase().clone() else {
+        panic!("approved fixture")
+    };
+    reviews[0].outcome = super::super::ReviewOutcome::Submitted {
+        verdict: crate::status::ReviewVerdict::RequestChanges,
+        at: at(),
+    };
+    item.advance(ItemPhase::InReview {
+        pr: pr.clone(),
+        reviews,
+    })
+    .unwrap();
+    item.advance(ItemPhase::Fixing {
+        assignee: "member".parse().unwrap(),
+        branch: pr.branch.clone(),
+        pr,
+    })
+    .unwrap();
+    assert_eq!(item.fix_passes().len(), 2);
+    assert_eq!(item.review_requested_fix_passes(), 1);
+    assert_eq!(item.base_gate_fix_passes()[0].gate, gate);
+    assert_eq!(item.active_base_gate_fix(), None);
+    assert_eq!(
+        serde_json::from_value::<ItemProgress>(serde_json::to_value(&item).unwrap()).unwrap(),
+        item
+    );
+}
