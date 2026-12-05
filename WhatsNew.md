@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.237.0 · agent-core 0.217.0 — 05.12.2026 — PR #PRNUM
+## agent 0.238.0 · agent-core 0.218.0 — 05.12.2026 — PR #608
 
 ### Bug fixes
 - [agent] [agent-core] An answer such as "ok — a) go on as it is" to the question about a plan now means a), instead of sending the run back once more.
