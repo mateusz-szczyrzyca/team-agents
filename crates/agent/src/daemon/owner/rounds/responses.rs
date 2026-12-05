@@ -574,7 +574,7 @@ pub(super) fn answer_diagnostic(
     })
 }
 
-/// Lists the forms the lead may use for each open blocking finding.
+/// Lists the forms the lead may use for each blocking finding awaiting its answer.
 fn lead_forms(
     texts: &agent_runtime::autopilot_prompts::AutopilotPrompts,
     ledger: &agent_core::state::Findings,
@@ -585,7 +585,7 @@ fn lead_forms(
     for entry in ledger
         .entries()
         .iter()
-        .filter(|entry| entry.status == agent_core::state::FindingStatus::Open && entry.finding.severity.blocks())
+        .filter(|entry| ledger.awaits_lead_answer(entry.number) && entry.finding.severity.blocks())
     {
         let instruction = match entry.finding.severity {
             Severity::Blocker

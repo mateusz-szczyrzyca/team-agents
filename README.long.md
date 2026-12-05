@@ -1824,7 +1824,9 @@ For new pull requests, the lead's fix message answers every open blocking findin
 `FINDING 3: FIXED`, or, once for a MAJOR, `FINDING 3: EXPLAINED — why the deviation is right`.
 FIXED accepts the same optional reason separators as RESOLVED. Lines for open MINOR findings are optional;
 FIXED is recorded, and other answers for MINOR findings are ignored. Unknown finding numbers are refused.
-A correction quotes the refused line, identifies its number and mistake, and lists the allowed forms for open blockers.
+A correction quotes the refused line, identifies its number and mistake, and lists the allowed forms for open blockers
+that the lead may answer. Findings awaiting an explanation verdict or a second opinion are omitted until that decision
+arrives.
 A confirmed BLOCKER requires a code fix. Missing or forbidden answers receive at most two corrections without consuming
 another fix pass; after that a “lead’s fix response was refused” notice gives the reason, bounce count and recovery
 commands, and verification stays held. A reviewer’s report with a verdict but an invalid finding answer receives a

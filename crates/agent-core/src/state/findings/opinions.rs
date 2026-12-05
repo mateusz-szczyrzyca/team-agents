@@ -63,6 +63,30 @@ pub struct OpinionStateError {
 }
 
 impl Findings {
+    /// Whether this open finding is ready for a lead answer rather than an explanation verdict or second opinion.
+    /// Unknown or closed finding numbers return false.
+    #[must_use]
+    pub fn awaits_lead_answer(&self, number: NonZeroU32) -> bool {
+        // Permanent finding numbers are stored in ascending order.
+        self.entries
+            .binary_search_by_key(&number, |entry| entry.number)
+            .is_ok_and(|index| {
+                self.entries
+                    .get(index)
+                    .is_some_and(|entry| entry.status == FindingStatus::Open)
+            })
+            && !self
+                .opinions
+                .get(&number)
+                .is_some_and(|opinion| matches!(opinion.stage, OpinionStage::Waiting | OpinionStage::Assigned { .. }))
+            && !self.disputes.as_ref().is_some_and(|disputes| {
+                disputes
+                    .explanations
+                    .get(&number)
+                    .is_some_and(|explanation| explanation.status == super::ExplanationStatus::Pending)
+            })
+    }
+
     /// Records a complete fix response and its opinion requests atomically.
     ///
     /// # Errors
@@ -86,17 +110,8 @@ impl Findings {
             .entries
             .iter()
             .filter(|entry| {
-                entry.status == FindingStatus::Open
+                self.awaits_lead_answer(entry.number)
                     && (!fixed.contains(&entry.number) || again.contains(&entry.number))
-                    && !self.opinions.get(&entry.number).is_some_and(|opinion| {
-                        matches!(opinion.stage, OpinionStage::Waiting | OpinionStage::Assigned { .. })
-                    })
-                    && !self.disputes.as_ref().is_some_and(|disputes| {
-                        disputes
-                            .explanations
-                            .get(&entry.number)
-                            .is_some_and(|explanation| explanation.status == super::ExplanationStatus::Pending)
-                    })
             })
             .map(|entry| OpenFinding {
                 number: entry.number,
