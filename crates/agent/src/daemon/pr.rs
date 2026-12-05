@@ -313,11 +313,13 @@ fn holder_of<'m>(roster: &[(Role, &'m Member)], assignee: &AgentName) -> Option<
         .map(|(_, member)| *member)
 }
 
-/// Whether the last run of `member` reported `STATUS: DONE` after every review that asked for the fix of `item`: an
-/// earlier delivery of the member is not the answer to the review.
+/// Whether the last run reported `STATUS: DONE` after the gate request or reviews that asked for the fix.
 fn fix_run_is_over(item: &ItemProgress, member: &Member) -> bool {
     reported_done(member)
         && member.runs().last().is_some_and(|run| {
+            if let Some(cause) = item.active_base_gate_fix() {
+                return cause.requested_at <= run.started_at();
+            }
             item.fix_passes().last().is_some_and(|pass| {
                 pass.requested_by
                     .iter()
