@@ -41,7 +41,9 @@ mod guard_merge_process {
             .env("GIT_AUTHOR_NAME", "Fixture Author")
             .env("GIT_AUTHOR_EMAIL", "fixture@example.com")
             .env("GIT_COMMITTER_NAME", "Fixture Author")
-            .env("GIT_COMMITTER_EMAIL", "fixture@example.com");
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
+            // A mode the test process inherited must not reach the hook: only `publication` decides.
+            .env_remove(PublicationMode::ENVIRONMENT_VARIABLE);
         if let Some(mode) = publication {
             command.env(PublicationMode::ENVIRONMENT_VARIABLE, mode);
         }
