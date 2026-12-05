@@ -35,15 +35,14 @@ fn merge_queue_event_is_accepted_after_upgrade_without_losing_existing_logs() {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     assert_eq!(version, 53);
-    for (id, event) in [(2, "merge_queue_next")] {
-        let inserted = connection.execute(
-            "INSERT INTO daemon_logs VALUES (?1, '2026-04-13T09:00:01Z', '2026-04-13T09:00:01Z', 'info', \
-             'agent::daemon', ?2, NULL, NULL, NULL, 'event', '{}', 1, '');",
-            rusqlite::params![id, event],
-        );
-        assert!(
-            matches!(inserted, Ok(1)),
-            "the upgraded schema must accept {event}: {inserted:?}"
-        );
-    }
+    let (id, event) = (2, "merge_queue_next");
+    let inserted = connection.execute(
+        "INSERT INTO daemon_logs VALUES (?1, '2026-04-13T09:00:01Z', '2026-04-13T09:00:01Z', 'info', \
+         'agent::daemon', ?2, NULL, NULL, NULL, 'event', '{}', 1, '');",
+        rusqlite::params![id, event],
+    );
+    assert!(
+        matches!(inserted, Ok(1)),
+        "the upgraded schema must accept {event}: {inserted:?}"
+    );
 }
