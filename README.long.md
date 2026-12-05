@@ -1873,7 +1873,8 @@ works only on its item's branch, merges only `origin/<base>` into it, runs `agen
 per-item branch, the harness checks it against `origin/<base>` and every other active item branch on the same
 repository: if the branch carries commits from another item or merges anything other than `origin/<base>`, nothing is
 pushed, `publish_foreign_commits` is logged, and the holder is sent back to remove those commits (and held for the human
-after three refusals in a row, like the gate). The same check runs before a fix is pushed onto an open pull request. A
+after three refusals in a row, like the gate). The same check runs before a fix is pushed onto an open pull request; there only the head the harness
+itself put in review counts as checked, so a fix the agent pushed to GitHub on its own is checked whole. A
 shared commit is counted against the branch that took it: an item whose pull request is open keeps what it carries, an
 item still in work keeps the commits that another item's branch was built on, and of two items in work at the same
 commit the first one published keeps it and the other is sent back. The coordinator is
