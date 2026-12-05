@@ -3896,7 +3896,8 @@ impl Owner {
                     .find_round(round)
                     .ok_or_else(|| not_found(format!("there is no round {round}")))?;
                 let tasks = self.round_tasks(team, round)?;
-                let mut detail = RoundDetail::new(team, found, tasks);
+                let mut detail =
+                    RoundDetail::new(team, found, tasks).with_statuses(Self::round_task_statuses(team, found));
                 for task in &detail.tasks {
                     let steps = self.task_plan_summary(&task.task);
                     if !steps.is_empty() {

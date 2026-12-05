@@ -10,9 +10,10 @@ use agent_core::history::Record;
 use agent_core::ids::{RoundId, TaskId};
 use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
-use agent_core::protocol::TeamSummary;
+use agent_core::protocol::{RoundDetail, TeamSummary};
 use agent_core::round_work::{DraftPull, RoundWork, draft_pull, round_work};
 use agent_core::state::{Round, RoundLife, ShareState};
+use agent_core::status::TaskStatus;
 use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
 use agent_runtime::store::Home;
@@ -133,6 +134,11 @@ pub(super) async fn told(
         zone: activity.zone,
         unread: None,
     };
+    let listed_statuses: HashMap<&TaskId, TaskStatus> = teams
+        .iter()
+        .flat_map(|team| &team.members)
+        .map(|member| (&member.task, member.status))
+        .collect();
     let going = teams
         .iter()
         .flat_map(|team| &team.rounds)
@@ -141,7 +147,9 @@ pub(super) async fn told(
     for round in going {
         let detail = round_detail(connection, round.id().clone()).await?;
         told.tasks.extend(detail.tasks.iter().map(|task| task.task.clone()));
-        if let Some(waiting) = &detail.waiting {
+        if let Some(waiting) = &detail.waiting
+            && statuses_match_listing(&detail, &listed_statuses)
+        {
             told.waiting.insert(round.id().clone(), waiting.clone());
         }
         let draft = drafts
@@ -158,6 +166,16 @@ pub(super) async fn told(
         }
     }
     Ok(told)
+}
+
+/// Whether every task status reported by `detail` agrees with the status listing `listed`.
+///
+/// Tasks absent from `listed` count as equal, and an empty `detail.statuses` (from an older daemon) matches.
+fn statuses_match_listing(detail: &RoundDetail, listed: &HashMap<&TaskId, TaskStatus>) -> bool {
+    detail
+        .statuses
+        .iter()
+        .all(|(task, status)| listed.get(task).is_none_or(|listed_status| *listed_status == *status))
 }
 
 /// Tasks covered by itemless open rounds or holding given shares of items in open rounds.

@@ -270,6 +270,18 @@ impl Owner {
         }
     }
 
+    /// The current status of each task belonging to `round` in `team`, from the same state snapshot as
+    /// [`Self::wait_line`].
+    pub(in crate::daemon::owner) fn round_task_statuses(
+        team: &Team,
+        round: &Round,
+    ) -> std::collections::BTreeMap<TaskId, TaskStatus> {
+        round_tasks(team, round)
+            .into_iter()
+            .map(|member| (member.task().clone(), member.status()))
+            .collect()
+    }
+
     /// What `agent status` says `round` waits for: the wait and who owes it, since when.
     pub(in crate::daemon::owner) fn wait_line(&self, team: &Team, round: &Round) -> Option<String> {
         let (activity, pause) = self.activity_and_pause(team, round);
