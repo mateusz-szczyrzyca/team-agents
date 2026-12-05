@@ -18,6 +18,7 @@ use std::string::FromUtf8Error;
 use std::time::Duration;
 
 use agent_core::config::{AbsolutePath, EnvName, GitIdentity, InvalidValue};
+use agent_core::decide::foreign_commits::BranchCommit;
 use agent_core::ids::{AgentName, BranchName, InvalidBranchName};
 use agent_core::repo_path::{InvalidRepoPath, RepoPath};
 use agent_core::state::{CommitId, InvalidCommitId};
@@ -724,6 +725,16 @@ impl Git {
             ExitReport::Exited { code: 1 } => Ok(None),
             ExitReport::Exited { .. } | ExitReport::Signaled { .. } => Err(failed(operation, &captured)),
         }
+    }
+
+    /// The commits reachable from `tip` and not from `reviewed`, oldest first, each with its parents: what a branch
+    /// got after the head its reviewers approved.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when a revision names no commit; [`GitError::Run`]; [`GitError::NotACommit`].
+    pub async fn commits_after(&self, reviewed: &CommitId, tip: &CommitId) -> Result<Vec<BranchCommit>, GitError> {
+        let _ = (reviewed, tip);
+        Ok(Vec::new())
     }
 
     /// The tip of `branch`, or `None` when there is no such branch.
@@ -2766,6 +2777,46 @@ mod tests {
 
         git.branch_delete(&branch("topic"), DeleteMode::Force).await.unwrap();
         assert_eq!(git.reviewed_tip(&branch("topic")).await.unwrap(), None);
+    }
+
+    // Rule: the commits after a reviewed head are listed oldest first, each with the parents git gives it, so a merge
+    // of the base can be told from a commit of the holder.
+    #[tokio::test]
+    async fn commits_after_lists_each_commit_with_its_parents_oldest_first() {
+        let fixture = Fixture::new();
+        topic_branch(&fixture);
+        raw(&fixture.repo, &["checkout", "-q", "topic"]);
+        let reviewed = fixture.head();
+        fixture.commit("holder.txt", "holder\n", "Holder work");
+        let plain = fixture.head();
+        raw(&fixture.repo, &["merge", "--no-ff", "-q", "-m", "Merge main", "main"]);
+        let merge = fixture.head();
+        let main = raw(&fixture.repo, &["rev-parse", "main"]);
+
+        let listed = fixture.git().commits_after(&reviewed, &merge).await.unwrap();
+
+        assert_eq!(
+            listed,
+            vec![
+                BranchCommit {
+                    commit: plain.clone(),
+                    parents: vec![reviewed.clone()],
+                },
+                BranchCommit {
+                    commit: merge,
+                    parents: vec![plain, CommitId::from_str(&main).unwrap()],
+                },
+            ]
+        );
+    }
+
+    // Rule: nothing after the reviewed head is an empty answer, not a failure.
+    #[tokio::test]
+    async fn commits_after_the_reviewed_head_itself_is_empty() {
+        let fixture = Fixture::new();
+        let head = fixture.head();
+
+        assert_eq!(fixture.git().commits_after(&head, &head).await.unwrap(), Vec::new());
     }
 
     // Rule: a deleted branch leaves nothing a later branch of the same name could be pushed over.
