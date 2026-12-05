@@ -20,7 +20,7 @@ use agent_core::plan::{PLAN_FILE, PlanError, parse_plan};
 use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::state::CommitId;
 use agent_runtime::commit_guard::text::{RefusalTextError, refusal_text, step_refusal_text};
-use agent_runtime::commit_guard::{CommitKind, GuardError, Judged, judge_staged};
+use agent_runtime::commit_guard::{CommitKind, GuardError, Judged, foreign_merge, judge_staged};
 use agent_runtime::git::{CommitIdentity, Git};
 use agent_runtime::harness_prompts::{HarnessPrompts, HarnessPromptsError};
 use agent_runtime::process::error_chain;
@@ -435,19 +435,18 @@ async fn judge(
         CommitIdentity::new(READER_NAME.to_owned(), READER_EMAIL.to_owned(), None),
     );
     let step = step_refusal(directory, &message).await?;
-    let mut foreign: Option<CommitId> = None;
-    let frozen = match repo.checks.as_ref() {
-        Some(rules) => {
-            match judge_staged(&git, rules, &repo.base_branch, subject, kind, environment.publication()).await? {
-                Judged::NotAuthored(_) | Judged::Verdict(Verdict::Allowed) => None,
-                Judged::Verdict(Verdict::Refused(refusals)) => Some(refusals),
-                Judged::ForeignMerge { merged } => {
-                    foreign = Some(merged);
-                    None
-                }
-            }
+    let (frozen, foreign) = if let Some(rules) = repo.checks.as_ref() {
+        match judge_staged(&git, rules, &repo.base_branch, subject, kind, environment.publication()).await? {
+            Judged::NotAuthored(_) | Judged::Verdict(Verdict::Allowed) => (None, None),
+            Judged::Verdict(Verdict::Refused(refusals)) => (Some(refusals), None),
+            Judged::ForeignMerge { merged } => (None, Some(merged)),
         }
-        None => None,
+    } else {
+        // Without the table no test file is known, but a merge of another item's work is refused all the same.
+        (
+            None,
+            foreign_merge(&git, &repo.base_branch, environment.publication()).await?,
+        )
     };
     if step.is_none() && frozen.is_none() && foreign.is_none() {
         return Ok(None);

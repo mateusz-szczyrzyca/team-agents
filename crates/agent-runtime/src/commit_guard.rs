@@ -184,6 +184,28 @@ async fn foreign_merged(git: &Git, base: &BranchName) -> Result<Option<CommitId>
     Ok(None)
 }
 
+/// The commit that a merge in progress in the checkout of `git` brings in and that is no part of `origin/<base>` as
+/// last fetched, for the `publication` of a team that publishes every item from its own branch; nothing for any other
+/// team, and when no merge is in progress. It needs none of the test files of a repository's checks, so a repository
+/// without them has its merges judged too.
+///
+/// # Errors
+/// [`GuardError::Git`] for a step git fails; [`GuardError::Look`]; [`GuardError::MergeCommits`];
+/// [`GuardError::MergeCommitValue`].
+pub async fn foreign_merge(
+    git: &Git,
+    base: &BranchName,
+    publication: PublicationMode,
+) -> Result<Option<CommitId>, GuardError> {
+    match publication {
+        PublicationMode::Integration => Ok(None),
+        PublicationMode::PerItem => match operation_in_progress(git).await? {
+            Some(Operation::Merge) => foreign_merged(git, base).await,
+            Some(Operation::CherryPick | Operation::Revert | Operation::Rebase) | None => Ok(None),
+        },
+    }
+}
+
 /// Whether the commit with `subject` that is about to be made in the checkout of `git` may be made, for the branch that
 /// started at the base branch `base`, under the test files of `rules`.
 ///
