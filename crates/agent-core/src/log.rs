@@ -307,6 +307,10 @@ pub enum LogEvent {
     /// A run of a task made a commit or committed a file that would have been refused by the guard had it worked.
     /// The `commit` field is the commit's hash; `paths` lists the files of the commit that are test files.
     CommitGuardBypassed,
+    /// A run's commit guard refused a merge that would have brought in a commit no part of `origin/<base>` has: the
+    /// run of a team that publishes every item from its own branch. `merged` is the commit the merge would have
+    /// brought in, `base` the branch that may be merged instead.
+    CommitRefusedForeignMerge,
     /// A run of the team wrote the answers of a checks questions file itself; they were not taken and the file was
     /// restored. The fields are `run`, `at` and `evidence`.
     QuestionsSelfAnswered,
@@ -372,6 +376,7 @@ impl LogEvent {
             | Self::HistoryRecordIncomplete
             | Self::CommitGuardOff
             | Self::CommitGuardBypassed
+            | Self::CommitRefusedForeignMerge
             | Self::QuestionsSelfAnswered
             | Self::ExcludedNotOnBus
             | Self::ShareReturned => LogLevel::Warn,
