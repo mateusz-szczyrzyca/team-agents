@@ -147,6 +147,13 @@ async fn the_head_moved_retries_survive_a_restart() {
         rig.github.calls("PUT", &merge_path).len() == 2
     })
     .await;
+    // The daemon counts and saves a refusal after GitHub's answer: a stop before that loses the second retry, and the
+    // restarted daemon makes a fourth merge.
+    rig.state_where("two head-moved refusals saved", |state| {
+        let pr = PrNumber::new(std::num::NonZeroU32::new(1).unwrap());
+        state.escalations().head_moved(&team, pr) == 2
+    })
+    .await;
     rig.stop().await.unwrap();
     rig.github.answer_calls_to("GET", &pull_path);
     rig.start().await;
