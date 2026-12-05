@@ -1879,6 +1879,7 @@ async fn a_lead_that_resolves_a_conflict_after_the_human_is_asked_merges_without
 #[tokio::test]
 async fn a_lead_at_the_approved_head_does_not_loop_between_asking_and_recovering() {
     use agent_core::state::MergeConflict;
+    use agent_core::status::TaskStatus;
     use std::io::Write as _;
 
     let mut rig = Rig::new(
@@ -1926,7 +1927,6 @@ async fn a_lead_at_the_approved_head_does_not_loop_between_asking_and_recovering
     rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
 
     // The lead should end up Waiting after doing nothing.
-    use agent_core::status::TaskStatus;
     rig.wait_for("lead is waiting after clean-done", || {
         rig.state()
             .find_task(&task)
