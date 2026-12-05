@@ -916,7 +916,7 @@ async fn publication_question_keeps_self_answer_markers_only_for_a_new_file() {
             assert!(!checked.exists());
         } else {
             let text = std::fs::read(path).unwrap();
-            assert!(!text.is_empty());
+            assert_ne!(text, [] as [u8; 0]);
             assert_eq!(std::fs::read(asked).unwrap(), text);
             assert!(checked.exists());
         }

@@ -358,7 +358,7 @@ async fn tier_question_keeps_self_answer_markers() {
     let (mut owner, _sinks) = daemon.bare_owner().await;
     owner.ask_tier_waits(&team_id(0)).await.unwrap();
     let text = std::fs::read(daemon.questions_file(1, 1)).unwrap();
-    assert!(!text.is_empty());
+    assert_ne!(text, [] as [u8; 0]);
     assert_eq!(
         std::fs::read(daemon.home.questions_asked_file(&task(1), nz(1))).unwrap(),
         text
