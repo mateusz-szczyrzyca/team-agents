@@ -2054,6 +2054,121 @@ async fn a_lead_that_rewrites_its_branch_after_the_human_is_asked_is_not_recover
     );
 }
 
+/// The script of a conflict pass run of a lead that merges the base like `merge-base` and then hides the object of its
+/// merge commit (into `.fake-hidden-object`, its path into `.fake-hidden-path`): the daemon cannot read the lead's tip
+/// until the test puts the object back.
+const HIDDEN_TIP_SCRIPT: &str = "\
+printf '%s\\n' '.fake-*' >> \"$(git rev-parse --git-path info/exclude)\"
+for _ in $(seq 300); do [[ -e .fake-base-ready ]] && break; sleep 0.1; done
+rm -f .fake-base-ready
+git fetch -q origin main
+git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false merge -q --no-ff --no-edit origin/main
+head=$(git rev-parse HEAD)
+object=\"$(git rev-parse --path-format=absolute --git-path objects)/${head:0:2}/${head:2}\"
+mv \"$object\" .fake-hidden-object
+printf '%s' \"$object\" > .fake-hidden-path
+";
+
+#[tokio::test]
+async fn a_lead_tip_that_cannot_be_read_after_the_human_is_asked_is_read_again_at_the_next_look() {
+    use agent_core::log::LogEvent;
+    use agent_core::state::{Completion, MergeConflict, PrNumber};
+    use agent_core::status::TaskStatus;
+    use agent_runtime::history::Reader;
+    use std::num::NonZeroU32;
+
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,fail,script:hide-tip"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        false,
+    )
+    .await;
+    write_script(&rig, "hide-tip", HIDDEN_TIP_SCRIPT);
+    rig.github.answer_merges(MergeAnswer::Refuse(405));
+    rig.start().await;
+
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks[0].clone();
+    rig.state_where("the item to ask the human", |state| {
+        state.teams()[0]
+            .item("1.1".parse().unwrap())
+            .is_some_and(|item| matches!(item.merge_conflict(), Some(MergeConflict::AskingHuman { .. })))
+    })
+    .await;
+
+    // The lead's next run merges the moved base and ends DONE, but the object of its tip is gone: the daemon's reads of
+    // the tip fail, and each look logs it and leaves the item as it is.
+    rig.github.answer_merges(MergeAnswer::Allow);
+    move_base(&rig);
+    std::fs::write(rig.worktree(&task).join(".fake-base-ready"), "").unwrap();
+    rig.state_where("the lead's run after the question to be over", |state| {
+        state.find_task(&task).is_some_and(|found| {
+            found.member.runs().len() >= 3
+                && found.member.status() == TaskStatus::Waiting
+                && found.member.current_run().is_none()
+        })
+    })
+    .await;
+    let unreadable = |rig: &Rig| {
+        Reader::open(&rig.home.history_file())
+            .unwrap()
+            .daemon_logs()
+            .unwrap()
+            .iter()
+            .any(|row| row.event() == LogEvent::GitCallFailed && row.message().contains("cannot read the lead's tip"))
+    };
+    rig.wait_for("the failed read of the lead's tip to be logged", || unreadable(&rig))
+        .await;
+    looks(&rig, SETTLED_LOOKS).await;
+    let held = rig.state();
+    let lead = held.find_task(&task).unwrap().member;
+    assert_eq!(
+        lead.runs().len(),
+        3,
+        "the lead is not sent again while its tip cannot be read"
+    );
+    assert_eq!(lead.status(), TaskStatus::Waiting);
+    assert!(matches!(
+        held.teams()[0].item("1.1".parse().unwrap()).unwrap().merge_conflict(),
+        Some(MergeConflict::AskingHuman { .. })
+    ));
+    assert_eq!(
+        rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len(),
+        1,
+        "nothing is merged while the tip cannot be read"
+    );
+
+    // Once the object is back, the next look reads the tip, recovers the pass and merges.
+    let worktree = rig.worktree(&task);
+    let object = std::fs::read_to_string(worktree.join(".fake-hidden-path")).unwrap();
+    std::fs::rename(worktree.join(".fake-hidden-object"), object).unwrap();
+    let state = rig
+        .item_where("1.1", "done", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    rig.stop().await.unwrap();
+
+    assert!(matches!(
+        state.teams()[0].item("1.1".parse().unwrap()).unwrap().phase(),
+        ItemPhase::Done {
+            completion: Completion::Merged { pr, .. },
+        } if pr.number == PrNumber::new(NonZeroU32::MIN)
+    ));
+    assert_eq!(
+        state.find_task(&task).unwrap().member.runs().len(),
+        3,
+        "the lead is not sent again"
+    );
+    assert_eq!(
+        rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len(),
+        2,
+        "the refusal and the merge of the tip read at the next look"
+    );
+}
+
 /// How many further looks of the daemon at the pull request a test waits for before it reads that nothing more happened.
 const SETTLED_LOOKS: usize = 3;
 
