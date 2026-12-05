@@ -41,6 +41,9 @@ pub(crate) enum ProposalError {
     /// The example cannot be serialized.
     #[error("cannot serialize the approval example")]
     Example(#[from] serde_json::Error),
+    /// A stray questions file cannot be moved aside before writing the split question.
+    #[error("cannot set aside an existing questions file")]
+    SetAside(#[from] super::question_files::SetAsideError),
     /// The questions file cannot be replaced atomically.
     #[error("cannot write the split question")]
     Question(#[from] ReplaceError),
@@ -294,6 +297,9 @@ impl Owner {
                     .team_texts
                     .render(TeamPrompt::NoticeSplitQuestion, &values)
                     .map_err(ProposalError::Render)?;
+                super::question_files::set_aside_stray(self.parts.store.home(), task, number, &text)
+                    .await
+                    .map_err(ProposalError::SetAside)?;
                 replace_text_file(&self.parts.store.home().questions_file(task, number), &text, 0o600)
                     .await
                     .map_err(ProposalError::Question)?;

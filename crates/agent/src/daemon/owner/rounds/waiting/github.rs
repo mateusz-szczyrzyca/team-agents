@@ -60,6 +60,7 @@ pub(in crate::daemon::owner) fn outlook_of(error: &super::super::PublishError) -
         | PublishError::Notification(_)
         | PublishError::Checks(_)
         | PublishError::Questions(_)
+        | PublishError::SetAside(_)
         | PublishError::Write(_)
         | PublishError::QuestionNumbers
         | PublishError::Reviewer(_)
