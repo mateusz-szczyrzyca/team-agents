@@ -15,7 +15,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent] [agent-core] The correction of a fix response no longer asks about findings it then refuses as unknown.
 - [agent] [agent-core] Your answers are no longer refused as written by the agent when its run only read the questions file.
 
-## agent 0.243.0 · agent-core 0.220.0 · agent-runtime 0.180.0 · agent-web 0.136.0 — 05.12.2026 — PR #615
+## agent 0.243.0 · agent-core 0.220.0 · agent-runtime 0.180.0 · agent-web 0.136.0 — 06.12.2026 — PR #615
 
 ### Bug fixes
 - [agent] Two teams started in the same second no longer clash on their IDs: the second `agent run` is no longer refused with "the new team does not fit the state".
