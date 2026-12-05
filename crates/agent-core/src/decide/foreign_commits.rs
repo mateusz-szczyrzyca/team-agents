@@ -35,10 +35,23 @@ pub enum AfterReview {
 /// An empty list is [`AfterReview::OnlyBaseMerges`]: the head is still the one that was reviewed.
 #[must_use]
 pub fn after_review(
-    _reviewed: &CommitId,
-    _commits: &[BranchCommit],
-    _base_contains: impl Fn(&CommitId) -> bool,
+    reviewed: &CommitId,
+    commits: &[BranchCommit],
+    base_contains: impl Fn(&CommitId) -> bool,
 ) -> AfterReview {
+    let mut earlier = reviewed;
+    for branch_commit in commits {
+        let is_base_merge = matches!(
+            branch_commit.parents.as_slice(),
+            [first, second] if first == earlier && base_contains(second)
+        );
+        if !is_base_merge {
+            return AfterReview::Foreign {
+                commit: branch_commit.commit.clone(),
+            };
+        }
+        earlier = &branch_commit.commit;
+    }
     AfterReview::OnlyBaseMerges
 }
 
