@@ -38,7 +38,7 @@ fn version_52_history_keeps_logs_and_accepts_the_refused_foreign_merge_event_aft
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 55);
+    assert_eq!(version, MIGRATIONS.last().unwrap().version);
     let inserted = connection.execute(REFUSED, []);
     assert!(
         matches!(inserted, Ok(1)),

@@ -271,7 +271,20 @@ async fn a_member_whose_bus_cannot_be_read_ends_with_no_status() {
     })
     .await;
     // The member's bus calls are over: the daemon alone reads the bus from here on.
-    std::fs::write(rig.home.root().join("bus").join("state.json"), "not json").unwrap();
+    // The bus runs its transactions under the flock of `bus.lock`. One that held it when `not json` was written would
+    // save its state by rename over the write and make the file valid again; one that starts after the write fails to
+    // load and saves nothing. Writing under the lock waits for the first and precedes the second.
+    let bus = rig.home.root().join("bus");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(bus.join("bus.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    std::fs::write(bus.join("state.json"), "not json").unwrap();
+    drop(lock);
     std::fs::write(worktree.join(".fake-release-1"), "").unwrap();
     let state = status_is_not_running(&rig, &tasks[1]).await;
     rig.stop().await.unwrap();

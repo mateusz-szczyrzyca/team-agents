@@ -1,5 +1,6 @@
 //! The log event of the end of a worker's request is kept by a history written before it existed.
 
+use agent_runtime::history::schema::MIGRATIONS;
 use agent_runtime::history::{HistoryDb, Reader};
 
 use super::support::roomy;
@@ -26,7 +27,7 @@ fn a_history_of_version_28_is_upgraded_and_keeps_its_logs() {
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 55);
+    assert_eq!(version, MIGRATIONS.last().unwrap().version);
     assert_eq!(Reader::open(&path).unwrap().daemon_logs().unwrap().len(), 1);
 }
 

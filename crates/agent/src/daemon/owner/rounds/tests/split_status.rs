@@ -166,7 +166,10 @@ async fn a_three_part_split_shows_the_same_state_in_every_view_across_merges_and
     let mut rig = Rig::new(
         &[
             investigator("inv-lead", "ask,script:split-lead"),
-            normal("claude-1", "script:part-a,script:part-b,script:part-c"),
+            normal(
+                "claude-1",
+                "script:part-a,script:part-b,script:part-b-again,script:part-c",
+            ),
             investigator("inv-r1", "done:VERDICT: APPROVE"),
             investigator("inv-r2", "done:VERDICT: APPROVE"),
         ],
@@ -177,7 +180,11 @@ async fn a_three_part_split_shows_the_same_state_in_every_view_across_merges_and
     part_script(&rig, "part-a");
     let release_b = rig.home.root().join("release-part-b");
     held_part_script(&rig, "part-b", &release_b);
-    part_script(&rig, "part-c");
+    // The restart ends the held run of part b, and the run that takes it up again is the next of the member's
+    // scripts: it must be one that is not held, or part b would wait for the release of part c.
+    part_script(&rig, "part-b-again");
+    let release_c = rig.home.root().join("release-part-c");
+    held_part_script(&rig, "part-c", &release_c);
     lead_script(&rig);
     rig.start_with_log_layer(HistoryLayer::deferred(
         LogLevel::Info,
@@ -232,6 +239,7 @@ async fn a_three_part_split_shows_the_same_state_in_every_view_across_merges_and
         "after the second merge, running"
     );
 
+    std::fs::write(&release_c, "").unwrap();
     let third = merged(&rig, &team, "c").await;
     let closed = rig
         .item_where("1.1", "all three parts merged", |phase| {

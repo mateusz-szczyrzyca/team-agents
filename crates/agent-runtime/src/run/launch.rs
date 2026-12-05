@@ -1,6 +1,7 @@
 //! Making a run ready to start: its request, its files, its process.
 
 use std::collections::BTreeMap;
+use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -38,6 +39,9 @@ const AGENT_PROGRAM: &str = "agent";
 
 /// The permission bits that make a file executable by its owner, its group or others.
 const EXECUTE_BITS: u32 = 0o111;
+
+/// The permission bits of a file written for a run: readable and writable by the owner only.
+const RUN_FILE_MODE: u32 = 0o600;
 
 /// The environment variable the agents' programs are looked up through.
 const PATH_VARIABLE: &str = "PATH";
@@ -161,7 +165,9 @@ async fn guard_hooks(parts: &EngineParts, job: &RunJob, run_dir: &Path) -> Resul
     installed
 }
 
-/// Writes `content` to `path`, with its directories.
+/// Writes `content` to `path` (creating parent directories as needed) through a temporary file in the same directory
+/// with mode `0o600` and renames it into place, so a reader — the CLI or a test — that opens the file early sees the
+/// old file or the whole new one, never an empty or half-written one.
 async fn write_file(path: &Path, content: &str) -> Result<(), RunError> {
     let lay_down = |source| RunError::LayDown {
         path: path.to_path_buf(),
@@ -170,7 +176,33 @@ async fn write_file(path: &Path, content: &str) -> Result<(), RunError> {
     if let Some(dir) = path.parent() {
         tokio::fs::create_dir_all(dir).await.map_err(lay_down)?;
     }
-    tokio::fs::write(path, content).await.map_err(lay_down)
+    let target = path.to_path_buf();
+    let content = content.to_owned();
+    tokio::task::spawn_blocking(move || write_file_atomic(&target, &content))
+        .await
+        .map_err(|source| lay_down(io::Error::other(source)))?
+        .map_err(lay_down)
+}
+
+/// Writes `content` to a temporary file beside `target`, sets its mode to [`RUN_FILE_MODE`], and renames it over
+/// `target`. Any error drops the temporary file before returning, leaving none behind.
+fn write_file_atomic(target: &Path, content: &str) -> io::Result<()> {
+    let dir = match target.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        Some(_) => Path::new("."),
+        None => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "path has no parent directory",
+            ));
+        }
+    };
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(content.as_bytes())?;
+    file.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(RUN_FILE_MODE))?;
+    file.persist(target).map_err(|failed| failed.error)?;
+    Ok(())
 }
 
 /// Why the guard of a run is off and what the reason adds: the path of a binary that is missing, or the error that kept

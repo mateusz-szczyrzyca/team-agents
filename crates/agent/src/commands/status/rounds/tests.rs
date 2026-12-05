@@ -11,12 +11,13 @@ use agent_core::history::{
 };
 use agent_core::protocol::{Command, Frame, Reply, Response, RoundDetail, StatusRequest, Target};
 use agent_core::state::{ItemPhase, MergeMode, PrNumber, RoundEnd, State};
+use agent_core::status::TaskStatus;
 use agent_runtime::history::{HistoryDb, Store};
 use agent_runtime::store::Home;
 
 use super::super::{render_with, status_active, status_running};
 use super::*;
-use crate::fixtures::{at, team_id, team_state};
+use crate::fixtures::{at, task, team_id, team_state};
 use crate::testing::{Answer, FakeDaemon};
 
 /// Warsaw in winter: an hour ahead of UTC.
@@ -468,4 +469,61 @@ async fn idle_round_lines_and_details_say_what_the_daemon_waits_for() {
             .any(|line| line.contains(round_id(2).as_str()) && line.contains("waits for an answer of the human")),
         "{detailed}"
     );
+}
+
+// Rule: the round's wait line is kept only when the listing and the round agree on the status of its task.
+#[tokio::test]
+async fn a_round_keeps_its_wait_line_only_when_the_listing_agrees_on_its_task_status() {
+    let cases: [(Option<TaskStatus>, TaskStatus, bool); 3] = [
+        (Some(TaskStatus::Paused), TaskStatus::Running, false),
+        (Some(TaskStatus::Running), TaskStatus::Running, true),
+        (None, TaskStatus::Running, true),
+    ];
+    for (snapshot, listed, keeps) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let state = rounds_state();
+        let team = state.teams()[0].clone();
+        let round = team.round(&round_id(2)).unwrap();
+        let mut detail = RoundDetail::new(&team, round, Vec::new());
+        detail.waiting = Some("an answer of the human".to_owned());
+        if let Some(status) = snapshot {
+            detail = detail.with_statuses([(task(2), status)].into_iter().collect());
+        }
+        let mut listing = TeamSummary::from(&team);
+        for member in &mut listing.members {
+            if member.task == task(2) {
+                member.status = listed;
+            }
+        }
+        let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| {
+            let reply = match &request.command {
+                Command::Status(_) => Reply::Teams {
+                    teams: vec![listing.clone()],
+                },
+                Command::Show(_) => Reply::Round {
+                    round: Box::new(detail.clone()),
+                },
+                other => panic!("unexpected status request: {other:?}"),
+            };
+            Answer::Lines(vec![
+                Frame::Response(Response::ok(request.id, reply)).to_line().unwrap(),
+            ])
+        });
+        let mut connection = Connection::connect(daemon.socket()).await.unwrap();
+        let mut out = Vec::new();
+        status_running(
+            &mut connection,
+            &Activity::new(home(dir.path()), Zone::Fixed(warsaw())),
+            &mut out,
+        )
+        .await
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(
+            text.lines()
+                .any(|line| line.contains(round_id(2).as_str()) && line.contains("waits for an answer of the human")),
+            keeps,
+            "the listing said {listed:?} and the round {snapshot:?}: {text}"
+        );
+    }
 }

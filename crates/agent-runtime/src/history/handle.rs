@@ -23,7 +23,7 @@ use agent_core::history::{
 };
 use agent_core::ids::{Clock, RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::CliKind;
-use agent_core::log::LogRecord;
+use agent_core::log::{LogEvent, LogRecord};
 use agent_core::state::Timestamp;
 
 use super::db::Store;
@@ -133,6 +133,10 @@ pub enum CaptureKind {
     Clock,
 }
 
+/// The tracing target of [`TracingReporter`]'s warning. The history layer keeps the records of this target on `stderr`
+/// only: a record of a lost record that went into the history could be lost again and be told again.
+pub(super) const REPORTER_TARGET: &str = module_path!();
+
 /// A problem of the history, for the reporter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
@@ -154,7 +158,10 @@ pub struct TracingReporter;
 
 impl Reporter for TracingReporter {
     fn report(&self, problem: &Problem) {
+        // The event makes the line a recognised record: the history layer writes it with its time on `stderr`.
         tracing::warn!(
+            target: REPORTER_TARGET,
+            event = LogEvent::HistoryRecordIncomplete.as_str(),
             cause = %problem.cause,
             detail = %problem.detail,
             "the history cannot keep some records: the work goes on, the records are counted as lost (agent status)"

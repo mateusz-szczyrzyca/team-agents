@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use agent_core::history::Cut;
 use agent_core::log::{LogEvent, LogLevel, LogRecord};
+use agent_runtime::history::schema::MIGRATIONS;
 use agent_runtime::history::{HistoryDb, Reader, Store};
 
 use super::support::{at, roomy};
@@ -23,7 +24,7 @@ fn version_20_history_keeps_its_logs_and_accepts_both_no_tool_events_after_upgra
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 55);
+    assert_eq!(version, MIGRATIONS.last().unwrap().version);
     drop(connection);
     let records = [LogEvent::RunNoToolRetry, LogEvent::RunNoToolFailed].map(|event| LogRecord {
         at: at(2, 0),

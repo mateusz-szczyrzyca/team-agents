@@ -93,6 +93,38 @@ struct World {
     failing: Vec<(String, String, u16)>,
     /// The calls that are read and never answered: method and exact target.
     hanging: Vec<(String, String)>,
+    /// The failures that wait for a number of calls to have been answered, see [`FakeGitHub::fail_calls_after`].
+    armed: Vec<Armed>,
+}
+
+/// A failure that joins [`World::failing`] once enough calls of another kind have been seen.
+#[derive(Debug)]
+struct Armed {
+    /// The method of the calls that are counted.
+    method: String,
+    /// The exact target of the calls that are counted.
+    target: String,
+    /// How many of those calls are to have been seen before the failure starts.
+    after: usize,
+    /// The failure: method, exact target and status.
+    failing: (String, String, u16),
+}
+
+impl World {
+    /// Moves the armed failures whose calls have all been answered into [`Self::failing`]. It runs right after a
+    /// request is answered, so the request that comes after the last counted call is the first to meet the failure.
+    fn start_armed_failures(&mut self) {
+        let (ready, waiting): (Vec<Armed>, Vec<Armed>) =
+            std::mem::take(&mut self.armed).into_iter().partition(|armed| {
+                self.seen
+                    .iter()
+                    .filter(|seen| seen.method == armed.method && seen.target == armed.target)
+                    .count()
+                    >= armed.after
+            });
+        self.armed = waiting;
+        self.failing.extend(ready.into_iter().map(|armed| armed.failing));
+    }
 }
 
 /// A running fake GitHub; it stops when it is dropped.
@@ -122,6 +154,7 @@ impl FakeGitHub {
             outage: None,
             failing: Vec::new(),
             hanging: Vec::new(),
+            armed: Vec::new(),
         }));
         let accept_loop = tokio::spawn(accept_loop(listener, Arc::clone(&world)));
         Ok(Self {
@@ -194,6 +227,19 @@ impl FakeGitHub {
         self.world()
             .failing
             .push((method.to_owned(), target.to_owned(), status));
+    }
+
+    /// Makes the `failing` calls (method, exact target, status) fail from the first request that follows the
+    /// answer to the `seen.2`-th call of `seen.0` `seen.1` (method, exact target): the switch happens under the lock
+    /// that answers the requests, so no request falls between the count and the failure, as one made by a test that
+    /// polls would.
+    pub(super) fn fail_calls_after(&self, seen: (&str, &str, usize), failing: (&str, &str, u16)) {
+        self.world().armed.push(Armed {
+            method: seen.0.to_owned(),
+            target: seen.1.to_owned(),
+            after: seen.2,
+            failing: (failing.0.to_owned(), failing.1.to_owned(), failing.2),
+        });
     }
 
     /// Makes every `method` call of `target` (the exact path) be recorded and never answered from now on, as an API
@@ -579,7 +625,10 @@ async fn serve_connection(mut stream: TcpStream, world: Arc<Mutex<World>>) {
     }
     let answer = {
         let mut world = world.lock().unwrap_or_else(PoisonError::into_inner);
-        route(&mut world, &method, &target, &body)
+        let answer = route(&mut world, &method, &target, &body);
+        // Under the same lock as the answer: no request is answered between the counted call and the failure.
+        world.start_armed_failures();
+        answer
     };
     let text = answer.body.to_string();
     let wire = format!(

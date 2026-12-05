@@ -6,7 +6,7 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::num::NonZeroU32;
     use std::path::Path;
-    use std::process::{Command, Output, Stdio};
+    use std::process::{Child, Command, Output, Stdio};
 
     use agent_core::cli::ActivityEvent;
     use agent_core::history::{AgentIdentity, MaxTextBytes, Record, RunStart, RunWhy, Step, TeamStart};
@@ -14,6 +14,47 @@ mod tests {
     use agent_core::kinds::{CliKind, Role, Tier};
     use agent_core::state::Timestamp;
     use agent_runtime::history::{HistoryDb, Store};
+
+    /// A child process that is killed and waited for when the guard is dropped, so that a test that panics before it
+    /// stops the process leaves none behind. Dereferences to the [`Child`].
+    struct Reaped(Child);
+
+    impl Reaped {
+        /// Guards `child`.
+        fn new(child: Child) -> Self {
+            Self(child)
+        }
+    }
+
+    impl std::ops::Deref for Reaped {
+        type Target = Child;
+
+        fn deref(&self) -> &Child {
+            &self.0
+        }
+    }
+
+    impl std::ops::DerefMut for Reaped {
+        fn deref_mut(&mut self) -> &mut Child {
+            &mut self.0
+        }
+    }
+
+    impl Drop for Reaped {
+        fn drop(&mut self) {
+            let child = &mut self.0;
+            // `kill` refuses a child that is already gone (waited for by the test): the process is gone, which is what
+            // the guard is for. Any other failure is said on stderr, as a drop cannot return it.
+            if let Err(error) = child.kill()
+                && error.kind() != std::io::ErrorKind::InvalidInput
+            {
+                eprintln!("the process of a test was not killed: {error}");
+            }
+            if let Err(error) = child.wait() {
+                eprintln!("the process of a test was not waited for: {error}");
+            }
+        }
+    }
 
     /// When `second` is, after 12:50:00 UTC.
     fn at(second: u32) -> Timestamp {
@@ -178,14 +219,16 @@ mod tests {
     fn a_history_of_an_older_schema_is_followed_from_its_newest_lines() {
         let dir = tempfile::tempdir().expect("a temporary directory");
         old_history(&dir.path().join("history.db"));
-        let mut child = Command::new(env!("CARGO_BIN_EXE_agent"))
-            .env_clear()
-            .env("TZ", "CET-1CEST,M3.5.0,M10.5.0/3")
-            .env("AGENTS_HOME", dir.path())
-            .args(["log", "--follow", "--task", "task-20261121-132909-0001", "-n", "5"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("agent log follows");
+        let mut child = Reaped::new(
+            Command::new(env!("CARGO_BIN_EXE_agent"))
+                .env_clear()
+                .env("TZ", "CET-1CEST,M3.5.0,M10.5.0/3")
+                .env("AGENTS_HOME", dir.path())
+                .args(["log", "--follow", "--task", "task-20261121-132909-0001", "-n", "5"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("agent log follows"),
+        );
         let stdout = child.stdout.take().expect("the following has output");
         let mut reader = BufReader::new(stdout);
         let mut first = String::new();

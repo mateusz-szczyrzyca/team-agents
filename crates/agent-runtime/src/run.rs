@@ -60,8 +60,10 @@ pub use hold::{HoldGuard, WatchdogHold};
 pub use launch::{agent_path_directories, keep_out_of_git};
 pub use readings::RunReadings;
 
-/// One best-effort history boundary may spend two seconds collecting Git data, plus bounded child cleanup.
-const HISTORY_CAPTURE_BUDGET: Duration = Duration::from_secs(2);
+/// One best-effort history boundary may spend fifteen seconds collecting Git data, plus bounded child cleanup.
+/// Under a load average of 30 to 47 a `git add` of a large worktree takes more than two seconds: a record kept late
+/// is worth more than a record lost, and the run only waits this long when Git is slow.
+const HISTORY_CAPTURE_BUDGET: Duration = Duration::from_secs(15);
 
 /// How long a prompt may be to travel as one argument of a command line; longer ones go through a file. Linux refuses
 /// an argument over 128 KiB, and a CLI adds its own flags around it.
