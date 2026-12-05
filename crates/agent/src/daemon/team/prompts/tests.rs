@@ -206,12 +206,9 @@ async fn a_per_item_team_context_reads_a_branch_but_does_not_merge_it() {
     let prompt = shaped(&texts, &team, 2, None, true);
 
     assert!(prompt.contains("never merge, cherry-pick or copy it"), "{prompt}");
-    assert!(!prompt.contains("merge the branch it names into yours"), "{prompt}");
+    assert!(!prompt.contains("branch it names into yours"), "{prompt}");
     let integration = shaped(&texts, &crew_of(CHAIN, 1, 1), 2, None, true);
-    assert!(
-        integration.contains("merge the branch it names into yours"),
-        "{integration}"
-    );
+    assert!(integration.contains("branch it names into yours"), "{integration}");
 }
 
 #[tokio::test]
