@@ -4226,3 +4226,30 @@ async fn an_unreadable_last_final_message_warns_and_still_reports_the_settled_me
     assert_eq!(member.status(), TaskStatus::Waiting);
     assert_eq!(member.runs().len(), 2);
 }
+
+#[test]
+fn plan_answer_maps_ok_with_option_a_to_go_on_and_other_answers_to_once_more() {
+    use super::{PlanAnswer, plan_answer};
+
+    let cases = [
+        ("ok — a) go on as it is", PlanAnswer::GoOn),
+        ("OK, a", PlanAnswer::GoOn),
+        ("a)", PlanAnswer::GoOn),
+        ("ok", PlanAnswer::GoOn),
+        ("ok — a) zażółć", PlanAnswer::GoOn),
+        ("  Ok: A) ", PlanAnswer::GoOn),
+        ("ok — b) once more", PlanAnswer::OnceMore),
+        ("okay a", PlanAnswer::OnceMore),
+        ("ok1 a", PlanAnswer::OnceMore),
+        ("ok — ą)", PlanAnswer::OnceMore),
+        ("b", PlanAnswer::OnceMore),
+    ];
+
+    for (verdict, expected) in cases {
+        let text = format!(
+            "# Questions\n\n## 1. Go on as it is?\n\n**Recommended:** a)\n\n**Verdict:** {verdict}\n\n**ANSWERED**\n"
+        );
+        let file = QuestionsFile::parse(&text).unwrap();
+        assert_eq!(plan_answer(&file), expected, "verdict: {verdict:?}");
+    }
+}
