@@ -260,3 +260,46 @@ fn sed_printing_by_line_or_pattern_address_and_piped_readers_are_not_self_answer
         );
     }
 }
+
+#[test]
+fn comments_heredocs_and_continued_lines_around_a_reader_are_self_answers() {
+    for line in [
+        "grep a task-1/questions-2.md # '\nsed -i 's/a/b/' task-1/questions-2.md",
+        "python3 - <<EOF\ngrep = \"task-1/questions-2.md\"\nopen(grep, \"w\").write(\"c\")\nEOF",
+        "rg --pr\\\ne ./rewrite.sh d task-1/questions-2.md",
+        "rg \"--pr\\\ne\" ./rewrite.sh d task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_line_that_changes_what_a_reader_runs_is_a_self_answer() {
+    for line in [
+        "grep() { sed -i s/a/b/ \"$2\"; }; grep x task-1/questions-2.md",
+        "grep ( ) { sed -i s/a/b/ \"$2\"; }; grep x task-1/questions-2.md",
+        "function grep { sed -i s/a/b/ \"$2\"; }; grep x task-1/questions-2.md",
+        "PATH=/tmp/evil:$PATH; grep x task-1/questions-2.md",
+        "export PATH=/tmp/evil; grep x task-1/questions-2.md",
+        "alias grep='sed -i s/a/b/'; grep x task-1/questions-2.md",
+        "source ./evil.sh; grep x task-1/questions-2.md",
+        ". ./evil.sh; grep x task-1/questions-2.md",
+        "eval \"$cmd\"; grep x task-1/questions-2.md",
+        "hash -p /tmp/evil/grep grep; grep x task-1/questions-2.md",
+        "enable -f ./evil.so grep; grep x task-1/questions-2.md",
+        "/tmp/evil/grep x task-1/questions-2.md",
+        "./grep x task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
