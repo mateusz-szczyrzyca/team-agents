@@ -286,6 +286,13 @@ impl Home {
         self.task_dir(task).join(format!("questions-{number}.asked.md"))
     }
 
+    /// The set-aside copy number `copy` of a stray questions file number `number` of `task`, in the task's directory.
+    #[must_use]
+    pub fn questions_set_aside_file(&self, task: &TaskId, number: NonZeroU32, copy: NonZeroU32) -> PathBuf {
+        self.task_dir(task)
+            .join(format!("questions-{number}.set-aside-{copy}.md"))
+    }
+
     /// The note of `task` for the questions number `number` that holds the time the checks wrote them, or the time their
     /// answers were last refused as written by a run of the team: the steps of the runs from then on count against an
     /// answer saved in the questions file.
@@ -1368,5 +1375,20 @@ mod tests {
         let found = home.worktree_of(&home.worktrees_dir());
 
         assert_eq!(found, None);
+    }
+
+    #[test]
+    fn questions_set_aside_file_names_the_numbered_set_aside_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let task: TaskId = "task-20261205-090000-abcd".parse().unwrap();
+
+        let path = home.questions_set_aside_file(&task, NonZeroU32::new(3).unwrap(), NonZeroU32::new(2).unwrap());
+
+        assert!(
+            path.ends_with("questions-3.set-aside-2.md"),
+            "unexpected path: {}",
+            path.display()
+        );
     }
 }

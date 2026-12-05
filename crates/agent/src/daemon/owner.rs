@@ -50,6 +50,7 @@ mod owned_request;
 mod plan;
 mod plan_told;
 mod pool_wait;
+mod question_files;
 #[cfg(test)]
 mod reading_tests;
 mod readings;
@@ -76,6 +77,7 @@ mod takeover;
 mod teams;
 mod test_lock;
 mod tier_questions;
+mod unasked;
 mod wakes;
 mod worker_result;
 
@@ -725,6 +727,9 @@ pub(super) struct Owner {
     /// The role each task's last run of this daemon was started with; a task without an entry has had no run since the
     /// daemon started, and its coordinator is given the role on its next reported resume.
     roles_started: HashMap<TaskId, Role>,
+    /// What each task's next questions file held when its current run was planned, so a stale file is not mistaken for one
+    /// the run wrote.
+    questions_at_start: HashMap<TaskId, (std::num::NonZeroU32, unasked::AtStart)>,
     /// The member tasks whose work the state owes to their lead and whose message, with its briefing, waits in the outbox:
     /// not briefed again until the bus took it, when the state is told so. Empty after a restart, so that what is still
     /// owed is told again.
@@ -952,6 +957,7 @@ impl Owner {
             reasons: HashMap::new(),
             explicit_resumes: HashSet::new(),
             roles_started: HashMap::new(),
+            questions_at_start: HashMap::new(),
             leads_being_told: HashSet::new(),
             cut_snapshots: HashMap::new(),
             lead_marks: HashMap::new(),
@@ -2175,6 +2181,16 @@ impl Owner {
         self.remember_fix_message(task, &located, run.final_message.as_deref())?;
         let reported_end = run.classified.end.clone();
         run.classified.end = self.verify_excluded(task, &located, &reported_end).await;
+        if let Some((number, why)) = self.unasked_question(task, &located, &run.classified.end).await {
+            run.classified.end = RunEnd::Reported {
+                outcome: RunOutcome::Questions,
+            };
+            log_decision(
+                "unasked_questions",
+                &task.as_str(),
+                &format!("number={number}, why={why:?}, reported={reported_end:?}"),
+            );
+        }
         let settled = settle(
             located.role,
             &run.classified.end,
@@ -3951,6 +3967,7 @@ impl Owner {
         last_message: Option<&LastMessage>,
     ) -> Result<Plan, StartProblem> {
         let previous_role = self.roles_started.get(task).copied();
+        self.remember_questions_at_start(task).await;
         let planned = {
             let context = Context {
                 state: &self.parts.state,

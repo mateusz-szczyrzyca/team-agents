@@ -357,6 +357,9 @@ pub(in crate::daemon::owner) enum PublishError {
     /// A file of the home cannot be read.
     #[error("cannot read what the gate recorded")]
     Store(#[from] StoreError),
+    /// A stray questions file cannot be moved aside before writing the checks question.
+    #[error("cannot set aside an existing questions file")]
+    SetAside(#[from] super::question_files::SetAsideError),
     /// The text of the pull request cannot be made.
     #[error("cannot write the pull request")]
     Text(#[from] PullTextError),

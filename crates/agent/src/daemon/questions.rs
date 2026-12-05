@@ -60,6 +60,8 @@ pub(super) struct Loaded {
     pub(super) file: QuestionsFile,
     /// The permission bits of the file, to give the file that replaces it.
     pub(super) mode: u32,
+    /// The bounded raw UTF-8 text read from disk.
+    pub(super) text: String,
 }
 
 /// The permission bits of a mode: what `chmod` takes, without the type of the file.
@@ -88,6 +90,7 @@ pub(super) async fn read(path: &Path) -> Result<Loaded, QuestionsProblem> {
     Ok(Loaded {
         file: parsed,
         mode: file.mode & PERMISSION_BITS,
+        text: file.text,
     })
 }
 
