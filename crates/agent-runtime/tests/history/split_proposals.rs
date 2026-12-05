@@ -1,5 +1,6 @@
 //! Histories written before proposal decisions retain their complete records when upgraded.
 
+use agent_runtime::history::schema::MIGRATIONS;
 use agent_runtime::history::{HistoryDb, Reader, Store};
 
 use super::support::{complete, roomy};
@@ -30,7 +31,7 @@ fn proposal_decision_migration_preserves_the_previous_history() {
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 55);
+    assert_eq!(version, MIGRATIONS.last().unwrap().version);
     assert_eq!(Reader::open(&path).unwrap().round_records(round).unwrap(), before);
     drop(db);
 }

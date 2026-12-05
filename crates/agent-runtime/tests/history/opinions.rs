@@ -2,6 +2,7 @@
 use super::support::{complete, roomy};
 use agent_core::history::{EventRecord, HistoryEvent, Record, RunWhy};
 use agent_core::state::PrNumber;
+use agent_runtime::history::schema::MIGRATIONS;
 use agent_runtime::history::{HistoryDb, Reader, Store};
 use std::num::NonZeroU32;
 
@@ -48,7 +49,7 @@ fn migrates_schema_eight_with_records_links_and_search() {
     assert_eq!(
         raw.pragma_query_value::<u32, _>(None, "user_version", |r| r.get(0))
             .unwrap(),
-        55
+        MIGRATIONS.last().unwrap().version
     );
     assert_eq!(
         raw.query_row::<i64, _, _>("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0))
@@ -205,7 +206,7 @@ fn migrates_schema_nine_preserving_existing_opinion_requests_and_search() {
     assert_eq!(
         raw.pragma_query_value::<u32, _>(None, "user_version", |row| row.get(0))
             .unwrap(),
-        55
+        MIGRATIONS.last().unwrap().version
     );
     assert_eq!(
         Reader::open(&path)
