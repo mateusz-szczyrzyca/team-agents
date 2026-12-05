@@ -246,6 +246,44 @@ pub(super) struct Published {
     pub(super) items: Vec<ItemId>,
 }
 
+/// Tries to re-graft the commits of `tip` on top of `published` after the lead rewrote a pushed commit
+/// (different hash, same tree) and made more commits on top. Returns `Some(new_tip)` when a matching tree was
+/// found and later commits were recreated; `None` when no commit on the first-parent line of `tip` has the same
+/// tree as `published`.
+async fn try_regraft(
+    git: &Git,
+    published: &CommitId,
+    tip: &CommitId,
+) -> Result<Option<CommitId>, PublishError> {
+    let pub_tree = git.tree_hash(published).await?;
+    let line = git.first_parent_line(tip).await?;
+
+    // Find the matching commit: walk newest first so the match is closest to the tip.
+    let mut match_idx: Option<usize> = None;
+    for (i, commit) in line.iter().enumerate().rev() {
+        if git.tree_hash(commit).await? == pub_tree {
+            match_idx = Some(i);
+            break;
+        }
+    }
+
+    let Some(idx) = match_idx else {
+        return Ok(None);
+    };
+
+    // The matching commit is the rewritten one; commits after it need to be recreated on top
+    // of the published head.
+    let to_recreate: Vec<&CommitId> = line.iter().skip(idx + 1).collect();
+
+    let mut new_tip = published.clone();
+    for commit in &to_recreate {
+        let meta = git.read_commit_metadata(commit).await?;
+        new_tip = git.commit_tree_with_metadata(&meta.tree, &new_tip, &meta).await?;
+    }
+
+    Ok(Some(new_tip))
+}
+
 /// Makes `origin` carry `ready.tip` on the branch decided by [`agent_core::decide::publish::publish_decision`]: pushes it, unless `origin` has it
 /// there already (`carried`, what GitHub says the branch is at).
 async fn carry(
@@ -269,6 +307,24 @@ async fn carry(
         }
         None => agent_core::decide::publish::RemoteState::Behind,
     };
+    // When the remote has diverged, the lead may have rewritten a pushed commit (same tree,
+    // different message). Try to re-graft the later commits on top of the published head.
+    if let (agent_core::decide::publish::RemoteState::Diverged, Some(carried)) = (remote_state, carried) {
+        if let Some(new_tip) = try_regraft(&ready.git, carried, &ready.tip).await? {
+            // Re-grafting succeeded: adopt the new tip and move the branch.
+            let branch = branches.pr.unwrap_or_else(|| match round {
+                agent_core::decide::publish::RoundPublication::Item => branches.task,
+                agent_core::decide::publish::RoundPublication::Part
+                | agent_core::decide::publish::RoundPublication::ConflictPass
+                | agent_core::decide::publish::RoundPublication::FixPass => {
+                    branches.part.unwrap_or(branches.task)
+                }
+            });
+            ready.git.adopt_pushed(branch, &new_tip).await?;
+            ready.git.branch_move_if_tree_clean(branch, &new_tip).await?;
+            return Ok(branch.clone());
+        }
+    }
     let decided = agent_core::decide::publish::publish_decision(round, branches, remote_state);
     match decided.action {
         agent_core::decide::publish::PublishAction::UpToDate => {
