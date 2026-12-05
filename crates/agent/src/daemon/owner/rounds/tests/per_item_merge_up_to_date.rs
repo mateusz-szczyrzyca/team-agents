@@ -656,6 +656,62 @@ async fn per_item_holder_commit_after_approval_sends_the_item_back_to_review() {
     crate::daemon::history::close(stepped.writer).await;
 }
 
+/// An approved pull request whose reviewed head the harness no longer keeps cannot be checked for foreign commits: the
+/// look sends the item back to review, and GitHub is not asked to merge the pull request.
+#[tokio::test]
+async fn per_item_approval_without_a_kept_reviewed_tip_sends_the_item_back_to_review() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.refresh_merge_queue();
+    let team = &teams[0];
+    let number = *stepped.owner.watch.merge_queue.values().next().unwrap();
+    let pr = stepped
+        .owner
+        .approved_pull_requests(team)
+        .into_iter()
+        .find(|(pr, _)| pr.number == number)
+        .unwrap()
+        .0;
+    let publisher = stepped.owner.pr_publisher(team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    super::rig::git(
+        &tree,
+        &["update-ref", "-d", &format!("refs/team-agents/reviewed/{}", pr.branch.as_str())],
+    );
+
+    merge_look(&mut stepped.owner, &teams).await.unwrap();
+
+    assert_eq!(
+        rig.github
+            .pulls()
+            .iter()
+            .map(|pr| (pr.number, pr.merged))
+            .collect::<Vec<_>>(),
+        vec![(1, false), (2, false)]
+    );
+    assert_eq!(
+        rig.github
+            .requests()
+            .iter()
+            .filter(|request| request.method == "PUT" && request.target.ends_with("/merge"))
+            .count(),
+        0
+    );
+    let back_in_review = stepped
+        .owner
+        .parts
+        .state
+        .team(team)
+        .unwrap()
+        .items()
+        .iter()
+        .filter(|item| matches!(item.phase(), ItemPhase::InReview { pr: review, .. } if review.number == number))
+        .count();
+    assert_eq!(back_in_review, 1);
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
 /// The harness's own merge of the base, once its gate passed on the merged head, is merged by the next look: the
 /// approval holds across that merge.
 #[tokio::test]
