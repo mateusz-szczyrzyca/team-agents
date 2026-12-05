@@ -4181,7 +4181,10 @@ async fn an_unreadable_last_final_message_warns_and_still_reports_the_settled_me
     let run_dir = daemon.home.run_dir(&task(2), &crate::fixtures::run(2));
     std::fs::create_dir_all(&run_dir).unwrap();
     std::fs::write(run_dir.join("outcome.json"), "invalid outcome").unwrap();
-    assert!(owner.last_final_message(&task(2)).await.is_err());
+    owner
+        .last_final_message(&task(2))
+        .await
+        .expect_err("invalid outcome without history must be unreadable");
 
     let history_path = daemon.home.root().join("plan-answer-warnings.db");
     let started = History::start(
