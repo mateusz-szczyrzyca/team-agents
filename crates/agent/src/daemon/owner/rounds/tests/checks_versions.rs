@@ -235,7 +235,7 @@ async fn a_raise_with_a_dependency_line_in_a_protected_manifest_asks_the_human()
         state.team(&team).unwrap().find(&tasks[0]).unwrap().1.questions().len(),
         1
     );
-    assert!(rig.github.calls("POST", "/graphql").is_empty());
+    assert_eq!(rig.github.calls("POST", "/graphql").len(), 0);
 }
 
 #[tokio::test]
