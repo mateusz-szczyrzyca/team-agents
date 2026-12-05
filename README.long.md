@@ -1961,8 +1961,9 @@ for is a task you stopped with `agent stop`, the line says what you owe, `waits 
 task-20261125-161204-67e1 (stopped at 17:12)` (with the date when the stop is more than a day away): `agent resume <task>`,
 not an answer. A task you paused with `agent pause` (the task itself or its team) is told the same way, `waits for you to
 unpause task-20261125-161204-67e1 (paused at 13:22)`: `agent unpause <task>`; the daemon reads your pauses back from the
-history when it starts, so the line stays the same after a restart. A task that failed, a task the harness paused, or a
-question that is open, is still the human's as before.
+history when it starts, so the line stays the same after a restart. Your pause also keeps the task paused when its
+last run hit a provider limit: a recovered reset timer does not unpause it. A task that failed, a task the harness
+paused, or a question that is open, is still the human's as before.
 
 When another pull request of the same team already contains an item's deliverable (code, documents, images or
 anything else), the coordinator can report it instead of creating an empty pull request. It writes the standalone

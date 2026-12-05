@@ -3615,6 +3615,10 @@ impl Owner {
         }
         let waiting: Vec<TaskId> = self.wakes.keys().cloned().collect();
         for task in waiting {
+            if self.human_pauses.contains_key(&task) {
+                self.wakes.remove(&task);
+                continue;
+            }
             let Some(found) = self.parts.state.find_task(&task) else {
                 self.wakes.remove(&task);
                 continue;
