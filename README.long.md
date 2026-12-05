@@ -1664,7 +1664,10 @@ request, `[review] min_first_full_reviews` investigators from outside the team r
 the passing gated commit directly to the pull request branch without switching worktree branches; agents do not switch
 branches in their worktree. All their approvals merge it and start the next item. A pull request merged on GitHub by
 a human while in review or during a fix pass also completes its items, closes their rounds as merged, and announces
-the merge. A pull request closed on GitHub without being merged is left in its phase. Before publishing a fix,
+the merge. Other in-progress items of the same team also close with that pull request when their exact branch
+commits are now ancestors of the base through a merge. Their rounds close as merged without another round or pull
+request. An untouched branch at a fork point on the base's first-parent history stays in progress. A pull request
+closed on GitHub without being merged is left in its phase. Before publishing a fix,
 the daemon checks GitHub again: a merged or closed pull request receives no push, description update or fix-update
 comment. It logs `publish_skipped` with `reason = "pull_request_not_open"`; a merged pull request is checked for
 completion on the next look. History schema 39 admits this event while preserving existing logs, links, search
@@ -1961,8 +1964,9 @@ for is a task you stopped with `agent stop`, the line says what you owe, `waits 
 task-20261125-161204-67e1 (stopped at 17:12)` (with the date when the stop is more than a day away): `agent resume <task>`,
 not an answer. A task you paused with `agent pause` (the task itself or its team) is told the same way, `waits for you to
 unpause task-20261125-161204-67e1 (paused at 13:22)`: `agent unpause <task>`; the daemon reads your pauses back from the
-history when it starts, so the line stays the same after a restart. A task that failed, a task the harness paused, or a
-question that is open, is still the human's as before.
+history when it starts, so the line stays the same after a restart. Your pause also keeps the task paused when its
+last run hit a provider limit: a recovered reset timer does not unpause it. A task that failed, a task the harness
+paused, or a question that is open, is still the human's as before.
 
 When another pull request of the same team already contains an item's deliverable (code, documents, images or
 anything else), the coordinator can report it instead of creating an empty pull request. It writes the standalone
