@@ -5,9 +5,16 @@
 //! not understand counts as a write, because a false refusal only asks the human again, whereas a missed write lets
 //! an agent's own answers through.
 
-/// Text that makes a whole line count as a write: a redirection, or a command or process substitution, whose commands
-/// the parser does not follow.
-const OPAQUE: [&str; 4] = [">", "$(", "<(", "`"];
+/// Text that makes a whole line count as a write: a redirection, a command or process substitution, or a newline,
+/// after which a heredoc body, a continued line or the end of a comment could start commands the parser does not follow.
+const OPAQUE: [&str; 5] = [">", "$(", "<(", "`", "\n"];
+
+/// Commands that change what a later command name runs (functions, aliases, variables, builtins) or run code the
+/// parser cannot see; a line with one of them as a command counts as a write.
+const RESOLVERS: [&str; 14] = [
+    ".", "alias", "builtin", "command", "declare", "enable", "eval", "export", "function", "hash", "readonly",
+    "source", "trap", "typeset",
+];
 
 /// A shell word with its quotes and escapes removed.
 #[derive(Debug, Default)]
@@ -33,6 +40,15 @@ enum Quote {
     Single,
     /// Inside `"..."`: `$` still expands and `\` escapes `$`, `` ` ``, `"`, `\` and a newline.
     Double,
+}
+
+/// A command line as the splitter sees it.
+#[derive(Debug)]
+enum Line {
+    /// The line has an unquoted `(` or `)`, as a subshell or a function definition has: it counts as a write.
+    Opaque,
+    /// The pipelines of the line, in order.
+    Pipelines(Vec<Pipeline>),
 }
 
 /// Splits a command line into pipelines, stages and words.
@@ -86,7 +102,7 @@ impl Splitter {
     }
 
     /// Splits `line`. An unclosed quote ends with the line: the shell would refuse to run such a line at all.
-    fn split(mut self, line: &str) -> Vec<Pipeline> {
+    fn split(mut self, line: &str) -> Line {
         let mut quote = Quote::None;
         let mut chars = line.chars().peekable();
         while let Some(ch) = chars.next() {
@@ -117,6 +133,7 @@ impl Splitter {
                         }
                     }
                     '$' | '{' => self.push_expansion(ch),
+                    '(' | ')' => return Line::Opaque,
                     ';' | '\n' => self.end_pipeline(),
                     '&' => {
                         chars.next_if_eq(&'&');
@@ -133,21 +150,28 @@ impl Splitter {
             }
         }
         self.end_pipeline();
-        self.pipelines
+        Line::Pipelines(self.pipelines)
     }
 }
 
 /// Whether `line` only reads the file that `names` recognises in a text.
 ///
-/// True when the line has none of [`OPAQUE`] and no `tee`, and in every pipeline the first command naming the file and
-/// every command after it is a reader ([`reads`]).
+/// True when the line has none of [`OPAQUE`], no subshell or function ([`Line::Opaque`]), no `tee`, no command
+/// of [`RESOLVERS`] and no variable assignment, and in every pipeline the first command naming the file and every
+/// command after it is a reader ([`reads`]).
 pub(super) fn reads_only(line: &str, names: impl Fn(&str) -> bool) -> bool {
     if OPAQUE.iter().any(|text| line.contains(text)) {
         return false;
     }
-    let pipelines = Splitter::default().split(line);
+    let Line::Pipelines(pipelines) = Splitter::default().split(line) else {
+        return false;
+    };
     let mut words = pipelines.iter().flatten().flatten();
     if words.any(|word| command_name(&word.text) == "tee") {
+        return false;
+    }
+    let mut commands = pipelines.iter().flatten().filter_map(|stage| stage.first());
+    if commands.any(|command| RESOLVERS.contains(&command.text.as_str()) || command.text.contains('=')) {
         return false;
     }
     pipelines.iter().all(|pipeline| {
@@ -172,7 +196,8 @@ fn reads(stage: &[Word]) -> bool {
     if stage.iter().any(|word| word.expands) {
         return false;
     }
-    match command_name(&command.text) {
+    // A path such as `./grep` may name any program: only a bare name runs the reader found on the unchanged `PATH`.
+    match command.text.as_str() {
         "grep" | "head" | "tail" | "wc" => true,
         // `--pre` runs a command of the caller's choice on every file searched.
         "rg" => !args

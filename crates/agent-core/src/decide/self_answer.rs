@@ -20,12 +20,13 @@ pub struct SelfAnswer {
 
 /// Returns the first recorded write of `file` at or after `since`, in input order.
 ///
-/// Reading the file is never a write event. A shell command that names the file only in commands that read it does
-/// not count: `grep`, `rg` (without `--pre`), `head`, `tail`, `wc`, or `sed -n` whose scripts only print by line or
-/// pattern address, each piped only into such readers, on a line with no `>`, `tee`, `$(`, `<(` or backquote and with
-/// no `$` expansion in those commands. Any other command (including `cat`) or tool summary naming the
-/// full path or its last two components counts: a false refusal only asks the human again, whereas a missed write lets
-/// an agent through.
+/// Reading the file is never a write event. A one-line shell command that names the file only in commands that read it
+/// does not count: `grep`, `rg` (without `--pre`), `head`, `tail`, `wc`, or `sed -n` whose scripts only print by line or
+/// pattern address, called by their bare names, each piped only into such readers. A line still counts when it has a
+/// newline, `>`, `tee`, `$(`, `<(`, a backquote, an unquoted `(` or `)`, a variable assignment, a command that changes
+/// what a name runs (`alias`, `export`, `function`, `source`, `eval`, `trap`, ...) or a `$` expansion in those readers.
+/// Any other command (including `cat`) or tool summary naming the full path or its last two components counts: a false
+/// refusal only asks the human again, whereas a missed write lets an agent through.
 #[must_use]
 pub fn written_by_a_run(steps: &[Step], file: &Path, since: Timestamp) -> Option<SelfAnswer> {
     let suffix = file
