@@ -798,7 +798,8 @@ impl RoundDetail {
 
     /// The reply `self` with the status of each task of the round as it was when the reply was made.
     #[must_use]
-    pub fn with_statuses(self, _statuses: std::collections::BTreeMap<TaskId, TaskStatus>) -> Self {
+    pub fn with_statuses(mut self, statuses: std::collections::BTreeMap<TaskId, TaskStatus>) -> Self {
+        self.statuses = statuses;
         self
     }
 }
