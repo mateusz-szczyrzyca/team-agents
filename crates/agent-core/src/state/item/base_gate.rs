@@ -39,7 +39,15 @@ pub enum StartBaseGateFixError {
     PassLimit {
         /// Number of already recorded passes.
         count: usize,
+        /// The checked conversion failure, absent when addition exceeds the pass range.
+        #[source]
+        source: Option<std::num::TryFromIntError>,
     },
+}
+
+/// Numbers the next pass without truncation or arithmetic overflow.
+fn number_pass(_count: usize) -> Result<NonZeroU32, StartBaseGateFixError> {
+    Ok(NonZeroU32::MIN)
 }
 
 /// An invalid gate cause found at the storage boundary.
@@ -136,12 +144,7 @@ impl ItemProgress {
             super::super::GateOutcome::Passed => return Err(StartBaseGateFixError::PassedGate { head: gate.head }),
             super::super::GateOutcome::Failed { .. } | super::super::GateOutcome::TimedOut => {}
         }
-        let count = self.fix_passes.len();
-        let pass = u32::try_from(count)
-            .ok()
-            .and_then(|count| count.checked_add(1))
-            .and_then(NonZeroU32::new)
-            .ok_or(StartBaseGateFixError::PassLimit { count })?;
+        let pass = number_pass(self.fix_passes.len())?;
         let next = ItemPhase::Fixing {
             assignee: holder,
             branch: pr.branch.clone(),

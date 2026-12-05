@@ -194,3 +194,54 @@ fn base_gate_fix_timeout_and_later_review_fix_keep_separate_budgets_and_numberin
         item
     );
 }
+
+#[test]
+fn base_gate_fix_numbers_checked_passes_and_preserves_numeric_failures() {
+    assert_eq!(super::number_pass(0).unwrap(), NonZeroU32::new(1).unwrap());
+    assert_eq!(super::number_pass(1).unwrap(), NonZeroU32::new(2).unwrap());
+    let last = usize::try_from(u32::MAX).unwrap();
+    assert!(
+        matches!(super::number_pass(last), Err(StartBaseGateFixError::PassLimit { count, source: None }) if count == last)
+    );
+    if usize::BITS > u32::BITS {
+        assert!(matches!(
+            super::number_pass(usize::MAX),
+            Err(StartBaseGateFixError::PassLimit {
+                count: usize::MAX,
+                source: Some(_)
+            })
+        ));
+    }
+}
+
+#[test]
+fn base_gate_fix_second_pass_keeps_order_and_rejects_reversed_storage() {
+    let mut item = approved();
+    let ItemPhase::Approved { pr, reviews } = item.phase().clone() else {
+        panic!("approved fixture")
+    };
+    item.start_base_gate_fix("member".parse().unwrap(), "main".parse().unwrap(), failed(), at())
+        .unwrap();
+    item.advance(ItemPhase::InReview {
+        pr: pr.clone(),
+        reviews: reviews.clone(),
+    })
+    .unwrap();
+    item.advance(ItemPhase::Approved { pr, reviews }).unwrap();
+    item.start_base_gate_fix("member".parse().unwrap(), "main".parse().unwrap(), failed(), at())
+        .unwrap();
+    assert_eq!(
+        item.base_gate_fix_passes()
+            .iter()
+            .map(|cause| cause.pass.get())
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(item.review_requested_fix_passes(), 0);
+    assert_eq!(item.active_base_gate_fix(), item.base_gate_fix_passes().get(1));
+    let mut wire = serde_json::to_value(&item).unwrap();
+    assert_eq!(serde_json::from_value::<ItemProgress>(wire.clone()).unwrap(), item);
+    wire["base_gate_fix_passes"].as_array_mut().unwrap().reverse();
+    let error = serde_json::from_value::<ItemProgress>(wire).unwrap_err();
+    assert_eq!(error.classify(), serde_json::error::Category::Data);
+}
