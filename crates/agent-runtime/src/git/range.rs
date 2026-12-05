@@ -193,6 +193,7 @@ impl Git {
                     Reach::Local,
                     &[
                         arg("rev-list"),
+                        arg("--first-parent"),
                         arg("--max-count"),
                         arg(&one_more),
                         arg(&other_range),
