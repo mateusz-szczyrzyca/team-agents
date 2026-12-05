@@ -835,9 +835,10 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
         daemon.clock.advance(time::Duration::seconds(1));
         assert!(std::panic::catch_unwind(|| panic!("synthetic panic for daemon_panicked")).is_err());
 
-        // warn (15)
+        // warn (16)
         for variant in [
             LogEvent::ShareReturned,
+            LogEvent::MergeBaseGateFailed,
             LogEvent::RunNoToolFailed,
             LogEvent::CliOutputUnreadable,
             LogEvent::RunEndedWithoutStatus,
@@ -873,9 +874,11 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             );
         }
 
-        // info (6)
+        // info (8)
         for variant in [
             LogEvent::PublishSkipped,
+            LogEvent::MergeQueueNext,
+            LogEvent::MergeBaseUpdated,
             LogEvent::WorkerRequestReturned,
             LogEvent::WorkerRequestRequeued,
             LogEvent::RunNoToolRetry,
