@@ -473,9 +473,9 @@ impl Owner {
                             event = LogEvent::GitCallFailed.as_str(),
                             team = %team,
                             error = %error_chain(&error),
-                            "cannot read the lead's tip after an unasked conflict: waiting for next pass"
+                            "cannot read the lead's tip after an unasked conflict: falling through to wake the lead"
                         );
-                        return Ok(());
+                        return self.wake_unasked_conflict_lead(team, look).await;
                     }
                 },
                 Err(error) => {
@@ -818,7 +818,7 @@ impl Owner {
             .ok_or_else(|| OwnerError::LostTask {
                 task: lead.task.clone(),
             })?;
-        if !matches!(member.status(), TaskStatus::Waiting | TaskStatus::Failed)
+        if !matches!(member.status(), TaskStatus::Waiting)
             || member.current_run().is_some()
             || member.questions().iter().any(agent_core::state::Question::is_open)
             || !ran_since(member, at)
@@ -838,7 +838,7 @@ impl Owner {
         let Some(approved_head) = approved_head else {
             return Ok(None);
         };
-        // Guard: the tip must differ from the approved head to avoid a loop (R2).
+        // Guard: the tip must differ from the approved head to avoid a loop.
         if tip == approved_head {
             return Ok(None);
         }
