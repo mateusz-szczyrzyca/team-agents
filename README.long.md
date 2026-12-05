@@ -1720,6 +1720,8 @@ repository's candidates are ordered by lower PR number alone. The remaining PRs 
 Teams with `publication = "integration"` keep their existing merge behavior and do not enter this queue.
 The daemon logs its selection as `merge_queue_next`, with `repo`, `pr`, and the number of other PRs `waiting`.
 
+When an approved per-item PR fails its gate after the harness merges the base, its holder receives a fix pass before the fix is reviewed again. The saved state records the failed gate separately from the real review approvals. These passes use the gate send-back allowance and do not consume the review-fix allowance. Older state files remain readable and begin with no recorded base-gate fixes.
+
 A lead whose gate keeps failing is sent back at most three times before the human is told and the lead is held.
 The count survives a restart of the daemon. The hold also survives a restart.
 `agent say <task>` ends the hold and wakes the lead; its send-backs start again from zero.
