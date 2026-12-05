@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use super::{Change, FileChange, Issue};
+use super::{Change, FileChange, Issue, Lines};
 use crate::config::Checks;
 use crate::repo_path::{PathPatterns, RepoPath};
 
@@ -195,6 +195,29 @@ pub fn version_issues_against_target(
             }
         })
         .collect()
+}
+
+/// Whether `file` is a modified `Cargo.toml` of a versioned directory in `versions` whose diff changes exactly one
+/// line (one added, one removed) and whose directory version differs between base and head.
+#[must_use]
+pub fn version_only_manifest_change(file: &FileChange, versions: &[DirVersions]) -> bool {
+    if !matches!(
+        (&file.change, file.lines),
+        (Change::Modified, Lines::Text { added: 1, removed: 1 })
+    ) {
+        return false;
+    }
+    let Some(dir) = file
+        .path
+        .as_str()
+        .strip_suffix(MANIFEST)
+        .and_then(|prefix| prefix.strip_suffix('/'))
+    else {
+        return false;
+    };
+    versions.iter().any(|found| {
+        found.dir.as_str() == dir && matches!((found.base, found.head), (Some(base), Some(head)) if base != head)
+    })
 }
 
 /// Whether the round changes a file of `dir` that is neither a test nor the directory's own manifest.

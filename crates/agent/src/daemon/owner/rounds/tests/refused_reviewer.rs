@@ -327,3 +327,188 @@ async fn the_human_is_told_once_that_a_refused_reviewer_was_replaced() {
     assert!(told.contains("the provider claude refused inv-1"), "{told}");
     assert_eq!(tellings, 1);
 }
+
+#[tokio::test]
+async fn a_held_account_reviewer_is_replaced_without_retrying_on_the_same_provider() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-1", "turn-limit-quota"),
+            investigator("inv-2", "opencode-verdict:APPROVE"),
+            investigator("inv-3", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-4", "opencode-verdict:APPROVE"),
+        ],
+        1,
+        false,
+    )
+    .await;
+    rig.pin_turn_limit_clock();
+    with_opencode_investigators(&rig, &["inv-2", "inv-4"]);
+    slow_patience_and_long_quota_pause(&rig);
+    let path = rig.home.config_file();
+    let config = std::fs::read_to_string(&path).unwrap();
+    let header = "[investigators.inv-1]\n";
+    assert!(config.contains(header));
+    let config = config.replace(header, &format!("{header}account = \"review-account\"\n"));
+    std::fs::write(
+        path,
+        format!("{config}\n[accounts.review-account]\nowner = \"inv\"\nhold_at = 0.5\n"),
+    )
+    .unwrap();
+    rig.start_with_rng(rand::rngs::StdRng::seed_from_u64(0)).await;
+    rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let paused = rig
+        .state_where("the first quota refusal", |state| reviewer_paused(state, "inv-1"))
+        .await;
+    let refused = review_task_of(&paused, "inv-1").unwrap();
+    assert_eq!(rig.runs(&refused), 1);
+    let member = paused.find_task(&refused).unwrap().member;
+    assert!(matches!(
+        member.runs().last().unwrap().state(),
+        agent_core::state::RunState::Ended {
+            end: agent_core::state::RunEnd::QuotaExhausted { resets_at: None },
+            ..
+        }
+    ));
+    rig.stop().await.unwrap();
+
+    // Persist the account hold as a limit reading would while the first run was going.
+    let mut state = rig.state();
+    let now = agent_core::ids::Clock::now(rig.clock_of());
+    let until = agent_core::state::Timestamp::from_utc(now + time::Duration::days(5)).unwrap();
+    let account = "review-account".parse().unwrap();
+    state.record_account_hold(account, Some(until));
+    std::fs::write(rig.home.state_file(), state.to_json().unwrap()).unwrap();
+    rig.start_with_rng(rand::rngs::StdRng::seed_from_u64(0)).await;
+    let replaced = tokio::time::timeout(
+        super::rig::PATIENCE,
+        rig.state_where("the held account's review assigned to another provider", |state| {
+            let names = reviewer_names(state);
+            names.iter().any(|name| name == "inv-4") && !names.iter().any(|name| name == "inv-1")
+        }),
+    )
+    .await
+    .expect("a held account reviewer is replaced without waiting for its quota pause");
+    rig.stop().await.unwrap();
+    assert_eq!(rig.runs(&refused), 1);
+    assert!(!reviewer_names(&replaced).iter().any(|name| name == "inv-3"));
+}
+
+/// Starts a rig whose reviewer `inv-1` runs on the account `review-account` and is paused by a quota refusal with no
+/// reset, with the investigators `investigators` and the `OpenCode` ones `opencode`; stops it and returns the rig, the
+/// task of `inv-1`'s review and the state with an account hold of five days recorded, not yet saved.
+async fn held_reviewer(
+    investigators: &[super::rig::Agent],
+    opencode: &[&str],
+) -> (Rig, TaskId, State, agent_core::state::Timestamp) {
+    let mut agents = vec![normal("claude-1", "work")];
+    agents.extend_from_slice(investigators);
+    let mut rig = Rig::new(&agents, 1, false).await;
+    rig.pin_turn_limit_clock();
+    with_opencode_investigators(&rig, opencode);
+    slow_patience_and_long_quota_pause(&rig);
+    let path = rig.home.config_file();
+    let config = std::fs::read_to_string(&path).unwrap();
+    let header = "[investigators.inv-1]\n";
+    assert!(config.contains(header));
+    let config = config.replace(header, &format!("{header}account = \"review-account\"\n"));
+    std::fs::write(
+        path,
+        format!("{config}\n[accounts.review-account]\nowner = \"inv\"\nhold_at = 0.5\n"),
+    )
+    .unwrap();
+    rig.start_with_rng(rand::rngs::StdRng::seed_from_u64(0)).await;
+    rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let paused = rig
+        .state_where("the first quota refusal", |state| reviewer_paused(state, "inv-1"))
+        .await;
+    let refused = review_task_of(&paused, "inv-1").unwrap();
+    rig.stop().await.unwrap();
+    assert_eq!(rig.runs(&refused), 1);
+
+    let mut state = rig.state();
+    let now = agent_core::ids::Clock::now(rig.clock_of());
+    let until = agent_core::state::Timestamp::from_utc(now + time::Duration::days(5)).unwrap();
+    state.record_account_hold("review-account".parse().unwrap(), Some(until));
+    (rig, refused, state, until)
+}
+
+#[tokio::test]
+async fn the_human_is_told_until_when_a_held_account_reviewer_gets_no_new_work() {
+    let (mut rig, refused, state, until) = held_reviewer(
+        &[
+            investigator("inv-1", "turn-limit-quota"),
+            investigator("inv-2", "opencode-verdict:APPROVE"),
+            investigator("inv-3", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-4", "opencode-verdict:APPROVE"),
+        ],
+        &["inv-2", "inv-4"],
+    )
+    .await;
+    std::fs::write(rig.home.state_file(), state.to_json().unwrap()).unwrap();
+    rig.start_with_rng(rand::rngs::StdRng::seed_from_u64(0)).await;
+
+    let told = rig.notification_with("inv-4 reviews pull request").await;
+    rig.stop().await.unwrap();
+    let hold_end = agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC).stamp_minute(until);
+    assert!(told.contains("the provider claude refused inv-1"), "{told}");
+    assert!(told.contains(&format!("gets no new work until {hold_end}")), "{told}");
+    assert_eq!(rig.runs(&refused), 1);
+}
+
+#[tokio::test]
+async fn a_held_account_reviewer_waits_when_only_an_investigator_of_its_provider_is_free() {
+    let (mut rig, refused, state, _) = held_reviewer(
+        &[
+            investigator("inv-1", "turn-limit-quota"),
+            investigator("inv-2", "opencode-verdict:APPROVE"),
+            investigator("inv-3", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        &["inv-2"],
+    )
+    .await;
+    std::fs::write(rig.home.state_file(), state.to_json().unwrap()).unwrap();
+    rig.start_with_rng(rand::rngs::StdRng::seed_from_u64(0)).await;
+
+    rig.notification_with("inv-1 waits for its provider").await;
+    let waiting = rig.state();
+    rig.stop().await.unwrap();
+    let names = reviewer_names(&waiting);
+    assert!(names.iter().any(|name| name == "inv-1"), "{names:?}");
+    assert!(!names.iter().any(|name| name == "inv-3"), "{names:?}");
+    assert_eq!(rig.runs(&refused), 1);
+}
+
+#[tokio::test]
+async fn a_queued_reviewer_of_a_held_account_is_replaced_stopped_and_never_runs_again() {
+    let (mut rig, refused, mut state, _) = held_reviewer(
+        &[
+            investigator("inv-1", "turn-limit-quota"),
+            investigator("inv-2", "opencode-verdict:APPROVE"),
+            investigator("inv-3", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-4", "opencode-verdict:APPROVE"),
+        ],
+        &["inv-2", "inv-4"],
+    )
+    .await;
+    // The quota's pause is over and the task waits in the queue, behind the account's hold.
+    let (_, mut member) = state.find_task_mut(&refused).unwrap();
+    member.transition(TaskStatus::Queued).unwrap();
+    std::fs::write(rig.home.state_file(), state.to_json().unwrap()).unwrap();
+    rig.start_with_rng(rand::rngs::StdRng::seed_from_u64(0)).await;
+
+    let replaced = rig
+        .state_where("the queued reviewer replaced by another provider", |state| {
+            let names = reviewer_names(state);
+            names.iter().any(|name| name == "inv-4") && !names.iter().any(|name| name == "inv-1")
+        })
+        .await;
+    // The hold ends: a task still in the queue would start now.
+    rig.advance_history_days(6);
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    rig.stop().await.unwrap();
+    let gone = replaced.find_task(&refused).unwrap().member;
+    assert_eq!(gone.status(), TaskStatus::Stopped);
+    assert_eq!(rig.runs(&refused), 1);
+}

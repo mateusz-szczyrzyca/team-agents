@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.242.0 · agent-core 0.219.0 · agent-runtime 0.180.0 · agent-web 0.136.0 — 05.12.2026 — PR #615
+## agent 0.243.0 · agent-core 0.220.0 · agent-runtime 0.180.0 · agent-web 0.136.0 — 05.12.2026 — PR #615
 
 ### Bug fixes
 - [agent] Two teams started in the same second no longer clash on their IDs: the second `agent run` is no longer refused with "the new team does not fit the state".
@@ -20,6 +20,15 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Enhancements
 - [agent-web] The dashboard's tests no longer fail on a busy machine: each server keeps its own port, and the answer form's deadline is tested on a real clock.
+
+## agent 0.242.0 · agent-core 0.219.0 — 05.12.2026 — PR #614
+
+### Bug fixes
+- [agent] [agent-core] A crate's required version raise is no longer sent to you as a change of a protected file.
+- [agent] [agent-core] A reviewer whose account is held for longer than the wait limit is replaced at once: the review no longer waits days for the quota.
+
+### Configuration
+- [agent] [agent-core] changed: `[replacement] limit_wait_minutes` (default `60`) — also limits how long a queued or paused reviewer waits for an account hold before another provider takes its review.
 
 ## agent 0.241.0 — 05.12.2026 — PR #613
 

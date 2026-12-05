@@ -1843,3 +1843,47 @@ fn a_round_of_tests_alone_behind_a_raised_target_keeps_its_version() {
 
     assert_eq!(version_issues_against(&round, &[target_a(Some("0.6.0"))]), []);
 }
+
+#[test]
+fn version_only_manifest_change_accepts_only_a_single_line_version_change_in_a_versioned_manifest() {
+    use super::versions::version_only_manifest_change;
+
+    let raised = [crate_a(Some("0.5.3"), Some("0.6.0"))];
+    let equal = [crate_a(Some("0.5.3"), Some("0.5.3"))];
+    let no_base = [crate_a(None, Some("0.6.0"))];
+    let no_head = [crate_a(Some("0.5.3"), None)];
+
+    assert!(version_only_manifest_change(
+        &modified("crates/a/Cargo.toml", 1, 1),
+        &raised,
+    ));
+    assert!(!version_only_manifest_change(
+        &modified("crates/a/Cargo.toml", 2, 1),
+        &raised,
+    ));
+    assert!(!version_only_manifest_change(&modified("Cargo.toml", 1, 1), &raised,));
+    assert!(!version_only_manifest_change(
+        &modified("crates/a/Cargo.toml", 1, 1),
+        &equal,
+    ));
+    assert!(!version_only_manifest_change(
+        &modified("crates/a/Cargo.toml", 1, 1),
+        &no_base,
+    ));
+    assert!(!version_only_manifest_change(
+        &modified("crates/a/Cargo.toml", 1, 1),
+        &no_head,
+    ));
+    assert!(!version_only_manifest_change(
+        &modified("crates/a/src/lib.rs", 1, 1),
+        &raised,
+    ));
+    assert!(!version_only_manifest_change(
+        &FileChange {
+            path: path("crates/a/Cargo.toml"),
+            change: Change::Added,
+            lines: Lines::Text { added: 1, removed: 1 },
+        },
+        &raised,
+    ));
+}

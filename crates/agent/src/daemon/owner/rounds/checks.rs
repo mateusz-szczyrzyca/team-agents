@@ -229,7 +229,8 @@ impl Owner {
             record.lift_refused(reviewing.items, &first.lifted);
             self.parts.store.save_checks_record(&lead.task, record).await?;
         }
-        self.revoke_changed_allowances(site, reviewing, record).await?;
+        self.revoke_changed_allowances(site, reviewing, record, &gathered.versioned)
+            .await?;
         let assessed = Assessed {
             lifted: first.lifted,
             ..judge(&gathered, rules, record, reviewing.items, &team_allowances)
@@ -548,6 +549,7 @@ impl Owner {
         site: Site<'_>,
         reviewing: &Reviewing<'_>,
         record: &mut ChecksRecord,
+        versioned: &agent_core::repo_path::PathPatterns,
     ) -> Result<(), PublishError> {
         let at_heads = record.allowed_at_of(reviewing.items);
         let tip = &reviewing.ready.tip;
@@ -574,6 +576,26 @@ impl Owner {
                     None
                 }
             };
+            let since_versions = match &changed {
+                None => Vec::new(),
+                Some(files) => {
+                    let candidates = versions::version_candidates(versioned, files);
+                    match reviewing.ready.git.crate_versions(head, tip, &candidates).await {
+                        Ok(found) => found,
+                        Err(error) => {
+                            // What versions changed since cannot be told: fall back to the ordinary allowance check.
+                            tracing::warn!(
+                                event = agent_core::log::LogEvent::ChecksDecided.as_str(),
+                                outcome = "allowance_versions_unreadable",
+                                %head,
+                                error = %agent_runtime::process::error_chain(&error),
+                                "the checks cannot tell the crate versions since the human allowed"
+                            );
+                            Vec::new()
+                        }
+                    }
+                }
+            };
             for (path, granted) in &at_heads {
                 if granted != head {
                     continue;
@@ -586,7 +608,9 @@ impl Owner {
                             file.path == *path
                                 || matches!(&file.change, agent_core::decide::checks::Change::Renamed { from } if from == path)
                         }) {
-                            if !allowance_holds_since(&reviewing.ready.git, head, tip, file).await {
+                            if !versions::version_only_manifest_change(file, &since_versions)
+                                && !allowance_holds_since(&reviewing.ready.git, head, tip, file).await
+                            {
                                 taken_back = true;
                                 break;
                             }
@@ -782,6 +806,7 @@ fn judge(
     let issues = found
         .rest
         .into_iter()
+        .filter(|issue| !is_version_only_protected(issue, &gathered.facts.files, &gathered.versions))
         .filter(|issue| !allowed_for_all.contains(&issue.subject()))
         // An allowance given to a question about the human's part covers the issues the human alone may allow.
         .filter(|issue| !(issue.judge() == Judge::Human && human_only.contains(&issue.subject())))
@@ -823,6 +848,17 @@ fn judge(
         inherited_refused: by_refusal.refused,
         lifted,
     }
+}
+
+/// Whether `issue` is a protected-file change on a versioned crate's manifest whose diff only changes its version.
+fn is_version_only_protected(issue: &Issue, files: &[FileChange], versions: &[versions::DirVersions]) -> bool {
+    let Issue::ProtectedChanged { path, .. } = issue else {
+        return false;
+    };
+    files
+        .iter()
+        .find(|file| file.path == *path)
+        .is_some_and(|file| versions::version_only_manifest_change(file, versions))
 }
 
 /// Records what a file the human allowed or refused before commits had subjects covers: the commits that are in the round

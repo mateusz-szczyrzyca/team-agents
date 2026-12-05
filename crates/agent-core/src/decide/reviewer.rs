@@ -2,7 +2,8 @@
 //!
 //! A review pass waits for every review that was asked. A reviewer that cannot work — its CLI is not logged in, its
 //! provider has no quota left, the human stopped it — would keep the pass, and with it the team, waiting for ever.
-//! [`replace_now`] says when another investigator takes such a review:
+//! [`replace_now`], with [`replace_after_refusal`] and [`replace_for_account_hold`] beside it, says when another
+//! investigator takes such a review:
 //!
 //! 0. The lead of the team is over (stopped or failed): the team does not go on, so nobody is asked for anything.
 //! 1. The task failed or was stopped: it will not review, so at once.
@@ -11,7 +12,9 @@
 //!    ([`quiet_since`]).
 //!    A paused reviewer whose agent the refusal rule changes ([`replace_after_refusal`]) is replaced at once instead, and
 //!    one the rule only pauses (its retry is still to come) is kept until the retry.
-//! 3. Otherwise not: a task that is queued, runs or asks the human works on the review; one that waits is about to be
+//! 3. The task is queued or paused and its account is held ([`replace_for_account_hold`]) until later than the wait
+//!    limit from now: at once, by an investigator of another provider.
+//! 4. Otherwise not: a task that is queued, runs or asks the human works on the review; one that waits is about to be
 //!    given it; one that is done reported, and a report without a verdict is asked for again elsewhere.
 
 use std::collections::BTreeSet;
@@ -66,6 +69,20 @@ pub fn replace_after_refusal(awaited: &Awaited, refusal: Option<Decision>) -> bo
         Some(Decision::Pause) if paused => false,
         Some(Decision::ChangeAgent | Decision::Pause) | None => replace_now(awaited),
     }
+}
+
+/// Whether a queued or paused reviewer has an account hold longer than `wait_limit` from `now`.
+/// A team whose lead stopped or failed does not replace reviewers.
+#[must_use]
+pub fn replace_for_account_hold(
+    awaited: &Awaited,
+    hold_until: Option<Timestamp>,
+    now: Timestamp,
+    wait_limit: time::Duration,
+) -> bool {
+    matches!(awaited.reviewer, TaskStatus::Queued | TaskStatus::Paused)
+        && !matches!(awaited.lead, TaskStatus::Stopped | TaskStatus::Failed)
+        && hold_until.is_some_and(|until| until.as_utc() - now.as_utc() > wait_limit)
 }
 
 /// An investigator and the provider it runs on.
