@@ -214,7 +214,7 @@ impl Git {
         }
 
         let own: HashSet<CommitId> = match &checked.published {
-            Some(published) => self.commits_after(base, published).await?.into_iter().collect(),
+            Some(published) => self.every_commit_of_range(base, published).await?.into_iter().collect(),
             None => HashSet::new(),
         };
         let by_id: HashMap<&CommitId, (usize, &str)> = commits
@@ -238,7 +238,7 @@ impl Git {
             if built_on_this {
                 continue;
             }
-            for id in self.commits_after(base, &other_tip).await? {
+            for id in self.every_commit_of_range(base, &other_tip).await? {
                 if let Some(&(order, subject)) = by_id.get(&id) {
                     found.entry(order).or_insert_with(|| ForeignCommit {
                         commit: id,
@@ -284,7 +284,7 @@ impl Git {
     /// [`GitError::TooManyCommits`] when the range has more than [`GitLimits::max_commits`](super::GitLimits) commits;
     /// [`GitError::Failed`], [`GitError::Run`], [`GitError::OutputTooLong`], [`GitError::NotACommit`],
     /// [`GitError::NotUtf8`] and [`GitError::Unexpected`].
-    async fn commits_after(&self, base: &Revision, tip: &CommitId) -> Result<Vec<CommitId>, GitError> {
+    async fn every_commit_of_range(&self, base: &Revision, tip: &CommitId) -> Result<Vec<CommitId>, GitError> {
         let operation = GitOperation::Log;
         let range = format!("{base}..{tip}");
         let one_more = self.limits.max_commits.saturating_add(1).to_string();

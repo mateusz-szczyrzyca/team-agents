@@ -15,7 +15,7 @@ fn migration_052_on_an_old_history() {
     drop(HistoryDb::open(&path, MaxTextBytes::default()).unwrap());
     let raw = rusqlite::Connection::open(&path).unwrap();
     let version: u32 = raw.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-    assert_eq!(version, 54);
+    assert_eq!(version, 55);
     assert_eq!(
         raw.query_row("SELECT count(*) FROM outside_calls", [], |r| r.get::<_, i64>(0))
             .unwrap(),

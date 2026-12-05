@@ -279,6 +279,12 @@ pub enum LogEvent {
     InvestigationUndelivered,
     /// The daemon filed an automatic conflict investigation for an item.
     MergeConflictInvestigated,
+    /// The daemon selected one approved per-item PR for a repository in this look.
+    MergeQueueNext,
+    /// The daemon merged the current base into an approved per-item PR and pushed the merge commit to its branch.
+    MergeBaseUpdated,
+    /// The gate of the harness did not pass on an approved per-item PR's head after its base merge.
+    MergeBaseGateFailed,
     /// An investigation with an unsupported kind is failed without starting a task.
     InvestigationKindUnknown,
     /// An unfinished investigation is queued for a different investigator.
@@ -383,6 +389,7 @@ impl LogEvent {
             | Self::CommitRefusedForeignMerge
             | Self::QuestionsSelfAnswered
             | Self::ExcludedNotOnBus
+            | Self::MergeBaseGateFailed
             | Self::ShareReturned => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
@@ -428,6 +435,8 @@ impl LogEvent {
             | Self::TaskAgentChanged
             | Self::InvestigationStarted
             | Self::MergeConflictInvestigated
+            | Self::MergeQueueNext
+            | Self::MergeBaseUpdated
             | Self::InvestigationAnswered
             | Self::InvestigationRequeued
             | Self::InvestigationFailed

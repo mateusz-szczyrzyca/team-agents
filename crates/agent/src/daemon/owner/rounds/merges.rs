@@ -2,7 +2,10 @@
 //! itself, and completing the items of a pull request that is merged.
 
 use super::waiting::{WaitingStep, finished_member};
-use agent_core::config::PublicationMode;
+use std::collections::{BTreeMap, HashMap};
+
+use agent_core::config::{PublicationMode, RepoName};
+use agent_core::decide::merge_queue::{QueueCandidate, next_in_repository};
 use agent_core::decide::merge_refusal::{AfterRefusal, ConflictBudget, Refusal, after_refusal};
 use agent_core::decide::merged_pull::{MergedStep, PullSeen, merged_step};
 use agent_core::history::HistoryEvent;
@@ -11,7 +14,7 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::Variables;
 use agent_core::protocol::EventKind;
 use agent_core::state::{
-    CommitId, Completion, ItemPhase, MergeConflict, PrNumber, PullRequest, RoundEnd, RunEnd, Timestamp,
+    CommitId, Completion, ItemPhase, MergeConflict, PrNumber, PullRequest, ReviewOutcome, RoundEnd, RunEnd, Timestamp,
 };
 use agent_core::status::RunOutcome;
 use agent_runtime::github::{
@@ -120,8 +123,124 @@ impl Owner {
         self.publisher_of(team_id, &task).map(Some)
     }
 
-    /// Merges the pull requests of `team_id` that both reviewers approved, and completes the items of those that are
-    /// merged.
+    /// Freezes the per-repository merge selection for one daemon look. A pull request that waits for the human or for a
+    /// conflict pass of its holder does not hold the queue: the next one of its repository takes its turn meanwhile.
+    pub(in crate::daemon::owner) fn refresh_merge_queue(&mut self) {
+        let mut repositories: BTreeMap<RepoName, Vec<QueueCandidate>> = BTreeMap::new();
+        for team in self.parts.state.teams() {
+            if team.publication() != PublicationMode::PerItem {
+                continue;
+            }
+            for (pr, items) in self.approved_pull_requests(team.id()) {
+                if self.in_merge_conflict(team.id(), &items) || self.asking_human_for_conflict(team.id(), pr.number) {
+                    continue;
+                }
+                let mut approved_at = None;
+                for id in items {
+                    if let Some(item) = team.item(id)
+                        && let ItemPhase::Approved { reviews, .. } = item.phase()
+                    {
+                        for review in reviews {
+                            if let ReviewOutcome::Submitted { at: submitted, .. } = review.outcome {
+                                approved_at = approved_at.max(Some(submitted));
+                            }
+                        }
+                    }
+                }
+                repositories
+                    .entry(team.repo().clone())
+                    .or_default()
+                    .push(QueueCandidate {
+                        pr: pr.number,
+                        approved_at,
+                    });
+            }
+        }
+        let next: HashMap<RepoName, PrNumber> = repositories
+            .iter()
+            .filter_map(|(repo, candidates)| next_in_repository(candidates).map(|pr| (repo.clone(), pr)))
+            .collect();
+        for (repo, pr) in &next {
+            // Only a change of the choice is news: a pull request that waits for its gate or its review stays the
+            // choice for many looks, and each look would otherwise add a record to the history.
+            if self.watch.merge_queue.get(repo) == Some(pr) {
+                continue;
+            }
+            let waiting = repositories
+                .get(repo)
+                .map_or(0, |candidates| candidates.len().saturating_sub(1));
+            tracing::info!(event = LogEvent::MergeQueueNext.as_str(), repo = %repo, pr = %pr, waiting,
+                "selected the next approved per-item pull request");
+        }
+        self.watch.merge_queue = next;
+    }
+
+    /// Whether a fixing item's pull request is still at the head its reviewers approved: a fix that moved it waits for
+    /// its review. Items that are not fixing pass.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the head of the pull request cannot be read.
+    async fn fixing_head_reviewed(
+        &mut self,
+        team_id: &TeamId,
+        items: &[ItemId],
+        publisher: &Lead,
+        pr: &PullRequest,
+    ) -> Result<bool, OwnerError> {
+        let fixing = self
+            .parts
+            .state
+            .team(team_id)
+            .and_then(|team| items.first().and_then(|id| team.item(*id)))
+            .filter(|item| matches!(item.phase(), ItemPhase::Fixing { .. }))
+            .cloned();
+        let Some(item) = fixing else {
+            return Ok(true);
+        };
+        let place = self.place_of(team_id, items);
+        let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent);
+        let Some(head) = self
+            .head_of(&place, team_id, WaitingStep::ReadMergeHead, Some(pr.number), git)
+            .await?
+        else {
+            return Ok(false);
+        };
+        let Some(reviewed) = item
+            .findings()
+            .and_then(|ledger| ledger.verification())
+            .and_then(|context| context.reviewed_head.clone())
+        else {
+            return Ok(false);
+        };
+        if reviewed == head {
+            return Ok(true);
+        }
+        // The harness's own clean merge of the base moves the head of a per-item pull request away from the head its
+        // reviewers saw without a change of the holder's: the approval stands, as for an approved item.
+        let per_item = self
+            .parts
+            .state
+            .team(team_id)
+            .is_some_and(|team| team.publication() == PublicationMode::PerItem);
+        if !per_item {
+            return Ok(false);
+        }
+        match self.only_base_merges_since(publisher, pr, reviewed).await {
+            Ok(only_base_merges) => Ok(only_base_merges),
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %team_id,
+                    pr = %pr.number,
+                    reason = %error_chain(&error),
+                    "the commits after the review of a fixing pull request cannot be read: it is looked at again in a while"
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    /// Merges approved pull requests and completes their items.
     pub(super) async fn merge_approved(
         &mut self,
         pulls: &Pulls,
@@ -133,47 +252,47 @@ impl Owner {
             return Ok(());
         }
         for (pr, items) in approved {
+            if let Some(team) = self.parts.state.team(team_id)
+                && team.publication() == PublicationMode::PerItem
+                && self.watch.merge_queue.get(team.repo()) != Some(&pr.number)
+            {
+                continue;
+            }
             if self.in_merge_conflict(team_id, &items) {
                 continue;
             }
             let Some(publisher) = self.pr_publisher(team_id, &pr)? else {
                 continue;
             };
-            let fixing = self
-                .parts
-                .state
-                .team(team_id)
-                .and_then(|team| items.first().and_then(|id| team.item(*id)))
-                .filter(|item| matches!(item.phase(), ItemPhase::Fixing { .. }))
-                .cloned();
-            if let Some(item) = fixing {
-                let place = self.place_of(team_id, &items);
-                let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent);
-                let Some(head) = self
-                    .head_of(&place, team_id, WaitingStep::ReadMergeHead, Some(pr.number), git)
-                    .await?
-                else {
-                    continue;
-                };
-                if item
-                    .findings()
-                    .and_then(|ledger| ledger.verification())
-                    .and_then(|context| context.reviewed_head.as_ref())
-                    != Some(&head)
-                {
-                    continue;
-                }
+            if !self.fixing_head_reviewed(team_id, &items, &publisher, &pr).await? {
+                continue;
             }
             let now = Timestamp::now(&self.parts.clock)?;
             if !self.due(team_id, &pr, now) {
                 continue;
             }
+            let gated = if self
+                .parts
+                .state
+                .team(team_id)
+                .is_some_and(|team| team.publication() == PublicationMode::PerItem)
+            {
+                match self
+                    .base_ready_for_merge(team_id, &publisher, &pr, &items, now, look)
+                    .await?
+                {
+                    Some(head) => Some(head),
+                    None => continue,
+                }
+            } else {
+                None
+            };
             let site = Site {
                 pulls,
                 team: team_id,
                 lead: &publisher,
             };
-            match self.try_merge(site, &pr, now).await {
+            match self.try_merge(site, &pr, now, gated.as_ref()).await {
                 Ok(Merge::Merged { commit, url }) => {
                     self.save().await?;
                     self.watch.polled.remove(&(team_id.clone(), pr.number));
@@ -418,6 +537,7 @@ impl Owner {
         site: Site<'_>,
         pr: &PullRequest,
         now: Timestamp,
+        gated: Option<&CommitId>,
     ) -> Result<Merge, PublishError> {
         let Site { pulls, lead, .. } = site;
         let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
@@ -449,13 +569,23 @@ impl Owner {
                 self.tell_about(&about, Telling::Closed);
                 Ok(Merge::Waits)
             }
-            PullState::Open => self.merge_open(&github, &about, &remote.head).await,
+            PullState::Open => {
+                // A per-item pull request is merged at the head the gate passed on, whatever head GitHub has now.
+                let head = gated.unwrap_or(&remote.head);
+                self.merge_open(&github, &about, head, gated.is_some()).await
+            }
         }
     }
 
     /// Merges the open pull request `about.pr`, at `head`, in autopilot; with `--no-merge` the human is told that it is
     /// approved, and a merge GitHub refused before is not tried again.
-    async fn merge_open(&mut self, github: &GitHub, about: &About<'_>, head: &CommitId) -> Result<Merge, PublishError> {
+    async fn merge_open(
+        &mut self,
+        github: &GitHub,
+        about: &About<'_>,
+        head: &CommitId,
+        gated: bool,
+    ) -> Result<Merge, PublishError> {
         let (team, pr) = (about.site.team, about.pr);
         let autopilot = self
             .parts
@@ -494,6 +624,16 @@ impl Owner {
                 // A busy or failing GitHub is tried again in a while; it refuses nothing.
                 None => Err(error.into()),
                 Some(kind) => {
+                    if kind == MergeRefusalKind::HeadMoved && gated {
+                        // The head that was gated is not the head GitHub has: nothing is retried blindly, the next look
+                        // reads the branch, the base and the gate again.
+                        agent_runtime::history::log_decision(
+                            "after_refusal",
+                            &format!("pr={}, refusal=HeadMoved, gated={head}", pr.number),
+                            "BackToGate",
+                        );
+                        return Ok(Merge::Waits);
+                    }
                     if kind == MergeRefusalKind::HeadMoved && self.retry_head_moved(&key, pr.number) {
                         self.save().await?;
                         return Ok(Merge::Waits);

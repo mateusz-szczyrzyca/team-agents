@@ -570,4 +570,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 54,
         sql: include_str!("054-commit-refused-foreign-merge.sql"),
     },
+    Migration {
+        version: 55,
+        sql: include_str!("055-merge-queue-next.sql"),
+    },
 ];

@@ -16,6 +16,9 @@ use crate::kinds::{Keyword, UnknownKeyword};
 use crate::status::{ItemStatus, ReviewVerdict};
 use crate::task_list::ItemMark;
 
+mod base_gate;
+pub use base_gate::{BaseGateFixPass, StartBaseGateFixError};
+
 /// The phases of an item, which are its [`ItemStatus`]es with the fix pass told apart from the first work.
 ///
 /// Allowed changes ([`PhaseKind::successors`]); each is also a change its [`ItemStatus`] allows:
@@ -504,18 +507,21 @@ enum ConflictPassHead {
 
 /// An item's progress: its phase, the fix passes behind it and its last gate result.
 ///
-/// The phase changes only through [`ItemProgress::advance`], which follows [`PhaseKind::successors`].
+/// Ordinary transitions use [`ItemProgress::advance`] and [`PhaseKind::successors`];
+/// [`ItemProgress::start_base_gate_fix`] records an approved item's failed base-merge gate separately.
 ///
 /// Reading checks what the item's own constructors check: a phase with its data ([`ItemPhase`]), a fixing item with
-/// a fix pass, and that every fix pass was asked for by reviews that fit it.
+/// a fix pass, and that every fix pass has reviews and a cause that fit it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemProgress {
     /// The item's number in the task list.
     id: ItemId,
     /// Where the item is.
     phase: ItemPhase,
-    /// The fix passes so far, oldest first; their number is what the configured limit is compared with.
+    /// All fix passes, oldest first; only review-requested passes consume the review-fix limit.
     fix_passes: Vec<FixPass>,
+    /// Gate failures that caused numbered fix passes; empty in older state.
+    base_gate_fix_passes: Vec<BaseGateFixPass>,
     /// The last gate result for this item, if the gate has run.
     pub gate: Option<GateResult>,
     /// The numbered protocol, absent for rounds opened by an earlier daemon.
@@ -553,6 +559,9 @@ struct ItemProgressWireRef<'a> {
     /// The fix passes so far, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     fix_passes: &'a Vec<FixPass>,
+    /// Failed base gates that caused fix passes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    base_gate_fix_passes: &'a Vec<BaseGateFixPass>,
     /// The last gate result for this item, if the gate has run.
     #[serde(skip_serializing_if = "Option::is_none")]
     gate: Option<&'a GateResult>,
@@ -606,6 +615,7 @@ impl Serialize for ItemProgress {
             id: self.id,
             phase: &self.phase,
             fix_passes: &self.fix_passes,
+            base_gate_fix_passes: &self.base_gate_fix_passes,
             gate: self.gate.as_ref(),
             findings: self.findings.as_ref(),
             merge_passes: self.merge_passes,
@@ -688,6 +698,9 @@ struct ItemProgressWire {
     /// See [`ItemProgress`]; an item written without fix passes has none.
     #[serde(default)]
     fix_passes: Vec<FixPass>,
+    /// Gate failures that caused numbered fix passes; empty in older state.
+    #[serde(default)]
+    base_gate_fix_passes: Vec<BaseGateFixPass>,
     /// See [`ItemProgress`]; absent until the gate has run.
     #[serde(default)]
     gate: Option<GateResult>,
@@ -771,6 +784,7 @@ impl<'de> Deserialize<'de> for ItemProgress {
             id: wire.id,
             phase: wire.phase,
             fix_passes: wire.fix_passes,
+            base_gate_fix_passes: wire.base_gate_fix_passes,
             gate: wire.gate,
             findings: wire.findings,
             merge_passes: wire.merge_passes,
@@ -802,8 +816,8 @@ pub struct ConflictInvestigation {
 /// An item's progress inside a team, to change through its operations only.
 ///
 /// It reads like an [`ItemProgress`] (it dereferences to one) but is not a `&mut ItemProgress`: the progress cannot be
-/// overwritten with another, so the phase changes only through [`ItemMut::advance`], which keeps to the table of
-/// phase changes and checks the reviews.
+/// overwritten with another. Ordinary transitions use [`ItemMut::advance`]; a failed base-merge gate uses
+/// [`ItemMut::start_base_gate_fix`], which preserves the approving reviews and records its separate cause.
 pub type ItemMut<'a> = CheckedMut<'a, ItemProgress>;
 
 impl CheckedMut<'_, ItemProgress> {
@@ -1068,6 +1082,9 @@ enum InvalidItemProgress {
     /// A pass has invalid reviews.
     #[error(transparent)]
     Reviews(#[from] InvalidFixPass),
+    /// A gate cause does not identify a unique failed-gate pass.
+    #[error(transparent)]
+    BaseGate(#[from] base_gate::InvalidBaseGateFixPass),
 }
 
 /// An item that is fixing but has no fix pass behind it.
@@ -1302,8 +1319,14 @@ fn check_has_fix_pass(progress: &ItemProgress) -> Result<(), FixingWithoutFixPas
 /// Checks the fixing phase and the reviews of every fix pass, with the pass's number in the latter error.
 fn check_item_progress(progress: &ItemProgress) -> Result<(), InvalidItemProgress> {
     check_has_fix_pass(progress)?;
+    let gate_passes = base_gate::check(progress)?;
     for (index, pass) in progress.fix_passes.iter().enumerate() {
-        check_fix_pass(&pass.requested_by).map_err(|source| InvalidFixPass {
+        let reviews = if gate_passes.contains(&index) {
+            check_review_pass(&pass.requested_by).and_then(|()| check_approving(&pass.requested_by))
+        } else {
+            check_fix_pass(&pass.requested_by)
+        };
+        reviews.map_err(|source| InvalidFixPass {
             item: progress.id,
             pass: index.saturating_add(1),
             source,
@@ -1471,6 +1494,7 @@ impl ItemProgress {
             id,
             phase,
             fix_passes: Vec::new(),
+            base_gate_fix_passes: Vec::new(),
             gate: None,
             findings: None,
             merge_passes: 0,

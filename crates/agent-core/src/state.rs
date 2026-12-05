@@ -89,9 +89,10 @@ pub use findings::{
 pub use gate::{GateOutcome, GateRecord, GateResult, GateTree};
 pub use holding::{Choice, HandOverError, Holding};
 pub use item::{
-    AdvanceError, AskReviewsError, Completion, ConflictInvestigation, FixPass, FixingWithoutFixPass, InvalidAdvance,
-    InvalidReviews, ItemMut, ItemPhase, ItemProgress, MergeConflict, NotWorkedOn, PhaseKind, PullRequest, Rejection,
-    RejectionError, ReplaceReviewError, Review, ReviewOutcome, SubmitReviewError,
+    AdvanceError, AskReviewsError, BaseGateFixPass, Completion, ConflictInvestigation, FixPass, FixingWithoutFixPass,
+    InvalidAdvance, InvalidReviews, ItemMut, ItemPhase, ItemProgress, MergeConflict, NotWorkedOn, PhaseKind,
+    PullRequest, Rejection, RejectionError, ReplaceReviewError, Review, ReviewOutcome, StartBaseGateFixError,
+    SubmitReviewError,
 };
 pub use limit_readings::{KeptReading, LimitReadings, ReadingOwner, keep_reading};
 pub use member::{Member, MemberError, MemberMut, Participant, QuestionError};

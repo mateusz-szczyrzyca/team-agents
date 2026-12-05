@@ -525,10 +525,12 @@ the `**ANSWERED**` marker, `dashboard`). **The questions and the answers are in 
 
 #### Items
 
-An item's progress is `{id, phase, fix_passes?, gate?, findings?, merge_passes?, conflict_verifications?, conflict_approved_head?, conflict_refunded_head?, conflict_accounted_head?, conflict_provisional_head?, conflict_investigation?, merge_conflict?}`. `merge_conflict` is
+An item's progress is `{id, phase, fix_passes?, base_gate_fix_passes?, gate?, findings?, merge_passes?, conflict_verifications?, conflict_approved_head?, conflict_refunded_head?, conflict_accounted_head?, conflict_provisional_head?, conflict_investigation?, merge_conflict?}`. `merge_conflict` is
 `{status: "merging_base", approved_head, at}` while the lead merges the base after a refused merge, or `{status: "asking_human", at}` once the human is to be asked; it is absent otherwise, and an approved item without it is merged as before. `merge_passes` counts the lead passes
 spent on a merge that GitHub refused for a conflict, compared with `[merge] conflict_passes`; it is absent while none is spent,
 so states written before it read as none spent and keep the schema version. `conflict_verifications` counts how many times an approved item was reopened for a verification review after a conflict pass or an answered conflict question (absent while zero), `conflict_approved_head` keeps the approved head GitHub refused while a conflict pass or question is active (absent when none), `conflict_refunded_head` keeps the head whose provisional conflict pass was refunded on publication failure (absent when none), `conflict_accounted_head` keeps the head whose conflict pass was accounted as spent upon confirmed publication (absent when none), and `conflict_provisional_head` tracks the head for which a provisional conflict pass was reserved (absent when none or unreserved). `conflict_investigation`, when present, is `{head, id, answered}`: the pull request head for which the daemon filed a conflict investigation (advanced to the tip published by the answer pass), its nonzero bus request ID, and whether the request was consumed by an answer pass or the human fallback. It is retained across daemon restarts to prevent duplicate requests for the same item and head. Older states omit it and load with no investigation; absent values are not serialized. The `phase` carries exactly the data of that phase:
+
+An optional `base_gate_fix_passes` array records fixes requested by the harness after merging the base into an approved per-item PR. Each record is `{pass, requested_at, base, gate}`: the nonzero, one-based position in `fix_passes`, the request time, the base branch and the failed or timed-out gate result. Records are unique and ordered by pass. The corresponding fix pass keeps the real approving reviews. A dedicated operation moves the approved item to `fixing`; the generic transition table and ordinary review-requested fix passes stay unchanged. These passes remain in review history and numbering, but count against the gate send-back budget rather than `[review] fix_passes`. Older state files omit the array and load with it empty; empty arrays are omitted when writing.
 
 An item's optional `rejections` lists the returns of its lead, oldest first, each `{at, reason, recorded_in?, part?, of_run?}`: when the lead's
 run ended with `RETURNED: <item>`, what the lead told the member directly during the run that returned the work as the reason, the number
@@ -562,8 +564,9 @@ before publication.
 
 The table is `PhaseKind::successors`; every change in it is a change `ItemStatus` allows, and every change `ItemStatus`
 allows is in it (two tests). The phase `fixing` exists so that the pull request survives a fix pass. Leaving
-`in_review` for `fixing` records the reviews of the review pass as a **fix pass** (`fix_passes[]`, oldest first); their number is
-what `[review] fix_passes` of the configuration is compared with. A member who leaves while an item is `in_progress` or
+`in_review` for `fixing` records the reviews of the review pass as a **fix pass** (`fix_passes[]`, oldest first). The number
+of review-requested passes, excluding those recorded in `base_gate_fix_passes`, is compared with `[review] fix_passes`.
+A member who leaves while an item is `in_progress` or
 `fixing` is replaced with `reassign`, which keeps the pull request.
 
 `pr` is `{number, branch, opened_at}`. A `review` is `{reviewer, task, requested_at, outcome}`; its outcome is `pending`
@@ -575,10 +578,11 @@ Invariants: one progress entry per item of the task list, in its order; an item 
 `listed` from the start, and only such an item is; an item `fixing` records at least one fix pass.
 
 The reviews of a **review pass** — the reviews asked for one head of a pull request (`in_review`, `approved`, a fix pass) —
-name no reviewer and no task twice. An `approved` item carries at least one review and every one is a submitted `APPROVE`. A fix
-pass records at least one review, is not a review pass that every reviewer approved, and contains a submitted `REQUEST_CHANGES`.
+name no reviewer and no task twice. An `approved` item carries at least one review and every one is a submitted `APPROVE`. An ordinary
+fix pass records at least one review, is not a review pass that every reviewer approved, and contains a submitted `REQUEST_CHANGES`.
+The dedicated base-gate operation instead records approving reviews and a failed gate cause together.
 `advance` checks the reviews of the new phase and of the review pass it leaves, and reading checks the same (the phase, and every
-fix pass), so a state that `advance` could not have made is not read. Other reviews in the review pass of a fix pass may still be
+fix pass), including the gate cause for the dedicated operation. Other reviews in an ordinary fix pass may still be
 pending.
 
 The review pass of an item that has just entered `in_review` is empty; it is filled once with the reviews asked of the reviewers

@@ -163,8 +163,39 @@ impl Owner {
                 self.queue_checkpoint(now, team, &round, CheckpointCause::MergeRefused, None, None);
             }
         }
-        let lead = self.lead_of(team)?;
+        let lead = match self.pull_request_of_items(team, items) {
+            Some(pr) => self.conflict_lead(team, &pr)?,
+            None => self.lead_of(team)?,
+        };
         self.release_conflict_lead(&lead.task, look)
+    }
+
+    /// The task that works a merge conflict of `pr`: the holder that publishes it in a per-item team, whose worktree has
+    /// the branch out, and the lead of the team otherwise.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the team or the task is not in the state.
+    pub(super) fn conflict_lead(&self, team: &TeamId, pr: &PullRequest) -> Result<Lead, OwnerError> {
+        let per_item = self
+            .parts
+            .state
+            .team(team)
+            .is_some_and(|found| found.publication() == agent_core::config::PublicationMode::PerItem);
+        if per_item && let Some(publisher) = self.pr_publisher(team, pr)? {
+            return Ok(publisher);
+        }
+        self.lead_of(team)
+    }
+
+    /// The pull request that the first of `items` of `team` is approved or fixed for.
+    fn pull_request_of_items(&self, team: &TeamId, items: &[ItemId]) -> Option<PullRequest> {
+        let found = self.parts.state.team(team)?;
+        items.iter().find_map(|id| match found.item(*id)?.phase() {
+            ItemPhase::Approved { pr, .. } | ItemPhase::Fixing { pr, .. } => Some(pr.clone()),
+            ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::InReview { .. } | ItemPhase::Done { .. } => {
+                None
+            }
+        })
     }
 
     /// Files and durably associates each automatic request with its refused head.
@@ -175,10 +206,6 @@ impl Owner {
         head: &CommitId,
         url: &str,
     ) -> Result<(), OwnerError> {
-        let lead = self.lead_of(team)?;
-        let base = self
-            .base_branch(&lead.repo)
-            .map_err(|source| OwnerError::InvestigationWorkspace(source.into()))?;
         for id in items {
             let item = self
                 .parts
@@ -195,6 +222,20 @@ impl Owner {
             let ItemPhase::Approved { pr, .. } = item.phase() else {
                 continue;
             };
+            let pr = pr.clone();
+            let lead = self.conflict_lead(team, &pr)?;
+            let base = self
+                .base_branch(&lead.repo)
+                .map_err(|source| OwnerError::InvestigationWorkspace(source.into()))?;
+            let item = self
+                .parts
+                .state
+                .team(team)
+                .and_then(|found| found.item(*id))
+                .ok_or_else(|| OwnerError::LostItem {
+                    team: team.clone(),
+                    item: *id,
+                })?;
             let superseded = item.conflict_investigation().map(|record| record.id);
             let request = agent_runtime::agentbus::NewConflictRequest {
                 from_agent: lead.agent.clone(),
@@ -297,14 +338,14 @@ impl Owner {
             .flat_map(agent_core::state::Team::items)
             .filter_map(|item| {
                 let record = item.conflict_investigation()?;
-                (matches!(item.phase(), ItemPhase::Approved { .. })
-                    && item.merge_conflict().is_none()
-                    && !record.answered)
-                    .then(|| (item.id(), record.clone()))
+                let ItemPhase::Approved { pr, .. } = item.phase() else {
+                    return None;
+                };
+                (item.merge_conflict().is_none() && !record.answered).then(|| (item.id(), pr.clone(), record.clone()))
             })
             .collect();
-        for (item, mut record) in pending {
-            let lead = self.lead_of(team)?;
+        for (item, pr, mut record) in pending {
+            let lead = self.conflict_lead(team, &pr)?;
             let place = self.place_of(team, &[item]);
             let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent);
             let Some(head) = self
@@ -439,7 +480,7 @@ impl Owner {
         if self.conflict_publication_delayed(team, &pass.pr, now) {
             return Ok(());
         }
-        let lead = self.lead_of(team)?;
+        let lead = self.conflict_lead(team, &pass.pr)?;
         if !self.check_lead_conflict_status(&lead, &pass, look)? {
             return Ok(());
         }
@@ -717,7 +758,7 @@ impl Owner {
         let Some((pr, at, items)) = self.conflict_asking_human(team) else {
             return Ok(());
         };
-        let lead = self.lead_of(team)?;
+        let lead = self.conflict_lead(team, &pr)?;
         let member = self
             .parts
             .state
@@ -836,15 +877,25 @@ impl Owner {
         let Some(found) = self.parts.state.team(team) else {
             return Ok(None);
         };
-        let lead = self.lead_of(team)?;
-        let questions = self
-            .parts
-            .state
-            .find_task(&lead.task)
-            .map(|task| task.member.questions())
-            .ok_or_else(|| OwnerError::LostTask {
-                task: lead.task.clone(),
-            })?;
+        // The human's answer to a pull request's question comes to the task that works its conflict.
+        let mut asked: std::collections::BTreeMap<agent_core::state::PrNumber, &[agent_core::state::Question]> =
+            std::collections::BTreeMap::new();
+        for item in found.items() {
+            if let (ItemPhase::Approved { pr, .. }, Some(MergeConflict::AskingHuman { .. })) =
+                (item.phase(), item.merge_conflict())
+            {
+                let lead = self.conflict_lead(team, pr)?;
+                let questions = self
+                    .parts
+                    .state
+                    .find_task(&lead.task)
+                    .map(|task| task.member.questions())
+                    .ok_or_else(|| OwnerError::LostTask {
+                        task: lead.task.clone(),
+                    })?;
+                asked.insert(pr.number, questions);
+            }
+        }
         Ok(found
             .items()
             .iter()
@@ -859,7 +910,10 @@ impl Owner {
                     })
                 }
                 (ItemPhase::Approved { pr, .. }, Some(MergeConflict::AskingHuman { at })) => {
-                    let answered_at = questions
+                    let answered_at = asked
+                        .get(&pr.number)
+                        .copied()
+                        .unwrap_or_default()
                         .iter()
                         .filter_map(|question| match question.state() {
                             QuestionState::Answered { at: answered_at, .. } if *answered_at >= *at => {

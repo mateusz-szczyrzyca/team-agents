@@ -117,7 +117,7 @@ pub(super) fn fix_run_pull(team: &Team, run: &Run) -> Option<PrNumber> {
 /// Where the round of `progress` is, as the round machine knows it; `None` for an item that has no pull request or is
 /// done.
 pub(super) fn round_state(progress: &ItemProgress) -> Option<RoundState> {
-    let passes = count(progress.fix_passes().len());
+    let passes = count(progress.review_requested_fix_passes());
     match progress.phase() {
         // A request for changes with every review in and the item still in review is one the fix passes could not take:
         // while a review is pending, the pass is not decided.
@@ -144,7 +144,7 @@ pub(super) fn round_state(progress: &ItemProgress) -> Option<RoundState> {
             stage: Stage::Fixing {
                 pr: pr.number,
                 // A fixing item has a fix pass behind it, which reading the state checks: the pass is the last one.
-                pass: NonZeroU32::MIN.saturating_add(passes.saturating_sub(1)),
+                pass: NonZeroU32::MIN.saturating_add(count(progress.fix_passes().len()).saturating_sub(1)),
             },
         }),
         ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Done { .. } => None,
@@ -306,7 +306,7 @@ pub(super) fn exhausted(team: &Team) -> Vec<Exhausted> {
             None => found.push(Exhausted {
                 pr: pr.clone(),
                 items: vec![progress.id()],
-                passes: count(progress.fix_passes().len()),
+                passes: count(progress.review_requested_fix_passes()),
                 requested_at,
             }),
         }
@@ -370,18 +370,22 @@ pub(super) fn fix_delivery(team: &Team) -> Option<TaskId> {
             return None;
         }
         let item = team.item(agent_core::decide::fix::current_fix(team, member.agent().name())?)?;
-        let requested = item
-            .fix_passes()
-            .last()?
-            .requested_by
-            .iter()
-            .filter_map(changes_requested_at)
-            .max()?;
+        let requested = match item.active_base_gate_fix() {
+            Some(cause) => cause.requested_at,
+            None => item
+                .fix_passes()
+                .last()?
+                .requested_by
+                .iter()
+                .filter_map(changes_requested_at)
+                .max()?,
+        };
         // Another PR's run cannot deliver this pass, even when both requests predate it.
-        if item
-            .findings()
-            .and_then(|ledger| ledger.verification())
-            .is_some_and(|context| context.lead_message.is_none())
+        if item.active_base_gate_fix().is_none()
+            && item
+                .findings()
+                .and_then(|ledger| ledger.verification())
+                .is_some_and(|context| context.lead_message.is_none())
         {
             return Some(member.task().clone());
         }

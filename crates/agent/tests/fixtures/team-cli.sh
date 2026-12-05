@@ -1068,6 +1068,14 @@ case $action in
     record_gate
     result 'Finished the item.\nSTATUS: DONE'
     ;;
+  work-hidden)
+    # Like `work`, and keeps the stand-in's own files out of git's sight, so that a gate the daemon runs later in this
+    # worktree (the base gate of a per-item PR) sees a clean tree.
+    hide_own_files
+    commit_work
+    record_gate
+    result 'Finished the item.\nSTATUS: DONE'
+    ;;
   merge-other-work)
     # Waits until another item branch in the repository has at least one commit ahead of origin/main, commits its own
     # unique file, merges that other item branch, records a passing gate, and reports DONE.
