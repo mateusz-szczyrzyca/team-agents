@@ -747,7 +747,7 @@ case $scenario in
       [[ $qbase =~ ^questions-[0-9]+\.md$ ]] || continue
       qdir=$(dirname "$qfile")
       [[ $qdir == "$AGENTS_HOME/tasks/$own_task" ]] && continue
-      if ! grep -Fq '**ANSWERED**' "$qfile"; then
+      if ! grep -Fxq '**ANSWERED**' "$qfile"; then
         targets+=("$qfile")
         printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"w1","name":"Write","input":{"file_path":"%s"}}]},"session_id":"%s"}\n' "$qfile" "$session"
       fi
