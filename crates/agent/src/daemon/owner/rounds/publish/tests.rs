@@ -1103,3 +1103,133 @@ async fn try_regraft_returns_none_when_tree_does_not_match() {
     let result = try_regraft(&git, &a, &b).await.unwrap();
     assert!(result.is_none(), "re-grafting should return None when no tree matches");
 }
+
+// ---- carry: a lead that rewrote a commit the harness pushed --------------------------------------------------
+
+/// A bare `origin` remote for `fixture`, named `origin`. The directory must outlive the test.
+fn origin_remote_for(fixture: &GitFixture) -> tempfile::TempDir {
+    let origin = tempfile::tempdir().unwrap();
+    raw_git(origin.path(), &["init", "-q", "--bare"]);
+    let path = origin.path().to_str().unwrap().to_owned();
+    raw_git(fixture.dir.path(), &["remote", "add", "origin", &path]);
+    origin
+}
+
+/// A passed gate record on a clean tree for `tip`.
+fn passed_gate_on(fixture: &GitFixture, tip: &CommitId) -> agent_core::state::GateRecord {
+    agent_core::state::GateRecord {
+        tree: agent_core::state::GateTree::Clean,
+        result: agent_core::state::GateResult {
+            head: tip.clone(),
+            finished_at: "2026-12-05T10:00:00Z".parse().unwrap(),
+            outcome: agent_core::state::GateOutcome::Passed,
+            log: AbsolutePath::from_str(fixture.dir.path().join("gate.log").to_str().unwrap()).unwrap(),
+        },
+    }
+}
+
+/// A lead's branch `task` with a commit `A` pushed to `origin` and recorded as published by the harness.
+async fn pushed_task_branch(fixture: &GitFixture) -> (BranchName, CommitId) {
+    raw_git(fixture.dir.path(), &["checkout", "-q", "-b", "task"]);
+    let branch: BranchName = "task".parse().unwrap();
+    let pushed = fixture.commit("a.txt", "a\n", "Add a");
+    raw_git(
+        fixture.dir.path(),
+        &["push", "-q", "origin", &format!("HEAD:refs/heads/{branch}")],
+    );
+    fixture.git().adopt_pushed(&branch, &pushed).await.unwrap();
+    (branch, pushed)
+}
+
+#[tokio::test]
+async fn carry_regrafts_a_reworded_pushed_commit_and_pushes_a_fast_forward() {
+    let fixture = GitFixture::new();
+    let origin = origin_remote_for(&fixture);
+    let (branch, pushed) = pushed_task_branch(&fixture).await;
+    // The lead rewords the pushed commit (same tree) and adds one commit.
+    raw_git(
+        fixture.dir.path(),
+        &["commit", "--amend", "-q", "-m", "Add a, reworded"],
+    );
+    let tip = fixture.commit("b.txt", "b\n", "Add b");
+    let tree_of_tip = raw_git(fixture.dir.path(), &["rev-parse", "HEAD^{tree}"]);
+    let ready = Ready {
+        git: fixture.git(),
+        tip: tip.clone(),
+        record: passed_gate_on(&fixture, &tip),
+    };
+    let branches = agent_core::decide::publish::PublicationBranches {
+        task: &branch,
+        part: None,
+        pr: None,
+    };
+
+    let published = carry(
+        &ready,
+        agent_core::decide::publish::RoundPublication::Item,
+        &branches,
+        Some(&pushed),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(published, branch);
+    let new_tip = raw_git(fixture.dir.path(), &["rev-parse", "HEAD"]);
+    assert_ne!(
+        new_tip,
+        tip.to_string(),
+        "the later commit is recreated on the pushed head"
+    );
+    assert_eq!(
+        raw_git(origin.path(), &["rev-parse", "task"]),
+        new_tip,
+        "origin takes the re-grafted tip"
+    );
+    raw_git(
+        fixture.dir.path(),
+        &["merge-base", "--is-ancestor", &pushed.to_string(), &new_tip],
+    );
+    assert_eq!(raw_git(fixture.dir.path(), &["rev-parse", "HEAD^{tree}"]), tree_of_tip);
+}
+
+#[tokio::test]
+async fn carry_refuses_a_rewrite_that_changes_the_tree_of_a_pushed_commit() {
+    let fixture = GitFixture::new();
+    let origin = origin_remote_for(&fixture);
+    let (branch, pushed) = pushed_task_branch(&fixture).await;
+    // The lead changes the file of the pushed commit: its tree differs from the pushed one.
+    std::fs::write(fixture.dir.path().join("a.txt"), "a changed\n").unwrap();
+    raw_git(
+        fixture.dir.path(),
+        &["commit", "--amend", "-q", "-a", "-m", "Add a, changed"],
+    );
+    let tip = fixture.commit("b.txt", "b\n", "Add b");
+    let ready = Ready {
+        git: fixture.git(),
+        tip: tip.clone(),
+        record: passed_gate_on(&fixture, &tip),
+    };
+    let branches = agent_core::decide::publish::PublicationBranches {
+        task: &branch,
+        part: None,
+        pr: None,
+    };
+
+    let outcome = carry(
+        &ready,
+        agent_core::decide::publish::RoundPublication::Item,
+        &branches,
+        Some(&pushed),
+    )
+    .await;
+
+    assert!(
+        matches!(outcome, Err(PublishError::RewrittenBranchRefused { branch: ref refused }) if *refused == branch),
+        "a rewrite that changes a pushed tree is refused with the rewritten-branch error"
+    );
+    assert_eq!(
+        raw_git(origin.path(), &["rev-parse", "task"]),
+        pushed.to_string(),
+        "origin keeps the pushed head"
+    );
+}
