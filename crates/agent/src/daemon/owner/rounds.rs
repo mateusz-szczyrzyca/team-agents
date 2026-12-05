@@ -7,6 +7,7 @@
 //! in `secrets.toml` the autopilot is off: pull requests are not opened and the items stay where they are.
 
 mod asleep;
+mod base_update;
 mod checks;
 pub(super) mod cleanup;
 mod conflicts;
@@ -143,12 +144,16 @@ pub(super) struct PullWatch {
     pub(super) retry_at: HashMap<(TeamId, BranchName), Timestamp>,
     /// What the human was told once and is not told again.
     announced: HashSet<Announcement>,
+    /// The approved per-item pull requests whose wait for their holder was logged: it is logged once for each wait.
+    holder_waits: HashSet<(TeamId, PrNumber)>,
     /// How many times each reviewer's report was sent back for lacking a verdict.
     bounces: HashMap<TaskId, u32>,
     /// Last observed run, output byte count and progress time for each pending opinion.
     opinion_activity: HashMap<TaskId, (agent_core::ids::RunId, u64, Timestamp)>,
     /// When each accepted delivery round last checked its owning PR, independently of review approval.
     delivery_polled: HashMap<agent_core::ids::RoundId, Timestamp>,
+    /// The one per-item PR selected per repository, frozen before all teams take a look.
+    merge_queue: HashMap<RepoName, PrNumber>,
     /// When each approved pull request was last looked at, so that one that waits is not asked about at every look.
     polled: HashMap<(TeamId, PrNumber), Timestamp>,
     /// When each PR of an in-review or fixing item was last checked on GitHub for merges elsewhere.
@@ -1373,3 +1378,11 @@ mod publication_state_tests;
 #[cfg(test)]
 #[path = "rounds/tests/carried_work.rs"]
 mod carried_work_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/per_item_merge_queue.rs"]
+mod per_item_merge_queue;
+
+#[cfg(test)]
+#[path = "rounds/tests/per_item_merge_up_to_date.rs"]
+mod per_item_merge_up_to_date;

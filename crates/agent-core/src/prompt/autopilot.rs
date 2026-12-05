@@ -108,6 +108,8 @@ pub enum AutopilotPrompt {
     PrGate,
     /// A passing retry after a failed gate.
     PrGateRetry,
+    /// The publishing holder's instructions after the merged base fails its gate.
+    BaseGateFailed,
     /// Missing lead contribution.
     PrNoLead,
     /// Instructions for the lead contribution file.
@@ -337,6 +339,7 @@ impl AutopilotPrompt {
         Self::PrMergeConflictAsk,
         Self::PrGate,
         Self::PrGateRetry,
+        Self::BaseGateFailed,
         Self::PrNoLead,
         Self::PrLeadInstructions,
         Self::ReviewGate,
@@ -522,6 +525,7 @@ impl AutopilotPrompt {
             Self::NoticePublishQuestion => "harness/pr/notice-publish-question.md",
             Self::PrGate => "harness/pr/gate.md",
             Self::PrGateRetry => "harness/pr/gate-retry.md",
+            Self::BaseGateFailed => "harness/pr/base-gate-failed.md",
             Self::PrNoLead => "harness/pr/no-lead.md",
             Self::PrLeadInstructions => "harness/pr/lead-description.md",
             Self::ReviewGate => "harness/review/gate.md",
@@ -681,6 +685,7 @@ impl AutopilotPrompt {
             Self::NoticePublishQuestion => &["task", "items", "branch", "reason"],
             Self::PrMergeConflictAsk => &["pr", "base", "passes"],
             Self::PrGate | Self::ReviewGate => &["head", "finished", "result", "log"],
+            Self::BaseGateFailed => &["pr", "base", "log"],
             Self::PrLeadInstructions => &["description_file"],
             Self::ReviewGateMissing => &["head"],
             Self::GateNotPassed => &["branch", "reason", "sent", "limit"],

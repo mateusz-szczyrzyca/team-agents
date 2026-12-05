@@ -2170,7 +2170,7 @@ impl Owner {
     /// work; an item in review, approved or being fixed is published, both its fix branch and its pull request's. The
     /// part branches are among them: the phase of a split item names the branch of its part in work, and a part
     /// already merged is on the base, so none of its commits is foreign.
-    fn other_item_branches(
+    pub(super) fn other_item_branches(
         &self,
         team_id: &TeamId,
         repo: &RepoName,

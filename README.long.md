@@ -1724,6 +1724,19 @@ split rounds whose resolutions were never published resume merge attempts automa
 
 A merge GitHub refuses with 409 "Head branch was modified" is retried automatically at the next look (up to three times in a row for the same pull request) after reading the fresh head from GitHub, without notifying you or marking the pull request refused. On the third refusal in a row, you are told and the pull request is marked refused, as for any other non-conflict refusal. The count survives a restart of the daemon. A refused merge remains refused after a restart.
 
+### How a per-item PR is merged
+
+For teams with `publication = "per-item"` in their repository configuration, the daemon tries only one approved
+pull request per repository in each look, across all such teams. It selects the earliest final approving verdict;
+approvals at the same time are ordered by lower PR number. When an approval has no retained verdict time, the
+repository's candidates are ordered by lower PR number alone. The remaining PRs wait for the next look.
+Teams with `publication = "integration"` keep their existing merge behavior and do not enter this queue.
+The daemon logs its selection as `merge_queue_next`, with `repo`, `pr`, and the number of other PRs `waiting`, when the selection of a repository changes (not at every look). A PR that waits for the human or for a conflict pass is skipped, so it does not hold the queue.
+
+Before the merge, the daemon brings an approved per-item PR up to the current base itself, without a model: when the base moved, it merges the base into the item's branch (`Merge <base> into <branch> before merging #<pr>`), pushes the merge commit, and starts the harness's own gate on that head (`merge_base_updated` records the old and the new head). While the holder's task runs, or its worktree has a change to a tracked file, nothing is merged: the daemon waits and logs the reason once. The approval stays valid across this clean merge only: a commit the holder adds after the approval, or a merge of the base that carries a change of its own (a conflict resolution, an edited file), sends the item back to review. A merge conflict is aborted, leaves the branch as it was and goes to the conflict flow with the holder, whose worktree has the branch out, in place of the lead. GitHub is asked to merge exactly the head the gate passed on; a refusal because the head moved is not retried blindly, the next look reads the branch and the gate again.
+
+When an approved per-item PR fails its gate after the harness merges the base, its holder receives a fix pass before the fix is reviewed again. The saved state records the failed gate separately from the real review approvals. These passes use the gate send-back allowance and do not consume the review-fix allowance. Older state files remain readable and begin with no recorded base-gate fixes.
+
 A lead whose gate keeps failing is sent back at most three times before the human is told and the lead is held.
 The count survives a restart of the daemon. The hold also survives a restart.
 `agent say <task>` ends the hold and wakes the lead; its send-backs start again from zero.

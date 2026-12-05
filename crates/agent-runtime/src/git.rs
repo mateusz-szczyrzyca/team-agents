@@ -18,6 +18,7 @@ use std::string::FromUtf8Error;
 use std::time::Duration;
 
 use agent_core::config::{AbsolutePath, EnvName, GitIdentity, InvalidValue};
+use agent_core::decide::foreign_commits::BranchCommit;
 use agent_core::ids::{AgentName, BranchName, InvalidBranchName};
 use agent_core::repo_path::{InvalidRepoPath, RepoPath};
 use agent_core::state::{CommitId, InvalidCommitId};
@@ -244,9 +245,15 @@ pub enum GitOperation {
     /// `git switch -c`, to start a new branch in a worktree.
     #[strum(serialize = "switch")]
     Switch,
+    /// `git merge-tree --write-tree`, to see what git makes of the parents of a merge.
+    #[strum(serialize = "merge-tree")]
+    MergeTree,
     /// `git merge-base --is-ancestor`.
     #[strum(serialize = "merge-base")]
     MergeBase,
+    /// `git rev-list --parents`, to list the commits of a branch after a reviewed head.
+    #[strum(serialize = "rev-list")]
+    RevList,
     /// `git cherry`, to compare commits by their patches.
     #[strum(serialize = "cherry")]
     Cherry,
@@ -729,6 +736,84 @@ impl Git {
         }
     }
 
+    /// The commits on the first-parent line from `tip` back to `reviewed`, oldest first, each with its parents: what a
+    /// branch got after the head its reviewers approved. The commits a merged base brings in on the second parent are
+    /// not listed; the merge itself is, with its parents.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when a revision names no commit; [`GitError::Run`]; [`GitError::NotACommit`].
+    pub async fn commits_after(&self, reviewed: &CommitId, tip: &CommitId) -> Result<Vec<BranchCommit>, GitError> {
+        let operation = GitOperation::RevList;
+        let range = format!("{reviewed}..{tip}");
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[
+                    arg("rev-list"),
+                    arg("--reverse"),
+                    arg("--parents"),
+                    arg("--first-parent"),
+                    arg(&range),
+                ],
+            )
+            .await?;
+        let printed = text(operation, &captured.stdout)?;
+        printed
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| parse_commit_line(operation, line))
+            .collect()
+    }
+
+    /// Whether `merge`, a commit with two parents, holds exactly what git merges of its parents by itself: a merge that
+    /// carries a change of its own, a conflict resolution or an edited file, is not clean. A commit with another number
+    /// of parents is not a merge and is not clean.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when git cannot merge the trees of the parents for another reason than a conflict, or a
+    /// revision names no commit; [`GitError::Run`]; [`GitError::Unexpected`].
+    pub async fn merge_is_clean(&self, merge: &BranchCommit) -> Result<bool, GitError> {
+        let [first, second] = merge.parents.as_slice() else {
+            return Ok(false);
+        };
+        let operation = GitOperation::MergeTree;
+        let captured = self
+            .run(
+                operation,
+                Reach::Local,
+                &[
+                    arg("merge-tree"),
+                    arg("--write-tree"),
+                    arg(first.as_str()),
+                    arg(second.as_str()),
+                ],
+            )
+            .await?;
+        match captured.exit {
+            ExitReport::Exited { code: 0 } => {}
+            // Git answers 1 when the parents conflict: a merge of them cannot have been made without a resolution.
+            ExitReport::Exited { code: 1 } => return Ok(false),
+            ExitReport::Exited { .. } | ExitReport::Signaled { .. } => return Err(failed(operation, &captured)),
+        }
+        let printed = text(operation, &captured.stdout)?;
+        let Some(made) = printed.lines().next() else {
+            return Err(GitError::Unexpected {
+                operation,
+                output: printed,
+            });
+        };
+        let tree = format!("{}^{{tree}}", merge.commit);
+        let held = self
+            .run_ok(
+                GitOperation::RevParse,
+                Reach::Local,
+                &[arg("rev-parse"), arg("--verify"), arg(&tree)],
+            )
+            .await?;
+        Ok(text(GitOperation::RevParse, &held.stdout)?.trim() == made.trim())
+    }
+
     /// The tip of `branch`, or `None` when there is no such branch.
     ///
     /// # Errors
@@ -1067,6 +1152,25 @@ impl Git {
     /// [`GitError::Failed`] when git refuses without a conflict (an unknown branch, a
     /// dirty tree that the merge would overwrite); [`GitError::Run`] and the errors of [`Git::rev_parse`].
     pub async fn merge_no_ff(&self, branch: &BranchName, message: &str) -> Result<MergeOutcome, GitError> {
+        self.merge_revision_no_ff(&Revision::Branch(branch.clone()), message)
+            .await
+    }
+
+    /// Merges the tip `branch` had on `origin` when it was last fetched, with a merge commit, like
+    /// [`Git::merge_no_ff`]: the base a pull request is brought up to is the one `origin` has, not the local branch.
+    ///
+    /// # Errors
+    /// The errors of [`Git::merge_no_ff`].
+    pub async fn merge_remote_no_ff(&self, branch: &BranchName, message: &str) -> Result<MergeOutcome, GitError> {
+        self.merge_revision_no_ff(&Revision::RemoteBranch(branch.clone()), message)
+            .await
+    }
+
+    /// Merges `source`, a revision of this repository, into what the checkout has out; see [`Git::merge_no_ff`].
+    ///
+    /// # Errors
+    /// The errors of [`Git::merge_no_ff`].
+    async fn merge_revision_no_ff(&self, source: &Revision, message: &str) -> Result<MergeOutcome, GitError> {
         if message.trim().is_empty() {
             return Err(GitError::EmptyMessage);
         }
@@ -1076,7 +1180,7 @@ impl Git {
             return Err(GitError::MergeInProgress);
         }
         let before = self.rev_parse(&Revision::Head).await?;
-        let target = Revision::Branch(branch.clone()).to_string();
+        let target = source.to_string();
         let captured = self
             .run(
                 GitOperation::Merge,
@@ -1787,6 +1891,23 @@ fn whole(operation: GitOperation, stream: &Stream, limits: GitLimits) -> Result<
         });
     }
     Ok(&stream.bytes)
+}
+
+/// Reads one line of `git rev-list --parents`: the commit, then its parents, all as commit IDs.
+fn parse_commit_line(operation: GitOperation, line: &str) -> Result<BranchCommit, GitError> {
+    let parse = |id: &str| id.parse().map_err(|source| GitError::NotACommit { operation, source });
+    let mut ids = line.split_whitespace();
+    let Some(commit) = ids.next() else {
+        return Err(GitError::Unexpected {
+            operation,
+            output: line.to_owned(),
+        });
+    };
+    let parents = ids.map(parse).collect::<Result<Vec<CommitId>, GitError>>()?;
+    Ok(BranchCommit {
+        commit: parse(commit)?,
+        parents,
+    })
 }
 
 /// The text of `stream`.
@@ -2750,6 +2871,94 @@ mod tests {
 
         git.branch_delete(&branch("topic"), DeleteMode::Force).await.unwrap();
         assert_eq!(git.reviewed_tip(&branch("topic")).await.unwrap(), None);
+    }
+
+    // Rule: the commits after a reviewed head are listed oldest first, each with the parents git gives it, so a merge
+    // of the base can be told from a commit of the holder.
+    #[tokio::test]
+    async fn commits_after_lists_each_commit_with_its_parents_oldest_first() {
+        let fixture = Fixture::new();
+        topic_branch(&fixture);
+        fixture.commit("base.txt", "base\n", "Advance main after the topic");
+        raw(&fixture.repo, &["checkout", "-q", "topic"]);
+        let reviewed = fixture.head();
+        fixture.commit("holder.txt", "holder\n", "Holder work");
+        let plain = fixture.head();
+        raw(&fixture.repo, &["merge", "--no-ff", "-q", "-m", "Merge main", "main"]);
+        let merge = fixture.head();
+        let main = raw(&fixture.repo, &["rev-parse", "main"]);
+
+        let listed = fixture.git().commits_after(&reviewed, &merge).await.unwrap();
+
+        assert_eq!(
+            listed,
+            vec![
+                BranchCommit {
+                    commit: plain.clone(),
+                    parents: vec![reviewed.clone()],
+                },
+                BranchCommit {
+                    commit: merge,
+                    parents: vec![plain, CommitId::from_str(&main).unwrap()],
+                },
+            ]
+        );
+    }
+
+    // Rule: a merge is clean when its tree is the one git makes of its parents; a change of its own makes it unclean.
+    #[tokio::test]
+    async fn merge_is_clean_tells_a_plain_merge_from_one_with_a_change_of_its_own() {
+        let fixture = Fixture::new();
+        topic_branch(&fixture);
+        fixture.commit("base.txt", "base\n", "Advance main after the topic");
+        raw(&fixture.repo, &["checkout", "-q", "topic"]);
+        let reviewed = fixture.head();
+        raw(&fixture.repo, &["merge", "--no-ff", "-q", "-m", "Merge main", "main"]);
+        let plain = fixture
+            .git()
+            .commits_after(&reviewed, &fixture.head())
+            .await
+            .unwrap()
+            .remove(0);
+        raw(&fixture.repo, &["reset", "-q", "--hard", reviewed.as_str()]);
+        raw(&fixture.repo, &["merge", "--no-ff", "--no-commit", "-q", "main"]);
+        std::fs::write(fixture.repo.join("extra.txt"), "a change the merge does not make\n").unwrap();
+        raw(&fixture.repo, &["add", "extra.txt"]);
+        raw(&fixture.repo, &["commit", "-q", "-m", "Merge main with a change"]);
+        let edited = fixture
+            .git()
+            .commits_after(&reviewed, &fixture.head())
+            .await
+            .unwrap()
+            .remove(0);
+
+        assert!(fixture.git().merge_is_clean(&plain).await.unwrap());
+        assert!(!fixture.git().merge_is_clean(&edited).await.unwrap());
+    }
+
+    // Rule: a commit that is not a merge is not a clean merge.
+    #[tokio::test]
+    async fn merge_is_clean_is_false_for_a_commit_with_one_parent() {
+        let fixture = Fixture::new();
+        let first = fixture.head();
+        fixture.commit("holder.txt", "holder\n", "Holder work");
+        let listed = fixture
+            .git()
+            .commits_after(&first, &fixture.head())
+            .await
+            .unwrap()
+            .remove(0);
+
+        assert!(!fixture.git().merge_is_clean(&listed).await.unwrap());
+    }
+
+    // Rule: nothing after the reviewed head is an empty answer, not a failure.
+    #[tokio::test]
+    async fn commits_after_the_reviewed_head_itself_is_empty() {
+        let fixture = Fixture::new();
+        let head = fixture.head();
+
+        assert_eq!(fixture.git().commits_after(&head, &head).await.unwrap(), Vec::new());
     }
 
     // Rule: a deleted branch leaves nothing a later branch of the same name could be pushed over.

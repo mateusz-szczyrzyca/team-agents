@@ -150,3 +150,52 @@ fn current_fix_picks_the_oldest_request_then_the_lower_pr() {
         );
     }
 }
+
+#[test]
+fn current_fix_uses_base_gate_request_time_instead_of_the_original_approval() {
+    use crate::state::fixtures::{agent, at, item, pr, review};
+    use crate::state::{GateOutcome, GateResult, ItemPhase, ReviewOutcome};
+    let mut team = fixing_team(&[("2.1", "codex-1", 9, 20)]);
+    let pull = pr(7);
+    let mut approval = review(
+        "inv-opus",
+        4,
+        ReviewOutcome::Submitted {
+            verdict: crate::status::ReviewVerdict::Approve,
+            at: at(11),
+        },
+    );
+    approval.requested_at = at(10);
+    let mut progress = team.item_mut(item("1.2")).unwrap();
+    progress
+        .advance(ItemPhase::InProgress {
+            assignee: agent("codex-1"),
+            branch: pull.branch.clone(),
+        })
+        .unwrap();
+    progress
+        .advance(ItemPhase::InReview {
+            pr: pull.clone(),
+            reviews: vec![approval.clone()],
+        })
+        .unwrap();
+    progress
+        .advance(ItemPhase::Approved {
+            pr: pull,
+            reviews: vec![approval],
+        })
+        .unwrap();
+    let result = progress.start_base_gate_fix(
+        agent("codex-1"),
+        "main".parse().unwrap(),
+        GateResult {
+            head: "a".repeat(40).parse().unwrap(),
+            finished_at: at(29),
+            outcome: GateOutcome::TimedOut,
+            log: "/tmp/example-gate.log".parse().unwrap(),
+        },
+        at(30),
+    );
+    assert!(matches!(result, Ok(())), "approved gate fix: {result:?}");
+    assert_eq!(current_fix(&team, "codex-1"), Some(item("2.1")));
+}

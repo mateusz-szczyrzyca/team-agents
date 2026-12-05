@@ -133,3 +133,5 @@ mod self_answer_events;
 mod share_events;
 #[cfg(test)]
 mod split_refused_solo;
+
+mod merge_queue_event;

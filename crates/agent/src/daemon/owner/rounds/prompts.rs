@@ -269,9 +269,15 @@ async fn round_sections_for(
             })
         }
         (Role::Member | Role::Worker, Some(Why::Gate(text))) => Ok(Some(Addition::Append(text.clone()))),
-        (Role::Member | Role::Worker, _) => Ok(fix_pass(ctx, texts, found, working, matches!(why, Some(Why::Woken)))
-            .await?
-            .map(Addition::Append)),
+        (Role::Member | Role::Worker, _) => {
+            // The holder of a per-item pull request that conflicts with the base merges it: the merge comes first.
+            if let Some(text) = merge_conflict_text(ctx, texts, found).await? {
+                return Ok(Some(Addition::Append(text)));
+            }
+            Ok(fix_pass(ctx, texts, found, working, matches!(why, Some(Why::Woken)))
+                .await?
+                .map(Addition::Append))
+        }
         (Role::Investigator, _) => investigator_section(ctx, found).await,
     }
 }
@@ -434,10 +440,14 @@ async fn merge_conflict_text(
         .items()
         .iter()
         .find_map(|item| match (item.phase(), item.merge_conflict()) {
-            (ItemPhase::Approved { pr, .. }, Some(conflict)) => {
+            // The pull request is the task's to work on when its worktree publishes it: the lead's for an integration
+            // team, the holder's for a per-item one.
+            (ItemPhase::Approved { pr, .. }, Some(conflict))
+                if crate::daemon::pr::publisher_of_pr(found.team, pr).as_ref() == Some(found.member.task()) =>
+            {
                 Some((pr, conflict, item.merge_passes(), item.conflict_investigation()))
             }
-            (ItemPhase::Approved { .. }, None)
+            (ItemPhase::Approved { .. }, Some(_) | None)
             | (
                 ItemPhase::Pending
                 | ItemPhase::InProgress { .. }
@@ -610,6 +620,32 @@ async fn fix_pass_text(
     let Some((progress, branch, pr)) = fixing_item(found) else {
         return Ok(None);
     };
+    if let Some(cause) = progress.active_base_gate_fix() {
+        // The pass was caused by the harness's gate on the merged head, not by reviewers: the holder is told what failed.
+        let hold = agent_core::decide::publish::GateHold::NotPassed {
+            summary: agent_core::state::GateRecord {
+                tree: agent_core::state::GateTree::Clean,
+                result: cause.gate.clone(),
+            }
+            .summary(),
+            log: cause.gate.log.clone(),
+        };
+        let reason = hold.to_string();
+        let mut letters = reason.chars();
+        let log = letters
+            .next()
+            .map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect());
+        let values = Variables::new()
+            .with("pr", pr.number.to_string())?
+            .with("base", cause.base.as_str())?
+            .with("log", log)?;
+        return Ok(Some(
+            texts
+                .render(AutopilotPrompt::BaseGateFailed, &values)?
+                .trim_end()
+                .to_owned(),
+        ));
+    }
     let passes = progress.completed_review_passes();
     let findings_file = ctx
         .home
