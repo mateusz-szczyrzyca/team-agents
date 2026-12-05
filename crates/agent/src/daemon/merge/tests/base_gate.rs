@@ -72,6 +72,7 @@ fn base_gate_fix_is_delivered_after_a_run_that_predates_its_gate_request() {
     let mut team = gate_fix(0);
     ran(&mut team, 1, 1, 280, 285);
     assert_eq!(fix_delivery(&team), Some(task(1)));
+    go(&mut team, 1, &[TaskStatus::Queued]);
     ran(&mut team, 1, 2, 310, 320);
     assert_eq!(fix_delivery(&team), None);
 
@@ -87,6 +88,7 @@ fn base_gate_fix_publication_waits_for_done_after_the_gate_request() {
     team.record_publication(agent_core::config::PublicationMode::PerItem);
     ran(&mut team, 1, 1, 280, 285);
     assert_eq!(crate::daemon::pr::plan_publications(&team).unwrap(), Vec::new());
+    go(&mut team, 1, &[TaskStatus::Queued]);
     ran(&mut team, 1, 2, 310, 320);
     assert_eq!(
         crate::daemon::pr::plan_publications(&team).unwrap(),
