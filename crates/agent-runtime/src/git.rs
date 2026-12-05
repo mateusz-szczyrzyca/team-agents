@@ -1064,7 +1064,8 @@ impl Git {
     /// [`GitError::Failed`] when git refuses without a conflict (an unknown branch, a
     /// dirty tree that the merge would overwrite); [`GitError::Run`] and the errors of [`Git::rev_parse`].
     pub async fn merge_no_ff(&self, branch: &BranchName, message: &str) -> Result<MergeOutcome, GitError> {
-        self.merge_revision_no_ff(&Revision::Branch(branch.clone()), message).await
+        self.merge_revision_no_ff(&Revision::Branch(branch.clone()), message)
+            .await
     }
 
     /// Merges the tip `branch` had on `origin` when it was last fetched, with a merge commit, like
@@ -1073,7 +1074,8 @@ impl Git {
     /// # Errors
     /// The errors of [`Git::merge_no_ff`].
     pub async fn merge_remote_no_ff(&self, branch: &BranchName, message: &str) -> Result<MergeOutcome, GitError> {
-        self.merge_revision_no_ff(&Revision::RemoteBranch(branch.clone()), message).await
+        self.merge_revision_no_ff(&Revision::RemoteBranch(branch.clone()), message)
+            .await
     }
 
     /// Merges `source`, a revision of this repository, into what the checkout has out; see [`Git::merge_no_ff`].

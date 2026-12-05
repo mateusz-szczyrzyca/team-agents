@@ -1,14 +1,16 @@
 //! Brings an approved per-item pull request up to the current base, and gates the result, before GitHub merges it.
 
-use agent_core::ids::TeamId;
+use agent_core::ids::{ItemId, TeamId};
 use agent_core::log::LogEvent;
-use agent_core::state::{CommitId, PullRequest};
+use agent_core::state::{CommitId, PullRequest, Timestamp};
 use agent_runtime::git::{MergeOutcome, Revision};
+use agent_runtime::process::error_chain;
 
 use super::conflicts::ConflictStep;
 use super::publish::{ItemTip, Own};
 use super::{Lead, PublishError};
-use crate::daemon::owner::Owner;
+use crate::daemon::owner::teams::Look;
+use crate::daemon::owner::{Owner, OwnerError};
 
 /// What the harness decided about the base of an approved per-item pull request before its merge.
 pub(super) enum BaseStep {
@@ -34,6 +36,44 @@ pub(super) const fn needs_gate(base_contained: bool, reviewed_here: bool) -> boo
 }
 
 impl Owner {
+    /// Whether `pr` of `publisher` may be merged in this look, after its base was brought up to date. A base that
+    /// conflicts, or a gate that did not pass, starts the conflict flow for `items`; a step still running is waited for,
+    /// and a failure is logged and tried again in a later look.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the conflict flow cannot be started.
+    pub(super) async fn base_ready_for_merge(
+        &mut self,
+        team: &TeamId,
+        publisher: &Lead,
+        pr: &PullRequest,
+        items: &[ItemId],
+        now: Timestamp,
+        look: &mut Look,
+    ) -> Result<bool, OwnerError> {
+        let step = match self.update_base(team, publisher, pr).await {
+            Ok(step) => step,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %team,
+                    pr = %pr.number,
+                    reason = %error_chain(&error),
+                    "the base of an approved pull request cannot be merged: it is looked at again in a while"
+                );
+                return Ok(false);
+            }
+        };
+        match step {
+            BaseStep::Ready => Ok(true),
+            BaseStep::Wait => Ok(false),
+            BaseStep::Conflict { step, head } => {
+                self.start_merge_conflict(team, items, step, &head, now, look).await?;
+                Ok(false)
+            }
+        }
+    }
+
     /// Merges the current base into the approved head of `pr` when the base moved, pushes it, and reports whether the
     /// merge may go ahead: the gate of the harness must have passed on the head that GitHub would merge.
     ///
@@ -41,7 +81,12 @@ impl Owner {
     ///
     /// # Errors
     /// [`PublishError`] when git or the store cannot be read, or the base cannot be fetched.
-    pub(super) async fn update_base(&mut self, team: &TeamId, publisher: &Lead, pr: &PullRequest) -> Result<BaseStep, PublishError> {
+    pub(super) async fn update_base(
+        &mut self,
+        team: &TeamId,
+        publisher: &Lead,
+        pr: &PullRequest,
+    ) -> Result<BaseStep, PublishError> {
         let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
         let base = self.base_branch(&publisher.repo)?;
         git.fetch(&base).await?;

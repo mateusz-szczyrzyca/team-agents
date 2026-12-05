@@ -1,7 +1,6 @@
 //! The merge: reading an approved pull request, merging it in autopilot, telling the human what the team does not do by
 //! itself, and completing the items of a pull request that is merged.
 
-use super::base_update::BaseStep;
 use super::waiting::{WaitingStep, finished_member};
 use std::collections::BTreeMap;
 
@@ -186,6 +185,43 @@ impl Owner {
         }
     }
 
+    /// Whether a fixing item's pull request is still at the head its reviewers approved: a fix that moved it waits for
+    /// its review. Items that are not fixing pass.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the head of the pull request cannot be read.
+    async fn fixing_head_reviewed(
+        &mut self,
+        team_id: &TeamId,
+        items: &[ItemId],
+        publisher: &Lead,
+        pr: &PullRequest,
+    ) -> Result<bool, OwnerError> {
+        let fixing = self
+            .parts
+            .state
+            .team(team_id)
+            .and_then(|team| items.first().and_then(|id| team.item(*id)))
+            .filter(|item| matches!(item.phase(), ItemPhase::Fixing { .. }))
+            .cloned();
+        let Some(item) = fixing else {
+            return Ok(true);
+        };
+        let place = self.place_of(team_id, items);
+        let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent);
+        let Some(head) = self
+            .head_of(&place, team_id, WaitingStep::ReadMergeHead, Some(pr.number), git)
+            .await?
+        else {
+            return Ok(false);
+        };
+        Ok(item
+            .findings()
+            .and_then(|ledger| ledger.verification())
+            .and_then(|context| context.reviewed_head.as_ref())
+            == Some(&head))
+    }
+
     /// Merges approved pull requests and completes their items.
     pub(super) async fn merge_approved(
         &mut self,
@@ -210,57 +246,23 @@ impl Owner {
             let Some(publisher) = self.pr_publisher(team_id, &pr)? else {
                 continue;
             };
-            let fixing = self
-                .parts
-                .state
-                .team(team_id)
-                .and_then(|team| items.first().and_then(|id| team.item(*id)))
-                .filter(|item| matches!(item.phase(), ItemPhase::Fixing { .. }))
-                .cloned();
-            if let Some(item) = fixing {
-                let place = self.place_of(team_id, &items);
-                let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent);
-                let Some(head) = self
-                    .head_of(&place, team_id, WaitingStep::ReadMergeHead, Some(pr.number), git)
-                    .await?
-                else {
-                    continue;
-                };
-                if item
-                    .findings()
-                    .and_then(|ledger| ledger.verification())
-                    .and_then(|context| context.reviewed_head.as_ref())
-                    != Some(&head)
-                {
-                    continue;
-                }
+            if !self.fixing_head_reviewed(team_id, &items, &publisher, &pr).await? {
+                continue;
             }
             let now = Timestamp::now(&self.parts.clock)?;
             if !self.due(team_id, &pr, now) {
                 continue;
             }
-            if self.parts.state.team(team_id).is_some_and(|team| team.publication() == PublicationMode::PerItem) {
-                let base = match self.update_base(team_id, &publisher, &pr).await {
-                    Ok(step) => step,
-                    Err(error) => {
-                        tracing::warn!(
-                            event = LogEvent::GitCallFailed.as_str(),
-                            team = %team_id,
-                            pr = %pr.number,
-                            reason = %error_chain(&error),
-                            "the base of an approved pull request cannot be merged: it is looked at again in a while"
-                        );
-                        continue;
-                    }
-                };
-                match base {
-                    BaseStep::Ready => {}
-                    BaseStep::Wait => continue,
-                    BaseStep::Conflict { step, head } => {
-                        self.start_merge_conflict(team_id, &items, step, &head, now, look).await?;
-                        continue;
-                    }
-                }
+            if self
+                .parts
+                .state
+                .team(team_id)
+                .is_some_and(|team| team.publication() == PublicationMode::PerItem)
+                && !self
+                    .base_ready_for_merge(team_id, &publisher, &pr, &items, now, look)
+                    .await?
+            {
+                continue;
             }
             let site = Site {
                 pulls,
