@@ -500,3 +500,101 @@ async fn per_item_base_gate_failure_sends_the_item_back_to_its_holder() {
     drop(owner);
     crate::daemon::history::close(writer).await;
 }
+
+/// Once the lead has used up its gate send-backs, a gate that fails on the merged head asks the human and sends no item
+/// back: the base-gate fix passes are counted against the same budget as the other gate send-backs.
+#[tokio::test]
+async fn per_item_base_gate_failure_asks_the_human_after_the_send_backs_are_used_up() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        mut owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (gates, jobs) = crate::daemon::gate::GateQueue::new();
+    owner = owner.with_gate(gates);
+    let dir = tempfile::tempdir().unwrap();
+    let started = History::start(
+        HistoryDb::open(&dir.path().join("history.db"), MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let (gate_events, _gate_kept) = tokio::sync::broadcast::channel(64);
+    let shutdown = CancellationToken::new();
+    let gate_parts = crate::daemon::gate::GateParts {
+        store: Arc::clone(&owner.parts.store),
+        clock: owner.parts.clock.clone(),
+        events: gate_events,
+        agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
+        agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
+        stop_grace: Duration::from_secs(5),
+    };
+    let build = *owner.parts.settings.config.build();
+    let service = tokio::spawn(crate::daemon::gate::run_configured(
+        jobs,
+        gate_parts,
+        started.history.clone(),
+        build,
+        shutdown.clone(),
+    ));
+
+    owner.refresh_merge_queue();
+    let team = &teams[0];
+    let number = *owner.watch.merge_queue.values().next().unwrap();
+    let pr = owner
+        .approved_pull_requests(team)
+        .into_iter()
+        .find(|(pr, _)| pr.number == number)
+        .unwrap()
+        .0;
+    let publisher = owner.pr_publisher(team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    for _ in 0..crate::daemon::owner::rounds::publish::GATE_SEND_BACKS {
+        owner
+            .parts
+            .state
+            .escalations_mut()
+            .count_send_back(publisher.task.clone());
+    }
+    std::fs::write(rig.repo.join("gate-fails"), "the merged head fails its gate\n").unwrap();
+    super::rig::git(&rig.repo, &["add", "gate-fails"]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Advance main with a failing gate"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+
+    merge_look(&mut owner, &teams).await.unwrap();
+    let head: agent_core::state::CommitId = super::rig::git(&tree, &["rev-parse", "HEAD"]).parse().unwrap();
+    for _ in 0..GATE_POLLS {
+        if matches!(
+            owner.own_gate_state(&publisher.task, &head),
+            crate::daemon::owner::rounds::publish::Own::Ran { .. }
+        ) {
+            break;
+        }
+        tokio::time::sleep(GATE_POLL_PAUSE).await;
+    }
+    owner.watch.polled.clear();
+    merge_look(&mut owner, &teams).await.unwrap();
+
+    let team_state = owner.parts.state.team(team).unwrap();
+    assert!(
+        team_state
+            .items()
+            .iter()
+            .all(|item| !matches!(item.phase(), ItemPhase::Fixing { .. })),
+        "no item goes back once the send-backs are used up"
+    );
+    assert!(
+        team_state
+            .items()
+            .iter()
+            .all(|item| item.base_gate_fix_passes().is_empty())
+    );
+    shutdown.cancel();
+    service.await.unwrap();
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
