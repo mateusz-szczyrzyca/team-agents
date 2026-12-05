@@ -112,5 +112,9 @@ async fn items_whose_branches_share_a_tip_each_open_their_own_pull_request() {
     assert!(!logged.is_empty(), "expected publish_foreign_commits log entry");
 
     let pulls = rig.github.pulls();
-    assert!(pulls.len() <= 1, "no second pull request may open: {pulls:#?}");
+    assert_eq!(
+        pulls.len(),
+        1,
+        "the first item opens its pull request, no second one opens: {pulls:#?}"
+    );
 }
