@@ -2,7 +2,10 @@
 //! itself, and completing the items of a pull request that is merged.
 
 use super::waiting::{WaitingStep, finished_member};
-use agent_core::config::PublicationMode;
+use std::collections::BTreeMap;
+
+use agent_core::config::{PublicationMode, RepoName};
+use agent_core::decide::merge_queue::merge_queue;
 use agent_core::decide::merge_refusal::{AfterRefusal, ConflictBudget, Refusal, after_refusal};
 use agent_core::decide::merged_pull::{MergedStep, PullSeen, merged_step};
 use agent_core::history::HistoryEvent;
@@ -11,7 +14,7 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::Variables;
 use agent_core::protocol::EventKind;
 use agent_core::state::{
-    CommitId, Completion, ItemPhase, MergeConflict, PrNumber, PullRequest, RoundEnd, RunEnd, Timestamp,
+    CommitId, Completion, ItemPhase, MergeConflict, PrNumber, PullRequest, ReviewOutcome, RoundEnd, RunEnd, Timestamp,
 };
 use agent_core::status::RunOutcome;
 use agent_runtime::github::{
@@ -35,6 +38,15 @@ pub(super) const POLL_EVERY: time::Duration = time::Duration::seconds(30);
 
 /// How many times in a row GitHub may refuse a merge with "Head branch was modified" before the human is told.
 const HEAD_MOVED_RETRIES: u32 = 3;
+
+/// Approval metadata retained by the existing state for a queue candidate.
+#[derive(Debug, Clone, Copy)]
+struct QueueApproval {
+    /// The last approving verdict, absent for fixing items whose ledger discarded the verdict time.
+    at: Option<Timestamp>,
+    /// Existing time used only to give every candidate an identical ordering key when a verdict is missing.
+    opened_at: Timestamp,
+}
 
 /// What the human is told about a pull request.
 #[derive(Clone, Copy)]
@@ -121,7 +133,57 @@ impl Owner {
     }
 
     /// Freezes the per-repository merge selection for one daemon look.
-    pub(in crate::daemon::owner) fn refresh_merge_queue(&mut self) {}
+    pub(in crate::daemon::owner) fn refresh_merge_queue(&mut self) {
+        let mut repositories: BTreeMap<RepoName, BTreeMap<PrNumber, QueueApproval>> = BTreeMap::new();
+        for team in self.parts.state.teams() {
+            if team.publication() != PublicationMode::PerItem {
+                continue;
+            }
+            for (pr, items) in self.approved_pull_requests(team.id()) {
+                let mut at = None;
+                for id in items {
+                    if let Some(item) = team.item(id)
+                        && let ItemPhase::Approved { reviews, .. } = item.phase()
+                    {
+                        for review in reviews {
+                            if let ReviewOutcome::Submitted { at: submitted, .. } = review.outcome {
+                                at = at.max(Some(submitted));
+                            }
+                        }
+                    }
+                }
+                repositories.entry(team.repo().clone()).or_default().insert(
+                    pr.number,
+                    QueueApproval {
+                        at,
+                        opened_at: pr.opened_at,
+                    },
+                );
+            }
+        }
+        let mut approved = Vec::new();
+        for (repo, candidates) in &repositories {
+            // A fixing ledger has no verdict time. When any candidate lacks one, use the lower PR number
+            // alone for this repository: equal timestamps deliberately make the pure queue apply its tie-break.
+            let fallback = candidates
+                .values()
+                .find(|candidate| candidate.at.is_none())
+                .map(|candidate| candidate.opened_at);
+            for (pr, candidate) in candidates {
+                if let Some(at) = fallback.or(candidate.at) {
+                    approved.push((repo.clone(), *pr, at));
+                }
+            }
+        }
+        self.watch.merge_queue = merge_queue(&approved).into_iter().collect();
+        for (repo, pr) in &self.watch.merge_queue {
+            let waiting = repositories
+                .get(repo)
+                .map_or(0, |candidates| candidates.len().saturating_sub(1));
+            tracing::info!(event = LogEvent::MergeQueueNext.as_str(), repo = %repo, pr = %pr, waiting,
+                "selected the next approved per-item pull request");
+        }
+    }
 
     /// Merges approved pull requests and completes their items.
     pub(super) async fn merge_approved(
@@ -135,6 +197,12 @@ impl Owner {
             return Ok(());
         }
         for (pr, items) in approved {
+            if let Some(team) = self.parts.state.team(team_id)
+                && team.publication() == PublicationMode::PerItem
+                && self.watch.merge_queue.get(team.repo()) != Some(&pr.number)
+            {
+                continue;
+            }
             if self.in_merge_conflict(team_id, &items) {
                 continue;
             }
