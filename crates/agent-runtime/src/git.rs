@@ -2914,13 +2914,23 @@ mod tests {
         raw(&fixture.repo, &["checkout", "-q", "topic"]);
         let reviewed = fixture.head();
         raw(&fixture.repo, &["merge", "--no-ff", "-q", "-m", "Merge main", "main"]);
-        let plain = fixture.git().commits_after(&reviewed, &fixture.head()).await.unwrap().remove(0);
+        let plain = fixture
+            .git()
+            .commits_after(&reviewed, &fixture.head())
+            .await
+            .unwrap()
+            .remove(0);
         raw(&fixture.repo, &["reset", "-q", "--hard", reviewed.as_str()]);
         raw(&fixture.repo, &["merge", "--no-ff", "--no-commit", "-q", "main"]);
         std::fs::write(fixture.repo.join("extra.txt"), "a change the merge does not make\n").unwrap();
         raw(&fixture.repo, &["add", "extra.txt"]);
         raw(&fixture.repo, &["commit", "-q", "-m", "Merge main with a change"]);
-        let edited = fixture.git().commits_after(&reviewed, &fixture.head()).await.unwrap().remove(0);
+        let edited = fixture
+            .git()
+            .commits_after(&reviewed, &fixture.head())
+            .await
+            .unwrap()
+            .remove(0);
 
         assert!(fixture.git().merge_is_clean(&plain).await.unwrap());
         assert!(!fixture.git().merge_is_clean(&edited).await.unwrap());
@@ -2932,7 +2942,12 @@ mod tests {
         let fixture = Fixture::new();
         let first = fixture.head();
         fixture.commit("holder.txt", "holder\n", "Holder work");
-        let listed = fixture.git().commits_after(&first, &fixture.head()).await.unwrap().remove(0);
+        let listed = fixture
+            .git()
+            .commits_after(&first, &fixture.head())
+            .await
+            .unwrap()
+            .remove(0);
 
         assert!(!fixture.git().merge_is_clean(&listed).await.unwrap());
     }

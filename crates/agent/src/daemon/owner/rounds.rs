@@ -144,6 +144,8 @@ pub(super) struct PullWatch {
     pub(super) retry_at: HashMap<(TeamId, BranchName), Timestamp>,
     /// What the human was told once and is not told again.
     announced: HashSet<Announcement>,
+    /// The approved per-item pull requests whose wait for their holder was logged: it is logged once for each wait.
+    holder_waits: HashSet<(TeamId, PrNumber)>,
     /// How many times each reviewer's report was sent back for lacking a verdict.
     bounces: HashMap<TaskId, u32>,
     /// Last observed run, output byte count and progress time for each pending opinion.

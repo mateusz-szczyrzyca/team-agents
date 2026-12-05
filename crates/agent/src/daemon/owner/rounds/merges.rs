@@ -2,10 +2,10 @@
 //! itself, and completing the items of a pull request that is merged.
 
 use super::waiting::{WaitingStep, finished_member};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use agent_core::config::{PublicationMode, RepoName};
-use agent_core::decide::merge_queue::merge_queue;
+use agent_core::decide::merge_queue::{QueueCandidate, next_in_repository};
 use agent_core::decide::merge_refusal::{AfterRefusal, ConflictBudget, Refusal, after_refusal};
 use agent_core::decide::merged_pull::{MergedStep, PullSeen, merged_step};
 use agent_core::history::HistoryEvent;
@@ -38,15 +38,6 @@ pub(super) const POLL_EVERY: time::Duration = time::Duration::seconds(30);
 
 /// How many times in a row GitHub may refuse a merge with "Head branch was modified" before the human is told.
 const HEAD_MOVED_RETRIES: u32 = 3;
-
-/// Approval metadata retained by the existing state for a queue candidate.
-#[derive(Debug, Clone, Copy)]
-struct QueueApproval {
-    /// The last approving verdict, absent for fixing items whose ledger discarded the verdict time.
-    at: Option<Timestamp>,
-    /// Existing time used only to give every candidate an identical ordering key when a verdict is missing.
-    opened_at: Timestamp,
-}
 
 /// What the human is told about a pull request.
 #[derive(Clone, Copy)]
@@ -132,57 +123,56 @@ impl Owner {
         self.publisher_of(team_id, &task).map(Some)
     }
 
-    /// Freezes the per-repository merge selection for one daemon look.
+    /// Freezes the per-repository merge selection for one daemon look. A pull request that waits for the human or for a
+    /// conflict pass of its holder does not hold the queue: the next one of its repository takes its turn meanwhile.
     pub(in crate::daemon::owner) fn refresh_merge_queue(&mut self) {
-        let mut repositories: BTreeMap<RepoName, BTreeMap<PrNumber, QueueApproval>> = BTreeMap::new();
+        let mut repositories: BTreeMap<RepoName, Vec<QueueCandidate>> = BTreeMap::new();
         for team in self.parts.state.teams() {
             if team.publication() != PublicationMode::PerItem {
                 continue;
             }
             for (pr, items) in self.approved_pull_requests(team.id()) {
-                let mut at = None;
+                if self.in_merge_conflict(team.id(), &items) || self.asking_human_for_conflict(team.id(), pr.number) {
+                    continue;
+                }
+                let mut approved_at = None;
                 for id in items {
                     if let Some(item) = team.item(id)
                         && let ItemPhase::Approved { reviews, .. } = item.phase()
                     {
                         for review in reviews {
                             if let ReviewOutcome::Submitted { at: submitted, .. } = review.outcome {
-                                at = at.max(Some(submitted));
+                                approved_at = approved_at.max(Some(submitted));
                             }
                         }
                     }
                 }
-                repositories.entry(team.repo().clone()).or_default().insert(
-                    pr.number,
-                    QueueApproval {
-                        at,
-                        opened_at: pr.opened_at,
-                    },
-                );
+                repositories
+                    .entry(team.repo().clone())
+                    .or_default()
+                    .push(QueueCandidate {
+                        pr: pr.number,
+                        approved_at,
+                    });
             }
         }
-        let mut approved = Vec::new();
-        for (repo, candidates) in &repositories {
-            // A fixing ledger has no verdict time. When any candidate lacks one, use the lower PR number
-            // alone for this repository: equal timestamps deliberately make the pure queue apply its tie-break.
-            let fallback = candidates
-                .values()
-                .find(|candidate| candidate.at.is_none())
-                .map(|candidate| candidate.opened_at);
-            for (pr, candidate) in candidates {
-                if let Some(at) = fallback.or(candidate.at) {
-                    approved.push((repo.clone(), *pr, at));
-                }
+        let next: HashMap<RepoName, PrNumber> = repositories
+            .iter()
+            .filter_map(|(repo, candidates)| next_in_repository(candidates).map(|pr| (repo.clone(), pr)))
+            .collect();
+        for (repo, pr) in &next {
+            // Only a change of the choice is news: a pull request that waits for its gate or its review stays the
+            // choice for many looks, and each look would otherwise add a record to the history.
+            if self.watch.merge_queue.get(repo) == Some(pr) {
+                continue;
             }
-        }
-        self.watch.merge_queue = merge_queue(&approved).into_iter().collect();
-        for (repo, pr) in &self.watch.merge_queue {
             let waiting = repositories
                 .get(repo)
                 .map_or(0, |candidates| candidates.len().saturating_sub(1));
             tracing::info!(event = LogEvent::MergeQueueNext.as_str(), repo = %repo, pr = %pr, waiting,
                 "selected the next approved per-item pull request");
         }
+        self.watch.merge_queue = next;
     }
 
     /// Whether a fixing item's pull request is still at the head its reviewers approved: a fix that moved it waits for
@@ -253,23 +243,28 @@ impl Owner {
             if !self.due(team_id, &pr, now) {
                 continue;
             }
-            if self
+            let gated = if self
                 .parts
                 .state
                 .team(team_id)
                 .is_some_and(|team| team.publication() == PublicationMode::PerItem)
-                && !self
+            {
+                match self
                     .base_ready_for_merge(team_id, &publisher, &pr, &items, now, look)
                     .await?
-            {
-                continue;
-            }
+                {
+                    Some(head) => Some(head),
+                    None => continue,
+                }
+            } else {
+                None
+            };
             let site = Site {
                 pulls,
                 team: team_id,
                 lead: &publisher,
             };
-            match self.try_merge(site, &pr, now).await {
+            match self.try_merge(site, &pr, now, gated.as_ref()).await {
                 Ok(Merge::Merged { commit, url }) => {
                     self.save().await?;
                     self.watch.polled.remove(&(team_id.clone(), pr.number));
@@ -514,6 +509,7 @@ impl Owner {
         site: Site<'_>,
         pr: &PullRequest,
         now: Timestamp,
+        gated: Option<&CommitId>,
     ) -> Result<Merge, PublishError> {
         let Site { pulls, lead, .. } = site;
         let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
@@ -545,13 +541,23 @@ impl Owner {
                 self.tell_about(&about, Telling::Closed);
                 Ok(Merge::Waits)
             }
-            PullState::Open => self.merge_open(&github, &about, &remote.head).await,
+            PullState::Open => {
+                // A per-item pull request is merged at the head the gate passed on, whatever head GitHub has now.
+                let head = gated.unwrap_or(&remote.head);
+                self.merge_open(&github, &about, head, gated.is_some()).await
+            }
         }
     }
 
     /// Merges the open pull request `about.pr`, at `head`, in autopilot; with `--no-merge` the human is told that it is
     /// approved, and a merge GitHub refused before is not tried again.
-    async fn merge_open(&mut self, github: &GitHub, about: &About<'_>, head: &CommitId) -> Result<Merge, PublishError> {
+    async fn merge_open(
+        &mut self,
+        github: &GitHub,
+        about: &About<'_>,
+        head: &CommitId,
+        gated: bool,
+    ) -> Result<Merge, PublishError> {
         let (team, pr) = (about.site.team, about.pr);
         let autopilot = self
             .parts
@@ -590,6 +596,16 @@ impl Owner {
                 // A busy or failing GitHub is tried again in a while; it refuses nothing.
                 None => Err(error.into()),
                 Some(kind) => {
+                    if kind == MergeRefusalKind::HeadMoved && gated {
+                        // The head that was gated is not the head GitHub has: nothing is retried blindly, the next look
+                        // reads the branch, the base and the gate again.
+                        agent_runtime::history::log_decision(
+                            "after_refusal",
+                            &format!("pr={}, refusal=HeadMoved, gated={head}", pr.number),
+                            "BackToGate",
+                        );
+                        return Ok(Merge::Waits);
+                    }
                     if kind == MergeRefusalKind::HeadMoved && self.retry_head_moved(&key, pr.number) {
                         self.save().await?;
                         return Ok(Merge::Waits);

@@ -2,11 +2,13 @@
 
 use std::collections::BTreeSet;
 
-use agent_core::decide::foreign_commits::{AfterReview, BranchCommit, after_review};
+use agent_core::decide::before_merge::{BeforeMerge, MergeStep, before_merge};
+use agent_core::decide::foreign_commits::{AfterReview, BranchCommit, after_review_clean};
 use agent_core::ids::{BranchName, ItemId, TeamId};
 use agent_core::log::LogEvent;
-use agent_core::state::{CommitId, GateOutcome, GateResult, ItemMut, PullRequest, Timestamp};
-use agent_runtime::git::{CheckedTip, MergeOutcome, Revision};
+use agent_core::state::{CommitId, GateOutcome, GateRecord, GateResult, GateTree, ItemMut, PullRequest, Timestamp};
+use agent_core::status::TaskStatus;
+use agent_runtime::git::{CheckedTip, Git, MergeOutcome, Revision, TreeState};
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
 
@@ -18,8 +20,11 @@ use crate::daemon::owner::{Owner, OwnerError};
 
 /// What the harness decided about the base of an approved per-item pull request before its merge.
 pub(super) enum BaseStep {
-    /// The head holds the current base and needs no gate: GitHub may merge it now.
-    Ready,
+    /// The head holds the current base, the gate passed on it and it is pushed: GitHub may merge exactly `head` now.
+    Ready {
+        /// The head that was gated, which GitHub is asked to merge.
+        head: CommitId,
+    },
     /// The harness merged the base and pushed it, or its gate runs: the next look decides.
     Wait,
     /// The base does not merge cleanly (`MergeBase`), or the gate did not pass and cannot be sent back (`AskHuman`):
@@ -40,17 +45,11 @@ pub(super) enum BaseStep {
     },
 }
 
-/// Whether the head needs the gate before its merge, decided from two facts: `base_contained` says whether the base tip
-/// is an ancestor of the head, `reviewed_here` whether the head is the tip the reviewers approved. A head the reviewers
-/// approved on the current base was gated before its approval; any other head was merged here and is gated now.
-pub(super) const fn needs_gate(base_contained: bool, reviewed_here: bool) -> bool {
-    !(base_contained && reviewed_here)
-}
-
 impl Owner {
-    /// Whether `pr` of `publisher` may be merged in this look, after its base was brought up to date. A base that
-    /// conflicts, or a gate that did not pass, starts the conflict flow for `items`; a step still running is waited for,
-    /// and a failure is logged and tried again in a later look.
+    /// The head GitHub may merge for `pr` of `publisher` in this look, after its base was brought up to date: `None` while
+    /// the harness waits (for the holder, for a push, for its gate) or hands the item on. A base that conflicts, or a gate
+    /// that did not pass, starts the conflict flow or sends the items back to their holder; a failure is logged and tried
+    /// again in a later look.
     ///
     /// # Errors
     /// [`OwnerError`] when the conflict flow cannot be started.
@@ -62,11 +61,19 @@ impl Owner {
         items: &[ItemId],
         now: Timestamp,
         look: &mut Look,
-    ) -> Result<bool, OwnerError> {
+    ) -> Result<Option<CommitId>, OwnerError> {
         if !self.approval_holds(team, publisher, pr, items).await? {
-            return Ok(false);
+            return Ok(None);
         }
-        let step = match self.update_base(team, publisher, (pr, items)).await {
+        let holder = self
+            .parts
+            .state
+            .find_task(&publisher.task)
+            .map(|found| found.member.status())
+            .ok_or_else(|| OwnerError::LostTask {
+                task: publisher.task.clone(),
+            })?;
+        let step = match self.update_base(team, publisher, (pr, items), holder).await {
             Ok(step) => step,
             Err(error) => {
                 tracing::warn!(
@@ -76,28 +83,31 @@ impl Owner {
                     reason = %error_chain(&error),
                     "the base of an approved pull request cannot be merged: it is looked at again in a while"
                 );
-                return Ok(false);
+                return Ok(None);
             }
         };
         match step {
-            BaseStep::Ready => Ok(true),
-            BaseStep::Wait => Ok(false),
+            BaseStep::Ready { head } => {
+                self.watch.holder_waits.remove(&(team.clone(), pr.number));
+                Ok(Some(head))
+            }
+            BaseStep::Wait => Ok(None),
             BaseStep::Conflict { step, head } => {
                 self.start_merge_conflict(team, items, step, &head, now, look).await?;
-                Ok(false)
+                Ok(None)
             }
             BaseStep::GateFailed { base, gate } => {
                 self.send_back_base_gate(team, publisher, items, (&base, gate), now, look)
                     .await?;
-                Ok(false)
+                Ok(None)
             }
         }
     }
 
     /// Whether the commits the approved branch got after the head its reviewers approved are only the harness's base
-    /// merges. Any other commit, which the holder made after the approval, sends `items` back to review: the reviewers
-    /// look at the branch again and GitHub is not asked to merge it. Without a kept reviewed head the approval cannot be
-    /// checked either, so `items` go back to review as well.
+    /// merges. Any other commit, which the holder made after the approval, and any merge that carries a change of its
+    /// own, sends `items` back to review: the reviewers look at the branch again and GitHub is not asked to merge it.
+    /// Without a kept reviewed head the approval cannot be checked either, so `items` go back to review as well.
     ///
     /// # Errors
     /// [`OwnerError`] when the items cannot be sent back to review or the store cannot be saved.
@@ -135,7 +145,12 @@ impl Owner {
                 return Ok(false);
             }
         };
-        match after_review(&after.reviewed, &after.commits, |id| after.base_parents.contains(id)) {
+        match after_review_clean(
+            &after.reviewed,
+            &after.commits,
+            |id| after.base_parents.contains(id),
+            |merge| after.clean_merges.contains(&merge.commit),
+        ) {
             AfterReview::OnlyBaseMerges => Ok(true),
             AfterReview::Foreign { commit } => {
                 log_decision(
@@ -152,8 +167,9 @@ impl Owner {
         }
     }
 
-    /// Reads what the approved branch of `pr` got after the reviewed head, and the second parents among those commits
-    /// that are in the base. `None` when the harness kept no reviewed head for the branch.
+    /// Reads what the approved branch of `pr` got after the reviewed head, the second parents among those commits that
+    /// are in the base, and which merges among them are clean. `None` when the harness kept no reviewed head for the
+    /// branch.
     ///
     /// # Errors
     /// [`PublishError`] when git cannot be read or the base cannot be fetched.
@@ -175,10 +191,12 @@ impl Owner {
                 reviewed,
                 commits: Vec::new(),
                 base_parents: BTreeSet::new(),
+                clean_merges: BTreeSet::new(),
             }));
         }
         let commits = git.commits_after(&reviewed, &tip).await?;
         let mut base_parents = BTreeSet::new();
+        let mut clean_merges = BTreeSet::new();
         for commit in &commits {
             if let Some(second) = commit.parents.get(1)
                 && git
@@ -186,12 +204,16 @@ impl Owner {
                     .await?
             {
                 base_parents.insert(second.clone());
+                if git.merge_is_clean(commit).await? {
+                    clean_merges.insert(commit.commit.clone());
+                }
             }
         }
         Ok(Some(AfterApproval {
             reviewed,
             commits,
             base_parents,
+            clean_merges,
         }))
     }
 
@@ -209,6 +231,13 @@ impl Owner {
         now: Timestamp,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
+        tracing::warn!(
+            event = LogEvent::MergeBaseGateFailed.as_str(),
+            team = %team,
+            task = %publisher.task,
+            head = %gate.head,
+            "the gate did not pass on an approved pull request after its base merge"
+        );
         if self.parts.state.escalations().sent_back(&publisher.task) >= GATE_SEND_BACKS {
             let head = gate.head.clone();
             return self
@@ -235,18 +264,20 @@ impl Owner {
         Ok(())
     }
 
-    /// Merges the current base into the approved head of `pr` when the base moved, pushes it, and reports whether the
-    /// merge may go ahead: the gate of the harness must have passed on the head that GitHub would merge.
+    /// Decides the next step for the approved pull request `pr` from what git and the gate say, and does it: waits for the
+    /// holder, merges the base into the branch, starts the gate, or lets the merge go ahead at the head that passed.
     ///
-    /// The approval stays valid across this clean merge; a conflict or a failed gate goes to the human or the lead.
+    /// The approval stays valid across the harness's clean base merge; a conflict or a failed gate goes to the holder or
+    /// the human.
     ///
     /// # Errors
     /// [`PublishError`] when git or the store cannot be read, or the base cannot be fetched.
-    pub(super) async fn update_base(
+    async fn update_base(
         &mut self,
         team: &TeamId,
         publisher: &Lead,
         (pr, items): (&PullRequest, &[ItemId]),
+        holder: TaskStatus,
     ) -> Result<BaseStep, PublishError> {
         let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
         let base = self.base_branch(&publisher.repo)?;
@@ -260,118 +291,160 @@ impl Owner {
             });
         }
         let base_commit = git.rev_parse(&Revision::RemoteBranch(base.clone())).await?;
-        let base_contained = git
-            .is_ancestor(&Revision::Commit(base_commit.clone()), &Revision::Commit(tip.clone()))
+        let holds_base = git
+            .is_ancestor(&Revision::Commit(base_commit), &Revision::Commit(tip.clone()))
             .await?;
-        let reviewed_here = git.reviewed_tip(&pr.branch).await?.as_ref() == Some(&tip);
-        if !base_contained {
-            // The base merge adds only commits that are on the base, so the commits that could be foreign are the
-            // item's own: they are checked before the merge, which leaves nothing to undo when one is found.
-            let others = self.other_item_branches(team, &publisher.repo, items, &pr.branch);
-            let checked = CheckedTip {
-                tip: tip.clone(),
-                published: None,
-            };
-            let foreign = git
-                .foreign_commits_of(&Revision::RemoteBranch(base.clone()), &checked, &others)
-                .await?;
-            if !foreign.is_empty() {
-                tracing::warn!(
-                    event = LogEvent::PublishForeignCommits.as_str(),
-                    team = %team,
-                    pr = %pr.number,
-                    from_items = foreign.from_items.len(),
-                    merges = foreign.merges.len(),
-                    "the approved branch carries foreign commits or a non-base merge: the base is not merged into it"
-                );
-                return Ok(BaseStep::Conflict {
-                    step: ConflictStep::AskHuman,
-                    head: tip,
-                });
-            }
-            let message = format!("Merge {base} into {} before the merge", pr.branch);
-            match git.merge_remote_no_ff(&base, &message).await? {
-                MergeOutcome::Conflicted => {
-                    git.merge_abort().await?;
-                    return Ok(BaseStep::Conflict {
-                        step: ConflictStep::MergeBase,
-                        head: tip,
-                    });
-                }
-                MergeOutcome::AlreadyUpToDate => {}
-                MergeOutcome::Merged { head } => {
-                    git.push_commit(&pr.branch, &head).await?;
-                    tracing::info!(
-                        event = LogEvent::MergeBaseUpdated.as_str(),
-                        team = %team,
-                        pr = %pr.number,
-                        base = %base,
-                        head = %head,
-                        "the current base was merged into the approved pull request and pushed: its gate runs now"
-                    );
-                    self.start_own_gate(&publisher.task, &head, false);
-                    return Ok(BaseStep::Wait);
-                }
-            }
-        }
-        if !needs_gate(base_contained, reviewed_here) {
-            return Ok(BaseStep::Ready);
-        }
-        self.gate_base_head(publisher, team, pr, tip, base).await
-    }
-
-    /// Reads the gate of the harness for `tip`, the head GitHub would merge: a pass lets the merge go ahead, a run that
-    /// did not pass goes to the human, and a gate not yet started is started and waited for.
-    async fn gate_base_head(
-        &mut self,
-        publisher: &Lead,
-        team: &TeamId,
-        pr: &PullRequest,
-        tip: CommitId,
-        base: BranchName,
-    ) -> Result<BaseStep, PublishError> {
         let own = self.own_gate_state(&publisher.task, &tip);
-        if own == Own::Running {
+        if holds_base && own == Own::Running {
             return Ok(BaseStep::Wait);
         }
         let record = self.parts.store.load_gate_record(&publisher.task).await?;
-        if record
-            .as_ref()
-            .is_some_and(|record| record.result.head == tip && record.counts_as_pass())
-        {
-            return Ok(BaseStep::Ready);
+        let gate = gate_at(record.as_ref(), &tip);
+        if holds_base && gate.is_none() && matches!(own, Own::Ran { .. }) {
+            // The gate of the harness ran on this head and left no pass the merge can rely on (a pass on a tree that was
+            // not clean, or no record): running it again would not change that, so the human decides.
+            return Ok(BaseStep::Conflict {
+                step: ConflictStep::AskHuman,
+                head: tip,
+            });
         }
-        match own {
-            Own::NotRun => {
+        let facts = BeforeMerge {
+            holds_base,
+            head: tip.clone(),
+            gate,
+            holder,
+            tree_clean: tracked_files_clean(&git).await?,
+            // A conflict is found by the merge itself, which is aborted at once: nothing is left of it between looks.
+            base_merge_conflicted: false,
+        };
+        match before_merge(&facts) {
+            MergeStep::WaitHolder => {
+                if self.watch.holder_waits.insert((team.clone(), pr.number)) {
+                    log_decision(
+                        "wait_holder",
+                        &format!("team={team}, pr={}, holder={holder:?}", pr.number),
+                        &"the holder is working or has changes in its tree: the base is merged when it is done",
+                    );
+                }
+                Ok(BaseStep::Wait)
+            }
+            MergeStep::Conflict => Ok(BaseStep::Conflict {
+                step: ConflictStep::MergeBase,
+                head: tip,
+            }),
+            MergeStep::UpdateBase => self.merge_base(team, publisher, (pr, items), &git, tip).await,
+            MergeStep::StartGate => {
                 self.start_own_gate(&publisher.task, &tip, false);
                 Ok(BaseStep::Wait)
             }
-            Own::Ran { .. } => {
-                tracing::warn!(
-                    event = LogEvent::MergeBaseGateFailed.as_str(),
-                    team = %team,
-                    pr = %pr.number,
-                    task = %publisher.task,
-                    head = %tip,
-                    "the gate did not pass on the approved pull request after its base merge: its items are sent back"
-                );
-                match record {
-                    // A gate that passed on a tree that was not clean is no failure to send back: the human decides.
-                    Some(record) if record.result.head == tip && record.result.outcome != GateOutcome::Passed => {
-                        Ok(BaseStep::GateFailed {
-                            base,
-                            gate: record.result,
-                        })
-                    }
-                    _ => Ok(BaseStep::Conflict {
-                        step: ConflictStep::AskHuman,
-                        head: tip,
-                    }),
-                }
+            MergeStep::GateFailed => match record {
+                Some(record) => Ok(BaseStep::GateFailed {
+                    base,
+                    gate: record.result,
+                }),
+                None => Ok(BaseStep::Conflict {
+                    step: ConflictStep::AskHuman,
+                    head: tip,
+                }),
+            },
+            MergeStep::Merge => {
+                // GitHub merges what it has on the branch: the gated head must be there, also when an earlier push of it
+                // failed. A push that origin refuses ends the look, and nothing is merged.
+                git.push_commit(&pr.branch, &tip).await?;
+                Ok(BaseStep::Ready { head: tip })
             }
-            Own::Running => Ok(BaseStep::Wait),
         }
     }
+
+    /// Merges the current base into the head `tip` of `pr`, pushes the merge and starts its gate; a base that does not
+    /// merge cleanly is aborted and left to the holder, and a branch that carries commits of another item is left to the
+    /// human.
+    ///
+    /// # Errors
+    /// [`PublishError`] when git cannot merge, abort or push.
+    async fn merge_base(
+        &mut self,
+        team: &TeamId,
+        publisher: &Lead,
+        (pr, items): (&PullRequest, &[ItemId]),
+        git: &Git,
+        tip: CommitId,
+    ) -> Result<BaseStep, PublishError> {
+        let base = self.base_branch(&publisher.repo)?;
+        // The base merge adds only commits that are on the base, so the commits that could be foreign are the item's own:
+        // they are checked before the merge, which leaves nothing to undo when one is found.
+        let others = self.other_item_branches(team, &publisher.repo, items, &pr.branch);
+        let checked = CheckedTip {
+            tip: tip.clone(),
+            published: None,
+        };
+        let foreign = git
+            .foreign_commits_of(&Revision::RemoteBranch(base.clone()), &checked, &others)
+            .await?;
+        if !foreign.is_empty() {
+            tracing::warn!(
+                event = LogEvent::PublishForeignCommits.as_str(),
+                team = %team,
+                pr = %pr.number,
+                from_items = foreign.from_items.len(),
+                merges = foreign.merges.len(),
+                "the approved branch carries foreign commits or a non-base merge: the base is not merged into it"
+            );
+            return Ok(BaseStep::Conflict {
+                step: ConflictStep::AskHuman,
+                head: tip,
+            });
+        }
+        let message = format!("Merge {base} into {} before merging #{}", pr.branch, pr.number);
+        match git.merge_remote_no_ff(&base, &message).await? {
+            MergeOutcome::Conflicted => {
+                git.merge_abort().await?;
+                Ok(BaseStep::Conflict {
+                    step: ConflictStep::MergeBase,
+                    head: tip,
+                })
+            }
+            MergeOutcome::AlreadyUpToDate => Ok(BaseStep::Wait),
+            MergeOutcome::Merged { head } => {
+                git.push_commit(&pr.branch, &head).await?;
+                tracing::info!(
+                    event = LogEvent::MergeBaseUpdated.as_str(),
+                    team = %team,
+                    pr = %pr.number,
+                    base = %base,
+                    old_head = %tip,
+                    head = %head,
+                    "the current base was merged into the approved pull request and pushed: its gate runs now"
+                );
+                self.start_own_gate(&publisher.task, &head, false);
+                Ok(BaseStep::Wait)
+            }
+        }
+    }
+}
+
+/// The result of the gate that ran on `tip`, as the decision of the next merge step may rely on it: a pass on a tree that
+/// was not clean says nothing about the commit, and a result of another commit does not count.
+fn gate_at(record: Option<&GateRecord>, tip: &CommitId) -> Option<GateResult> {
+    let record = record.filter(|record| &record.result.head == tip)?;
+    if record.result.outcome == GateOutcome::Passed && record.tree == GateTree::NotClean {
+        return None;
+    }
+    Some(record.result.clone())
+}
+
+/// Whether the worktree of `git` has no change to a tracked file: files that git does not track, which the agents' tools
+/// leave behind, do not stop a merge of the base and are not the holder's work in progress.
+///
+/// # Errors
+/// [`GitError`] when git cannot say.
+async fn tracked_files_clean(git: &Git) -> Result<bool, agent_runtime::git::GitError> {
+    Ok(match git.tree_state().await? {
+        TreeState::Clean => true,
+        TreeState::Dirty(entries) => entries
+            .iter()
+            .all(|entry| matches!(entry.index, '?' | '!') && matches!(entry.worktree, '?' | '!')),
+    })
 }
 
 /// What the approved branch of a pull request got after the head its reviewers approved, as git shows it.
@@ -380,6 +453,8 @@ struct AfterApproval {
     reviewed: CommitId,
     /// The commits on the first-parent line after `reviewed`, oldest first, with their parents.
     commits: Vec<BranchCommit>,
-    /// The second parents of `commits` that are ancestors of the base: the base merges the harness made.
+    /// The second parents of `commits` that are ancestors of the base: the merges of the base.
     base_parents: BTreeSet<CommitId>,
+    /// The merges among `commits` that hold what git makes of their parents and nothing else: the clean ones.
+    clean_merges: BTreeSet<CommitId>,
 }

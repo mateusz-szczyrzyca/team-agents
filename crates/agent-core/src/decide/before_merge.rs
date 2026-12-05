@@ -17,8 +17,8 @@ pub struct BeforeMerge {
     /// The head of the pull request branch: what the gate must have run on for the merge to be allowed.
     pub head: CommitId,
     /// The result of the gate that ran on [`head`](Self::head), when the daemon has one, or `None` when the branch was
-    /// never gated; a result recorded for another commit does not count either, so the gate runs again. The daemon
-    /// passes `None` for it; the decision ignores it too, so a stale result can never be merged.
+    /// never gated. A result recorded for another commit does not count either, so the gate runs again: a stale result
+    /// can never be merged.
     pub gate: Option<GateResult>,
     /// The status of the task that holds the pull request.
     pub holder: TaskStatus,
