@@ -1710,6 +1710,8 @@ the part of its model before the first `/`, for the other CLIs the CLI itself) t
 none is free the review waits for the first that is free or for the refused reviewer's return, and you are told once,
 with the provider and the time; a restart of the daemon does not tell it again. You are also told once when a refused
 reviewer is replaced. A reviewer that is quiet for another reason is replaced after `replace_after_minutes` as before.
+A queued or paused reviewer whose account is held beyond `[replacement] limit_wait_minutes` from now is also
+replaced at once by an investigator of another provider, even when its quota refusal named no reset.
 
 A merge GitHub refuses because the pull request conflicts with its base does not reach you at once: the lead of the round
 is sent to merge the base into its branch (at most `[merge] conflict_passes` times per round, default 3). Its change is
