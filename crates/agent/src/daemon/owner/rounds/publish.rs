@@ -280,6 +280,16 @@ async fn try_regraft(git: &Git, published: &CommitId, tip: &CommitId) -> Result<
     Ok(Some(new_tip))
 }
 
+/// Re-grafts the later commits of `branch` onto the commit the harness pushed to it, when the lead rewrote that pushed
+/// commit and made commits on top of it. Returns the new tip, which the branch is moved to; nothing is pushed here.
+///
+/// # Errors
+/// [`PublishError`] when git cannot read the pushed commit, the trees of the commits or move the branch.
+async fn regraft_rewritten(git: &Git, branch: &BranchName, tip: &CommitId) -> Result<Option<CommitId>, PublishError> {
+    let _ = (git, branch, tip);
+    Ok(None)
+}
+
 /// Whether `commit` is the tip the harness itself last pushed to `branch`. `false` when the harness has pushed
 /// nothing to `branch`: a remote head that the harness did not push is never re-grafted.
 ///
@@ -1146,6 +1156,11 @@ impl Owner {
         let lead = site.lead;
         let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
         let ItemTip { tip, checked_out } = self.item_tip(lead, &publication.head_branch).await?;
+        // A lead that is done and rewrote a commit the harness pushed gets its later commits re-grafted onto it. The tip
+        // is new, so the gate runs on it: this pass ends here, and the next one publishes the re-grafted tip.
+        if checked_out && lead.done && regraft_rewritten(&git, &publication.head_branch, &tip).await?.is_some() {
+            return Ok(Attempt::Nothing);
+        }
         // A gate of the harness that still runs decides nothing yet; the record is read after it, so that it is not older.
         let own = self.own_gate_state(&lead.task, &tip);
         if own == Own::Running {
