@@ -1,6 +1,7 @@
 //! The merge: reading an approved pull request, merging it in autopilot, telling the human what the team does not do by
 //! itself, and completing the items of a pull request that is merged.
 
+use super::base_update::BaseStep;
 use super::waiting::{WaitingStep, finished_member};
 use std::collections::BTreeMap;
 
@@ -237,6 +238,29 @@ impl Owner {
             let now = Timestamp::now(&self.parts.clock)?;
             if !self.due(team_id, &pr, now) {
                 continue;
+            }
+            if self.parts.state.team(team_id).is_some_and(|team| team.publication() == PublicationMode::PerItem) {
+                let base = match self.update_base(team_id, &publisher, &pr).await {
+                    Ok(step) => step,
+                    Err(error) => {
+                        tracing::warn!(
+                            event = LogEvent::GitCallFailed.as_str(),
+                            team = %team_id,
+                            pr = %pr.number,
+                            reason = %error_chain(&error),
+                            "the base of an approved pull request cannot be merged: it is looked at again in a while"
+                        );
+                        continue;
+                    }
+                };
+                match base {
+                    BaseStep::Ready => {}
+                    BaseStep::Wait => continue,
+                    BaseStep::Conflict { step, head } => {
+                        self.start_merge_conflict(team_id, &items, step, &head, now, look).await?;
+                        continue;
+                    }
+                }
             }
             let site = Site {
                 pulls,

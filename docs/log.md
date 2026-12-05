@@ -417,6 +417,8 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `investigation_undelivered` | `warn` | A refused answer or failure notice is retained for retry: `team`, `id`, `to_task`, `error`. Warned once per entry until restart; `dropped: true` means its requester ended and the notice was discarded. |
 | `merge_conflict_investigated` | `info` | The daemon files a conflict investigation after the lead passes are spent: `item`, `id`. |
 | `merge_queue_next` | `info` | The daemon selected the next pull request to merge from the queue, following oldest-approved-first ordering with lower PR number as tiebreaker. Fields: `repo` (repository name), `pr` (pull request number being merged), `waiting` (count of pull requests still waiting in queue). |
+| `merge_base_updated` | `info` | The daemon merged the current base into an approved per-item pull request and pushed the merge commit to its branch; the gate of the harness then runs on the new head before the merge. Fields: `team`, `pr`, `base` (the base branch), `head` (the merge commit). |
+| `merge_base_gate_failed` | `warn` | The gate of the harness did not pass on the head of an approved per-item pull request after its base merge: the human is asked. Fields: `task`, `head`. |
 | `investigation_kind_unknown` | `warn` | An unsupported request kind is failed without starting a task, once per request: `id`, `kind`. |
 | `investigation_requeued` | `info` | An unsuccessful attempt is requeued privately: `id`, `investigator`, `reason`. |
 | `investigation_failed` | `info` | A request ends unsuccessfully: `id`, `reason`. |

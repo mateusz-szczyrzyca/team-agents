@@ -1064,6 +1064,23 @@ impl Git {
     /// [`GitError::Failed`] when git refuses without a conflict (an unknown branch, a
     /// dirty tree that the merge would overwrite); [`GitError::Run`] and the errors of [`Git::rev_parse`].
     pub async fn merge_no_ff(&self, branch: &BranchName, message: &str) -> Result<MergeOutcome, GitError> {
+        self.merge_revision_no_ff(&Revision::Branch(branch.clone()), message).await
+    }
+
+    /// Merges the tip `branch` had on `origin` when it was last fetched, with a merge commit, like
+    /// [`Git::merge_no_ff`]: the base a pull request is brought up to is the one `origin` has, not the local branch.
+    ///
+    /// # Errors
+    /// The errors of [`Git::merge_no_ff`].
+    pub async fn merge_remote_no_ff(&self, branch: &BranchName, message: &str) -> Result<MergeOutcome, GitError> {
+        self.merge_revision_no_ff(&Revision::RemoteBranch(branch.clone()), message).await
+    }
+
+    /// Merges `source`, a revision of this repository, into what the checkout has out; see [`Git::merge_no_ff`].
+    ///
+    /// # Errors
+    /// The errors of [`Git::merge_no_ff`].
+    async fn merge_revision_no_ff(&self, source: &Revision, message: &str) -> Result<MergeOutcome, GitError> {
         if message.trim().is_empty() {
             return Err(GitError::EmptyMessage);
         }
@@ -1073,7 +1090,7 @@ impl Git {
             return Err(GitError::MergeInProgress);
         }
         let before = self.rev_parse(&Revision::Head).await?;
-        let target = Revision::Branch(branch.clone()).to_string();
+        let target = source.to_string();
         let captured = self
             .run(
                 GitOperation::Merge,

@@ -7,6 +7,7 @@
 //! in `secrets.toml` the autopilot is off: pull requests are not opened and the items stay where they are.
 
 mod asleep;
+mod base_update;
 mod checks;
 pub(super) mod cleanup;
 mod conflicts;
