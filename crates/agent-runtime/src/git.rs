@@ -1622,8 +1622,18 @@ impl Git {
     /// # Errors
     /// Returns [`GitError::Run`] or [`GitError::Failed`] when git cannot list the base history,
     /// or [`GitError::OutputTooLong`] when the history exceeds the capture limit.
-    pub async fn on_first_parent_line(&self, _base: &Revision, _commit: &CommitId) -> Result<bool, GitError> {
-        Ok(false)
+    pub async fn on_first_parent_line(&self, base: &Revision, commit: &CommitId) -> Result<bool, GitError> {
+        let operation = GitOperation::RevList;
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[arg("rev-list"), arg("--first-parent"), arg(&base.to_string())],
+            )
+            .await?;
+        Ok(whole(operation, &captured.stdout, self.limits)?
+            .split(|byte| *byte == b'\n')
+            .any(|line| line == commit.as_str().as_bytes()))
     }
 
     /// Compares the patches of `head` with `upstream`, in oldest-first commit order.
