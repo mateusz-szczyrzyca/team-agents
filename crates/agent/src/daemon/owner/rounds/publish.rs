@@ -306,31 +306,27 @@ async fn carry(
     // When the remote has diverged, the lead may have rewritten a pushed commit (same tree,
     // different message). Try to re-graft the later commits on top of the published head.
     if let (agent_core::decide::publish::RemoteState::Diverged, Some(carried_commit)) = (remote_state, carried) {
-        match try_regraft(&ready.git, carried_commit, &ready.tip).await? {
-            Some(new_tip) => {
-                // Re-grafting succeeded: adopt the new tip and move the branch.
-                let branch = branches.pr.unwrap_or_else(|| match round {
-                    agent_core::decide::publish::RoundPublication::Item => branches.task,
-                    agent_core::decide::publish::RoundPublication::Part
-                    | agent_core::decide::publish::RoundPublication::ConflictPass
-                    | agent_core::decide::publish::RoundPublication::FixPass => branches.part.unwrap_or(branches.task),
-                });
-                ready.git.adopt_pushed(branch, &new_tip).await?;
-                ready.git.branch_move_if_tree_clean(branch, &new_tip).await?;
-                return Ok(branch.clone());
-            }
-            None => {
-                // No matching tree on the first-parent line: the lead rewrote a pushed commit
-                // in a way that changed the tree (not just the message).
-                let branch = branches.pr.unwrap_or_else(|| match round {
-                    agent_core::decide::publish::RoundPublication::Item => branches.task,
-                    agent_core::decide::publish::RoundPublication::Part
-                    | agent_core::decide::publish::RoundPublication::ConflictPass
-                    | agent_core::decide::publish::RoundPublication::FixPass => branches.part.unwrap_or(branches.task),
-                });
-                return Err(PublishError::RewrittenBranchRefused { branch: branch.clone() });
-            }
+        if let Some(new_tip) = try_regraft(&ready.git, carried_commit, &ready.tip).await? {
+            // Re-grafting succeeded: adopt the new tip and move the branch.
+            let branch = branches.pr.unwrap_or_else(|| match round {
+                agent_core::decide::publish::RoundPublication::Item => branches.task,
+                agent_core::decide::publish::RoundPublication::Part
+                | agent_core::decide::publish::RoundPublication::ConflictPass
+                | agent_core::decide::publish::RoundPublication::FixPass => branches.part.unwrap_or(branches.task),
+            });
+            ready.git.adopt_pushed(branch, &new_tip).await?;
+            ready.git.branch_move_if_tree_clean(branch, &new_tip).await?;
+            return Ok(branch.clone());
         }
+        // No matching tree on the first-parent line: the lead rewrote a pushed commit
+        // in a way that changed the tree (not just the message).
+        let branch = branches.pr.unwrap_or_else(|| match round {
+            agent_core::decide::publish::RoundPublication::Item => branches.task,
+            agent_core::decide::publish::RoundPublication::Part
+            | agent_core::decide::publish::RoundPublication::ConflictPass
+            | agent_core::decide::publish::RoundPublication::FixPass => branches.part.unwrap_or(branches.task),
+        });
+        return Err(PublishError::RewrittenBranchRefused { branch: branch.clone() });
     }
     let decided = agent_core::decide::publish::publish_decision(round, branches, remote_state);
     match decided.action {
