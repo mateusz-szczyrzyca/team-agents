@@ -245,6 +245,9 @@ pub enum GitOperation {
     /// `git switch -c`, to start a new branch in a worktree.
     #[strum(serialize = "switch")]
     Switch,
+    /// `git merge-tree --write-tree`, to see what git makes of the parents of a merge.
+    #[strum(serialize = "merge-tree")]
+    MergeTree,
     /// `git merge-base --is-ancestor`.
     #[strum(serialize = "merge-base")]
     MergeBase,
@@ -770,8 +773,45 @@ impl Git {
     /// # Errors
     /// [`GitError::Failed`] when git cannot merge the trees of the parents for another reason than a conflict, or a
     /// revision names no commit; [`GitError::Run`]; [`GitError::Unexpected`].
-    pub async fn merge_is_clean(&self, _merge: &BranchCommit) -> Result<bool, GitError> {
-        Ok(true)
+    pub async fn merge_is_clean(&self, merge: &BranchCommit) -> Result<bool, GitError> {
+        let [first, second] = merge.parents.as_slice() else {
+            return Ok(false);
+        };
+        let operation = GitOperation::MergeTree;
+        let captured = self
+            .run(
+                operation,
+                Reach::Local,
+                &[
+                    arg("merge-tree"),
+                    arg("--write-tree"),
+                    arg(first.as_str()),
+                    arg(second.as_str()),
+                ],
+            )
+            .await?;
+        match captured.exit {
+            ExitReport::Exited { code: 0 } => {}
+            // Git answers 1 when the parents conflict: a merge of them cannot have been made without a resolution.
+            ExitReport::Exited { code: 1 } => return Ok(false),
+            ExitReport::Exited { .. } | ExitReport::Signaled { .. } => return Err(failed(operation, &captured)),
+        }
+        let printed = text(operation, &captured.stdout)?;
+        let Some(made) = printed.lines().next() else {
+            return Err(GitError::Unexpected {
+                operation,
+                output: printed,
+            });
+        };
+        let tree = format!("{}^{{tree}}", merge.commit);
+        let held = self
+            .run_ok(
+                GitOperation::RevParse,
+                Reach::Local,
+                &[arg("rev-parse"), arg("--verify"), arg(&tree)],
+            )
+            .await?;
+        Ok(text(GitOperation::RevParse, &held.stdout)?.trim() == made.trim())
     }
 
     /// The tip of `branch`, or `None` when there is no such branch.
