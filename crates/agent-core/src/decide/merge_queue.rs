@@ -19,5 +19,24 @@ pub fn merge_queue(approved: &[(RepoName, PrNumber, Timestamp)]) -> Vec<(RepoNam
     oldest.into_iter().map(|(repo, (_, pr))| (repo.clone(), pr)).collect()
 }
 
+/// An approved pull request waiting in a repository's queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueCandidate {
+    /// The pull request's number.
+    pub pr: PrNumber,
+    /// When the approving verdict came; `None` for a pull request whose state kept no verdict time, such as a fixing
+    /// item whose ledger discarded it.
+    pub approved_at: Option<Timestamp>,
+}
+
+/// Picks one pull request of `repo` from its `candidates`: the one approved first, ties by the lower number, as
+/// [`merge_queue`] does. When any candidate has no verdict time the state cannot say who was approved first, so the lower
+/// number alone decides for the repository.
+#[must_use]
+pub fn next_in_repository(candidates: &[QueueCandidate]) -> Option<PrNumber> {
+    let _ = candidates;
+    None
+}
+
 #[cfg(test)]
 mod tests;

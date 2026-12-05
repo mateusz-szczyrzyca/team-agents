@@ -43,3 +43,39 @@ fn merge_queue_picks_oldest_approval_in_each_repository_and_breaks_ties_by_numbe
     }
     assert_eq!(merge_queue(&[]), Vec::new());
 }
+
+fn candidate(number: u32, at: Option<&str>) -> QueueCandidate {
+    QueueCandidate {
+        pr: PrNumber::new(std::num::NonZeroU32::new(number).unwrap()),
+        approved_at: at.map(|text| text.parse().unwrap()),
+    }
+}
+
+#[test]
+fn the_candidate_approved_first_is_next_when_every_candidate_has_a_time() {
+    let candidates = [
+        candidate(1, Some("2026-12-05T02:00:00Z")),
+        candidate(2, Some("2026-12-05T01:00:00Z")),
+    ];
+
+    assert_eq!(next_in_repository(&candidates), Some(candidate(2, None).pr));
+}
+
+#[test]
+fn the_lower_number_is_next_when_a_candidate_has_no_verdict_time() {
+    let candidates = [candidate(2, Some("2026-12-05T01:00:00Z")), candidate(1, None)];
+
+    assert_eq!(next_in_repository(&candidates), Some(candidate(1, None).pr));
+}
+
+#[test]
+fn the_lower_number_is_next_even_when_the_one_without_a_time_has_the_higher_number() {
+    let candidates = [candidate(1, Some("2026-12-05T02:00:00Z")), candidate(2, None)];
+
+    assert_eq!(next_in_repository(&candidates), Some(candidate(1, None).pr));
+}
+
+#[test]
+fn nobody_is_next_in_a_repository_without_candidates() {
+    assert_eq!(next_in_repository(&[]), None);
+}
