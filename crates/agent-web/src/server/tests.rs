@@ -200,19 +200,27 @@ async fn the_server_ends_and_stops_the_sampler_when_the_shutdown_signal_comes() 
 
     let directory = tempfile::tempdir().unwrap();
     let root: AbsolutePath = directory.path().to_str().unwrap().parse().unwrap();
-    let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = probe.local_addr().unwrap();
-    drop(probe);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
     std::fs::write(
         directory.path().join("agents.toml"),
         format!("[web]\nlisten = \"{address}\"\n"),
     )
     .unwrap();
+    let home = Home::new(&root);
+    let settings = Settings::load(&home).await.unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
-        serve_until(&Home::new(&root), async move {
-            stopped.await.unwrap();
-        })
+        serve_listening(
+            &home,
+            settings,
+            listener,
+            async move {
+                stopped.await.unwrap();
+            },
+            SHUTDOWN_GRACE,
+            crate::answers::ANSWER_TIMEOUT,
+        )
         .await
     });
     let reached = wait_until_listening(address).await;
@@ -245,22 +253,26 @@ async fn the_server_ends_within_its_grace_when_a_client_does_not_read_its_respon
 
     let directory = tempfile::tempdir().unwrap();
     let root: AbsolutePath = directory.path().to_str().unwrap().parse().unwrap();
-    let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = probe.local_addr().unwrap();
-    drop(probe);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
     std::fs::write(
         directory.path().join("agents.toml"),
         format!("[web]\nlisten = \"{address}\"\n"),
     )
     .unwrap();
+    let home = Home::new(&root);
+    let settings = Settings::load(&home).await.unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
-        serve_until_within(
-            &Home::new(&root),
+        serve_listening(
+            &home,
+            settings,
+            listener,
             async move {
                 stopped.await.unwrap();
             },
             std::time::Duration::from_millis(200),
+            crate::answers::ANSWER_TIMEOUT,
         )
         .await
     });
@@ -582,22 +594,26 @@ async fn serve_with_allowed_logins_in_config_allows_post() {
 
     let directory = tempfile::tempdir().unwrap();
     let root: AbsolutePath = directory.path().to_str().unwrap().parse().unwrap();
-    let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = probe.local_addr().unwrap();
-    drop(probe);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
     std::fs::write(
         directory.path().join("agents.toml"),
         format!("[web]\nlisten = \"{address}\"\nallowed_logins = [\"alice@example.com\"]\n"),
     )
     .unwrap();
+    let home = Home::new(&root);
+    let settings = Settings::load(&home).await.unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
-        serve_until_within(
-            &Home::new(&root),
+        serve_listening(
+            &home,
+            settings,
+            listener,
             async move {
                 stopped.await.unwrap();
             },
             std::time::Duration::from_secs(5),
+            crate::answers::ANSWER_TIMEOUT,
         )
         .await
     });
@@ -677,39 +693,7 @@ struct ServedAuth {
 
 impl ServedAuth {
     async fn start(allowed: &[&str]) -> Self {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().to_str().unwrap().parse().unwrap();
-        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = probe.local_addr().unwrap();
-        drop(probe);
-        std::fs::write(
-            directory.path().join("agents.toml"),
-            format!("[web]\nlisten = \"{address}\"\nallowed_logins = {allowed:?}\n"),
-        )
-        .unwrap();
-        std::fs::write(
-            directory.path().join("state.json"),
-            agent_core::state::State::new().to_json().unwrap(),
-        )
-        .unwrap();
-        let (stop, stopped) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            serve_until_within(
-                &Home::new(&root),
-                async move {
-                    stopped.await.unwrap();
-                },
-                std::time::Duration::from_secs(5),
-            )
-            .await
-        });
-        assert!(wait_until_listening(address).await);
-        Self {
-            _directory: directory,
-            address,
-            stop,
-            task,
-        }
+        Self::start_answering_within(allowed, crate::answers::ANSWER_TIMEOUT).await
     }
 
     /// Starts the dashboard on a listener it keeps from the first bind, so that no other server can take its port, with
@@ -1419,13 +1403,14 @@ async fn answer_sends_256_answers_and_refuses_257_without_contacting_the_daemon(
     assert_eq!(answer.answers.as_slice().len(), 256);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn answer_to_a_daemon_that_never_replies_times_out_with_the_cli_fallback() {
-    let server = ServedAuth::start(&["alice@example.com"]).await;
+    let server =
+        ServedAuth::start_answering_within(&["alice@example.com"], std::time::Duration::from_millis(300)).await;
     answer_fixture(&server, ANSWER_SOURCE);
     // The daemon's socket takes the connection into its backlog and never answers it.
     let _silent = tokio::net::UnixListener::bind(answer_home(&server).join("agent.sock")).unwrap();
-    // The paused clock runs ahead to each deadline; the answer's own 30 s deadline must come before this one.
+    // The real clock runs; the answer's own short deadline of 300 ms must come before this one.
     let answered = tokio::time::timeout(
         std::time::Duration::from_secs(60),
         submit_answer(&server, &format!("/answer/{ANSWER_TASK}/1"), "q1=b"),
