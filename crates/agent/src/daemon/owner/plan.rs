@@ -662,7 +662,7 @@ impl Owner {
             (number, found.member.plan().map_or(0, PlanKeeping::sent_back))
         };
         let path = self.parts.store.home().questions_file(task, number);
-        if let Err(error) = self.put_plan_question(task, located, reason, count, &path).await {
+        if let Err(error) = self.put_plan_question(task, located, reason, count, number).await {
             // The human is not asked, and the run's end is the done it reported: losing the run would be worse.
             tracing::warn!(
                 event = LogEvent::QuestionsFileInvalid.as_str(),
@@ -677,14 +677,14 @@ impl Owner {
         Ok(PlanQuestion::Written)
     }
 
-    /// Renders the question about the plan of `task` and writes it to `path`.
+    /// Renders the question about the plan of `task` and writes it to `task`'s questions file `number`.
     async fn put_plan_question(
         &self,
         task: &TaskId,
         located: &Located,
         reason: &PlanReason,
         count: u32,
-        path: &Path,
+        number: NonZeroU32,
     ) -> Result<(), PlanQuestionError> {
         let told = correction(&self.parts.texts, reason)?;
         let values = Variables::new()
@@ -693,6 +693,7 @@ impl Owner {
             .with("count", count.to_string())?
             .with("reason", quote(&told))?;
         let text = self.parts.texts.render(HarnessPrompt::NoticePlanQuestion, &values)?;
+        let path = self.parts.store.home().questions_file(task, number);
         if let Some(directory) = path.parent() {
             tokio::fs::create_dir_all(directory)
                 .await
@@ -701,7 +702,8 @@ impl Owner {
                     source,
                 })?;
         }
-        replace_text_file(path, &text, QUESTIONS_MODE).await?;
+        super::question_files::set_aside_stray(self.parts.store.home(), task, number, &text).await?;
+        replace_text_file(&path, &text, QUESTIONS_MODE).await?;
         Ok(())
     }
 
@@ -1889,6 +1891,9 @@ enum PlanQuestionError {
         /// What the operating system said.
         source: std::io::Error,
     },
+    /// A stray questions file cannot be moved aside before writing the plan question.
+    #[error("the existing questions file cannot be set aside")]
+    SetAside(#[from] super::question_files::SetAsideError),
     /// The file cannot be written.
     #[error("the questions file cannot be written")]
     Write(#[from] ReplaceError),

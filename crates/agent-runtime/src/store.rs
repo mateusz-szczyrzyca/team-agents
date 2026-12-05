@@ -288,8 +288,9 @@ impl Home {
 
     /// The set-aside copy number `copy` of a stray questions file number `number` of `task`, in the task's directory.
     #[must_use]
-    pub fn questions_set_aside_file(&self, task: &TaskId, _number: NonZeroU32, _copy: NonZeroU32) -> PathBuf {
-        self.task_dir(task).join("stub")
+    pub fn questions_set_aside_file(&self, task: &TaskId, number: NonZeroU32, copy: NonZeroU32) -> PathBuf {
+        self.task_dir(task)
+            .join(format!("questions-{number}.set-aside-{copy}.md"))
     }
 
     /// The note of `task` for the questions number `number` that holds the time the checks wrote them, or the time their
