@@ -10,12 +10,12 @@
 //! before the review look at the commit again.
 
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, CommitGuard, RepoName};
 use agent_core::decide::commit_guard::{StepRefusal, StepVerdict, Verdict, judge_step};
-use agent_core::ids::BranchName;
+use agent_core::ids::{BranchName, InvalidId, RunId, TaskId};
 use agent_core::plan::{PLAN_FILE, PlanError, parse_plan};
 use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::state::CommitId;
@@ -25,6 +25,8 @@ use agent_runtime::git::{CommitIdentity, Git};
 use agent_runtime::harness_prompts::{HarnessPrompts, HarnessPromptsError};
 use agent_runtime::process::error_chain;
 use agent_runtime::settings::{Settings, SettingsError};
+use agent_runtime::store::Home;
+use tokio::io::AsyncWriteExt;
 
 use super::gate::worktree_in;
 use crate::environment::{Environment, EnvironmentError};
@@ -269,11 +271,134 @@ fn foreign_merge_text(
         .map_err(RefusalTextError::Render)
 }
 
+/// Why the refusal of a foreign merge could not be left in the run directory of the run that made it.
+#[derive(Debug, thiserror::Error)]
+enum RefusalNoteError {
+    /// The directory does not resolve to a run directory of this home's `task`: no such run, or no run of the task.
+    #[error("{path:?} is no run directory of {task}")]
+    NotRunDirectory {
+        /// The directory the hook named, as it was given.
+        path: PathBuf,
+        /// The task whose run directory it should be, as text.
+        task: String,
+    },
+    /// The directory or the run directory of the task cannot be read from the filesystem.
+    #[error("cannot read {path:?}")]
+    Resolve {
+        /// The directory that could not be read.
+        path: PathBuf,
+        /// The OS failure: kept as the cause, not repeated in the message.
+        source: io::Error,
+    },
+    /// The last part of the directory is not an ID of a run of this home.
+    #[error("{name:?} is no run ID of {task}")]
+    BadRun {
+        /// The name found where the run ID should be.
+        name: String,
+        /// The task whose run IDs it should be, as text.
+        task: String,
+        /// Why the name is no run ID: kept as the cause, not repeated in the message.
+        source: InvalidId,
+    },
+    /// The note file of the run could not be written.
+    #[error("cannot write {path:?}")]
+    Append {
+        /// The note file that could not be written.
+        path: PathBuf,
+        /// The OS failure: kept as the cause, not repeated in the message.
+        source: io::Error,
+    },
+}
+
+/// The run whose directory `given` is, when it is the run directory of a run of `task` in `home`. Both paths are
+/// resolved first, so the directory a hook's `$0` saw still matches a home reached through a symlink. The hook of a
+/// run is this agent's own process, but a directory the command is told travels where no hook sends it, so it only
+/// counts when it names this home's run of this task.
+///
+/// # Errors
+/// [`RefusalNoteError::NotRunDirectory`], [`RefusalNoteError::Resolve`] or [`RefusalNoteError::BadRun`] when it
+/// does not name one.
+async fn run_of(home: &Home, task: &TaskId, given: &Path) -> Result<RunId, RefusalNoteError> {
+    let not_run = |task: String| RefusalNoteError::NotRunDirectory {
+        path: given.to_path_buf(),
+        task,
+    };
+    let named = tokio::fs::canonicalize(given)
+        .await
+        .map_err(|source| RefusalNoteError::Resolve {
+            path: given.to_path_buf(),
+            source,
+        })?;
+    let Some(name) = named.file_name().and_then(|name| name.to_str()) else {
+        return Err(not_run(task.as_str().to_owned()));
+    };
+    let run = RunId::from_str(name).map_err(|source| RefusalNoteError::BadRun {
+        name: name.to_owned(),
+        task: task.as_str().to_owned(),
+        source,
+    })?;
+    let directory = home.run_dir(task, &run);
+    let own = tokio::fs::canonicalize(&directory)
+        .await
+        .map_err(|source| RefusalNoteError::Resolve {
+            path: directory,
+            source,
+        })?;
+    if own == named {
+        return Ok(run);
+    }
+    Err(not_run(task.as_str().to_owned()))
+}
+
+/// Leaves the refusal of a foreign merge in the run directory the hook of its run named: one appended line
+/// `<merged> <base>`, read back when the run's process ends for its `commit_refused_foreign_merge` event. Without
+/// a directory there is no run to note the refusal in — a direct call of the command, or the hook of a run started
+/// by an older daemon — and the refusal stands without a note: the checks before the review look at the push again.
+///
+/// # Errors
+/// [`RefusalNoteError`] when the directory names no run of `task`, or the line cannot be appended.
+async fn note_foreign_merge(
+    home: &Home,
+    task: &TaskId,
+    run_dir: Option<&Path>,
+    merged: &CommitId,
+    base: &BranchName,
+) -> Result<(), RefusalNoteError> {
+    let Some(run_dir) = run_dir else {
+        return Ok(());
+    };
+    let run = run_of(home, task, run_dir).await?;
+    let path = home.commit_refused_foreign_merge_file(task, &run);
+    let line = format!("{} {}\n", merged.as_str(), base.as_str());
+    let mut note = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .await
+        .map_err(|source| RefusalNoteError::Append {
+            path: path.clone(),
+            source,
+        })?;
+    note.write_all(line.as_bytes())
+        .await
+        .map_err(|source| RefusalNoteError::Append {
+            path: path.clone(),
+            source,
+        })?;
+    note.flush()
+        .await
+        .map_err(|source| RefusalNoteError::Append { path, source })
+}
+
 /// The text that tells why the commit may not be made, or nothing when it may.
-async fn judge(environment: &Environment, message_file: &Path) -> Result<Option<String>, Unjudged> {
+async fn judge(
+    environment: &Environment,
+    message_file: &Path,
+    run_dir: Option<&Path>,
+) -> Result<Option<String>, Unjudged> {
     let home = environment.home()?;
     let directory = environment.directory()?;
-    let Some((repository, _task)) = worktree_in(&home, directory).await else {
+    let Some((repository, task)) = worktree_in(&home, directory).await else {
         return Ok(None);
     };
     let settings = Settings::load(&home).await?;
@@ -329,8 +454,14 @@ async fn judge(environment: &Environment, message_file: &Path) -> Result<Option<
     }
     let texts = HarnessPrompts::load(&home.prompts_dir(), settings.config.language()).await?;
     let mut told = Vec::new();
-    if let Some(merged) = foreign {
-        told.push(foreign_merge_text(&texts, &merged, &repo.base_branch)?);
+    if let Some(merged) = foreign.as_ref() {
+        told.push(foreign_merge_text(&texts, merged, &repo.base_branch)?);
+        if let Err(error) = note_foreign_merge(&home, &task, run_dir, merged, &repo.base_branch).await {
+            // The refusal stands; only the run's log goes without it, so the agent is told in the same text.
+            told.push(format!(
+                "The refusal could not be left in the log of this run ({error})."
+            ));
+        }
     }
     if let Some(refusals) = frozen {
         told.push(refusal_text(&texts, &refusals)?);
@@ -342,16 +473,19 @@ async fn judge(environment: &Environment, message_file: &Path) -> Result<Option<
 }
 
 /// Asks whether the commit whose message is in `message_file` may be made, in the directory of `environment`.
+/// `run_dir` is the directory of the run whose `commit-msg` hook asks, where a refused merge leaves its note for the
+/// daemon's log at the run's end; `None` when there is none to note it in.
 ///
 /// # Errors
 /// [`GuardCommitError::Refused`] when it may not, after the reasons are written to `out`;
 /// [`GuardCommitError::Output`] when `out` refuses the text.
 pub(crate) async fn guard_commit(
     environment: &Environment,
+    run_dir: Option<&Path>,
     message_file: &Path,
     out: &mut impl Write,
 ) -> Result<(), GuardCommitError> {
-    match judge(environment, message_file).await {
+    match judge(environment, message_file, run_dir).await {
         Ok(None) => Ok(()),
         Ok(Some(text)) => {
             writeln!(out, "{text}").map_err(GuardCommitError::Output)?;
