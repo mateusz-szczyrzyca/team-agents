@@ -1554,6 +1554,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     super::shares_tests::record_share_events(&mut observed).await;
     crate::daemon::owner::outside_round::tests::record_run_outside_round(&mut observed).await;
     super::commit_guard_event_tests::record_commit_guard_events(&mut observed).await;
+    super::foreign_merge_event_tests::record_foreign_merge_refused(&mut observed).await;
     record_excluded_not_on_bus(&mut observed).await;
     super::self_answer_tests::record_questions_self_answered(&mut observed).await;
 

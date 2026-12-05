@@ -1109,6 +1109,10 @@ mod daemon_log_cause_tests;
 mod commit_guard_event_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/foreign_merge_events.rs"]
+mod foreign_merge_event_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/history_queries.rs"]
 mod history_queries_tests;
 
