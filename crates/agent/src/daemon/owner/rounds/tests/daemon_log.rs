@@ -1438,6 +1438,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_autopilot_round_events(&mut observed).await;
     super::findings_tests::record_findings_events(&mut observed).await;
     super::merged_on_github_tests::record_publish_skipped(&mut observed).await;
+    super::per_item_merge_up_to_date::record_per_item_merge_events(&mut observed).await;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.db");

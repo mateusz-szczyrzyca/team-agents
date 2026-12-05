@@ -1,14 +1,18 @@
 //! The harness updates and gates approved per-item PRs before merging them.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use agent_core::config::Secrets;
+use agent_core::history::MaxTextBytes;
+use agent_core::log::{LogEvent, LogLevel};
 use agent_core::state::{ItemPhase, MergeMode};
 use agent_runtime::agentbus::AgentBus;
 use agent_runtime::harness_prompts::HarnessPrompts;
-use agent_runtime::history::Writer;
+use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter, Writer};
 use agent_runtime::process::Supervisor;
 use agent_runtime::prompts::PromptLoader;
 use agent_runtime::questions_prompts::QuestionsPrompts;
@@ -18,6 +22,8 @@ use agent_runtime::team_prompts::TeamPrompts;
 use rand::{SeedableRng, rngs::StdRng};
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
+use tracing::instrument::WithSubscriber;
+use tracing_subscriber::layer::SubscriberExt;
 
 use super::rig::{ONE, PARALLEL, Rig, investigator, normal, open_store};
 use crate::daemon::owner::teams::Look;
@@ -273,4 +279,129 @@ async fn per_item_merge_up_to_date_merges_the_current_base_before_trying_github(
     );
     drop(stepped.owner);
     crate::daemon::history::close(stepped.writer).await;
+}
+
+/// Polls for the gate of the merged head to answer before the look that records its failure.
+const GATE_POLLS: usize = 500;
+
+/// Pause between two polls of the gate's answer.
+const GATE_POLL_PAUSE: Duration = Duration::from_millis(20);
+
+/// Records the events of the per-item merge look that production code writes: `merge_queue_next` and
+/// `merge_base_updated` when a base moved, and `merge_base_gate_failed` when the gate does not pass on the merged head.
+pub(in crate::daemon::owner) async fn record_per_item_merge_events(observed: &mut BTreeSet<LogEvent>) {
+    record_base_update(
+        "new-base.txt",
+        &[LogEvent::MergeQueueNext, LogEvent::MergeBaseUpdated],
+        observed,
+    )
+    .await;
+    record_base_update(
+        "gate-fails",
+        &[LogEvent::MergeBaseUpdated, LogEvent::MergeBaseGateFailed],
+        observed,
+    )
+    .await;
+}
+
+/// Advances main by `file`, runs the look under a history layer and checks that each of `expected` was logged.
+/// A `gate-fails` file makes the harness gate (`test ! -e gate-fails`) fail on the merged head.
+async fn record_base_update(file: &str, expected: &[LogEvent], observed: &mut BTreeSet<LogEvent>) {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (gates, jobs) = crate::daemon::gate::GateQueue::new();
+    let mut owner = owner.with_gate(gates);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    // The gate service the daemon runs: without it the look cannot start the gate of the merged head.
+    let (gate_events, _gate_kept) = tokio::sync::broadcast::channel(64);
+    let shutdown = CancellationToken::new();
+    let gate_parts = crate::daemon::gate::GateParts {
+        store: Arc::clone(&owner.parts.store),
+        clock: owner.parts.clock.clone(),
+        events: gate_events,
+        agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
+        agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
+        stop_grace: Duration::from_secs(5),
+    };
+    let build = *owner.parts.settings.config.build();
+    let service = tokio::spawn(crate::daemon::gate::run_configured(
+        jobs,
+        gate_parts,
+        started.history.clone(),
+        build,
+        shutdown.clone(),
+    ));
+    let layer = HistoryLayer::new(
+        LogLevel::Info,
+        owner.parts.clock.clone(),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    Box::pin(async {
+        owner.refresh_merge_queue();
+        let team = &teams[0];
+        let number = *owner.watch.merge_queue.values().next().unwrap();
+        let pr = owner
+            .approved_pull_requests(team)
+            .into_iter()
+            .find(|(pr, _)| pr.number == number)
+            .unwrap()
+            .0;
+        let publisher = owner.pr_publisher(team, &pr).unwrap().unwrap();
+        let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+
+        std::fs::write(rig.repo.join(file), "base advanced\n").unwrap();
+        super::rig::git(&rig.repo, &["add", file]);
+        super::rig::git(&rig.repo, &["commit", "-m", "Advance main after approval"]);
+        super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+
+        merge_look(&mut owner, &teams).await.unwrap();
+        if file == "gate-fails" {
+            // The gate of the merged head runs in the background: its answer is read by the next look.
+            let head = super::rig::git(&tree, &["rev-parse", "HEAD"]).parse().unwrap();
+            for _ in 0..GATE_POLLS {
+                if matches!(
+                    owner.own_gate_state(&publisher.task, &head),
+                    crate::daemon::owner::rounds::publish::Own::Ran { .. }
+                ) {
+                    break;
+                }
+                tokio::time::sleep(GATE_POLL_PAUSE).await;
+            }
+            // The fixed test clock has not moved: the look after the poll interval is the next one for the pull request.
+            owner.watch.polled.clear();
+            merge_look(&mut owner, &teams).await.unwrap();
+        }
+    })
+    .with_subscriber(dispatch)
+    .await;
+
+    shutdown.cancel();
+    service.await.unwrap();
+    started.writer.close().unwrap();
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    for event in expected {
+        assert!(
+            logs.iter().any(|entry| entry.event() == *event),
+            "missing {event} in {logs:?}"
+        );
+        observed.insert(*event);
+    }
+    drop(owner);
+    crate::daemon::history::close(writer).await;
 }
