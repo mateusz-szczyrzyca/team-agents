@@ -313,6 +313,11 @@ pub(crate) fn render_started(home: &Home, team: &Team) -> String {
     lines.concat()
 }
 
+/// What started, as it was formed: without the rounds a member opened after the team started.
+pub(crate) fn render_started_as_formed(_home: &Home, _team: &Team) -> String {
+    String::new()
+}
+
 /// A line for each agent of a team that has just started that is in another open team too: its messages there are not
 /// for its session here, `agent say` to it names the task, and when its tier has a run limit its task here waits while
 /// its run there goes on (or goes to another agent when `[replacement] agents` and `busy_after` allow a hand-over).
