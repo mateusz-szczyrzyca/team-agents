@@ -1851,13 +1851,7 @@ async fn a_lead_that_resolves_a_conflict_after_the_human_is_asked_merges_without
     // The human does not answer. The lead runs again (merge-base), merges main and ends DONE.
     // The harness must detect that the conflict was resolved and try the merge again.
     rig.github.answer_merges(MergeAnswer::Allow);
-    std::fs::write(rig.repo.join("base-file.txt"), "moved again\n").unwrap();
-    git(&rig.repo, &["add", "base-file.txt"]);
-    git(&rig.repo, &["commit", "-q", "-m", "Move the base again"]);
-    {
-        let origin = rig.origin.to_str().unwrap();
-        git(&rig.repo, &["push", "-q", origin, "HEAD:refs/heads/main"]);
-    }
+    move_base_again(&rig);
     std::fs::write(rig.worktree(&task).join(".fake-base-ready"), "").unwrap();
 
     let state = rig
@@ -1881,8 +1875,8 @@ async fn a_lead_that_resolves_a_conflict_after_the_human_is_asked_merges_without
 #[tokio::test]
 async fn a_lead_at_the_approved_head_does_not_loop_between_asking_and_recovering() {
     use agent_core::state::MergeConflict;
+    use agent_core::status::TaskStatus;
     use std::io::Write as _;
-    use std::time::Duration;
 
     let mut rig = Rig::new(
         &[
@@ -1922,38 +1916,25 @@ async fn a_lead_at_the_approved_head_does_not_loop_between_asking_and_recovering
     })
     .await;
 
-    // The daemon auto-runs the lead with its next action (clean-done:no change), which
-    // leaves the branch unchanged: the tip stays at the approved head. The harness must
-    // NOT try to recover the conflict pass — the tip equals the approved head, so there is
-    // no new resolution to push. Without this guard the item loops between asking and
-    // recovering.
-    let runs_before = rig
-        .state()
-        .find_task(&task)
-        .map_or(0, |found| found.member.runs().len());
-    rig.wait_for("lead has an extra run after clean-done", || {
-        rig.state()
-            .find_task(&task)
-            .is_some_and(|found| found.member.runs().len() > runs_before)
+    // The daemon runs the lead again with its next action (clean-done:no change), which leaves the branch unchanged:
+    // the tip stays at the approved head, so there is no new resolution to push. Without the guard the item would go
+    // round between asking and recovering. The test waits until that run is over and the daemon has looked at the pull
+    // request a few more times, each look one read of it.
+    rig.state_where("the lead's run after the question to be over", |state| {
+        state.find_task(&task).is_some_and(|found| {
+            found.member.runs().len() >= 3
+                && found.member.status() == TaskStatus::Waiting
+                && found.member.current_run().is_none()
+        })
     })
     .await;
-
-    // A few more looks: the guard must prevent further runs — the lead is not started
-    // again in a loop.
-    let runs_after = rig
-        .state()
-        .find_task(&task)
-        .map_or(0, |found| found.member.runs().len());
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let runs_after_sleep = rig
-        .state()
-        .find_task(&task)
-        .map_or(0, |found| found.member.runs().len());
-    assert_eq!(runs_after_sleep, runs_after, "the lead is not started again in a loop");
-
+    looks(&rig, SETTLED_LOOKS).await;
     let state = rig.state();
     rig.stop().await.unwrap();
 
+    let lead = state.find_task(&task).unwrap().member;
+    assert_eq!(lead.runs().len(), 3, "the lead is not started again");
+    assert_eq!(lead.status(), TaskStatus::Waiting, "the lead is not sent again");
     // Still asking the human: the lead did not produce a new tip.
     assert!(matches!(
         state.teams()[0].item("1.1".parse().unwrap()).unwrap().merge_conflict(),
@@ -1964,4 +1945,17 @@ async fn a_lead_at_the_approved_head_does_not_loop_between_asking_and_recovering
         2,
         "two refusals, no recovery merge"
     );
+}
+
+/// How many further looks of the daemon at the pull request a test waits for before it reads that nothing more happened.
+const SETTLED_LOOKS: usize = 3;
+
+/// Waits until the daemon has read the pull request `looks` more times: one read for each look at it.
+async fn looks(rig: &Rig, looks: usize) {
+    let pull_path = format!("/repos/{SLUG}/pulls/1");
+    let before = rig.github.calls("GET", &pull_path).len();
+    rig.wait_for("further looks at the pull request", || {
+        rig.github.calls("GET", &pull_path).len() >= before + looks
+    })
+    .await;
 }
