@@ -772,6 +772,11 @@ case $action in
     result "${action#target-done:}"'\nSTATUS: DONE'
     ;;
   sleep) result 'Nothing to do now.\nSTATUS: SLEEPING' ;;
+  plan-sleep:*)
+    mkdir -p .agent
+    cp "$home/fake-plans/${action#plan-sleep:}.md" .agent/plan.md
+    result 'Nothing to do now.\nSTATUS: SLEEPING'
+    ;;
   env-sleep:*)
     IFS=+ read -ra variables <<< "${action#env-sleep:}"
     : > "$home/env-seen-$name.txt"
