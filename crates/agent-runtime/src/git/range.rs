@@ -110,6 +110,34 @@ impl Foreign {
     }
 }
 
+/// How far another item has come: whether its branch is already published in a pull request of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OtherStage {
+    /// The item is still worked on: no pull request carries its branch yet.
+    InWork,
+    /// The item's branch is published in its own pull request.
+    Published,
+}
+
+/// Another item's branch that a branch is checked against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherItem {
+    /// The other item's branch.
+    pub branch: BranchName,
+    /// Whether that branch is published already.
+    pub stage: OtherStage,
+}
+
+/// The branch whose commits are checked: its tip, and the head its own pull request already carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedTip {
+    /// The tip that is about to be published.
+    pub tip: CommitId,
+    /// The head the branch's own pull request carries, `None` before the pull request is opened: its commits were
+    /// checked when they were published and are this item's own.
+    pub published: Option<CommitId>,
+}
+
 /// A commit with its whole message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitMessage {
@@ -120,6 +148,20 @@ pub struct CommitMessage {
 }
 
 impl Git {
+    /// The commits of `checked` that belong to another item, and its merges of anything but `base`.
+    ///
+    /// # Errors
+    /// As [`Git::foreign_commits`].
+    pub async fn foreign_commits_of(
+        &self,
+        base: &Revision,
+        checked: &CheckedTip,
+        others: &[OtherItem],
+    ) -> Result<Foreign, GitError> {
+        let branches: Vec<BranchName> = others.iter().map(|other| other.branch.clone()).collect();
+        self.foreign_commits(base, checked.tip.clone(), &branches).await
+    }
+
     /// Commits in `base..tip` that also belong to `base..other` for one of `others`, and merge commits in `base..tip`
     /// with a parent other than the first that is not an ancestor of `base`.
     ///

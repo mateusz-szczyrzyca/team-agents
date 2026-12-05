@@ -275,4 +275,138 @@ mod git_foreign_commits {
 
         assert!(matches!(err, GitError::TooManyCommits { limit: 500 }), "{err:?}");
     }
+
+    use agent_runtime::git::{CheckedTip, OtherItem, OtherStage};
+
+    /// The item `name` as another item of the given `stage`.
+    fn other(name: &str, stage: OtherStage) -> OtherItem {
+        OtherItem {
+            branch: branch(name),
+            stage,
+        }
+    }
+
+    // Finding 1 of PR #598: the item another item was built on keeps its own commits.
+    #[tokio::test]
+    async fn the_branch_another_item_was_built_on_reports_none_of_its_own_commits() {
+        let (_tmp, _origin, repo) = repository_with_origin();
+        raw(&repo, &["switch", "-q", "-c", "item-y"]);
+        write(&repo, "y.txt", b"y\n");
+        let y_tip = commit_all(&repo, "Y work");
+        raw(&repo, &["switch", "-q", "-c", "item-x", "item-y"]);
+        write(&repo, "x.txt", b"x\n");
+        commit_all(&repo, "X on top of Y");
+
+        let foreign = handle(&repo)
+            .foreign_commits(&Revision::RemoteBranch(branch("main")), y_tip, &[branch("item-x")])
+            .await
+            .unwrap();
+
+        assert_eq!(foreign, Foreign::default());
+    }
+
+    // Finding 7 of PR #598: a commit another item brought in through a merge of its own is foreign to a branch built
+    // directly on it, which has no merge of its own.
+    #[tokio::test]
+    async fn a_commit_another_item_merged_in_is_foreign_to_a_branch_built_on_it_without_a_merge() {
+        let (_tmp, _origin, repo) = repository_with_origin();
+        raw(&repo, &["switch", "-q", "-c", "side"]);
+        write(&repo, "side.txt", b"side\n");
+        let side = commit_all(&repo, "Side work");
+        raw(&repo, &["switch", "-q", "-c", "item-y", "origin/main"]);
+        write(&repo, "y.txt", b"y\n");
+        commit_all(&repo, "Y work");
+        raw(&repo, &["merge", "-q", "--no-ff", "--no-edit", "side"]);
+        raw(&repo, &["switch", "-q", "-c", "item-x", "side"]);
+        write(&repo, "x.txt", b"x\n");
+        let x_tip = commit_all(&repo, "X on side");
+
+        let foreign = handle(&repo)
+            .foreign_commits(&Revision::RemoteBranch(branch("main")), x_tip, &[branch("item-y")])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            foreign,
+            Foreign {
+                from_items: vec![ForeignCommit {
+                    commit: side,
+                    branch: branch("item-y"),
+                    subject: "Side work".to_owned(),
+                }],
+                merges: Vec::new(),
+            }
+        );
+    }
+
+    // Finding 1 of PR #598: of two items at one commit, the first to be published keeps it; the other is refused.
+    #[tokio::test]
+    async fn a_tip_shared_with_another_item_is_foreign_only_once_that_item_is_published() {
+        let (_tmp, _origin, repo) = repository_with_origin();
+        raw(&repo, &["switch", "-q", "-c", "item-y"]);
+        write(&repo, "same.txt", b"same\n");
+        let same = commit_all(&repo, "Same work");
+        raw(&repo, &["branch", "item-x", "item-y"]);
+        let checked = CheckedTip {
+            tip: same.clone(),
+            published: None,
+        };
+        let cases = [
+            (OtherStage::InWork, Foreign::default()),
+            (
+                OtherStage::Published,
+                Foreign {
+                    from_items: vec![ForeignCommit {
+                        commit: same.clone(),
+                        branch: branch("item-y"),
+                        subject: "Same work".to_owned(),
+                    }],
+                    merges: Vec::new(),
+                },
+            ),
+        ];
+
+        for (stage, expected) in cases {
+            let foreign = handle(&repo)
+                .foreign_commits_of(
+                    &Revision::RemoteBranch(branch("main")),
+                    &checked,
+                    &[other("item-y", stage)],
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(foreign, expected, "{stage:?}");
+        }
+    }
+
+    // Finding 1 of PR #598: the commits a pull request already carries are its own, also when another item was built
+    // on them and the branch has moved on since.
+    #[tokio::test]
+    async fn commits_already_published_in_the_own_pull_request_are_not_foreign() {
+        let (_tmp, _origin, repo) = repository_with_origin();
+        raw(&repo, &["switch", "-q", "-c", "item-y"]);
+        write(&repo, "y1.txt", b"1\n");
+        let published = commit_all(&repo, "Y work");
+        raw(&repo, &["switch", "-q", "-c", "item-x", "item-y"]);
+        write(&repo, "x.txt", b"x\n");
+        commit_all(&repo, "X on top of Y");
+        raw(&repo, &["switch", "-q", "item-y"]);
+        write(&repo, "y2.txt", b"2\n");
+        let tip = commit_all(&repo, "Y fix");
+
+        let foreign = handle(&repo)
+            .foreign_commits_of(
+                &Revision::RemoteBranch(branch("main")),
+                &CheckedTip {
+                    tip,
+                    published: Some(published),
+                },
+                &[other("item-x", OtherStage::InWork)],
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(foreign, Foreign::default());
+    }
 }
