@@ -1,13 +1,13 @@
 //! Brings an approved per-item pull request up to the current base, and gates the result, before GitHub merges it.
 
-use agent_core::ids::{ItemId, TeamId};
+use agent_core::ids::{BranchName, ItemId, TeamId};
 use agent_core::log::LogEvent;
-use agent_core::state::{CommitId, PullRequest, Timestamp};
+use agent_core::state::{CommitId, GateResult, PullRequest, Timestamp};
 use agent_runtime::git::{MergeOutcome, Revision};
 use agent_runtime::process::error_chain;
 
 use super::conflicts::ConflictStep;
-use super::publish::{ItemTip, Own};
+use super::publish::{GATE_SEND_BACKS, ItemTip, Own};
 use super::{Lead, PublishError};
 use crate::daemon::owner::teams::Look;
 use crate::daemon::owner::{Owner, OwnerError};
@@ -18,13 +18,21 @@ pub(super) enum BaseStep {
     Ready,
     /// The harness merged the base and pushed it, or its gate runs: the next look decides.
     Wait,
-    /// The base does not merge cleanly (`MergeBase`), or the gate did not pass (`AskHuman`): the item goes to the
-    /// conflict flow for `head`.
+    /// The base does not merge cleanly (`MergeBase`), or the gate did not pass and cannot be sent back (`AskHuman`):
+    /// the item goes to the conflict flow for `head`.
     Conflict {
         /// What the daemon starts on the items of the pull request.
         step: ConflictStep,
         /// The head the decision was taken for.
         head: CommitId,
+    },
+    /// The gate of the merged head did not pass: the items go back to their holder as a base-gate fix, unless the lead
+    /// has used up its send-backs.
+    GateFailed {
+        /// The base the head was merged with: it is the base of the fix pass.
+        base: BranchName,
+        /// The gate that did not pass on the head, kept as the cause of the fix pass.
+        gate: GateResult,
     },
 }
 
@@ -71,7 +79,52 @@ impl Owner {
                 self.start_merge_conflict(team, items, step, &head, now, look).await?;
                 Ok(false)
             }
+            BaseStep::GateFailed { base, gate } => {
+                self.send_back_base_gate(team, publisher, items, (&base, gate), now, look)
+                    .await?;
+                Ok(false)
+            }
         }
+    }
+
+    /// Sends the items of an approved pull request back to their holder as a base-gate fix, which keeps the failed gate
+    /// as its cause. Once the lead has used up its [`GATE_SEND_BACKS`], the human is asked instead.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when an item is no longer approved, or the conflict flow cannot be started.
+    async fn send_back_base_gate(
+        &mut self,
+        team: &TeamId,
+        publisher: &Lead,
+        items: &[ItemId],
+        (base, gate): (&BranchName, GateResult),
+        now: Timestamp,
+        look: &mut Look,
+    ) -> Result<(), OwnerError> {
+        if self.parts.state.escalations().sent_back(&publisher.task) >= GATE_SEND_BACKS {
+            let head = gate.head.clone();
+            return self
+                .start_merge_conflict(team, items, ConflictStep::AskHuman, &head, now, look)
+                .await;
+        }
+        for id in items {
+            let mut team_mut = self
+                .parts
+                .state
+                .team_mut(team)
+                .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
+            let mut item = team_mut.item_mut(*id).ok_or_else(|| OwnerError::LostItem {
+                team: team.clone(),
+                item: *id,
+            })?;
+            item.start_base_gate_fix(publisher.agent.clone(), base.clone(), gate.clone(), now)?;
+        }
+        self.parts
+            .state
+            .escalations_mut()
+            .count_send_back(publisher.task.clone());
+        self.save().await?;
+        Ok(())
     }
 
     /// Merges the current base into the approved head of `pr` when the base moved, pushes it, and reports whether the
@@ -133,7 +186,7 @@ impl Owner {
         if !needs_gate(base_contained, reviewed_here) {
             return Ok(BaseStep::Ready);
         }
-        self.gate_base_head(publisher, team, pr, tip).await
+        self.gate_base_head(publisher, team, pr, tip, base).await
     }
 
     /// Reads the gate of the harness for `tip`, the head GitHub would merge: a pass lets the merge go ahead, a run that
@@ -144,6 +197,7 @@ impl Owner {
         team: &TeamId,
         pr: &PullRequest,
         tip: CommitId,
+        base: BranchName,
     ) -> Result<BaseStep, PublishError> {
         let own = self.own_gate_state(&publisher.task, &tip);
         if own == Own::Running {
@@ -168,12 +222,18 @@ impl Owner {
                     pr = %pr.number,
                     task = %publisher.task,
                     head = %tip,
-                    "the gate did not pass on the approved pull request after its base merge: the human is asked"
+                    "the gate did not pass on the approved pull request after its base merge: its items are sent back"
                 );
-                Ok(BaseStep::Conflict {
-                    step: ConflictStep::AskHuman,
-                    head: tip,
-                })
+                match record {
+                    Some(record) if record.result.head == tip => Ok(BaseStep::GateFailed {
+                        base,
+                        gate: record.result,
+                    }),
+                    _ => Ok(BaseStep::Conflict {
+                        step: ConflictStep::AskHuman,
+                        head: tip,
+                    }),
+                }
             }
             Own::Running => Ok(BaseStep::Wait),
         }

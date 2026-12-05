@@ -298,6 +298,9 @@ pub(crate) enum OwnerError {
     /// The renewal of a task that the ladder starts in a new session cannot be recorded.
     #[error("the ladder's new session cannot be recorded")]
     Renewal(#[from] agent_core::state::RenewTaskError),
+    /// The base-gate fix of an approved item cannot be recorded: the item is no longer approved, or its pass has no number.
+    #[error("the base-gate fix of an approved item cannot be recorded")]
+    BaseGateFix(#[from] agent_core::state::StartBaseGateFixError),
     /// The end of the pause of an account cannot be computed.
     #[error("the pause of an account cannot be computed")]
     AccountPause(#[from] agent_core::decide::outcome::ClassifyError),
