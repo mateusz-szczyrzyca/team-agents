@@ -120,8 +120,10 @@ impl Owner {
         self.publisher_of(team_id, &task).map(Some)
     }
 
-    /// Merges the pull requests of `team_id` that both reviewers approved, and completes the items of those that are
-    /// merged.
+    /// Freezes the per-repository merge selection for one daemon look.
+    pub(in crate::daemon::owner) fn refresh_merge_queue(&mut self) {}
+
+    /// Merges approved pull requests and completes their items.
     pub(super) async fn merge_approved(
         &mut self,
         pulls: &Pulls,

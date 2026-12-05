@@ -525,6 +525,7 @@ impl Owner {
         self.deliver_due_reminders().await;
         self.tell_human_messages().await?;
         self.drop_closed_waits();
+        self.refresh_merge_queue();
         let looks = std::mem::take(&mut self.looks);
         let mut looks = looks.into_iter();
         while let Some(team) = looks.next() {

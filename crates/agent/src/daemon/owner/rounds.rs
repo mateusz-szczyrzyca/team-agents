@@ -1360,3 +1360,7 @@ mod publication_state_tests;
 #[cfg(test)]
 #[path = "rounds/tests/carried_work.rs"]
 mod carried_work_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/per_item_merge_queue.rs"]
+mod per_item_merge_queue;
