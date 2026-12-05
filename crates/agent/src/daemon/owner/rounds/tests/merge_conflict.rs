@@ -1802,3 +1802,166 @@ async fn a_lead_whose_tip_does_not_contain_the_approved_head_is_asked() {
         "a branch that lacks the approved head is never pushed"
     );
 }
+
+#[tokio::test]
+async fn a_lead_that_resolves_a_conflict_after_the_human_is_asked_merges_without_waiting_for_an_answer() {
+    use agent_core::state::MergeConflict;
+    use std::io::Write as _;
+
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,merge-base"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        false,
+    )
+    .await;
+    {
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(rig.home.config_file())
+            .unwrap();
+        writeln!(config, "[merge]\nconflict_passes = 1\ninvestigator_pass = false").unwrap();
+    }
+    rig.github.answer_merges(MergeAnswer::Refuse(405));
+    rig.start().await;
+
+    // First run: the lead works, the merge is refused, the lead merges the base. Because
+    // the base moved while the lead was merging, the merge is refused again. With one
+    // allowed conflict pass, the pass budget is spent and the item asks the human.
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks[0].clone();
+    rig.state_where("the lead is sent to merge the base", in_conflict_pass)
+        .await;
+
+    move_base(&rig);
+    std::fs::write(rig.worktree(&task).join(".fake-base-ready"), "").unwrap();
+
+    // The conflict pass budget is spent: the item asks the human. The lead is now Queued
+    // and will run again with its next action (merge-base), waiting for .fake-base-ready.
+    rig.wait_for("AskingHuman state", || {
+        rig.state().teams()[0]
+            .item("1.1".parse().unwrap())
+            .is_some_and(|item| matches!(item.merge_conflict(), Some(MergeConflict::AskingHuman { .. })))
+    })
+    .await;
+
+    // The human does not answer. The lead runs again (merge-base), merges main and ends DONE.
+    // The harness must detect that the conflict was resolved and try the merge again.
+    rig.github.answer_merges(MergeAnswer::Allow);
+    std::fs::write(rig.repo.join("base-file.txt"), "moved again\n").unwrap();
+    git(&rig.repo, &["add", "base-file.txt"]);
+    git(&rig.repo, &["commit", "-q", "-m", "Move the base again"]);
+    {
+        let origin = rig.origin.to_str().unwrap();
+        git(&rig.repo, &["push", "-q", origin, "HEAD:refs/heads/main"]);
+    }
+    std::fs::write(rig.worktree(&task).join(".fake-base-ready"), "").unwrap();
+
+    let state = rig
+        .item_where("1.1", "done", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    rig.stop().await.unwrap();
+
+    assert!(matches!(
+        state.teams()[0].item("1.1".parse().unwrap()).unwrap().phase(),
+        ItemPhase::Done {
+            completion: agent_core::state::Completion::Merged { pr, .. },
+        } if pr.number == agent_core::state::PrNumber::new(std::num::NonZeroU32::MIN)
+    ));
+    assert_eq!(
+        rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len(),
+        3,
+        "the first refusal, the second refusal, and the merge tried again after the lead resolved it"
+    );
+}
+
+#[tokio::test]
+async fn a_lead_at_the_approved_head_does_not_loop_between_asking_and_recovering() {
+    use agent_core::state::MergeConflict;
+    use std::io::Write as _;
+    use std::time::Duration;
+
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,merge-base,clean-done:no change"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        false,
+    )
+    .await;
+    {
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(rig.home.config_file())
+            .unwrap();
+        writeln!(config, "[merge]\nconflict_passes = 1\ninvestigator_pass = false").unwrap();
+    }
+    rig.github.answer_merges(MergeAnswer::Refuse(405));
+    rig.start().await;
+
+    // First run: lead works, merge refused, lead merges base, merge refused again.
+    // The conflict pass budget is spent and the item asks the human.
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks[0].clone();
+    rig.state_where("the lead is sent to merge the base", in_conflict_pass)
+        .await;
+
+    move_base(&rig);
+    std::fs::write(rig.worktree(&task).join(".fake-base-ready"), "").unwrap();
+
+    // The conflict pass budget is spent: the item asks the human.
+    rig.wait_for("AskingHuman state", || {
+        rig.state().teams()[0]
+            .item("1.1".parse().unwrap())
+            .is_some_and(|item| matches!(item.merge_conflict(), Some(MergeConflict::AskingHuman { .. })))
+    })
+    .await;
+
+    // The daemon auto-runs the lead with its next action (clean-done:no change), which
+    // leaves the branch unchanged: the tip stays at the approved head. The harness must
+    // NOT try to recover the conflict pass — the tip equals the approved head, so there is
+    // no new resolution to push. Without this guard the item loops between asking and
+    // recovering.
+    let runs_before = rig
+        .state()
+        .find_task(&task)
+        .map_or(0, |found| found.member.runs().len());
+    rig.wait_for("lead has an extra run after clean-done", || {
+        rig.state()
+            .find_task(&task)
+            .is_some_and(|found| found.member.runs().len() > runs_before)
+    })
+    .await;
+
+    // A few more looks: the guard must prevent further runs — the lead is not started
+    // again in a loop.
+    let runs_after = rig
+        .state()
+        .find_task(&task)
+        .map_or(0, |found| found.member.runs().len());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let runs_after_sleep = rig
+        .state()
+        .find_task(&task)
+        .map_or(0, |found| found.member.runs().len());
+    assert_eq!(runs_after_sleep, runs_after, "the lead is not started again in a loop");
+
+    let state = rig.state();
+    rig.stop().await.unwrap();
+
+    // Still asking the human: the lead did not produce a new tip.
+    assert!(matches!(
+        state.teams()[0].item("1.1".parse().unwrap()).unwrap().merge_conflict(),
+        Some(MergeConflict::AskingHuman { .. })
+    ));
+    assert_eq!(
+        rig.github.calls("PUT", &format!("/repos/{SLUG}/pulls/1/merge")).len(),
+        2,
+        "two refusals, no recovery merge"
+    );
+}

@@ -465,7 +465,19 @@ impl Owner {
             Some(pass) => pass,
             None => match self.recover_exhausted_split_conflict(pulls, team).await {
                 Ok(Some(recovered)) => recovered,
-                Ok(None) => return self.wake_unasked_conflict_lead(team, look).await,
+                Ok(None) => match self.recover_unasked_resolved_conflict(team).await {
+                    Ok(Some(recovered)) => recovered,
+                    Ok(None) => return self.wake_unasked_conflict_lead(team, look).await,
+                    Err(error) => {
+                        tracing::warn!(
+                            event = LogEvent::GitCallFailed.as_str(),
+                            team = %team,
+                            error = %error_chain(&error),
+                            "cannot read the lead's tip after an unasked conflict: falling through to wake the lead"
+                        );
+                        return self.wake_unasked_conflict_lead(team, look).await;
+                    }
+                },
                 Err(error) => {
                     tracing::warn!(
                         event = LogEvent::OutsideCallCompleted.as_str(),
@@ -789,6 +801,60 @@ impl Owner {
             self.save().await?;
         }
         Ok(())
+    }
+
+    /// When a merge conflict asked the human and the lead later resolved it (merged the base, passed the gate,
+    /// ended DONE) without the human answering, returns the recovered pass so that the merge can be tried again.
+    async fn recover_unasked_resolved_conflict(&mut self, team: &TeamId) -> Result<Option<ConflictPass>, PublishError> {
+        let Some((pr, at, items)) = self.conflict_asking_human(team) else {
+            return Ok(None);
+        };
+        let lead = self.conflict_lead(team, &pr)?;
+        let member = self
+            .parts
+            .state
+            .find_task(&lead.task)
+            .map(|found| found.member)
+            .ok_or_else(|| OwnerError::LostTask {
+                task: lead.task.clone(),
+            })?;
+        if !matches!(member.status(), TaskStatus::Waiting)
+            || member.current_run().is_some()
+            || member.questions().iter().any(agent_core::state::Question::is_open)
+            || !ran_since(member, at)
+        {
+            return Ok(None);
+        }
+        let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
+        let Some(tip) = git.branch_tip(&pr.branch).await? else {
+            return Ok(None);
+        };
+        let approved_head = self
+            .parts
+            .state
+            .team(team)
+            .and_then(|found| items.first().and_then(|id| found.item(*id)))
+            .and_then(|item| item.conflict_approved_head().cloned());
+        let Some(approved_head) = approved_head else {
+            return Ok(None);
+        };
+        // Guard: the tip must differ from the approved head to avoid a loop.
+        if tip == approved_head {
+            return Ok(None);
+        }
+        if !git
+            .is_ancestor(&Revision::Commit(approved_head.clone()), &Revision::Commit(tip.clone()))
+            .await?
+        {
+            return Ok(None);
+        }
+        Ok(Some(ConflictPass {
+            pr,
+            approved_head,
+            at,
+            items,
+            origin: ConflictPassOrigin::Recovered,
+        }))
     }
 
     /// The task allowances of `team`.
