@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.136.0 — 05.12.2026 — PR pending
+
+### Enhancements
+- [agent-web] The dashboard's tests no longer fail on a busy machine: each server keeps its own port, and the answer form's deadline is tested on a real clock.
+
 ## agent 0.241.0 — 05.12.2026 — PR #613
 
 ### Bug fixes
