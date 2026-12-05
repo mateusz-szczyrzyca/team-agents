@@ -214,3 +214,60 @@ async fn merge_look(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn per_item_merge_up_to_date_merges_the_current_base_before_trying_github() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.refresh_merge_queue();
+    let team = &teams[0];
+    let number = *stepped.owner.watch.merge_queue.values().next().unwrap();
+    let pr = stepped
+        .owner
+        .approved_pull_requests(team)
+        .into_iter()
+        .find(|(pr, _)| pr.number == number)
+        .unwrap()
+        .0;
+    let publisher = stepped.owner.pr_publisher(team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    let old_head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+
+    std::fs::write(rig.repo.join("new-base.txt"), "base advanced\n").unwrap();
+    super::rig::git(&rig.repo, &["add", "new-base.txt"]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Advance main after approval"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+    let base_head = super::rig::git(&rig.repo, &["rev-parse", "HEAD"]);
+
+    merge_look(&mut stepped.owner, &teams).await.unwrap();
+
+    let new_head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    assert_ne!(new_head, old_head);
+    assert_eq!(
+        super::rig::git(&tree, &["show", "-s", "--format=%P", "HEAD"]),
+        format!("{old_head} {base_head}")
+    );
+    assert_eq!(
+        super::rig::git(&rig.origin, &["rev-parse", pr.branch.as_str()]),
+        new_head
+    );
+    assert_eq!(super::rig::git(&tree, &["status", "--porcelain"]), "");
+    assert_eq!(
+        rig.github
+            .pulls()
+            .iter()
+            .map(|pr| (pr.number, pr.merged))
+            .collect::<Vec<_>>(),
+        vec![(1, false), (2, false)]
+    );
+    assert_eq!(
+        rig.github
+            .requests()
+            .iter()
+            .filter(|request| request.method == "PUT" && request.target.ends_with("/merge"))
+            .count(),
+        0
+    );
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}

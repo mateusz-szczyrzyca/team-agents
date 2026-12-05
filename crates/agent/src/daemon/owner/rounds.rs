@@ -1366,3 +1366,7 @@ mod carried_work_tests;
 #[cfg(test)]
 #[path = "rounds/tests/per_item_merge_queue.rs"]
 mod per_item_merge_queue;
+
+#[cfg(test)]
+#[path = "rounds/tests/per_item_merge_up_to_date.rs"]
+mod per_item_merge_up_to_date;
