@@ -1842,7 +1842,6 @@ fn whole(operation: GitOperation, stream: &Stream, limits: GitLimits) -> Result<
     Ok(&stream.bytes)
 }
 
-/// The text of `stream`.
 /// Reads one line of `git rev-list --parents`: the commit, then its parents, all as commit IDs.
 fn parse_commit_line(operation: GitOperation, line: &str) -> Result<BranchCommit, GitError> {
     let parse = |id: &str| id.parse().map_err(|source| GitError::NotACommit { operation, source });
@@ -1860,6 +1859,7 @@ fn parse_commit_line(operation: GitOperation, line: &str) -> Result<BranchCommit
     })
 }
 
+/// The text of `stream`.
 fn text(operation: GitOperation, stream: &Stream) -> Result<String, GitError> {
     String::from_utf8(stream.bytes.clone()).map_err(|source| GitError::NotUtf8 { operation, source })
 }

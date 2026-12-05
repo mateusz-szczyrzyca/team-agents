@@ -39,12 +39,24 @@ pub fn after_review(
     commits: &[BranchCommit],
     base_contains: impl Fn(&CommitId) -> bool,
 ) -> AfterReview {
+    after_review_clean(reviewed, commits, base_contains, |_| true)
+}
+
+/// Like [`after_review`], and a base merge must also be clean as `is_clean` says of it: a merge that carries a change of
+/// its own, a conflict resolution or an edited file, was not made by the harness and was not reviewed.
+#[must_use]
+pub fn after_review_clean(
+    reviewed: &CommitId,
+    commits: &[BranchCommit],
+    base_contains: impl Fn(&CommitId) -> bool,
+    is_clean: impl Fn(&BranchCommit) -> bool,
+) -> AfterReview {
     let mut earlier = reviewed;
     for branch_commit in commits {
         let is_base_merge = matches!(
             branch_commit.parents.as_slice(),
             [first, second] if first == earlier && base_contains(second)
-        );
+        ) && is_clean(branch_commit);
         if !is_base_merge {
             return AfterReview::Foreign {
                 commit: branch_commit.commit.clone(),
@@ -52,18 +64,6 @@ pub fn after_review(
         }
         earlier = &branch_commit.commit;
     }
-    AfterReview::OnlyBaseMerges
-}
-
-/// Like [`after_review`], and a base merge must also be clean as `is_clean` says of it: a merge that carries a change of
-/// its own, a conflict resolution or an edited file, was not made by the harness and was not reviewed.
-#[must_use]
-pub fn after_review_clean(
-    _reviewed: &CommitId,
-    _commits: &[BranchCommit],
-    _base_contains: impl Fn(&CommitId) -> bool,
-    _is_clean: impl Fn(&BranchCommit) -> bool,
-) -> AfterReview {
     AfterReview::OnlyBaseMerges
 }
 
