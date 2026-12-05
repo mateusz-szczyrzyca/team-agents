@@ -7,7 +7,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::Path;
 use std::str::FromStr;
 
-use agent_core::config::{AbsolutePath, InvalidValue};
+use agent_core::config::{AbsolutePath, InvalidValue, PublicationMode};
 use agent_core::decide::ladder::Trouble;
 use agent_core::history::{CommitRecord, Record};
 use agent_core::ids::{AgentName, BranchName, InvalidName, ItemId, RoundId, RunId, TaskId};
@@ -755,7 +755,12 @@ impl Owner {
         checkpoint: Option<&str>,
         task: &TaskId,
     ) -> Result<String, ComposeError> {
-        let mut text = draft.render_for_lead(&self.parts.texts, task)?;
+        let publication = self
+            .parts
+            .state
+            .find_task(task)
+            .map_or(PublicationMode::Integration, |found| found.team.publication());
+        let mut text = draft.render_for_lead_with_publication(&self.parts.texts, task, publication)?;
         if let Some(checkpoint) = checkpoint {
             let values = Variables::new().with("checkpoint", checkpoint)?;
             text.push_str("\n\n");
@@ -887,6 +892,25 @@ impl BriefingDraft {
     pub(super) fn render_for_lead(&self, texts: &HarnessPrompts, task: &TaskId) -> Result<String, ComposeError> {
         self.facts.render_for_lead(texts, task, &self.history)
     }
+
+    /// [`render_for_lead`](Self::render_for_lead) for a team that publishes its items with `publication`.
+    ///
+    /// # Errors
+    /// [`ComposeError`] when the text cannot be filled.
+    pub(super) fn render_for_lead_with_publication(
+        &self,
+        texts: &HarnessPrompts,
+        task: &TaskId,
+        publication: PublicationMode,
+    ) -> Result<String, ComposeError> {
+        match publication {
+            PublicationMode::Integration => self.render_for_lead(texts, task),
+            PublicationMode::PerItem => {
+                self.facts
+                    .render_for_lead_with_publication(texts, task, &self.history, publication)
+            }
+        }
+    }
 }
 
 impl BriefingFacts {
@@ -932,6 +956,32 @@ impl BriefingFacts {
         task: &TaskId,
         history: &BriefingHistory,
     ) -> Result<String, ComposeError> {
+        self.render_for_lead_with(texts, task, history, HarnessPrompt::LeadBriefing)
+    }
+
+    /// [`render_for_lead`](Self::render_for_lead) for a team that publishes its items with `publication`.
+    fn render_for_lead_with_publication(
+        &self,
+        texts: &HarnessPrompts,
+        task: &TaskId,
+        history: &BriefingHistory,
+        publication: PublicationMode,
+    ) -> Result<String, ComposeError> {
+        let text = match publication {
+            PublicationMode::PerItem => HarnessPrompt::LeadBriefingPerItem,
+            PublicationMode::Integration => HarnessPrompt::LeadBriefing,
+        };
+        self.render_for_lead_with(texts, task, history, text)
+    }
+
+    /// The lead's briefing of `task` with `history`, rendered through `texts` as `text`.
+    fn render_for_lead_with(
+        &self,
+        texts: &HarnessPrompts,
+        task: &TaskId,
+        history: &BriefingHistory,
+        text: HarnessPrompt,
+    ) -> Result<String, ComposeError> {
         let all = self.variables(texts, task, "", (history, &BriefingReview::default(), None))?;
         let mut values = Variables::new();
         // The lead's briefing has neither the task's prompt nor the item's pull request.
@@ -943,7 +993,7 @@ impl BriefingFacts {
                 values = values.with(name.as_str(), value)?;
             }
         }
-        Ok(texts.render(HarnessPrompt::LeadBriefing, &values)?)
+        Ok(texts.render(text, &values)?)
     }
 
     /// The values of the briefing of `task`, whose own prompt is `prompt`, with `history`.

@@ -28,7 +28,8 @@ pub(super) use self::close::{closing_transitions, is_finished, item_in_flight};
 pub(super) use self::form::{FormError, Formed, Workspace, form};
 pub(super) use self::jobs::{
     BusJob, DoneNoticeError, NoticeRenderError, StepResults, delegation_again, failure_reason, render_notice,
-    team_done_notification, worker_result_brought, worker_result_conflict, worker_step_returned, worker_wait_returned,
+    render_notice_with_publication, team_done_notification, worker_result_brought, worker_result_conflict,
+    worker_step_returned, worker_wait_returned,
 };
 pub(super) use self::prompts::{
     TeamPromptError, TeamRun, Why, commit_order, shape_pool_worker, shape_with_answers_for_plan,

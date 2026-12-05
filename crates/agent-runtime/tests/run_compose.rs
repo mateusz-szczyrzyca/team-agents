@@ -10,7 +10,7 @@ mod run_compose {
     use std::path::Path;
     use std::str::FromStr;
 
-    use agent_core::config::{Language, Minutes, RepoName};
+    use agent_core::config::{Language, Minutes, PublicationMode, RepoName};
     use agent_core::ids::TaskId;
     use agent_core::kinds::{Role, Tier};
     use agent_core::prompt::{HarnessPrompt, PromptId};
@@ -18,7 +18,8 @@ mod run_compose {
     use agent_runtime::harness_prompts::HarnessPrompts;
     use agent_runtime::prompts::PromptLoader;
     use agent_runtime::run::compose::{
-        PromptInput, PromptKind, PromptTexts, ResumeReason, Serena, TeamItem, compose, serena_section,
+        PromptInput, PromptKind, PromptTexts, ResumeReason, Serena, TeamItem, compose, compose_with_publication,
+        serena_section, with_coordinator_role_for_publication,
     };
 
     /// The stand-in for a file: its path in brackets, then each of its variables as `name={{name}}`.
@@ -446,5 +447,54 @@ mod run_compose {
         let prompt = f.compose(&input);
 
         assert_eq!(prompt, "[harness/run/resume-restart.md]\n");
+    }
+
+    #[tokio::test]
+    async fn a_per_item_team_gets_the_per_item_role_texts_and_an_integration_team_the_old_ones() {
+        let f = fixture().await;
+        let texts = PromptTexts {
+            harness: &f.harness,
+            rules: &f.rules,
+        };
+        let input = f.input(Role::Member, Tier::Normal);
+
+        let per_item = compose_with_publication(&texts, &input, PublicationMode::PerItem).unwrap();
+        assert!(per_item.contains("[harness/run/role-member-per-item.md]"), "{per_item}");
+        assert!(!per_item.contains("[harness/run/role-member.md]"), "{per_item}");
+
+        let integration = compose_with_publication(&texts, &input, PublicationMode::Integration).unwrap();
+        assert_eq!(integration, compose(&texts, &input).unwrap());
+        assert!(integration.contains("[harness/run/role-member.md]"), "{integration}");
+
+        let coordinator =
+            with_coordinator_role_for_publication("body".to_owned(), &texts, PublicationMode::PerItem).unwrap();
+        assert!(
+            coordinator.contains("[harness/run/role-coordinator-per-item.md]"),
+            "{coordinator}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_per_item_team_gets_the_per_item_team_items_text_and_an_integration_team_the_old_one() {
+        let f = fixture().await;
+        let texts = PromptTexts {
+            harness: &f.harness,
+            rules: &f.rules,
+        };
+        let one = item(None, None);
+        let items = [TeamItem {
+            item: &one,
+            assignee: Some("gemini-1"),
+        }];
+        let mut input = f.input(Role::Coordinator, Tier::Normal);
+        input.team_items = &items;
+
+        let per_item = compose_with_publication(&texts, &input, PublicationMode::PerItem).unwrap();
+        assert!(per_item.contains("[harness/run/team-items-per-item.md]"), "{per_item}");
+        assert!(!per_item.contains("[harness/run/team-items.md]"), "{per_item}");
+
+        let integration = compose_with_publication(&texts, &input, PublicationMode::Integration).unwrap();
+        assert_eq!(integration, f.compose(&input));
+        assert!(integration.contains("[harness/run/team-items.md]"), "{integration}");
     }
 }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::cli::{McpServerKind, RunMode, SessionId};
-use agent_core::config::{AbsolutePath, CliArgs, CommandLine, Config, InvalidValue, ModelName};
+use agent_core::config::{AbsolutePath, CliArgs, CommandLine, Config, InvalidValue, ModelName, PublicationMode};
 use agent_core::decide::outcome::{NO_STATUS_RETRIES, consecutive_no_status};
 use agent_core::history::RunWhy;
 use agent_core::ids::{BranchName, GenerateIdError, InvalidBranchName, InvalidName, RunId, TaskId};
@@ -30,8 +30,8 @@ use agent_runtime::prompts::PromptLoader;
 use agent_runtime::questions_prompts::QuestionsPrompts;
 use agent_runtime::run::RunJob;
 use agent_runtime::run::compose::{
-    ComposeError, PlanStart, PromptInput, PromptKind, PromptTexts, ResumeReason, Serena, TeamItem, compose_with_plan,
-    with_coordinator_role,
+    ComposeError, PlanStart, PromptInput, PromptKind, PromptTexts, ResumeReason, Serena, TeamItem,
+    compose_with_plan_and_publication, with_coordinator_role_for_publication,
 };
 use agent_runtime::settings::Settings;
 use agent_runtime::store::Home;
@@ -384,6 +384,10 @@ fn with_commit_order(ctx: &Context<'_>, kind: PromptKind, prompt: String) -> Res
 ///
 /// # Errors
 /// [`StartProblem`].
+#[expect(
+    clippy::too_many_lines,
+    reason = "the steps that build a run's prompt and job read as one sequence"
+)]
 pub(super) async fn plan(
     ctx: &Context<'_>,
     zone: agent_core::local_time::Zone,
@@ -460,7 +464,13 @@ pub(super) async fn plan(
         harness: ctx.texts,
         rules: ctx.rules,
     };
-    let prompt = compose_with_due_role(&texts, &input, previous_role, composed_plan_start(ctx, &found, kind)?)?;
+    let prompt = compose_with_due_role(
+        &texts,
+        &input,
+        previous_role,
+        composed_plan_start(ctx, &found, kind)?,
+        team.publication(),
+    )?;
     let prompt = with_commit_order(ctx, kind, prompt)?;
     let (prompt, addition) = compose_run_prompt(ctx, &texts, &found, &working, kind, prompt, zone).await?;
     let prompt = with_run_sections(ctx, &found, kind, prompt, briefing, last_message, zone).await?;
@@ -746,7 +756,8 @@ fn coordinator_role_due(kind: PromptKind, role: Role, previous: Option<Role>) ->
         && previous != Some(Role::Coordinator)
 }
 
-/// The prompt of a run, made by [`compose_with_plan`], with the coordinator's role section when the run is due it.
+/// The prompt of a run, made by [`compose_with_plan_and_publication`], with the coordinator's role section when the run
+/// is due it.
 ///
 /// # Errors
 /// [`ComposeError`] when a text does not render.
@@ -755,10 +766,11 @@ fn compose_with_due_role(
     input: &PromptInput<'_>,
     previous_role: Option<Role>,
     plan: PlanStart,
+    publication: PublicationMode,
 ) -> Result<String, ComposeError> {
-    let prompt = compose_with_plan(texts, input, plan)?;
+    let prompt = compose_with_plan_and_publication(texts, input, plan, publication)?;
     if coordinator_role_due(input.kind, input.role, previous_role) {
-        with_coordinator_role(prompt, texts)
+        with_coordinator_role_for_publication(prompt, texts, publication)
     } else {
         Ok(prompt)
     }
