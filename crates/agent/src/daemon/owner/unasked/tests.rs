@@ -1,0 +1,202 @@
+//! Unasked questions left behind by runs that end `DONE` or `SLEEPING`.
+
+use std::path::Path;
+use std::process::Command;
+
+use agent_core::log::LogEvent;
+use agent_core::status::TaskStatus;
+use agent_runtime::history::Reader;
+
+use super::super::fixture::{Daemon, answer};
+use crate::fixtures::{repo, solo_state, task};
+
+/// An open questions file, written before a run starts to test that a stale file is not asked.
+const STALE_QUESTIONS: &str = "# Questions — stale\n\n## 1. Old question?\na) keep\nb) drop\n\n**Recommended:** a) — keep (stale)\n\n**Verdict:**\n";
+
+/// A solo daemon running `team-cli.sh` with `scenario` and debug logging enabled so `decision_taken` rows are stored.
+fn solo_daemon(scenario: &str) -> Daemon {
+    let daemon = Daemon::new(&solo_state(), None);
+    let team_cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/team-cli.sh");
+    let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    let config = config.replace(
+        "[agents.claude-1]\ncli = \"claude\"\n",
+        &format!("[agents.claude-1]\ncli = \"claude\"\nargs = [\"--scenario\", \"{scenario}\"]\n"),
+    );
+    let mut lines: Vec<String> = config
+        .lines()
+        .map(|line| {
+            if line.starts_with("claude = ") {
+                format!("claude = \"{}\"", team_cli.display())
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    lines.push("[log]".to_owned());
+    lines.push("level = \"debug\"".to_owned());
+    std::fs::write(daemon.home.config_file(), format!("{}\n", lines.join("\n"))).unwrap();
+
+    let worktree = daemon.home.worktree_dir(&repo(), &task(1));
+    std::fs::create_dir_all(&worktree).unwrap();
+    let status = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&worktree)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git init failed: {status:?}");
+    daemon
+}
+
+/// Checks that `scenario` puts question 1 to the human, logs `unasked_questions` with `why=File`, and runs a second
+/// time with the human's answer.
+async fn assert_unasked_file_is_put_to_the_human(scenario: &str) {
+    let mut daemon = solo_daemon(&format!("{scenario},done"));
+    daemon.start().await;
+
+    let state = daemon.status_is(1, TaskStatus::Questions).await;
+    let notice = daemon.notification_with("questions-1.md").await;
+    assert!(notice.contains("questions-1.md"), "{notice}");
+
+    let member = state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.runs().len(), 1);
+    assert_eq!(member.questions().len(), 1);
+    assert!(member.questions()[0].is_open());
+
+    daemon.ask(answer(1, 1, &[(1, "a")])).await.unwrap();
+    let final_state = daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+
+    assert_eq!(final_state.find_task(&task(1)).unwrap().member.runs().len(), 2);
+    let second_prompt = daemon.recorded(1, ".fake-prompt-2");
+    assert!(
+        second_prompt.contains("questions number 1"),
+        "second prompt did not carry the answer: {second_prompt}"
+    );
+
+    let logs = Reader::open(&daemon.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
+    let decisions: Vec<_> = logs
+        .iter()
+        .filter(|row| {
+            row.event() == LogEvent::DecisionTaken
+                && row.fields().get("decision").and_then(|value| value.as_str()) == Some("unasked_questions")
+        })
+        .collect();
+    assert_eq!(decisions.len(), 1, "{decisions:?}");
+    assert!(
+        decisions[0].fields()["result"].to_string().contains("why=File"),
+        "{:?}",
+        decisions[0]
+    );
+}
+
+#[tokio::test]
+async fn a_run_that_writes_open_questions_and_ends_done_has_them_put_to_the_human() {
+    assert_unasked_file_is_put_to_the_human("ask-done").await;
+}
+
+#[tokio::test]
+async fn a_run_that_writes_open_questions_and_ends_sleeping_has_them_put_to_the_human() {
+    assert_unasked_file_is_put_to_the_human("ask-sleep").await;
+}
+
+#[tokio::test]
+async fn a_run_that_writes_already_answered_questions_and_ends_done_stays_done() {
+    let mut daemon = solo_daemon("ask-answered-done");
+    daemon.start().await;
+
+    let state = daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+
+    let member = state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.questions(), &[]);
+}
+
+#[tokio::test]
+async fn a_stale_open_questions_file_from_before_the_run_is_not_asked_and_stays_unchanged() {
+    let mut daemon = solo_daemon("done");
+    let path = daemon.questions_file(1, 1);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, STALE_QUESTIONS).unwrap();
+    daemon.start().await;
+
+    let state = daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+
+    let member = state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.questions(), &[]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), STALE_QUESTIONS);
+}
+
+#[tokio::test]
+async fn an_unreadable_checks_record_returns_none_and_logs_a_warning() {
+    use std::sync::Arc;
+
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::LogLevel;
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Setup};
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[derive(Debug)]
+    struct Reporter;
+    impl agent_runtime::history::Reporter for Reporter {
+        fn report(&self, problem: &agent_runtime::history::Problem) {
+            panic!("unexpected history failure: {problem:?}");
+        }
+    }
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let checks_path = daemon.home.checks_file(&task(1));
+    std::fs::create_dir_all(checks_path.parent().unwrap()).unwrap();
+    std::fs::write(&checks_path, "{not valid json").unwrap();
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+
+    let history_path = daemon.home.root().join("unasked-history.db");
+    let started = History::start(
+        HistoryDb::open(&history_path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(Reporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Warn,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+
+    let result = owner
+        .unasked_question(
+            &task(1),
+            &located,
+            &RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .with_subscriber(tracing_subscriber::registry().with(layer))
+        .await;
+    started.writer.close().unwrap();
+
+    assert_eq!(result, None);
+    let rows = Reader::open(&history_path).unwrap().daemon_logs().unwrap();
+    let warnings: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::QuestionsFileInvalid)
+        .collect();
+    assert_eq!(warnings.len(), 1, "{rows:?}");
+    assert_eq!(
+        warnings[0].fields().get("task").and_then(|value| value.as_str()),
+        Some(task(1).as_str())
+    );
+}

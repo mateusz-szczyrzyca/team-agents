@@ -2363,3 +2363,68 @@ async fn publication_size_without_checks_counts_sibling_tests_as_before() {
     let body = size_publication(None).await;
     assert!(body.contains("\n110 changed lines outside tests (PR-1)."), "{body}");
 }
+
+#[tokio::test]
+async fn a_lead_that_ends_sleeping_after_the_relay_has_the_checks_question_put_to_the_human() {
+    let mut rig = checking_rig("script:edit-test,sleep", 2, SILENT, SILENT).await;
+    scripts(&rig);
+    rig.start().await;
+
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+    rig.notification_with("questions-1.md").await;
+    looked_again(&rig).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(rig.runs(&tasks[0]), 2);
+    let state = rig.state();
+    let questions = state.team(&team).unwrap().find(&tasks[0]).unwrap().1.questions();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(questions[0].number(), NonZeroU32::MIN);
+    assert!(questions[0].is_open());
+    assert_eq!(record(&rig, &tasks[0]).await.asked.map(|asked| asked.relays), Some(0));
+    assert!(
+        rig.notifications()
+            .iter()
+            .all(|text| !text.contains("no question was put to you")),
+        "{:?}",
+        rig.notifications()
+    );
+    assert_eq!(phase(&rig).kind(), PhaseKind::InProgress);
+}
+
+#[tokio::test]
+async fn a_checks_answer_saved_by_the_human_during_a_lead_run_that_ends_done_is_taken() {
+    let mut rig = checking_rig("script:edit-test,checks-lead-holds-done", 2, SILENT, SILENT).await;
+    scripts(&rig);
+    rig.start().await;
+
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.prompt(&tasks[0], 2).await;
+    let file = rig.home.questions_file(&tasks[0], NonZeroU32::MIN);
+    let asked = std::fs::read_to_string(&file).unwrap();
+    let answered = format!(
+        "{}\n**ANSWERED**\n",
+        asked.replace("**Verdict:**", "**Verdict:** allow")
+    );
+    std::fs::write(&file, answered).unwrap();
+    std::fs::write(rig.worktree(&tasks[0]).join(".fake-continue"), "").unwrap();
+
+    reviews_asked(&rig).await;
+    let third_prompt = rig.prompt(&tasks[0], 3).await;
+    rig.stop().await.unwrap();
+
+    assert!(
+        third_prompt.contains("THE HUMAN ANSWERED THE QUESTIONS OF THE ROUND CHECKS"),
+        "{third_prompt}"
+    );
+    let logs = agent_runtime::history::Reader::open(&rig.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
+    assert!(
+        logs.iter()
+            .all(|row| row.event() != agent_core::log::LogEvent::QuestionsSelfAnswered),
+        "{logs:?}"
+    );
+}
