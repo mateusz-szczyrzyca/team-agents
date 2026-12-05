@@ -42,6 +42,75 @@ pub enum StartBaseGateFixError {
     },
 }
 
+/// An invalid gate cause found at the storage boundary.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum InvalidBaseGateFixPass {
+    /// Causes must follow their fix-pass positions without duplicates.
+    #[error("base gate fix pass {pass} does not follow {previous}")]
+    Order {
+        /// Previously recorded pass.
+        previous: NonZeroU32,
+        /// Duplicate or earlier pass.
+        pass: NonZeroU32,
+    },
+    /// The pass number does not fit the host's address space.
+    #[error("cannot address base gate fix pass {pass}")]
+    Position {
+        /// Stored one-based pass position.
+        pass: NonZeroU32,
+        /// The checked integer conversion failure.
+        source: std::num::TryFromIntError,
+    },
+    /// A gate cause names a pass that does not exist.
+    #[error("base gate fix pass {pass} is outside the history of {count} passes")]
+    Missing {
+        /// Nonexistent one-based pass position.
+        pass: NonZeroU32,
+        /// Number of real fix passes.
+        count: usize,
+    },
+    /// Successful gates never cause a fix pass.
+    #[error("base gate fix pass {pass} records a passed gate")]
+    Passed {
+        /// Pass with the invalid gate cause.
+        pass: NonZeroU32,
+    },
+}
+
+/// Validates storage metadata once and returns zero-based positions for review validation.
+pub(super) fn check(item: &ItemProgress) -> Result<std::collections::HashSet<usize>, InvalidBaseGateFixPass> {
+    let mut previous = None;
+    let mut positions = std::collections::HashSet::new();
+    for cause in &item.base_gate_fix_passes {
+        if let Some(previous) = previous {
+            if cause.pass <= previous {
+                return Err(InvalidBaseGateFixPass::Order {
+                    previous,
+                    pass: cause.pass,
+                });
+            }
+        }
+        let number = usize::try_from(cause.pass.get()).map_err(|source| InvalidBaseGateFixPass::Position {
+            pass: cause.pass,
+            source,
+        })?;
+        let index = number.saturating_sub(1);
+        if item.fix_passes.get(index).is_none() {
+            return Err(InvalidBaseGateFixPass::Missing {
+                pass: cause.pass,
+                count: item.fix_passes.len(),
+            });
+        }
+        match cause.gate.outcome {
+            super::super::GateOutcome::Passed => return Err(InvalidBaseGateFixPass::Passed { pass: cause.pass }),
+            super::super::GateOutcome::Failed { .. } | super::super::GateOutcome::TimedOut => {}
+        }
+        positions.insert(index);
+        previous = Some(cause.pass);
+    }
+    Ok(positions)
+}
+
 impl ItemProgress {
     /// Sends an approved item back to its holder because the updated branch failed its gate.
     ///

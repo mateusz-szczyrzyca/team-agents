@@ -1081,6 +1081,9 @@ enum InvalidItemProgress {
     /// A pass has invalid reviews.
     #[error(transparent)]
     Reviews(#[from] InvalidFixPass),
+    /// A gate cause does not identify a unique failed-gate pass.
+    #[error(transparent)]
+    BaseGate(#[from] base_gate::InvalidBaseGateFixPass),
 }
 
 /// An item that is fixing but has no fix pass behind it.
@@ -1315,12 +1318,9 @@ fn check_has_fix_pass(progress: &ItemProgress) -> Result<(), FixingWithoutFixPas
 /// Checks the fixing phase and the reviews of every fix pass, with the pass's number in the latter error.
 fn check_item_progress(progress: &ItemProgress) -> Result<(), InvalidItemProgress> {
     check_has_fix_pass(progress)?;
+    let gate_passes = base_gate::check(progress)?;
     for (index, pass) in progress.fix_passes.iter().enumerate() {
-        let reviews = if progress
-            .base_gate_fix_passes
-            .iter()
-            .any(|cause| usize::try_from(cause.pass.get()).is_ok_and(|number| number == index.saturating_add(1)))
-        {
+        let reviews = if gate_passes.contains(&index) {
             check_review_pass(&pass.requested_by).and_then(|()| check_approving(&pass.requested_by))
         } else {
             check_fix_pass(&pass.requested_by)
