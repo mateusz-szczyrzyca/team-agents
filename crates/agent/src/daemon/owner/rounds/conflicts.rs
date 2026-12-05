@@ -465,7 +465,19 @@ impl Owner {
             Some(pass) => pass,
             None => match self.recover_exhausted_split_conflict(pulls, team).await {
                 Ok(Some(recovered)) => recovered,
-                Ok(None) => return self.wake_unasked_conflict_lead(team, look).await,
+                Ok(None) => match self.recover_unasked_resolved_conflict(team).await {
+                    Ok(Some(recovered)) => recovered,
+                    Ok(None) => return self.wake_unasked_conflict_lead(team, look).await,
+                    Err(error) => {
+                        tracing::warn!(
+                            event = LogEvent::GitCallFailed.as_str(),
+                            team = %team,
+                            error = %error_chain(&error),
+                            "cannot read the lead's tip after an unasked conflict: waiting for next pass"
+                        );
+                        return Ok(());
+                    }
+                },
                 Err(error) => {
                     tracing::warn!(
                         event = LogEvent::OutsideCallCompleted.as_str(),
@@ -789,6 +801,19 @@ impl Owner {
             self.save().await?;
         }
         Ok(())
+    }
+
+    /// When a merge conflict asked the human and the lead later resolved it (merged the base, passed the gate,
+    /// ended DONE) without the human answering, returns the recovered pass so that the merge can be tried again.
+    async fn recover_unasked_resolved_conflict(
+        &mut self,
+        team: &TeamId,
+    ) -> Result<Option<ConflictPass>, PublishError> {
+        let Some((_pr, _at, _items)) = self.conflict_asking_human(team) else {
+            return Ok(None);
+        };
+        // Stub: never recover — the tests must fail on this.
+        Ok(None)
     }
 
     /// The task allowances of `team`.
