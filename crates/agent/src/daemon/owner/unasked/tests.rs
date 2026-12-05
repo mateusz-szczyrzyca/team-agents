@@ -195,8 +195,6 @@ async fn an_unreadable_checks_record_returns_none_and_logs_a_warning() {
         .filter(|row| row.event() == LogEvent::QuestionsFileInvalid)
         .collect();
     assert_eq!(warnings.len(), 1, "{rows:?}");
-    assert_eq!(
-        warnings[0].fields().get("task").and_then(|value| value.as_str()),
-        Some(task(1).as_str())
-    );
+    assert_eq!(warnings[0].task(), Some(&task(1)));
+    assert!(warnings[0].fields().contains_key("error"), "{:?}", warnings[0]);
 }
