@@ -1500,3 +1500,31 @@ async fn per_item_fixing_item_with_dismissed_findings_is_merged_after_the_base_m
     drop(owner);
     crate::daemon::history::close(writer).await;
 }
+
+/// A change of a tracked file that is not staged does not stop git from merging the base, so only the harness's own
+/// check of the holder's tree keeps the merge from happening over the holder's work.
+#[tokio::test]
+async fn per_item_base_is_not_merged_over_an_unstaged_change_of_a_tracked_file() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let Stepped {
+        mut owner,
+        writer,
+        _notices,
+        _events,
+    } = stepped(&rig).await;
+    let (_pr, _publisher, tree) = queue_head(&rig, &mut owner, &teams[0]);
+    let head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    std::fs::write(tree.join("README.md"), "uncommitted work of the holder\n").unwrap();
+    advance_main(&rig, "new-base.txt", "base advanced\n");
+
+    merge_look(&mut owner, &teams).await.unwrap();
+
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read_to_string(tree.join("README.md")).unwrap(),
+        "uncommitted work of the holder\n"
+    );
+    assert_eq!(merged_shas(&rig), Vec::<String>::new());
+    drop(owner);
+    crate::daemon::history::close(writer).await;
+}
