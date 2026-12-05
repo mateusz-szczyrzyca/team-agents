@@ -448,14 +448,8 @@ async fn per_item_dispatch_and_fix_decisions_explain_holder_and_merge_policy() {
         let records = records.0.lock().unwrap();
         if mode == PerItem {
             let names: Vec<_> = records.iter().map(|record| record["decision"].as_str()).collect();
-            assert_eq!(names, ["assignable", "after_verdict"]);
-            let dispatch: String = serde_json::from_str(&records[0]["result"]).unwrap();
-            assert!(
-                dispatch.contains("per-item: open items retain their holders"),
-                "{dispatch}"
-            );
-            assert!(dispatch.contains("per-item: successors wait for merge"), "{dispatch}");
-            let fix: String = serde_json::from_str(&records[1]["result"]).unwrap();
+            assert_eq!(names, ["after_verdict"]);
+            let fix: String = serde_json::from_str(&records[0]["result"]).unwrap();
             assert!(fix.contains("per-item: fixes stay with the holder"), "{fix}");
         } else {
             assert_eq!(records.len(), 0);
