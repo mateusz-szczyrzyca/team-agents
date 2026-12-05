@@ -35,7 +35,7 @@ pub(super) struct Gone {
     reviewer: InvestigatorName,
     /// Its task.
     pub(super) task: TaskId,
-    /// What its task is: failed, stopped or paused.
+    /// What its task is: failed, stopped or paused, or queued or paused behind its account's hold.
     status: TaskStatus,
     /// The reviewers of the review pass, the one that is gone included: none of them takes the review.
     pass: Vec<InvestigatorName>,
