@@ -676,7 +676,11 @@ async fn per_item_approval_without_a_kept_reviewed_tip_sends_the_item_back_to_re
     let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
     super::rig::git(
         &tree,
-        &["update-ref", "-d", &format!("refs/team-agents/reviewed/{}", pr.branch.as_str())],
+        &[
+            "update-ref",
+            "-d",
+            &format!("refs/team-agents/reviewed/{}", pr.branch.as_str()),
+        ],
     );
 
     merge_look(&mut stepped.owner, &teams).await.unwrap();
