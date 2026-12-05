@@ -1833,7 +1833,8 @@ when the task resumes. A reader falls back to the old `fix-pass-<n>-findings.md`
 is absent. A lead's response is judged only when it was given in a run that started at or
 after the verdict, never a message from before the review. Before a fix pass the harness switches the task's worktree to the item's branch when the tree is clean (no change to a tracked file, nothing staged), and otherwise tells the lead to commit its changes and switch itself. An item's pull request is always pushed from the tip of the item's own branch, never from the branch of another item that the worktree has out (work the lead did on a detached `HEAD` or on a branch of its own, going on from the item, is still the item's work); when the worktree has another branch out and no gate has passed at that tip, nothing is pushed and the lead is sent back to switch to the branch and run `agent gate`.
 
-An ordinary item assigned to the coordinator opens its pull request from its item branch
+In the default `integration` publication mode, an ordinary item assigned to the coordinator opens its pull
+request from its item branch
 (`agents/<lead>/<task>-<item>`), including after earlier items merged from the task branch. Member work
 is published from the coordinator's integration branch. A branch has one pull request at a time: while an
 item of the team is in review or approved on it, an item whose member finished waits for it to merge, and
@@ -1841,23 +1842,29 @@ the lead is told again that the member finished when it merges, which wakes it. 
 separate publication branches. A pull request lists the items whose work its branch contains as the same
 or equivalent commits.
 
-Two branches of a team that point at the same commit are published as one pull request: the one on the team
-branch is kept (else the first planned) and lists the items of both. A branch whose tip is the head of an open
+In `integration` mode, two branches of a team that point at the same commit are published as one pull request:
+the one on the team branch is kept (else the first planned) and lists the items of both. A branch whose tip is the
+head of an open
 pull request of the team is not published again: its work is already in that pull request. Each such fold is
 logged once as a `publish` decision with "same tip as another branch", and again only after the tip moves.
 
-**Publication mode (`[repos.NAME] publication`).** `"integration"`, the default and the only behaviour so far, publishes
+**Publication mode (`[repos.NAME] publication`).** `"integration"`, the default, publishes
 member work from the coordinator's integration branch as described above. `"per-item"` is for publishing every item of
 a team from its holder's own item branch, as a pull request of its own with nothing else in it. The key is read when a
 team is created, and the team keeps its mode in `state.json`; a team created before the key, or in the default mode, is
-unchanged. In the per-item mode a team of several members publishes each finished item from its holder's own branch,
+unchanged.
+
+In the per-item mode a team of several members publishes each finished item from its holder's own branch,
 by its holder's task and with its holder's gate, whether or not the coordinator is still working; a fix goes to the same
 pull request, and a pull request never takes another item. A pull request whose branch no task of the team has out is
-left alone with a warning. A solo task is published as before. A member or coordinator that holds an item in progress,
-in review, being fixed or approved takes no other item until its pull request merges or closes. Review fixes go to
+left alone with a warning. A solo task is published as before.
+
+In per-item mode, a member or coordinator that holds an item in progress, in review, being fixed or approved takes
+no other item until its pull request merges or closes. Review fixes go to
 that holder on the existing pull request branch, including after an agent handover on the same task. The next item
 of a feature waits for its predecessor to be done, also under `--no-merge`: approving 1.1 does not start 1.2 before
 1.1 merges. The `assignable` and `after_verdict` debug decisions explain these choices with a `per-item` reason.
+
 In the per-item mode the coordinator integrates nothing: it plans, splits, answers questions, delegates and may read a
 member's branch, but never merges, cherry-picks or copies it, and a `DELIVERED: #N` claim is refused (the refusal says
 "this team publishes each item from its own branch; nothing is delivered through another pull request"). A member
@@ -1865,8 +1872,13 @@ works only on its item's branch, merges only `origin/<base>` into it, runs `agen
 `STATUS: DONE`; the harness publishes the item, and the fix of its pull request comes back to it. The coordinator is
 not told again when a member's item merges, and no branch is sent back as not joined. The roles, the team's items, the
 context, the assignment, the lead's briefing and the notices of a finished member have texts of their own in this
-mode (`*-per-item.md`); a team in the integration mode gets the old texts unchanged. The per-item mode is not complete
-yet: checks of the item branch and its merge come in later changes, so do not set the key before the version that
+mode (`*-per-item.md`); a team in the integration mode gets the old texts unchanged.
+
+Plan coupled per-item work as one item within the pull request size limit, or as a later feature with `Depends on:`.
+Items of different features never share a pull request in this mode; see [the task-list guide](docs/task-list.md#the-lines).
+
+The per-item mode is not complete yet: checks of the item branch and its merge come in later changes, so do not set
+the key before the version that
 completes it says so.
 
 Before publishing a lead's completed work, the harness fetches the configured base from `origin` and

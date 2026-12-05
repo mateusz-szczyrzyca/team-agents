@@ -1,8 +1,10 @@
 # The task list
 
 `agent run <agents...> "tasks"` and `agent run <agents...> -f tasks.md` start work from a **task list**: a text with an
-optional coordinator and path allowances, a brief, and features made of items. One item is one task, one branch and one pull request. The
-text of `"tasks"` and the text of the file are parsed by the same function, so they give the same list. The plan of the
+optional coordinator and path allowances, a brief, and features made of items. In `per-item` publication mode each
+item has its own branch and pull request; in the default `integration` mode the coordinator joins members' work and
+items can share a pull request. An agent's task lasts through several items. The text of `"tasks"` and the text of the
+file are parsed by the same function, so they give the same list. The plan of the
 Rust rewrite itself, [`rust-agent-plan.md`](../crates/agent-core/tests/fixtures/rust-agent-plan.md), is a task list and a
 test fixture: it must parse. The parser is [`agent-core`](../crates/agent-core/src/task_list.rs)'s `TaskList::parse`.
 
@@ -97,7 +99,7 @@ Both parse with `TaskList::parse`.
   of the agent that did it, and the coordinator integrates nothing. Write coupled work in that mode as **one item**
   (up to the size limit of a pull request) or as a later feature with `Depends on:`: item N.2 starts only when N.1 has
   merged (under `--no-merge` too), so it begins from a base that contains N.1. Items of different features never
-  share a pull request.
+  share a pull request in `per-item` mode.
 - **An item** — `[ ] N.M Title` or `[x] N.M Title` (`[X]` too) at column 0, in the feature `N`: the mark, a space, an
   item number (`2.3`, as `ItemId`: two numbers without leading zeros), a space, the title. Item numbers are unique.
   `[x]` means the author says it is done; it is only a mark on the item (`Item::mark`).

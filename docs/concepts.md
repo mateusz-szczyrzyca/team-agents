@@ -64,15 +64,18 @@ agents by tier.
 has a **crew**: one **coordinator** and at least one **member**. A team works in one repository, either in
 **autopilot** (approved pull requests merge by themselves) or with `--no-merge` (the human merges).
 
-**Coordinator (lead).** The agent that leads the team: it gives guidance, takes the members' finished work into its
-own branch, publishes it and answers the review. It takes an item itself only when no member meets the item's tier.
-In a team of the `per-item` publication mode (`[repos.NAME] publication`) the coordinator does not integrate: it
-plans, splits, answers questions and delegates, and never merges or copies a member's branch.
-"The lead" of a round is the agent whose branch the pull request is made from — the coordinator in a team, the agent
-itself in a solo team. With `[limits] lead_shift_minutes` the lead role passes between agents in turns.
+**Coordinator (lead).** The agent that leads the team: it gives guidance, plans, splits, answers questions and
+delegates. In the default `integration` publication mode it takes members' finished work into its own branch,
+publishes it and answers the review. In `per-item` mode (`[repos.NAME] publication`) it never merges, cherry-picks
+or copies a member's branch: each item is published from its holder's branch. It takes an item itself only when no
+member meets the item's tier.
+"The lead" of a round is the agent whose branch the pull request is made from — the coordinator in an integration
+team, the item holder in a per-item team, or the agent itself in a solo team. With `[limits] lead_shift_minutes`
+the lead role passes between agents in turns.
 
 **Member.** An agent of the crew that does items. The daemon gives each free member the next item it may take; a
-member does one item at a time and reports `DONE` when its gate passed.
+member does one item at a time and reports `DONE` when its gate passed. In `per-item` mode it keeps the item through
+review and approval until the pull request merges or closes; review fixes return to that holder on the PR branch.
 
 **Worker.** An agent of the `[tiers] workers` pool. Workers are not in any crew and are not named on the command line:
 a solo agent, member or coordinator sends a **request** to the pool (`delegate`), naming a step of its plan, the files,
@@ -128,10 +131,12 @@ shared resources (for example `rust-tests`), the team's board, worker requests, 
 ## How the work is delivered
 
 **Round.** The work of a team on **one item**, from the moment the item is first given to a member to its merge (or
-its approval with `--no-merge`). One round, one lead branch, **one pull request**. In the `per-item` mode the
-round's branch is the branch of the agent that holds the item, and that agent keeps the item until its pull request
-merges or closes (under `--no-merge` too: the next item of the feature waits for the merge). A round is `open`, or `closed` as
-`merged`, `approved` or `abandoned`; a closed round does not reopen (an abandoned one may, under strict rules). Each
+its approval with `--no-merge`). In `integration` mode the coordinator publishes member work from its integration
+branch; several items can share a pull request. In `per-item` mode each item has **one pull request** of its own. The
+round's branch is the item holder's branch, and that agent keeps the item until its pull request merges or closes.
+Under `--no-merge`, approval does not release the next item of the feature: it waits for the human
+to merge. A round is `open`, or `closed` as `merged`, `approved` or `abandoned`; a closed round does not reopen (an
+abandoned one may, under strict rules). Each
 run names the rounds it works for. With `[limits] round_minutes` set, an agent that works on a round that long
 without its pull request in review is stopped and the task handed over. "Round" means only this: questions files
 are numbered, and the reviews of one head are a review pass.
@@ -145,9 +150,10 @@ work be published. A gate run any other way does not count.
 changed, frozen tests edited outside a `TEST-FIX:` commit, code without tests, unexplained suppressions. Some findings
 go back to the team; some only the human may allow, in a **checks questions file**.
 
-**Pull request (PR).** Opened by the daemon from the lead's branch (in the `per-item` mode, from the item holder's own
-branch, with no other item in it): first as a draft, then ready once the prechecks
-pass. Its description is the lead's `description.md` plus the harness's sections (gate, size, allowances).
+**Pull request (PR).** Opened by the daemon from the coordinator's integration branch for member work in
+`integration` mode, or from the item holder's own branch with no other item in `per-item` mode: first as a draft, then
+ready once the prechecks pass. Its description is the lead's `description.md` plus the harness's sections
+(gate, size, allowances).
 
 **Review pass.** The reviews asked for one head of a pull request. The first pass is independent: the reviewers do not
 see each other until all have reported. Each report has a `VERDICT:` (`APPROVE` or `REQUEST_CHANGES`) and numbered
@@ -190,12 +196,13 @@ questions, merges, failures, stops.
 | step | plan | `Files:`, `Check:`, `For:` | `[x]` with its check passing |
 | run | task | one CLI start, many recorded steps | a `STATUS:` line |
 | session | task | the CLI's conversation | a new session |
-| round | team, for one item | one lead branch (`per-item`: the holder's branch), one pull request | `merged`, `approved` or `abandoned` |
+| round | team, for one item | `integration`: coordinator's branch; `per-item`: holder's branch and own PR | `merged`, `approved` or `abandoned` |
 | review pass | pull request | the reviews of one head | all approve, or a fix pass |
 | fix pass | round | answers to findings, commits | the next review pass |
 | questions file | task | numbered questions | `**ANSWERED**` |
 
 Two pairs are easy to mix up: a **task** is an agent's place and lasts through several items, while a **round** is one
-item's way to a merge and may pass between tasks (a member does the work, the coordinator publishes it). And a
+item's way to a merge. In `integration` mode a member does the work and the coordinator publishes it; in `per-item`
+mode the holder's task both does the work and supplies the publication branch. And a
 **step** of a plan is the agent's own unit of progress, while an **item** of the task list is the unit the human
 planned and the reviewers judge.
