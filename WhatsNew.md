@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.231.0 — 04.12.2026 — PR #592
+## agent 0.231.0 — 05.12.2026 — PR #592
 
 ### Enhancements
 - [agent] A team in the per-item publication mode now opens one pull request for each finished item, from the item's own branch. The mode is still off by default and not to be used yet; nothing changes for other teams.
