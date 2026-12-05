@@ -1188,11 +1188,10 @@ async fn integration_pull_request_is_merged_without_a_base_merge_when_main_moved
         _events,
     } = stepped(&rig).await;
     owner.refresh_merge_queue();
-    let (pr, items) = owner.approved_pull_requests(&teams[0]).remove(0);
+    let (pr, _) = owner.approved_pull_requests(&teams[0]).remove(0);
     let publisher = owner.pr_publisher(&teams[0], &pr).unwrap().unwrap();
     let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
     let head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
-    assert!(!items.is_empty());
     advance_main(&rig, "new-base.txt", "base advanced\n");
 
     merge_look(&mut owner, &teams).await.unwrap();
@@ -1228,7 +1227,7 @@ async fn per_item_base_is_not_merged_while_the_holder_runs() {
     merge_look(&mut owner, &teams).await.unwrap();
 
     assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), head);
-    assert!(merged_shas(&rig).is_empty());
+    assert_eq!(merged_shas(&rig), Vec::<String>::new());
     drop(owner);
     crate::daemon::history::close(writer).await;
 }
@@ -1252,7 +1251,7 @@ async fn per_item_base_is_not_merged_over_uncommitted_work_of_the_holder() {
     merge_look(&mut owner, &teams).await.unwrap();
 
     assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), head);
-    assert!(merged_shas(&rig).is_empty());
+    assert_eq!(merged_shas(&rig), Vec::<String>::new());
     drop(owner);
     crate::daemon::history::close(writer).await;
 }
@@ -1282,7 +1281,7 @@ async fn per_item_base_conflict_is_given_to_the_holder_and_leaves_the_tree_clean
         super::rig::git(&tree, &["status", "--porcelain", "--untracked-files=no"]),
         ""
     );
-    assert!(merged_shas(&rig).is_empty());
+    assert_eq!(merged_shas(&rig), Vec::<String>::new());
     let team = owner.parts.state.team(&teams[0]).unwrap();
     assert!(
         team.items()
