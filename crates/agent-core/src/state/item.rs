@@ -507,17 +507,18 @@ enum ConflictPassHead {
 
 /// An item's progress: its phase, the fix passes behind it and its last gate result.
 ///
-/// The phase changes only through [`ItemProgress::advance`], which follows [`PhaseKind::successors`].
+/// Ordinary transitions use [`ItemProgress::advance`] and [`PhaseKind::successors`];
+/// [`ItemProgress::start_base_gate_fix`] records an approved item's failed base-merge gate separately.
 ///
 /// Reading checks what the item's own constructors check: a phase with its data ([`ItemPhase`]), a fixing item with
-/// a fix pass, and that every fix pass was asked for by reviews that fit it.
+/// a fix pass, and that every fix pass has reviews and a cause that fit it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemProgress {
     /// The item's number in the task list.
     id: ItemId,
     /// Where the item is.
     phase: ItemPhase,
-    /// The fix passes so far, oldest first; their number is what the configured limit is compared with.
+    /// All fix passes, oldest first; only review-requested passes consume the review-fix limit.
     fix_passes: Vec<FixPass>,
     /// Gate failures that caused numbered fix passes; empty in older state.
     base_gate_fix_passes: Vec<BaseGateFixPass>,
@@ -815,8 +816,8 @@ pub struct ConflictInvestigation {
 /// An item's progress inside a team, to change through its operations only.
 ///
 /// It reads like an [`ItemProgress`] (it dereferences to one) but is not a `&mut ItemProgress`: the progress cannot be
-/// overwritten with another, so the phase changes only through [`ItemMut::advance`], which keeps to the table of
-/// phase changes and checks the reviews.
+/// overwritten with another. Ordinary transitions use [`ItemMut::advance`]; a failed base-merge gate uses
+/// [`ItemMut::start_base_gate_fix`], which preserves the approving reviews and records its separate cause.
 pub type ItemMut<'a> = CheckedMut<'a, ItemProgress>;
 
 impl CheckedMut<'_, ItemProgress> {

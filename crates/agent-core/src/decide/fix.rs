@@ -121,13 +121,16 @@ pub fn current_fix(team: &crate::state::Team, agent: &str) -> Option<crate::ids:
             if assignee.as_str() != agent {
                 return None;
             }
-            let requested = item
-                .fix_passes()
-                .last()?
-                .requested_by
-                .iter()
-                .map(|review| review.requested_at)
-                .min()?;
+            let requested = match item.active_base_gate_fix() {
+                Some(cause) => cause.requested_at,
+                None => item
+                    .fix_passes()
+                    .last()?
+                    .requested_by
+                    .iter()
+                    .map(|review| review.requested_at)
+                    .min()?,
+            };
             Some((requested, pr.number, item.id()))
         })
         .min_by_key(|(requested, pr, _)| (*requested, *pr))

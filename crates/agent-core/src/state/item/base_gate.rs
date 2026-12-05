@@ -97,13 +97,13 @@ pub(super) fn check(item: &ItemProgress) -> Result<std::collections::HashSet<usi
     let mut previous = None;
     let mut positions = std::collections::HashSet::new();
     for cause in &item.base_gate_fix_passes {
-        if let Some(previous) = previous {
-            if cause.pass <= previous {
-                return Err(InvalidBaseGateFixPass::Order {
-                    previous,
-                    pass: cause.pass,
-                });
-            }
+        if let Some(previous) = previous
+            && cause.pass <= previous
+        {
+            return Err(InvalidBaseGateFixPass::Order {
+                previous,
+                pass: cause.pass,
+            });
         }
         let number = usize::try_from(cause.pass.get()).map_err(|source| InvalidBaseGateFixPass::Position {
             pass: cause.pass,
@@ -203,16 +203,11 @@ impl super::CheckedMut<'_, ItemProgress> {
     /// [`StartBaseGateFixError`], as for [`ItemProgress::start_base_gate_fix`].
     pub fn start_base_gate_fix(
         &mut self,
-        _holder: AgentName,
-        _base: BranchName,
-        _gate: GateResult,
-        _requested_at: Timestamp,
+        holder: AgentName,
+        base: BranchName,
+        gate: GateResult,
+        requested_at: Timestamp,
     ) -> Result<(), StartBaseGateFixError> {
-        Err(InvalidAdvance {
-            item: self.value.id,
-            from: self.value.phase.kind(),
-            to: PhaseKind::Fixing,
-        }
-        .into())
+        self.value.start_base_gate_fix(holder, base, gate, requested_at)
     }
 }
