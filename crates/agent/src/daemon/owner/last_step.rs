@@ -49,6 +49,9 @@ enum LastStepQuestionError {
         /// What the system said.
         source: std::io::Error,
     },
+    /// A stray questions file cannot be moved aside before writing the last-step question.
+    #[error("the existing questions file cannot be set aside")]
+    SetAside(#[from] super::question_files::SetAsideError),
     /// The file cannot be written.
     #[error("the questions file cannot be written")]
     Write(#[from] ReplaceError),
@@ -95,7 +98,7 @@ impl Owner {
             (number, (found.member.agent().name().to_owned(), held))
         };
         let path = self.parts.store.home().questions_file(task, number);
-        if let Err(error) = self.put_last_step_question(task, &values, trouble, &path).await {
+        if let Err(error) = self.put_last_step_question(task, &values, trouble, number).await {
             // The human is told the task failed, as before the question existed: a task asked nothing is not held.
             tracing::warn!(
                 event = LogEvent::QuestionsFileInvalid.as_str(),
@@ -151,13 +154,13 @@ impl Owner {
     }
 
     /// Renders the question after the last step of `task` — the agent that holds it and those before it in `values` —
-    /// and writes it to `path`.
+    /// and writes it to `task`'s questions file `number`.
     async fn put_last_step_question(
         &self,
         task: &TaskId,
         values: &(String, String),
         trouble: Trouble,
-        path: &Path,
+        number: NonZeroU32,
     ) -> Result<(), LastStepQuestionError> {
         let (agent, held) = values;
         let values = Variables::new()
@@ -166,6 +169,7 @@ impl Owner {
             .with("held", held.as_str())?
             .with("reason", reason_word(trouble))?;
         let text = self.parts.texts.render(HarnessPrompt::NoticeLastStep, &values)?;
+        let path = self.parts.store.home().questions_file(task, number);
         if let Some(directory) = path.parent() {
             tokio::fs::create_dir_all(directory)
                 .await
@@ -174,7 +178,8 @@ impl Owner {
                     source,
                 })?;
         }
-        replace_text_file(path, &text, QUESTIONS_MODE).await?;
+        super::question_files::set_aside_stray(self.parts.store.home(), task, number, &text).await?;
+        replace_text_file(&path, &text, QUESTIONS_MODE).await?;
         Ok(())
     }
 

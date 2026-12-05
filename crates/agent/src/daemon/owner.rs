@@ -50,6 +50,7 @@ mod owned_request;
 mod plan;
 mod plan_told;
 mod pool_wait;
+mod question_files;
 #[cfg(test)]
 mod reading_tests;
 mod readings;

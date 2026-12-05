@@ -18,6 +18,9 @@ pub(crate) enum TierQuestionError {
     /// The installed catalog cannot render the question.
     #[error("cannot render the capability question")]
     Render(#[from] RenderTeamTextError),
+    /// A stray questions file cannot be moved aside before writing the capability question.
+    #[error("cannot set aside an existing questions file")]
+    SetAside(#[from] super::question_files::SetAsideError),
     /// The file cannot be atomically written in the task directory.
     #[error("cannot write the capability question")]
     Write(#[from] ReplaceError),
@@ -45,6 +48,9 @@ impl Owner {
             })?;
         let number = super::start::next_number(&self.member_mut(&task)?.1)
             .ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
+        super::question_files::set_aside_stray(self.parts.store.home(), &task, number, &text)
+            .await
+            .map_err(TierQuestionError::SetAside)?;
         replace_text_file(&self.parts.store.home().questions_file(&task, number), &text, 0o600)
             .await
             .map_err(TierQuestionError::Write)?;

@@ -351,11 +351,13 @@ impl Owner {
         issues.retain(|issue| covers == Covers::Everything || issue.judge() == Judge::Human);
         let commits = self.commit_question(reviewing, record, &findings, facts).await?;
         let asked = questions_with_commits(pulls.checks(), team, &lead.task, &issues, &commits, reason, passes)?;
+        let rendered = asked.file.render();
         let file = self.parts.store.home().questions_file(&lead.task, number);
-        replace_text_file(&file, &asked.file.render(), QUESTIONS_FILE_MODE).await?;
+        super::super::question_files::set_aside_stray(self.parts.store.home(), &lead.task, number, &rendered).await?;
+        replace_text_file(&file, &rendered, QUESTIONS_FILE_MODE).await?;
         // The text as asked, kept apart: a questions file that a run of the team answered itself is put back from it.
         let asked_copy = self.parts.store.home().questions_asked_file(&lead.task, number);
-        replace_text_file(&asked_copy, &asked.file.render(), QUESTIONS_FILE_MODE).await?;
+        replace_text_file(&asked_copy, &rendered, QUESTIONS_FILE_MODE).await?;
         // From this time on the steps of the runs count against an answer saved in the file.
         let since = self.parts.store.home().questions_checked_since_file(&lead.task, number);
         replace_text_file(&since, &now.to_string(), QUESTIONS_FILE_MODE).await?;
