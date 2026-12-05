@@ -258,6 +258,32 @@ mod history_process {
     }
 
     #[test]
+    fn a_history_in_the_way_is_told_on_stderr_with_its_time_and_the_event_history_record_incomplete() {
+        let mut world = World::new("done");
+        std::fs::create_dir(world.home.join("history.db")).unwrap();
+        world.start();
+
+        let output = world.agent(&["run", "claude-1", "Fix the typo in the README."]);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        world.status_where("the task to be done", |status| {
+            status.contains("solo") && status.contains("done")
+        });
+        world.end(Signal::TERM);
+
+        let log = std::fs::read_to_string(world.log()).unwrap();
+        let line = log
+            .lines()
+            .find(|line| line.contains("the history cannot keep some records"))
+            .unwrap();
+        assert!(line.contains(" event=history_record_incomplete "), "{line}");
+        let time = line.split(' ').next().unwrap();
+        assert!(
+            time.len() >= 20 && time.as_bytes()[4] == b'-' && time.as_bytes()[10] == b'T',
+            "the line starts with the time of the record: {line}"
+        );
+    }
+
+    #[test]
     fn a_history_of_a_newer_version_is_said_once_on_stderr_at_start_and_left_untouched() {
         use agent_core::history::MaxTextBytes;
         use agent_runtime::history::{HistoryDb, Migration, schema::MIGRATIONS};
