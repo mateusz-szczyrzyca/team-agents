@@ -2053,7 +2053,7 @@ impl Git {
     /// Creates a commit from `tree` as a child of `parent`, with the author and committer taken from
     /// `metadata`. Uses `git commit-tree` which writes the commit object and prints its hash to stdout.
     ///
-    /// The harness's own identity (in [`Git::command`]) is overridden: the new commit keeps the original
+    /// The harness's own identity (set by the private command builder) is overridden: the new commit keeps the original
     /// author, committer and dates.
     ///
     /// # Errors
