@@ -1,9 +1,13 @@
 //! Brings an approved per-item pull request up to the current base, and gates the result, before GitHub merges it.
 
+use std::collections::BTreeSet;
+
+use agent_core::decide::foreign_commits::{AfterReview, BranchCommit, after_review};
 use agent_core::ids::{BranchName, ItemId, TeamId};
 use agent_core::log::LogEvent;
-use agent_core::state::{CommitId, GateResult, PullRequest, Timestamp};
+use agent_core::state::{CommitId, GateResult, ItemMut, PullRequest, Timestamp};
 use agent_runtime::git::{MergeOutcome, Revision};
+use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
 
 use super::conflicts::ConflictStep;
@@ -59,6 +63,9 @@ impl Owner {
         now: Timestamp,
         look: &mut Look,
     ) -> Result<bool, OwnerError> {
+        if !self.approval_holds(team, publisher, pr, items).await? {
+            return Ok(false);
+        }
         let step = match self.update_base(team, publisher, pr).await {
             Ok(step) => step,
             Err(error) => {
@@ -85,6 +92,101 @@ impl Owner {
                 Ok(false)
             }
         }
+    }
+
+    /// Whether the commits the approved branch got after the head its reviewers approved are only the harness's base
+    /// merges. Any other commit, which the holder made after the approval, sends `items` back to review: the reviewers
+    /// look at the branch again and GitHub is not asked to merge it. Without a reviewed head nothing can be decided, so
+    /// the pull request waits.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the items cannot be sent back to review or the store cannot be saved.
+    async fn approval_holds(
+        &mut self,
+        team: &TeamId,
+        publisher: &Lead,
+        pr: &PullRequest,
+        items: &[ItemId],
+    ) -> Result<bool, OwnerError> {
+        let after = match self.read_after_approval(publisher, pr).await {
+            Ok(Some(after)) => after,
+            Ok(None) => {
+                log_decision(
+                    "foreign_commit_check",
+                    &format!("team={team}, pr={}", pr.number),
+                    &"waits: no reviewed head is kept for the branch",
+                );
+                return Ok(false);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %team,
+                    pr = %pr.number,
+                    reason = %error_chain(&error),
+                    "the commits after the approval of a pull request cannot be read: it is looked at again in a while"
+                );
+                return Ok(false);
+            }
+        };
+        match after_review(&after.reviewed, &after.commits, |id| after.base_parents.contains(id)) {
+            AfterReview::OnlyBaseMerges => Ok(true),
+            AfterReview::Foreign { commit } => {
+                log_decision(
+                    "foreign_commit",
+                    &format!("team={team}, pr={}, commit={commit}", pr.number),
+                    &"back to review: the holder committed after the approval",
+                );
+                self.each_item(team, items, |item: &mut ItemMut<'_>| {
+                    item.reopen_review_after_conflict()
+                })?;
+                self.save().await?;
+                Ok(false)
+            }
+        }
+    }
+
+    /// Reads what the approved branch of `pr` got after the reviewed head, and the second parents among those commits
+    /// that are in the base. `None` when the harness kept no reviewed head for the branch.
+    ///
+    /// # Errors
+    /// [`PublishError`] when git cannot be read or the base cannot be fetched.
+    async fn read_after_approval(
+        &self,
+        publisher: &Lead,
+        pr: &PullRequest,
+    ) -> Result<Option<AfterApproval>, PublishError> {
+        let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
+        let base = self.base_branch(&publisher.repo)?;
+        git.fetch(&base).await?;
+        let Some(reviewed) = git.reviewed_tip(&pr.branch).await? else {
+            return Ok(None);
+        };
+        let ItemTip { tip, checked_out } = self.item_tip(publisher, &pr.branch).await?;
+        if !checked_out {
+            // The branch is not out in the worktree: `update_base` sends it to the human, and nothing is read here.
+            return Ok(Some(AfterApproval {
+                reviewed,
+                commits: Vec::new(),
+                base_parents: BTreeSet::new(),
+            }));
+        }
+        let commits = git.commits_after(&reviewed, &tip).await?;
+        let mut base_parents = BTreeSet::new();
+        for commit in &commits {
+            if let Some(second) = commit.parents.get(1)
+                && git
+                    .is_ancestor(&Revision::Commit(second.clone()), &Revision::RemoteBranch(base.clone()))
+                    .await?
+            {
+                base_parents.insert(second.clone());
+            }
+        }
+        Ok(Some(AfterApproval {
+            reviewed,
+            commits,
+            base_parents,
+        }))
     }
 
     /// Sends the items of an approved pull request back to their holder as a base-gate fix, which keeps the failed gate
@@ -238,4 +340,14 @@ impl Owner {
             Own::Running => Ok(BaseStep::Wait),
         }
     }
+}
+
+/// What the approved branch of a pull request got after the head its reviewers approved, as git shows it.
+struct AfterApproval {
+    /// The head the reviewers approved: the reviewed tip of the branch.
+    reviewed: CommitId,
+    /// The commits on the first-parent line after `reviewed`, oldest first, with their parents.
+    commits: Vec<BranchCommit>,
+    /// The second parents of `commits` that are ancestors of the base: the base merges the harness made.
+    base_parents: BTreeSet<CommitId>,
 }
