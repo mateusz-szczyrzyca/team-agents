@@ -1330,3 +1330,33 @@ fn per_item_review_fix_stays_with_holder_when_integration_uses_qualified_lead() 
         );
     }
 }
+
+#[test]
+fn per_item_review_holds_coordinator_when_integration_allows_another_item() {
+    use crate::config::PublicationMode::{Integration, PerItem};
+    for mode in [Integration, PerItem] {
+        let mut team = publication_team(mode, false, true);
+        team.find_mut(&task(2))
+            .unwrap()
+            .1
+            .transition(TaskStatus::Running)
+            .unwrap();
+        publication_review(&mut team);
+        let expected = if mode == PerItem {
+            Dispatch {
+                assigned: vec![],
+                waiting: vec![Waiting {
+                    item: "2.1".parse().unwrap(),
+                    required: Tier::Normal,
+                    reason: WaitReason::Busy,
+                }],
+            }
+        } else {
+            Dispatch {
+                assigned: vec![("2.1".parse().unwrap(), inv("lead"))],
+                waiting: vec![],
+            }
+        };
+        assert_eq!(dispatch(&team), expected, "{mode:?}");
+    }
+}

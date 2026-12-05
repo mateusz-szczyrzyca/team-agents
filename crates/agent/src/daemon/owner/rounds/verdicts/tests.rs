@@ -377,3 +377,88 @@ async fn per_item_fix_uses_holders_task_and_exact_pr_branch_while_integration_us
         );
     }
 }
+
+/// Decision fields observed synchronously without installing a global subscriber.
+#[derive(Clone, Default)]
+struct PublicationDecisions(Arc<std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for PublicationDecisions {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        /// The fields of one decision event.
+        #[derive(Default)]
+        struct Fields(std::collections::BTreeMap<String, String>);
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.insert(field.name().to_owned(), format!("{value:?}"));
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                self.0.insert(field.name().to_owned(), value.to_owned());
+            }
+        }
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        if fields.0.get("event").map(String::as_str) == Some("decision_taken") {
+            self.0.lock().unwrap().push(fields.0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn per_item_dispatch_and_fix_decisions_explain_holder_and_merge_policy() {
+    use agent_core::config::PublicationMode::{Integration, PerItem};
+    use tracing_subscriber::layer::SubscriberExt;
+    for mode in [Integration, PerItem] {
+        let fixture = crate::fixtures::team_state();
+        let mut team = fixture.team(&team_id(0)).unwrap().clone();
+        team.record_publication(mode);
+        let item: ItemId = "1.1".parse().unwrap();
+        let mut opened = pr(1);
+        opened.branch = format!("agents/claude-1/{}-1.1", task(2)).parse().unwrap();
+        team.open_round("round-20261111-153001-test".parse().unwrap(), Some(item), at(1))
+            .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: opened.branch.clone(),
+            },
+        )
+        .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InReview {
+                pr: opened.clone(),
+                reviews: vec![],
+            },
+        )
+        .unwrap();
+        let mut state = State::new();
+        state.insert_team(team.clone()).unwrap();
+        let daemon = Daemon::new(&state, None);
+        let (owner, _sinks) = daemon.bare_owner().await;
+        let records = PublicationDecisions::default();
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(records.clone()), || {
+            assert_eq!(crate::daemon::team::assignable(&team).unwrap(), vec![]);
+            let expected = if mode == PerItem { "claude-1" } else { "inv-opus" };
+            assert_eq!(
+                owner.fix_assignment(&team_id(0), item, &opened).unwrap(),
+                Some((expected.parse().unwrap(), opened.branch.clone()))
+            );
+        });
+        let records = records.0.lock().unwrap();
+        if mode == PerItem {
+            let names: Vec<_> = records.iter().map(|record| record["decision"].as_str()).collect();
+            assert_eq!(names, ["assignable", "after_verdict"]);
+            let dispatch: String = serde_json::from_str(&records[0]["result"]).unwrap();
+            assert!(
+                dispatch.contains("per-item: open items retain their holders"),
+                "{dispatch}"
+            );
+            assert!(dispatch.contains("per-item: successors wait for merge"), "{dispatch}");
+            let fix: String = serde_json::from_str(&records[1]["result"]).unwrap();
+            assert!(fix.contains("per-item: fixes stay with the holder"), "{fix}");
+        } else {
+            assert_eq!(records.len(), 0);
+        }
+    }
+}
