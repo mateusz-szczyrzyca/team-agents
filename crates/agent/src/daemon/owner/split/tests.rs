@@ -106,3 +106,35 @@ fn unreadable_example_has_no_parts_when_the_text_is_not_json_or_has_none() {
         );
     }
 }
+
+#[tokio::test]
+async fn split_question_keeps_self_answer_markers() {
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{solo_state, task};
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+    std::fs::create_dir_all(daemon.home.task_dir(&task(1))).unwrap();
+    let keeping = ProposalKeeping::new(serde_json::json!({
+        "parent": "1.1", "scope": {"kind": "more", "reason": "extra work"},
+        "parts": [
+            {"title":"First", "delivers":"First doc", "checks":"Read", "depends_on":[], "estimate":{"amount":1,"unit":"lines"}},
+            {"title":"Second", "delivers":"Second doc", "checks":"Read", "depends_on":["a"], "estimate":{"amount":1,"unit":"lines"}}
+        ]
+    }).to_string()).unwrap();
+    assert!(matches!(
+        owner
+            .decide_split(&task(1), &located, "1.1".parse().unwrap(), keeping)
+            .await
+            .unwrap(),
+        ProposalEnd::Questions
+    ));
+    let number = std::num::NonZeroU32::new(1).unwrap();
+    let text = std::fs::read(daemon.questions_file(1, 1)).unwrap();
+    assert!(!text.is_empty());
+    assert_eq!(
+        std::fs::read(daemon.home.questions_asked_file(&task(1), number)).unwrap(),
+        text
+    );
+    assert!(daemon.home.questions_checked_since_file(&task(1), number).exists());
+}

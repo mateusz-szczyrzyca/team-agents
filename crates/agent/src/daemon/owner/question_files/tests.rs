@@ -348,3 +348,20 @@ async fn an_earlier_version_plan_question_without_asked_copy_takes_a_team_run_an
 
     assert!(!has_self_answered_log(&daemon));
 }
+
+#[tokio::test]
+async fn tier_question_keeps_self_answer_markers() {
+    let mut value = serde_json::to_value(solo_state()).unwrap();
+    value["teams"][0]["tier_waits"] = serde_json::json!({"1.1": "investigator"});
+    let state: State = serde_json::from_value(value).unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.ask_tier_waits(&team_id(0)).await.unwrap();
+    let text = std::fs::read(daemon.questions_file(1, 1)).unwrap();
+    assert!(!text.is_empty());
+    assert_eq!(
+        std::fs::read(daemon.home.questions_asked_file(&task(1), nz(1))).unwrap(),
+        text
+    );
+    assert!(daemon.home.questions_checked_since_file(&task(1), nz(1)).exists());
+}
