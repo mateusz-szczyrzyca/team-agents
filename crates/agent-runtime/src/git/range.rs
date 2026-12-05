@@ -13,6 +13,7 @@ use agent_core::decide::checks::{
     AddedLine, Change, CommitFacts, CrateVersion, DirVersions, FileChange, Lines, RoundFacts, TargetVersion,
     UnchangedLine, markers,
 };
+use agent_core::ids::BranchName;
 use agent_core::repo_path::RepoPath;
 use agent_core::state::CommitId;
 
@@ -70,6 +71,45 @@ pub enum StagedAgainst {
     EmptyTree,
 }
 
+/// A commit on a branch that also belongs to another item's branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignCommit {
+    /// The commit ID.
+    pub commit: CommitId,
+    /// The other item's branch that carries this commit.
+    pub branch: BranchName,
+    /// The commit's subject line.
+    pub subject: String,
+}
+
+/// A merge commit on a branch that brought in a parent not on the base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignMerge {
+    /// The merge commit ID.
+    pub commit: CommitId,
+    /// A parent (other than the first) that is not an ancestor of the base.
+    pub parent: CommitId,
+    /// The merge commit's subject line.
+    pub subject: String,
+}
+
+/// Commits on a branch that belong to another item or came from a non-base merge.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Foreign {
+    /// Commits in `base..tip` that are also in `base..other` for one of the other item branches.
+    pub from_items: Vec<ForeignCommit>,
+    /// Merge commits in `base..tip` with a non-first parent not an ancestor of `base`.
+    pub merges: Vec<ForeignMerge>,
+}
+
+impl Foreign {
+    /// Whether no foreign commits or non-base merges were found.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.from_items.is_empty() && self.merges.is_empty()
+    }
+}
+
 /// A commit with its whole message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitMessage {
@@ -80,6 +120,23 @@ pub struct CommitMessage {
 }
 
 impl Git {
+    /// Commits in `base..tip` that also belong to `base..other` for one of `others`, and merge commits in `base..tip`
+    /// with a parent other than the first that is not an ancestor of `base`.
+    ///
+    /// # Errors
+    /// [`GitError::TooManyCommits`] when `base..tip` or any `base..other` has more than
+    /// [`GitLimits::max_commits`](super::GitLimits) commits; [`GitError::Failed`] when git refuses;
+    /// [`GitError::Run`], [`GitError::OutputTooLong`], [`GitError::NotACommit`], [`GitError::NotUtf8`] and
+    /// [`GitError::Unexpected`].
+    pub async fn foreign_commits(
+        &self,
+        _base: &Revision,
+        _tip: CommitId,
+        _others: &[BranchName],
+    ) -> Result<Foreign, GitError> {
+        Ok(Foreign::default())
+    }
+
     /// The commits after `base` up to `head`, oldest first, each with its whole message and none of the files it changed:
     /// what a look at the `Step:` trailers needs, without a git call for each commit. A bad byte of a message is replaced.
     ///

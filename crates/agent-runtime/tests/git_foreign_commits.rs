@@ -1,0 +1,275 @@
+//! Real-repository tests for [`Git::foreign_commits`]: detecting commits shared with other item branches and merges
+//! whose non-first parents are not ancestors of the base.
+
+#[cfg(test)]
+mod git_foreign_commits {
+    use std::io::Write as _;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::str::FromStr;
+
+    use agent_core::config::AbsolutePath;
+    use agent_core::ids::BranchName;
+    use agent_core::state::CommitId;
+    use agent_runtime::git::{CommitIdentity, Foreign, ForeignCommit, ForeignMerge, Git, GitError, Revision};
+
+    /// Runs real git for the setup of a test and returns its output without the last line break.
+    fn raw(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(["-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Fixture Author")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.com")
+            .env("GIT_COMMITTER_NAME", "Fixture Author")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim_end_matches('\n')
+            .to_owned()
+    }
+
+    fn abs(path: &Path) -> AbsolutePath {
+        AbsolutePath::from_str(path.to_str().unwrap()).unwrap()
+    }
+
+    fn handle(dir: &Path) -> Git {
+        Git::new(
+            abs(dir),
+            CommitIdentity::new("t".to_owned(), "t@example.com".to_owned(), None),
+        )
+    }
+
+    fn branch(name: &str) -> BranchName {
+        BranchName::from_str(name).unwrap()
+    }
+
+    fn head_of(repo: &Path) -> CommitId {
+        raw(repo, &["rev-parse", "HEAD"]).parse().unwrap()
+    }
+
+    fn write(repo: &Path, relative: &str, bytes: &[u8]) {
+        let full = repo.join(relative);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(full, bytes).unwrap();
+    }
+
+    fn commit_all(repo: &Path, message: &str) -> CommitId {
+        raw(repo, &["add", "-A"]);
+        raw(repo, &["commit", "-q", "-m", message]);
+        head_of(repo)
+    }
+
+    /// Creates a bare `origin` and a working clone with an initial commit on `main` pushed to `origin/main`.
+    fn repository_with_origin() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let origin = tmp.path().join("origin.git");
+        let repo = tmp.path().join("work");
+        std::fs::create_dir(&origin).unwrap();
+        raw(&origin, &["init", "-q", "--bare", "-b", "main"]);
+        raw(
+            tmp.path(),
+            &["clone", "-q", origin.to_str().unwrap(), repo.to_str().unwrap()],
+        );
+        write(&repo, "base.txt", b"base\n");
+        commit_all(&repo, "base commit");
+        raw(&repo, &["push", "-q", "-u", "origin", "main"]);
+        (tmp, origin, repo)
+    }
+
+    #[tokio::test]
+    async fn own_commits_on_item_branch_report_no_foreign_commits_or_merges() {
+        let (_tmp, _origin, repo) = repository_with_origin();
+        raw(&repo, &["switch", "-q", "-c", "item-y"]);
+        write(&repo, "y.txt", b"y\n");
+        commit_all(&repo, "Y work");
+
+        raw(&repo, &["switch", "-q", "-c", "item-x", "origin/main"]);
+        write(&repo, "x1.txt", b"1\n");
+        commit_all(&repo, "X first commit");
+        write(&repo, "x2.txt", b"2\n");
+        let tip = commit_all(&repo, "X second commit");
+
+        let foreign = handle(&repo)
+            .foreign_commits(&Revision::RemoteBranch(branch("main")), tip, &[branch("item-y")])
+            .await
+            .unwrap();
+
+        assert_eq!(foreign, Foreign::default());
+        assert!(foreign.is_empty());
+    }
+
+    #[tokio::test]
+    async fn merging_another_item_branch_reports_the_merge_and_its_commits() {
+        let (_tmp, _origin, repo) = repository_with_origin();
+        raw(&repo, &["switch", "-q", "-c", "item-y"]);
+        write(&repo, "y1.txt", b"1\n");
+        let y1 = commit_all(&repo, "Y first — café");
+        write(&repo, "y2.txt", b"2\n");
+        let y2 = commit_all(&repo, "Y second");
+
+        raw(&repo, &["switch", "-q", "-c", "item-x", "origin/main"]);
+        write(&repo, "x1.txt", b"x\n");
+        commit_all(&repo, "X own commit");
+        raw(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "Merge item-y into item-x", "item-y"],
+        );
+        let merge = head_of(&repo);
+
+        let foreign = handle(&repo)
+            .foreign_commits(
+                &Revision::RemoteBranch(branch("main")),
+                merge.clone(),
+                &[branch("item-y")],
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            foreign.from_items,
+            vec![
+                ForeignCommit {
+                    commit: y1,
+                    branch: branch("item-y"),
+                    subject: "Y first — café".to_owned(),
+                },
+                ForeignCommit {
+                    commit: y2.clone(),
+                    branch: branch("item-y"),
+                    subject: "Y second".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(
+            foreign.merges,
+            vec![ForeignMerge {
+                commit: merge,
+                parent: y2,
+                subject: "Merge item-y into item-x".to_owned(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn merging_moved_origin_main_reports_no_foreign_commits_or_merges() {
+        let (_tmp, _origin, repo) = repository_with_origin();
+        raw(&repo, &["switch", "-q", "-c", "item-x", "origin/main"]);
+        write(&repo, "x.txt", b"x\n");
+        commit_all(&repo, "X work");
+
+        // Advance main and push to origin/main.
+        raw(&repo, &["switch", "-q", "main"]);
+        write(&repo, "main-moved.txt", b"moved\n");
+        commit_all(&repo, "Main moved forward");
+        raw(&repo, &["push", "-q", "origin", "main"]);
+
+        // Merge origin/main into item-x.
+        raw(&repo, &["switch", "-q", "item-x"]);
+        raw(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "Merge origin/main", "origin/main"],
+        );
+        let tip = head_of(&repo);
+
+        let foreign = handle(&repo)
+            .foreign_commits(&Revision::RemoteBranch(branch("main")), tip, &[])
+            .await
+            .unwrap();
+
+        assert_eq!(foreign, Foreign::default());
+        assert!(foreign.is_empty());
+    }
+
+    #[tokio::test]
+    async fn branch_built_on_top_of_another_item_without_merge_reports_from_items() {
+        let (_tmp, _origin, repo) = repository_with_origin();
+        raw(&repo, &["switch", "-q", "-c", "item-y"]);
+        write(&repo, "y1.txt", b"1\n");
+        let y1 = commit_all(&repo, "Y base work");
+
+        // Build item-x directly on top of item-y without a merge commit.
+        raw(&repo, &["switch", "-q", "-c", "item-x", "item-y"]);
+        write(&repo, "x1.txt", b"x\n");
+        let tip = commit_all(&repo, "X on top of Y");
+
+        let foreign = handle(&repo)
+            .foreign_commits(
+                &Revision::RemoteBranch(branch("main")),
+                tip,
+                &[branch("missing-branch"), branch("item-y")],
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            foreign.from_items,
+            vec![ForeignCommit {
+                commit: y1,
+                branch: branch("item-y"),
+                subject: "Y base work".to_owned(),
+            }]
+        );
+        assert!(foreign.merges.is_empty());
+    }
+
+    #[tokio::test]
+    async fn range_over_the_commit_bound_returns_too_many_commits_error() {
+        let (_tmp, _origin, repo) = repository_with_origin();
+        let base_oid = raw(&repo, &["rev-parse", "origin/main"]);
+
+        // Build 502 commits on refs/heads/item-huge using git fast-import.
+        let mut script = String::new();
+        for i in 1..=502_u32 {
+            script.push_str("commit refs/heads/item-huge\n");
+            script.push_str(&format!(
+                "committer Fixture <fixture@example.com> {} +0000\n",
+                1_700_000_000 + i
+            ));
+            let msg = format!("commit {i}\n");
+            script.push_str(&format!("data {}\n{msg}", msg.len()));
+            if i == 1 {
+                script.push_str(&format!("from {base_oid}\n"));
+            }
+            script.push_str("M 100644 inline count.txt\n");
+            let body = format!("{i}\n");
+            script.push_str(&format!("data {}\n{body}", body.len()));
+        }
+        let mut child = Command::new("git")
+            .args(["fast-import", "--quiet"])
+            .current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "fast-import failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let tip: CommitId = raw(&repo, &["rev-parse", "refs/heads/item-huge"]).parse().unwrap();
+        let err = handle(&repo)
+            .foreign_commits(&Revision::RemoteBranch(branch("main")), tip, &[])
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, GitError::TooManyCommits { limit: 500 }), "{err:?}");
+    }
+}
