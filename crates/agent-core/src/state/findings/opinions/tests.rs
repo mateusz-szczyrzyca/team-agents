@@ -690,9 +690,8 @@ fn awaits_lead_answer_matches_answerable_finding_states() {
         ("minor", ledger(Severity::Minor), true),
     ] {
         assert_eq!(findings.awaits_lead_answer(number), expected, "{condition}");
-        assert_eq!(
-            findings.awaits_lead_answer(NonZeroU32::new(2).unwrap()),
-            false,
+        assert!(
+            !findings.awaits_lead_answer(NonZeroU32::new(2).unwrap()),
             "unknown: {condition}"
         );
     }
