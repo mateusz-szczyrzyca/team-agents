@@ -23,8 +23,9 @@ pub struct SelfAnswer {
 /// Reading the file is never a write event. A one-line shell command that names the file only in commands that read it
 /// does not count: `grep`, `rg` (without `--pre`), `head`, `tail`, `wc`, or `sed -n` whose scripts only print by line or
 /// pattern address, called by their bare names, each piped only into such readers. A line still counts when it has a
-/// newline, `>`, `tee`, `$(`, `<(`, a backquote, an unquoted `(` or `)`, a variable assignment, a command that changes
-/// what a name runs (`alias`, `export`, `function`, `source`, `eval`, `trap`, ...) or a `$` expansion in those readers.
+/// newline, `>`, `tee`, `$(`, `<(`, a backquote, an unquoted `(` or `)`, a `$` expansion in those readers, or any
+/// command outside a fixed list of programs and builtins that cannot change what a later name runs (`git`, `ls`, `cat`,
+/// `echo`, `test`, ...): an assignment, `export`, `printf -v`, `read`, `for` and every other builtin or keyword count.
 /// Any other command (including `cat`) or tool summary naming the full path or its last two components counts: a false
 /// refusal only asks the human again, whereas a missed write lets an agent through.
 #[must_use]

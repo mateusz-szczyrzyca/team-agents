@@ -1640,9 +1640,10 @@ checked. A one-line shell command that only reads the file does not count: one w
 `grep`, `head`, `tail`, `wc`, `rg` without `--pre`, or `sed -n` with scripts that only print lines by number or pattern
 (`sed -n '1,20p'`, `sed -n '/Verdict/p'`), called by their bare names and each piped only into such readers. Every other
 command naming the file counts as writing it, `cat` included, and so does a reader on a line with a newline, `>`, `tee`,
-`$(`, `<(`, a backquote, an unquoted `(` or `)`, a variable assignment, a command that changes what a name runs
-(`alias`, `export`, `function`, `source`, `.`, `eval`, `trap`, `hash`, `enable`, `declare`, ...), a `$` expansion in a
-reader, a `sed` script with any other command (such as `w` or `s`) or a `sed` option other than `-n`, `-E`, `-r`, `-s`,
+`$(`, `<(`, a backquote, an unquoted `(` or `)`, a `$` expansion in a reader, any other command on the line than
+`grep`, `rg`, `head`, `tail`, `wc`, `sed`, `cat`, `cut`, `date`, `diff`, `git`, `ls`, `nl`, `sort`, `tr`, `uniq`, `echo`,
+`pwd`, `test`, `[`, `true`, `false` and `:` (so a variable assignment, `export`, `printf -v`, `read`, `cd`, `for` and every
+other builtin or keyword that could change what the reader runs count), a `sed` script with any other command (such as `w` or `s`) or a `sed` option other than `-n`, `-E`, `-r`, `-s`,
 `-u`, `-z` and `-e`: the daemon cannot always tell a read from a write, and a wrong refusal only asks you again. A history that
 cannot be read refuses the save the same way, without a notification. The harness keeps the time of the ask in
 `questions-<n>.checked-since`, and `questions-<n>.run-judged` once the run that put the questions has been looked at, so
