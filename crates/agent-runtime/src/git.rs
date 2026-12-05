@@ -329,6 +329,9 @@ pub enum GitOperation {
     /// `git branch -f` of a clean worktree, to refuse losing uncommitted changes.
     #[strum(serialize = "branch move clean")]
     BranchMoveIfTreeClean,
+    /// `git log --first-parent --format=%H --reverse`, to list the commits on a first-parent line.
+    #[strum(serialize = "first parent line")]
+    FirstParentLine,
 }
 
 /// Why the scratch area of a read of the uncommitted changes cannot be made.
@@ -924,6 +927,35 @@ impl Git {
             TreeState::Dirty(_) => return Err(GitError::WorkTreeDirty),
         }
         self.branch_point(branch, commit).await
+    }
+
+    /// The commits on the first-parent line of `commit`, oldest first, as `git log --first-parent
+    /// --format=%H --reverse` prints them.
+    ///
+    /// # Errors
+    /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`], [`GitError::NotUtf8`] and
+    /// [`GitError::NotACommit`].
+    pub async fn first_parent_line(&self, commit: &CommitId) -> Result<Vec<CommitId>, GitError> {
+        let operation = GitOperation::FirstParentLine;
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[
+                    arg("log"),
+                    arg("--first-parent"),
+                    arg("--format=%H"),
+                    arg("--reverse"),
+                    arg(commit.as_str()),
+                ],
+            )
+            .await?;
+        let printed = text(operation, &captured.stdout)?;
+        printed
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end().parse().map_err(|source| GitError::NotACommit { operation, source }))
+            .collect()
     }
 
     /// Lists every local branch of this repository, in the order git prints them.
@@ -3912,5 +3944,21 @@ mod tests {
         assert!(matches!(result, Err(GitError::WorkTreeDirty)), "{result:?}");
         // The branch was not moved.
         assert_eq!(git.branch_tip(&branch).await.unwrap(), Some(first));
+    }
+
+    // ---- first_parent_line ---------------------------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn first_parent_line_lists_commits_oldest_first() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let first = fixture.head();
+        fixture.commit("second.txt", "second\n", "Second");
+        let second = fixture.head();
+        fixture.commit("third.txt", "third\n", "Third");
+        let third = fixture.head();
+
+        let line = git.first_parent_line(&third).await.unwrap();
+        assert_eq!(line, vec![first, second, third], "oldest first");
     }
 }
