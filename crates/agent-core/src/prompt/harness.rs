@@ -230,6 +230,10 @@ pub enum HarnessPrompt {
     /// What the hook of `git commit` tells an agent whose commit has no `Step:` trailer, or one that names no step of
     /// its plan.
     CommitRefusedStep,
+    /// What the hook of `git commit` tells an agent of a team that publishes every item from its own branch whose
+    /// merge commit would bring in a commit no part of `origin/<base>`: which commit the merge brings in, the base
+    /// that may be merged instead, and what to run to undo the merge.
+    ForeignMerge,
 }
 
 impl HarnessPrompt {
@@ -334,6 +338,7 @@ impl HarnessPrompt {
         Self::CommitRefusedWhole,
         Self::CommitRefusedMixed,
         Self::CommitRefusedStep,
+        Self::ForeignMerge,
     ];
 
     /// Where the text is, who reads it and which variables it uses.
@@ -683,6 +688,7 @@ impl HarnessPrompt {
                 Audience::Model,
                 &["named", "steps"],
             ),
+            Self::ForeignMerge => PromptSpec::new("harness/run/foreign-merge.md", Audience::Model, &["merged", "base"]),
         }
     }
 }

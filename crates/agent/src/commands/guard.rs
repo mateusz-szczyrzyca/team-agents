@@ -250,17 +250,22 @@ async fn step_refusal(directory: &Path, message: &str) -> Result<Option<StepRefu
 }
 
 /// What a participant is told about a merge in progress that brings in a commit no part of `origin/<base>`: the
-/// commit the merge brings in, and the base that may be merged instead.
+/// commit the merge brings in, the base that may be merged instead, and the command that undoes the merge.
+///
+/// # Errors
+/// [`RefusalTextError::Variable`] when a value does not fit the text's variable;
+/// [`RefusalTextError::Render`] when the text of the catalog cannot be rendered.
 fn foreign_merge_text(
     texts: &HarnessPrompts,
-    _merged: &CommitId,
-    _base: &BranchName,
+    merged: &CommitId,
+    base: &BranchName,
 ) -> Result<String, RefusalTextError> {
     let values = Variables::new()
-        .with("findings", "the merge brings in a commit of another item")
+        .with("merged", merged.as_str())
+        .and_then(|values| values.with("base", base.as_str()))
         .map_err(RefusalTextError::Variable)?;
     texts
-        .render(HarnessPrompt::CommitRefused, &values)
+        .render(HarnessPrompt::ForeignMerge, &values)
         .map_err(RefusalTextError::Render)
 }
 
