@@ -2,7 +2,8 @@
 //! ([`assign`]), what the checks before a review find in a round ([`checks`]), what happens next in the round of one
 //! item ([`round`]), how a finished run is told apart ([`outcome`]), whether a run that ends done goes back for its
 //! task's plan ([`plan`]), whether the branch of a lead that waits is
-//! published, gated or sent back ([`publish`]) and how long a failed step waits before it is tried again ([`retry`]).
+//! published, gated or sent back ([`publish`]), how long a failed step waits before it is tried again ([`retry`]) and
+//! what comes next before merging an approved per-item pull request ([`before_merge`]).
 //!
 //! Every decision is a pure function of its arguments — the clock and the random source included — and returns
 //! what the daemon is to do, never doing it: no file, process or network is touched here (`docs/architecture.md`).
@@ -13,6 +14,7 @@ pub mod account_pause;
 pub mod account_slot;
 pub mod asleep;
 pub mod assign;
+pub mod before_merge;
 pub mod bus_records;
 pub mod busy;
 pub mod checks;
