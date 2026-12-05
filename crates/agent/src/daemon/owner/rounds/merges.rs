@@ -9,7 +9,7 @@ use agent_core::decide::merge_queue::{QueueCandidate, next_in_repository};
 use agent_core::decide::merge_refusal::{AfterRefusal, ConflictBudget, Refusal, after_refusal};
 use agent_core::decide::merged_pull::{MergedStep, PullSeen, merged_step};
 use agent_core::history::HistoryEvent;
-use agent_core::ids::{ItemId, TeamId};
+use agent_core::ids::{ItemId, RoundId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::Variables;
 use agent_core::protocol::EventKind;
@@ -17,6 +17,7 @@ use agent_core::state::{
     CommitId, Completion, ItemPhase, MergeConflict, PrNumber, PullRequest, ReviewOutcome, RoundEnd, RunEnd, Timestamp,
 };
 use agent_core::status::RunOutcome;
+use agent_runtime::git::{GitError, Revision};
 use agent_runtime::github::{
     GitHub, GitHubError, MergeMethod, MergeRefusalKind, MergeRequest, PullState, merge_refusal_kind,
 };
@@ -903,13 +904,95 @@ impl Owner {
             values,
             now,
         );
-        if let Some(publisher) = self.pr_publisher(site.team, pr)? {
-            self.fetch_base(&publisher).await;
-        }
+        self.complete_carried_items(about, look).await?;
         // A member that finished on another open round while the lead's pull request was open is told DONE again: its
         // work waited for this merge, and the lead is woken for it. It comes last: a notice that cannot be built must
         // not skip the human's announcement or the fetch of the base.
         self.resend_finished_members(site.team)?;
+        Ok(())
+    }
+
+    /// Finds open item rounds whose exact commits reached the refreshed base through a merge.
+    async fn carried_rounds_after_merge(
+        &self,
+        team_id: &TeamId,
+        publisher: &Lead,
+    ) -> Result<Vec<(ItemId, RoundId)>, PublishError> {
+        let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
+        let base = Revision::RemoteBranch(self.base_branch(&publisher.repo)?);
+        let base = Revision::Commit(git.rev_parse(&base).await?);
+        let team = self
+            .parts
+            .state
+            .team(team_id)
+            .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
+        let mut carried = Vec::new();
+        for item in team.items() {
+            let ItemPhase::InProgress { branch, .. } = item.phase() else {
+                continue;
+            };
+            let Some(round) = team.round_of(item.id()).filter(|round| round.is_open()) else {
+                continue;
+            };
+            let result = async {
+                let tip = git.rev_parse(&Revision::Branch(branch.clone())).await?;
+                Ok::<bool, GitError>(
+                    git.is_ancestor(&Revision::Commit(tip.clone()), &base).await?
+                        && !git.on_first_parent_line(&base, &tip).await?,
+                )
+            }
+            .await;
+            match result {
+                Ok(true) => carried.push((item.id(), round.id().clone())),
+                Ok(false) => {}
+                Err(error) => {
+                    // A missing or unreadable branch must not prevent other carried rounds from closing.
+                    tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team_id,
+                        item = %item.id(), %branch, error = %error_chain(&error),
+                        "cannot check whether an item was carried by the merged pull request");
+                }
+            }
+        }
+        Ok(carried)
+    }
+
+    /// Delivers other working items with the exact pull request whose merge was just observed.
+    async fn complete_carried_items(&mut self, about: &About<'_>, look: &mut Look) -> Result<(), OwnerError> {
+        let About { site, pr, now, .. } = *about;
+        let Some(publisher) = self.pr_publisher(site.team, pr)? else {
+            return Ok(());
+        };
+        self.fetch_base(&publisher).await;
+        let rounds = match self.carried_rounds_after_merge(site.team, &publisher).await {
+            Ok(rounds) => rounds,
+            Err(error) => {
+                // The merge is already complete; an unavailable checkout leaves other items open.
+                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %site.team,
+                    error = %error_chain(&error), "cannot find items carried by the merged pull request");
+                return Ok(());
+            }
+        };
+        for (item, round) in rounds {
+            let mut team = self
+                .parts
+                .state
+                .team_mut(site.team)
+                .ok_or_else(|| OwnerError::LostTeam {
+                    team: site.team.clone(),
+                })?;
+            if let Err(refused) = team.deliver_round_with_pr(&round, pr.clone()) {
+                // A refused claim leaves the round unchanged, as in ordinary delivery of work in the base.
+                tracing::warn!(event = LogEvent::RoundChanged.as_str(), change = "delivered_in_base_refused",
+                    team = %site.team, %round, %item, pr = pr.number.get().get(), error = %error_chain(&refused),
+                    "member work already carried by the base was not delivered");
+                continue;
+            }
+            self.finish_delivery(site.team, &round, now, look)?;
+            self.save().await?;
+            tracing::info!(event = LogEvent::RoundChanged.as_str(), change = "delivered_in_base",
+                team = %site.team, %round, %item, pr = pr.number.get().get(),
+                "member work already carried by the base was delivered");
+        }
         Ok(())
     }
 

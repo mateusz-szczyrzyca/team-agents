@@ -1617,6 +1617,25 @@ impl Git {
         }
     }
 
+    /// Whether `commit` is on the first-parent history of `base`, including the base itself.
+    ///
+    /// # Errors
+    /// Returns [`GitError::Run`] or [`GitError::Failed`] when git cannot list the base history,
+    /// or [`GitError::OutputTooLong`] when the history exceeds the capture limit.
+    pub async fn on_first_parent_line(&self, base: &Revision, commit: &CommitId) -> Result<bool, GitError> {
+        let operation = GitOperation::RevList;
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[arg("rev-list"), arg("--first-parent"), arg(&base.to_string())],
+            )
+            .await?;
+        Ok(whole(operation, &captured.stdout, self.limits)?
+            .split(|byte| *byte == b'\n')
+            .any(|line| line == commit.as_str().as_bytes()))
+    }
+
     /// Compares the patches of `head` with `upstream`, in oldest-first commit order.
     ///
     /// # Errors
@@ -2117,6 +2136,43 @@ mod tests {
     }
 
     // ---- revisions and branches ---------------------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn first_parent_line_includes_first_parent_and_excludes_merged_second_parent() {
+        let fixture = Fixture::new();
+        let first = fixture.head();
+        topic_branch(&fixture);
+        let second = raw(&fixture.repo, &["rev-parse", "topic"]).parse().unwrap();
+        raw(&fixture.repo, &["merge", "--no-ff", "-m", "Merge topic", "topic"]);
+        let merged = fixture.head();
+        let git = fixture.git();
+
+        assert_eq!(
+            (
+                git.on_first_parent_line(&Revision::Head, &first).await.unwrap(),
+                git.on_first_parent_line(&Revision::Head, &second).await.unwrap(),
+                git.on_first_parent_line(&Revision::Head, &merged).await.unwrap(),
+            ),
+            (true, false, true)
+        );
+    }
+
+    #[tokio::test]
+    async fn first_parent_line_reports_an_unknown_base() {
+        let fixture = Fixture::new();
+        let result = fixture
+            .git()
+            .on_first_parent_line(&Revision::Branch(branch("missing")), &fixture.head())
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(GitError::Failed {
+                operation: GitOperation::RevList,
+                ..
+            })
+        ));
+    }
 
     // Rule: HEAD, a branch and a commit name the same commit when they point at it.
     #[tokio::test]
