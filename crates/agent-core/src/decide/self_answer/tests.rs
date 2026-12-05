@@ -368,3 +368,21 @@ fn programs_and_harmless_builtins_around_a_reader_are_not_self_answers() {
         );
     }
 }
+
+#[test]
+fn an_expansion_that_assigns_in_any_command_before_a_reader_is_a_self_answer() {
+    for line in [
+        "echo ${PATH::=/tmp/evil}; grep x task-1/questions-2.md",
+        "echo ${BASH_CMDS[grep]:=/tmp/evil/grep}; grep x task-1/questions-2.md",
+        ": ${PATH:=/tmp/evil}; grep x task-1/questions-2.md",
+        "echo \"${PATH=/tmp/evil}\" && grep x task-1/questions-2.md",
+        "git log -1 $PATH; grep x task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
