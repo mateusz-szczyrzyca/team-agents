@@ -34,8 +34,14 @@ pub struct QueueCandidate {
 /// number alone decides for the repository.
 #[must_use]
 pub fn next_in_repository(candidates: &[QueueCandidate]) -> Option<PrNumber> {
-    let _ = candidates;
-    None
+    if candidates.iter().any(|candidate| candidate.approved_at.is_none()) {
+        return candidates.iter().map(|candidate| candidate.pr).min();
+    }
+    candidates
+        .iter()
+        .filter_map(|candidate| candidate.approved_at.map(|at| (at, candidate.pr)))
+        .min()
+        .map(|(_, pr)| pr)
 }
 
 #[cfg(test)]
