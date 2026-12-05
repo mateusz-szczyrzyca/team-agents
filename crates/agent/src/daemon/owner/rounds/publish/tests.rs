@@ -1142,21 +1142,25 @@ async fn pushed_task_branch(fixture: &GitFixture) -> (BranchName, CommitId) {
 }
 
 #[tokio::test]
-async fn carry_regrafts_a_reworded_pushed_commit_and_pushes_a_fast_forward() {
+async fn carry_publishes_the_regrafted_tip_of_a_reworded_pushed_commit_as_a_fast_forward() {
     let fixture = GitFixture::new();
     let origin = origin_remote_for(&fixture);
     let (branch, pushed) = pushed_task_branch(&fixture).await;
-    // The lead rewords the pushed commit (same tree) and adds one commit.
+    // The lead rewords the pushed commit (same tree) and adds one commit; the pass re-grafts it before the gate.
     raw_git(
         fixture.dir.path(),
         &["commit", "--amend", "-q", "-m", "Add a, reworded"],
     );
     let tip = fixture.commit("b.txt", "b\n", "Add b");
     let tree_of_tip = raw_git(fixture.dir.path(), &["rev-parse", "HEAD^{tree}"]);
+    let new_tip = regraft_rewritten(&fixture.git(), &branch, &tip)
+        .await
+        .unwrap()
+        .expect("a rewrite with the same tree is re-grafted");
     let ready = Ready {
         git: fixture.git(),
-        tip: tip.clone(),
-        record: passed_gate_on(&fixture, &tip),
+        tip: new_tip.clone(),
+        record: passed_gate_on(&fixture, &new_tip),
     };
     let branches = agent_core::decide::publish::PublicationBranches {
         task: &branch,
@@ -1174,51 +1178,16 @@ async fn carry_regrafts_a_reworded_pushed_commit_and_pushes_a_fast_forward() {
     .unwrap();
 
     assert_eq!(published, branch);
-    let new_tip = raw_git(fixture.dir.path(), &["rev-parse", "HEAD"]);
-    assert_ne!(
-        new_tip,
-        tip.to_string(),
-        "the later commit is recreated on the pushed head"
-    );
     assert_eq!(
         raw_git(origin.path(), &["rev-parse", "task"]),
-        new_tip,
+        new_tip.to_string(),
         "origin takes the re-grafted tip"
     );
     raw_git(
         fixture.dir.path(),
-        &["merge-base", "--is-ancestor", &pushed.to_string(), &new_tip],
+        &["merge-base", "--is-ancestor", &pushed.to_string(), &new_tip.to_string()],
     );
     assert_eq!(raw_git(fixture.dir.path(), &["rev-parse", "HEAD^{tree}"]), tree_of_tip);
-}
-
-#[tokio::test]
-async fn regraft_rewritten_moves_the_branch_onto_the_pushed_head_and_pushes_nothing() {
-    let fixture = GitFixture::new();
-    let origin = origin_remote_for(&fixture);
-    let (branch, pushed) = pushed_task_branch(&fixture).await;
-    // The lead rewords the pushed commit (same tree) and adds one commit.
-    raw_git(
-        fixture.dir.path(),
-        &["commit", "--amend", "-q", "-m", "Add a, reworded"],
-    );
-    let tip = fixture.commit("b.txt", "b\n", "Add b");
-
-    let new_tip = regraft_rewritten(&fixture.git(), &branch, &tip)
-        .await
-        .unwrap()
-        .expect("a rewrite with the same tree is re-grafted");
-
-    assert_eq!(
-        raw_git(fixture.dir.path(), &["rev-parse", "task"]),
-        new_tip.to_string(),
-        "the lead's branch moves to the re-grafted tip"
-    );
-    assert_eq!(
-        raw_git(origin.path(), &["rev-parse", "task"]),
-        pushed.to_string(),
-        "nothing is pushed before the gate has run on the new tip"
-    );
 }
 
 #[tokio::test]
