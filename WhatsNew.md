@@ -9,11 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.239.0 · agent-core 0.219.0 · agent-runtime 0.179.0 — 05.12.2026 — PR #609
+## agent 0.239.0 · agent-core 0.219.0 · agent-runtime 0.179.0 — 05.12.2026 — PR #590
 
-### New features
-- [agent] [agent-runtime] When a lead rewrites a pushed commit by changing only its message (same tree, different hash), the harness re-grafts the later commits on top of what was pushed instead of refusing with "remote has diverged". It walks the first-parent line of the branch tip looking for a commit whose tree matches the published head, recreates the commits that come after it on top of the published head, and moves the branch. A lead that changed the tree of a pushed commit still gets a refusal, now with its own prompt (`prompts/harness/pr/rewritten-branch.md`).
-- [agent-core] [agent] The lead and developer prompts now say never to rewrite pushed commits.
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A lead that rewrote commits it had already pushed is no longer stuck at "remote has diverged": the harness puts its work back on top of the pushed branch and publishes it.
+- [agent] A lead that changed the tree of a commit it had already pushed still gets a refusal, now with its own message (`prompts/harness/pr/rewritten-branch.md`) that says to put the rewritten commits back on top of the pushed head and never to force-push.
+
+### Enhancements
+- [agent] [agent-core] The lead and developer prompts now say never to rewrite commits that were already pushed.
 
 ## agent 0.238.0 · agent-core 0.218.0 — 05.12.2026 — PR #608
 
