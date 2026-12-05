@@ -134,6 +134,30 @@ mod guard_merge_process {
             )
         }
 
+        /// The git of the worktree with the given hooks and the publication mode of a team that gives every item its own
+        /// branch: `hooks` decides which `commit-msg` hook runs and which directory that hook names.
+        fn with_hooks(&self, hooks: &Path, args: &[&str]) -> Output {
+            git_in(
+                &self.worktree,
+                &self.home,
+                Some(hooks),
+                Some(PublicationMode::PER_ITEM_VALUE),
+                args,
+            )
+        }
+
+        /// Hooks installed outside every run directory of this home: what a direct call of the command has to work
+        /// with, and what a hook of an older daemon names when it does not pass a run directory.
+        async fn outside_hooks(&self) -> PathBuf {
+            let git = Git::new(
+                AbsolutePath::from_str(self.worktree.to_str().unwrap()).unwrap(),
+                CommitIdentity::new("t".to_owned(), "t@example.com".to_owned(), None),
+            );
+            install_hooks(&git, &self.home.join("outside"), Path::new(env!("CARGO_BIN_EXE_agent")))
+                .await
+                .unwrap()
+        }
+
         /// The git of the worktree with the hooks of the run but no publication mode told: an integration run, or a run
         /// of a daemon that knows no team that gives each item its own branch.
         fn without_mode(&self, args: &[&str]) -> Output {
@@ -264,6 +288,44 @@ mod guard_merge_process {
         assert!(
             !scenario.run_dir.join("commit-refused-foreign-merge").exists(),
             "no merge was refused, so nothing is noted"
+        );
+    }
+
+    // A refusal is never lost: a hook that names no run directory of this home still refuses with exit 86 and the
+    // text R6 asks for, and says in the same text that the refusal cannot be noted — there is no run to note it in.
+    #[tokio::test]
+    async fn a_hook_that_names_no_run_directory_refuses_without_a_note() {
+        let scenario = Scenario::new().await;
+        let outside = scenario.outside_hooks().await;
+        std::fs::write(scenario.worktree.join("feature.txt"), "mine\n").unwrap();
+        let staged = scenario.with_hooks(&outside, &["add", "-A"]);
+        assert!(staged.status.success(), "{}", stderr(&staged));
+        let made = scenario.with_hooks(&outside, &["commit", "-q", "-m", "Add my feature"]);
+        assert!(made.status.success(), "{}", stderr(&made));
+
+        let output = scenario.with_hooks(&outside, &["merge", "-q", "other"]);
+
+        assert!(
+            !output.status.success(),
+            "the foreign merge must be refused: {}",
+            stderr(&output)
+        );
+        let text = stderr(&output);
+        assert!(
+            text.contains("Another item's work is published in its own pull request"),
+            "the refusal must tell why: {text}"
+        );
+        assert!(
+            text.contains("The refusal could not be left in the log of this run"),
+            "the agent must be told that the run's log goes without this refusal: {text}"
+        );
+        assert!(
+            !scenario.run_dir.join("commit-refused-foreign-merge").exists(),
+            "no note in the run directory named by the hooks of that run"
+        );
+        assert!(
+            !scenario.home.join("commit-refused-foreign-merge").exists(),
+            "no note beside the hooks that named this home"
         );
     }
 }
