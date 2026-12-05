@@ -7,8 +7,16 @@ use crate::state::{PrNumber, Timestamp};
 ///
 /// Results are ordered by repository name, independently of the input order.
 #[must_use]
-pub fn merge_queue(_approved: &[(RepoName, PrNumber, Timestamp)]) -> Vec<(RepoName, PrNumber)> {
-    Vec::new()
+pub fn merge_queue(approved: &[(RepoName, PrNumber, Timestamp)]) -> Vec<(RepoName, PrNumber)> {
+    let mut oldest = std::collections::BTreeMap::new();
+    for (repo, pr, at) in approved {
+        let candidate = (*at, *pr);
+        oldest
+            .entry(repo)
+            .and_modify(|known| *known = candidate.min(*known))
+            .or_insert(candidate);
+    }
+    oldest.into_iter().map(|(repo, (_, pr))| (repo.clone(), pr)).collect()
 }
 
 #[cfg(test)]
