@@ -86,8 +86,46 @@ impl Git {
     /// [`GitError::Failed`] when a revision names no commit; [`GitError::Run`], [`GitError::OutputTooLong`],
     /// [`GitError::NotUtf8`] and [`GitError::NotACommit`].
     pub async fn subjects_between(&self, base: &CommitId, tip: &CommitId) -> Result<Vec<CommitSubject>, GitError> {
-        let _ = (base, tip);
-        Ok(Vec::new())
+        let operation = GitOperation::Log;
+        let range = format!("{base}..{tip}");
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[
+                    arg("log"),
+                    arg("--first-parent"),
+                    arg("--reverse"),
+                    arg("--format=%H%x00%P%x00%s%x00"),
+                    arg(&range),
+                    arg("--"),
+                ],
+            )
+            .await?;
+        let printed = utf8(operation, whole(operation, &captured.stdout, self.limits)?)?;
+        let mut fields: Vec<&str> = printed.split('\0').collect();
+        // What follows the last NUL is the line break git ends the last commit with.
+        fields.pop();
+        fields
+            .chunks_exact(3)
+            .map(|record| {
+                let [id, parents, subject] = record else {
+                    return Err(GitError::Unexpected {
+                        operation,
+                        output: record.concat().chars().take(200).collect(),
+                    });
+                };
+                let commit = id
+                    .trim()
+                    .parse()
+                    .map_err(|source| GitError::NotACommit { operation, source })?;
+                Ok(CommitSubject {
+                    commit,
+                    parents: parents.split_whitespace().count(),
+                    subject: subject.trim().to_owned(),
+                })
+            })
+            .collect()
     }
 
     /// The paths `commit` changes against its first parent.
