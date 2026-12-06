@@ -850,19 +850,23 @@ pub struct WorkerSettings {
     seconds: u64,
     /// How long a request waits for a free worker before it is returned to its requester, in seconds; `0` has no limit.
     wait_seconds: u64,
+    /// Maximum unfinished automatically assigned steps per task; zero disables assignment.
+    steps_per_task: u32,
+    /// Minutes before an unassigned step returns to its holder; zero disables the deadline.
+    step_wait_minutes: u64,
 }
 
 impl WorkerSettings {
     /// Maximum automatically assigned unfinished steps of one holder's task; `0` disables assignment.
     #[must_use]
     pub const fn steps_per_task(&self) -> u32 {
-        0
+        self.steps_per_task
     }
 
     /// Minutes waiting for a free worker before a step returns to its holder; `0` disables this deadline.
     #[must_use]
     pub const fn step_wait_minutes(&self) -> u64 {
-        0
+        self.step_wait_minutes
     }
 
     /// How many tries a request gets, its first try included; `1` never gives it to a second worker.
@@ -890,6 +894,8 @@ impl Default for WorkerSettings {
             tries: DEFAULT_WORKERS_TRIES,
             seconds: 0,
             wait_seconds: DEFAULT_WORKERS_WAIT_SECONDS,
+            steps_per_task: DEFAULT_WORKERS_STEPS_PER_TASK,
+            step_wait_minutes: DEFAULT_WORKERS_STEP_WAIT_MINUTES,
         }
     }
 }
@@ -904,6 +910,10 @@ struct RawWorkerSettings {
     seconds: u64,
     /// See [`WorkerSettings::wait_seconds`].
     wait_seconds: u64,
+    /// Maximum unfinished automatically assigned steps per task; zero disables assignment.
+    steps_per_task: u32,
+    /// Minutes before an unassigned step returns to its holder; zero disables the deadline.
+    step_wait_minutes: u64,
 }
 
 impl Default for RawWorkerSettings {
@@ -913,6 +923,8 @@ impl Default for RawWorkerSettings {
             tries: defaults.tries,
             seconds: defaults.seconds,
             wait_seconds: defaults.wait_seconds,
+            steps_per_task: defaults.steps_per_task,
+            step_wait_minutes: defaults.step_wait_minutes,
         }
     }
 }
@@ -922,6 +934,12 @@ const DEFAULT_WORKERS_TRIES: u32 = 2;
 
 /// How long a request waits for a free worker before it is returned to its requester, by default: ten minutes.
 const DEFAULT_WORKERS_WAIT_SECONDS: u64 = 600;
+
+/// Maximum automatically assigned unfinished steps per task by default.
+const DEFAULT_WORKERS_STEPS_PER_TASK: u32 = 2;
+
+/// Default wait for a worker before a step returns to its holder, in minutes.
+const DEFAULT_WORKERS_STEP_WAIT_MINUTES: u64 = 30;
 
 /// How many times a task's runs go back for its plan before the human is asked, by default.
 const DEFAULT_PLAN_BOUNCES: u32 = 3;
@@ -1505,6 +1523,8 @@ fn check_workers(workers: RawWorkerSettings) -> Result<WorkerSettings, ConfigErr
         tries: workers.tries,
         seconds: workers.seconds,
         wait_seconds: workers.wait_seconds,
+        steps_per_task: workers.steps_per_task,
+        step_wait_minutes: workers.step_wait_minutes,
     })
 }
 
