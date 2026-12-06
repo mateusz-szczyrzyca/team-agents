@@ -107,3 +107,34 @@ async fn release_inputs_read_both_sides_and_include_untouched_workspace_crates()
         ]
     );
 }
+
+#[tokio::test]
+async fn release_inputs_preserve_fragment_text_when_only_its_mode_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    raw(dir.path(), &["init", "-b", "main"]);
+    let notes = "### Enhancements\n- [agent-core] Handles café.";
+    write(dir.path(), "changes/next.md", notes);
+    raw(dir.path(), &["add", "."]);
+    raw(dir.path(), &["commit", "-m", "base"]);
+    let git = Git::new(
+        dir.path().to_str().unwrap().parse().unwrap(),
+        CommitIdentity::new("Test".into(), "test@example.com".into(), None),
+    )
+    .without_ambient_config();
+    let base = git.rev_parse(&Revision::Head).await.unwrap();
+    raw(dir.path(), &["update-index", "--chmod=+x", "changes/next.md"]);
+    raw(dir.path(), &["commit", "-m", "mode"]);
+    let head = git.rev_parse(&Revision::Head).await.unwrap();
+    let files = git.range_changes(&base, &head).await.unwrap();
+    let (_, texts) = inputs(&git, &base, &head, &settings(), &files, &PathPatterns::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        texts,
+        vec![ReleaseText {
+            path: "changes/next.md".parse().unwrap(),
+            base: notes.into(),
+            head: notes.into(),
+        }]
+    );
+}
