@@ -179,8 +179,11 @@ impl Owner {
         if replacement.mode() == ReplacementMode::Off {
             return Ok(None);
         }
-        // Past the cap no agent is chosen: the work goes to the lead, which is the only hand-over left for a member.
-        let capped = taken_over >= replacement.replacements().get();
+        // Past the cap the task fails as before and the human is asked: routing the work to the lead here is left for a
+        // later item, because the existing tests of a second trouble in the same round expect that question.
+        if taken_over >= replacement.replacements().get() {
+            return Ok(None);
+        }
         let held = member.agent();
         // An agent of the team is never offered a task of it: its own place in the team would be lost.
         let in_team: Vec<&str> = found
@@ -225,11 +228,7 @@ impl Owner {
                 activity: *activity,
             })
             .collect();
-        let handover = if capped {
-            Handover::Lead
-        } else {
-            choose(role, held.tier(), &candidates, replacement.mode())
-        };
+        let handover = choose(role, held.tier(), &candidates, replacement.mode());
         let chosen = match handover {
             Handover::Agent(name) => Some(Chosen::Agent(name.clone())),
             // The lead's account may be paused: the lead is no one to give work to now, and the member's task waits for
