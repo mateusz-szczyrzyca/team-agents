@@ -141,6 +141,16 @@ impl Git {
         if paths.is_empty() {
             return Err(GitError::NoPaths);
         }
+        let specs: Vec<String> = paths.iter().map(literal).collect();
+        let mut restore = vec![
+            arg("restore"),
+            arg("--source=HEAD"),
+            arg("--staged"),
+            arg("--worktree"),
+            arg("--"),
+        ];
+        restore.extend(specs.iter().map(|spec| arg(spec)));
+        self.run_ok(GitOperation::RestorePaths, Reach::Local, &restore).await?;
         Ok(())
     }
 
@@ -327,18 +337,38 @@ impl Git {
             .await?;
             return Ok(RevertOutcome::Conflicted);
         }
-        self.run_ok(
-            GitOperation::Commit,
-            Reach::Local,
-            &[
-                arg("commit"),
-                arg("--quiet"),
-                arg("--no-verify"),
-                arg("-m"),
-                arg(message),
-            ],
-        )
-        .await?;
+        let committed = self
+            .run_ok(
+                GitOperation::Commit,
+                Reach::Local,
+                &[
+                    arg("commit"),
+                    arg("--quiet"),
+                    arg("--no-verify"),
+                    arg("-m"),
+                    arg(message),
+                ],
+            )
+            .await;
+        if let Err(error) = committed {
+            // The revert is staged and would stay in the tree: the commit it was for did not happen. The tree was clean
+            // when the revert began, so the abandoned revert is the only change a hard reset removes.
+            if let Err(cleanup) = self
+                .run_ok(
+                    GitOperation::ResetHard,
+                    Reach::Local,
+                    &[arg("reset"), arg("--hard"), arg("--quiet"), arg("HEAD")],
+                )
+                .await
+            {
+                tracing::warn!(
+                    event = agent_core::log::LogEvent::GitCallFailed.as_str(),
+                    reason = %cleanup,
+                    "cannot undo a revert whose commit failed"
+                );
+            }
+            return Err(error);
+        }
         let head = self.rev_parse(&Revision::Head).await?;
         Ok(RevertOutcome::Reverted { head })
     }
