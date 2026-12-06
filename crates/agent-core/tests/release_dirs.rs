@@ -57,5 +57,5 @@ fn a_moved_file_counts_for_the_directory_it_left() {
 
     let found = code_changed_dirs(&Checks::default(), &versioned, &files);
 
-    assert_eq!(found, [path("crates/agent-core"), path("crates/agent-web")]);
+    assert_eq!(found, [path("crates/agent-web"), path("crates/agent-core")]);
 }
