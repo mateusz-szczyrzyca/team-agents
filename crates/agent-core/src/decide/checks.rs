@@ -469,6 +469,20 @@ pub fn assess(rules: &Checks, facts: &RoundFacts, allowed: &[Subject]) -> Vec<Is
 /// were, in the same files and in the order of their numbers; the rest as in [`assess`].
 #[must_use]
 pub fn assess_near(rules: &Checks, facts: &RoundFacts, unchanged: &[UnchangedLine], allowed: &[Subject]) -> Vec<Issue> {
+    assess_pushed(rules, facts, unchanged, allowed, None)
+}
+
+/// As [`assess_near`], with `pushed`: the head of the round's branch on `origin` when the checks run, `None` when
+/// nothing of the branch is pushed. A commit is pushed when it is that head or one of its ancestors in the round: a
+/// pushed commit cannot be reordered, so a `RED:` commit after it is what the team can add (TDD-1).
+#[must_use]
+pub fn assess_pushed(
+    rules: &Checks,
+    facts: &RoundFacts,
+    unchanged: &[UnchangedLine],
+    allowed: &[Subject],
+    _pushed: Option<&CommitId>,
+) -> Vec<Issue> {
     let mut issues = protected_changes(rules, facts);
     issues.extend(changed_tests(rules, facts));
     issues.extend(edited_red_tests(rules, facts));

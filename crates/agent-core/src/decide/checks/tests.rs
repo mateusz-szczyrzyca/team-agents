@@ -95,6 +95,11 @@ fn found(facts: &RoundFacts) -> Vec<Issue> {
     assess(&rules(), facts, &[])
 }
 
+/// The issues of `facts` when `pushed` is the head of the round's branch on `origin`.
+fn found_pushed(facts: &RoundFacts, pushed: &CommitId) -> Vec<Issue> {
+    assess_pushed(&rules(), facts, &[], &[], Some(pushed))
+}
+
 // ---- protected files ----------------------------------------------------------------------------------------------
 
 // Rule: a protected file that changes in any way is an issue only the human may allow.
@@ -2008,6 +2013,54 @@ fn test_only_or_non_code_commits_before_a_red_commit_are_no_issue() {
 
     assert_eq!(found(&tests_only), []);
     assert_eq!(found(&not_code), []);
+}
+
+#[test]
+fn pushed_code_that_a_later_red_commit_tests_is_no_issue() {
+    let facts = rounded(vec![
+        commit('1', "0", "Add a", vec![added("src/lib.rs", 5)]),
+        commit('2', "1", "RED: test a", vec![added("tests/a.rs", 10)]),
+    ]);
+
+    assert_eq!(found_pushed(&facts, &id('1')), []);
+}
+
+#[test]
+fn unpushed_code_that_a_later_red_commit_tests_is_still_an_issue() {
+    let facts = rounded(vec![
+        commit('1', "0", "Add a", vec![added("src/lib.rs", 5)]),
+        commit('2', "1", "RED: test a", vec![added("tests/a.rs", 10)]),
+    ]);
+
+    assert_eq!(found(&facts), [Issue::CodeBeforeRed { commit: id('1') }]);
+}
+
+#[test]
+fn pushed_code_with_a_later_red_commit_without_test_lines_is_an_issue() {
+    let facts = rounded(vec![
+        commit('1', "0", "Add a", vec![added("src/lib.rs", 5)]),
+        commit('2', "1", "RED: stub", vec![added("WhatsNew.md", 2)]),
+        commit('3', "2", "Add tests", vec![added("tests/a.rs", 10)]),
+    ]);
+
+    assert_eq!(
+        found_pushed(&facts, &id('1')),
+        [Issue::CodeBeforeRed { commit: id('1') }]
+    );
+}
+
+#[test]
+fn code_pushed_then_more_code_without_a_red_commit_names_the_unpushed_code() {
+    let facts = rounded(vec![
+        commit('1', "0", "Add a", vec![added("src/lib.rs", 5)]),
+        commit('2', "1", "Add b", vec![added("src/other.rs", 3)]),
+        commit('3', "2", "RED: test a", vec![added("tests/a.rs", 10)]),
+    ]);
+
+    assert_eq!(
+        found_pushed(&facts, &id('1')),
+        [Issue::CodeBeforeRed { commit: id('2') }]
+    );
 }
 
 #[test]
