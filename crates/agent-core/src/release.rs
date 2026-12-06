@@ -4,12 +4,14 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
+
 use crate::decide::checks::versions::CrateVersion;
 
 /// A workspace crate whose version is raised from [`Self::old`] to [`Self::new`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RaisedCrate {
-    /// The crate's package name (and WhatsNew tag, such as `"agent-core"`).
+    /// The crate's package name (and `WhatsNew` tag, such as `"agent-core"`).
     pub name: String,
     /// Its version before the raise.
     pub old: CrateVersion,
@@ -120,8 +122,168 @@ pub fn raise_manifest(text: &str, new: CrateVersion) -> Result<String, ReleaseEr
 /// [`ReleaseError::MissingLockPackage`] if a requested crate has no workspace stanza in `text`,
 /// [`ReleaseError::LockVersionMismatch`] if a workspace stanza's version does not equal `old`,
 /// [`ReleaseError::InvalidLockVersion`] if a matching workspace stanza has no valid `version = "X.Y.Z"` line.
-pub fn raise_lock(_text: &str, _crates: &[RaisedCrate]) -> Result<String, ReleaseError> {
-    Ok(String::new())
+pub fn raise_lock(text: &str, crates: &[RaisedCrate]) -> Result<String, ReleaseError> {
+    let mut targets: HashMap<&str, (&RaisedCrate, bool)> = HashMap::with_capacity(crates.len());
+    for req in crates {
+        if targets.insert(req.name.as_str(), (req, false)).is_some() {
+            return Err(ReleaseError::DuplicateLockPackage {
+                crate_name: req.name.clone(),
+            });
+        }
+    }
+    if crates.is_empty() {
+        return Ok(text.to_owned());
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut stanza: Vec<&str> = Vec::new();
+    let mut in_package = false;
+
+    for raw_line in text.split_inclusive('\n') {
+        let (body, _) = split_line_ending(raw_line);
+        let trimmed = body.trim();
+        if trimmed.starts_with('[') {
+            if in_package {
+                flush_lock_stanza(&stanza, &mut targets, &mut out)?;
+                stanza.clear();
+            }
+            if without_comment(trimmed) == "[[package]]" {
+                in_package = true;
+                stanza.push(raw_line);
+            } else {
+                in_package = false;
+                out.push_str(raw_line);
+            }
+            continue;
+        }
+        if in_package {
+            stanza.push(raw_line);
+        } else {
+            out.push_str(raw_line);
+        }
+    }
+    if in_package {
+        flush_lock_stanza(&stanza, &mut targets, &mut out)?;
+    }
+
+    for req in crates {
+        let seen = targets.get(req.name.as_str()).is_some_and(|(_, seen)| *seen);
+        if !seen {
+            return Err(ReleaseError::MissingLockPackage {
+                crate_name: req.name.clone(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Processes one `[[package]]` stanza from `Cargo.lock`, raising its `version` if it is a requested workspace crate.
+fn flush_lock_stanza<'a>(
+    stanza: &[&str],
+    targets: &mut HashMap<&'a str, (&'a RaisedCrate, bool)>,
+    out: &mut String,
+) -> Result<(), ReleaseError> {
+    let mut pkg_name: Option<&str> = None;
+    let mut has_source = false;
+    let mut version_idx: Option<usize> = None;
+    let mut in_array = false;
+
+    for (idx, raw_line) in stanza.iter().enumerate().skip(1) {
+        let (body, _) = split_line_ending(raw_line);
+        let trimmed = without_comment(body.trim());
+        if in_array {
+            if trimmed.ends_with(']') {
+                in_array = false;
+            }
+            continue;
+        }
+        let Some((key, value)) = body.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let val_code = without_comment(value.trim());
+        if val_code.starts_with('[') && !val_code.ends_with(']') {
+            in_array = true;
+            continue;
+        }
+        match key {
+            "name" => pkg_name = parse_quoted_string(val_code),
+            "source" => has_source = true,
+            "version" => version_idx = Some(idx),
+            _ => {}
+        }
+    }
+
+    let Some(name) = pkg_name.filter(|_| !has_source) else {
+        for raw_line in stanza {
+            out.push_str(raw_line);
+        }
+        return Ok(());
+    };
+    let Some((req, seen)) = targets.get_mut(name) else {
+        for raw_line in stanza {
+            out.push_str(raw_line);
+        }
+        return Ok(());
+    };
+    if *seen {
+        return Err(ReleaseError::DuplicateLockPackage {
+            crate_name: req.name.clone(),
+        });
+    }
+    *seen = true;
+
+    let Some(ver_idx) = version_idx else {
+        return Err(ReleaseError::InvalidLockVersion {
+            crate_name: req.name.clone(),
+            found: String::new(),
+        });
+    };
+
+    for (idx, raw_line) in stanza.iter().enumerate() {
+        if idx == ver_idx {
+            let updated_line = replace_lock_version_line(raw_line, req)?;
+            out.push_str(&updated_line);
+        } else {
+            out.push_str(raw_line);
+        }
+    }
+    Ok(())
+}
+
+/// Replaces the version on a `version = "..."` line of `Cargo.lock` after verifying it matches `req.old`.
+fn replace_lock_version_line(raw_line: &str, req: &RaisedCrate) -> Result<String, ReleaseError> {
+    let (body, ending) = split_line_ending(raw_line);
+    let Some((key_part, value_part)) = body.split_once('=') else {
+        return Err(ReleaseError::InvalidLockVersion {
+            crate_name: req.name.clone(),
+            found: body.trim().to_owned(),
+        });
+    };
+    let (found, updated_value) =
+        parse_and_replace_quoted_version(value_part, req.new).map_err(|found| ReleaseError::InvalidLockVersion {
+            crate_name: req.name.clone(),
+            found,
+        })?;
+    if found != req.old {
+        return Err(ReleaseError::LockVersionMismatch {
+            crate_name: req.name.clone(),
+            expected: req.old,
+            found,
+        });
+    }
+    let mut updated = String::with_capacity(raw_line.len());
+    updated.push_str(key_part);
+    updated.push('=');
+    updated.push_str(&updated_value);
+    updated.push_str(ending);
+    Ok(updated)
+}
+
+/// Extracts the content of a double-quoted TOML string literal with no extra tokens around it.
+fn parse_quoted_string(code: &str) -> Option<&str> {
+    let inner = code.strip_prefix('"')?.strip_suffix('"')?;
+    (!inner.contains('"')).then_some(inner)
 }
 
 /// Splits a line into its content and trailing newline (`\r\n`, `\n`, or empty).
@@ -142,22 +304,30 @@ fn without_comment(line: &str) -> &str {
 
 /// Replaces the `X.Y.Z` inside a quoted TOML string value, preserving surrounding spaces and any `#` comment.
 fn replace_quoted_version(value_part: &str, new: CrateVersion) -> Result<String, ReleaseError> {
+    parse_and_replace_quoted_version(value_part, new)
+        .map(|(_, updated)| updated)
+        .map_err(|found| ReleaseError::InvalidManifestVersion { found })
+}
+
+/// Parses a quoted `X.Y.Z` TOML string value and returns `(old_version, updated_value_part)` preserving formatting.
+fn parse_and_replace_quoted_version(value_part: &str, new: CrateVersion) -> Result<(CrateVersion, String), String> {
     let (code_part, comment_part) = match value_part.split_once('#') {
         Some((code, rest)) => (code, Some(rest)),
         None => (value_part, None),
     };
-    let invalid = || ReleaseError::InvalidManifestVersion {
-        found: code_part.trim().to_owned(),
-    };
+    let raw_trimmed = || code_part.trim().to_owned();
     let Some((lead_ws, after_open)) = code_part.split_once('"') else {
-        return Err(invalid());
+        return Err(raw_trimmed());
     };
     let Some((raw_ver, trail_ws)) = after_open.split_once('"') else {
-        return Err(invalid());
+        return Err(raw_trimmed());
     };
-    if !lead_ws.trim().is_empty() || !trail_ws.trim().is_empty() || parse_crate_version(raw_ver).is_none() {
-        return Err(invalid());
+    if !lead_ws.trim().is_empty() || !trail_ws.trim().is_empty() {
+        return Err(raw_trimmed());
     }
+    let Some(old) = parse_crate_version(raw_ver) else {
+        return Err(raw_trimmed());
+    };
     let mut updated = String::with_capacity(value_part.len());
     updated.push_str(lead_ws);
     updated.push('"');
@@ -168,7 +338,7 @@ fn replace_quoted_version(value_part: &str, new: CrateVersion) -> Result<String,
         updated.push('#');
         updated.push_str(comment);
     }
-    Ok(updated)
+    Ok((old, updated))
 }
 
 /// Parses a strict `major.minor.patch` version where each part is ASCII digits.
