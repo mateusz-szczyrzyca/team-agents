@@ -1546,8 +1546,8 @@ async fn a_member_released_to_lead_or_given_to_lead_does_not_hold_its_round_whil
 /// The round of item 1.1 of a per-item team, whose holder is task 2 and whose lead (task 1) has ended a run
 /// in it with `end` and waits.
 fn per_item_idle_round(phase: ItemPhase, end: RunEnd) -> (State, TeamId, RoundId) {
-    use agent_core::state::{Crew, MergeMode, Team, TeamMembers};
     use crate::fixtures::{investigator, member, normal, repo, worker};
+    use agent_core::state::{Crew, MergeMode, Team, TeamMembers};
 
     let crew = Crew::team(TeamMembers {
         coordinator: member(1, investigator("inv-opus")),
@@ -1575,9 +1575,7 @@ fn per_item_idle_round(phase: ItemPhase, end: RunEnd) -> (State, TeamId, RoundId
     {
         let mut team_state = state.team_mut(&team).unwrap();
         let item = "1.1".parse().unwrap();
-        team_state
-            .open_round(round.clone(), Some(item), at(10))
-            .unwrap();
+        team_state.open_round(round.clone(), Some(item), at(10)).unwrap();
         team_state
             .advance_item(
                 item,
