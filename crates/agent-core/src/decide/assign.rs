@@ -164,18 +164,20 @@ pub fn holds_unfinished_crew_task_in_other_team(
     name: &str,
     asked_about: &crate::ids::TeamId,
 ) -> bool {
-    use crate::state::ActivityOutcome;
+    use crate::state::ItemPhase;
 
     state.teams().iter().any(|team| {
         // Skip the team asking the question.
         if team.id() == asked_about {
             return false;
         }
-        // A team that is finished (no Working activities) does not count.
-        if !team
-            .activities()
-            .iter()
-            .any(|a| matches!(a.outcome(), ActivityOutcome::Working))
+        // A team whose every item is done is finished: what its crew still holds there is no reason to keep an agent
+        // from another team. A team without items is one piece of work for its lead, so it is not finished here.
+        if !team.items().is_empty()
+            && team
+                .items()
+                .iter()
+                .all(|progress| matches!(progress.phase(), ItemPhase::Done { .. }))
         {
             return false;
         }
