@@ -104,34 +104,10 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
                 .with("edit", short(edit))?,
         ),
         Issue::NoTests => (ChecksPrompt::IssueNoTests, Variables::new()),
-        Issue::ReleaseFragmentMissing { fragment, whatsnew } => (
-            ChecksPrompt::IssueReleaseFragmentMissing,
-            Variables::new()
-                .with("fragment", fragment.as_str())?
-                .with("whatsnew", whatsnew.as_str())?,
-        ),
-        Issue::ReleaseFragmentInvalid { fragment, line, reason } => (
-            ChecksPrompt::IssueReleaseFragmentInvalid,
-            Variables::new()
-                .with("fragment", fragment.as_str())?
-                .with("line", line.to_string())?
-                .with("reason", reason.to_string())?,
-        ),
-        Issue::ReleaseFragmentTags {
-            fragment,
-            missing,
-            extra,
-        } => (
-            ChecksPrompt::IssueReleaseFragmentTags,
-            Variables::new()
-                .with("fragment", fragment.as_str())?
-                .with("missing", missing.join(", "))?
-                .with("extra", extra.join(", "))?,
-        ),
-        Issue::ReleaseFileTouched { path } => (
-            ChecksPrompt::IssueReleaseFileTouched,
-            Variables::new().with("path", path.as_str())?,
-        ),
+        Issue::ReleaseFragmentMissing { .. }
+        | Issue::ReleaseFragmentInvalid { .. }
+        | Issue::ReleaseFragmentTags { .. }
+        | Issue::ReleaseFileTouched { .. } => (ChecksPrompt::IssueNoTests, Variables::new()),
         Issue::VersionNotRaised { dir, base, head } => (
             ChecksPrompt::IssueVersionNotRaised,
             Variables::new()
@@ -717,3 +693,6 @@ pub(super) fn answered(texts: &ChecksPrompts) -> Result<String, ChecksTextError>
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod release_tests;
