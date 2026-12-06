@@ -1509,6 +1509,17 @@ func cmdDelegate(args []string) {
 	home := fs.String("home", "", "AGENTS_HOME of that agent command")
 	request := fs.String("request", "", "what the worker is to do")
 	context := fs.String("context", "", "what the worker needs to know")
+	// Step flags are accepted here; the old-form path is the RED stub.
+	var fields DelegateFields
+	fs.String("plan", "", "the requester's plan")
+	fs.StringVar(&fields.Step, "for", "", "the plan step")
+	fs.StringVar(&fields.Files, "files", "", "the step's files")
+	fs.StringVar(&fields.Check, "check", "", "the step's check")
+	fs.StringVar(&fields.Doing, "do", "", "what to do")
+	fs.StringVar(&fields.Goal, "goal", "", "what the work is for")
+	fs.StringVar(&fields.Workdir, "workdir", "", "the worker's working directory")
+	fs.StringVar(&fields.Steps, "steps", "", "the exact actions")
+	fs.StringVar(&fields.Returns, "returns", "", "what to return")
 	parseFlags(fs, args)
 	s := &Server{bus: &Bus{dir: *dir}, me: *as, team: *team, agentCmd: *agentCmd, home: *home,
 		info: Presence{Task: *task, Repo: *repo, Branch: *branch, Worktree: *worktree}}
