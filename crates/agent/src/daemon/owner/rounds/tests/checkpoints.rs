@@ -403,20 +403,19 @@ pub(in crate::daemon::owner) async fn record_checkpoint_failed(observed: &mut BT
             .any(|taken| taken.cause == CheckpointCause::RunEnded && taken.snapshot.is_none())
     })
     .await;
-    // The checkpoint is recorded before its failure is logged: wait for the log row the asserts read.
-    rig.wait_for("the checkpoint failure to be logged", || {
+    let failed_logs = || -> Vec<_> {
         Reader::open(&rig.home.history_file())
-            .and_then(|reader| reader.daemon_logs())
-            .is_ok_and(|logs| logs.iter().any(|entry| entry.event() == LogEvent::CheckpointFailed))
-    })
-    .await;
-    let failed: Vec<_> = Reader::open(&rig.home.history_file())
-        .unwrap()
-        .daemon_logs()
-        .unwrap()
-        .into_iter()
-        .filter(|entry| entry.event() == LogEvent::CheckpointFailed)
-        .collect();
+            .unwrap()
+            .daemon_logs()
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.event() == LogEvent::CheckpointFailed)
+            .collect()
+    };
+    // The record of the checkpoint and the log row of its failure are written one after the other.
+    rig.wait_for("the log row of the failed checkpoint", || !failed_logs().is_empty())
+        .await;
+    let failed = failed_logs();
     assert_ne!(failed.len(), 0);
     assert_eq!(failed[0].level(), LogEvent::CheckpointFailed.level());
     let ended = checkpoints(&rig, &team)
