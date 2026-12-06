@@ -26,8 +26,14 @@ pub struct ReleaseFacts {
 /// before the gate; that waits while the holder works or its tree is not clean, as a base merge does.
 #[must_use]
 pub fn before_merge_release(facts: &BeforeMerge, release: &ReleaseFacts) -> MergeStep {
-    let _ = (facts, release);
-    MergeStep::Merge
+    let step = before_merge(facts);
+    let may_write = facts.holder != TaskStatus::Running && facts.tree_clean;
+    match step {
+        MergeStep::UpdateBase if release.pending_release.is_some() => MergeStep::RevertRelease,
+        MergeStep::StartGate if release.fragment_in_head && !may_write => MergeStep::WaitHolder,
+        MergeStep::StartGate if release.fragment_in_head => MergeStep::Release,
+        step => step,
+    }
 }
 
 #[cfg(test)]
