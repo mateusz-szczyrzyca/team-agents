@@ -136,8 +136,20 @@ pub fn free_for_request_asked_by(
     now: Timestamp,
     asked_by: &crate::ids::TeamId,
 ) -> BTreeSet<InvestigatorName> {
-    let _ = (state, config, now, asked_by);
-    BTreeSet::new()
+    let occupied = occupied_investigators(state);
+    let refused = refused_investigators(state, config, now);
+    config
+        .investigators()
+        .keys()
+        .filter(|name| {
+            !occupied.contains(*name)
+                && !refused.contains(name)
+                && !has_paused_task(state, name)
+                && !provider_cooling_down(state, config, name, now)
+                && !crate::decide::assign::holds_unfinished_crew_task_in_other_team(state, name.as_str(), asked_by)
+        })
+        .cloned()
+        .collect()
 }
 
 /// The newest run controls provider cooldown, regardless of which task used the investigator.
