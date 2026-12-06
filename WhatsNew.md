@@ -16,6 +16,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 Â
 
 ### Enhancements
 - [agent] [agent-core] [agent-runtime] The daemon resolves base-merge conflicts confined to release notes or owned version lines automatically. Other conflicts go to the holder with instructions to leave versions and release notes to the harness.
+- [agent] [agent-runtime] A release that fails midway puts the files it wrote back and asks the human, instead of leaving a dirty worktree that the daemon waits on forever; a branch with a fragment but no changed crate is refused the same way.
 - [agent-runtime] Existing history databases retain their log entries when upgraded to record release commits and automatic release conflict resolutions.
 
 ### Configuration
