@@ -30,14 +30,8 @@ pub struct Holding {
     /// Whether a human chose the agent that holds the task now (`agent swap`, a task trade). Such a hand-over is not
     /// counted against the harness's replacement allowance. Omitted when false, so holdings written before the field
     /// existed read as harness choices.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_human: bool,
-}
-
-/// Whether `value` is false: the serde skip predicate of [`Holding::by_human`], which keeps a false flag out of the
-/// persisted shape.
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 /// Why [`State::hand_over_task`](super::State::hand_over_task) refused to give a task to another agent.

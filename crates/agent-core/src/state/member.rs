@@ -313,7 +313,7 @@ impl CheckedMut<'_, Member> {
 
     /// Excludes a human-selected hand-over from the harness replacement allowance.
     pub(crate) fn record_human_handover(&mut self) {
-        self.value.human_handovers = self.value.human_handovers.saturating_add(1);
+        self.value.record_human_handover();
     }
 
     /// See [`Member::start_waiting`].
@@ -688,8 +688,11 @@ impl Member {
     /// Hand-overs the harness selected that started at or after `at`: the holdings whose `until` is not before `at` and
     /// that no human chose.
     #[must_use]
-    pub fn harness_takeovers_since(&self, _at: Timestamp) -> usize {
-        0
+    pub fn harness_takeovers_since(&self, at: Timestamp) -> usize {
+        self.past_holders
+            .iter()
+            .filter(|holding| !holding.by_human && holding.until >= at)
+            .count()
     }
 
     getter!(
@@ -977,6 +980,10 @@ impl Member {
 
     /// Excludes a human-selected hand-over from the harness replacement allowance.
     pub(crate) fn record_human_handover(&mut self) {
+        // Called right after `held_task`, so the last holding is the human's hand-over.
+        if let Some(holding) = self.past_holders.last_mut() {
+            holding.by_human = true;
+        }
         self.human_handovers = self.human_handovers.saturating_add(1);
     }
 
