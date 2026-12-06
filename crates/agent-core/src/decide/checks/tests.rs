@@ -397,7 +397,7 @@ fn a_red_commit_that_touches_no_test_file_protects_nothing() {
         ),
     ]);
 
-    assert_eq!(found(&facts), []);
+    assert_eq!(found(&facts), [Issue::CodeBeforeRed { commit: id('2') }]);
 }
 
 #[test]
