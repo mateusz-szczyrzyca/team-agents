@@ -343,3 +343,49 @@ fn complete_merged_by_human_keeps_the_recorded_pr_in_review_and_fixing() {
         );
     }
 }
+
+#[test]
+fn a_pending_item_can_complete_with_a_named_merged_pr_without_starting_work() {
+    let pr = PullRequest {
+        number: PrNumber::new(NonZeroU32::new(7).unwrap()),
+        branch: "agents/codex-1/item-1-1".parse().unwrap(),
+        opened_at: when(1),
+    };
+    let mut progress = ItemProgress::new(item(), ItemMark::Open);
+    CheckedMut::new(&mut progress)
+        .complete_unstarted_with_pr(&pr, when(5))
+        .unwrap();
+    assert_eq!(
+        progress.phase(),
+        &ItemPhase::Done {
+            completion: Completion::Merged { pr, at: when(5) },
+        }
+    );
+    let text = serde_json::to_string(&progress).unwrap();
+    let restored: ItemProgress = serde_json::from_str(&text).unwrap();
+    assert_eq!(restored, progress);
+}
+
+#[test]
+fn completing_an_unstarted_item_refuses_to_overwrite_working_or_finished_items() {
+    let pr = PullRequest {
+        number: PrNumber::new(NonZeroU32::new(7).unwrap()),
+        branch: "agents/codex-1/item-1-1".parse().unwrap(),
+        opened_at: when(1),
+    };
+    for mut progress in [working(), ItemProgress::new(item(), ItemMark::Done)] {
+        let before = progress.clone();
+        let err = CheckedMut::new(&mut progress)
+            .complete_unstarted_with_pr(&pr, when(5))
+            .unwrap_err();
+        assert_eq!(
+            err,
+            AdvanceError::Transition(InvalidAdvance {
+                item: item(),
+                from: before.phase().kind(),
+                to: PhaseKind::Done,
+            })
+        );
+        assert_eq!(progress, before);
+    }
+}

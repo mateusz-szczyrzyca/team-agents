@@ -1726,7 +1726,11 @@ impl Owner {
     }
 
     /// Reads the item's bounded contribution, falling back only when its file is missing.
-    async fn lead_description_of(&self, task: &TaskId, item: Option<ItemId>) -> Result<String, PublishError> {
+    pub(super) async fn lead_description_of(
+        &self,
+        task: &TaskId,
+        item: Option<ItemId>,
+    ) -> Result<String, PublishError> {
         use crate::daemon::pr::description::{LEAD_DESCRIPTION_FILE, MAX_DESCRIPTION_BYTES, lead_description_file};
 
         let directory = self.parts.store.home().task_dir(task);

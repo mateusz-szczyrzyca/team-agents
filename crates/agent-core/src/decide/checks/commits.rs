@@ -58,6 +58,7 @@ pub fn split(issues: Vec<Issue>) -> Findings {
             other @ (Issue::TestChanged { .. }
             | Issue::ProtectedChanged { .. }
             | Issue::NoTests
+            | Issue::CodeBeforeRed { .. }
             | Issue::Marker { .. }
             | Issue::VersionNotRaised { .. }
             | Issue::VersionRaisedWithoutChange { .. }

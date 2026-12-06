@@ -68,7 +68,7 @@ async fn a_round_that_changes_code_and_leaves_the_version_goes_back_to_the_team_
     script(
         &rig,
         "code-and-test",
-        "mkdir -p crates/a/src crates/a/tests\necho 'fn a() {}' > crates/a/src/lib.txt\necho case > crates/a/tests/t.txt\n\
+        "mkdir -p crates/a/src crates/a/tests\necho case > crates/a/tests/t.txt\ngit add crates/a/tests\ncommit -m 'RED: Add a test'\necho 'fn a() {}' > crates/a/src/lib.txt\n\
          git add crates/a\ncommit -m 'Add code and its test'\n",
     );
     script(
@@ -139,7 +139,7 @@ async fn a_round_behind_a_main_that_raised_the_version_is_told_the_version_after
         "tmp=$(mktemp -d)\ngit clone -q \"$(git remote get-url origin)\" \"$tmp/main\"\n\
          (cd \"$tmp/main\" && sed -i 's/0.5.3/0.6.0/' crates/a/Cargo.toml && git add -A && commit -m 'Main raises' \
          && git push -q origin main)\n\
-         mkdir -p crates/a/src crates/a/tests\necho 'fn a() {}' > crates/a/src/lib.txt\necho case > crates/a/tests/t.txt\n\
+         mkdir -p crates/a/src crates/a/tests\necho case > crates/a/tests/t.txt\ngit add crates/a/tests\ncommit -m 'RED: Add a test'\necho 'fn a() {}' > crates/a/src/lib.txt\n\
          sed -i 's/0.5.3/0.6.0/' crates/a/Cargo.toml\ngit add crates/a\ncommit -m 'Add code, its test and the version'\n",
     );
     script(
@@ -179,7 +179,7 @@ async fn a_version_only_raise_of_a_protected_manifest_reaches_review_without_ask
     script(
         &rig,
         "raise-only-version",
-        "mkdir -p crates/a/src crates/a/tests\necho 'fn a() {}' > crates/a/src/lib.txt\necho case > crates/a/tests/t.txt\n\
+        "mkdir -p crates/a/src crates/a/tests\necho case > crates/a/tests/t.txt\ngit add crates/a/tests\ncommit -m 'RED: Add a test'\necho 'fn a() {}' > crates/a/src/lib.txt\n\
          sed -i 's/0.5.3/0.6.0/' crates/a/Cargo.toml\ngit add crates/a\ncommit -m 'Add code, its test and raise the version'\n",
     );
     rig.start().await;
@@ -250,7 +250,7 @@ async fn a_version_only_raise_after_an_earlier_allowance_is_not_asked_again() {
     script(
         &rig,
         "add-dep",
-        "mkdir -p crates/a/src crates/a/tests\necho 'fn a() {}' > crates/a/src/lib.txt\necho case > crates/a/tests/t.txt\n\
+        "mkdir -p crates/a/src crates/a/tests\necho case > crates/a/tests/t.txt\ngit add crates/a/tests\ncommit -m 'RED: Add a test'\necho 'fn a() {}' > crates/a/src/lib.txt\n\
          sed -i 's/0.5.3/0.6.0/' crates/a/Cargo.toml\nprintf '[dependencies]\\nfoo = \"1\"\\n' >> crates/a/Cargo.toml\n\
          git add crates/a\ncommit -m 'Add code, dependency and raise the version'\n",
     );
