@@ -729,13 +729,13 @@ Brief.
     fn waiting_task_in_finished_team_does_not_hold() {
         let mut state = State::new();
         state.insert_team(team(0)).unwrap();
-        // A team with no investigators in the crew has no Working activities, so it is "finished".
+        // A team whose every item is done is finished, whoever of its crew still waits.
         let t = StateTeam::new(
             team_id(1),
             "team-agents".parse().unwrap(),
             at(0),
             MergeMode::Autopilot,
-            TaskListText::new(crate::state::fixtures::LIST.to_owned()).unwrap(),
+            TaskListText::new("Coordinator: inv-opus\n\nBuild the thing.\n\n1. First feature\n[x] 1.1 Done long ago\n    Nothing to do.\n".to_owned()).unwrap(),
             Crew::team(TeamMembers {
                 coordinator: member(21, normal("codex-c")),
                 members: vec![member(22, normal("codex-2"))],
@@ -744,7 +744,6 @@ Brief.
             .unwrap(),
         );
         state.insert_team(t).unwrap();
-        // The member (task 22) is Waiting but the team has no investigators → no Working activities → finished.
         go(&mut state, &task(22), &[TaskStatus::Running, TaskStatus::Waiting]);
 
         assert!(!holds_unfinished_crew_task_in_other_team(
@@ -774,11 +773,7 @@ Brief.
         state.insert_team(t).unwrap();
         go(&mut state, &task(22), &[TaskStatus::Running, TaskStatus::Waiting]);
 
-        assert!(holds_unfinished_crew_task_in_other_team(
-            &state,
-            "codex-2",
-            &team_id(0)
-        ));
+        assert!(holds_unfinished_crew_task_in_other_team(&state, "codex-2", &team_id(0)));
     }
 
     // --- Takeover scenarios (used by choose_for) --------------------------------------------------
