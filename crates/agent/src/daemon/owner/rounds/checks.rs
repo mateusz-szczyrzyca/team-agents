@@ -559,8 +559,8 @@ impl Owner {
             unchanged,
             versioned,
             versions,
-            target,
             release,
+            target,
         })
     }
 

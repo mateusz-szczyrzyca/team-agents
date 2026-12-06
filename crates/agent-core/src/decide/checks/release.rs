@@ -98,7 +98,7 @@ pub fn version_or_release_issues(round: &VersionRound<'_>, release: Option<&Rele
                     fragment: release.settings.fragment.clone(),
                     line,
                     reason,
-                })
+                });
             }
             Ok(fragment) => {
                 let tags = fragment.tags();
