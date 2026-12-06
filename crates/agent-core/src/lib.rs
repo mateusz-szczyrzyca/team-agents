@@ -59,6 +59,7 @@ pub mod decide;
 pub mod delegation;
 pub mod diagnostic_assessment;
 pub mod files;
+pub mod fragment;
 pub mod history;
 pub mod ids;
 pub mod kinds;
