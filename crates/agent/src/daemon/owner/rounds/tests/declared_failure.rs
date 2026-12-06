@@ -651,7 +651,7 @@ async fn a_failed_member_of_an_older_state_stays_failed_until_resumed_and_can_be
     rig.resume(&tasks[1]).await;
     rig.wait_for("the resumed task to start a run", || rig.runs(&tasks[1]) >= 2)
         .await;
-    // Its runs fail one after the other until the ladder stops it: a stop is asked of it while it still goes.
+    // Its resumed run holds instead of reporting a failure (`fail-tool-then-hold`), so the task still goes when the test asks the stop.
     rig.state_where("the resumed task to go on", |state| {
         state
             .find_task(&tasks[1])
