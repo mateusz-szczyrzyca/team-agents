@@ -18,27 +18,21 @@ pub fn items_named_in_description(text: &str, valid_ids: &[ItemId]) -> Vec<ItemI
     for line in text.lines() {
         let trimmed = line.trim_start();
         // Detect headings: lines starting with 1-6 `#` followed by a space.
-        let heading_level = trimmed
-            .chars()
-            .take_while(|c| *c == '#')
-            .count();
-        if heading_level > 0
-            && heading_level <= 6
-            && trimmed.as_bytes().get(heading_level) == Some(&b' ')
-        {
-            let title = trimmed[heading_level..].trim().trim_end_matches('#').trim();
-            if in_section {
-                // A new heading at the same or higher level ends the section.
-                if let Some(level) = section_level {
-                    if heading_level <= level {
-                        in_section = false;
-                        section_level = None;
-                    }
+        let heading_level = trimmed.chars().take_while(|c| *c == '#').count();
+        if heading_level > 0 && heading_level <= 6 && trimmed.as_bytes().get(heading_level) == Some(&b' ') {
+            if let Some(rest) = trimmed.get(heading_level..) {
+                let title = rest.trim().trim_end_matches('#').trim();
+                if in_section
+                    && let Some(level) = section_level
+                    && heading_level <= level
+                {
+                    in_section = false;
+                    section_level = None;
                 }
-            }
-            if title.eq_ignore_ascii_case("What and why") {
-                in_section = true;
-                section_level = Some(heading_level);
+                if title.eq_ignore_ascii_case("What and why") {
+                    in_section = true;
+                    section_level = Some(heading_level);
+                }
             }
             continue;
         }
@@ -48,15 +42,13 @@ pub fn items_named_in_description(text: &str, valid_ids: &[ItemId]) -> Vec<ItemI
         }
 
         // Look for lines starting with "- Item <id>:"
-        if let Some(rest) = trimmed.strip_prefix("- Item ") {
-            if let Some(end) = rest.find(':') {
-                let raw_id = rest[..end].trim();
-                if let Ok(item_id) = raw_id.parse::<ItemId>() {
-                    if valid_ids.contains(&item_id) {
-                        found.push(item_id);
-                    }
-                }
-            }
+        if let Some(rest) = trimmed.strip_prefix("- Item ")
+            && let Some(end) = rest.find(':')
+            && let Some(raw_id) = rest.get(..end)
+            && let Ok(item_id) = raw_id.trim().parse::<ItemId>()
+            && valid_ids.contains(&item_id)
+        {
+            found.push(item_id);
         }
     }
 
