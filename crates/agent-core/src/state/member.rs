@@ -685,17 +685,23 @@ impl Member {
         self.past_holders.len().saturating_sub(self.human_handovers)
     }
 
-    /// Hand-overs the harness selected whose `until` is not before `at`, never more than [`Self::harness_takeovers`]:
-    /// a holding written before `by_human` existed carries no mark, and the whole-life count, which knows the human
-    /// hand-overs through `human_handovers`, bounds it.
+    /// Hand-overs the harness selected whose `until` is not before `at`.
+    ///
+    /// A holding written before `by_human` existed carries no mark, so an unmarked holding may be a human swap. The
+    /// human hand-overs that no mark accounts for (`human_handovers` less the marked holdings) are taken out of the
+    /// unmarked ones of the window first; the count is then the least it can be, so a legacy human swap inside the
+    /// window is never counted as a harness takeover, at the cost of missing a harness takeover that shares the window
+    /// with one. Holdings written with the mark are exact.
     #[must_use]
     pub fn harness_takeovers_since(&self, at: Timestamp) -> usize {
-        let since = self
+        let marked_humans = self.past_holders.iter().filter(|holding| holding.by_human).count();
+        let unknown_humans = self.human_handovers.saturating_sub(marked_humans);
+        let unmarked_in_window = self
             .past_holders
             .iter()
             .filter(|holding| !holding.by_human && holding.until >= at)
             .count();
-        since.min(self.harness_takeovers())
+        unmarked_in_window.saturating_sub(unknown_humans)
     }
 
     getter!(
