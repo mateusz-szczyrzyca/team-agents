@@ -6,6 +6,17 @@ use agent_core::state::CommitId;
 
 use super::{Git, GitError, GitOperation, Reach, Revision, arg, failed, whole};
 
+/// A commit of a branch with the first line of its message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitSubject {
+    /// The commit.
+    pub commit: CommitId,
+    /// The number of the commit's parents: a release commit has one.
+    pub parents: usize,
+    /// The first line of its message.
+    pub subject: String,
+}
+
 /// How a revert of a commit ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RevertOutcome {
@@ -66,6 +77,55 @@ impl Git {
         commit.extend(specs.iter().map(|spec| arg(spec)));
         self.run_ok(GitOperation::Commit, Reach::Local, &commit).await?;
         self.rev_parse(&Revision::Head).await
+    }
+
+    /// The commits on the first-parent line from `tip` back to `base`, oldest first, each with its subject: how the
+    /// harness finds its own release commits on a branch. The commits a merged base brings in are not listed.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when a revision names no commit; [`GitError::Run`], [`GitError::OutputTooLong`],
+    /// [`GitError::NotUtf8`] and [`GitError::NotACommit`].
+    pub async fn subjects_between(&self, base: &CommitId, tip: &CommitId) -> Result<Vec<CommitSubject>, GitError> {
+        let operation = GitOperation::Log;
+        let range = format!("{base}..{tip}");
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[
+                    arg("log"),
+                    arg("--first-parent"),
+                    arg("--reverse"),
+                    arg("--format=%H%x00%P%x00%s%x00"),
+                    arg(&range),
+                    arg("--"),
+                ],
+            )
+            .await?;
+        let printed = utf8(operation, whole(operation, &captured.stdout, self.limits)?)?;
+        let mut fields: Vec<&str> = printed.split('\0').collect();
+        // What follows the last NUL is the line break git ends the last commit with.
+        fields.pop();
+        fields
+            .chunks_exact(3)
+            .map(|record| {
+                let [id, parents, subject] = record else {
+                    return Err(GitError::Unexpected {
+                        operation,
+                        output: record.concat().chars().take(200).collect(),
+                    });
+                };
+                let commit = id
+                    .trim()
+                    .parse()
+                    .map_err(|source| GitError::NotACommit { operation, source })?;
+                Ok(CommitSubject {
+                    commit,
+                    parents: parents.split_whitespace().count(),
+                    subject: subject.trim().to_owned(),
+                })
+            })
+            .collect()
     }
 
     /// The paths `commit` changes against its first parent.

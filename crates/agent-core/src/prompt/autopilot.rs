@@ -102,7 +102,7 @@ pub enum AutopilotPrompt {
     PrSplit,
     /// The lead's instructions after GitHub refused an approved pull request for a conflict with its base.
     PrMergeConflict,
-    /// Like [`Self::PrMergeConflict`], for a repository whose versions and WhatsNew file the harness writes: it leaves
+    /// Like [`Self::PrMergeConflict`], for a repository whose versions and `WhatsNew` file the harness writes: it leaves
     /// those files to the harness.
     MergeConflictRelease,
     /// The lead's instructions to put a merge conflict to the human, when its passes are used up.

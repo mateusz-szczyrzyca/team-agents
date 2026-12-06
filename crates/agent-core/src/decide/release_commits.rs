@@ -1,5 +1,5 @@
 //! The commits the harness makes for a release in a per-item pull request: the release commit, which raises the versions
-//! and writes the WhatsNew entry, and the revert that undoes it when the base moved on. Their subjects are fixed forms, so
+//! and writes the `WhatsNew` entry, and the revert that undoes it when the base moved on. Their subjects are fixed forms, so
 //! that the daemon recognises them again on the branch; this module writes and reads those forms and tells which release
 //! commit of a branch is still in force.
 

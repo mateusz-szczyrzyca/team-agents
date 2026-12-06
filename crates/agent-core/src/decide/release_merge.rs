@@ -1,6 +1,6 @@
 //! The next merge step of an approved per-item pull request in a repository that has a `[repos.NAME.release]` table.
 //!
-//! The harness owns the versions and the WhatsNew file of such a repository: before the merge gate it writes a release
+//! The harness owns the versions and the `WhatsNew` file of such a repository: before the merge gate it writes a release
 //! commit, and when the base moved after that commit it undoes the commit before it merges the base. This module adds
 //! those two steps to the order of [`before_merge`](super::before_merge::before_merge).
 
