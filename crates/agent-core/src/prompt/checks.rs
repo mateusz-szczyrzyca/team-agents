@@ -35,6 +35,14 @@ pub enum ChecksPrompt {
     IssueVersionNotRaised,
     /// The reason: the version of a directory was raised and nothing but tests changed in it.
     IssueVersionRaisedWithoutChange,
+    /// The changed crates need a release fragment.
+    IssueReleaseFragmentMissing,
+    /// The release fragment has invalid syntax.
+    IssueReleaseFragmentInvalid,
+    /// Release tags differ from the changed crates.
+    IssueReleaseFragmentTags,
+    /// A harness-owned release file was edited.
+    IssueReleaseFileTouched,
     /// The reason: added lines skip a test.
     IssueSkipsTest,
     /// The reason: added lines suppress a lint.
@@ -105,6 +113,10 @@ impl ChecksPrompt {
         Self::IssueCodeBeforeRed,
         Self::IssueVersionNotRaised,
         Self::IssueVersionRaisedWithoutChange,
+        Self::IssueReleaseFragmentMissing,
+        Self::IssueReleaseFragmentInvalid,
+        Self::IssueReleaseFragmentTags,
+        Self::IssueReleaseFileTouched,
         Self::IssueSkipsTest,
         Self::IssueSuppressesLint,
         Self::IssueChecksUnderTest,
@@ -136,71 +148,85 @@ impl ChecksPrompt {
     /// Where the text is, who reads it and which variables it uses.
     #[must_use]
     pub const fn spec(self) -> PromptSpec {
-        match self {
-            Self::IssueTestDeleted => {
-                PromptSpec::new("harness/checks/issue-test-deleted.md", Audience::Model, &["path"])
-            }
-            Self::IssueTestRenamed => {
-                PromptSpec::new("harness/checks/issue-test-renamed.md", Audience::Model, &["path", "to"])
-            }
-            Self::IssueTestEdited => PromptSpec::new(
+        let (path, audience, variables): (&str, Audience, &[&str]) = match self {
+            Self::IssueTestDeleted => ("harness/checks/issue-test-deleted.md", Audience::Model, &["path"]),
+            Self::IssueTestRenamed => ("harness/checks/issue-test-renamed.md", Audience::Model, &["path", "to"]),
+            Self::IssueTestEdited => (
                 "harness/checks/issue-test-edited.md",
                 Audience::Model,
                 &["path", "removed"],
             ),
-            Self::IssueTestBinary => PromptSpec::new("harness/checks/issue-test-binary.md", Audience::Model, &["path"]),
-            Self::IssueTestMode => PromptSpec::new("harness/checks/issue-test-mode.md", Audience::Model, &["path"]),
-            Self::IssueProtected => PromptSpec::new(
+            Self::IssueTestBinary => ("harness/checks/issue-test-binary.md", Audience::Model, &["path"]),
+            Self::IssueTestMode => ("harness/checks/issue-test-mode.md", Audience::Model, &["path"]),
+            Self::IssueProtected => (
                 "harness/checks/issue-protected.md",
                 Audience::Model,
                 &["path", "change"],
             ),
-            Self::IssueRedEdited => PromptSpec::new(
+            Self::IssueRedEdited => (
                 "harness/checks/issue-red-edited.md",
                 Audience::Model,
                 &["path", "red", "edit"],
             ),
-            Self::IssueNoTests => PromptSpec::new("harness/checks/issue-no-tests.md", Audience::Model, &[]),
-            Self::IssueCodeBeforeRed => {
-                PromptSpec::new("harness/checks/issue-code-before-red.md", Audience::Model, &["commit"])
-            }
-            Self::IssueVersionNotRaised => PromptSpec::new(
+            Self::IssueNoTests => ("harness/checks/issue-no-tests.md", Audience::Model, &[]),
+            Self::IssueCodeBeforeRed => ("harness/checks/issue-code-before-red.md", Audience::Model, &["commit"]),
+            Self::IssueVersionNotRaised => (
                 "harness/checks/issue-version-not-raised.md",
                 Audience::Model,
                 &["dir", "base", "head", "expected"],
             ),
-            Self::IssueVersionRaisedWithoutChange => PromptSpec::new(
+            Self::IssueVersionRaisedWithoutChange => (
                 "harness/checks/issue-version-raised-without-change.md",
                 Audience::Model,
                 &["dir"],
             ),
-            Self::IssueSkipsTest => PromptSpec::new(
+            Self::IssueReleaseFragmentMissing => (
+                "harness/checks/issue-release-fragment-missing.md",
+                Audience::Model,
+                &["fragment", "whatsnew"],
+            ),
+            Self::IssueReleaseFragmentInvalid => (
+                "harness/checks/issue-release-fragment-invalid.md",
+                Audience::Model,
+                &["fragment", "line", "reason"],
+            ),
+            Self::IssueReleaseFragmentTags => (
+                "harness/checks/issue-release-fragment-tags.md",
+                Audience::Model,
+                &["fragment", "missing", "extra"],
+            ),
+            Self::IssueReleaseFileTouched => (
+                "harness/checks/issue-release-file-touched.md",
+                Audience::Model,
+                &["path"],
+            ),
+            Self::IssueSkipsTest => (
                 "harness/checks/issue-skips-test.md",
                 Audience::Model,
                 &["path", "line", "count"],
             ),
-            Self::IssueSuppressesLint => PromptSpec::new(
+            Self::IssueSuppressesLint => (
                 "harness/checks/issue-suppresses-lint.md",
                 Audience::Model,
                 &["path", "line", "count"],
             ),
-            Self::IssueChecksUnderTest => PromptSpec::new(
+            Self::IssueChecksUnderTest => (
                 "harness/checks/issue-checks-under-test.md",
                 Audience::Model,
                 &["path", "line", "count"],
             ),
-            Self::TeamPass => PromptSpec::new(
+            Self::TeamPass => (
                 "harness/checks/team-pass.md",
                 Audience::Model,
                 &["pr", "pass", "passes", "reasons", "refused"],
             ),
-            Self::Refused => PromptSpec::new("harness/checks/refused.md", Audience::Model, &["subjects"]),
-            Self::AskRelay => PromptSpec::new(
+            Self::Refused => ("harness/checks/refused.md", Audience::Model, &["subjects"]),
+            Self::AskRelay => (
                 "harness/checks/ask-relay.md",
                 Audience::Model,
                 &["questions_file", "number", "task"],
             ),
-            Self::Answered => PromptSpec::new("harness/checks/answered.md", Audience::Model, &[]),
+            Self::Answered => ("harness/checks/answered.md", Audience::Model, &[]),
             Self::QuestionsTitle
             | Self::QuestionTitlePath
             | Self::QuestionTitleNoTests
@@ -219,8 +245,9 @@ impl ChecksPrompt {
             | Self::WhyPassesUsed
             | Self::NoticeNotAsked
             | Self::NoticeSelfAnswered
-            | Self::NoticeSelfAnsweredKept => self.question_spec(),
-        }
+            | Self::NoticeSelfAnsweredKept => return self.question_spec(),
+        };
+        PromptSpec::new(path, audience, variables)
     }
 
     /// [`Self::spec`] of the texts the human reads: the questions, their parts and the notification.
@@ -302,6 +329,10 @@ impl ChecksPrompt {
             | Self::IssueCodeBeforeRed
             | Self::IssueVersionNotRaised
             | Self::IssueVersionRaisedWithoutChange
+            | Self::IssueReleaseFragmentMissing
+            | Self::IssueReleaseFragmentInvalid
+            | Self::IssueReleaseFragmentTags
+            | Self::IssueReleaseFileTouched
             | Self::IssueSkipsTest
             | Self::IssueSuppressesLint
             | Self::IssueChecksUnderTest

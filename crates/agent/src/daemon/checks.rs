@@ -17,6 +17,7 @@ use agent_core::decide::round::AskReason;
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::prompt::{ChecksPrompt, Variables, VariablesError};
 use agent_core::questions::{ComposeError, Entry, EntryError, QuestionsFile, Verdict};
+use agent_core::repo_path::RepoPath;
 use agent_core::state::{CommitId, PrNumber};
 use agent_runtime::checks_prompts::{ChecksPrompts, RenderChecksTextError};
 
@@ -66,30 +67,7 @@ fn short(id: &CommitId) -> String {
 /// [`ChecksTextError`].
 pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, ChecksTextError> {
     let (prompt, values) = match issue {
-        Issue::TestChanged { path, how } => match how {
-            TestChange::Deleted => (
-                ChecksPrompt::IssueTestDeleted,
-                Variables::new().with("path", path.as_str())?,
-            ),
-            TestChange::Renamed { to } => (
-                ChecksPrompt::IssueTestRenamed,
-                Variables::new().with("path", path.as_str())?.with("to", to.as_str())?,
-            ),
-            TestChange::Edited { removed } => (
-                ChecksPrompt::IssueTestEdited,
-                Variables::new()
-                    .with("path", path.as_str())?
-                    .with("removed", removed.to_string())?,
-            ),
-            TestChange::ModeChanged => (
-                ChecksPrompt::IssueTestMode,
-                Variables::new().with("path", path.as_str())?,
-            ),
-            TestChange::EditedBinary => (
-                ChecksPrompt::IssueTestBinary,
-                Variables::new().with("path", path.as_str())?,
-            ),
-        },
+        Issue::TestChanged { path, how } => test_change_reason(path, how)?,
         Issue::ProtectedChanged { path, change } => (
             ChecksPrompt::IssueProtected,
             Variables::new()
@@ -107,6 +85,34 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
         Issue::CodeBeforeRed { commit } => (
             ChecksPrompt::IssueCodeBeforeRed,
             Variables::new().with("commit", short(commit))?,
+        ),
+        Issue::ReleaseFragmentMissing { fragment, whatsnew } => (
+            ChecksPrompt::IssueReleaseFragmentMissing,
+            Variables::new()
+                .with("fragment", fragment.as_str())?
+                .with("whatsnew", whatsnew.as_str())?,
+        ),
+        Issue::ReleaseFragmentInvalid { fragment, line, reason } => (
+            ChecksPrompt::IssueReleaseFragmentInvalid,
+            Variables::new()
+                .with("fragment", fragment.as_str())?
+                .with("line", line.to_string())?
+                .with("reason", reason.to_string())?,
+        ),
+        Issue::ReleaseFragmentTags {
+            fragment,
+            missing,
+            extra,
+        } => (
+            ChecksPrompt::IssueReleaseFragmentTags,
+            Variables::new()
+                .with("fragment", fragment.as_str())?
+                .with("missing", tag_list(missing))?
+                .with("extra", tag_list(extra))?,
+        ),
+        Issue::ReleaseFileTouched { path } => (
+            ChecksPrompt::IssueReleaseFileTouched,
+            Variables::new().with("path", path.as_str())?,
         ),
         Issue::VersionNotRaised { dir, base, head } => (
             ChecksPrompt::IssueVersionNotRaised,
@@ -138,6 +144,43 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
         ),
     };
     Ok(texts.render(prompt, &values)?.trim().to_owned())
+}
+
+/// The text and the variables of a change of the test file `path`.
+fn test_change_reason(path: &RepoPath, how: &TestChange) -> Result<(ChecksPrompt, Variables), ChecksTextError> {
+    Ok(match how {
+        TestChange::Deleted => (
+            ChecksPrompt::IssueTestDeleted,
+            Variables::new().with("path", path.as_str())?,
+        ),
+        TestChange::Renamed { to } => (
+            ChecksPrompt::IssueTestRenamed,
+            Variables::new().with("path", path.as_str())?.with("to", to.as_str())?,
+        ),
+        TestChange::Edited { removed } => (
+            ChecksPrompt::IssueTestEdited,
+            Variables::new()
+                .with("path", path.as_str())?
+                .with("removed", removed.to_string())?,
+        ),
+        TestChange::ModeChanged => (
+            ChecksPrompt::IssueTestMode,
+            Variables::new().with("path", path.as_str())?,
+        ),
+        TestChange::EditedBinary => (
+            ChecksPrompt::IssueTestBinary,
+            Variables::new().with("path", path.as_str())?,
+        ),
+    })
+}
+
+/// The tags of one side of a difference, joined for a text; `none` when the side has no tag.
+fn tag_list(tags: &[String]) -> String {
+    if tags.is_empty() {
+        "none".to_owned()
+    } else {
+        tags.join(", ")
+    }
 }
 
 /// The reasons of `issues`, one on each line, each after a dash.
@@ -698,3 +741,6 @@ pub(super) fn answered(texts: &ChecksPrompts) -> Result<String, ChecksTextError>
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod release_tests;

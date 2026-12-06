@@ -67,7 +67,7 @@ Top-level key and tables:
 | `[merge]` | table | `conflict_passes = 3` | what happens when GitHub refuses an approved pull request for a conflict |
 | `[publish]` | table | `tries = 3` | what happens when a branch cannot be published to GitHub |
 | `[web]` | table | loopback, answering off | the dashboard and the logins that may answer |
-| `[repos.NAME]` | table | none | per repository: base branch, gate and the checks before a review |
+| `[repos.NAME]` | table | none | per repository: base branch, gate, checks before a review and optional per-item release settings |
 
 ### `[agents.NAME]` and `[investigators.NAME]`
 
@@ -571,6 +571,21 @@ and tells the agent to make that commit. The hook runs the repository's own hook
 other hooks, and acts for the repository it was made for only. It judges the files of `test_paths` only: without the table,
 with `test_paths = []` or with `commit_guard = false`, every commit is allowed. Its refusal has the exit status 86 of
 `agent guard-commit`; any other status lets the commit through.
+
+### `[repos.NAME.release]`
+
+Optional table that lets the harness own crate versions, `Cargo.lock` and `WhatsNew.md` for repositories using
+`publication = "per-item"`. When the table is absent, the feature is off and every check, prompt and merge behaves as
+before. When the table is present, it applies only to `per-item` teams; an `integration` team's pull request on the
+same repository is checked and merged as before.
+
+All three keys are required when the table exists, and unknown keys are refused:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `whatsnew` | relative path | path to the release notes file, such as `"WhatsNew.md"` |
+| `fragment` | relative path | path to the per-PR release notes fragment file, such as `"changes/next.md"` |
+| `tags` | list of strings | known crate/module tags in the order they appear in `WhatsNew` headings and lines, such as `["agent", "agent-core", "agent-runtime", "agent-web", "agentbus"]` |
 
 ### `[disk]`
 

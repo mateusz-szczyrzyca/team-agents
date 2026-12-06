@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 use agent_core::config::RepoName;
 use agent_core::decide::checks::commits::{self, CommitFinding, Said, Settled};
+use agent_core::decide::checks::release::{ReleaseRound, ReleaseText, VersionRound, version_or_release_issues};
 use agent_core::decide::checks::versions;
 use agent_core::decide::checks::{
     DirVersions, FileChange, Issue, Judge, RoundFacts, Subject, TargetVersion, UnchangedLine, allowance_holds,
@@ -521,16 +522,36 @@ impl Owner {
             .collect();
         edited.dedup();
         let unchanged = git.range_unchanged_lines(&merge_base, tip, &edited).await?;
-        let versioned = self
+        let repo = self
             .parts
             .settings
             .config
             .repo(&lead.repo)
-            .map(|repo| repo.versioned_dirs.clone())
             .ok_or_else(|| PublishError::RepoGone {
                 repo: lead.repo.clone(),
             })?;
-        let candidates = versions::version_candidates(&versioned, &facts.files);
+        let versioned = repo.versioned_dirs.clone();
+        let publication = self
+            .parts
+            .state
+            .find_task(&lead.task)
+            .ok_or(PublishError::Lost)?
+            .team
+            .publication();
+        let settings = release::policy(repo.release.as_ref(), publication);
+        let (candidates, release) = match settings {
+            Some(settings) => {
+                let (dirs, texts) = release::inputs(git, &merge_base, tip, settings, &facts.files, &versioned).await?;
+                (
+                    dirs,
+                    Some(ReleaseInputs {
+                        settings: settings.clone(),
+                        texts,
+                    }),
+                )
+            }
+            None => (versions::version_candidates(&versioned, &facts.files), None),
+        };
         let versions = git.crate_versions(&merge_base, tip, &candidates).await?;
         let target = git.target_versions(&Revision::RemoteBranch(base), &candidates).await?;
         Ok(Gathered {
@@ -538,6 +559,7 @@ impl Owner {
             unchanged,
             versioned,
             versions,
+            release,
             target,
         })
     }
@@ -754,8 +776,18 @@ struct Gathered {
     versioned: PathPatterns,
     /// The versions that the directories of the round had at the merge base and have at its head.
     versions: Vec<DirVersions>,
+    /// The opt-in policy and file contents, absent on the legacy path.
+    release: Option<ReleaseInputs>,
     /// The versions that the same directories have at the tip of the target branch, which may have raised them since.
     target: Vec<TargetVersion>,
+}
+
+/// The owned release inputs gathered before the pure round decision.
+struct ReleaseInputs {
+    /// Validated repository settings.
+    settings: agent_core::config::Release,
+    /// Changed release files at both ends of the diff.
+    texts: Vec<ReleaseText>,
 }
 
 /// What the checks find in a round, told apart by whom they wait for.
@@ -790,12 +822,19 @@ fn judge(
     allowances: &[agent_core::task_allowance::TaskAllowance],
 ) -> Assessed {
     let mut found = commits::split(assess_near(rules, &gathered.facts, &gathered.unchanged, &[]));
-    found.rest.extend(versions::version_issues_against_target(
-        &gathered.versioned,
-        rules,
-        &gathered.facts.files,
-        &gathered.versions,
-        &gathered.target,
+    let release = gathered.release.as_ref().map(|inputs| ReleaseRound {
+        settings: &inputs.settings,
+        texts: &inputs.texts,
+    });
+    found.rest.extend(version_or_release_issues(
+        &VersionRound {
+            versioned: &gathered.versioned,
+            rules,
+            files: &gathered.facts.files,
+            versions: &gathered.versions,
+            target: &gathered.target,
+        },
+        release.as_ref(),
     ));
     let human_only = record.human_only_of(items);
     let allowed_for_all: Vec<Subject> = record
@@ -921,3 +960,5 @@ async fn allowance_holds_since(git: &Git, head: &CommitId, tip: &CommitId, file:
     let texts: Vec<&str> = added.iter().map(|line| line.text.as_str()).collect();
     allowance_holds(file, &texts)
 }
+
+mod release;

@@ -388,6 +388,8 @@ impl Owner {
                     head: tip,
                 }),
             },
+            // `before_merge` never returns the release steps: only `before_merge_release` does.
+            MergeStep::Release | MergeStep::RevertRelease => Ok(BaseStep::Wait),
             MergeStep::Merge => {
                 // GitHub merges what it has on the branch: the gated head must be there, also when an earlier push of it
                 // failed. A push that origin refuses ends the look, and nothing is merged.

@@ -1764,6 +1764,30 @@ Before the merge, the daemon brings an approved per-item PR up to the current ba
 
 When an approved per-item PR fails its gate after the harness merges the base, its holder receives a fix pass before the fix is reviewed again. The saved state records the failed gate separately from the real review approvals. These passes use the gate send-back allowance and do not consume the review-fix allowance. Older state files remain readable and begin with no recorded base-gate fixes.
 
+### Versions and WhatsNew in the per-item mode
+
+When a repository configures `[repos.NAME.release]` (`whatsnew`, `fragment`, `tags`; see
+[`docs/configuration.md`](docs/configuration.md)), the harness owns crate versions, `Cargo.lock` and the release notes
+file for `publication = "per-item"` teams. The feature is off when the table is absent, and an `integration` team's
+pull request on the same repository is checked and merged as before.
+
+- **Fragment form (`fragment`, e.g. `changes/next.md`).** A PR that changes versioned crates carries its release notes
+  in the fragment file instead of editing `WhatsNew.md`. Only the four headings `### New features`, `### Bug fixes`,
+  `### Enhancements` and `### Configuration` are allowed, each at most once and in any order (the harness writes them in the order above and leaves out an empty
+  section), with nothing before the first heading. Each line has the form `- [tag] [tag] text`: every tag must be in `tags`, and tags on a
+  line must appear in the configured `tags` order.
+- **Checks in the PR round.** Before review, the harness checks that the fragment is present and valid whenever
+  versioned crates change, that the tags used in the fragment match the crates changed by the PR, and that the PR does
+  not modify the version lines of `Cargo.toml` / `Cargo.lock` or the configured `whatsnew` file.
+- **Release at merge time (a later part; the daemon does not do this yet).** Right before the merge gate, the harness raises the versions of the changed crates by
+  `0.1.0` from the base branch's current versions, updates `Cargo.lock`, writes the `WhatsNew` entry with the real pull
+  request number, removes the fragment file, and commits `Release <crates and versions> for #<pr>`.
+- **Base updates and conflicts (a later part; not done yet).** If the base branch moves after that release commit, the harness reverts its release
+  commit in a commit of its own (`Revert the release for #<pr>`), merges the new base, and creates a fresh release
+  commit against it. Merge conflicts that touch only release-owned files (version lines in `Cargo.toml` / `Cargo.lock`,
+  or `WhatsNew`) are resolved automatically by taking the base's side; any other conflict goes to the holder with the
+  conflict prompt without the manual versions and `WhatsNew` step.
+
 A lead whose gate keeps failing is sent back at most three times before the human is told and the lead is held.
 The count survives a restart of the daemon. The hold also survives a restart.
 `agent say <task>` ends the hold and wakes the lead; its send-backs start again from zero.
