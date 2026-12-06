@@ -621,7 +621,7 @@ Brief.
     use crate::state::{Crew, MergeMode, Participant, State, TaskListText, Team as StateTeam, TeamMembers};
     use crate::status::TaskStatus;
 
-    /// A team with the given coordinator and member, at `team_id(1)`, with one working activity.
+    /// A team with the given coordinator and member, at `team_id(1)`; it is finished when its items are done.
     fn team_with(coordinator: Participant, member_agent: Participant) -> StateTeam {
         let crew = Crew::team(TeamMembers {
             coordinator: member(11, coordinator),
@@ -629,17 +629,14 @@ Brief.
             workers: vec![],
         })
         .unwrap();
-        let mut t = StateTeam::new(
+        StateTeam::new(
             team_id(1),
             "team-agents".parse().unwrap(),
             at(0),
             MergeMode::Autopilot,
             TaskListText::new(crate::state::fixtures::LIST.to_owned()).unwrap(),
             crew,
-        );
-        // Record activities so the team is "not finished" (has at least one Working activity).
-        t.record_activities(at(0));
-        t
+        )
     }
 
     /// Moves the member of task `n` in `state` through `statuses`.
