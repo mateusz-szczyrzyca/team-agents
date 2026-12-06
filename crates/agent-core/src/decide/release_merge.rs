@@ -2,7 +2,7 @@
 //!
 //! The harness owns the versions and the `WhatsNew` file of such a repository: before the merge gate it writes a release
 //! commit, and when the base moved after that commit it undoes the commit before it merges the base. This module adds
-//! those two steps to the order of [`before_merge`](super::before_merge::before_merge).
+//! those two steps to the order of [`before_merge`].
 
 use crate::decide::before_merge::{BeforeMerge, MergeStep, before_merge};
 use crate::state::CommitId;
