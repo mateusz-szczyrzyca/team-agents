@@ -11,6 +11,7 @@ use agent_runtime::github::{GitHubError, Outlook};
 use agent_runtime::process::error_chain;
 
 use super::super::{Owner, OwnerError};
+use super::super::start::assigned_item;
 use super::publish::{GATE_SEND_BACKS, OwnGate};
 use super::{Announcement, AutopilotNotice, PublishError};
 use crate::daemon::team::member_task_branch;
@@ -485,6 +486,25 @@ impl Owner {
             return Some(Obligation::Gate);
         }
         let item = round.item().and_then(|id| team.item(id));
+        // In a per-item team the harness runs the merge gate for the item's holder, not for the lead. Its running gate is
+        // an obligation of the round as much as the lead's gate is.
+        if team.publication() == agent_core::config::PublicationMode::PerItem {
+            let round_item = round.item();
+            if let Some(holder_task) = team
+                .crew()
+                .roster()
+                .into_iter()
+                .find(|(_, member)| {
+                    assigned_item(team, member.agent()).map(|item| &item.id)
+                        == round_item.as_ref()
+                })
+                .map(|(_, member)| member.task().clone())
+            {
+                if matches!(self.watch.own_gates.get(&holder_task), Some(OwnGate::Running { .. })) {
+                    return Some(Obligation::Gate);
+                }
+            }
+        }
         if let Some(ledger) = item.and_then(agent_core::state::ItemProgress::findings) {
             // An opinion that is still unassigned after the scheduling of a look has no free independent investigator.
             if ledger
