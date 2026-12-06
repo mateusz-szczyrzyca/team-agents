@@ -104,6 +104,10 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
                 .with("edit", short(edit))?,
         ),
         Issue::NoTests => (ChecksPrompt::IssueNoTests, Variables::new()),
+        Issue::ReleaseFragmentMissing { .. }
+        | Issue::ReleaseFragmentInvalid { .. }
+        | Issue::ReleaseFragmentTags { .. }
+        | Issue::ReleaseFileTouched { .. } => (ChecksPrompt::IssueNoTests, Variables::new()),
         Issue::VersionNotRaised { dir, base, head } => (
             ChecksPrompt::IssueVersionNotRaised,
             Variables::new()

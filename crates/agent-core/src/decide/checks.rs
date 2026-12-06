@@ -34,6 +34,7 @@ use crate::state::CommitId;
 
 pub mod commits;
 pub mod markers;
+pub mod release;
 pub mod versions;
 
 pub use versions::{CrateVersion, DirVersions, TargetVersion};
@@ -224,6 +225,36 @@ pub enum Issue {
         /// The directory.
         dir: RepoPath,
     },
+    /// A code-changing per-item round has no changed release fragment.
+    ReleaseFragmentMissing {
+        /// The fragment the agent must write.
+        fragment: RepoPath,
+        /// The release history the harness writes at merge time.
+        whatsnew: RepoPath,
+    },
+    /// The release fragment has an invalid heading or bullet.
+    ReleaseFragmentInvalid {
+        /// The fragment to correct.
+        fragment: RepoPath,
+        /// One-based line of the syntax error.
+        line: usize,
+        /// The parser's precise grammar violation.
+        reason: crate::fragment::FragmentReason,
+    },
+    /// Fragment tags differ from the code-changing crates.
+    ReleaseFragmentTags {
+        /// The fragment to correct.
+        fragment: RepoPath,
+        /// Changed crates absent from the notes.
+        missing: Vec<String>,
+        /// Tags present without corresponding code changes.
+        extra: Vec<String>,
+    },
+    /// The round edited a release file owned by the harness.
+    ReleaseFileTouched {
+        /// The release history or file containing a workspace package version.
+        path: RepoPath,
+    },
 }
 
 /// What was done to an existing test file.
@@ -323,6 +354,14 @@ pub enum IssueKind {
     VersionNotRaised,
     /// A version raised with no change to raise it for.
     VersionRaisedWithoutChange,
+    /// The fragment is missing.
+    ReleaseFragmentMissing,
+    /// The fragment cannot be parsed.
+    ReleaseFragmentInvalid,
+    /// The fragment names the wrong changed crates.
+    ReleaseFragmentTags,
+    /// A harness-owned release file was changed.
+    ReleaseFileTouched,
 }
 
 impl Issue {
@@ -339,7 +378,11 @@ impl Issue {
             Self::NoTests
             | Self::Marker { .. }
             | Self::VersionNotRaised { .. }
-            | Self::VersionRaisedWithoutChange { .. } => return None,
+            | Self::VersionRaisedWithoutChange { .. }
+            | Self::ReleaseFragmentMissing { .. }
+            | Self::ReleaseFragmentInvalid { .. }
+            | Self::ReleaseFragmentTags { .. }
+            | Self::ReleaseFileTouched { .. } => return None,
         };
         allowances.iter().find(|allowance| allowance.matches(path))
     }
@@ -355,6 +398,10 @@ impl Issue {
             Self::Marker { marker, .. } => IssueKind::Marker(*marker),
             Self::VersionNotRaised { .. } => IssueKind::VersionNotRaised,
             Self::VersionRaisedWithoutChange { .. } => IssueKind::VersionRaisedWithoutChange,
+            Self::ReleaseFragmentMissing { .. } => IssueKind::ReleaseFragmentMissing,
+            Self::ReleaseFragmentInvalid { .. } => IssueKind::ReleaseFragmentInvalid,
+            Self::ReleaseFragmentTags { .. } => IssueKind::ReleaseFragmentTags,
+            Self::ReleaseFileTouched { .. } => IssueKind::ReleaseFileTouched,
         }
     }
 
@@ -367,7 +414,11 @@ impl Issue {
             | Self::NoTests
             | Self::Marker { .. }
             | Self::VersionNotRaised { .. }
-            | Self::VersionRaisedWithoutChange { .. } => Judge::Team,
+            | Self::VersionRaisedWithoutChange { .. }
+            | Self::ReleaseFragmentMissing { .. }
+            | Self::ReleaseFragmentInvalid { .. }
+            | Self::ReleaseFragmentTags { .. }
+            | Self::ReleaseFileTouched { .. } => Judge::Team,
         }
     }
 
@@ -380,6 +431,10 @@ impl Issue {
             | Self::RedTestEdited { path, .. }
             | Self::Marker { path, .. } => Subject::Path(path.clone()),
             Self::VersionNotRaised { dir, .. } | Self::VersionRaisedWithoutChange { dir } => Subject::Path(dir.clone()),
+            Self::ReleaseFragmentMissing { fragment, .. }
+            | Self::ReleaseFragmentInvalid { fragment, .. }
+            | Self::ReleaseFragmentTags { fragment, .. } => Subject::Path(fragment.clone()),
+            Self::ReleaseFileTouched { path } => Subject::Path(path.clone()),
             Self::NoTests => Subject::NoTests,
         }
     }
