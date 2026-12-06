@@ -757,7 +757,7 @@ async fn an_investigator_waiting_as_a_coordinator_of_another_team_is_left_out_of
     ];
     let (state, tasks, other) = takeover_beside_a_team(
         &agents,
-        "claude-1",
+        "inv-a",
         &["inv-b", "claude-4"],
         true,
         "\"inv-b\"",
@@ -766,7 +766,7 @@ async fn an_investigator_waiting_as_a_coordinator_of_another_team_is_left_out_of
     .await;
     assert_eq!(
         holder(&state, &tasks[0]),
-        "claude-1",
+        "inv-a",
         "nobody else fits: the task fails as before"
     );
     assert_eq!(holder(&state, &other[0]), "inv-b", "inv-b keeps its waiting task");
