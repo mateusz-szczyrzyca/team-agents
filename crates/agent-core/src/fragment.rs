@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-/// A permitted release-note section, in the order used in WhatsNew.
+/// A permitted release-note section, in the order used in `WhatsNew`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Heading {
     /// A capability the user can now use.
@@ -45,7 +45,7 @@ pub struct Fragment {
 }
 
 impl Fragment {
-    /// The parsed sections in WhatsNew heading order.
+    /// The parsed sections in `WhatsNew` heading order.
     #[must_use]
     pub fn sections(&self) -> &[(Heading, Vec<FragmentLine>)] {
         &self.sections
