@@ -102,8 +102,66 @@ pub enum FragmentReason {
 ///
 /// # Errors
 /// Returns [`FragmentError`] for the first malformed heading or bullet, with its one-based line.
-pub fn parse_fragment(_text: &str, _tags: &[String]) -> Result<Fragment, FragmentError> {
-    Ok(Fragment { sections: Vec::new() })
+pub fn parse_fragment(text: &str, tags: &[String]) -> Result<Fragment, FragmentError> {
+    let mut sections: Vec<(Heading, Vec<FragmentLine>)> = Vec::new();
+    for (offset, raw) in text.lines().enumerate() {
+        let line = offset.saturating_add(1);
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let fail = |reason| FragmentError { line, reason };
+        if raw.starts_with('#') {
+            let heading = match raw {
+                "### New features" => Heading::NewFeatures,
+                "### Bug fixes" => Heading::BugFixes,
+                "### Enhancements" => Heading::Enhancements,
+                "### Configuration" => Heading::Configuration,
+                _ => return Err(fail(FragmentReason::UnknownHeading)),
+            };
+            if sections.iter().any(|(found, _)| *found == heading) {
+                return Err(fail(FragmentReason::DuplicateHeading));
+            }
+            sections.push((heading, Vec::new()));
+        } else {
+            let Some((_, lines)) = sections.last_mut() else {
+                return Err(fail(FragmentReason::BeforeHeading));
+            };
+            lines.push(parse_line(raw, tags).map_err(fail)?);
+        }
+    }
+    sections.sort_by_key(|(heading, _)| *heading);
+    Ok(Fragment { sections })
+}
+
+/// Parses the tag prefix and keeps the remaining bullet text verbatim.
+fn parse_line(raw: &str, known: &[String]) -> Result<FragmentLine, FragmentReason> {
+    let mut rest = raw.strip_prefix("- ").ok_or(FragmentReason::InvalidBullet)?;
+    let mut tags = Vec::new();
+    let mut previous = None;
+    while let Some(after_open) = rest.strip_prefix('[') {
+        let (tag, after_close) = after_open.split_once(']').ok_or(FragmentReason::InvalidBullet)?;
+        let rank = known
+            .iter()
+            .position(|known| known == tag)
+            .ok_or_else(|| FragmentReason::UnknownTag { tag: tag.to_owned() })?;
+        if previous.is_some_and(|previous| previous >= rank) {
+            return Err(FragmentReason::TagOrder);
+        }
+        tags.push(tag.to_owned());
+        previous = Some(rank);
+        rest = after_close
+            .strip_prefix(' ')
+            .ok_or(FragmentReason::InvalidBullet)?
+            .trim_start();
+    }
+    if tags.is_empty() || rest.is_empty() {
+        return Err(FragmentReason::InvalidBullet);
+    }
+    Ok(FragmentLine {
+        tags,
+        text: rest.to_owned(),
+    })
 }
 
 #[cfg(test)]
