@@ -30,6 +30,10 @@ use crate::task_list::{self, MAX_TASK_LIST_BYTES, NumberProblem};
 
 pub mod judge;
 
+#[cfg(test)]
+#[path = "plan/after/tests.rs"]
+mod after_tests;
+
 /// Where a task keeps its plan, relative to the root of its worktree: the task's working file, never part of what it
 /// delivers.
 pub const PLAN_FILE: &str = ".agent/plan.md";
@@ -336,6 +340,12 @@ impl Step {
         self.note.lines().any(|line| for_line(line).is_some())
     }
 
+    /// IDs named by the step's `After:` line, in their written order.
+    #[must_use]
+    pub fn after(&self) -> Vec<ItemId> {
+        Vec::new()
+    }
+
     /// Who does the step: its holder, or a worker the holder gives it to (`By: worker`).
     #[must_use]
     pub fn doer(&self) -> Doer {
@@ -484,6 +494,8 @@ pub enum StepPart {
     Check,
     /// The part after `For:`.
     For,
+    /// The dependencies after `After:`.
+    After,
 }
 
 impl std::fmt::Display for StepPart {
@@ -492,6 +504,7 @@ impl std::fmt::Display for StepPart {
             Self::Files => "Files:",
             Self::Check => "Check:",
             Self::For => "For:",
+            Self::After => "After:",
         })
     }
 }
@@ -669,6 +682,37 @@ pub enum PlanError {
         #[source]
         problem: InvalidRequirementId,
     },
+    /// An `After:` line names no dependency.
+    #[error("line {line}: After: names no step")]
+    EmptyAfter {
+        /// The dependency line.
+        line: NonZeroUsize,
+    },
+    /// An `After:` token is not a step ID.
+    #[error("line {line}: invalid step ID in After:")]
+    BadAfter {
+        /// The dependency line.
+        line: NonZeroUsize,
+        /// Why the ID was refused.
+        #[source]
+        problem: crate::ids::InvalidItemId,
+    },
+    /// An `After:` dependency does not exist in this plan.
+    #[error("line {line}: After: names missing step {step}")]
+    UnknownAfter {
+        /// The dependency line.
+        line: NonZeroUsize,
+        /// The absent step.
+        step: ItemId,
+    },
+    /// A step names itself as a dependency.
+    #[error("line {line}: step {step} cannot follow itself")]
+    SelfAfter {
+        /// The dependency line.
+        line: NonZeroUsize,
+        /// The step that named itself.
+        step: ItemId,
+    },
     /// A check read alone, outside a plan, that is more than one line: a step's `Check:` is one line.
     #[error("line {line}: Check: is more than one line")]
     MultilineCheck {
@@ -707,6 +751,10 @@ impl PlanError {
             | Self::BadFile { line, .. }
             | Self::DuplicatePart { line, .. }
             | Self::EmptyCheck { line }
+            | Self::EmptyAfter { line }
+            | Self::BadAfter { line, .. }
+            | Self::UnknownAfter { line, .. }
+            | Self::SelfAfter { line, .. }
             | Self::EmptyFor { line }
             | Self::BadRequirement { line, .. }
             | Self::ExistsWithoutPath { line }
