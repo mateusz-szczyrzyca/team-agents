@@ -4,7 +4,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::decide::checks::versions::CrateVersion;
 use crate::repo_path::RepoPath;
@@ -198,27 +198,61 @@ pub fn raise_lock(text: &str, crates: &[RaisedCrate]) -> Result<String, ReleaseE
 ///
 /// # Errors
 /// [`ReleaseError::EmptyEntry`] if `entry` is empty or contains only whitespace.
-pub fn prepend_entry(_whatsnew_text: &str, _entry: &str) -> Result<String, ReleaseError> {
-    Ok(String::new())
+pub fn prepend_entry(whatsnew_text: &str, entry: &str) -> Result<String, ReleaseError> {
+    let trimmed_entry = entry.trim_matches(['\r', '\n']);
+    if trimmed_entry.trim().is_empty() {
+        return Err(ReleaseError::EmptyEntry);
+    }
+
+    let mut before = String::new();
+    let mut after = String::new();
+    let mut found_h2 = false;
+    for raw_line in whatsnew_text.split_inclusive('\n') {
+        if !found_h2 && raw_line.starts_with("## ") {
+            found_h2 = true;
+        }
+        if found_h2 {
+            after.push_str(raw_line);
+        } else {
+            before.push_str(raw_line);
+        }
+    }
+
+    let intro = before.trim_end_matches(['\r', '\n']);
+    let mut out = String::with_capacity(
+        whatsnew_text
+            .len()
+            .saturating_add(trimmed_entry.len())
+            .saturating_add(4),
+    );
+    if !intro.is_empty() {
+        out.push_str(intro);
+        out.push_str("\n\n");
+    }
+    out.push_str(trimmed_entry);
+    if found_h2 {
+        out.push_str("\n\n");
+        out.push_str(&after);
+    } else {
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// Computes the raised versions for every crate in `base_versions` whose directory is in `changed_dirs`,
 /// setting `new = old.raised()`.
 #[must_use]
-pub fn raised_crates(_changed_dirs: &[RepoPath], _base_versions: &[BaseCrateVersion]) -> Vec<RaisedCrate> {
-    vec![RaisedCrate {
-        name: String::new(),
-        old: CrateVersion {
-            major: 0,
-            minor: 0,
-            patch: 0,
-        },
-        new: CrateVersion {
-            major: 0,
-            minor: 0,
-            patch: 0,
-        },
-    }]
+pub fn raised_crates(changed_dirs: &[RepoPath], base_versions: &[BaseCrateVersion]) -> Vec<RaisedCrate> {
+    let changed: HashSet<&RepoPath> = changed_dirs.iter().collect();
+    base_versions
+        .iter()
+        .filter(|base| changed.contains(&base.dir))
+        .map(|base| RaisedCrate {
+            name: base.name.clone(),
+            old: base.version,
+            new: base.version.raised(),
+        })
+        .collect()
 }
 
 /// Processes one `[[package]]` stanza from `Cargo.lock`, raising its `version` if it is a requested workspace crate.
