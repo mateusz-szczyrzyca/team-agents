@@ -639,6 +639,8 @@ enum AmbientConfig {
 pub struct CommitMetadata {
     /// The tree hash of the commit.
     pub tree: CommitId,
+    /// The parents of the commit, the first parent first; empty for a root commit, two or more for a merge.
+    pub parents: Vec<CommitId>,
     /// The author's name.
     pub author_name: String,
     /// The author's e-mail.
@@ -938,6 +940,37 @@ impl Git {
         )
         .await
         .map(drop)
+    }
+
+    /// Moves `branch` from `from` to `to`, but only when the worktree has no uncommitted changes and the branch is still
+    /// at `from`.
+    ///
+    /// # Errors
+    /// [`GitError::WorkTreeDirty`] when the worktree has changes; [`GitError::Failed`] when the branch is not at
+    /// `from`; [`GitError::Run`], [`GitError::OutputTooLong`] and [`GitError::Unexpected`].
+    pub async fn branch_move_from_if_tree_clean(
+        &self,
+        branch: &BranchName,
+        from: &CommitId,
+        to: &CommitId,
+    ) -> Result<(), GitError> {
+        let _ = (branch, from, to);
+        Ok(())
+    }
+
+    /// The commits on the first-parent line of `tip` that `after` does not reach, oldest first; the whole line when
+    /// `after` is `None`.
+    ///
+    /// # Errors
+    /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`], [`GitError::NotUtf8`] and
+    /// [`GitError::NotACommit`].
+    pub async fn first_parent_line_after(
+        &self,
+        tip: &CommitId,
+        after: Option<&CommitId>,
+    ) -> Result<Vec<CommitId>, GitError> {
+        let _ = (tip, after);
+        Ok(Vec::new())
     }
 
     /// The commits on the first-parent line of `commit`, oldest first, as `git log --first-parent
@@ -2058,6 +2091,7 @@ impl Git {
                 .map_err(|source| GitError::NotACommit { operation, source })?;
             Ok(CommitMetadata {
                 tree,
+                parents: Vec::new(),
                 author_name: fields[1].to_owned(),
                 author_email: fields[2].to_owned(),
                 author_time: fields[3].to_owned(),
@@ -4028,5 +4062,204 @@ mod tests {
 
         let line = git.first_parent_line(&third).await.unwrap();
         assert_eq!(line, vec![first, second, third], "oldest first");
+    }
+
+    // ---- re-grafting a rewritten branch: parents, dates, bounded lines, output limits, moves ----------------------
+
+    /// Makes `side` from `main` with one commit, a commit on `main`, and a merge of `side` into `main`; returns the
+    /// commit of `main` before the merge, the tip of `side` and the merge.
+    fn merged_side(fixture: &Fixture) -> (CommitId, CommitId, CommitId) {
+        raw(&fixture.repo, &["checkout", "-q", "-b", "side"]);
+        fixture.commit("side.txt", "side\n", "Side");
+        let side = fixture.head();
+        raw(&fixture.repo, &["checkout", "-q", "main"]);
+        fixture.commit("main.txt", "main\n", "Main");
+        let main = fixture.head();
+        raw(&fixture.repo, &["merge", "-q", "--no-ff", "-m", "Merge side", "side"]);
+        (main, side, fixture.head())
+    }
+
+    #[tokio::test]
+    async fn read_commit_metadata_reads_every_parent_of_a_merge() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let (main, side, merge) = merged_side(&fixture);
+
+        let meta = git.read_commit_metadata(&merge).await.unwrap();
+
+        assert_eq!(meta.parents, vec![main, side]);
+    }
+
+    #[tokio::test]
+    async fn commit_tree_with_metadata_keeps_the_other_parents_of_a_merge() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let first = fixture.head();
+        let (_, side, merge) = merged_side(&fixture);
+        let meta = git.read_commit_metadata(&merge).await.unwrap();
+
+        let recreated = git.commit_tree_with_metadata(&meta.tree, &first, &meta).await.unwrap();
+
+        let parents = raw(&fixture.repo, &["log", "-1", "--format=%P", &recreated.to_string()]);
+        assert_eq!(parents, format!("{first} {side}"));
+    }
+
+    #[tokio::test]
+    async fn commit_tree_with_metadata_keeps_the_time_zones_of_the_dates() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.repo.join("zoned.txt"), "zoned\n").unwrap();
+        raw(&fixture.repo, &["add", "zoned.txt"]);
+        let output = Command::new("git")
+            .args(["-c", "commit.gpgsign=false", "commit", "-q", "-m", "Zoned"])
+            .current_dir(&fixture.repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Fixture Author")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.com")
+            .env("GIT_COMMITTER_NAME", "Fixture Author")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
+            .env("GIT_AUTHOR_DATE", "1700000000 +0530")
+            .env("GIT_COMMITTER_DATE", "1700000100 -0400")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let zoned = fixture.head();
+        let git = fixture.git();
+        let meta = git.read_commit_metadata(&zoned).await.unwrap();
+
+        let recreated = git.commit_tree_with_metadata(&meta.tree, &zoned, &meta).await.unwrap();
+
+        assert_eq!(
+            raw(
+                &fixture.repo,
+                &["log", "-1", "--date=raw", "--format=%ad|%cd", &recreated.to_string()]
+            ),
+            "1700000000 +0530|1700000100 -0400"
+        );
+    }
+
+    #[tokio::test]
+    async fn first_parent_line_after_lists_only_the_commits_after_the_given_one() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let first = fixture.head();
+        fixture.commit("second.txt", "second\n", "Second");
+        let second = fixture.head();
+        fixture.commit("third.txt", "third\n", "Third");
+        let third = fixture.head();
+
+        let line = git.first_parent_line_after(&third, Some(&first)).await.unwrap();
+
+        assert_eq!(line, vec![second, third]);
+    }
+
+    #[tokio::test]
+    async fn first_parent_line_after_leaves_out_the_commits_of_a_merged_branch() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let first = fixture.head();
+        let (main, _, merge) = merged_side(&fixture);
+
+        let line = git.first_parent_line_after(&merge, Some(&first)).await.unwrap();
+
+        assert_eq!(line, vec![main, merge]);
+    }
+
+    #[tokio::test]
+    async fn first_parent_line_after_nothing_is_the_whole_line() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let first = fixture.head();
+        fixture.commit("second.txt", "second\n", "Second");
+        let second = fixture.head();
+
+        let line = git.first_parent_line_after(&second, None).await.unwrap();
+
+        assert_eq!(line, vec![first, second]);
+    }
+
+    // Rule: an answer longer than the bytes that are kept is an error, not a cut answer.
+    #[tokio::test]
+    async fn the_readers_of_a_rewritten_branch_refuse_an_answer_longer_than_the_limit() {
+        let fixture = Fixture::new();
+        let head = fixture.head();
+        let meta = fixture.git().read_commit_metadata(&head).await.unwrap();
+        let git = fixture.git().with_limits(GitLimits {
+            max_output_bytes: 8,
+            ..GitLimits::default()
+        });
+
+        let results = [
+            (GitOperation::TreeHash, git.tree_hash(&head).await.map(drop)),
+            (
+                GitOperation::ReadCommitMetadata,
+                git.read_commit_metadata(&head).await.map(drop),
+            ),
+            (
+                GitOperation::FirstParentLine,
+                git.first_parent_line(&head).await.map(drop),
+            ),
+            (
+                GitOperation::FirstParentLine,
+                git.first_parent_line_after(&head, None).await.map(drop),
+            ),
+            (
+                GitOperation::CommitTree,
+                git.commit_tree_with_metadata(&meta.tree, &head, &meta).await.map(drop),
+            ),
+        ];
+
+        for (expected, result) in results {
+            assert!(
+                matches!(&result, Err(GitError::OutputTooLong { operation, limit: 8 }) if *operation == expected),
+                "{expected}: {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn branch_move_from_if_tree_clean_moves_the_checked_out_branch() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let first = fixture.head();
+        let same_tree: CommitId = raw(
+            &fixture.repo,
+            &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Same tree"],
+        )
+        .parse()
+        .unwrap();
+
+        git.branch_move_from_if_tree_clean(&branch("main"), &first, &same_tree)
+            .await
+            .unwrap();
+
+        assert_eq!(git.branch_tip(&branch("main")).await.unwrap(), Some(same_tree.clone()));
+        assert_eq!(raw(&fixture.repo, &["rev-parse", "HEAD"]), same_tree.to_string());
+        assert!(matches!(git.tree_state().await.unwrap(), TreeState::Clean));
+    }
+
+    #[tokio::test]
+    async fn branch_move_from_if_tree_clean_refuses_a_branch_that_moved() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let first = fixture.head();
+        fixture.commit("second.txt", "second\n", "Second commit");
+        let second = fixture.head();
+        let moving = branch("test-move");
+        git.branch_point(&moving, &second).await.unwrap();
+
+        let result = git.branch_move_from_if_tree_clean(&moving, &first, &first).await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(GitError::Failed {
+                    operation: GitOperation::BranchMoveIfTreeClean,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        assert_eq!(git.branch_tip(&moving).await.unwrap(), Some(second));
     }
 }
