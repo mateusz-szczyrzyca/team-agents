@@ -69,8 +69,7 @@ pub fn version_or_release_issues(round: &VersionRound<'_>, release: Option<&Rele
             .any(|v| text.path.as_str() == format!("{}/Cargo.toml", v.dir));
         let reserved = text.path == release.settings.whatsnew
             || (manifest && package_version_lines(&text.base) != package_version_lines(&text.head))
-            || (text.path.as_str() == "Cargo.lock"
-                && workspace_versions(&text.base, &dirs) != workspace_versions(&text.head, &dirs));
+            || (text.path.as_str() == "Cargo.lock" && workspace_versions(&text.base) != workspace_versions(&text.head));
         if reserved {
             issues.push(Issue::ReleaseFileTouched {
                 path: text.path.clone(),
@@ -138,7 +137,7 @@ fn assignment<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// Workspace package versions only; registry and git packages keep their own release policy.
-fn workspace_versions<'a>(text: &'a str, dirs: &[&DirVersions]) -> BTreeMap<&'a str, Vec<&'a str>> {
+fn workspace_versions(text: &str) -> BTreeMap<&str, Vec<&str>> {
     text.split("[[package]]")
         .skip(1)
         .filter_map(|package| {
@@ -150,9 +149,6 @@ fn workspace_versions<'a>(text: &'a str, dirs: &[&DirVersions]) -> BTreeMap<&'a 
                 .iter()
                 .find_map(|line| assignment(line, "name"))?
                 .trim_matches('"');
-            if !dirs.iter().any(|v| v.dir.as_str().rsplit('/').next() == Some(name)) {
-                return None;
-            }
             Some((
                 name,
                 lines
