@@ -3891,6 +3891,8 @@ fn multi_check_job(
 
 #[tokio::test]
 async fn a_check_batch_with_the_same_command_runs_once_and_judges_every_step() {
+    use tracing_subscriber::layer::SubscriberExt;
+
     let dir = tempfile::TempDir::new().unwrap();
     let worktree = dir.path().join("worktree");
     let task_dir = dir.path().join("task");
@@ -3906,15 +3908,73 @@ async fn a_check_batch_with_the_same_command_runs_once_and_judges_every_step() {
     let plan_text = "1. Stage\n[x] 1.1 First\n    Check: ./check.sh\n[x] 1.2 Second\n    Check: ./check.sh\n[x] 1.3 Third\n    Check: ./check.sh\n";
     let job = multi_check_job(&worktree, &task_dir, plan_text, Duration::from_millis(5));
 
-    let batch = run_command_checks(job).await;
+    /// Captures the `input` field of every `plan_check` decision event.
+    #[derive(Clone, Default)]
+    struct PlanCheckInputs(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for PlanCheckInputs {
+        fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+            #[derive(Default)]
+            struct Fields {
+                decision: String,
+                input: String,
+            }
+            impl tracing::field::Visit for Fields {
+                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                    if field.name() == "input" {
+                        self.input = format!("{value:?}");
+                    }
+                    if field.name() == "decision" {
+                        self.decision = format!("{value:?}");
+                    }
+                }
+            }
+            let mut fields = Fields::default();
+            event.record(&mut fields);
+            if fields.decision.contains("plan_check") {
+                self.0.lock().unwrap().push(fields.input);
+            }
+        }
+    }
+
+    let logged = PlanCheckInputs::default();
+    let batch = {
+        let subscriber = tracing_subscriber::registry()
+            .with(logged.clone())
+            .with(tracing_subscriber::filter::LevelFilter::DEBUG);
+        let _installed = tracing::subscriber::set_default(subscriber);
+        run_command_checks(job).await
+    };
     let records = batch.records.unwrap();
     assert_eq!(records.len(), 3, "three records, one per step");
+
+    // Each step keeps its own step ID.
+    let step1 = ItemId::from_str("1.1").unwrap();
+    let step2 = ItemId::from_str("1.2").unwrap();
+    let step3 = ItemId::from_str("1.3").unwrap();
+    assert_eq!(records[0].step, step1);
+    assert_eq!(records[1].step, step2);
+    assert_eq!(records[2].step, step3);
+
+    // All records share the same state, reason and output path from the single run.
     for record in &records {
         assert_eq!(record.state, JudgementState::Confirmed);
     }
+    let first = &records[0];
+    for record in &records[1..] {
+        assert_eq!(record.reason, first.reason);
+        assert_eq!(record.output_path, first.output_path);
+    }
+
     // The command ran once, so the counter file has exactly one line.
     let runs = std::fs::read_to_string(&counter).unwrap().lines().count();
     assert_eq!(runs, 1, "the command ran once");
+
+    // Three plan_check events were logged, one per step with its own step ID.
+    let inputs = logged.0.lock().unwrap().clone();
+    assert_eq!(inputs.len(), 3, "three plan_check log events");
+    assert!(inputs[0].contains("step=1.1"), "first event names step 1.1: {}", inputs[0]);
+    assert!(inputs[1].contains("step=1.2"), "second event names step 1.2: {}", inputs[1]);
+    assert!(inputs[2].contains("step=1.3"), "third event names step 1.3: {}", inputs[2]);
 }
 
 #[tokio::test]
@@ -3940,6 +4000,11 @@ async fn a_check_batch_with_different_commands_runs_each_once() {
     let batch = run_command_checks(job).await;
     let records = batch.records.unwrap();
     assert_eq!(records.len(), 2, "two records, one per step");
+
+    // Each step keeps its own step ID.
+    assert_eq!(records[0].step, ItemId::from_str("1.1").unwrap());
+    assert_eq!(records[1].step, ItemId::from_str("1.2").unwrap());
+
     for record in &records {
         assert_eq!(record.state, JudgementState::Confirmed);
     }
@@ -3987,9 +4052,18 @@ async fn a_refused_check_of_multiple_steps_retries_and_judges_all() {
 
     let records = batch.records.unwrap();
     assert_eq!(records.len(), 2, "two records, one per step");
+
+    // Each step keeps its own step ID.
+    assert_eq!(records[0].step, ItemId::from_str("1.1").unwrap());
+    assert_eq!(records[1].step, ItemId::from_str("1.2").unwrap());
+
+    // Both records share the same state, reason and output path from the final run.
     for record in &records {
         assert_eq!(record.state, JudgementState::Confirmed);
     }
+    assert_eq!(records[1].reason, records[0].reason);
+    assert_eq!(records[1].output_path, records[0].output_path);
+
     // One refusal logged, then the retry succeeded — both steps get the confirmed result.
     let refusals = logged.0.lock().unwrap().clone();
     assert_eq!(refusals, vec!["1".to_owned()]);
