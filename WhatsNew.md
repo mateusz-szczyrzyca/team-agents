@@ -16,6 +16,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Bug fixes
 - [agent] [agent-core] A review or a taken-over task is no longer given to an agent that still holds a waiting task in another team.
+- [agent] [agent-core] Items that the description of a merged pull request lists as done close with it, also when nobody had started them.
 
 ## agent 0.246.0 · agent-core 0.222.0 · agent-runtime 0.181.0 — 06.12.2026 — PR #620
 

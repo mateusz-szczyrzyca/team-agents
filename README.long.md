@@ -1953,6 +1953,13 @@ is closed as merged with the team's last merged pull request when that member re
 is still open. Without a merged pull request of the team, or if the member still has commits absent from
 the base, the normal rules apply. A member branch merged into the base as the same commits is not closed
 this way.
+When a team pull request merges, other items named in the lead's contribution close with that same PR.
+List each completed item as `- Item 2.1: What was done` under `## What and why`; the next `## ` heading
+ends that section. Only IDs in the team's task list count. A pending item gets a round that opens and closes
+as merged with that PR at once; a working item's open round closes only when its branch has no commit outside the refreshed base.
+A branch with unpublished work stays open even when the description names its item. The contribution
+is read from the publishing lead's file for the published item, with the `description.md` fallback
+above, so a different item's description cannot supply these claims.
 Otherwise, if a member has reported DONE on another branch, the lead is told to merge that branch instead.
 If the fetch fails, publication waits for a retry.
 
