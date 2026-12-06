@@ -493,9 +493,15 @@ impl Rig {
         (team, tasks)
     }
 
-    /// Resumes `task`.
+    /// Resumes `task`, once the task is neither queued nor running: the daemon refuses a resume of a task that is going.
     pub(super) async fn resume(&self, task: &TaskId) {
         use agent_core::protocol::{ControlRequest, Target};
+        self.state_where(&format!("{task} to be out of the way of a resume"), |state| {
+            state
+                .find_task(task)
+                .is_some_and(|found| !matches!(found.member.status(), TaskStatus::Queued | TaskStatus::Running))
+        })
+        .await;
         let reply = Connection::connect(&self.home.socket_file())
             .await
             .unwrap()
