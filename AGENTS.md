@@ -301,6 +301,13 @@ under `crates/`: its layout, its process model and the rules every item of the p
   with `Cargo.lock` in the same commit. A change of the prompts alone raises the crate whose behaviour it changes (its
   tag in `WhatsNew.md`); docs, tools or tests alone raise none. The heading of the `WhatsNew.md` entry names the raised
   crates: `## agent 0.110.0 · agent-core 0.109.0 — 26.11.2026 — PR #272`.
+- **In a team with one PR per item** (`publication = "per-item"`, the mode of this repository since 06.12.2026) the
+  harness owns the versions: a PR does **not** raise any `version`, does not touch the version lines of `Cargo.lock` and
+  does not edit `WhatsNew.md`. It writes its WhatsNew lines — the headings and the line form of the next point, with no
+  heading of versions, date or PR — to `changes/next.md`. Right before the merge the harness raises the crates whose code
+  changed from the current `main`, updates `Cargo.lock`, writes the `WhatsNew.md` entry with the real PR number and
+  removes the fragment (README.long.md, "Versions and WhatsNew in the per-item mode"). The two points above and below
+  hold as written for an `integration` team and for a PR made outside a team.
 - **Say what the new version brings.** A PR that raises the version adds its entry at the top of
   [`WhatsNew.md`](WhatsNew.md), in the commit that raises the version: a heading with the raised crates and their versions, the date and the
   PR, then its lines under `### New features`, `### Bug fixes`, `### Enhancements` and `### Configuration` — only the
@@ -347,8 +354,8 @@ code, listed in the PR's `## Skipped tests` section (`docs/tdd.md`, "Skipped tes
 - [ ] Errors are typed per operation; nothing is ignored; enums instead of string literals; every declaration
       has a comment.
 - [ ] `README.long.md` (and `README.md` for a major feature), `config/agents.example.toml`, `docs/` and prompts updated where the change is visible to users or agents.
-- [ ] `WhatsNew.md` says, simply and briefly, what the new version brings, and names every configuration key added,
-      changed or removed under `### Configuration` ("Commits and pull requests").
+- [ ] `WhatsNew.md` — or `changes/next.md` in a per-item team — says, simply and briefly, what the new version brings,
+      and names every configuration key added, changed or removed under `### Configuration` ("Commits and pull requests").
 - [ ] Compatibility of on-disk formats, subcommand output and exit codes kept (or migrated, tested and
       documented).
 - [ ] The report and the PR description explain what was done, why, and what is left.
