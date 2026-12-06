@@ -1,0 +1,1 @@
+Restore the harness-owned release edits in `{{path}}`. Leave crate and workspace-package version lines and the release history to the harness. Write your WhatsNew lines into the configured release fragment instead; the harness raises versions and writes the release history when it merges.

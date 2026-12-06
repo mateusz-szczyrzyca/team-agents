@@ -221,7 +221,7 @@ pub fn version_only_manifest_change(file: &FileChange, versions: &[DirVersions])
 }
 
 /// Whether the round changes a file of `dir` that is neither a test nor the directory's own manifest.
-fn changes_code(rules: &Checks, files: &[FileChange], dir: &RepoPath) -> bool {
+pub(super) fn changes_code(rules: &Checks, files: &[FileChange], dir: &RepoPath) -> bool {
     files.iter().flat_map(touched_paths).any(|path| {
         is_inside(dir, path) && !rules.test_paths.matches(path) && path.as_str() != format!("{dir}/{MANIFEST}")
     })

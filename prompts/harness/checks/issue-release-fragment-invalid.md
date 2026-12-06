@@ -1,0 +1,1 @@
+Correct `{{fragment}}` at line {{line}}: {{reason}}. Use only the four release headings and bullets beginning with known tags in configured order. The harness raises versions and writes the release history when it merges.

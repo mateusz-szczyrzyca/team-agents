@@ -57,7 +57,7 @@ fn rejects_malformed_fragments_at_the_first_invalid_line() {
     ] {
         assert_eq!(
             parse_fragment(text, &tags()),
-            Err(FragmentError { line, reason }),
+            Err(FragmentError::Invalid { line, reason }),
             "{text}"
         );
     }

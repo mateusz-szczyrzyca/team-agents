@@ -1034,6 +1034,10 @@ fn the_issues_come_in_the_order_of_the_rules() {
             Issue::NoTests => "no tests",
             Issue::Marker { .. } => "marker",
             Issue::VersionNotRaised { .. } | Issue::VersionRaisedWithoutChange { .. } => "version",
+            Issue::ReleaseFragmentMissing { .. }
+            | Issue::ReleaseFragmentInvalid { .. }
+            | Issue::ReleaseFragmentTags { .. }
+            | Issue::ReleaseFileTouched { .. } => "release",
         })
         .collect();
 
