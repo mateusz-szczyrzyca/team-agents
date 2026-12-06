@@ -18,6 +18,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 - [agent] [agent-core] A review or a taken-over task is no longer given to an agent that still holds a waiting task in another team.
 - [agent] [agent-core] Items that the description of a merged pull request lists as done close with it, also when nobody had started them.
 
+## agent-core 0.225.0 — 06.12.2026 — PR #627
+
+### Enhancements
+- [agent-core] Added the resolver for merge conflicts in the files the release owns (versions, `Cargo.lock`, WhatsNew); not used by the daemon yet.
+
 ## agent 0.248.0 · agent-core 0.224.0 · agent-runtime 0.182.0 — 06.12.2026 — PR #623
 
 ### New features
