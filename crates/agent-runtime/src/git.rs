@@ -1896,17 +1896,17 @@ impl Git {
 
     /// Runs git with `args` and returns what it did, whether it succeeded or not.
     async fn run(&self, operation: GitOperation, reach: Reach, args: &[&OsStr]) -> Result<Captured, GitError> {
-        self.run_feeding(operation, reach, args, None).await
+        self.run_feeding(operation, reach, args, Feed::default()).await
     }
 
-    /// [`Git::run`] with `input` on the command's standard input when it is given. Every call goes through here, so
-    /// each one is recorded in `outside_calls`; the input itself is never recorded.
+    /// [`Git::run`] with what `feed` gives the command. Every call goes through here, so each one is recorded in
+    /// `outside_calls`; the input itself is never recorded.
     async fn run_feeding(
         &self,
         operation: GitOperation,
         reach: Reach,
         args: &[&OsStr],
-        input: Option<&[u8]>,
+        feed: Feed<'_>,
     ) -> Result<Captured, GitError> {
         let span = git_span(operation);
         async move {
@@ -1920,12 +1920,15 @@ impl Git {
                 }),
                 max_bytes: self.limits.max_output_bytes,
             };
-            let process = self.command(args);
+            let mut process = self.command(args);
+            for (name, value) in feed.env {
+                process.env(name, value);
+            }
             let attempt =
                 crate::history::calls::Attempt::new(crate::history::calls::Tool::Git, operation.to_string(), &process);
             let started = std::time::Instant::now();
             let mut partial = PartialOutput::default();
-            let captured = capture_feeding(process, limits, input, self.deadline, &mut partial).await;
+            let captured = capture_feeding(process, limits, feed.input, self.deadline, &mut partial).await;
             let duration = started.elapsed();
             crate::history::calls::record(attempt, duration, &captured, &partial);
             match captured {
@@ -1958,63 +1961,11 @@ impl Git {
         }
     }
 
-    /// Runs git with `args` and `extra_env` set on the command, overriding the defaults set by
-    /// [`Git::command`]; the span and the history call are the same as for [`Git::run`].
-    async fn run_with_extra_env(
-        &self,
-        operation: GitOperation,
-        reach: Reach,
-        args: &[&OsStr],
-        extra_env: &[(&str, &str)],
-    ) -> Result<Captured, GitError> {
-        let span = git_span(operation);
-        async move {
-            let timeout = match reach {
-                Reach::Local => self.limits.local_timeout,
-                Reach::Network => self.limits.network_timeout,
-            };
-            let limits = CaptureLimits {
-                timeout: self.deadline.map_or(timeout, |deadline| {
-                    timeout.min(deadline.saturating_duration_since(tokio::time::Instant::now()))
-                }),
-                max_bytes: self.limits.max_output_bytes,
-            };
-            let mut process = self.command(args);
-            for (name, value) in extra_env {
-                process.env(*name, *value);
-            }
-            let attempt =
-                crate::history::calls::Attempt::new(crate::history::calls::Tool::Git, operation.to_string(), &process);
-            let started = std::time::Instant::now();
-            let mut partial = PartialOutput::default();
-            let captured = capture_feeding(process, limits, None, self.deadline, &mut partial).await;
-            let duration = started.elapsed();
-            crate::history::calls::record(attempt, duration, &captured, &partial);
-            match captured {
-                Ok(captured) => {
-                    let code = match captured.exit {
-                        ExitReport::Exited { code } => Some(code),
-                        ExitReport::Signaled { .. } => None,
-                    };
-                    let outcome = if captured.exit.succeeded() { "ok" } else { "failed" };
-                    crate::history::log_outside_call("git", &operation.to_string(), duration, code, outcome);
-                    Ok(captured)
-                }
-                Err(source) => {
-                    crate::history::log_outside_call("git", &operation.to_string(), duration, None, "error");
-                    Err(GitError::Run { operation, source })
-                }
-            }
-        }
-        .instrument(span)
-        .await
-    }
-
     /// The tree hash of `commit`.
     ///
     /// # Errors
     /// [`GitError::UnknownRevision`] when `commit` names nothing; [`GitError::Run`], [`GitError::Failed`],
-    /// [`GitError::OutputTooLong`], [`GitError::NotUtf8`] and [`GitError::Unexpected`].
+    /// [`GitError::OutputTooLong`], [`GitError::NotUtf8`] and [`GitError::NotACommit`].
     pub async fn tree_hash(&self, commit: &CommitId) -> Result<CommitId, GitError> {
         let operation = GitOperation::TreeHash;
         let spec = format!("{commit}^{{tree}}");
@@ -2050,8 +2001,8 @@ impl Git {
     /// The metadata of `commit` needed to recreate it with [`Git::commit_tree_with_metadata`].
     ///
     /// # Errors
-    /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`], [`GitError::NotUtf8`],
-    /// [`GitError::Unexpected`], [`GitError::NotACommit`] and [`GitError::UnknownRevision`].
+    /// [`GitError::Failed`] also when `commit` names nothing; [`GitError::Run`], [`GitError::OutputTooLong`],
+    /// [`GitError::NotUtf8`], [`GitError::Unexpected`] and [`GitError::NotACommit`].
     pub async fn read_commit_metadata(&self, commit: &CommitId) -> Result<CommitMetadata, GitError> {
         let operation = GitOperation::ReadCommitMetadata;
         // Fields separated by NUL bytes: tree, parents, author name, e-mail and date, committer name, e-mail and date,
@@ -2131,18 +2082,21 @@ impl Git {
         let author_date = format!("@{}", metadata.author_time);
         let committer_date = format!("@{}", metadata.committer_time);
         let captured = self
-            .run_with_extra_env(
+            .run_feeding(
                 operation,
                 Reach::Local,
                 &args,
-                &[
-                    ("GIT_AUTHOR_NAME", &metadata.author_name),
-                    ("GIT_AUTHOR_EMAIL", &metadata.author_email),
-                    ("GIT_AUTHOR_DATE", &author_date),
-                    ("GIT_COMMITTER_NAME", &metadata.committer_name),
-                    ("GIT_COMMITTER_EMAIL", &metadata.committer_email),
-                    ("GIT_COMMITTER_DATE", &committer_date),
-                ],
+                Feed {
+                    input: None,
+                    env: &[
+                        ("GIT_AUTHOR_NAME", &metadata.author_name),
+                        ("GIT_AUTHOR_EMAIL", &metadata.author_email),
+                        ("GIT_AUTHOR_DATE", &author_date),
+                        ("GIT_COMMITTER_NAME", &metadata.committer_name),
+                        ("GIT_COMMITTER_EMAIL", &metadata.committer_email),
+                        ("GIT_COMMITTER_DATE", &committer_date),
+                    ],
+                },
             )
             .await?;
         if !captured.exit.succeeded() {
@@ -2253,6 +2207,15 @@ fn parse_commit_line(operation: GitOperation, line: &str) -> Result<BranchCommit
         commit: parse(commit)?,
         parents,
     })
+}
+
+/// What a git command is given beside its arguments.
+#[derive(Debug, Default, Clone, Copy)]
+struct Feed<'a> {
+    /// Its standard input; `None` gives it none.
+    input: Option<&'a [u8]>,
+    /// Variables set on its environment after the defaults of [`Git::command`], which they override: name and value.
+    env: &'a [(&'a str, &'a str)],
 }
 
 /// The text of `stream`, when it is whole.

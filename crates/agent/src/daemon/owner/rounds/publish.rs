@@ -2543,7 +2543,35 @@ impl Owner {
             agent_core::decide::publish::PublishTriesStep::TellLead => {
                 let prompt = match error {
                     PublishError::RewrittenBranchRefused { .. } => AutopilotPrompt::RewrittenBranch,
-                    _ => AutopilotPrompt::PublishFailed,
+                    PublishError::GitHub(_)
+                    | PublishError::Git(_)
+                    | PublishError::Bus { .. }
+                    | PublishError::Findings(_)
+                    | PublishError::Commit(_)
+                    | PublishError::Path { .. }
+                    | PublishError::Description { .. }
+                    | PublishError::Origin(_)
+                    | PublishError::Store(_)
+                    | PublishError::Text(_)
+                    | PublishError::Render(_)
+                    | PublishError::Variable(_)
+                    | PublishError::Round(_)
+                    | PublishError::RepoGone { .. }
+                    | PublishError::Id(_)
+                    | PublishError::Name(_)
+                    | PublishError::Branch(_)
+                    | PublishError::Notification(_)
+                    | PublishError::Checks(_)
+                    | PublishError::Questions(_)
+                    | PublishError::SetAside(_)
+                    | PublishError::Write(_)
+                    | PublishError::QuestionNumbers
+                    | PublishError::Reviewer(_)
+                    | PublishError::Asking(_)
+                    | PublishError::Replacing(_)
+                    | PublishError::Refused { .. }
+                    | PublishError::Lost
+                    | PublishError::Owner(_) => AutopilotPrompt::PublishFailed,
                 };
                 self.tell_lead_publish_failed(site, publication, &reason, (max_tries, limit), look, prompt)?;
                 self.save().await?;
