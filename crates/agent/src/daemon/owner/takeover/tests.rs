@@ -1,10 +1,10 @@
 //! The takeover cap counts the hand-overs of the round a task holds now: a member taken over on an earlier round is not
-//! past the cap of a later one, and past the cap a member goes to its lead, while a solo task still fails.
+//! past the cap of a later one. Past the cap the task fails and the human is asked, as before; a solo task fails too.
 
 use agent_core::decide::ladder::Trouble;
 use agent_core::ids::RoundId;
 use agent_core::kinds::Role;
-use agent_core::state::{NewRun, RunEnd, State};
+use agent_core::state::{NewRun, RoundEnd, RunEnd, State};
 
 use super::Takeover;
 use crate::daemon::owner::fixture::{Daemon, pair_state};
@@ -77,6 +77,20 @@ async fn a_member_taken_over_before_its_round_goes_to_a_replacement() {
 #[tokio::test]
 async fn a_member_taken_over_in_its_current_round_is_not_given_to_its_lead() {
     let daemon = daemon_for(&taken_over_for_round(2, 1));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let takeover = owner.take_over(&task(2), Role::Member, Trouble::RoundOverdue).unwrap();
+
+    assert_eq!(takeover, Takeover::Nobody);
+}
+
+// Rule: a task that works for no open round keeps the count of its whole life: a takeover in a round that is now closed
+// still uses up the replacement.
+#[tokio::test]
+async fn a_member_taken_over_in_a_closed_round_is_past_the_cap_of_its_whole_life() {
+    let mut state = taken_over_for_round(1, 2);
+    state.close_round(&round(), at(30), RoundEnd::Abandoned).unwrap();
+    let daemon = daemon_for(&state);
     let (mut owner, _sinks) = daemon.bare_owner().await;
 
     let takeover = owner.take_over(&task(2), Role::Member, Trouble::RoundOverdue).unwrap();
