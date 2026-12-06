@@ -1,0 +1,308 @@
+use super::*;
+use crate::plan::parse_plan;
+
+fn step(raw: &str) -> StepId {
+    raw.parse().unwrap()
+}
+
+fn time(raw: &str) -> Timestamp {
+    raw.parse().unwrap()
+}
+
+fn request(number: u64, step_id: &str, status: RequestStatus) -> TaskRequest {
+    TaskRequest {
+        id: RequestId(NonZeroU64::new(number).unwrap()),
+        step: Some(step(step_id)),
+        status,
+    }
+}
+
+fn plan_with(body: &str) -> Plan {
+    parse_plan(&format!("1. Work\n{body}")).unwrap()
+}
+
+fn eligible(id: &str) -> String {
+    format!("[ ] {id} Update café\n    By: worker\n    Files: docs/guide.md\n    Check: exists docs/guide.md\n")
+}
+
+#[test]
+fn next_step_chooses_first_eligible_step_in_plan_order() {
+    let plan = plan_with(&format!("[ ] 1.1 Holder step\n{}{}", eligible("1.9"), eligible("1.2")));
+    assert_eq!(next_step(&plan, &WorkerSteps::default(), &[], 2), Some(step("1.9")));
+}
+
+#[test]
+fn next_step_refuses_each_ineligible_condition() {
+    let ordinary = eligible("1.1");
+    for body in [
+        ordinary.replace("[ ]", "[x]"),
+        ordinary.replace("[ ]", "[>]"),
+        ordinary.replace("[ ]", "[-]") + "    Reason to stop.\n",
+        ordinary.replace("    By: worker\n", ""),
+        ordinary.replace("    Files: docs/guide.md\n", ""),
+        ordinary.replace("exists docs/guide.md", "reviewer"),
+        ordinary.replace("    Check: exists docs/guide.md\n", ""),
+        format!("{ordinary}    After: 1.2\n[ ] 1.2 Dependency\n"),
+        format!("{ordinary}    After: 1.2, 1.3\n[x] 1.2 Done\n[ ] 1.3 Pending\n"),
+    ] {
+        assert_eq!(
+            next_step(&plan_with(&body), &WorkerSteps::default(), &[], 2),
+            None,
+            "{body}"
+        );
+    }
+    for status in [RequestStatus::Queued, RequestStatus::Starting, RequestStatus::Running] {
+        assert_eq!(
+            next_step(
+                &plan_with(&ordinary),
+                &WorkerSteps::default(),
+                &[request(1, "1.1", status)],
+                2
+            ),
+            None
+        );
+    }
+    let record = WorkerSteps {
+        steps: BTreeMap::from([(
+            step("1.1"),
+            WorkerStep::HandedBack {
+                at: time("2026-12-06T10:00:00Z"),
+                why: HandBack::NoWorker,
+            },
+        )]),
+    };
+    assert_eq!(next_step(&plan_with(&ordinary), &record, &[], 2), None);
+}
+
+#[test]
+fn next_step_allows_finished_dependencies_and_waiting_or_finished_requests() {
+    let plan = plan_with(&format!("{}    After: 1.2\n[x] 1.2 Dependency\n", eligible("1.1")));
+    let record = WorkerSteps {
+        steps: BTreeMap::from([(
+            step("1.1"),
+            WorkerStep::Waiting {
+                since: time("2026-12-06T10:00:00Z"),
+                last_refusal: "no worker".into(),
+            },
+        )]),
+    };
+    for requests in [
+        vec![],
+        vec![request(1, "1.1", RequestStatus::Done)],
+        vec![request(1, "1.1", RequestStatus::Failed)],
+        vec![request(1, "1.1", RequestStatus::Unclear)],
+        vec![TaskRequest {
+            step: None,
+            ..request(1, "1.1", RequestStatus::Running)
+        }],
+    ] {
+        assert_eq!(next_step(&plan, &record, &requests, 2), Some(step("1.1")));
+    }
+    assert_eq!(next_step(&plan_with(""), &record, &[], 2), None);
+}
+
+#[test]
+fn next_step_counts_only_out_records_with_unfinished_requests() {
+    let plan = plan_with(&eligible("1.3"));
+    let record = WorkerSteps {
+        steps: [1, 2]
+            .into_iter()
+            .map(|number| {
+                let req = request(number, &format!("1.{number}"), RequestStatus::Running);
+                (
+                    req.step.unwrap(),
+                    WorkerStep::Out {
+                        request: req.id,
+                        given: time("2026-12-06T10:00:00Z"),
+                    },
+                )
+            })
+            .collect(),
+    };
+    let running = [
+        request(1, "1.1", RequestStatus::Running),
+        request(2, "1.2", RequestStatus::Queued),
+    ];
+    assert_eq!(next_step(&plan, &record, &running, 2), None);
+    assert_eq!(next_step(&plan, &record, &running, 0), None);
+    assert_eq!(next_step(&plan, &record, &running, 3), Some(step("1.3")));
+    assert_eq!(
+        next_step(&plan, &record, &[request(1, "1.1", RequestStatus::Done), running[1]], 2),
+        Some(step("1.3"))
+    );
+    assert_eq!(
+        next_step(&plan, &record, &[request(1, "1.1", RequestStatus::Failed)], 2),
+        Some(step("1.3"))
+    );
+    assert_eq!(
+        next_step(&plan, &WorkerSteps::default(), &running, 2),
+        Some(step("1.3"))
+    );
+}
+
+#[test]
+fn request_for_preserves_the_step_instructions_and_removes_control_lines() {
+    let plan = plan_with(
+        "[x] 1.1 Outline\n[ ] 1.2 Write café guide\n    By: worker\n    For: R1\n    After: 1.1\n    Keep the café example.\n    By: holder\n    Files: docs/guide.md, docs/café.md\n    Check: exists docs/guide.md\n",
+    );
+    assert_eq!(
+        request_for(
+            &plan,
+            plan.step(&step("1.2")).unwrap(),
+            "1.2: Guide",
+            Path::new("/tmp/worktree")
+        ),
+        StepRequestText {
+            goal: "Step 1.2 of item 1.2: Guide: Write café guide".into(),
+            workdir: PathBuf::from("/tmp/worktree"),
+            steps: "Keep the café example.".into(),
+            returns: "Commit the files of the Files: line; say in one line what you changed".into(),
+            files: vec!["docs/guide.md".parse().unwrap(), "docs/café.md".parse().unwrap()],
+            check: Some(Check::Exists("docs/guide.md".parse().unwrap())),
+            doing: "Write café guide".into(),
+        }
+    );
+}
+
+#[test]
+fn hand_back_waits_until_the_deadline_and_zero_disables_it() {
+    let record = WorkerSteps {
+        steps: BTreeMap::from([(
+            step("1.1"),
+            WorkerStep::Waiting {
+                since: time("2026-12-06T10:00:00Z"),
+                last_refusal: "no worker".into(),
+            },
+        )]),
+    };
+    for (now, limit, expected) in [
+        ("2026-12-06T10:29:59Z", 30, None),
+        ("2026-12-06T10:30:00Z", 30, Some(HandBack::NoWorker)),
+        ("2026-12-06T11:00:00Z", 0, None),
+        ("2026-12-06T09:00:00Z", 30, None),
+        ("2026-12-06T11:00:00Z", u64::MAX, None),
+    ] {
+        assert_eq!(hand_back(&record, step("1.1"), time(now), limit, &[]), expected);
+    }
+    assert_eq!(
+        hand_back(&record, step("1.9"), time("2026-12-06T11:00:00Z"), 30, &[]),
+        None
+    );
+}
+
+#[test]
+fn hand_back_uses_the_last_request_failure_and_does_not_return_a_step_twice() {
+    let now = time("2026-12-06T10:00:00Z");
+    let req = request(2, "1.1", RequestStatus::Failed);
+    let record = WorkerSteps {
+        steps: BTreeMap::from([(
+            step("1.1"),
+            WorkerStep::Out {
+                request: req.id,
+                given: now,
+            },
+        )]),
+    };
+    assert_eq!(
+        hand_back(&record, step("1.1"), now, 0, &[req]),
+        Some(HandBack::TriesFailed)
+    );
+    for status in [
+        RequestStatus::Queued,
+        RequestStatus::Starting,
+        RequestStatus::Running,
+        RequestStatus::Done,
+        RequestStatus::Unclear,
+    ] {
+        assert_eq!(
+            hand_back(
+                &record,
+                step("1.1"),
+                now,
+                30,
+                &[request(1, "1.1", RequestStatus::Failed), request(3, "1.1", status)]
+            ),
+            None
+        );
+    }
+    assert_eq!(
+        hand_back(
+            &record,
+            step("1.1"),
+            now,
+            30,
+            &[
+                req,
+                request(9, "1.2", RequestStatus::Done),
+                request(1, "1.1", RequestStatus::Done)
+            ]
+        ),
+        Some(HandBack::TriesFailed)
+    );
+    let returned = WorkerSteps {
+        steps: BTreeMap::from([(
+            step("1.1"),
+            WorkerStep::HandedBack {
+                at: now,
+                why: HandBack::TriesFailed,
+            },
+        )]),
+    };
+    assert_eq!(hand_back(&returned, step("1.1"), now, 30, &[req]), None);
+}
+
+#[test]
+fn worker_steps_round_trip_every_state_and_refuse_unknown_fields_or_states() {
+    let record = WorkerSteps {
+        steps: BTreeMap::from([
+            (
+                step("1.1"),
+                WorkerStep::Waiting {
+                    since: time("2026-12-06T10:00:00Z"),
+                    last_refusal: "no café worker".into(),
+                },
+            ),
+            (
+                step("1.2"),
+                WorkerStep::Out {
+                    request: request(1, "1.2", RequestStatus::Running).id,
+                    given: time("2026-12-06T10:00:00Z"),
+                },
+            ),
+            (
+                step("1.3"),
+                WorkerStep::HandedBack {
+                    at: time("2026-12-06T10:00:00Z"),
+                    why: HandBack::NoWorker,
+                },
+            ),
+            (
+                step("1.4"),
+                WorkerStep::HandedBack {
+                    at: time("2026-12-06T10:00:00Z"),
+                    why: HandBack::TriesFailed,
+                },
+            ),
+        ]),
+    };
+    assert_eq!(
+        serde_json::from_str::<WorkerSteps>(&serde_json::to_string(&record).unwrap()).unwrap(),
+        record
+    );
+    assert_eq!(
+        serde_json::from_str::<WorkerSteps>(r#"{"steps":{}}"#).unwrap(),
+        WorkerSteps::default()
+    );
+    for text in [
+        r#"{"steps":{},"extra":true}"#,
+        r#"{"steps":{"1.1":{"state":"waiting","since":"2026-12-06T10:00:00Z","last_refusal":"none","extra":true}}}"#,
+        r#"{"steps":{"1.1":{"state":"unknown"}}}"#,
+        r#"{"steps":{"word":{"state":"waiting","since":"2026-12-06T10:00:00Z","last_refusal":"none"}}}"#,
+        r#"{"steps":{"1.1":{"state":"out","request":0,"given":"2026-12-06T10:00:00Z"}}}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<WorkerSteps>(text).unwrap_err().is_data(),
+            "{text}"
+        );
+    }
+}
