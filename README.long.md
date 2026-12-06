@@ -2522,6 +2522,11 @@ Without `--for`, its existing `--request` and `--context` form is unchanged. Bot
 ID line; refusals retain their cause's exit class. The runtime distinguishes no free worker and unrated earlier
 results from other refusals using the exit class and the bus diagnostic, while retaining the original process error.
 
+The subcommand also accepts `--workers NAME,NAME` for the configured pool and `--tasks-dir PATH` for unsettled
+worker workspace records. As with the MCP server, an omitted tasks directory defaults to `tasks` beside the bus
+state directory. Pool-aware runtime delegation supplies the configured names and its home’s `tasks` directory;
+this lets idle pool workers take requests while workers with unsettled workspace records remain reserved.
+
 **A `board_done` needs a gate that passed at your last commit.** The bus asks the harness's hidden `agent
 _board_done_check <task>` when a member or a worker submits the result of a board item with `board_done`. The command
 reads the task's recorded gate (`tasks/<task>/gate.json`, written by `agent gate`) and what git says about the task's

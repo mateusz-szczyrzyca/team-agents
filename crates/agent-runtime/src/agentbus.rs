@@ -1560,9 +1560,7 @@ impl AgentBus {
     /// [`AgentBusError`]; [`FailureClass::InvalidArgument`] for an empty request or an invalid step.
     /// A failed delegation's actionable cause is available through [`AgentBusError::delegate_refusal`].
     pub async fn delegate(&self, delegation: &Delegation) -> Result<RequestId, AgentBusError> {
-        let args = delegation.args(&self.home);
-        let output = self.run(BusCommand::Delegate, args, None).await?;
-        parse_request(&output)
+        self.delegate_with_workers(delegation, &[]).await
     }
 
     /// Queues a request using the configured pool workers for admission.
@@ -1580,8 +1578,14 @@ impl AgentBus {
     }
 
     /// Builds delegation arguments with pool admission context.
-    fn delegation_args(&self, delegation: &Delegation, _workers: &[AgentName]) -> Args {
-        delegation.args(&self.home)
+    fn delegation_args(&self, delegation: &Delegation, workers: &[AgentName]) -> Args {
+        let args = delegation.args(&self.home);
+        if workers.is_empty() {
+            return args;
+        }
+        let workers = workers.iter().map(AgentName::as_str).collect::<Vec<_>>().join(",");
+        args.flag("--workers", workers)
+            .flag("--tasks-dir", self.home.as_path().join("tasks"))
     }
 
     /// Gives the oldest queued request to `worker`, which marks it `starting`; none when the queue is empty.

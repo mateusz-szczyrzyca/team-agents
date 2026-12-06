@@ -1495,8 +1495,15 @@ func cmdBoardAdd(args []string) {
 }
 
 // delegatePoolWorkers parses configured workers for CLI admission.
-func delegatePoolWorkers(_ string) []string {
-	return nil
+func delegatePoolWorkers(raw string) []string {
+	// workers contains only nonempty names, as in the MCP server's pool context.
+	var workers []string
+	for _, worker := range strings.Split(raw, ",") {
+		if worker = strings.TrimSpace(worker); worker != "" {
+			workers = append(workers, worker)
+		}
+	}
+	return workers
 }
 
 // cmdDelegate (delegate) hands a request to a worker as an agent (--as) of a team, the way that agent's delegate would:
@@ -1537,6 +1544,9 @@ func cmdDelegate(args []string) {
 	})
 	s := &Server{bus: &Bus{dir: *dir}, me: *as, team: *team, agentCmd: *agentCmd, home: *home, plan: *plan, workers: delegatePoolWorkers(*workers), tasksDir: *tasksDir,
 		info: Presence{Task: *task, Repo: *repo, Branch: *branch, Worktree: *worktree}}
+	if s.tasksDir == "" {
+		s.tasksDir = filepath.Join(filepath.Dir(*dir), "tasks")
+	}
 	// out is the same request ID line for both forms.
 	var out string
 	// err keeps the operation's cause and therefore its exit class.
