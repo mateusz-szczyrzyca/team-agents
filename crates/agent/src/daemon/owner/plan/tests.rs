@@ -3859,11 +3859,12 @@ async fn a_failure_without_the_lock_message_runs_once_and_logs_no_refusal() {
 // ---- deduplication: same command runs once ----
 
 /// Builds a [`CheckJob`] whose commands are the `Check:` lines of the plan `text`, in order.
-fn multi_check_job(
+fn multi_check_job_with_history(
     worktree: &std::path::Path,
     task_dir: &std::path::Path,
     text: &str,
     lock_retry: Duration,
+    history: History,
 ) -> CheckJob {
     let plan = parse_plan(text).unwrap();
     let commands: Vec<(agent_core::plan::Step, String)> = plan
@@ -3883,10 +3884,55 @@ fn multi_check_job(
         refuse: Vec::new(),
         envs: Vec::new(),
         commands,
-        history: History::disabled(),
+        history,
         clock: SharedClock::new(ManualClock::new(at(0))),
         lock_retry,
     }
+}
+
+/// Creates a real `History` over a temporary database that persists judgements.
+/// Seeds a `RunStart` for `task(1)` so that judgement rows can be written.
+fn history_for_test(path: &std::path::Path) -> agent_runtime::history::Started {
+    use agent_core::history::{AgentIdentity, RunStart, RunWhy};
+
+    #[derive(Debug)]
+    struct Reporter;
+    impl agent_runtime::history::Reporter for Reporter {
+        fn report(&self, problem: &agent_runtime::history::Problem) {
+            panic!("unexpected history failure: {problem:?}");
+        }
+    }
+    let started = History::start(
+        agent_runtime::history::HistoryDb::open(path, agent_core::history::MaxTextBytes::default()).unwrap(),
+        agent_runtime::history::Setup {
+            reporter: std::sync::Arc::new(Reporter),
+            capacity: agent_runtime::history::DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    // Seed a run so that judgement inserts join on it.
+    started
+        .history
+        .record(agent_core::history::Record::Run(Box::new(RunStart {
+            run: "run-20261206-000000-abcd".parse().unwrap(),
+            team: team_id(0),
+            task: task(1),
+            at: "2026-12-06T00:00:00Z".parse().unwrap(),
+            agent: AgentIdentity {
+                name: "test-agent".to_owned(),
+                tier: agent_core::kinds::Tier::Normal,
+                cli: agent_core::kinds::CliKind::Claude,
+                model: None,
+            },
+            role: agent_core::kinds::Role::Solo,
+            rounds: Vec::new(),
+            why: RunWhy::FirstRun,
+            prompt: "test".to_owned(),
+            worktree: agent_core::config::AbsolutePath::try_from("/tmp/test-worktree".to_owned()).unwrap(),
+            branch: agent_core::ids::BranchName::from_str("main").unwrap(),
+            session: None,
+        })));
+    started
 }
 
 /// Captures the `input` field of every `plan_check` decision event.
@@ -3934,7 +3980,17 @@ async fn a_check_batch_with_the_same_command_runs_once_and_judges_every_step() {
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
     let plan_text = "1. Stage\n[x] 1.1 First\n    Check: ./check.sh\n[x] 1.2 Second\n    Check: ./check.sh\n[x] 1.3 Third\n    Check: ./check.sh\n";
-    let job = multi_check_job(&worktree, &task_dir, plan_text, Duration::from_millis(5));
+
+    // Real history: judgement rows are persisted and verifiable.
+    let history_path = dir.path().join("history.db");
+    let started = history_for_test(&history_path);
+    let job = multi_check_job_with_history(
+        &worktree,
+        &task_dir,
+        plan_text,
+        Duration::from_millis(5),
+        started.history.clone(),
+    );
 
     let logged = PlanCheckInputs::default();
     let batch = {
@@ -3987,6 +4043,21 @@ async fn a_check_batch_with_the_same_command_runs_once_and_judges_every_step() {
         "third event names step 1.3: {}",
         inputs[2]
     );
+
+    // History: each step gets its own judgement row.
+    started.writer.close().unwrap();
+    let reader = agent_runtime::history::Reader::open(&history_path).unwrap();
+    let judged = reader.step_judgements(&task(1)).unwrap();
+    assert_eq!(judged.len(), 3, "three judgement rows in history");
+    assert_eq!(judged[0].step, step1);
+    assert_eq!(judged[1].step, step2);
+    assert_eq!(judged[2].step, step3);
+    // All rows share the same state.
+    for j in &judged {
+        assert_eq!(j.state, JudgementState::Confirmed);
+        assert_eq!(j.reason, judged[0].reason);
+        assert_eq!(j.output_path, judged[0].output_path);
+    }
 }
 
 #[tokio::test]
@@ -4007,7 +4078,16 @@ async fn a_check_batch_with_different_commands_runs_each_once() {
     std::fs::set_permissions(&second_script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
     let plan_text = "1. Stage\n[x] 1.1 First\n    Check: ./first.sh\n[x] 1.2 Second\n    Check: ./second.sh\n";
-    let job = multi_check_job(&worktree, &task_dir, plan_text, Duration::from_millis(5));
+
+    let history_path = dir.path().join("history.db");
+    let started = history_for_test(&history_path);
+    let job = multi_check_job_with_history(
+        &worktree,
+        &task_dir,
+        plan_text,
+        Duration::from_millis(5),
+        started.history.clone(),
+    );
 
     let batch = run_command_checks(job).await;
     let records = batch.records.unwrap();
@@ -4021,8 +4101,20 @@ async fn a_check_batch_with_different_commands_runs_each_once() {
         assert_eq!(record.state, JudgementState::Confirmed);
     }
     // Two distinct commands ran, so the counter file has two lines.
-    let runs = std::fs::read_to_string(&counter).unwrap().lines().count();
-    assert_eq!(runs, 2, "each distinct command ran once");
+    let runs = std::fs::read_to_string(&counter).unwrap();
+    let lines: Vec<&str> = runs.lines().collect();
+    assert_eq!(lines.len(), 2, "each distinct command ran once");
+    // Commands run in first-step order: 1.1 before 1.2.
+    assert_eq!(lines[0], "first", "first command ran first");
+    assert_eq!(lines[1], "second", "second command ran second");
+
+    // History: each step gets its own row.
+    started.writer.close().unwrap();
+    let reader = agent_runtime::history::Reader::open(&history_path).unwrap();
+    let judged = reader.step_judgements(&task(1)).unwrap();
+    assert_eq!(judged.len(), 2, "two judgement rows");
+    assert_eq!(judged[0].step, ItemId::from_str("1.1").unwrap());
+    assert_eq!(judged[1].step, ItemId::from_str("1.2").unwrap());
 }
 
 #[tokio::test]
@@ -4054,7 +4146,16 @@ async fn a_refused_check_of_multiple_steps_retries_and_judges_all() {
 
     // Two steps with the same command that is first refused by the lock.
     let plan_text = "1. Stage\n[x] 1.1 First\n    Check: ./check.sh\n[x] 1.2 Second\n    Check: ./check.sh\n";
-    let job = multi_check_job(&worktree, &task_dir, plan_text, Duration::from_millis(1));
+
+    let history_path = dir.path().join("history.db");
+    let started = history_for_test(&history_path);
+    let job = multi_check_job_with_history(
+        &worktree,
+        &task_dir,
+        plan_text,
+        Duration::from_millis(1),
+        started.history.clone(),
+    );
 
     let logged = LockBusyAttempts::default();
     let batch = {
@@ -4079,6 +4180,16 @@ async fn a_refused_check_of_multiple_steps_retries_and_judges_all() {
     // One refusal logged, then the retry succeeded — both steps get the confirmed result.
     let refusals = logged.0.lock().unwrap().clone();
     assert_eq!(refusals, vec!["1".to_owned()]);
+
+    // History: each step gets its own row, even after a refused first attempt.
+    started.writer.close().unwrap();
+    let reader = agent_runtime::history::Reader::open(&history_path).unwrap();
+    let judged = reader.step_judgements(&task(1)).unwrap();
+    assert_eq!(judged.len(), 2, "two judgement rows");
+    assert_eq!(judged[0].step, ItemId::from_str("1.1").unwrap());
+    assert_eq!(judged[1].step, ItemId::from_str("1.2").unwrap());
+    assert_eq!(judged[1].reason, judged[0].reason);
+    assert_eq!(judged[1].output_path, judged[0].output_path);
 }
 
 #[tokio::test]
