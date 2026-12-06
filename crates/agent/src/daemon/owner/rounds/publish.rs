@@ -2548,6 +2548,7 @@ impl Owner {
                 let prompt = match error {
                     PublishError::RewrittenBranchRefused { .. } => AutopilotPrompt::RewrittenBranch,
                     PublishError::GitHub(_)
+                    | PublishError::Release(_)
                     | PublishError::Git(_)
                     | PublishError::Bus { .. }
                     | PublishError::Findings(_)

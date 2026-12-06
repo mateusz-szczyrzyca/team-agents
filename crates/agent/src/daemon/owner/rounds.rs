@@ -14,6 +14,8 @@ mod conflicts;
 mod delivered;
 mod delivery;
 mod findings;
+mod release_commit;
+mod release_conflicts;
 pub(crate) use delivery::DeliveryDaemonError;
 mod human;
 mod merges;
@@ -315,6 +317,9 @@ impl From<PublishError> for InvestigationWorkspaceError {
 /// Why a branch could not be published: what the human is told, and what is logged.
 #[derive(Debug, thiserror::Error)]
 pub(in crate::daemon::owner) enum PublishError {
+    /// The harness could not prepare or write its release.
+    #[error("cannot prepare the release")]
+    Release(#[from] release_commit::ReleaseError),
     /// A findings text cannot be rendered.
     #[error("cannot render findings")]
     Findings(#[from] findings::TextError),
@@ -1399,3 +1404,7 @@ mod per_item_merge_queue;
 #[cfg(test)]
 #[path = "rounds/tests/per_item_merge_up_to_date.rs"]
 mod per_item_merge_up_to_date;
+
+#[cfg(test)]
+#[path = "rounds/tests/per_item_release.rs"]
+mod per_item_release;

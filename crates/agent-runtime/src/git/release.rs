@@ -31,6 +31,55 @@ pub enum RevertOutcome {
 }
 
 impl Git {
+    /// Reads `path` from Git's reconstructed merge of the two parents, including conflict markers when they conflict.
+    /// A commit with another number of parents has no automatic merge.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when the merge cannot be reconstructed or the file cannot be read;
+    /// [`GitError::Run`], [`GitError::Unexpected`], [`GitError::OutputTooLong`] and [`GitError::NotUtf8`].
+    pub async fn automatic_merge_file(
+        &self,
+        merge: &BranchCommit,
+        path: &RepoPath,
+    ) -> Result<Option<String>, GitError> {
+        let [first, second] = merge.parents.as_slice() else {
+            return Ok(None);
+        };
+        let operation = GitOperation::MergeTree;
+        let captured = self
+            .run(
+                operation,
+                Reach::Local,
+                &[
+                    arg("merge-tree"),
+                    arg("--write-tree"),
+                    arg(first.as_str()),
+                    arg(second.as_str()),
+                ],
+            )
+            .await?;
+        // Exit 1 is a reconstructed conflict, whose tree holds precisely the text the release resolver must accept.
+        match captured.exit {
+            ExitReport::Exited { code: 0 | 1 } => {}
+            ExitReport::Exited { .. } | ExitReport::Signaled { .. } => return Err(failed(operation, &captured)),
+        }
+        let printed = utf8(operation, whole(operation, &captured.stdout, self.limits)?)?;
+        let made = printed.lines().next().ok_or_else(|| GitError::Unexpected {
+            operation,
+            output: printed.clone(),
+        })?;
+        let object = format!("{}:{path}", made.trim());
+        let operation = GitOperation::Show;
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[arg("show"), arg("--end-of-options"), arg(&object)],
+            )
+            .await?;
+        utf8(operation, whole(operation, &captured.stdout, self.limits)?).map(Some)
+    }
+
     /// The text of `path` in `revision`; `None` when the revision has no such file.
     ///
     /// # Errors
@@ -82,6 +131,27 @@ impl Git {
         commit.extend(specs.iter().map(|spec| arg(spec)));
         self.run_ok(GitOperation::Commit, Reach::Local, &commit).await?;
         self.rev_parse(&Revision::Head).await
+    }
+
+    /// Puts `paths` back as `HEAD` has them, in the index and in the tree: what a release that failed midway wrote.
+    ///
+    /// # Errors
+    /// [`GitError::NoPaths`] when `paths` is empty; [`GitError::Failed`] when git refuses; [`GitError::Run`].
+    pub async fn restore_paths(&self, paths: &[RepoPath]) -> Result<(), GitError> {
+        if paths.is_empty() {
+            return Err(GitError::NoPaths);
+        }
+        let specs: Vec<String> = paths.iter().map(literal).collect();
+        let mut restore = vec![
+            arg("restore"),
+            arg("--source=HEAD"),
+            arg("--staged"),
+            arg("--worktree"),
+            arg("--"),
+        ];
+        restore.extend(specs.iter().map(|spec| arg(spec)));
+        self.run_ok(GitOperation::RestorePaths, Reach::Local, &restore).await?;
+        Ok(())
     }
 
     /// The commits on the first-parent line from `tip` back to `base`, oldest first, each with its subject: how the
@@ -267,18 +337,38 @@ impl Git {
             .await?;
             return Ok(RevertOutcome::Conflicted);
         }
-        self.run_ok(
-            GitOperation::Commit,
-            Reach::Local,
-            &[
-                arg("commit"),
-                arg("--quiet"),
-                arg("--no-verify"),
-                arg("-m"),
-                arg(message),
-            ],
-        )
-        .await?;
+        let committed = self
+            .run_ok(
+                GitOperation::Commit,
+                Reach::Local,
+                &[
+                    arg("commit"),
+                    arg("--quiet"),
+                    arg("--no-verify"),
+                    arg("-m"),
+                    arg(message),
+                ],
+            )
+            .await;
+        if let Err(error) = committed {
+            // The revert is staged and would stay in the tree: the commit it was for did not happen. The tree was clean
+            // when the revert began, so the abandoned revert is the only change a hard reset removes.
+            if let Err(cleanup) = self
+                .run_ok(
+                    GitOperation::ResetHard,
+                    Reach::Local,
+                    &[arg("reset"), arg("--hard"), arg("--quiet"), arg("HEAD")],
+                )
+                .await
+            {
+                tracing::warn!(
+                    event = agent_core::log::LogEvent::GitCallFailed.as_str(),
+                    reason = %cleanup,
+                    "cannot undo a revert whose commit failed"
+                );
+            }
+            return Err(error);
+        }
         let head = self.rev_parse(&Revision::Head).await?;
         Ok(RevertOutcome::Reverted { head })
     }

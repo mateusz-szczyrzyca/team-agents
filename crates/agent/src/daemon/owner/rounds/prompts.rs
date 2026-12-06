@@ -461,12 +461,12 @@ async fn merge_conflict_text(
         return Ok(None);
     };
     let repo = found.team.repo();
-    let base = ctx
+    let configured = ctx
         .settings
         .config
         .repo(repo)
-        .map(|configured| configured.base_branch.clone())
         .ok_or_else(|| SectionError::Repo { repo: repo.clone() })?;
+    let base = &configured.base_branch;
     let values = Variables::new()
         .with("pr", pr.number.to_string())?
         .with("base", base.as_str())?
@@ -491,7 +491,18 @@ async fn merge_conflict_text(
                 .with("branch", pr.branch.as_str())?
                 .with("pass", passes.to_string())?
                 .with("investigator_answer", answer)?;
-            texts.render(AutopilotPrompt::PrMergeConflict, &values)?
+            if found.team.publication() == PublicationMode::PerItem {
+                if let Some(release) = &configured.release {
+                    texts.render(
+                        AutopilotPrompt::MergeConflictRelease,
+                        &values.with("whatsnew", release.whatsnew.as_str())?,
+                    )?
+                } else {
+                    texts.render(AutopilotPrompt::PrMergeConflict, &values)?
+                }
+            } else {
+                texts.render(AutopilotPrompt::PrMergeConflict, &values)?
+            }
         }
         MergeConflict::AskingHuman { at } => {
             if crate::daemon::merge::ran_since(found.member, *at) {
