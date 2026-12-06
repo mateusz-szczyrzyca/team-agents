@@ -312,6 +312,46 @@ async fn a_round_that_changes_code_without_a_test_goes_back_to_the_team_with_the
 }
 
 #[tokio::test]
+async fn a_round_whose_code_was_committed_before_its_red_commit_goes_back_to_the_team_naming_the_commit() {
+    let mut rig = checking_rig("script:code-then-red,done", 5, SILENT, SILENT).await;
+    script(
+        &rig,
+        "code-then-red",
+        "echo 'fn a() {}' > src/a.txt\ngit add src/a.txt\ncommit -m 'Add the code'\necho case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: its test'\n",
+    );
+    rig.start().await;
+
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let back = rig.prompt(&tasks[0], 2).await;
+    let code: String = git(
+        &rig.worktree(&tasks[0]),
+        &["log", "-1", "--format=%H", "--grep=^Add the code"],
+    )
+    .chars()
+    .take(7)
+    .collect();
+    rig.stop().await.unwrap();
+
+    assert!(
+        back.contains("THE ROUND IS NOT READY FOR ITS REVIEW (pull request #1, check 1)"),
+        "{back}"
+    );
+    assert!(
+        back.contains(&format!("Commit {code} changes production code")),
+        "{back}"
+    );
+    assert!(back.contains("`RED:`"), "{back}");
+    assert!(back.contains("Test-First: not possible"), "{back}");
+    // The team can fix it: the human was not asked and no review started.
+    assert_eq!(
+        rig.state().team(&team).unwrap().find(&tasks[0]).unwrap().1.questions(),
+        []
+    );
+    assert_eq!(rig.state().team(&team).unwrap().reviewers(), []);
+    assert_eq!(rig.github.calls("POST", "/graphql"), []);
+}
+
+#[tokio::test]
 async fn after_its_passes_the_human_is_asked_and_their_answer_starts_the_review() {
     let mut rig = checking_rig("script:code-only,done,questions,done", 1, SILENT, SILENT).await;
     scripts(&rig);
