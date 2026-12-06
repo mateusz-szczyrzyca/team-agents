@@ -408,7 +408,24 @@ impl Owner {
                 }),
             },
             MergeStep::Release => {
-                let made = self.write_release(publisher, pr, &git, &base_commit, &tip).await?;
+                let made = match self.write_release(publisher, pr, &git, &base_commit, &tip).await {
+                    Ok(made) => made,
+                    // The texts, not git, refused: looking again would refuse again, so the human is asked.
+                    Err(PublishError::Release(error)) => {
+                        tracing::warn!(
+                            event = LogEvent::GitCallFailed.as_str(),
+                            team = %team,
+                            pr = %pr.number,
+                            reason = %error_chain(&error),
+                            "the release of an approved pull request cannot be made: the human is asked"
+                        );
+                        return Ok(BaseStep::Conflict {
+                            step: ConflictStep::AskHuman,
+                            head: tip,
+                        });
+                    }
+                    Err(error) => return Err(error),
+                };
                 git.push_commit(&pr.branch, &made.head).await?;
                 tracing::info!(event = LogEvent::ReleaseCommitMade.as_str(), team = %team, pr = %pr.number,
                     commit = %made.head, crates = %made.crates, "the release was committed and pushed before the merge gate");
@@ -500,11 +517,16 @@ impl Owner {
             MergeOutcome::Merged { head } => head,
         };
         git.push_commit(&pr.branch, &head).await?;
-        tracing::info!(event = LogEvent::MergeBaseUpdated.as_str(), team = %team, pr = %pr.number,
-            base = %base, old_head = %tip, head = %head,
-            "the current base was merged into the approved pull request and pushed");
         if self.release_repo(publisher).is_none() {
+            tracing::info!(event = LogEvent::MergeBaseUpdated.as_str(), team = %team, pr = %pr.number,
+                base = %base, old_head = %tip, head = %head,
+                "the current base was merged into the approved pull request and pushed: its gate runs now");
             self.start_own_gate(&publisher.task, &head, false);
+        } else {
+            // With a release table the release commit comes first: the gate starts on it in a later look.
+            tracing::info!(event = LogEvent::MergeBaseUpdated.as_str(), team = %team, pr = %pr.number,
+                base = %base, old_head = %tip, head = %head,
+                "the current base was merged into the approved pull request and pushed");
         }
         Ok(BaseStep::Wait)
     }

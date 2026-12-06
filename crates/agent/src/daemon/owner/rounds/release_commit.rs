@@ -1,7 +1,7 @@
 //! Reads and writes the harness-owned release in the approved holder's worktree.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use agent_core::config::{PublicationMode, RepoConfig};
 use agent_core::decide::checks::versions::{code_changed_dirs, package_version};
@@ -43,6 +43,9 @@ pub(in crate::daemon::owner) enum ReleaseError {
         /// The manifest.
         path: RepoPath,
     },
+    /// The branch has the fragment but changes the code of no versioned crate, so there is nothing to raise.
+    #[error("the pull request changes no versioned crate: there is no version to raise")]
+    NoCrates,
     /// A constructed manifest path is invalid.
     #[error("invalid release path")]
     Path(#[from] agent_core::repo_path::InvalidRepoPath),
@@ -208,6 +211,9 @@ impl Owner {
         let files = git.range_changes(base, tip).await?;
         let rules = repo.checks.clone().unwrap_or_default();
         let dirs = code_changed_dirs(&rules, &repo.versioned_dirs, &files);
+        if dirs.is_empty() {
+            return Err(ReleaseError::NoCrates.into());
+        }
         let mut crates = Vec::new();
         for dir in dirs {
             let path = RepoPath::try_from(format!("{dir}/Cargo.toml")).map_err(ReleaseError::from)?;
@@ -237,7 +243,6 @@ impl Owner {
         })
         .map_err(ReleaseError::from)?;
         let tree = git.toplevel().await?;
-        let mut paths = BTreeSet::new();
         let mut writes = vec![(lock_path, edits.lock), (release.whatsnew.clone(), edits.whatsnew)];
         for (dir, text) in edits.manifests {
             writes.push((
@@ -245,28 +250,9 @@ impl Owner {
                 text,
             ));
         }
-        for (path, text) in writes {
-            let target = tree.as_path().join(path.as_str());
-            let file = read_text_file(&target, RELEASE_TEXT_BYTES)
-                .await
-                .map_err(|source| ReleaseError::Read {
-                    path: target.clone(),
-                    source,
-                })?
-                .ok_or_else(|| ReleaseError::Missing { path: path.clone() })?;
-            replace_text_file(&target, &text, file.mode)
-                .await
-                .map_err(ReleaseError::from)?;
-            paths.insert(path);
-        }
-        let fragment_path = tree.as_path().join(release.fragment.as_str());
-        tokio::fs::remove_file(&fragment_path)
-            .await
-            .map_err(|source| ReleaseError::Write {
-                path: fragment_path,
-                source,
-            })?;
+        let mut paths: BTreeSet<RepoPath> = writes.iter().map(|(path, _)| path.clone()).collect();
         paths.insert(release.fragment.clone());
+        let paths: Vec<RepoPath> = paths.into_iter().collect();
         let raised: Vec<_> = edits
             .raised
             .into_iter()
@@ -276,9 +262,22 @@ impl Owner {
             })
             .collect();
         let subject = release_subject(&raised, pr.number);
-        let head = git
-            .commit_paths(&paths.into_iter().collect::<Vec<_>>(), &subject)
-            .await?;
+        let written = write_and_commit(git, tree.as_path(), (writes, &release.fragment), (&paths, &subject)).await;
+        let head = match written {
+            Ok(head) => head,
+            Err(error) => {
+                // The tree was clean when the release began: what was written for it is put back, so that the next look
+                // does not wait for a holder who has no changes.
+                if let Err(cleanup) = git.restore_paths(&paths).await {
+                    tracing::warn!(
+                        event = agent_core::log::LogEvent::GitCallFailed.as_str(),
+                        reason = %cleanup,
+                        "cannot restore the files of a release that failed"
+                    );
+                }
+                return Err(error);
+            }
+        };
         let crates = raised
             .iter()
             .map(|raised| format!("{} {}", raised.tag, raised.version))
@@ -286,6 +285,40 @@ impl Owner {
             .join(", ");
         Ok(MadeRelease { head, crates })
     }
+}
+
+/// Writes the owned texts, removes the fragment and commits `paths`; the caller restores `paths` when this fails.
+///
+/// # Errors
+/// [`PublishError::Release`] when an owned file is missing or cannot be read, replaced or removed;
+/// [`PublishError::Git`] when git cannot commit.
+async fn write_and_commit(
+    git: &Git,
+    tree: &Path,
+    (writes, fragment): (Vec<(RepoPath, String)>, &RepoPath),
+    (paths, subject): (&[RepoPath], &str),
+) -> Result<CommitId, PublishError> {
+    for (path, text) in writes {
+        let target = tree.join(path.as_str());
+        let file = read_text_file(&target, RELEASE_TEXT_BYTES)
+            .await
+            .map_err(|source| ReleaseError::Read {
+                path: target.clone(),
+                source,
+            })?
+            .ok_or_else(|| ReleaseError::Missing { path: path.clone() })?;
+        replace_text_file(&target, &text, file.mode)
+            .await
+            .map_err(ReleaseError::from)?;
+    }
+    let fragment_path = tree.join(fragment.as_str());
+    tokio::fs::remove_file(&fragment_path)
+        .await
+        .map_err(|source| ReleaseError::Write {
+            path: fragment_path,
+            source,
+        })?;
+    Ok(git.commit_paths(paths, subject).await?)
 }
 
 /// Reads a required UTF-8 release file through git's bounded output reader.
