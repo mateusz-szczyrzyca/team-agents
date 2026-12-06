@@ -20,9 +20,15 @@ pub struct SelfAnswer {
 
 /// Returns the first recorded write of `file` at or after `since`, in input order.
 ///
-/// Reading the file is never a write event. However, any command or tool summary
-/// naming the full path or its last two components counts, including `cat`:
-/// a false refusal only asks the human again, whereas a missed write lets an agent through.
+/// Reading the file is never a write event. A one-line shell command that names the file only in commands that read it
+/// does not count: `grep`, `rg` (without `--pre`), `head`, `tail`, `wc`, or `sed -n` whose scripts only print by line or
+/// pattern address, called by their bare names, each piped only into such readers. A line still counts when it has a
+/// newline, `>`, `tee`, `$(`, `<(`, a backquote, an unquoted `(` or `)`, a `$` or `{` expansion in any word, or any
+/// command outside a fixed list of programs and builtins that cannot change what a later name runs (`git`, `ls`, `cat`,
+/// `echo`, `test`, ...): an assignment, `export`, `printf -v`, `read`, `for` and every other builtin or keyword count,
+/// and so does `test` or `[` with `-v` (bash's `test -v a[PATH=1]` assigns through the subscript).
+/// Any other command (including `cat`) or tool summary naming the full path or its last two components counts: a false
+/// refusal only asks the human again, whereas a missed write lets an agent through.
 #[must_use]
 pub fn written_by_a_run(steps: &[Step], file: &Path, since: Timestamp) -> Option<SelfAnswer> {
     let suffix = file
@@ -36,12 +42,18 @@ pub fn written_by_a_run(steps: &[Step], file: &Path, since: Timestamp) -> Option
             ActivityEvent::FileEdit { path } => (Path::new(path) == file
                 || suffix.as_ref().is_some_and(|tail| Path::new(path).ends_with(tail)))
             .then_some(path.as_str()),
-            ActivityEvent::Command(line) | ActivityEvent::ToolCall { summary: line, .. } => {
+            ActivityEvent::Command(line) => {
                 // Command text is UTF-8, so a non-UTF-8 path cannot appear in it verbatim.
                 let full = file.to_str().filter(|path| !path.is_empty());
                 let tail = suffix.as_ref().and_then(|path| path.to_str());
-                (full.is_some_and(|path| line.contains(path)) || tail.is_some_and(|path| line.contains(path)))
+                (mentions_file(line, full, tail) && !reader::reads_only(line, |text| mentions_file(text, full, tail)))
                     .then_some(line.as_str())
+            }
+            ActivityEvent::ToolCall { summary: line, .. } => {
+                // Tool summary text is UTF-8, so a non-UTF-8 path cannot appear in it verbatim.
+                let full = file.to_str().filter(|path| !path.is_empty());
+                let tail = suffix.as_ref().and_then(|path| path.to_str());
+                mentions_file(line, full, tail).then_some(line.as_str())
             }
             ActivityEvent::Text(_)
             | ActivityEvent::BusCall { .. }
@@ -56,6 +68,13 @@ pub fn written_by_a_run(steps: &[Step], file: &Path, since: Timestamp) -> Option
         })
     })
 }
+
+/// Whether `text` mentions `full` or `tail`.
+fn mentions_file(text: &str, full: Option<&str>, tail: Option<&str>) -> bool {
+    full.is_some_and(|path| text.contains(path)) || tail.is_some_and(|path| text.contains(path))
+}
+
+mod reader;
 
 #[cfg(test)]
 mod tests;

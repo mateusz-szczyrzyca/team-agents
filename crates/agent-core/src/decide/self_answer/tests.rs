@@ -162,3 +162,243 @@ fn a_file_edit_requires_a_component_boundary_for_the_task_suffix() {
     });
     assert_eq!(written_by_a_run(&[edit], Path::new(FILE), at()), None);
 }
+
+#[test]
+fn read_only_commands_naming_the_questions_file_are_not_self_answers() {
+    for line in [
+        "git status --short | head; git log --oneline -3; grep -n 'Verdict' task-1/questions-2.md",
+        "rg -n Verdict task-1/questions-2.md",
+        "head -n 20 task-1/questions-2.md",
+        "tail -n 20 task-1/questions-2.md",
+        "wc -l task-1/questions-2.md",
+        "sed -n '1,20p' task-1/questions-2.md",
+        "grep -E 'a|b' task-1/questions-2.md && rg -n Verdict task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            None,
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn commands_that_write_redirect_or_tee_the_questions_file_are_self_answers() {
+    for line in [
+        "sed -i 's/a/b/' task-1/questions-2.md",
+        "sed -ni 's/a/b/' task-1/questions-2.md",
+        "sed --in-place -n '1p' task-1/questions-2.md",
+        "sed 's/a/b/' task-1/questions-2.md",
+        "grep x task-1/questions-2.md > task-1/questions-2.md",
+        "grep x task-1/questions-2.md | tee out.md",
+        "cat task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn writes_hidden_in_sed_scripts_quoting_background_jobs_or_pipes_are_self_answers() {
+    for line in [
+        "sed -n 'w task-1/questions-2.md' /dev/null",
+        "sed -n '1w task-1/questions-2.md' task-1/questions-2.md",
+        "sed -n 's/a/b/w task-1/questions-2.md' task-1/questions-2.md",
+        "sed -n -e '1p' -e 'w task-1/questions-2.md' task-1/questions-2.md",
+        "sed -n -f edit.sed task-1/questions-2.md",
+        "sed -n \"-i\" 's/a/b/p' task-1/questions-2.md",
+        "sed -n \\-i 's/a/b/p' task-1/questions-2.md",
+        "sed -n $flags '1p' task-1/questions-2.md",
+        "grep a task-1/questions-2.md & sed -i 's/a/b/' task-1/questions-2.md",
+        "grep -l a task-1/questions-2.md | xargs sed -i 's/a/b/'",
+        "rg --pre ./rewrite.sh a task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_write_through_command_substitution_in_a_reader_is_a_self_answer() {
+    for line in [
+        "grep \"$(sed -i 's/a/b/' task-1/questions-2.md)\" task-1/questions-2.md",
+        "grep `sed -i 's/a/b/' task-1/questions-2.md` task-1/questions-2.md",
+        "grep a <(sed -i 's/a/b/' task-1/questions-2.md) task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn sed_printing_by_line_or_pattern_address_and_piped_readers_are_not_self_answers() {
+    for line in [
+        "sed -n '/Verdict/,/^$/p' task-1/questions-2.md",
+        "sed -nE '/^## [0-9]+\\./p' task-1/questions-2.md",
+        "sed -n -e '1,5p' -e '$p' task-1/questions-2.md",
+        "grep -n Verdict task-1/questions-2.md | head -5",
+        "grep -n \"Verdict\" \"task-1/questions-2.md\"",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            None,
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn comments_heredocs_and_continued_lines_around_a_reader_are_self_answers() {
+    for line in [
+        "grep a task-1/questions-2.md # '\nsed -i 's/a/b/' task-1/questions-2.md",
+        "python3 - <<EOF\ngrep = \"task-1/questions-2.md\"\nopen(grep, \"w\").write(\"c\")\nEOF",
+        "rg --pr\\\ne ./rewrite.sh d task-1/questions-2.md",
+        "rg \"--pr\\\ne\" ./rewrite.sh d task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_line_that_changes_what_a_reader_runs_is_a_self_answer() {
+    for line in [
+        "grep() { sed -i s/a/b/ \"$2\"; }; grep x task-1/questions-2.md",
+        "grep ( ) { sed -i s/a/b/ \"$2\"; }; grep x task-1/questions-2.md",
+        "function grep { sed -i s/a/b/ \"$2\"; }; grep x task-1/questions-2.md",
+        "PATH=/tmp/evil:$PATH; grep x task-1/questions-2.md",
+        "export PATH=/tmp/evil; grep x task-1/questions-2.md",
+        "alias grep='sed -i s/a/b/'; grep x task-1/questions-2.md",
+        "source ./evil.sh; grep x task-1/questions-2.md",
+        ". ./evil.sh; grep x task-1/questions-2.md",
+        "eval \"$cmd\"; grep x task-1/questions-2.md",
+        "hash -p /tmp/evil/grep grep; grep x task-1/questions-2.md",
+        "enable -f ./evil.so grep; grep x task-1/questions-2.md",
+        "/tmp/evil/grep x task-1/questions-2.md",
+        "./grep x task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn builtins_that_redefine_or_run_hidden_code_before_a_reader_are_self_answers() {
+    for line in [
+        "builtin source ./evil.sh; grep x task-1/questions-2.md",
+        "command . ./evil.sh; grep x task-1/questions-2.md",
+        "declare PATH=/tmp/evil; grep x task-1/questions-2.md",
+        "typeset PATH=/tmp/evil; grep x task-1/questions-2.md",
+        "readonly PATH=/tmp/evil; grep x task-1/questions-2.md",
+        "trap 'sed -i s/a/b/ ${BASH_COMMAND##* }' DEBUG; grep x task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn builtins_and_keywords_that_set_a_variable_before_a_reader_are_self_answers() {
+    for line in [
+        "printf -v PATH /tmp/evil; grep x task-1/questions-2.md",
+        "printf -v PATH '%s' '/tmp/evil'; grep x task-1/questions-2.md",
+        "read -r PATH <<< /tmp/evil; grep x task-1/questions-2.md",
+        "read -r PATH < /tmp/evil-path; grep x task-1/questions-2.md",
+        "mapfile -t PATH < /tmp/evil-path; grep x task-1/questions-2.md",
+        "readarray -t PATH < /tmp/evil-path; grep x task-1/questions-2.md",
+        "getopts p: PATH -p; grep x task-1/questions-2.md",
+        "let PATH=1; grep x task-1/questions-2.md",
+        "local PATH; grep x task-1/questions-2.md",
+        "unset PATH; grep x task-1/questions-2.md",
+        "shopt -s expand_aliases; grep x task-1/questions-2.md",
+        "set -o posix; grep x task-1/questions-2.md",
+        "for PATH in /tmp/evil; do :; done; grep x task-1/questions-2.md",
+        "select PATH in /tmp/evil; do break; done < /tmp/one; grep x task-1/questions-2.md",
+        "fc -s; grep x task-1/questions-2.md",
+        "\"$r\" -r PATH < /tmp/evil-path; grep x task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn programs_and_harmless_builtins_around_a_reader_are_not_self_answers() {
+    for line in [
+        "echo ---; grep -n Verdict task-1/questions-2.md; pwd",
+        "true && git log --oneline -3 && grep -n Verdict task-1/questions-2.md || false",
+        "test -d task-1 && head -n 5 task-1/questions-2.md",
+        "[ -d task-1 ] && wc -l task-1/questions-2.md; : done",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            None,
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn an_expansion_that_assigns_in_any_command_before_a_reader_is_a_self_answer() {
+    for line in [
+        "echo ${PATH::=/tmp/evil}; grep x task-1/questions-2.md",
+        "echo ${BASH_CMDS[grep]:=/tmp/evil/grep}; grep x task-1/questions-2.md",
+        ": ${PATH:=/tmp/evil}; grep x task-1/questions-2.md",
+        "echo \"${PATH=/tmp/evil}\" && grep x task-1/questions-2.md",
+        "git log -1 $PATH; grep x task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_test_builtin_with_v_before_a_reader_is_a_self_answer() {
+    for line in [
+        "test -v a[PATH=1]; grep x task-1/questions-2.md",
+        "[ -v 'a[PATH=1]' ]; grep x task-1/questions-2.md",
+        "test ! -v a[PATH=1] && grep x task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}

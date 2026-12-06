@@ -1645,7 +1645,16 @@ Only the human answers any question the harness asks (checks before a review, pl
 it after the harness asked, the answers are not taken: the task stays on the same questions, the file is put back as the
 harness asked it (from `questions-<n>.asked.md` in the task's directory; a non-checks question asked by an earlier version has no copy and is adopted as before, while an earlier-version checks file is left as it is and the notification says so), `questions_self_answered` is logged as a warning with the `run`, the `at` and
 the `evidence`, and you are told which run wrote them. Answer in the file again or with `agent answer`, which is never
-checked. Reading the file counts as touching it, since the daemon cannot tell a read from a write in a command; a history that
+checked. A one-line shell command that only reads the file does not count: one whose commands naming the file are
+`grep`, `head`, `tail`, `wc`, `rg` without `--pre`, or `sed -n` with scripts that only print lines by number or pattern
+(`sed -n '1,20p'`, `sed -n '/Verdict/p'`), called by their bare names and each piped only into such readers. Every other
+command naming the file counts as writing it, `cat` included, and so does a reader on a line with a newline, `>`, `tee`,
+`$(`, `<(`, a backquote, an unquoted `(` or `)`, a `$` or `{` expansion anywhere on the line (`${PATH:=...}` assigns), any other command on the line than
+`grep`, `rg`, `head`, `tail`, `wc`, `sed`, `cat`, `cut`, `date`, `diff`, `git`, `ls`, `nl`, `sort`, `tr`, `uniq`, `echo`,
+`pwd`, `test`, `[`, `true`, `false` and `:` (so a variable assignment, `export`, `printf -v`, `read`, `cd`, `for` and every
+other builtin or keyword that could change what the reader runs count), a `test` or `[` with `-v` (bash's
+`test -v a[PATH=1]` sets `PATH`), a `sed` script with any other command (such as `w` or `s`) or a `sed` option other than `-n`, `-E`, `-r`, `-s`,
+`-u`, `-z` and `-e`: the daemon cannot always tell a read from a write, and a wrong refusal only asks you again. A history that
 cannot be read refuses the save the same way, without a notification. The harness keeps the time of the ask in
 `questions-<n>.checked-since`, and `questions-<n>.run-judged` once the run that put the questions has been looked at, so
 that a daemon that went down in between still judges a save from the ask.
@@ -1762,14 +1771,17 @@ The count survives a restart of the daemon.
 A member that sleeps while the team does not (two members that wait for each other, or one that waits for a teammate who
 failed, while the lead or a third member works) is found too. A member is stuck when its last run ended with
 `STATUS: SLEEPING`, it is the assignee of an item in progress or being fixed, it has no open investigation and no open
-delegation, and `[watchdog] asleep_minutes` passed since its run ended. An item the member already reported done
+delegation, and `[watchdog] asleep_minutes` passed since its run ended. A member whose plan has at least one step
+and every step marked `[x]` is not stuck. An item the member already reported done
 (`STATUS: DONE` in a run for that item) does not count while it waits for the lead to take it, also when the member was
 woken after that and slept again; a fix pass or a `RETURNED:` of the lead after that run makes it count again. The daemon then tells it, on the bus, how long it
 slept and how every task of the crew stands, so that it stops waiting for someone who is out or asleep. If it sleeps
-again for another `asleep_minutes`, its lead is told, and after one more you are told once, with the tasks and the
-command to answer. When every task of the team sleeps, the watch above acts instead, so nobody is told twice. The steps
+again for another `asleep_minutes`, its lead is told, and after one more you are told once per member task and item,
+with the tasks and the command to answer. Further SLEEPING runs on that item do not repeat the notice. When every task
+of the team sleeps, the watch above acts instead, so nobody is told twice. The steps
 are counted for each member task in `state.json` and survive a restart of the daemon; the count starts again when the
-member's run ends with anything but `STATUS: SLEEPING` or its item leaves "in progress" and "fixing". Each step is
+member's run ends with anything but `STATUS: SLEEPING`, its item leaves "in progress" and "fixing", or every
+step of its plan is marked `[x]`. Each step is
 logged as a `checks_decided` record with `outcome = "member_stuck"` and the `step` (`wake_member`, `tell_lead`,
 `tell_human`). The bus side of the same problem is described under "MCP tools available to agents": `wait_for_message`
 and `reserve` do not wait for a member who is out.
@@ -1833,7 +1845,9 @@ For new pull requests, the lead's fix message answers every open blocking findin
 `FINDING 3: FIXED`, or, once for a MAJOR, `FINDING 3: EXPLAINED — why the deviation is right`.
 FIXED accepts the same optional reason separators as RESOLVED. Lines for open MINOR findings are optional;
 FIXED is recorded, and other answers for MINOR findings are ignored. Unknown finding numbers are refused.
-A correction quotes the refused line, identifies its number and mistake, and lists the allowed forms for open blockers.
+A correction quotes the refused line, identifies its number and mistake, and lists the allowed forms for open blockers
+that the lead may answer. Findings awaiting an explanation verdict or a second opinion are omitted until that decision
+arrives.
 A confirmed BLOCKER requires a code fix. Missing or forbidden answers receive at most two corrections without consuming
 another fix pass; after that a “lead’s fix response was refused” notice gives the reason, bounce count and recovery
 commands, and verification stays held. A reviewer’s report with a verdict but an invalid finding answer receives a

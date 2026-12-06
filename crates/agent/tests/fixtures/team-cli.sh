@@ -9,6 +9,8 @@
 #   opencode-verdict:V  as an OpenCode reviewer (its JSON records): ends with the line VERDICT: V, SUMMARY and STATUS: DONE
 #   done:TEXT       ends with TEXT, a line break and STATUS: DONE
 #   sleep           ends with STATUS: SLEEPING
+#   plan-sleep:NAME  copies `$home/fake-plans/NAME.md` to `.agent/plan.md`, then ends with STATUS: SLEEPING
+#   plan-done:NAME  copies `$home/fake-plans/NAME.md` to `.agent/plan.md`, then ends with STATUS: DONE
 #   env-sleep:N1+N2  writes each variable N1, N2 and its value (`<unset>` for one the run does not have), one `NAME=value` line each,
 #                   to the file `env-seen-AGENT.txt` of the home the configuration names (AGENT is the agent's name), then
 #                   ends with STATUS: SLEEPING: what the environment of the run of that agent held
@@ -118,6 +120,8 @@
 #                   `.fake-continue` exists, writes nothing and ends with STATUS: QUESTIONS: the test saves the answer meanwhile
 #   checks-lead-answers-holds  like `checks-lead-answers`, but after it saved the answers it holds until `.fake-continue`
 #                   exists: the test works on the daemon while the run's write is recorded and the run is live
+#   checks-lead-greps  like `checks-lead-holds`, and after `.fake-continue` appears it streams a `Bash` tool_use that
+#                   greps the questions file and ends with STATUS: QUESTIONS
 #   answer-other-questions-held  waits for `.fake-continue`, streams a `Write` for every unanswered questions-<digits>.md
 #                   of another task, waits for `.fake-write`, answers it `a` with **ANSWERED**, and ends STATUS: SLEEPING
 #   ask-answered    writes questions-1.md in this task's directory with its own verdict and the marker **ANSWERED**, as an agent
@@ -772,6 +776,16 @@ case $action in
     result "${action#target-done:}"'\nSTATUS: DONE'
     ;;
   sleep) result 'Nothing to do now.\nSTATUS: SLEEPING' ;;
+  plan-sleep:*)
+    mkdir -p .agent
+    cp "$home/fake-plans/${action#plan-sleep:}.md" .agent/plan.md
+    result 'Nothing to do now.\nSTATUS: SLEEPING'
+    ;;
+  plan-done:*)
+    mkdir -p .agent
+    cp "$home/fake-plans/${action#plan-done:}.md" .agent/plan.md
+    result 'Finished the work.\nSTATUS: DONE'
+    ;;
   env-sleep:*)
     IFS=+ read -ra variables <<< "${action#env-sleep:}"
     : > "$home/env-seen-$name.txt"
@@ -1417,6 +1431,25 @@ case $action in
         sleep 0.05
       done
       result 'I put the question.\nSTATUS: QUESTIONS'
+    elif grep -q 'THE HUMAN ANSWERED THE QUESTIONS OF THE ROUND CHECKS' <<< "$prompt"; then
+      result 'Nothing to change.\nSTATUS: DONE'
+    else
+      current=$(git rev-parse --abbrev-ref HEAD)
+      for other in $(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/*/task-*-*.*'); do
+        [[ $other == "$current" ]] || git "${GIT_FIXTURE[@]}" merge --no-edit "$other" > /dev/null
+      done
+      record_gate
+      result 'Integrated.\nSTATUS: DONE'
+    fi
+    ;;
+  checks-lead-greps)
+    if grep -q "THE ROUND WAITS FOR THE HUMAN'S WORD" <<< "$prompt"; then
+      file=$(grep -o '/[^`[:space:]]*questions-[0-9]*\.md' <<< "$prompt" | head -n 1)
+      while [[ ! -f .fake-continue ]]; do
+        sleep 0.05
+      done
+      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"g1","name":"Bash","input":{"command":"grep -n Verdict %s"}}]}}\n' "$file"
+      result 'I checked the questions file.\nSTATUS: QUESTIONS'
     elif grep -q 'THE HUMAN ANSWERED THE QUESTIONS OF THE ROUND CHECKS' <<< "$prompt"; then
       result 'Nothing to change.\nSTATUS: DONE'
     else
