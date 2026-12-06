@@ -10,8 +10,8 @@ use agent_core::status::TaskStatus;
 use agent_runtime::github::{GitHubError, Outlook};
 use agent_runtime::process::error_chain;
 
-use super::super::{Owner, OwnerError};
 use super::super::start::assigned_item;
+use super::super::{Owner, OwnerError};
 use super::publish::{GATE_SEND_BACKS, OwnGate};
 use super::{Announcement, AutopilotNotice, PublishError};
 use crate::daemon::team::member_task_branch;
@@ -494,10 +494,7 @@ impl Owner {
                 .crew()
                 .roster()
                 .into_iter()
-                .find(|(_, member)| {
-                    assigned_item(team, member.agent()).map(|item| &item.id)
-                        == round_item.as_ref()
-                })
+                .find(|(_, member)| assigned_item(team, member.agent()).map(|item| &item.id) == round_item.as_ref())
                 .map(|(_, member)| member.task().clone())
             {
                 if matches!(self.watch.own_gates.get(&holder_task), Some(OwnGate::Running { .. })) {
