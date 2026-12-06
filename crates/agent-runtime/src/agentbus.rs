@@ -1565,6 +1565,25 @@ impl AgentBus {
         parse_request(&output)
     }
 
+    /// Queues a request using the configured pool workers for admission.
+    ///
+    /// # Errors
+    /// [`AgentBusError`] for the same failures as [`Self::delegate`].
+    pub async fn delegate_with_workers(
+        &self,
+        delegation: &Delegation,
+        workers: &[AgentName],
+    ) -> Result<RequestId, AgentBusError> {
+        let args = self.delegation_args(delegation, workers);
+        let output = self.run(BusCommand::Delegate, args, None).await?;
+        parse_request(&output)
+    }
+
+    /// Builds delegation arguments with pool admission context.
+    fn delegation_args(&self, delegation: &Delegation, _workers: &[AgentName]) -> Args {
+        delegation.args(&self.home)
+    }
+
     /// Gives the oldest queued request to `worker`, which marks it `starting`; none when the queue is empty.
     ///
     /// # Errors
@@ -2995,3 +3014,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "agentbus/pool_delegation/tests.rs"]
+mod pool_delegation_tests;

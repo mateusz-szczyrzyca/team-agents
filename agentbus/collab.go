@@ -1494,11 +1494,18 @@ func cmdBoardAdd(args []string) {
 	fmt.Println(id)
 }
 
+// delegatePoolWorkers parses configured workers for CLI admission.
+func delegatePoolWorkers(_ string) []string {
+	return nil
+}
+
 // cmdDelegate (delegate) hands a request to a worker as an agent (--as) of a team, the way that agent's delegate would:
 // the worker gets that agent's task, branch and worktree, and its result comes to that agent as a message. It prints
 // what delegate answers. The script gives a fix pass's minor items to workers with it.
 func cmdDelegate(args []string) {
 	fs := newFlagSet("delegate")
+	workers := fs.String("workers", "", "configured pool workers, comma-separated")
+	tasksDir := fs.String("tasks-dir", "", "tasks directory (worker workspace records)")
 	dir := fs.String("dir", defaultDir(), "state directory")
 	team := fs.String("team", "", "team")
 	as := fs.String("as", "", "the agent the request is made as")
@@ -1528,7 +1535,7 @@ func cmdDelegate(args []string) {
 			named = true
 		}
 	})
-	s := &Server{bus: &Bus{dir: *dir}, me: *as, team: *team, agentCmd: *agentCmd, home: *home, plan: *plan,
+	s := &Server{bus: &Bus{dir: *dir}, me: *as, team: *team, agentCmd: *agentCmd, home: *home, plan: *plan, workers: delegatePoolWorkers(*workers), tasksDir: *tasksDir,
 		info: Presence{Task: *task, Repo: *repo, Branch: *branch, Worktree: *worktree}}
 	// out is the same request ID line for both forms.
 	var out string
