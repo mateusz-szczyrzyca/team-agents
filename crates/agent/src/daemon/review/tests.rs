@@ -441,16 +441,16 @@ gate = ["true"]
     }
 
     #[test]
-    fn sleeping_coordinator_is_free_elsewhere_but_never_for_own_team() {
+    fn sleeping_coordinator_is_not_free_for_another_team() {
         let mut state = state();
         state.insert_team(led_by("inv-b", 1)).unwrap();
         go(&mut state, 11, &[TaskStatus::Running, TaskStatus::Waiting]);
-        assert!(names(&free_reviewers(&state, &config(), &team_id(0))).contains(&"inv-b"));
+        assert!(!names(&free_reviewers(&state, &config(), &team_id(0))).contains(&"inv-b"));
         assert!(!names(&free_reviewers(&state, &config(), &team_id(1))).contains(&"inv-b"));
     }
 
     #[test]
-    fn questions_and_pauses_without_a_run_do_not_reserve_an_investigator() {
+    fn questions_and_pauses_reserve_an_investigator_for_other_teams() {
         for statuses in [
             vec![TaskStatus::Running, TaskStatus::Questions],
             vec![TaskStatus::Paused],
@@ -458,7 +458,7 @@ gate = ["true"]
             let mut state = state();
             state.insert_team(led_by("inv-b", 1)).unwrap();
             go(&mut state, 11, &statuses);
-            assert!(names(&free_reviewers(&state, &config(), &team_id(0))).contains(&"inv-b"));
+            assert!(!names(&free_reviewers(&state, &config(), &team_id(0))).contains(&"inv-b"));
         }
     }
 
