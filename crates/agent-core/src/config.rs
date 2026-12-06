@@ -328,6 +328,8 @@ pub struct InvestigatorConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(from = "RawRepoConfig")]
 pub struct RepoConfig {
+    /// Release files owned by the harness for per-item rounds; absent by default.
+    pub release: Option<Release>,
     /// The branch pull requests are made against.
     pub base_branch: BranchName,
     /// The gate: the command that must pass before a pull request is opened, run in the worktree.
@@ -345,6 +347,18 @@ pub struct RepoConfig {
     /// How the items of a team of this repository are published: the key `publication` of `[repos.NAME]`, `"integration"`
     /// by default. A team keeps the mode it was created with.
     pub publication: PublicationMode,
+}
+
+/// Opt-in ownership of release files for per-item pull requests.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    /// The release history file updated by the harness at merge time.
+    pub whatsnew: crate::repo_path::RepoPath,
+    /// The notes fragment an agent writes instead of editing release files.
+    pub fragment: crate::repo_path::RepoPath,
+    /// Known note tags in their required order.
+    pub tags: Vec<String>,
 }
 
 /// What `[repos.NAME]` says in the file: [`RepoConfig`] before the switch of the table `checks` is told apart from its
@@ -412,6 +426,7 @@ impl From<RawRepoConfig> for RepoConfig {
             .map_or_else(PathPatterns::default, |checks| checks.versioned_dirs.clone());
         Self {
             base_branch: raw.base_branch,
+            release: None,
             gate: raw.gate,
             gate_timeout_minutes: raw.gate_timeout_minutes,
             checks: raw.checks.map(|checks| Checks {
