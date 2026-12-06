@@ -8,6 +8,7 @@ use agent_core::decide::stuck::{Sleeper, StuckStep, stuck_step};
 use agent_core::ids::{AgentName, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
+use agent_core::plan::StepState;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::state::{ItemPhase, ItemProgress, Rejection, ReviewOutcome, Run, RunEnd, RunState, Team, Timestamp};
 use agent_core::status::{RunOutcome, TaskStatus};
@@ -200,10 +201,10 @@ impl Owner {
         match self.step_of(candidate, context, asking) {
             StuckStep::Nothing => false,
             StuckStep::WakeMember | StuckStep::TellLead => true,
-            StuckStep::TellHuman => candidate.last.as_ref().is_some_and(|(at, _)| {
+            StuckStep::TellHuman => candidate.item.as_deref().is_some_and(|item| {
                 !self.watch.announced.contains(&Announcement::MemberStuck {
                     task: candidate.task.clone(),
-                    since: *at,
+                    item: item.to_owned(),
                 })
             }),
         }
@@ -218,6 +219,12 @@ impl Owner {
             .roster()
             .into_iter()
             .filter(|(role, _)| *role == Role::Member)
+            .filter(|(_, member)| {
+                !self
+                    .task_plans
+                    .get(member.task())
+                    .is_some_and(|steps| !steps.is_empty() && steps.iter().all(|step| step.mark == StepState::Done))
+            })
             .map(|(_, member)| {
                 let name = member.agent().name();
                 let item = team
@@ -370,9 +377,9 @@ impl Owner {
             StuckStep::TellHuman => {
                 let announcement = Announcement::MemberStuck {
                     task: candidate.task.clone(),
-                    since: *at,
+                    item: item.to_owned(),
                 };
-                // The human is told once for a stretch of sleep: later looks have nothing to do or to log.
+                // Further SLEEPING runs on this item have nothing to notify or log.
                 if !self.watch.announced.insert(announcement) {
                     return Ok(());
                 }
