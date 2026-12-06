@@ -98,12 +98,12 @@ fn scripts(rig: &Rig) {
     script(
         rig,
         "add-test",
-        "echo case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'Add a test'\n",
+        "base=$(git merge-base HEAD origin/main)\ngit reset -q --soft \"$base\"\ngit reset -q \"$base\"\necho case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: Add a test'\necho 'fn a() {}' > src/a.txt\ngit add src/a.txt\ncommit -m 'GREEN: Add code'\n",
     );
     script(
         rig,
         "code-and-test",
-        "echo 'fn a() {}' > src/a.txt\necho case > tests/new.txt\ngit add src/a.txt tests/new.txt\ncommit -m 'Add code and its test'\n",
+        "echo case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: Add a test'\necho 'fn a() {}' > src/a.txt\ngit add src/a.txt\ncommit -m 'Add code'\n",
     );
     script(
         rig,
@@ -676,7 +676,7 @@ async fn a_file_that_somebody_names_in_the_description_after_the_check_is_disclo
     script(
         &rig,
         "allow-lint",
-        "printf '#[allow(dead_code)]\\nfn a() {}\\n' > src/lib.rs\necho case > tests/new.txt\ngit add src/lib.rs tests/new.txt\ncommit -m 'Add a function and its test'\n",
+        "echo case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: Add a test'\nprintf '#[allow(dead_code)]\\nfn a() {}\\n' > src/lib.rs\ngit add src/lib.rs\ncommit -m 'Add a function'\n",
     );
     rig.start().await;
 
@@ -1018,7 +1018,7 @@ async fn a_lint_suppression_named_in_the_lead_contribution_is_disclosed_before_r
         &rig,
         "description-lint",
         &format!(
-            "printf '#[allow(dead_code)]\\nfn a() {{}}\\n' > src/lib.rs\necho case > tests/new.txt\ngit add src/lib.rs tests/new.txt\ncommit -m 'Add a function and its test'\nprintf '## Suppressions\\n\\n- src/lib.rs: the function is wired by a later item.\\n' > '{}/tasks/'\"$(basename \"$PWD\")\"'/description.md'\n",
+            "echo case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: Add a test'\nprintf '#[allow(dead_code)]\\nfn a() {{}}\\n' > src/lib.rs\ngit add src/lib.rs\ncommit -m 'Add a function'\nprintf '## Suppressions\\n\\n- src/lib.rs: the function is wired by a later item.\\n' > '{}/tasks/'\"$(basename \"$PWD\")\"'/description.md'\n",
             rig.home.root().display()
         ),
     );

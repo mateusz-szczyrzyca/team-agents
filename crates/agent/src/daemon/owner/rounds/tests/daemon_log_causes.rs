@@ -620,7 +620,7 @@ async fn record_checks_and_reviews(observed: &mut BTreeSet<LogEvent>) {
     script(
         &rig,
         "add-test",
-        "echo case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'Add a test'\n",
+        "base=$(git merge-base HEAD origin/main)\ngit reset -q --soft \"$base\"\ngit reset -q \"$base\"\necho case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: Add a test'\necho 'fn a() {}' > src/a.txt\ngit add src/a.txt\ncommit -m 'GREEN: Add code'\n",
     );
     rig.start().await;
     let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
