@@ -164,8 +164,31 @@ pub fn holds_unfinished_crew_task_in_other_team(
     name: &str,
     asked_about: &crate::ids::TeamId,
 ) -> bool {
-    // Stub: refuse everything — the "holds" tests will fail (they expect true), the "does not hold" tests will pass.
-    false
+    use crate::state::ActivityOutcome;
+
+    state.teams().iter().any(|team| {
+        // Skip the team asking the question.
+        if team.id() == asked_about {
+            return false;
+        }
+        // A team that is finished (no Working activities) does not count.
+        if !team.activities().iter().any(|a| matches!(a.outcome(), ActivityOutcome::Working)) {
+            return false;
+        }
+        // Check crew members and reviewers for an unfinished task held by `name`.
+        team.crew()
+            .roster()
+            .into_iter()
+            .map(|(_, member)| member)
+            .chain(team.reviewers().iter())
+            .filter(|member| member.agent().name() == name)
+            .any(|member| !matches!(
+                member.status(),
+                crate::status::TaskStatus::Done
+                    | crate::status::TaskStatus::Stopped
+                    | crate::status::TaskStatus::Failed
+            ))
+    })
 }
 
 #[cfg(test)]
@@ -676,24 +699,22 @@ Brief.
     fn waiting_task_in_finished_team_does_not_hold() {
         let mut state = State::new();
         state.insert_team(team(0)).unwrap();
-        // A fresh team with no recorded activities is "finished" (no Working activities).
-        // Use team_of to avoid task ID collision with team(0).
-        let mut t = StateTeam::new(
+        // A team with no investigators in the crew has no Working activities, so it is "finished".
+        let t = StateTeam::new(
             team_id(1),
             "team-agents".parse().unwrap(),
             at(0),
             MergeMode::Autopilot,
             TaskListText::new(crate::state::fixtures::LIST.to_owned()).unwrap(),
             Crew::team(TeamMembers {
-                coordinator: member(21, inv("inv-c")),
+                coordinator: member(21, normal("codex-c")),
                 members: vec![member(22, normal("codex-2"))],
                 workers: vec![],
             })
             .unwrap(),
         );
-        // No record_activities — team is finished (no Working activities).
         state.insert_team(t).unwrap();
-        // The member (task 22) is Waiting but the team is finished → does not hold.
+        // The member (task 22) is Waiting but the team has no investigators → no Working activities → finished.
         go(&mut state, &task(22), &[TaskStatus::Running, TaskStatus::Waiting]);
 
         assert!(!holds_unfinished_crew_task_in_other_team(&state, "codex-2", &team_id(0)));
