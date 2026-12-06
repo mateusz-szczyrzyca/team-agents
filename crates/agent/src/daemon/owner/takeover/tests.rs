@@ -72,15 +72,16 @@ async fn a_member_taken_over_before_its_round_goes_to_a_replacement() {
     );
 }
 
-// Rule: a member taken over once in the round it works for is past the cap, and its work goes to its lead.
+// Rule: a member taken over once in the round it works for is past the cap; the task fails and the human is asked, as
+// before. Routing it to the lead past the cap is left for a later item.
 #[tokio::test]
-async fn a_member_taken_over_in_its_current_round_goes_to_its_lead() {
+async fn a_member_taken_over_in_its_current_round_is_not_given_to_its_lead() {
     let daemon = daemon_for(&taken_over_for_round(2, 1));
     let (mut owner, _sinks) = daemon.bare_owner().await;
 
     let takeover = owner.take_over(&task(2), Role::Member, Trouble::RoundOverdue).unwrap();
 
-    assert_eq!(takeover, Takeover::Lead);
+    assert_eq!(takeover, Takeover::Nobody);
 }
 
 // Rule: a solo task past the cap is not given to its lead, which it has none of: it fails, as before.
