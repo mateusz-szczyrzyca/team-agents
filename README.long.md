@@ -1776,10 +1776,10 @@ pull request on the same repository is checked and merged as before.
 - **Checks in the PR round.** Before review, the harness checks that the fragment is present and valid whenever
   versioned crates change, that the tags used in the fragment match the crates changed by the PR, and that the PR does
   not modify the version lines of `Cargo.toml` / `Cargo.lock` or the configured `whatsnew` file.
-- **Release at merge time.** Right before the merge gate, the harness raises the versions of the changed crates by
+- **Release at merge time (a later part; the daemon does not do this yet).** Right before the merge gate, the harness raises the versions of the changed crates by
   `0.1.0` from the base branch's current versions, updates `Cargo.lock`, writes the `WhatsNew` entry with the real pull
   request number, removes the fragment file, and commits `Release <crates and versions> for #<pr>`.
-- **Base updates and conflicts.** If the base branch moves after that release commit, the harness reverts its release
+- **Base updates and conflicts (a later part; not done yet).** If the base branch moves after that release commit, the harness reverts its release
   commit in a commit of its own (`Revert the release for #<pr>`), merges the new base, and creates a fresh release
   commit against it. Merge conflicts that touch only release-owned files (version lines in `Cargo.toml` / `Cargo.lock`,
   or `WhatsNew`) are resolved automatically by taking the base's side; any other conflict goes to the holder with the
