@@ -698,3 +698,112 @@ async fn description_claims_use_the_published_items_file() {
     assert_eq!(found.rounds().len(), 3);
     assert_eq!(rig.github.pulls().len(), 1);
 }
+
+/// Like `description_merge`, but the working companion's branch is moved back to the fork point before the merge, so
+/// that it has no commit outside the base and sits on the base's first-parent line.
+async fn description_merge_with_member_at_fork_point() -> (Rig, TeamId) {
+    let (extra, file) = (true, "description.md");
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "clean-sleep,clean-held-done:First,sleep"),
+            normal("claude-1", "clean-sleep"),
+            investigator("inv-r1", "sleep"),
+            investigator("inv-r2", "sleep"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let list = format!(
+        "{}\n3. Third\nDepends on: 1\n[ ] 3.1 Three\n",
+        PARALLEL.replace("    Do one.", "    Do one.\nTier: investigator")
+    );
+    let (team, tasks) = rig
+        .run(&["inv-lead", "claude-1"], &list, MergeMode::NoMerge, Some("inv-lead"))
+        .await;
+    for task in &tasks {
+        rig.status_is(task, TaskStatus::Waiting).await;
+    }
+    rig.stop().await.unwrap();
+    let lead = rig.worktree(&tasks[0]);
+    let branch = format!("agents/inv-lead/{}", tasks[0]);
+    git(&lead, &["branch", "-m", &branch]);
+    let store = open_store(&rig).await;
+    let mut state = store.load().await.unwrap();
+    state
+        .team_mut(&team)
+        .unwrap()
+        .item_mut("1.1".parse().unwrap())
+        .unwrap()
+        .reassign("inv-lead".parse().unwrap(), branch.parse().unwrap())
+        .unwrap();
+    store.save(&state).await.unwrap();
+    drop(store);
+    if extra {
+        commit(&rig.worktree(&tasks[1]), "unmerged-member.txt");
+    }
+    rig.start().await;
+    applied(
+        &rig,
+        Command::Renew(ControlRequest {
+            target: Target::Task(tasks[0].clone()),
+        }),
+    )
+    .await;
+    rig.wait_for("the held description delivery", || lead.join(".fake-prompt-2").exists())
+        .await;
+    commit(&lead, "all-three-items.txt");
+    std::fs::write(
+        rig.home.task_dir(&tasks[0]).join(file),
+        "## What and why\n\n- Item 1.1: First.\n- Item 2.1: Second.\n- Item 3.1: Third.\n",
+    )
+    .unwrap();
+    // A different item's contribution must never override this publication's claims.
+    std::fs::write(
+        rig.home.task_dir(&tasks[0]).join("description-2.1.md"),
+        "## What and why\n\nNo other items delivered.\n",
+    )
+    .unwrap();
+    if file != "description.md" {
+        std::fs::write(
+            rig.home.task_dir(&tasks[0]).join("description.md"),
+            "## What and why\n\nLegacy description with no claims.\n",
+        )
+        .unwrap();
+    }
+    looks(&rig).await;
+    read_lead_messages(&rig, &tasks[0]).await;
+    std::fs::write(lead.join(".fake-release-2"), "").unwrap();
+    rig.item_where("1.1", "the description's publication", |phase| {
+        matches!(phase, ItemPhase::InReview { .. })
+    })
+    .await;
+    assert!(rig.github.pulls()[0].body.contains("- Item 3.1: Third."));
+    git(&rig.worktree(&tasks[1]), &["reset", "--hard", "HEAD~1"]);
+    rig.github.merged_by_a_human(1);
+    rig.item_where("1.1", "the description's merged publication", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    rig.stop().await.unwrap();
+    (rig, team)
+}
+
+#[tokio::test]
+async fn description_named_item_whose_branch_has_no_commit_outside_the_base_closes_with_the_pr() {
+    let (rig, team) = description_merge_with_member_at_fork_point().await;
+    let state = rig.state();
+    let found = state.team(&team).unwrap();
+    for id in ["1.1", "2.1", "3.1"] {
+        let item = found.item(id.parse().unwrap()).unwrap();
+        assert!(
+            matches!(item.phase(), ItemPhase::Done { completion: Completion::Merged { pr, .. } }
+            if pr.number.get().get() == 1),
+            "{id}: {:?}",
+            item.phase()
+        );
+    }
+    assert_eq!(found.rounds().len(), 3);
+    assert_eq!(rig.github.pulls().len(), 1);
+}
