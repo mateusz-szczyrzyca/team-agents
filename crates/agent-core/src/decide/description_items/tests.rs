@@ -90,7 +90,7 @@ fn ids_not_in_valid_set_are_ignored() {
 fn empty_text_returns_empty() {
     let valid = ids(&["1.1", "2.1"]);
     let found = items_named_in_description("", &valid);
-    assert!(found.is_empty());
+    assert_eq!(found, []);
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn no_what_and_why_section_returns_empty() {
 ";
     let valid = ids(&["1.1"]);
     let found = items_named_in_description(text, &valid);
-    assert!(found.is_empty());
+    assert_eq!(found, []);
 }
 
 #[test]
@@ -118,7 +118,7 @@ None.\
 ";
     let valid = ids(&["1.1", "2.1"]);
     let found = items_named_in_description(text, &valid);
-    assert!(found.is_empty());
+    assert_eq!(found, []);
 }
 
 #[test]
