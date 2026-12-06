@@ -490,7 +490,7 @@ description, and the reviewers enforce it.
 
 ### 11.3 Publishing (`owner/rounds/publish.rs`)
 
-1. **Push.** The branch is pushed only when the remote is behind; a diverged remote is refused.
+1. **Push.** The branch is pushed only when the remote is behind; a diverged remote is refused. Before the gate, a lead that only reworded the commit the harness pushed (same tree, same parents) gets its later commits recreated on that commit, so the push is a fast-forward; any other rewrite of a pushed commit is refused and the lead is told with `harness/pr/rewritten-branch.md`.
 2. **Draft.** An existing PR is reused; otherwise one is opened as a **draft**.
 3. **Prechecks**, as above. While they hold the PR, it stays a draft.
 4. **Ready.** The body is set from the lead's `description.md` plus the harness's own sections (gate, size,
