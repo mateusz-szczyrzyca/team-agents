@@ -171,13 +171,20 @@ pub fn holds_unfinished_crew_task_in_other_team(
         if team.id() == asked_about {
             return false;
         }
-        // A team whose every item is done is finished: what its crew still holds there is no reason to keep an agent
-        // from another team. A team without items is one piece of work for its lead, so it is not finished here.
+        // A team whose every item is settled is finished: what its crew still holds there is no reason to keep an
+        // agent from another team. An item is settled when it is done, or approved in a team that does not merge: that
+        // pull request is the human's now and the team does no more work on it. A team without items is one piece of
+        // work for its lead, so it is not finished here.
+        let merge = team.merge();
         if !team.items().is_empty()
-            && team
-                .items()
-                .iter()
-                .all(|progress| matches!(progress.phase(), ItemPhase::Done { .. }))
+            && team.items().iter().all(|progress| match progress.phase() {
+                ItemPhase::Done { .. } => true,
+                ItemPhase::Approved { .. } => merge == MergeMode::NoMerge,
+                ItemPhase::Pending
+                | ItemPhase::InProgress { .. }
+                | ItemPhase::InReview { .. }
+                | ItemPhase::Fixing { .. } => false,
+            })
         {
             return false;
         }
@@ -773,6 +780,85 @@ Brief.
             .unwrap(),
         );
         state.insert_team(t).unwrap();
+        go(&mut state, &task(22), &[TaskStatus::Running, TaskStatus::Waiting]);
+
+        assert!(holds_unfinished_crew_task_in_other_team(&state, "codex-2", &team_id(0)));
+    }
+
+    /// Team 1 of codex-c and codex-2 with one item, 1.1, approved by `inv-r1` (pull request 7), merged as `merge`.
+    fn team_with_approved_item(merge: MergeMode) -> StateTeam {
+        use crate::state::{PullRequest, Review, ReviewOutcome};
+        use crate::status::ReviewVerdict;
+
+        let mut t = StateTeam::new(
+            team_id(1),
+            "team-agents".parse().unwrap(),
+            at(0),
+            merge,
+            TaskListText::new("Brief.\n\n1. First\n[ ] 1.1 One\n".to_owned()).unwrap(),
+            Crew::team(TeamMembers {
+                coordinator: member(21, normal("codex-c")),
+                members: vec![member(22, normal("codex-2"))],
+                workers: vec![],
+            })
+            .unwrap(),
+        );
+        let pr = PullRequest {
+            number: crate::state::PrNumber::new(std::num::NonZeroU32::new(7).unwrap()),
+            branch: "agents/codex-2/item".parse().unwrap(),
+            opened_at: at(1),
+        };
+        let review = |outcome| Review {
+            reviewer: "inv-r1".parse().unwrap(),
+            task: task(23),
+            requested_at: at(2),
+            outcome,
+        };
+        let id: ItemId = "1.1".parse().unwrap();
+        let mut item = t.item_mut(id).unwrap();
+        item.advance(ItemPhase::InProgress {
+            assignee: "codex-2".parse().unwrap(),
+            branch: "agents/codex-2/item".parse().unwrap(),
+        })
+        .unwrap();
+        item.advance(ItemPhase::InReview {
+            pr: pr.clone(),
+            reviews: vec![review(ReviewOutcome::Pending)],
+        })
+        .unwrap();
+        item.submit_review(&task(23), ReviewVerdict::Approve, at(3)).unwrap();
+        item.advance(ItemPhase::Approved {
+            pr,
+            reviews: vec![review(ReviewOutcome::Submitted {
+                verdict: ReviewVerdict::Approve,
+                at: at(3),
+            })],
+        })
+        .unwrap();
+        t
+    }
+
+    #[test]
+    fn waiting_task_in_a_no_merge_team_whose_items_are_approved_does_not_hold() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state.insert_team(team_with_approved_item(MergeMode::NoMerge)).unwrap();
+        go(&mut state, &task(22), &[TaskStatus::Running, TaskStatus::Waiting]);
+
+        assert!(!holds_unfinished_crew_task_in_other_team(
+            &state,
+            "codex-2",
+            &team_id(0)
+        ));
+    }
+
+    #[test]
+    fn waiting_task_in_a_merging_team_whose_items_are_approved_holds() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state
+            .insert_team(team_with_approved_item(MergeMode::Autopilot))
+            .unwrap();
         go(&mut state, &task(22), &[TaskStatus::Running, TaskStatus::Waiting]);
 
         assert!(holds_unfinished_crew_task_in_other_team(&state, "codex-2", &team_id(0)));
