@@ -5,7 +5,7 @@ use agent_core::decide::foreign_commits::BranchCommit;
 use agent_core::repo_path::RepoPath;
 use agent_core::state::CommitId;
 
-use super::{Git, GitError, GitOperation, Reach, Revision, arg, failed, whole};
+use super::{ExitReport, Git, GitError, GitOperation, Reach, Revision, arg, failed, whole};
 
 /// A commit of a branch with the first line of its message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,13 +139,54 @@ impl Git {
     /// revision names no commit; [`GitError::Run`], [`GitError::Unexpected`], [`GitError::OutputTooLong`],
     /// [`GitError::NotUtf8`] and [`GitError::NotARepoPath`].
     pub async fn merge_resolved_paths(&self, merge: &BranchCommit) -> Result<Vec<RepoPath>, GitError> {
-        let _ = merge;
-        Ok(vec![RepoPath::try_from("stub".to_owned()).map_err(|source| {
-            GitError::NotARepoPath {
-                operation: GitOperation::MergeTree,
-                source,
-            }
-        })?])
+        let [first, second] = merge.parents.as_slice() else {
+            return Ok(Vec::new());
+        };
+        let operation = GitOperation::MergeTree;
+        let captured = self
+            .run(
+                operation,
+                Reach::Local,
+                &[
+                    arg("merge-tree"),
+                    arg("--write-tree"),
+                    arg(first.as_str()),
+                    arg(second.as_str()),
+                ],
+            )
+            .await?;
+        // Git answers 1 when the parents conflict; the tree it wrote then holds the conflict markers, which is what
+        // a hand resolution differs from.
+        match captured.exit {
+            ExitReport::Exited { code: 0 | 1 } => {}
+            ExitReport::Exited { .. } | ExitReport::Signaled { .. } => return Err(failed(operation, &captured)),
+        }
+        let printed = utf8(operation, whole(operation, &captured.stdout, self.limits)?)?;
+        let Some(made) = printed.lines().next() else {
+            return Err(GitError::Unexpected {
+                operation,
+                output: printed,
+            });
+        };
+        let held = format!("{}^{{tree}}", merge.commit);
+        let operation = GitOperation::DiffTree;
+        let differing = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[
+                    arg("diff-tree"),
+                    arg("-r"),
+                    arg("-z"),
+                    arg("--no-renames"),
+                    arg("--name-only"),
+                    arg(made.trim()),
+                    arg(&held),
+                    arg("--"),
+                ],
+            )
+            .await?;
+        paths(operation, whole(operation, &differing.stdout, self.limits)?)
     }
 
     /// The paths `commit` changes against its first parent.
