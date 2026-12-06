@@ -612,7 +612,7 @@ Brief.
     use crate::state::{Crew, MergeMode, Participant, State, TaskListText, Team as StateTeam, TeamMembers};
     use crate::status::TaskStatus;
 
-    /// A team with the given coordinator and member, at team_id(1), with one working activity.
+    /// A team with the given coordinator and member, at `team_id(1)`, with one working activity.
     fn team_with(coordinator: Participant, member_agent: Participant) -> StateTeam {
         let crew = Crew::team(TeamMembers {
             coordinator: member(11, coordinator),
