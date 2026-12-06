@@ -1,4 +1,4 @@
-//! The lead's instructions after a merge conflict in a repository whose versions and WhatsNew file the harness writes,
+//! The lead's instructions after a merge conflict in a repository whose versions and `WhatsNew` file the harness writes,
 //! rendered with the values of a real round and compared with the text the lead is given.
 
 #[cfg(test)]

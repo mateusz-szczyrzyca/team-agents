@@ -51,7 +51,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "abc"
 "#;
 
-/// The head of a WhatsNew file.
+/// The head of a `WhatsNew` file.
 const WHATSNEW: &str =
     "# What is new\n\nIntro.\n\n## agent 0.224.0 — 01.12.2026 — PR #1\n\n### Bug fixes\n- [agent] Old.\n";
 
