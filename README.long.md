@@ -375,6 +375,9 @@ agent delegates a step). The next section describes what the daemon does, by top
 for each such agent: `  codex-1 is also in the open team team-20261119-165451-kfek (task task-20261119-165451-uv0g): its
 messages there do not reach this team`.
 
+After the tasks, `agent run` prints a line for each round the team starts with; a round an agent opens after the team
+started is not listed.
+
 `agent run` fetches the configured base branch from `origin` before creating a team, task directory or
 worktree. If the local base has unpublished commits, it refuses with their count and the first commit's short ID
 and subject. Push those commits, or review and manually run `git reset --hard origin/<base>` before trying again
@@ -1614,6 +1617,12 @@ is closed with how long it took (`took 3h 01m`). A round that goes on also says 
 The draft is told from the history (`history.db`), the rest from the daemon. When the history cannot be read — it is
 turned off, or its file is missing — such a round says `only local or PR draft`, and a last line says why.
 
+An open round's line names what it waits for only while the team listing agrees on the round's tasks: the daemon's round
+reply carries the status of each task of the round when it was made, and a round whose task the listing shows as still
+running keeps no wait line, so a round is not told to wait at its provider while its task still runs. The statuses are
+absent from an older daemon's reply, which keeps the previous behaviour; an older client refuses the field, which matters
+only across an upgrade, since the CLI and the daemon are the same binary.
+
 ### Questions
 
 A run that ends with questions leaves `questions-<n>.md` in the task's directory and a notification file; with
@@ -1636,7 +1645,16 @@ Only the human answers any question the harness asks (checks before a review, pl
 it after the harness asked, the answers are not taken: the task stays on the same questions, the file is put back as the
 harness asked it (from `questions-<n>.asked.md` in the task's directory; a non-checks question asked by an earlier version has no copy and is adopted as before, while an earlier-version checks file is left as it is and the notification says so), `questions_self_answered` is logged as a warning with the `run`, the `at` and
 the `evidence`, and you are told which run wrote them. Answer in the file again or with `agent answer`, which is never
-checked. Reading the file counts as touching it, since the daemon cannot tell a read from a write in a command; a history that
+checked. A one-line shell command that only reads the file does not count: one whose commands naming the file are
+`grep`, `head`, `tail`, `wc`, `rg` without `--pre`, or `sed -n` with scripts that only print lines by number or pattern
+(`sed -n '1,20p'`, `sed -n '/Verdict/p'`), called by their bare names and each piped only into such readers. Every other
+command naming the file counts as writing it, `cat` included, and so does a reader on a line with a newline, `>`, `tee`,
+`$(`, `<(`, a backquote, an unquoted `(` or `)`, a `$` or `{` expansion anywhere on the line (`${PATH:=...}` assigns), any other command on the line than
+`grep`, `rg`, `head`, `tail`, `wc`, `sed`, `cat`, `cut`, `date`, `diff`, `git`, `ls`, `nl`, `sort`, `tr`, `uniq`, `echo`,
+`pwd`, `test`, `[`, `true`, `false` and `:` (so a variable assignment, `export`, `printf -v`, `read`, `cd`, `for` and every
+other builtin or keyword that could change what the reader runs count), a `test` or `[` with `-v` (bash's
+`test -v a[PATH=1]` sets `PATH`), a `sed` script with any other command (such as `w` or `s`) or a `sed` option other than `-n`, `-E`, `-r`, `-s`,
+`-u`, `-z` and `-e`: the daemon cannot always tell a read from a write, and a wrong refusal only asks you again. A history that
 cannot be read refuses the save the same way, without a notification. The harness keeps the time of the ask in
 `questions-<n>.checked-since`, and `questions-<n>.run-judged` once the run that put the questions has been looked at, so
 that a daemon that went down in between still judges a save from the ask.
@@ -1661,7 +1679,10 @@ request, `[review] min_first_full_reviews` investigators from outside the team r
 the passing gated commit directly to the pull request branch without switching worktree branches; agents do not switch
 branches in their worktree. All their approvals merge it and start the next item. A pull request merged on GitHub by
 a human while in review or during a fix pass also completes its items, closes their rounds as merged, and announces
-the merge. A pull request closed on GitHub without being merged is left in its phase. Before publishing a fix,
+the merge. Other in-progress items of the same team also close with that pull request when their exact branch
+commits are now ancestors of the base through a merge. Their rounds close as merged without another round or pull
+request. An untouched branch at a fork point on the base's first-parent history stays in progress. A pull request
+closed on GitHub without being merged is left in its phase. Before publishing a fix,
 the daemon checks GitHub again: a merged or closed pull request receives no push, description update or fix-update
 comment. It logs `publish_skipped` with `reason = "pull_request_not_open"`; a merged pull request is checked for
 completion on the next look. History schema 39 admits this event while preserving existing logs, links, search
@@ -1707,6 +1728,9 @@ the part of its model before the first `/`, for the other CLIs the CLI itself) t
 none is free the review waits for the first that is free or for the refused reviewer's return, and you are told once,
 with the provider and the time; a restart of the daemon does not tell it again. You are also told once when a refused
 reviewer is replaced. A reviewer that is quiet for another reason is replaced after `replace_after_minutes` as before.
+A queued or paused reviewer whose account is held beyond `[replacement] limit_wait_minutes` from now is also
+replaced at once by an investigator of another provider, even when its quota refusal named no reset. The
+replaced reviewer is stopped: it does not start when the hold ends.
 
 A merge GitHub refuses because the pull request conflicts with its base does not reach you at once: the lead of the round
 is sent to merge the base into its branch (at most `[merge] conflict_passes` times per round, default 3). Its change is
@@ -1747,12 +1771,14 @@ The count survives a restart of the daemon.
 A member that sleeps while the team does not (two members that wait for each other, or one that waits for a teammate who
 failed, while the lead or a third member works) is found too. A member is stuck when its last run ended with
 `STATUS: SLEEPING`, it is the assignee of an item in progress or being fixed, it has no open investigation and no open
-delegation, and `[watchdog] asleep_minutes` passed since its run ended. An item the member already reported done
+delegation, and `[watchdog] asleep_minutes` passed since its run ended. A member whose plan has at least one step
+and every step marked `[x]` is not stuck. An item the member already reported done
 (`STATUS: DONE` in a run for that item) does not count while it waits for the lead to take it, also when the member was
 woken after that and slept again; a fix pass or a `RETURNED:` of the lead after that run makes it count again. The daemon then tells it, on the bus, how long it
 slept and how every task of the crew stands, so that it stops waiting for someone who is out or asleep. If it sleeps
-again for another `asleep_minutes`, its lead is told, and after one more you are told once, with the tasks and the
-command to answer. When every task of the team sleeps, the watch above acts instead, so nobody is told twice. The steps
+again for another `asleep_minutes`, its lead is told, and after one more you are told once per member task and item,
+with the tasks and the command to answer. Further SLEEPING runs on that item do not repeat the notice. When every task
+of the team sleeps, the watch above acts instead, so nobody is told twice. The steps
 are counted for each member task in `state.json` and survive a restart of the daemon; the count starts again when the
 member's run ends with anything but `STATUS: SLEEPING` or its item leaves "in progress" and "fixing". Each step is
 logged as a `checks_decided` record with `outcome = "member_stuck"` and the `step` (`wake_member`, `tell_lead`,
@@ -1818,7 +1844,9 @@ For new pull requests, the lead's fix message answers every open blocking findin
 `FINDING 3: FIXED`, or, once for a MAJOR, `FINDING 3: EXPLAINED — why the deviation is right`.
 FIXED accepts the same optional reason separators as RESOLVED. Lines for open MINOR findings are optional;
 FIXED is recorded, and other answers for MINOR findings are ignored. Unknown finding numbers are refused.
-A correction quotes the refused line, identifies its number and mistake, and lists the allowed forms for open blockers.
+A correction quotes the refused line, identifies its number and mistake, and lists the allowed forms for open blockers
+that the lead may answer. Findings awaiting an explanation verdict or a second opinion are omitted until that decision
+arrives.
 A confirmed BLOCKER requires a code fix. Missing or forbidden answers receive at most two corrections without consuming
 another fix pass; after that a “lead’s fix response was refused” notice gives the reason, bounce count and recovery
 commands, and verification stays held. A reviewer’s report with a verdict but an invalid finding answer receives a
@@ -1958,8 +1986,9 @@ for is a task you stopped with `agent stop`, the line says what you owe, `waits 
 task-20261125-161204-67e1 (stopped at 17:12)` (with the date when the stop is more than a day away): `agent resume <task>`,
 not an answer. A task you paused with `agent pause` (the task itself or its team) is told the same way, `waits for you to
 unpause task-20261125-161204-67e1 (paused at 13:22)`: `agent unpause <task>`; the daemon reads your pauses back from the
-history when it starts, so the line stays the same after a restart. A task that failed, a task the harness paused, or a
-question that is open, is still the human's as before.
+history when it starts, so the line stays the same after a restart. Your pause also keeps the task paused when its
+last run hit a provider limit: a recovered reset timer does not unpause it. A task that failed, a task the harness
+paused, or a question that is open, is still the human's as before.
 
 When another pull request of the same team already contains an item's deliverable (code, documents, images or
 anything else), the coordinator can report it instead of creating an empty pull request. It writes the standalone
@@ -2092,6 +2121,11 @@ version is raised from the one at the merge base, or from the one at the tip of 
 since: a branch behind a `main` that is already at `0.6.0` raises to `0.7.0`, never to a version `main` has. The
 round goes back to the team with the directory, the version it is raised from and the version expected, like any other issue
 the team can fix. The key is empty by default and the rule is then off.
+
+The version raise this rule asks for is not a change of a protected file: when `protected_paths` covers a versioned crate's
+`Cargo.toml` and the round's diff of that file changes exactly one line (one removed, one added) while the crate's version
+differs between the base and the tip, you are not asked about it, and a raise made after you allowed the file does not take
+your allowance back. A manifest diff that changes any other line as well (a dependency, a feature) is asked as before.
 
 A round that changes code without adding tests, or adds a skipped test, a lint suppression or code that asks whether it
 runs under test goes back to the team with the reasons, `[review] check_passes` times (2), and then you are asked. If a check also finds changes that only you may allow, you are asked about those

@@ -161,3 +161,169 @@ async fn a_round_behind_a_main_that_raised_the_version_is_told_the_version_after
     assert!(back.contains("`crates/a`"), "{back}");
     assert!(back.contains("0.7.0"), "{back}");
 }
+
+/// Marks `Cargo.toml` as a protected path in `rig`'s `[repos.example.checks]` table.
+fn protect_manifests(rig: &Rig) {
+    let text = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(
+        rig.home.config_file(),
+        format!("{text}protected_paths = [\"Cargo.toml\"]\n"),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_version_only_raise_of_a_protected_manifest_reaches_review_without_asking_the_human() {
+    let mut rig = versioned_rig("script:raise-only-version,questions").await;
+    protect_manifests(&rig);
+    script(
+        &rig,
+        "raise-only-version",
+        "mkdir -p crates/a/src crates/a/tests\necho 'fn a() {}' > crates/a/src/lib.txt\necho case > crates/a/tests/t.txt\n\
+         sed -i 's/0.5.3/0.6.0/' crates/a/Cargo.toml\ngit add crates/a\ncommit -m 'Add code, its test and raise the version'\n",
+    );
+    rig.start().await;
+
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.wait_for("review asked or human questioned", || {
+        let state = rig.state();
+        let in_review = state
+            .team(&team)
+            .and_then(|found| found.item("1.1".parse().unwrap()))
+            .is_some_and(|item| matches!(item.phase(), agent_core::state::ItemPhase::InReview { reviews, .. } if reviews.len() == 2));
+        let asked = state
+            .team(&team)
+            .and_then(|found| found.find(&tasks[0]))
+            .is_some_and(|(_, member)| member.status() == agent_core::status::TaskStatus::Questions);
+        in_review || asked
+    })
+    .await;
+    let state = rig.state();
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        state.team(&team).unwrap().find(&tasks[0]).unwrap().1.questions(),
+        [],
+        "a version-only raise in a versioned crate's Cargo.toml must not ask the human"
+    );
+    assert!(matches!(
+        state.team(&team).unwrap().item("1.1".parse().unwrap()).unwrap().phase(),
+        agent_core::state::ItemPhase::InReview { reviews, .. } if reviews.len() == 2
+    ));
+}
+
+#[tokio::test]
+async fn a_raise_with_a_dependency_line_in_a_protected_manifest_asks_the_human() {
+    let mut rig = versioned_rig("script:raise-and-dep,questions").await;
+    protect_manifests(&rig);
+    script(
+        &rig,
+        "raise-and-dep",
+        "mkdir -p crates/a/src crates/a/tests\necho 'fn a() {}' > crates/a/src/lib.txt\necho case > crates/a/tests/t.txt\n\
+         sed -i 's/0.5.3/0.6.0/' crates/a/Cargo.toml\nprintf '[dependencies]\\nfoo = \"1\"\\n' >> crates/a/Cargo.toml\n\
+         git add crates/a\ncommit -m 'Add code, dependency and raise the version'\n",
+    );
+    rig.start().await;
+
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], agent_core::status::TaskStatus::Questions)
+        .await;
+    let state = rig.state();
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        state.team(&team).unwrap().find(&tasks[0]).unwrap().1.questions().len(),
+        1
+    );
+    assert_eq!(rig.github.calls("POST", "/graphql").len(), 0);
+}
+
+#[tokio::test]
+async fn a_version_only_raise_after_an_earlier_allowance_is_not_asked_again() {
+    use std::num::NonZeroU32;
+
+    use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Client, Command, Reply};
+    use agent_core::questions::{QuestionsFile, Verdict};
+
+    let mut rig = versioned_rig("script:add-dep,questions,script:raise-again,questions").await;
+    protect_manifests(&rig);
+    script(
+        &rig,
+        "add-dep",
+        "mkdir -p crates/a/src crates/a/tests\necho 'fn a() {}' > crates/a/src/lib.txt\necho case > crates/a/tests/t.txt\n\
+         sed -i 's/0.5.3/0.6.0/' crates/a/Cargo.toml\nprintf '[dependencies]\\nfoo = \"1\"\\n' >> crates/a/Cargo.toml\n\
+         git add crates/a\ncommit -m 'Add code, dependency and raise the version'\n",
+    );
+    script(
+        &rig,
+        "raise-again",
+        "sed -i 's/0.6.0/0.7.0/' crates/a/Cargo.toml\ngit add crates/a/Cargo.toml\ncommit -m 'Raise version above main'\n",
+    );
+    rig.start().await;
+
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], agent_core::status::TaskStatus::Questions)
+        .await;
+
+    // Move main to 0.6.0 so the lead's next raise to 0.7.0 satisfies the version rule.
+    let manifest = rig.repo.join("crates/a/Cargo.toml");
+    let main_manifest = std::fs::read_to_string(&manifest).unwrap().replace("0.5.3", "0.6.0");
+    std::fs::write(&manifest, main_manifest).unwrap();
+    git(&rig.repo, &["add", "crates/a/Cargo.toml"]);
+    git(&rig.repo, &["commit", "-q", "-m", "Main raises to 0.6.0"]);
+    git(&rig.repo, &["push", "-q", "origin", "main"]);
+
+    let q_path = rig.home.questions_file(&tasks[0], NonZeroU32::MIN);
+    let q_file = QuestionsFile::parse(&std::fs::read_to_string(q_path).unwrap()).unwrap();
+    let answers = AnswerList::try_from(
+        q_file
+            .entries()
+            .iter()
+            .map(|entry| AnswerInput {
+                question: entry.number(),
+                verdict: Verdict::from_text("allow").unwrap().unwrap(),
+            })
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let reply = crate::client::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Answer(AnswerRequest {
+                task: tasks[0].clone(),
+                number: NonZeroU32::MIN,
+                answers,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+
+    rig.wait_for("review asked or asked a second time", || {
+        let state = rig.state();
+        let in_review = state
+            .team(&team)
+            .and_then(|found| found.item("1.1".parse().unwrap()))
+            .is_some_and(|item| matches!(item.phase(), agent_core::state::ItemPhase::InReview { reviews, .. } if reviews.len() == 2));
+        let asked_again = state
+            .team(&team)
+            .and_then(|found| found.find(&tasks[0]))
+            .is_some_and(|(_, member)| member.questions().len() >= 2);
+        in_review || asked_again
+    })
+    .await;
+    let state = rig.state();
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        state.team(&team).unwrap().find(&tasks[0]).unwrap().1.questions().len(),
+        1,
+        "a version-only raise after an earlier allowance must not revoke it or ask again"
+    );
+    assert!(matches!(
+        state.team(&team).unwrap().item("1.1".parse().unwrap()).unwrap().phase(),
+        agent_core::state::ItemPhase::InReview { reviews, .. } if reviews.len() == 2
+    ));
+}

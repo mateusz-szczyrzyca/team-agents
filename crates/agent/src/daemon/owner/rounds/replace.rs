@@ -2,7 +2,9 @@
 
 use agent_core::decide::limit::{Decision, decide};
 use agent_core::decide::pool::provider_of;
-use agent_core::decide::reviewer::{Awaited, Provided, on_provider, quiet_since, replace_after_refusal};
+use agent_core::decide::reviewer::{
+    Awaited, Provided, on_provider, quiet_since, replace_after_refusal, replace_for_account_hold,
+};
 use agent_core::history::HistoryEvent;
 use agent_core::ids::{InvestigatorName, ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
@@ -33,11 +35,11 @@ pub(super) struct Gone {
     reviewer: InvestigatorName,
     /// Its task.
     pub(super) task: TaskId,
-    /// What its task is: failed, stopped or paused.
+    /// What its task is: failed, stopped or paused, or queued or paused behind its account's hold.
     status: TaskStatus,
     /// The reviewers of the review pass, the one that is gone included: none of them takes the review.
     pass: Vec<InvestigatorName>,
-    /// Set when the refusal rule changed the reviewer's agent: the provider that refused it, whose investigators meet the
+    /// Set when the refusal rule or a long account hold changes the reviewer: the provider whose investigators meet the
     /// same refusal and so do not take the review, and when the reviewer is back. `None` for a reviewer that failed, was
     /// stopped or was quiet for another reason, which any free investigator may replace.
     refused: Option<Refused>,
@@ -151,10 +153,19 @@ impl Owner {
                     patience,
                 };
                 let refusal = self.refusal_of(member);
-                if replace_after_refusal(&awaited, refusal) {
-                    let refused = (refusal == Some(Decision::ChangeAgent))
+                let hold_until = self
+                    .account_named(member.agent().name())
+                    .and_then(|account| self.parts.state.account_hold_until(&account));
+                let wait_limit =
+                    time::Duration::minutes(i64::from(self.parts.settings.config.replacement().limit_wait_minutes()));
+                let held = replace_for_account_hold(&awaited, hold_until, now, wait_limit);
+                if held || replace_after_refusal(&awaited, refusal) {
+                    let mut refused = (held || refusal == Some(Decision::ChangeAgent))
                         .then(|| self.refused_by(member))
                         .flatten();
+                    if held && let Some(refused) = &mut refused {
+                        refused.until = hold_until;
+                    }
                     found.push(Gone {
                         pr: pr.clone(),
                         items: vec![progress.id()],
@@ -375,8 +386,10 @@ impl Owner {
             let mut item = team.item_mut(*id).ok_or(PublishError::Lost)?;
             item.replace_review(&gone.task, review.clone())?;
         }
+        // A paused or queued reviewer would start once its pause or its account's hold ends, for a review that is not
+        // its any more: it is stopped and its account let go.
         if let Some((_, mut gone_member)) = next.find_task_mut(&gone.task)
-            && gone_member.status() == TaskStatus::Paused
+            && matches!(gone_member.status(), TaskStatus::Paused | TaskStatus::Queued)
         {
             gone_member.transition(TaskStatus::Stopped).map_err(|source| {
                 PublishError::Owner(Box::new(OwnerError::Status {

@@ -613,3 +613,86 @@ fn findings_of_today_with_a_fixed_answer_load_unchanged() {
         std::collections::BTreeSet::default()
     );
 }
+
+#[test]
+fn awaits_lead_answer_matches_answerable_finding_states() {
+    use crate::review_response::opinion::Permission;
+    use crate::state::ExplanationStatus;
+    let number = NonZeroU32::MIN;
+    let open = major_ledger();
+    let mut pending = open.clone();
+    pending
+        .answer_opinions(
+            "FINDING 1: EXPLAINED — covered by the contract",
+            number,
+            &request().head,
+            Permission::Enabled,
+        )
+        .unwrap();
+    let mut rejected = pending.clone();
+    rejected
+        .disputes_mut()
+        .unwrap()
+        .explanations
+        .get_mut(&number)
+        .unwrap()
+        .status = ExplanationStatus::Rejected;
+    let mut accepted = pending.clone();
+    accepted
+        .disputes_mut()
+        .unwrap()
+        .explanations
+        .get_mut(&number)
+        .unwrap()
+        .status = ExplanationStatus::Accepted;
+    let mut waiting = ledger(Severity::Blocker);
+    waiting.request_opinion(number, request()).unwrap();
+    let mut assigned = waiting.clone();
+    let task: TaskId = "task-20261111-193007-k3x9".parse().unwrap();
+    assigned
+        .assign_opinion(number, "inv-opus".parse().unwrap(), task.clone())
+        .unwrap();
+    let mut confirmed = assigned.clone();
+    confirmed
+        .record_opinion(
+            number,
+            &task,
+            OpinionReport {
+                outcome: Outcome::Confirmed,
+                evidence: "the branch remains reachable".to_owned().try_into().unwrap(),
+            },
+        )
+        .unwrap();
+    let mut not_confirmed = assigned.clone();
+    not_confirmed
+        .record_opinion(
+            number,
+            &task,
+            OpinionReport {
+                outcome: Outcome::NotConfirmed,
+                evidence: "the branch is unreachable".to_owned().try_into().unwrap(),
+            },
+        )
+        .unwrap();
+    let mut resolved = open.clone();
+    resolved.entries[0].status = FindingStatus::Resolved;
+
+    for (condition, findings, expected) in [
+        ("open major", open, true),
+        ("pending explanation", pending, false),
+        ("rejected explanation", rejected, true),
+        ("accepted explanation", accepted, true),
+        ("waiting opinion", waiting, false),
+        ("assigned opinion", assigned, false),
+        ("confirmed opinion", confirmed, true),
+        ("not confirmed", not_confirmed, false),
+        ("resolved", resolved, false),
+        ("minor", ledger(Severity::Minor), true),
+    ] {
+        assert_eq!(findings.awaits_lead_answer(number), expected, "{condition}");
+        assert!(
+            !findings.awaits_lead_answer(NonZeroU32::new(2).unwrap()),
+            "unknown: {condition}"
+        );
+    }
+}

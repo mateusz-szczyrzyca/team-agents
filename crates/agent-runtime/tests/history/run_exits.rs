@@ -4,6 +4,7 @@
 use agent_core::history::{EventRecord, HistoryEvent, Record};
 use agent_core::ids::RunId;
 use agent_core::state::RoundEnd;
+use agent_runtime::history::schema::MIGRATIONS;
 use agent_runtime::history::{HistoryDb, ReadError, Reader, Retention, RunExitRecord, Store, ValueProblem};
 use agent_runtime::process::ExitReport;
 use std::str::FromStr;
@@ -152,7 +153,7 @@ fn a_history_before_version_42_has_no_exits_and_opens() {
     let rows: i64 = raw
         .query_row("SELECT COUNT(*) FROM run_exits", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((version, rows), (55, 0));
+    assert_eq!((version, rows), (MIGRATIONS.last().unwrap().version, 0));
     assert!(exit_of(&path, &run).is_none());
 }
 

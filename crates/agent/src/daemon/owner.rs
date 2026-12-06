@@ -3615,6 +3615,10 @@ impl Owner {
         }
         let waiting: Vec<TaskId> = self.wakes.keys().cloned().collect();
         for task in waiting {
+            if self.human_pauses.contains_key(&task) {
+                self.wakes.remove(&task);
+                continue;
+            }
             let Some(found) = self.parts.state.find_task(&task) else {
                 self.wakes.remove(&task);
                 continue;
@@ -3905,6 +3909,14 @@ impl Owner {
                     .line_of(team.id(), round, Zone::Utc)
                     .map(|line| format!("GitHub: {line}"))
                     .or_else(|| self.wait_line(team, found));
+                // The status of each task of the round, so a client can drop the wait line when the listing it also
+                // asks disagrees: the two replies are made at different moments.
+                let statuses = team
+                    .members_in(round)
+                    .into_iter()
+                    .map(|(_role, member)| (member.task().clone(), member.status()))
+                    .collect();
+                let detail = detail.with_statuses(statuses);
                 Ok(Reply::Round {
                     round: Box::new(detail),
                 })

@@ -1,6 +1,7 @@
 //! A history written before plans were kept (schema twelve, `fixtures/history-before-plans.sql`, the pinned schema of
 //! that version) is migrated to the plans' version: its records stay, it has no plan, and it keeps plans from then on.
 
+use agent_runtime::history::schema::MIGRATIONS;
 use agent_runtime::history::{HistoryDb, PlanRead, PlanRecord, Reader, Store};
 
 use super::support::{at, complete, roomy};
@@ -32,7 +33,7 @@ fn a_history_written_before_plans_keeps_its_records_and_keeps_plans_after_its_mi
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 55);
+    assert_eq!(version, MIGRATIONS.last().unwrap().version);
     let reader = Reader::open(&path).unwrap();
     assert_eq!(reader.round_records(round).unwrap(), before);
     assert_eq!(reader.plan_versions(&task).unwrap(), Vec::new());

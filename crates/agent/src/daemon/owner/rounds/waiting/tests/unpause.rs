@@ -277,3 +277,80 @@ async fn a_pause_the_human_lifted_is_not_taken_for_theirs_after_a_restart() {
     let (waiting, _) = wait_of(&owner, &team, &round);
     assert_eq!(waiting, Some(Waiting::For(Obligation::Human)));
 }
+
+/// An open round whose member exhausted its quota, with a reset at second 100.
+fn quota_paused_round() -> State {
+    let (mut state, team, round) = open_round();
+    {
+        let mut found = state.team_mut(&team).unwrap();
+        found
+            .begin_run(
+                &task(1),
+                NewRun {
+                    id: run(11),
+                    at: at(40),
+                    session: None,
+                    rounds: vec![round],
+                },
+            )
+            .unwrap();
+        let (_, mut member) = found.find_mut(&task(1)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member
+            .end_run(
+                at(50),
+                RunEnd::QuotaExhausted {
+                    resets_at: Some(at(100)),
+                },
+            )
+            .unwrap();
+        member.transition(TaskStatus::Paused).unwrap();
+    }
+    state
+}
+
+#[tokio::test]
+async fn a_recovered_quota_wake_does_not_lift_a_human_pause() {
+    let state = quota_paused_round();
+    let daemon = Daemon::new(&state, None);
+    daemon.clock.advance(time::Duration::seconds(60));
+    let started = history_of(&daemon);
+    {
+        let (owner, _sinks) = daemon.bare_owner().await;
+        let mut owner = owner.with_history(started.history.clone());
+        control(&mut owner, Steer::Unpause, 1).await;
+        control(&mut owner, Steer::Pause, 1).await;
+    }
+    started.writer.close().unwrap();
+    daemon.clock.advance(time::Duration::seconds(600));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.recover().await.unwrap();
+    assert_eq!(owner.human_pauses.get(&task(1)), Some(&Some(at(60))));
+    assert!(owner.wakes.contains_key(&task(1)));
+    let runs = owner.parts.state.find_task(&task(1)).unwrap().member.runs().to_vec();
+
+    owner.wake_due().await.unwrap();
+
+    assert_eq!(owner.status_of(&task(1)).unwrap(), TaskStatus::Paused);
+    assert_eq!(owner.parts.state.find_task(&task(1)).unwrap().member.runs(), runs);
+    assert_eq!(owner.wakes.get(&task(1)), None);
+    assert_eq!(owner.human_pauses.get(&task(1)), Some(&Some(at(60))));
+}
+
+#[tokio::test]
+async fn a_recovered_quota_wake_queues_a_task_without_a_human_pause() {
+    let state = quota_paused_round();
+    let daemon = Daemon::new(&state, None);
+    daemon.clock.advance(time::Duration::seconds(660));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.recover().await.unwrap();
+    assert_eq!(owner.human_pauses.get(&task(1)), None);
+    assert!(owner.wakes.contains_key(&task(1)));
+    let runs = owner.parts.state.find_task(&task(1)).unwrap().member.runs().to_vec();
+
+    owner.wake_due().await.unwrap();
+
+    assert_eq!(owner.status_of(&task(1)).unwrap(), TaskStatus::Queued);
+    assert_eq!(owner.parts.state.find_task(&task(1)).unwrap().member.runs(), runs);
+    assert_eq!(owner.wakes.get(&task(1)), None);
+}

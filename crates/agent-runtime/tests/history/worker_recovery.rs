@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use agent_core::history::Cut;
 use agent_core::log::{LogEvent, LogLevel, LogRecord};
+use agent_runtime::history::schema::MIGRATIONS;
 use agent_runtime::history::{HistoryDb, Reader, Store};
 
 use super::support::{at, roomy};
@@ -80,7 +81,7 @@ fn a_history_of_version_26_keeps_its_commit_cut_and_accepts_worker_recovery_even
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 55);
+    assert_eq!(version, MIGRATIONS.last().unwrap().version);
     db.write_logs(&[
         entry(LogEvent::WorkerRequestReturned, 2),
         entry(LogEvent::WorkerRequestRequeued, 3),

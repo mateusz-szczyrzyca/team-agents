@@ -553,7 +553,7 @@ to use the nonblocking queue.
 
 The human authorized a bounded capture exception for item `8.4`: before launching a CLI and after it exits, the engine
 awaits a best-effort Git snapshot so a subsequent run cannot overwrite uncommitted changes before attribution. Each
-boundary has one absolute `2`-second budget shared by all Git commands, including scratch-index commands and executable
+boundary has one absolute `15`-second budget shared by all Git commands, including scratch-index commands and executable
 startup retries. On timeout the process group is killed; reaping the leader has a separate `1`-second bound. A timeout
 counts an incomplete launch or missing changes record and the run continues. Successful captures retain exact attribution.
 These are cooperative runtime deadlines, not hard real-time guarantees for kernel scheduling or filesystem operations.

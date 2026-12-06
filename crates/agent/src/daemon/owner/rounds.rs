@@ -271,8 +271,8 @@ pub(super) enum Announcement {
     MemberStuck {
         /// The member's task.
         task: TaskId,
-        /// When its last run ended: a member that worked since and sleeps again is told again.
-        since: Timestamp,
+        /// The unfinished item for which the human was told.
+        item: String,
     },
     /// A team's item is blocked behind a failed member while its lead is done.
     ItemBlocked {
@@ -903,6 +903,9 @@ mod continuation_rounds_tests;
 #[cfg(test)]
 #[path = "rounds/tests/fake_github.rs"]
 mod fake_github;
+#[cfg(test)]
+#[path = "rounds/tests/fake_github_armed.rs"]
+mod fake_github_armed;
 #[cfg(test)]
 #[path = "rounds/tests/git_memo_facts.rs"]
 mod git_memo_facts_tests;

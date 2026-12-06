@@ -347,6 +347,73 @@ async fn a_done_members_equivalent_work_in_base_closes_with_the_teams_merged_pr(
         && row.fields().get("pr") == Some(&serde_json::json!(1))));
 }
 
+/// Publishes only item 1.1, optionally merging the working member's exact branch commits first.
+async fn same_commits_in_merged_pr(carry: bool) -> (Rig, TeamId, Vec<TaskId>) {
+    let (mut rig, team, tasks) = team("clean-sleep,clean-held-done:Member,sleep").await;
+    let lead = rig.worktree(&tasks[0]);
+    let member = rig.worktree(&tasks[1]);
+    commit(&lead, "lead-work.txt");
+    if carry {
+        let tip = commit(&member, "member-work.txt");
+        git(&lead, &["merge", "--no-ff", "-m", "Merge member work", &tip]);
+    }
+    looks(&rig).await;
+    read_lead_messages(&rig, &tasks[0]).await;
+    std::fs::write(lead.join(".fake-release-2"), "").unwrap();
+    rig.item_where("1.1", "the lead's first pull request", |phase| {
+        matches!(phase, ItemPhase::InReview { .. })
+    })
+    .await;
+    let state = rig.state();
+    let phase = state.team(&team).unwrap().item("2.1".parse().unwrap()).unwrap().phase();
+    assert!(matches!(phase, ItemPhase::InProgress { .. }), "{phase:?}");
+    rig.github.merged_by_a_human(1);
+    rig.item_where("1.1", "the lead's merge", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    // Shutdown waits for the current owner turn, including post-merge fetching and carried-item completion.
+    rig.stop().await.unwrap();
+    (rig, team, tasks)
+}
+
+#[tokio::test]
+async fn same_commits_carried_by_a_merged_pr_close_the_other_item_without_another_round() {
+    let (rig, team, tasks) = same_commits_in_merged_pr(true).await;
+    let state = rig.state();
+    let found = state.team(&team).unwrap();
+    let item = found.item("2.1".parse().unwrap()).unwrap();
+    assert!(
+        matches!(item.phase(), ItemPhase::Done { completion: Completion::Merged { pr, .. } } if pr.number.get().get() == 1),
+        "{:?}",
+        item.phase()
+    );
+    let rounds: Vec<_> = found
+        .rounds()
+        .iter()
+        .filter(|round| round.item() == Some(item.id()))
+        .collect();
+    assert_eq!(rounds.len(), 1);
+    assert_eq!(rounds[0].ended(), Some(RoundEnd::Merged));
+    assert_eq!(rounds[0].delivered_by().unwrap().number.get().get(), 1);
+    assert_eq!(rig.github.pulls().len(), 1);
+    assert_eq!(state.escalations().sent_back(&tasks[0]), 0);
+}
+
+#[tokio::test]
+async fn same_commits_at_an_untouched_fork_point_leave_the_other_item_in_progress() {
+    let (rig, team, tasks) = same_commits_in_merged_pr(false).await;
+    let state = rig.state();
+    let found = state.team(&team).unwrap();
+    let item = found.item("2.1".parse().unwrap()).unwrap();
+    assert!(matches!(item.phase(), ItemPhase::InProgress { .. }));
+    let round = found.round_of(item.id()).unwrap();
+    assert!(round.is_open());
+    assert_eq!(round.delivered_by(), None);
+    assert_eq!(rig.github.pulls().len(), 1);
+    assert_eq!(state.escalations().sent_back(&tasks[0]), 0);
+}
+
 #[tokio::test]
 async fn a_sleeping_members_equivalent_work_in_base_stays_open_without_send_backs() {
     let (mut rig, team, tasks) = in_base(false, false).await;

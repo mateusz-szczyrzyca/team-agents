@@ -253,18 +253,21 @@ fn migrations_that_do_not_count_from_one_are_refused() {
 fn a_database_of_a_newer_version_is_refused_and_left_byte_for_byte_as_it_was() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("newer.db");
+    let latest = MIGRATIONS.last().unwrap().version;
     {
         let raw = Connection::open(&path).unwrap();
-        raw.execute_batch("create table from_the_future (x TEXT); PRAGMA user_version = 56;")
-            .unwrap();
+        raw.execute_batch(&format!(
+            "create table from_the_future (x TEXT); PRAGMA user_version = {};",
+            latest + 1
+        ))
+        .unwrap();
     }
     let before = std::fs::read(&path).unwrap();
 
     let error = HistoryDb::open(&path, roomy()).unwrap_err();
 
-    let latest = MIGRATIONS.last().unwrap().version;
     assert!(
-        matches!(error, OpenError::Newer { found: 56, supported, .. } if supported == latest),
+        matches!(error, OpenError::Newer { found, supported, .. } if found == latest + 1 && supported == latest),
         "{error:?}"
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -283,9 +286,10 @@ fn a_database_of_a_newer_version_is_refused_and_left_byte_for_byte_as_it_was() {
 fn a_reader_refuses_a_newer_database_and_one_no_daemon_has_written_to() {
     let dir = tempfile::tempdir().unwrap();
     let newer = dir.path().join("newer.db");
+    let latest = MIGRATIONS.last().unwrap().version;
     Connection::open(&newer)
         .unwrap()
-        .execute_batch("PRAGMA user_version = 56;")
+        .execute_batch(&format!("PRAGMA user_version = {};", latest + 1))
         .unwrap();
     let empty = dir.path().join("empty.db");
     Connection::open(&empty)
@@ -297,7 +301,7 @@ fn a_reader_refuses_a_newer_database_and_one_no_daemon_has_written_to() {
     let refused_empty = Reader::open(&empty).unwrap_err();
 
     assert!(
-        matches!(refused_newer, ReadError::Newer { found: 56, .. }),
+        matches!(refused_newer, ReadError::Newer { found, .. } if found == latest + 1),
         "{refused_newer:?}"
     );
     assert!(matches!(refused_empty, ReadError::Empty { .. }), "{refused_empty:?}");

@@ -4,7 +4,7 @@
 //! Where the work is comes from two places: the daemon shows the round (its item, its pull request, its reviews and the
 //! runs of its reviewers), and the history says whether a draft pull request is open, which the state does not keep.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use agent_core::history::Record;
 use agent_core::ids::{RoundId, TaskId};
@@ -13,6 +13,7 @@ use agent_core::local_time::Zone;
 use agent_core::protocol::TeamSummary;
 use agent_core::round_work::{DraftPull, RoundWork, draft_pull, round_work};
 use agent_core::state::{Round, RoundLife, ShareState};
+use agent_core::status::TaskStatus;
 use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
 use agent_runtime::store::Home;
@@ -137,11 +138,19 @@ pub(super) async fn told(
         .iter()
         .flat_map(|team| &team.rounds)
         .filter(|round| *round.life() == RoundLife::Open);
+    // The status of every listed task, so a round's wait line is kept only when the listing agrees with it.
+    let listed: HashMap<TaskId, TaskStatus> = teams
+        .iter()
+        .flat_map(|team| &team.members)
+        .map(|member| (member.task.clone(), member.status))
+        .collect();
     let mut drafts: Option<Drafts> = None;
     for round in going {
         let detail = round_detail(connection, round.id().clone()).await?;
         told.tasks.extend(detail.tasks.iter().map(|task| task.task.clone()));
-        if let Some(waiting) = &detail.waiting {
+        if let Some(waiting) = &detail.waiting
+            && statuses_agree(&detail.statuses, &listed)
+        {
             told.waiting.insert(round.id().clone(), waiting.clone());
         }
         let draft = drafts
@@ -158,6 +167,15 @@ pub(super) async fn told(
         }
     }
     Ok(told)
+}
+
+/// Whether every task of a round's reply has, in the listing, the status the round was shown with: the two replies are
+/// made at different moments and can disagree. A task the listing does not name counts as agreeing, and an empty map
+/// (an older daemon's reply) agrees with everything.
+fn statuses_agree(statuses: &BTreeMap<TaskId, TaskStatus>, listed: &HashMap<TaskId, TaskStatus>) -> bool {
+    statuses
+        .iter()
+        .all(|(task, status)| listed.get(task).is_none_or(|listed| listed == status))
 }
 
 /// Tasks covered by itemless open rounds or holding given shares of items in open rounds.

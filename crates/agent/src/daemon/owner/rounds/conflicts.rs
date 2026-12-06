@@ -59,7 +59,8 @@ enum Judgement {
 enum ConflictPassOrigin {
     /// A fresh merge conflict pass initiated during normal round execution.
     Fresh,
-    /// Recovered from an exhausted split round with valid gated work ready.
+    /// Recovered without a fresh refusal or an answer of the human: from an exhausted split round with valid gated work
+    /// ready, or from a lead that moved its branch past the approved head after the human was asked.
     Recovered,
 }
 
@@ -465,7 +466,23 @@ impl Owner {
             Some(pass) => pass,
             None => match self.recover_exhausted_split_conflict(pulls, team).await {
                 Ok(Some(recovered)) => recovered,
-                Ok(None) => return self.wake_unasked_conflict_lead(team, look).await,
+                Ok(None) => match self.recover_unasked_resolved_conflict(team).await {
+                    Ok(Some(recovered)) => recovered,
+                    Ok(None) => return self.wake_unasked_conflict_lead(team, look).await,
+                    Err(PublishError::Owner(error)) => return Err(*error),
+                    Err(error) => {
+                        // Only a lead that ran since the question, with an approved head on record, reaches the git
+                        // reads: the human's answer to it would have made a pass above, so waking the lead has
+                        // nothing to do, and the next look reads the tip again.
+                        tracing::warn!(
+                            event = LogEvent::GitCallFailed.as_str(),
+                            team = %team,
+                            error = %error_chain(&error),
+                            "cannot read the lead's tip after an unasked conflict: tried again at the next look"
+                        );
+                        return Ok(());
+                    }
+                },
                 Err(error) => {
                     tracing::warn!(
                         event = LogEvent::OutsideCallCompleted.as_str(),
@@ -789,6 +806,64 @@ impl Owner {
             self.save().await?;
         }
         Ok(())
+    }
+
+    /// When a merge conflict asked the human and, without an answer, the lead ran again and left its item's tip past the
+    /// approved head (a tip that differs from it and contains it), returns the recovered pass, so that the normal
+    /// pipeline judges and gates that tip and tries the merge again. `None` while the lead runs, waits for an open
+    /// question, has not run since the conflict or left no such tip, and for an item without a recorded approved head.
+    ///
+    /// # Errors
+    /// [`PublishError`] when the lead's task is lost or its tip cannot be read.
+    async fn recover_unasked_resolved_conflict(&self, team: &TeamId) -> Result<Option<ConflictPass>, PublishError> {
+        let Some((pr, at, items)) = self.conflict_asking_human(team) else {
+            return Ok(None);
+        };
+        let lead = self.conflict_lead(team, &pr)?;
+        let member = self
+            .parts
+            .state
+            .find_task(&lead.task)
+            .map(|found| found.member)
+            .ok_or_else(|| OwnerError::LostTask {
+                task: lead.task.clone(),
+            })?;
+        if !matches!(member.status(), TaskStatus::Waiting)
+            || member.current_run().is_some()
+            || member.questions().iter().any(agent_core::state::Question::is_open)
+            || !ran_since(member, at)
+        {
+            return Ok(None);
+        }
+        let approved_head = self
+            .parts
+            .state
+            .team(team)
+            .and_then(|found| items.first().and_then(|id| found.item(*id)))
+            .and_then(|item| item.conflict_approved_head().cloned());
+        let Some(approved_head) = approved_head else {
+            return Ok(None);
+        };
+        let tip = self.item_tip(&lead, &pr.branch).await?.tip;
+        // A tip at the approved head is no resolution: recovering it would ask the human again, and the item would go
+        // round between asking and recovering.
+        if tip == approved_head {
+            return Ok(None);
+        }
+        let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
+        if !git
+            .is_ancestor(&Revision::Commit(approved_head.clone()), &Revision::Commit(tip.clone()))
+            .await?
+        {
+            return Ok(None);
+        }
+        Ok(Some(ConflictPass {
+            pr,
+            approved_head,
+            at,
+            items,
+            origin: ConflictPassOrigin::Recovered,
+        }))
     }
 
     /// The task allowances of `team`.

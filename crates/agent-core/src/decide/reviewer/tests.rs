@@ -288,3 +288,58 @@ fn the_investigators_of_the_refused_provider_are_picked_out() {
     assert_eq!(on_provider("codex", &all), BTreeSet::new());
     assert_eq!(on_provider("claude", &[]), BTreeSet::new());
 }
+
+#[test]
+fn account_hold_replaces_queued_and_paused_reviewers_only_beyond_the_wait_limit() {
+    for status in [TaskStatus::Queued, TaskStatus::Paused] {
+        let review = awaited(status, Duration::ZERO);
+        for (hold, expected) in [
+            (Some(at(7200)), true),
+            (Some(at(30)), false),
+            (None, false),
+            (Some(at(60)), false),
+            (Some(at(61)), true),
+            (Some(at(-1)), false),
+        ] {
+            assert_eq!(
+                replace_for_account_hold(&review, hold, asked(), time::Duration::minutes(60)),
+                expected,
+                "status {status:?}, hold {hold:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn account_hold_does_not_replace_other_reviewer_statuses_or_a_stopped_team() {
+    for status in [
+        TaskStatus::Running,
+        TaskStatus::Questions,
+        TaskStatus::Waiting,
+        TaskStatus::Done,
+        TaskStatus::Failed,
+        TaskStatus::Stopped,
+    ] {
+        assert!(
+            !replace_for_account_hold(
+                &awaited(status, Duration::ZERO),
+                Some(at(7200)),
+                asked(),
+                time::Duration::minutes(60)
+            ),
+            "status {status:?}"
+        );
+    }
+    for lead in [TaskStatus::Stopped, TaskStatus::Failed] {
+        let review = Awaited {
+            lead,
+            ..awaited(TaskStatus::Queued, Duration::ZERO)
+        };
+        assert!(!replace_for_account_hold(
+            &review,
+            Some(at(7200)),
+            asked(),
+            time::Duration::minutes(60)
+        ));
+    }
+}

@@ -39,13 +39,18 @@ unit-bats:
 
 # The Rust workspace (Cargo.toml, crates/; see docs/architecture.md): formatting, clippy with every warning an error,
 # the tests and the docs with every warning an error. --locked: Cargo.lock is committed and must match. rustup installs
-# the toolchain of rust-toolchain.toml with its components. The tests run in one pool of cargo-nextest (.config/nextest.toml;
+# the toolchain of rust-toolchain.toml with its components. Each crate's tests are also checked alone, so a crate that builds
+# only through the feature unification of the workspace is caught. The tests run in one pool of cargo-nextest (.config/nextest.toml;
 # `make tools` installs it) with the agentbus built once, here, and handed over in AGENTBUS_UNDER_TEST; nextest does not
 # run doctests, so `cargo test --doc` does.
 rust:
 	@command -v cargo >/dev/null || { echo "cargo is missing: install rustup (https://rustup.rs)"; exit 1; }
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+	@for crate in agent-core agent-runtime agent agent-web; do \
+		echo "cargo check -p $$crate --tests"; \
+		cargo check -p $$crate --tests --all-features --locked || exit 1; \
+	done
 	@command -v cargo-nextest >/dev/null || { echo "cargo-nextest is missing: run make tools"; exit 1; }
 	@$(TEST_LOCK) bash -c 'set -e; \
 		mkdir -p target/tmp; \

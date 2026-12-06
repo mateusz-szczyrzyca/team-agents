@@ -1038,7 +1038,7 @@ async fn two_approving_reviews_merge_the_pull_request_through_the_api_at_the_hea
     let merged_notifications: Vec<_> = rig
         .notifications()
         .into_iter()
-        .filter(|n| n.starts_with("🟣 example\n"))
+        .filter(|n| n.starts_with("🟣 example\n") && n.contains("Note: Pull request 1 of"))
         .collect();
     assert_eq!(
         merged_notifications.len(),

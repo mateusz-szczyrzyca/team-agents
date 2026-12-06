@@ -2,6 +2,7 @@
 
 use agent_core::ids::ItemId;
 use agent_core::plan::judge::JudgementState;
+use agent_runtime::history::schema::MIGRATIONS;
 use agent_runtime::history::{HistoryDb, JudgementRecord, Reader, Store};
 
 use super::support::{at, complete, roomy};
@@ -35,7 +36,7 @@ fn history_before_judgements_upgrades_and_retains_records() {
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 55);
+    assert_eq!(version, MIGRATIONS.last().unwrap().version);
 
     let reader = Reader::open(&path).unwrap();
     assert_eq!(reader.round_records(round).unwrap(), before);
@@ -86,7 +87,7 @@ fn history_of_version_16_upgrades_and_retains_records() {
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 55);
+    assert_eq!(version, MIGRATIONS.last().unwrap().version);
     let reader = Reader::open(&path).unwrap();
     assert_eq!(reader.round_records(round).unwrap(), before);
     assert_eq!(reader.step_judgements(&world.runs[0].start.task).unwrap(), Vec::new());

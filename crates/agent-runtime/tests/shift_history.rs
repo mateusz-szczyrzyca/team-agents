@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use agent_core::history::Cut;
 use agent_core::log::{LogEvent, LogLevel, LogRecord};
+use agent_runtime::history::schema::MIGRATIONS;
 use agent_runtime::history::{HistoryDb, Reader, Store};
 
 use agent_core::history::MaxTextBytes;
@@ -27,7 +28,7 @@ fn version_37_history_preserves_data_and_accepts_shift_events() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 55);
+    assert_eq!(version, MIGRATIONS.last().unwrap().version);
     drop(connection);
     let records = [LogEvent::ShiftNoFreeAgent].map(|event| LogRecord {
         at: "2026-11-23T00:00:02Z".parse().unwrap(),
