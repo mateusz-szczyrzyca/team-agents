@@ -1,0 +1,360 @@
+//! The harness updates and gates approved per-item PRs before merging them.
+
+use std::path::Path;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use agent_core::state::{ItemPhase, MergeMode};
+use agent_runtime::agentbus::AgentBus;
+use agent_runtime::harness_prompts::HarnessPrompts;
+use agent_runtime::history::Writer;
+use agent_runtime::process::Supervisor;
+use agent_runtime::prompts::PromptLoader;
+use agent_runtime::questions_prompts::QuestionsPrompts;
+use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
+use agent_runtime::settings::Settings;
+use agent_runtime::team_prompts::TeamPrompts;
+use rand::{SeedableRng, rngs::StdRng};
+use tokio::sync::{broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
+
+use super::rig::{ONE, Rig, investigator, normal, open_store};
+use crate::daemon::owner::teams::Look;
+use crate::daemon::owner::{MAX_RUNS, Owner, OwnerParts, Pulls};
+use agent_runtime::autopilot_prompts::AutopilotPrompts;
+use agent_runtime::checks_prompts::ChecksPrompts;
+
+/// Holds channel consumers while the test drives the same owner methods as the daemon loop.
+struct Stepped {
+    /// The production owner, with real engine, store and history.
+    owner: Owner,
+    /// The history writer to drain before restarting.
+    writer: Option<Writer>,
+    /// Notices are retained until settlement completes.
+    _notices: mpsc::Receiver<crate::daemon::notifier::Delivery>,
+    /// Events are retained until settlement completes.
+    _events: broadcast::Receiver<agent_core::protocol::Event>,
+}
+
+/// Open a production owner without its scheduling loop, so the crash boundary requires no timing race.
+async fn stepped(rig: &Rig) -> Stepped {
+    let store = open_store(rig).await;
+    let settings = Arc::new(Settings::load(&rig.home).await.unwrap());
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = settings.config.language();
+    let texts = Arc::new(HarnessPrompts::load(&prompts, language).await.unwrap());
+    let opened = crate::daemon::history::open(&settings, &rig.home).await;
+    let engine = RunEngine::new(EngineParts {
+        store: Arc::clone(&store),
+        texts: Arc::clone(&texts),
+        config: Arc::new(settings.config.clone()),
+        secrets: Arc::new(settings.secrets.clone()),
+        supervisor: Supervisor::new(MAX_RUNS),
+        clock: rig.history_test_clock(),
+        local_offset: time::UtcOffset::UTC,
+        timings: RunTimings {
+            poll: Duration::from_millis(20),
+            hang: Duration::from_secs(20),
+            stop_grace: Duration::from_secs(5),
+        },
+        agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
+    })
+    .with_history(opened.history.clone());
+    let (notices, deliveries) = mpsc::channel(64);
+    let (events, kept) = broadcast::channel(64);
+    let pulls = Pulls::new(
+        Arc::new(AutopilotPrompts::load(&prompts, language).await.unwrap()),
+        Arc::new(ChecksPrompts::load(&prompts, language).await.unwrap()),
+        &settings,
+    )
+    .unwrap()
+    .unwrap();
+    let parts = OwnerParts {
+        state: store.load().await.unwrap(),
+        team_texts: Arc::new(TeamPrompts::load(&prompts, language).await.unwrap()),
+        question_texts: Arc::new(QuestionsPrompts::load(&prompts, language).await.unwrap()),
+        rules: Arc::new(PromptLoader::load(&prompts, language).await.unwrap()),
+        bus: AgentBus::new(
+            settings.config.binaries().agentbus.clone(),
+            rig.home.absolute_root().clone(),
+        ),
+        opens: None,
+        engine,
+        clock: rig.history_test_clock(),
+        rng: StdRng::seed_from_u64(88),
+        notices,
+        events,
+        zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
+        tick: Duration::from_millis(25),
+        store,
+        notifier: agent_runtime::notify::Notifier::from_config(
+            settings.config.notifications(),
+            &rig.home,
+            &settings.secrets,
+        ),
+        free_space: agent_runtime::disk::SharedFreeSpace::system(),
+        settings,
+        texts,
+    };
+    Stepped {
+        owner: Owner::new(parts, CancellationToken::new())
+            .with_history(opened.history)
+            .with_pulls(pulls),
+        writer: opened.writer,
+        _notices: deliveries,
+        _events: kept,
+    }
+}
+
+/// Start with an approved PR, then enable the opt-in table for the merge look.
+async fn approved_release(enabled: bool) -> (Rig, agent_core::ids::TeamId) {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-lead", "hold"),
+            normal("claude-1", "script:release-item"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    std::fs::create_dir_all(rig.repo.join("crates/agent/src")).unwrap();
+    std::fs::write(
+        rig.repo.join("crates/agent/Cargo.toml"),
+        "[package]\nname = \"agent\"\nversion = \"0.10.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(rig.repo.join("crates/agent/src/lib.rs"), "pub const VALUE: u8 = 0;\n").unwrap();
+    std::fs::write(
+        rig.repo.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"agent\"\nversion = \"0.10.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        rig.repo.join("WhatsNew.md"),
+        "# Changes\n\n## agent 0.10.0 — old\n\n### Enhancements\n- [agent] Old change.\n",
+    )
+    .unwrap();
+    super::rig::git(&rig.repo, &["add", "."]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Seed release files"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+    let scripts = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(scripts.join("release-item.sh"), r#"set -eu
+mkdir -p changes
+printf '### Enhancements\n- [agent] Make the value useful.\n' > changes/next.md
+printf 'pub const VALUE: u8 = 1;\n' > crates/agent/src/lib.rs
+git add changes/next.md crates/agent/src/lib.rs
+export GIT_AUTHOR_NAME=Fake GIT_AUTHOR_EMAIL=fake@example.com GIT_COMMITTER_NAME=Fake GIT_COMMITTER_EMAIL=fake@example.com
+git -c commit.gpgsign=false commit -q -m 'Implement value'
+"#).unwrap();
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(
+        rig.home.config_file(),
+        format!("{config}\npublication = \"per-item\"\n"),
+    )
+    .unwrap();
+    rig.start().await;
+    let (team, _) = rig
+        .run(
+            &["claude-lead", "claude-1"],
+            ONE,
+            MergeMode::NoMerge,
+            Some("claude-lead"),
+        )
+        .await;
+    rig.state_where("release PR approved", |state| {
+        state
+            .team(&team)
+            .unwrap()
+            .items()
+            .iter()
+            .any(|item| matches!(item.phase(), ItemPhase::Approved { .. }))
+    })
+    .await;
+    rig.stop().await.unwrap();
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(rig.home.state_file()).unwrap()).unwrap();
+    state["teams"][0]["merge"] = serde_json::json!("autopilot");
+    std::fs::write(rig.home.state_file(), serde_json::to_vec(&state).unwrap()).unwrap();
+    if enabled {
+        let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+        std::fs::write(rig.home.config_file(), format!("{config}\n[repos.example.checks]\nversioned_dirs = [\"crates/*\"]\n[repos.example.release]\nwhatsnew = \"WhatsNew.md\"\nfragment = \"changes/next.md\"\ntags = [\"agent\"]\n")).unwrap();
+    }
+    (rig, team)
+}
+
+/// The same frozen selection and merge path as the daemon's look.
+async fn merge_look(owner: &mut Owner, team: &agent_core::ids::TeamId) {
+    owner.watch.polled.clear();
+    owner.refresh_merge_queue();
+    let pulls = owner.pulls.clone().unwrap();
+    owner.merge_approved(&pulls, team, &mut Look::default()).await.unwrap();
+}
+
+#[tokio::test]
+async fn per_item_release_writes_versions_and_notes_before_the_merge_gate() {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    merge_look(&mut stepped.owner, &team).await;
+    assert_eq!(
+        super::rig::git(&tree, &["log", "-1", "--format=%s"]),
+        format!("Release agent 0.11.0 for #{}", pr.number)
+    );
+    assert_eq!(
+        std::fs::read_to_string(tree.join("crates/agent/Cargo.toml")).unwrap(),
+        "[package]\nname = \"agent\"\nversion = \"0.11.0\"\n"
+    );
+    assert!(
+        std::fs::read_to_string(tree.join("Cargo.lock"))
+            .unwrap()
+            .contains("version = \"0.11.0\"")
+    );
+    let notes = std::fs::read_to_string(tree.join("WhatsNew.md")).unwrap();
+    assert!(notes.starts_with("# Changes\n\n## agent 0.11.0 — "), "{notes}");
+    assert!(notes.contains(&format!("PR #{}", pr.number)), "{notes}");
+    assert!(!tree.join("changes/next.md").exists());
+    assert_eq!(
+        super::rig::git(&rig.origin, &["rev-parse", pr.branch.as_str()]),
+        super::rig::git(&tree, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(rig.github.pulls().iter().filter(|pr| pr.merged).count(), 0);
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
+/// Run the production gate service and merge looks until GitHub accepts the gated head.
+async fn gate_and_merge(stepped: &mut Stepped, rig: &Rig, team: &agent_core::ids::TeamId) {
+    let (gates, jobs) = crate::daemon::gate::GateQueue::new();
+    stepped.owner.gate = Some(gates);
+    let (events, _kept) = broadcast::channel(64);
+    let shutdown = CancellationToken::new();
+    let parts = crate::daemon::gate::GateParts {
+        store: Arc::clone(&stepped.owner.parts.store),
+        clock: stepped.owner.parts.clock.clone(),
+        events,
+        agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
+        agent_path: stepped.owner.parts.settings.config.binaries().agent_path.clone(),
+        stop_grace: Duration::from_secs(5),
+    };
+    let service = tokio::spawn(crate::daemon::gate::run_configured(
+        jobs,
+        parts,
+        stepped.owner.history.clone(),
+        *stepped.owner.parts.settings.config.build(),
+        shutdown.clone(),
+    ));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        merge_look(&mut stepped.owner, team).await;
+        if rig.github.pulls().iter().any(|pr| pr.merged) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "release PR did not merge");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    shutdown.cancel();
+    service.await.unwrap();
+}
+
+#[tokio::test]
+async fn per_item_release_is_the_commit_gated_and_merged() {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    gate_and_merge(&mut stepped, &rig, &team).await;
+    let head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        super::rig::git(&tree, &["log", "-1", "--format=%s"]),
+        format!("Release agent 0.11.0 for #{}", pr.number)
+    );
+    let gate = stepped
+        .owner
+        .parts
+        .store
+        .load_gate_record(&publisher.task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(gate.result.head.as_str(), head);
+    assert_eq!(gate.result.outcome, agent_core::state::GateOutcome::Passed);
+    assert!(
+        rig.github.requests().iter().any(|request| request.method == "PUT"
+            && request.target.ends_with("/merge")
+            && request.body.contains(&head))
+    );
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
+#[tokio::test]
+async fn per_item_release_refreshes_after_a_new_base_release() {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    merge_look(&mut stepped.owner, &team).await;
+    let release = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    for path in ["crates/agent/Cargo.toml", "Cargo.lock"] {
+        let text = std::fs::read_to_string(rig.repo.join(path))
+            .unwrap()
+            .replace("0.10.0", "0.11.0");
+        std::fs::write(rig.repo.join(path), text).unwrap();
+    }
+    std::fs::write(rig.repo.join("WhatsNew.md"), "# Changes\n\n## agent 0.11.0 — base — PR #999\n\n### Enhancements\n- [agent] Another release.\n\n## agent 0.10.0 — old\n\n### Enhancements\n- [agent] Old change.\n").unwrap();
+    super::rig::git(&rig.repo, &["add", "."]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Release another change"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+    merge_look(&mut stepped.owner, &team).await;
+    assert_eq!(
+        super::rig::git(&tree, &["log", "-1", "--format=%s"]),
+        format!("Revert the release for #{}", pr.number)
+    );
+    assert!(tree.join("changes/next.md").exists());
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD^1"]), release);
+    merge_look(&mut stepped.owner, &team).await;
+    assert_eq!(
+        super::rig::git(&tree, &["show", "-s", "--format=%P", "HEAD"])
+            .split_whitespace()
+            .count(),
+        2
+    );
+    gate_and_merge(&mut stepped, &rig, &team).await;
+    assert_eq!(
+        super::rig::git(&tree, &["log", "-1", "--format=%s"]),
+        format!("Release agent 0.12.0 for #{}", pr.number)
+    );
+    let notes = std::fs::read_to_string(tree.join("WhatsNew.md")).unwrap();
+    assert!(notes.find("## agent 0.12.0").unwrap() < notes.find("## agent 0.11.0").unwrap());
+    assert!(notes.contains("PR #999"));
+    assert_eq!(notes.matches(&format!("PR #{}", pr.number)).count(), 1);
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
+#[tokio::test]
+async fn per_item_release_without_a_table_keeps_the_fragment_and_legacy_head() {
+    let (rig, team) = approved_release(false).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    let before = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    gate_and_merge(&mut stepped, &rig, &team).await;
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), before);
+    assert!(tree.join("changes/next.md").exists());
+    assert!(
+        std::fs::read_to_string(tree.join("crates/agent/Cargo.toml"))
+            .unwrap()
+            .contains("0.10.0")
+    );
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}

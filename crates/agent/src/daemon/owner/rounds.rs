@@ -1399,3 +1399,7 @@ mod per_item_merge_queue;
 #[cfg(test)]
 #[path = "rounds/tests/per_item_merge_up_to_date.rs"]
 mod per_item_merge_up_to_date;
+
+#[cfg(test)]
+#[path = "rounds/tests/per_item_release.rs"]
+mod per_item_release;
