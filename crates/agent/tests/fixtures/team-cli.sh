@@ -96,6 +96,9 @@
 #                   Code's stream JSON, which a test writes — and ends with STATUS: DONE: the steps the history is to record
 #   fix-held:K      like `fix-work:K`, but first creates `.fake-started-N` and waits for the test to create `.fake-release-N` (N is
 #                   the number of the run): a message can reach the agent while its run works
+#   fix-reword-pushed  amends the commit the harness pushed with a new message only (same tree), commits once more on top,
+#                   records the gate and ends with the findings answered (as `fix-work`) and STATUS: DONE
+#   fix-reword-changed  like `fix-reword-pushed`, but the amend also adds a file, so the pushed commit's tree changes
 #   held-write      re-publishes the record of the run's own prompt (`.fake-prompt-N`) through a held write window
 #                   (`.fake-held-N` until the test creates `.fake-release-N`): a reader that reads the record while the
 #                   window is open must see the whole record or no file, never a torn one
