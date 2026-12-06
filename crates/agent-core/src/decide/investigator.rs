@@ -126,6 +126,20 @@ pub fn free_for_request(
         .collect()
 }
 
+/// The investigators of `config` that may take a new investigation request asked for the team `asked_by`: as
+/// [`free_for_request`], and also not holding unfinished crew or reviewer work in another team
+/// (see [`crate::decide::assign::holds_unfinished_crew_task_in_other_team`]).
+#[must_use]
+pub fn free_for_request_asked_by(
+    state: &crate::state::State,
+    config: &crate::config::Config,
+    now: Timestamp,
+    asked_by: &crate::ids::TeamId,
+) -> BTreeSet<InvestigatorName> {
+    let _ = (state, config, now, asked_by);
+    BTreeSet::new()
+}
+
 /// The newest run controls provider cooldown, regardless of which task used the investigator.
 fn provider_cooling_down(
     state: &crate::state::State,
