@@ -571,3 +571,356 @@ pub(in crate::daemon::owner) async fn record_per_item_release_events(
     drop(stepped.owner);
     crate::daemon::history::close(stepped.writer).await;
 }
+
+/// Whether some item of `team` is still approved, as the merge look leaves it.
+fn still_approved(owner: &Owner, team: &agent_core::ids::TeamId) -> bool {
+    owner
+        .parts
+        .state
+        .team(team)
+        .unwrap()
+        .items()
+        .iter()
+        .any(|item| matches!(item.phase(), ItemPhase::Approved { .. }))
+}
+
+/// Whether some item of `team` waits for the human because of a merge conflict question.
+fn asks_the_human(owner: &Owner, team: &agent_core::ids::TeamId) -> bool {
+    owner.parts.state.team(team).unwrap().items().iter().any(|item| {
+        matches!(
+            item.merge_conflict(),
+            Some(agent_core::state::MergeConflict::AskingHuman { .. })
+        )
+    })
+}
+
+/// Commits `files` in `tree` as `author` with `subject`, after the approval, and returns the commit.
+fn commit_as(tree: &Path, author: (&str, &str), subject: &str, files: &[(&str, &str)]) -> String {
+    for (path, text) in files {
+        std::fs::write(tree.join(path), text).unwrap();
+        super::rig::git(tree, &["add", path]);
+    }
+    let output = std::process::Command::new("git")
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--no-verify",
+            "-m",
+            subject,
+        ])
+        .current_dir(tree)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", author.0)
+        .env("GIT_AUTHOR_EMAIL", author.1)
+        .env("GIT_COMMITTER_NAME", author.0)
+        .env("GIT_COMMITTER_EMAIL", author.1)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    super::rig::git(tree, &["rev-parse", "HEAD"])
+}
+
+/// What a release look-alike made after the approval is, and how it looks to the daemon.
+struct LookAlike<'a> {
+    /// The author of the commit: the holder's harness identity, or another one.
+    author: Option<(&'a str, &'a str)>,
+    /// The number the subject names; `None` is the pull request's own.
+    pr: Option<u32>,
+    /// Whether the commit also changes a file the release does not own.
+    touches_code: bool,
+}
+
+/// Makes the look-alike of a release in the holder's tree, runs one merge look and says whether the item is approved
+/// still and whether the branch got a commit of the daemon.
+async fn look_alike_release(look_alike: LookAlike<'_>) -> (bool, String, String) {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    let identity =
+        agent_runtime::git::CommitIdentity::for_agent(stepped.owner.parts.settings.config.git(), &publisher.agent);
+    let author = look_alike.author.unwrap_or((identity.name(), identity.email()));
+    let number = look_alike
+        .pr
+        .map_or_else(|| pr.number.to_string(), |other| other.to_string());
+    let mut files = vec![(
+        "crates/agent/Cargo.toml",
+        "[package]\nname = \"agent\"\nversion = \"0.11.0\"\n",
+    )];
+    if look_alike.touches_code {
+        files.push(("crates/agent/src/lib.rs", "pub const VALUE: u8 = 9;\n"));
+    }
+    let forged = commit_as(&tree, author, &format!("Release agent 0.11.0 for #{number}"), &files);
+    merge_look(&mut stepped.owner, &team).await;
+    let approved = still_approved(&stepped.owner, &team);
+    let head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+    (approved, forged, head)
+}
+
+#[tokio::test]
+async fn a_release_commit_of_the_holder_identity_after_the_approval_keeps_the_approval() {
+    let (approved, _, _) = look_alike_release(LookAlike {
+        author: None,
+        pr: None,
+        touches_code: false,
+    })
+    .await;
+    assert!(approved);
+}
+
+#[tokio::test]
+async fn a_release_commit_of_another_author_after_the_approval_goes_back_to_review() {
+    let (approved, forged, head) = look_alike_release(LookAlike {
+        author: Some(("Someone Else", "else@example.com")),
+        pr: None,
+        touches_code: false,
+    })
+    .await;
+    assert!(!approved);
+    assert_eq!(head, forged);
+}
+
+#[tokio::test]
+async fn a_release_commit_for_another_pull_request_goes_back_to_review() {
+    let (approved, forged, head) = look_alike_release(LookAlike {
+        author: None,
+        pr: Some(99_999),
+        touches_code: false,
+    })
+    .await;
+    assert!(!approved);
+    assert_eq!(head, forged);
+}
+
+#[tokio::test]
+async fn a_release_commit_that_also_changes_code_goes_back_to_review() {
+    let (approved, forged, head) = look_alike_release(LookAlike {
+        author: None,
+        pr: None,
+        touches_code: true,
+    })
+    .await;
+    assert!(!approved);
+    assert_eq!(head, forged);
+}
+
+/// Gives the branch a version `0.30.0` that main's `0.20.0` conflicts with, as the reviewed head, and makes main
+/// release `0.20.0` (and change the code too when `code_too`).
+async fn branch_and_main_both_changed_the_version(rig: &Rig, tree: &Path, branch: &str, code_too: bool) {
+    let manifest = tree.join("crates/agent/Cargo.toml");
+    std::fs::write(
+        &manifest,
+        std::fs::read_to_string(&manifest).unwrap().replace("0.10.0", "0.30.0"),
+    )
+    .unwrap();
+    super::rig::git(tree, &["add", "crates/agent/Cargo.toml"]);
+    super::rig::git(
+        tree,
+        &[
+            "-c",
+            "user.name=Fake",
+            "-c",
+            "user.email=fake@example.com",
+            "commit",
+            "-m",
+            "Legacy branch version",
+        ],
+    );
+    let reviewed = super::rig::git(tree, &["rev-parse", "HEAD"]);
+    super::rig::git(
+        tree,
+        &["update-ref", &format!("refs/team-agents/reviewed/{branch}"), &reviewed],
+    );
+    for path in ["crates/agent/Cargo.toml", "Cargo.lock"] {
+        let text = std::fs::read_to_string(rig.repo.join(path))
+            .unwrap()
+            .replace("0.10.0", "0.20.0");
+        std::fs::write(rig.repo.join(path), text).unwrap();
+    }
+    if code_too {
+        std::fs::write(rig.repo.join("crates/agent/src/lib.rs"), "pub const VALUE: u8 = 2;\n").unwrap();
+    }
+    super::rig::git(&rig.repo, &["add", "."]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Release another item on main"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+}
+
+/// The holder merges main by hand and resolves the version conflict with `resolved`.
+fn holder_merges_main(tree: &Path, resolved: &str) {
+    super::rig::git(tree, &["fetch", "origin"]);
+    let output = std::process::Command::new("git")
+        .args(["merge", "--no-ff", "--no-commit", "origin/main"])
+        .current_dir(tree)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "the merge must conflict");
+    std::fs::write(
+        tree.join("crates/agent/Cargo.toml"),
+        format!("[package]\nname = \"agent\"\nversion = \"{resolved}\"\n"),
+    )
+    .unwrap();
+    super::rig::git(tree, &["add", "crates/agent/Cargo.toml"]);
+    super::rig::git(
+        tree,
+        &[
+            "-c",
+            "user.name=Fake",
+            "-c",
+            "user.email=fake@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "Merge main by hand",
+        ],
+    );
+}
+
+#[tokio::test]
+async fn a_hand_edit_of_an_owned_file_in_a_base_merge_goes_back_to_review() {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    branch_and_main_both_changed_the_version(&rig, &tree, pr.branch.as_str(), false).await;
+    holder_merges_main(&tree, "0.99.0");
+    let merge = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    merge_look(&mut stepped.owner, &team).await;
+    assert!(!still_approved(&stepped.owner, &team));
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), merge);
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
+#[tokio::test]
+async fn an_owned_conflict_the_holder_resolved_as_the_harness_would_keeps_the_approval() {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    branch_and_main_both_changed_the_version(&rig, &tree, pr.branch.as_str(), false).await;
+    holder_merges_main(&tree, "0.20.0");
+    merge_look(&mut stepped.owner, &team).await;
+    assert!(still_approved(&stepped.owner, &team));
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
+#[tokio::test]
+async fn a_conflict_in_an_owned_and_a_foreign_file_is_left_to_the_holder_untouched() {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    branch_and_main_both_changed_the_version(&rig, &tree, pr.branch.as_str(), true).await;
+    let before = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    merge_look(&mut stepped.owner, &team).await;
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), before);
+    assert_eq!(
+        super::rig::git(&tree, &["status", "--porcelain", "--untracked-files=no"]),
+        ""
+    );
+    assert!(
+        std::fs::read_to_string(tree.join("crates/agent/Cargo.toml"))
+            .unwrap()
+            .contains("0.30.0")
+    );
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
+#[tokio::test]
+async fn the_release_leaves_a_registry_package_of_the_same_name_unchanged() {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    let lock = "version = 4\n\n[[package]]\nname = \"agent\"\nversion = \"0.10.0\"\n\n[[package]]\nname = \"agent\"\nversion = \"0.10.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"00\"\n";
+    commit_as(
+        &tree,
+        ("Fake", "fake@example.com"),
+        "Add a registry package",
+        &[("Cargo.lock", lock)],
+    );
+    let reviewed = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    super::rig::git(
+        &tree,
+        &[
+            "update-ref",
+            &format!("refs/team-agents/reviewed/{}", pr.branch),
+            &reviewed,
+        ],
+    );
+    merge_look(&mut stepped.owner, &team).await;
+    assert_eq!(
+        std::fs::read_to_string(tree.join("Cargo.lock")).unwrap(),
+        lock.replacen("version = \"0.10.0\"", "version = \"0.11.0\"", 1)
+    );
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
+#[tokio::test]
+async fn a_fragment_without_a_changed_crate_asks_the_human_and_makes_no_release() {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    let undone = commit_as(
+        &tree,
+        ("Fake", "fake@example.com"),
+        "Undo the code change",
+        &[("crates/agent/src/lib.rs", "pub const VALUE: u8 = 0;\n")],
+    );
+    super::rig::git(
+        &tree,
+        &[
+            "update-ref",
+            &format!("refs/team-agents/reviewed/{}", pr.branch),
+            &undone,
+        ],
+    );
+    merge_look(&mut stepped.owner, &team).await;
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), undone);
+    assert!(tree.join("changes/next.md").exists());
+    assert!(asks_the_human(&stepped.owner, &team));
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
+#[tokio::test]
+async fn a_release_that_fails_after_writing_restores_the_tree_and_asks_the_human() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    let before = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    // The fragment cannot be removed from a directory nobody may write to: that is after the files were written.
+    let changes = tree.join("changes");
+    std::fs::set_permissions(&changes, std::fs::Permissions::from_mode(0o555)).unwrap();
+    merge_look(&mut stepped.owner, &team).await;
+    std::fs::set_permissions(&changes, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), before);
+    assert_eq!(
+        super::rig::git(&tree, &["status", "--porcelain", "--untracked-files=no"]),
+        ""
+    );
+    assert!(asks_the_human(&stepped.owner, &team));
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
