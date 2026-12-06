@@ -7,6 +7,18 @@ mod tests;
 use std::collections::HashMap;
 
 use crate::decide::checks::versions::CrateVersion;
+use crate::repo_path::RepoPath;
+
+/// A versioned crate directory and its version on the base branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseCrateVersion {
+    /// The crate's directory in the repository, such as `crates/agent-core`.
+    pub dir: RepoPath,
+    /// The crate's package name (and `WhatsNew` tag, such as `"agent-core"`).
+    pub name: String,
+    /// Its version on the base branch.
+    pub version: CrateVersion,
+}
 
 /// A workspace crate whose version is raised from [`Self::old`] to [`Self::new`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +77,9 @@ pub enum ReleaseError {
         /// The duplicated crate name.
         crate_name: String,
     },
+    /// The `WhatsNew` entry passed to [`prepend_entry`] was empty or whitespace-only.
+    #[error("WhatsNew entry must not be empty")]
+    EmptyEntry,
 }
 
 /// Replaces only the `version = "X.Y.Z"` value in `[package]` of a `Cargo.toml` manifest with `new`.
@@ -175,6 +190,35 @@ pub fn raise_lock(text: &str, crates: &[RaisedCrate]) -> Result<String, ReleaseE
         }
     }
     Ok(out)
+}
+
+/// Inserts `entry` into `whatsnew_text` right before the first `## ` heading with one blank line around it.
+///
+/// When `whatsnew_text` has no `## ` line, `entry` is placed after the introduction separated by one blank line.
+///
+/// # Errors
+/// [`ReleaseError::EmptyEntry`] if `entry` is empty or contains only whitespace.
+pub fn prepend_entry(_whatsnew_text: &str, _entry: &str) -> Result<String, ReleaseError> {
+    Ok(String::new())
+}
+
+/// Computes the raised versions for every crate in `base_versions` whose directory is in `changed_dirs`,
+/// setting `new = old.raised()`.
+#[must_use]
+pub fn raised_crates(_changed_dirs: &[RepoPath], _base_versions: &[BaseCrateVersion]) -> Vec<RaisedCrate> {
+    vec![RaisedCrate {
+        name: String::new(),
+        old: CrateVersion {
+            major: 0,
+            minor: 0,
+            patch: 0,
+        },
+        new: CrateVersion {
+            major: 0,
+            minor: 0,
+            patch: 0,
+        },
+    }]
 }
 
 /// Processes one `[[package]]` stanza from `Cargo.lock`, raising its `version` if it is a requested workspace crate.

@@ -369,3 +369,145 @@ fn raise_lock_rejects_missing_or_invalid_version_in_workspace_stanza() {
         })
     );
 }
+
+/// Copy of the first 30 lines of this repository's `WhatsNew.md` at baseline.
+const REAL_WHATSNEW_HEAD: &str = r#"# What is new in `agent`
+
+Newest first. One entry per version, written by the pull request that raises it — the rule and the form are in
+[`AGENTS.md`](AGENTS.md), "Commits and pull requests". Every line names in brackets the crates or modules the
+change is in: `[agent]`, `[agent-core]`, `[agent-runtime]`, `[agent-web]`, `[agentbus]`. The entries start with
+0.16.0; what came before is in the merged pull requests.
+
+From PR #271 every crate has a version of its own: a pull request raises by `0.1.0` the version of each crate whose
+code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
+0.108.0 the four crates shared one version, and the heading gave that one.
+
+## agent 0.246.0 · agent-core 0.222.0 · agent-runtime 0.181.0 — 06.12.2026 — PR #620
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A lead that rewrote commits it had already pushed is no longer stuck at "remote has diverged": the harness puts its work back on top of the pushed branch and publishes it.
+- [agent] A lead that changed the tree of a commit it had already pushed still gets a refusal, now with its own message that says to put the rewritten commits back on top of the pushed head and never to force-push.
+
+### Enhancements
+- [agent] [agent-core] The lead and developer prompts now say never to rewrite commits that were already pushed.
+
+## agent 0.245.0 — 06.12.2026 — PR #617
+
+### Bug fixes
+- [agent] A member that finished every step of its plan is no longer reported as stuck, and a stuck member is announced to you once per item.
+
+## agent 0.244.0 · agent-core 0.221.0 — 06.12.2026 — PR #616
+
+### Bug fixes
+- [agent] [agent-core] The correction of a fix response no longer asks about findings it then refuses as unknown.
+- [agent] [agent-core] Your answers are no longer refused as written by the agent when its run only read the questions file.
+"#;
+
+#[test]
+fn prepend_entry_inserts_before_first_h2_in_real_whatsnew_head() {
+    let entry = "\
+## agent 0.247.0 — 06.12.2026 — PR #622
+
+### Enhancements
+- [agent] Automated release edits raise crate versions right before merge.
+";
+    let updated = prepend_entry(REAL_WHATSNEW_HEAD, entry).expect("prepend entry to real WhatsNew head");
+    let expected = REAL_WHATSNEW_HEAD.replacen(
+        "## agent 0.246.0",
+        "## agent 0.247.0 — 06.12.2026 — PR #622\n\n### Enhancements\n- [agent] Automated release edits raise crate versions right before merge.\n\n## agent 0.246.0",
+        1,
+    );
+    assert_eq!(updated, expected);
+}
+
+#[test]
+fn prepend_entry_appends_after_introduction_when_no_h2_exists() {
+    let intro_only = "# What is new\n\nIntro paragraph.\n\n### Notes\nStill intro.\n";
+    let entry = "## agent 0.1.0 — 06.12.2026 — PR #1\n\n### New features\n- [agent] First release.\n";
+    let updated = prepend_entry(intro_only, entry).expect("prepend after intro");
+    assert_eq!(
+        updated,
+        "# What is new\n\nIntro paragraph.\n\n### Notes\nStill intro.\n\n## agent 0.1.0 — 06.12.2026 — PR #1\n\n### New features\n- [agent] First release.\n"
+    );
+}
+
+#[test]
+fn prepend_entry_handles_empty_whatsnew_or_no_introduction() {
+    let entry = "## agent 0.1.0 — 06.12.2026 — PR #1\n\n### Bug fixes\n- [agent] Fix.\n";
+    let into_empty = prepend_entry("", entry).expect("prepend into empty file");
+    assert_eq!(into_empty, entry);
+
+    let no_intro = "## agent 0.0.1 — 05.12.2026 — PR #1\n\n### Bug fixes\n- [agent] Old.\n";
+    let prepended = prepend_entry(no_intro, entry).expect("prepend before leading h2");
+    assert_eq!(prepended, format!("{entry}\n{no_intro}"));
+}
+
+#[test]
+fn prepend_entry_rejects_empty_or_whitespace_entry() {
+    assert_eq!(prepend_entry(REAL_WHATSNEW_HEAD, ""), Err(ReleaseError::EmptyEntry));
+    assert_eq!(
+        prepend_entry(REAL_WHATSNEW_HEAD, "  \n\t\n"),
+        Err(ReleaseError::EmptyEntry)
+    );
+}
+
+#[test]
+fn prepend_entry_preserves_non_ascii_text() {
+    let whatsnew = "# Nowości — 新機能\n\nWprowadzenie.\n\n## agent 0.1.0 — 01.12.2026 — PR #1\n";
+    let entry = "## agent 0.2.0 — 06.12.2026 — PR #2\n\n### Bug fixes\n- [agent] Poprawka żółć — 修正。\n";
+    let updated = prepend_entry(whatsnew, entry).expect("prepend non-ascii entry");
+    assert_eq!(
+        updated,
+        "# Nowości — 新機能\n\nWprowadzenie.\n\n## agent 0.2.0 — 06.12.2026 — PR #2\n\n### Bug fixes\n- [agent] Poprawka żółć — 修正。\n\n## agent 0.1.0 — 01.12.2026 — PR #1\n"
+    );
+}
+
+fn path(raw: &str) -> RepoPath {
+    raw.parse().expect("valid repo path")
+}
+
+#[test]
+fn raised_crates_raises_only_changed_dirs_using_raised_minor() {
+    let base_versions = [
+        BaseCrateVersion {
+            dir: path("crates/agent"),
+            name: "agent".to_owned(),
+            version: ver(0, 224, 3),
+        },
+        BaseCrateVersion {
+            dir: path("crates/agent-core"),
+            name: "agent-core".to_owned(),
+            version: ver(0, 222, 0),
+        },
+        BaseCrateVersion {
+            dir: path("crates/agent-runtime"),
+            name: "agent-runtime".to_owned(),
+            version: ver(0, 171, 0),
+        },
+    ];
+    let changed = [
+        path("crates/agent-runtime"),
+        path("docs"),
+        path("crates/agent"),
+        path("crates/agent"),
+    ];
+    let raised = raised_crates(&changed, &base_versions);
+    assert_eq!(
+        raised,
+        vec![
+            bump("agent", ver(0, 224, 3), ver(0, 225, 0)),
+            bump("agent-runtime", ver(0, 171, 0), ver(0, 172, 0)),
+        ]
+    );
+}
+
+#[test]
+fn raised_crates_returns_empty_when_no_dirs_match() {
+    let base_versions = [BaseCrateVersion {
+        dir: path("crates/agent-core"),
+        name: "agent-core".to_owned(),
+        version: ver(0, 222, 0),
+    }];
+    assert_eq!(raised_crates(&[], &base_versions), Vec::new());
+    assert_eq!(raised_crates(&[path("docs")], &base_versions), Vec::new());
+}
