@@ -1542,3 +1542,95 @@ async fn a_member_released_to_lead_or_given_to_lead_does_not_hold_its_round_whil
         "{line:?}"
     );
 }
+
+/// The round of item 1.1 of a per-item team, whose holder is task 2 and whose lead (task 1) has ended a run
+/// in it with `end` and waits.
+fn per_item_idle_round(phase: ItemPhase, end: RunEnd) -> (State, TeamId, RoundId) {
+    use agent_core::state::{Crew, MergeMode, Team, TeamMembers};
+    use crate::fixtures::{investigator, member, normal, repo, worker};
+
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, investigator("inv-opus")),
+        members: vec![member(2, normal("claude-1"))],
+        workers: vec![member(3, worker("glm-1"))],
+    })
+    .unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        agent_core::state::TaskListText::new(crate::fixtures::LIST.to_owned()).unwrap(),
+        crew,
+    );
+    team.record_publication(agent_core::config::PublicationMode::PerItem);
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+        .add_reviewer(&team_id(0), member(4, investigator("inv-codex")))
+        .unwrap();
+
+    let team = team_id(0);
+    let round: RoundId = "round-20261119-090000-wait".parse().unwrap();
+    {
+        let mut team_state = state.team_mut(&team).unwrap();
+        let item = "1.1".parse().unwrap();
+        team_state
+            .open_round(round.clone(), Some(item), at(10))
+            .unwrap();
+        team_state
+            .advance_item(
+                item,
+                ItemPhase::InProgress {
+                    assignee: "claude-1".parse().unwrap(),
+                    branch: "agents/claude-1/task-2-1.1".parse().unwrap(),
+                },
+            )
+            .unwrap();
+        if !matches!(phase, ItemPhase::InProgress { .. }) {
+            team_state.advance_item(item, phase).unwrap();
+        }
+        team_state
+            .begin_run(
+                &task(1),
+                NewRun {
+                    id: run(1),
+                    at: at(20),
+                    session: None,
+                    rounds: vec![round.clone()],
+                },
+            )
+            .unwrap();
+        let (_, mut member) = team_state.find_mut(&task(1)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.end_run(at(30), end).unwrap();
+        member.transition(TaskStatus::Done).unwrap();
+    }
+    (state, team, round)
+}
+
+/// A per-item team whose item holder has a running harness gate: round_obligation is Gate.
+#[tokio::test]
+async fn a_gate_of_the_harness_for_the_item_holder_is_waited_for_in_a_per_item_team() {
+    let (state, team, round) = per_item_idle_round(in_progress(), LEAD_DONE);
+
+    let found = obligation_after(
+        &state,
+        |owner, _lead, _round| {
+            let (_, answer) = tokio::sync::oneshot::channel();
+            owner.watch.own_gates.insert(
+                task(2),
+                OwnGate::Running {
+                    tip: "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+                    retry: false,
+                    answer,
+                },
+            );
+        },
+        &round,
+        &team,
+    )
+    .await;
+
+    assert_eq!(found, Some(Obligation::Gate));
+}
