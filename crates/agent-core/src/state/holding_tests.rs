@@ -42,6 +42,7 @@ fn a_task_given_to_another_agent_keeps_who_held_it_before() {
         &[Holding {
             agent: Participant::Normal("codex-1".parse().expect("the agent of the fixture")),
             until: handed_at(),
+            by_human: false,
         }]
     );
     assert_eq!(found.member.agent(), &Participant::Normal(holder));

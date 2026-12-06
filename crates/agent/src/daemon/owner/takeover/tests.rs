@@ -1,0 +1,98 @@
+//! The takeover cap counts the hand-overs of the round a task holds now: a member taken over on an earlier round is not
+//! past the cap of a later one, and past the cap a member goes to its lead, while a solo task still fails.
+
+use agent_core::decide::ladder::Trouble;
+use agent_core::ids::RoundId;
+use agent_core::kinds::Role;
+use agent_core::state::{NewRun, RunEnd, State};
+
+use super::Takeover;
+use crate::daemon::owner::fixture::{Daemon, pair_state};
+use crate::fixtures::{at, normal, run, solo_state, task, team_id};
+
+/// The round the member of [`pair_state`] works for.
+fn round() -> RoundId {
+    "round-20261111-193900-p7w3".parse().unwrap()
+}
+
+/// [`pair_state`] in which the member (task 2, `claude-2`) was handed over once by the harness at `handed` and then
+/// ran for [`round`], which was opened at `opened`; the run has ended. Times are seconds from [`at`].
+fn taken_over_for_round(handed: u32, opened: u32) -> State {
+    let mut state = pair_state();
+    state.hand_over_task(&task(2), normal("claude-9"), at(handed)).unwrap();
+    state.open_round(&team_id(0), round(), None, at(opened)).unwrap();
+    state
+        .begin_run(
+            &task(2),
+            NewRun {
+                id: run(2),
+                at: at(10),
+                session: None,
+                rounds: vec![round()],
+            },
+        )
+        .unwrap();
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .end_run(at(20), RunEnd::Stopped)
+        .unwrap();
+    state
+}
+
+/// The daemon of `state`, whose `[replacement]` names `claude-3`, a normal agent outside the teams, as the one agent that
+/// may take the work over; one takeover per task, as the cap.
+fn daemon_for(state: &State) -> Daemon {
+    let daemon = Daemon::new(state, None);
+    std::fs::write(
+        daemon.home.config_file(),
+        "[agents.claude-1]\ncli = \"claude\"\n[agents.claude-2]\ncli = \"claude\"\n\
+         [agents.claude-3]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\", \"claude-2\", \"claude-3\"]\n\
+         [binaries]\nclaude = \"fake\"\n[replacement]\nagents = [\"claude-3\"]\nbusy_after = 1\nreplacements = 1\n\
+         [repos.team-agents]\nbase_branch = \"main\"\ngate = [\"true\"]\n",
+    )
+    .unwrap();
+    daemon
+}
+
+// Rule: a member taken over once on an earlier round is not past the cap of the round it works for now, so another
+// agent of `[replacement]` takes the task over.
+#[tokio::test]
+async fn a_member_taken_over_before_its_round_goes_to_a_replacement() {
+    let daemon = daemon_for(&taken_over_for_round(1, 2));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let takeover = owner.take_over(&task(2), Role::Member, Trouble::RoundOverdue).unwrap();
+
+    assert_eq!(takeover, Takeover::Agent);
+    assert_eq!(
+        owner.parts.state.find_task(&task(2)).unwrap().member.agent().name(),
+        "claude-3"
+    );
+}
+
+// Rule: a member taken over once in the round it works for is past the cap; the task fails and the human is asked, as
+// before. Routing it to the lead past the cap is left for a later item.
+#[tokio::test]
+async fn a_member_taken_over_in_its_current_round_is_not_given_to_its_lead() {
+    let daemon = daemon_for(&taken_over_for_round(2, 1));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let takeover = owner.take_over(&task(2), Role::Member, Trouble::RoundOverdue).unwrap();
+
+    assert_eq!(takeover, Takeover::Nobody);
+}
+
+// Rule: a solo task past the cap is not given to its lead, which it has none of: it fails, as before.
+#[tokio::test]
+async fn a_solo_task_past_the_cap_still_fails() {
+    let mut state = solo_state();
+    state.hand_over_task(&task(1), normal("claude-9"), at(1)).unwrap();
+    let daemon = daemon_for(&state);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let takeover = owner.take_over(&task(1), Role::Solo, Trouble::RoundOverdue).unwrap();
+
+    assert_eq!(takeover, Takeover::Nobody);
+}

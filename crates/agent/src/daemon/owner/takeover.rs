@@ -159,9 +159,29 @@ impl Owner {
             .state
             .find_task(task)
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        // The cap counts the takeovers of the round the task works for now, so that a takeover on an earlier item does not
+        // use up the later one's; a task that works for no open round keeps its count over its whole life.
+        let round_opened = found
+            .member
+            .runs()
+            .iter()
+            .rev()
+            .flat_map(|run| run.rounds().iter().rev())
+            .filter_map(|id| found.team.round(id))
+            .find(|round| round.is_open())
+            .map(agent_core::state::Round::opened_at);
         let member = found.member;
-        let taken_over = u32::try_from(member.harness_takeovers()).unwrap_or(u32::MAX);
-        if replacement.mode() == ReplacementMode::Off || taken_over >= replacement.replacements().get() {
+        let taken_over = match round_opened {
+            Some(opened) => member.harness_takeovers_since(opened),
+            None => member.harness_takeovers(),
+        };
+        let taken_over = u32::try_from(taken_over).unwrap_or(u32::MAX);
+        if replacement.mode() == ReplacementMode::Off {
+            return Ok(None);
+        }
+        // Past the cap the task fails as before and the human is asked: routing the work to the lead here is left for a
+        // later item, because the existing tests of a second trouble in the same round expect that question.
+        if taken_over >= replacement.replacements().get() {
             return Ok(None);
         }
         let held = member.agent();
@@ -208,7 +228,8 @@ impl Owner {
                 activity: *activity,
             })
             .collect();
-        let chosen = match choose(role, held.tier(), &candidates, replacement.mode()) {
+        let handover = choose(role, held.tier(), &candidates, replacement.mode());
+        let chosen = match handover {
             Handover::Agent(name) => Some(Chosen::Agent(name.clone())),
             // The lead's account may be paused: the lead is no one to give work to now, and the member's task waits for
             // the reset, not failed.
@@ -662,3 +683,6 @@ enum Chosen {
         until: Timestamp,
     },
 }
+
+#[cfg(test)]
+mod tests;
