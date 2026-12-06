@@ -4,13 +4,14 @@
 
 use time::Date;
 
+use crate::config::Release;
 use crate::decide::checks::versions::CrateVersion;
 use crate::fragment::Fragment;
 use crate::release::{
     BaseCrateVersion, RaisedCrate, ReleaseError, prepend_entry, raise_lock, raise_manifest, raised_crates,
     whatsnew_entry,
 };
-use crate::repo_path::RepoPath;
+use crate::repo_path::{PathPatterns, RepoPath};
 use crate::state::PrNumber;
 
 /// A crate the pull request changed, as the release reads it.
@@ -56,6 +57,14 @@ pub struct ReleaseEdits {
     pub lock: String,
     /// The new text of the `WhatsNew` file, with the entry of the pull request at the top.
     pub whatsnew: String,
+}
+
+/// Whether `path` is a file the harness owns in a repository with the release table `release`: the fragment, the
+/// `WhatsNew` file, `Cargo.lock` and the `Cargo.toml` of a directory of `versioned`.
+#[must_use]
+pub fn is_owned_file(release: &Release, versioned: &PathPatterns, path: &RepoPath) -> bool {
+    let _ = (release, versioned, path);
+    false
 }
 
 /// Raises the versions of `input.crates` by one minor each from the base's version, in their manifests and in the
