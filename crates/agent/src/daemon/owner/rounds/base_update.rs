@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use agent_core::decide::before_merge::{BeforeMerge, MergeStep, before_merge};
-use agent_core::decide::foreign_commits::{AfterReview, BranchCommit, after_review_clean};
+use agent_core::decide::foreign_commits::{AfterReview, BranchCommit, after_review_released};
+use agent_core::decide::release_merge::before_merge_release;
 use agent_core::ids::{BranchName, ItemId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::state::{CommitId, GateOutcome, GateRecord, GateResult, GateTree, ItemMut, PullRequest, Timestamp};
@@ -145,11 +146,12 @@ impl Owner {
                 return Ok(false);
             }
         };
-        match after_review_clean(
+        match after_review_released(
             &after.reviewed,
             &after.commits,
             |id| after.base_parents.contains(id),
             |merge| after.clean_merges.contains(&merge.commit),
+            |commit| after.releases.contains(&commit.commit),
         ) {
             AfterReview::OnlyBaseMerges => Ok(true),
             AfterReview::Foreign { commit } => {
@@ -187,7 +189,7 @@ impl Owner {
         self.read_after(publisher, pr, reviewed).await.map(Some)
     }
 
-    /// Whether the commits the branch of `pr` got after `reviewed` are only clean merges of the base. A fixing item
+    /// Whether commits after `reviewed` are clean base merges or recognised harness releases. A fixing item
     /// whose findings were dismissed is judged by the head its reviewers saw, which the state keeps.
     ///
     /// # Errors
@@ -203,11 +205,12 @@ impl Owner {
         git.fetch(&base).await?;
         let after = self.read_after(publisher, pr, reviewed).await?;
         Ok(matches!(
-            after_review_clean(
+            after_review_released(
                 &after.reviewed,
                 &after.commits,
                 |id| after.base_parents.contains(id),
                 |merge| after.clean_merges.contains(&merge.commit),
+                |commit| after.releases.contains(&commit.commit),
             ),
             AfterReview::OnlyBaseMerges
         ))
@@ -233,9 +236,16 @@ impl Owner {
                 commits: Vec::new(),
                 base_parents: BTreeSet::new(),
                 clean_merges: BTreeSet::new(),
+                releases: BTreeSet::new(),
             });
         }
         let commits = git.commits_after(&reviewed, &tip).await?;
+        let releases = self
+            .release_commits(publisher, pr, &git, &reviewed, &tip)
+            .await?
+            .into_iter()
+            .map(|(commit, _)| commit)
+            .collect();
         let mut base_parents = BTreeSet::new();
         let mut clean_merges = BTreeSet::new();
         for commit in &commits {
@@ -245,7 +255,7 @@ impl Owner {
                     .await?
             {
                 base_parents.insert(second.clone());
-                if git.merge_is_clean(commit).await? {
+                if git.merge_is_clean(commit).await? || self.release_merge_is_clean(publisher, &git, commit).await? {
                     clean_merges.insert(commit.commit.clone());
                 }
             }
@@ -255,6 +265,7 @@ impl Owner {
             commits,
             base_parents,
             clean_merges,
+            releases,
         })
     }
 
@@ -308,7 +319,7 @@ impl Owner {
     /// Decides the next step for the approved pull request `pr` from what git and the gate say, and does it: waits for the
     /// holder, merges the base into the branch, starts the gate, or lets the merge go ahead at the head that passed.
     ///
-    /// The approval stays valid across the harness's clean base merge; a conflict or a failed gate goes to the holder or
+    /// The approval survives clean base merges, owned resolutions and recognised releases; other conflicts or a failed gate go to the holder or
     /// the human.
     ///
     /// # Errors
@@ -333,7 +344,7 @@ impl Owner {
         }
         let base_commit = git.rev_parse(&Revision::RemoteBranch(base.clone())).await?;
         let holds_base = git
-            .is_ancestor(&Revision::Commit(base_commit), &Revision::Commit(tip.clone()))
+            .is_ancestor(&Revision::Commit(base_commit.clone()), &Revision::Commit(tip.clone()))
             .await?;
         let own = self.own_gate_state(&publisher.task, &tip);
         if holds_base && own == Own::Running {
@@ -358,7 +369,12 @@ impl Owner {
             // A conflict is found by the merge itself, which is aborted at once: nothing is left of it between looks.
             base_merge_conflicted: false,
         };
-        match before_merge(&facts) {
+        let release_facts = self.release_facts(publisher, pr, &git, &base_commit, &tip).await?;
+        let step = match &release_facts {
+            Some(release) => before_merge_release(&facts, release),
+            None => before_merge(&facts),
+        };
+        match step {
             MergeStep::WaitHolder => {
                 if self.watch.holder_waits.insert((team.clone(), pr.number)) {
                     log_decision(
@@ -375,6 +391,9 @@ impl Owner {
             }),
             MergeStep::UpdateBase => self.merge_base(team, publisher, (pr, items), &git, tip).await,
             MergeStep::StartGate => {
+                if self.release_repo(publisher).is_some() {
+                    git.push_commit(&pr.branch, &tip).await?;
+                }
                 self.start_own_gate(&publisher.task, &tip, false);
                 Ok(BaseStep::Wait)
             }
@@ -388,8 +407,20 @@ impl Owner {
                     head: tip,
                 }),
             },
-            // `before_merge` never returns the release steps: only `before_merge_release` does.
-            MergeStep::Release | MergeStep::RevertRelease => Ok(BaseStep::Wait),
+            MergeStep::Release => {
+                let made = self.write_release(publisher, pr, &git, &base_commit, &tip).await?;
+                git.push_commit(&pr.branch, &made.head).await?;
+                tracing::info!(event = LogEvent::ReleaseCommitMade.as_str(), team = %team, pr = %pr.number,
+                    commit = %made.head, crates = %made.crates, "the release was committed and pushed before the merge gate");
+                Ok(BaseStep::Wait)
+            }
+            MergeStep::RevertRelease => {
+                let commit = release_facts
+                    .as_ref()
+                    .and_then(|facts| facts.pending_release.as_ref())
+                    .ok_or(PublishError::Lost)?;
+                self.revert_release(pr, &git, commit, tip).await
+            }
             MergeStep::Merge => {
                 // GitHub merges what it has on the branch: the gated head must be there, also when an earlier push of it
                 // failed. A push that origin refuses ends the look, and nothing is merged.
@@ -439,31 +470,54 @@ impl Owner {
             });
         }
         let message = format!("Merge {base} into {} before merging #{}", pr.branch, pr.number);
-        match git.merge_remote_no_ff(&base, &message).await? {
+        let head = match git.merge_remote_no_ff(&base, &message).await? {
             MergeOutcome::Conflicted => {
-                git.merge_abort().await?;
-                Ok(BaseStep::Conflict {
-                    step: ConflictStep::MergeBase,
-                    head: tip,
-                })
+                let resolved = self.resolve_release_conflicts(publisher, git).await;
+                match resolved {
+                    Ok(Some(paths)) => {
+                        let head = match git.conclude_merge(&paths).await {
+                            Ok(head) => head,
+                            Err(error) => {
+                                return Err(abort_failed_release_merge(git, error.into()).await);
+                            }
+                        };
+                        let files = paths.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+                        tracing::info!(event = LogEvent::ReleaseConflictResolved.as_str(), team = %team,
+                            pr = %pr.number, files = %files, "release-owned conflict hunks took the base version");
+                        head
+                    }
+                    Ok(None) => {
+                        git.merge_abort().await?;
+                        return Ok(BaseStep::Conflict {
+                            step: ConflictStep::MergeBase,
+                            head: tip,
+                        });
+                    }
+                    Err(error) => return Err(abort_failed_release_merge(git, error).await),
+                }
             }
-            MergeOutcome::AlreadyUpToDate => Ok(BaseStep::Wait),
-            MergeOutcome::Merged { head } => {
-                git.push_commit(&pr.branch, &head).await?;
-                tracing::info!(
-                    event = LogEvent::MergeBaseUpdated.as_str(),
-                    team = %team,
-                    pr = %pr.number,
-                    base = %base,
-                    old_head = %tip,
-                    head = %head,
-                    "the current base was merged into the approved pull request and pushed: its gate runs now"
-                );
-                self.start_own_gate(&publisher.task, &head, false);
-                Ok(BaseStep::Wait)
-            }
+            MergeOutcome::AlreadyUpToDate => return Ok(BaseStep::Wait),
+            MergeOutcome::Merged { head } => head,
+        };
+        git.push_commit(&pr.branch, &head).await?;
+        tracing::info!(event = LogEvent::MergeBaseUpdated.as_str(), team = %team, pr = %pr.number,
+            base = %base, old_head = %tip, head = %head,
+            "the current base was merged into the approved pull request and pushed");
+        if self.release_repo(publisher).is_none() {
+            self.start_own_gate(&publisher.task, &head, false);
         }
+        Ok(BaseStep::Wait)
     }
+}
+
+/// Aborts cleanup after a failed resolution, retaining the original failure if cleanup also fails.
+async fn abort_failed_release_merge(git: &Git, error: PublishError) -> PublishError {
+    if let Err(cleanup) = git.merge_abort().await {
+        // The resolution failure is already being returned; report the cleanup failure without replacing its cause.
+        tracing::warn!(event = LogEvent::GitCallFailed.as_str(), reason = %error_chain(&cleanup),
+            "cannot abort a failed release conflict resolution");
+    }
+    error
 }
 
 /// The result of the gate that ran on `tip`, as the decision of the next merge step may rely on it: a pass on a tree that
@@ -500,4 +554,6 @@ struct AfterApproval {
     base_parents: BTreeSet<CommitId>,
     /// The merges among `commits` that hold what git makes of their parents and nothing else: the clean ones.
     clean_merges: BTreeSet<CommitId>,
+    /// Recognised single-parent release and revert commits made with the holder identity.
+    releases: BTreeSet<CommitId>,
 }

@@ -1,0 +1,296 @@
+//! Reads and writes the harness-owned release in the approved holder's worktree.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use agent_core::config::{PublicationMode, RepoConfig};
+use agent_core::decide::checks::versions::{code_changed_dirs, package_version};
+use agent_core::decide::release_commits::{
+    ReleaseCommit, ReleasedCrate, pending_release, release_commit_kind, release_subject, revert_subject,
+};
+use agent_core::decide::release_merge::ReleaseFacts;
+use agent_core::fragment::parse_fragment;
+use agent_core::ids::Clock;
+use agent_core::release_plan::{ReleaseCrate, ReleaseInput, is_owned_file, plan_release};
+use agent_core::repo_path::RepoPath;
+use agent_core::state::{CommitId, PullRequest};
+use agent_runtime::git::{CommitIdentity, Git, GitError, Revision};
+use agent_runtime::text_file::{read_text_file, replace_text_file};
+
+use super::base_update::BaseStep;
+use super::conflicts::ConflictStep;
+use super::{Lead, PublishError};
+use crate::daemon::owner::Owner;
+
+/// Maximum size of an owned release text, in bytes.
+pub(super) const RELEASE_TEXT_BYTES: usize = 8 * 1024 * 1024;
+
+/// A failure preparing or applying the text edits of a release.
+#[derive(Debug, thiserror::Error)]
+pub(in crate::daemon::owner) enum ReleaseError {
+    /// Git cannot read or commit the release's files.
+    #[error("cannot read or commit release files")]
+    Git(#[from] GitError),
+    /// A required release file is absent from the tree.
+    #[error("release file {path} is missing")]
+    Missing {
+        /// The required path.
+        path: RepoPath,
+    },
+    /// A version cannot be read from the base manifest.
+    #[error("base manifest {path} has no package version")]
+    Version {
+        /// The manifest.
+        path: RepoPath,
+    },
+    /// A constructed manifest path is invalid.
+    #[error("invalid release path")]
+    Path(#[from] agent_core::repo_path::InvalidRepoPath),
+    /// The fragment does not follow the configured notes format.
+    #[error("invalid release fragment")]
+    Fragment(#[from] agent_core::fragment::FragmentError),
+    /// The pure planner refused the input texts.
+    #[error("cannot edit release texts")]
+    Plan(#[from] agent_core::release::ReleaseError),
+    /// An owned text cannot be read safely.
+    #[error("cannot read release file {path:?}")]
+    Read {
+        /// The owned file.
+        path: PathBuf,
+        /// The bounded file reader failure.
+        source: agent_runtime::text_file::TextFileError,
+    },
+    /// An owned text cannot be replaced atomically.
+    #[error("cannot replace release file")]
+    Replace(#[from] agent_runtime::text_file::ReplaceError),
+    /// A release text cannot be written or removed.
+    #[error("cannot write release file {path:?}")]
+    Write {
+        /// The file being changed.
+        path: PathBuf,
+        /// The filesystem failure.
+        source: std::io::Error,
+    },
+}
+
+/// The release commit and the raised crates recorded with its log event.
+#[derive(Debug)]
+pub(super) struct MadeRelease {
+    /// The new commit that must be pushed and gated.
+    pub(super) head: CommitId,
+    /// Crate names with their new versions, in release order.
+    pub(super) crates: String,
+}
+
+impl Owner {
+    /// Reverts a previous harness release before updating the base, restoring its fragment for the next release.
+    ///
+    /// # Errors
+    /// [`PublishError::Git`] when git cannot revert or push the branch.
+    pub(super) async fn revert_release(
+        &self,
+        pr: &PullRequest,
+        git: &Git,
+        commit: &CommitId,
+        tip: CommitId,
+    ) -> Result<BaseStep, PublishError> {
+        match git.revert_commit(commit, &revert_subject(pr.number)).await? {
+            agent_runtime::git::RevertOutcome::Reverted { head } => {
+                git.push_commit(&pr.branch, &head).await?;
+                Ok(BaseStep::Wait)
+            }
+            agent_runtime::git::RevertOutcome::Conflicted => Ok(BaseStep::Conflict {
+                step: ConflictStep::MergeBase,
+                head: tip,
+            }),
+        }
+    }
+
+    /// The opt-in policy applies only to the publication mode kept on the team, even after configuration changes.
+    pub(super) fn release_repo(&self, publisher: &Lead) -> Option<&RepoConfig> {
+        let found = self.parts.state.find_task(&publisher.task)?;
+        match found.team.publication() {
+            PublicationMode::Integration => None,
+            PublicationMode::PerItem => self
+                .parts
+                .settings
+                .config
+                .repo(&publisher.repo)
+                .filter(|repo| repo.release.is_some()),
+        }
+    }
+
+    /// Recognises only single-parent commits of this PR, made with the holder's harness identity, changing owned paths.
+    ///
+    /// # Errors
+    /// [`PublishError::Git`] when commit metadata or changed paths cannot be read.
+    pub(super) async fn release_commits(
+        &self,
+        publisher: &Lead,
+        pr: &PullRequest,
+        git: &Git,
+        base: &CommitId,
+        tip: &CommitId,
+    ) -> Result<Vec<(CommitId, ReleaseCommit)>, PublishError> {
+        let Some(repo) = self.release_repo(publisher) else {
+            return Ok(Vec::new());
+        };
+        let Some(release) = &repo.release else {
+            return Ok(Vec::new());
+        };
+        let identity = CommitIdentity::for_agent(self.parts.settings.config.git(), &publisher.agent);
+        let mut recognised = Vec::new();
+        for commit in git.subjects_between(base, tip).await? {
+            if commit.parents != 1 {
+                continue;
+            }
+            let Some(kind) = release_commit_kind(&commit.subject) else {
+                continue;
+            };
+            let (ReleaseCommit::Release { pr: number } | ReleaseCommit::Revert { pr: number }) = kind;
+            if number != pr.number {
+                continue;
+            }
+            let metadata = git.read_commit_metadata(&commit.commit).await?;
+            if metadata.author_name != identity.name() || metadata.author_email != identity.email() {
+                continue;
+            }
+            let paths = git.commit_paths_changed(&commit.commit).await?;
+            if !paths.is_empty()
+                && paths
+                    .iter()
+                    .all(|path| is_owned_file(release, &repo.versioned_dirs, path))
+            {
+                recognised.push((commit.commit, kind));
+            }
+        }
+        Ok(recognised)
+    }
+
+    /// Reads the fragment and the last unreverted release at the current tip.
+    ///
+    /// # Errors
+    /// [`PublishError::Git`] when commits or the fragment's presence cannot be read.
+    pub(super) async fn release_facts(
+        &self,
+        publisher: &Lead,
+        pr: &PullRequest,
+        git: &Git,
+        base: &CommitId,
+        tip: &CommitId,
+    ) -> Result<Option<ReleaseFacts>, PublishError> {
+        let Some(repo) = self.release_repo(publisher) else {
+            return Ok(None);
+        };
+        let release = repo.release.as_ref().ok_or(PublishError::Lost)?;
+        let commits = self.release_commits(publisher, pr, git, base, tip).await?;
+        Ok(Some(ReleaseFacts {
+            fragment_in_head: git.tracks(&Revision::Commit(tip.clone()), &release.fragment).await?,
+            pending_release: pending_release(&commits).cloned(),
+        }))
+    }
+
+    /// Applies a pure release plan to the clean worktree, then commits only its owned paths.
+    ///
+    /// # Errors
+    /// [`PublishError::Release`] when release files are absent, invalid or cannot be read or replaced;
+    /// [`PublishError::Git`] when git cannot read or commit the release.
+    pub(super) async fn write_release(
+        &self,
+        publisher: &Lead,
+        pr: &PullRequest,
+        git: &Git,
+        base: &CommitId,
+        tip: &CommitId,
+    ) -> Result<MadeRelease, PublishError> {
+        let repo = self.release_repo(publisher).ok_or(PublishError::Lost)?;
+        let release = repo.release.as_ref().ok_or(PublishError::Lost)?;
+        let files = git.range_changes(base, tip).await?;
+        let rules = repo.checks.clone().unwrap_or_default();
+        let dirs = code_changed_dirs(&rules, &repo.versioned_dirs, &files);
+        let mut crates = Vec::new();
+        for dir in dirs {
+            let path = RepoPath::try_from(format!("{dir}/Cargo.toml")).map_err(ReleaseError::from)?;
+            let old = required(git, base, &path).await?;
+            let version = package_version(&old).ok_or_else(|| ReleaseError::Version { path: path.clone() })?;
+            let tag = dir.as_str().rsplit('/').next().ok_or(PublishError::Lost)?.to_owned();
+            crates.push(ReleaseCrate {
+                dir,
+                tag,
+                base: version,
+                manifest: required(git, tip, &path).await?,
+            });
+        }
+        let lock_path = RepoPath::try_from("Cargo.lock".to_owned()).map_err(ReleaseError::from)?;
+        let lock = required(git, tip, &lock_path).await?;
+        let notes = required(git, tip, &release.whatsnew).await?;
+        let fragment = required(git, tip, &release.fragment).await?;
+        let fragment = parse_fragment(&fragment, &release.tags).map_err(ReleaseError::from)?;
+        let edits = plan_release(&ReleaseInput {
+            crates: &crates,
+            lock: &lock,
+            whatsnew: &notes,
+            fragment: &fragment,
+            tags: &release.tags,
+            date: self.parts.clock.now().date(),
+            pr: pr.number,
+        })
+        .map_err(ReleaseError::from)?;
+        let tree = git.toplevel().await?;
+        let mut paths = BTreeSet::new();
+        let mut writes = vec![(lock_path, edits.lock), (release.whatsnew.clone(), edits.whatsnew)];
+        for (dir, text) in edits.manifests {
+            writes.push((
+                RepoPath::try_from(format!("{dir}/Cargo.toml")).map_err(ReleaseError::from)?,
+                text,
+            ));
+        }
+        for (path, text) in writes {
+            let target = tree.as_path().join(path.as_str());
+            let file = read_text_file(&target, RELEASE_TEXT_BYTES)
+                .await
+                .map_err(|source| ReleaseError::Read {
+                    path: target.clone(),
+                    source,
+                })?
+                .ok_or_else(|| ReleaseError::Missing { path: path.clone() })?;
+            replace_text_file(&target, &text, file.mode)
+                .await
+                .map_err(ReleaseError::from)?;
+            paths.insert(path);
+        }
+        let fragment_path = tree.as_path().join(release.fragment.as_str());
+        tokio::fs::remove_file(&fragment_path)
+            .await
+            .map_err(|source| ReleaseError::Write {
+                path: fragment_path,
+                source,
+            })?;
+        paths.insert(release.fragment.clone());
+        let raised: Vec<_> = edits
+            .raised
+            .into_iter()
+            .map(|raised| ReleasedCrate {
+                tag: raised.name,
+                version: raised.new,
+            })
+            .collect();
+        let subject = release_subject(&raised, pr.number);
+        let head = git
+            .commit_paths(&paths.into_iter().collect::<Vec<_>>(), &subject)
+            .await?;
+        let crates = raised
+            .iter()
+            .map(|raised| format!("{} {}", raised.tag, raised.version))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Ok(MadeRelease { head, crates })
+    }
+}
+
+/// Reads a required UTF-8 release file through git's bounded output reader.
+async fn required(git: &Git, commit: &CommitId, path: &RepoPath) -> Result<String, ReleaseError> {
+    git.file_at(&Revision::Commit(commit.clone()), path)
+        .await?
+        .ok_or_else(|| ReleaseError::Missing { path: path.clone() })
+}

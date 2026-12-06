@@ -31,6 +31,55 @@ pub enum RevertOutcome {
 }
 
 impl Git {
+    /// Reads `path` from Git's reconstructed merge of the two parents, including conflict markers when they conflict.
+    /// A commit with another number of parents has no automatic merge.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when the merge cannot be reconstructed or the file cannot be read;
+    /// [`GitError::Run`], [`GitError::Unexpected`], [`GitError::OutputTooLong`] and [`GitError::NotUtf8`].
+    pub async fn automatic_merge_file(
+        &self,
+        merge: &BranchCommit,
+        path: &RepoPath,
+    ) -> Result<Option<String>, GitError> {
+        let [first, second] = merge.parents.as_slice() else {
+            return Ok(None);
+        };
+        let operation = GitOperation::MergeTree;
+        let captured = self
+            .run(
+                operation,
+                Reach::Local,
+                &[
+                    arg("merge-tree"),
+                    arg("--write-tree"),
+                    arg(first.as_str()),
+                    arg(second.as_str()),
+                ],
+            )
+            .await?;
+        // Exit 1 is a reconstructed conflict, whose tree holds precisely the text the release resolver must accept.
+        match captured.exit {
+            ExitReport::Exited { code: 0 | 1 } => {}
+            ExitReport::Exited { .. } | ExitReport::Signaled { .. } => return Err(failed(operation, &captured)),
+        }
+        let printed = utf8(operation, whole(operation, &captured.stdout, self.limits)?)?;
+        let made = printed.lines().next().ok_or_else(|| GitError::Unexpected {
+            operation,
+            output: printed.clone(),
+        })?;
+        let object = format!("{}:{path}", made.trim());
+        let operation = GitOperation::Show;
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[arg("show"), arg("--end-of-options"), arg(&object)],
+            )
+            .await?;
+        utf8(operation, whole(operation, &captured.stdout, self.limits)?).map(Some)
+    }
+
     /// The text of `path` in `revision`; `None` when the revision has no such file.
     ///
     /// # Errors
