@@ -40,6 +40,10 @@ mod secrets;
 mod serena;
 mod values;
 
+#[cfg(test)]
+#[path = "config/worker_steps/tests.rs"]
+mod worker_step_config_tests;
+
 pub use replacement::Replacement;
 pub use review_count::{ReviewCount, ReviewCountError};
 
@@ -849,6 +853,18 @@ pub struct WorkerSettings {
 }
 
 impl WorkerSettings {
+    /// Maximum automatically assigned unfinished steps of one holder's task; `0` disables assignment.
+    #[must_use]
+    pub const fn steps_per_task(&self) -> u32 {
+        0
+    }
+
+    /// Minutes waiting for a free worker before a step returns to its holder; `0` disables this deadline.
+    #[must_use]
+    pub const fn step_wait_minutes(&self) -> u64 {
+        0
+    }
+
     /// How many tries a request gets, its first try included; `1` never gives it to a second worker.
     #[must_use]
     pub const fn tries(&self) -> u32 {
