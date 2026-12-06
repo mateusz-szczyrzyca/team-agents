@@ -317,7 +317,7 @@ async fn a_round_whose_code_was_committed_before_its_red_commit_goes_back_to_the
     script(
         &rig,
         "code-then-red",
-        "echo 'fn a() {}' > src/a.txt\ngit add src/a.txt\ncommit -m 'Add the code'\necho case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: its test'\n",
+        "echo 'fn a() {}' > src/a.txt\ngit add src/a.txt\ncommit -m 'Add the code'\necho case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'Add the test of the function'\n",
     );
     rig.start().await;
 
