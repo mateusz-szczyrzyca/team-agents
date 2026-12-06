@@ -243,3 +243,22 @@ fn executor_is_stored_at_team_level_and_round_format_is_unchanged() {
     assert_eq!(wire["part_assignments"][round_id(1).as_str()], "codex-1");
     assert_eq!(wire["rounds"][0].get("assigned_to"), None);
 }
+
+// Rule (#622): only an item in progress in its open round takes a split; a pending item, or one whose round is not opened
+// or is closed, does not.
+#[test]
+fn only_an_item_in_progress_in_its_open_round_takes_a_split() {
+    let item = "1.2".parse().unwrap();
+    assert!(working().takes_split(item));
+    assert!(!team(1).takes_split(item), "a pending item without a round");
+    let mut opened = team(1);
+    opened.open_round(round_id(1), Some(item), at(1)).unwrap();
+    assert!(
+        !opened.takes_split(item),
+        "a round is open but the item is still pending"
+    );
+    let mut closed = working();
+    closed.close_round(&round_id(1), at(2), RoundEnd::Abandoned).unwrap();
+    assert!(!closed.takes_split(item), "the item's round is closed");
+    assert!(!working().takes_split("9.9".parse().unwrap()), "no such item");
+}

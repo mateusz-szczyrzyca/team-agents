@@ -36,6 +36,8 @@ pub enum TeamPrompt {
     SplitRefusedAlready,
     /// What a coordinator is told when the `SPLIT:` it ended with names no item of the team.
     SplitRefusedUnknown,
+    /// What a coordinator is told when the `SPLIT:` it ended with names an item that has no open working round.
+    SplitRefusedNotWorking,
     /// The split proposal limit text.
     SplitLimit,
     /// The split proposal count text.
@@ -193,6 +195,7 @@ impl TeamPrompt {
         Self::SplitCorrection,
         Self::SplitRefusedAlready,
         Self::SplitRefusedUnknown,
+        Self::SplitRefusedNotWorking,
         Self::SplitLimit,
         Self::SplitCount,
         Self::SplitDeliverable,
@@ -287,6 +290,7 @@ impl TeamPrompt {
 
             Self::SplitRefusedAlready => refused_already_spec(),
             Self::SplitRefusedUnknown => refused_unknown_spec(),
+            Self::SplitRefusedNotWorking => refused_not_working_spec(),
 
             Self::SplitLimit => PromptSpec::new(
                 "harness/team/split-limit.md",
@@ -625,4 +629,9 @@ const fn refused_already_spec() -> PromptSpec {
 /// The text that tells a coordinator its `SPLIT:` line names no item of the team.
 const fn refused_unknown_spec() -> PromptSpec {
     PromptSpec::new("harness/team/split-refused-unknown.md", Audience::Model, &["text"])
+}
+
+/// The text that tells a coordinator its `SPLIT:` line names an item that has no open working round.
+const fn refused_not_working_spec() -> PromptSpec {
+    PromptSpec::new("harness/team/split-refused-not-working.md", Audience::Model, &["item"])
 }
