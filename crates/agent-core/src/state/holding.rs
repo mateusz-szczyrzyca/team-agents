@@ -27,6 +27,11 @@ pub struct Holding {
     pub agent: Participant,
     /// When the task was given to the agent that holds it now.
     pub until: Timestamp,
+    /// Whether a human chose the agent that holds the task now (`agent swap`, a task trade). Such a hand-over is not
+    /// counted against the harness's replacement allowance. Omitted when false, so holdings written before the field
+    /// existed read as harness choices.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_human: bool,
 }
 
 /// Why [`State::hand_over_task`](super::State::hand_over_task) refused to give a task to another agent.
