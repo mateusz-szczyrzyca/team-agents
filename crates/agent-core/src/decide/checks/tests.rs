@@ -1032,6 +1032,7 @@ fn the_issues_come_in_the_order_of_the_rules() {
             Issue::TestChanged { .. } => "test changed",
             Issue::RedTestEdited { .. } => "red edited",
             Issue::NoTests => "no tests",
+            Issue::CodeBeforeRed { .. } => "code before red",
             Issue::Marker { .. } => "marker",
             Issue::VersionNotRaised { .. } | Issue::VersionRaisedWithoutChange { .. } => "version",
         })
