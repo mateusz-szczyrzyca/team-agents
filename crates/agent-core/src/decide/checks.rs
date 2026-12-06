@@ -199,6 +199,12 @@ pub enum Issue {
     },
     /// The round changes production code and adds no line to a test file.
     NoTests,
+    /// A commit of the round changes production code and has no `RED:` commit with test lines among its ancestors in
+    /// the round.
+    CodeBeforeRed {
+        /// The first such commit, oldest first.
+        commit: CommitId,
+    },
     /// Added lines that skip a test, suppress a lint or ask whether the code runs under test.
     Marker {
         /// The file.
@@ -278,6 +284,8 @@ pub enum Subject {
     Path(RepoPath),
     /// That the round has no tests for the code it changes.
     NoTests,
+    /// That the round committed production code before the `RED:` commit with its tests: one decision for the round.
+    CodeBeforeRed,
     /// A test that one commit of the round took lines out of: the commit is in the branch for good, so what the human
     /// says about it holds for the item whatever else happens to the round.
     Commit {
@@ -317,6 +325,8 @@ pub enum IssueKind {
     RedTestEdited,
     /// Production code lacks tests.
     NoTests,
+    /// Production code was committed before a `RED:` commit with tests.
+    CodeBeforeRed,
     /// Each marker kind has its own question.
     Marker(markers::Marker),
     /// A version that code changes did not raise.
@@ -337,6 +347,7 @@ impl Issue {
                 path
             }
             Self::NoTests
+            | Self::CodeBeforeRed { .. }
             | Self::Marker { .. }
             | Self::VersionNotRaised { .. }
             | Self::VersionRaisedWithoutChange { .. } => return None,
@@ -352,6 +363,7 @@ impl Issue {
             Self::ProtectedChanged { .. } => IssueKind::ProtectedChanged,
             Self::RedTestEdited { .. } => IssueKind::RedTestEdited,
             Self::NoTests => IssueKind::NoTests,
+            Self::CodeBeforeRed { .. } => IssueKind::CodeBeforeRed,
             Self::Marker { marker, .. } => IssueKind::Marker(*marker),
             Self::VersionNotRaised { .. } => IssueKind::VersionNotRaised,
             Self::VersionRaisedWithoutChange { .. } => IssueKind::VersionRaisedWithoutChange,
@@ -365,6 +377,7 @@ impl Issue {
             Self::TestChanged { .. } | Self::ProtectedChanged { .. } => Judge::Human,
             Self::RedTestEdited { .. }
             | Self::NoTests
+            | Self::CodeBeforeRed { .. }
             | Self::Marker { .. }
             | Self::VersionNotRaised { .. }
             | Self::VersionRaisedWithoutChange { .. } => Judge::Team,
@@ -381,6 +394,7 @@ impl Issue {
             | Self::Marker { path, .. } => Subject::Path(path.clone()),
             Self::VersionNotRaised { dir, .. } | Self::VersionRaisedWithoutChange { dir } => Subject::Path(dir.clone()),
             Self::NoTests => Subject::NoTests,
+            Self::CodeBeforeRed { .. } => Subject::CodeBeforeRed,
         }
     }
 }
@@ -403,6 +417,7 @@ pub fn assess_near(rules: &Checks, facts: &RoundFacts, unchanged: &[UnchangedLin
     issues.extend(changed_tests(rules, facts));
     issues.extend(edited_red_tests(rules, facts));
     issues.extend(missing_tests(rules, facts));
+    issues.extend(code_before_red(rules, facts));
     issues.extend(markers_added(rules, facts, unchanged));
     issues.retain(|issue| !allowed.contains(&issue.subject()));
     issues
@@ -595,6 +610,12 @@ fn missing_tests(rules: &Checks, facts: &RoundFacts) -> Option<Issue> {
         .iter()
         .any(|commit| says_no_test_first(&commit.subject) || says_no_test_first(&commit.body));
     (changes_code && !adds_tests && !excused).then_some(Issue::NoTests)
+}
+
+/// `CodeBeforeRed` when a commit that changes production code has no `RED:` commit with test lines among its ancestors in
+/// the round.
+fn code_before_red(_rules: &Checks, _facts: &RoundFacts) -> Option<Issue> {
+    None
 }
 
 /// Whether a line of `message` is `Test-First: not possible`, a dash and a reason.

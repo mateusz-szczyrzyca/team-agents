@@ -104,6 +104,10 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
                 .with("edit", short(edit))?,
         ),
         Issue::NoTests => (ChecksPrompt::IssueNoTests, Variables::new()),
+        Issue::CodeBeforeRed { commit } => (
+            ChecksPrompt::IssueCodeBeforeRed,
+            Variables::new().with("commit", short(commit))?,
+        ),
         Issue::VersionNotRaised { dir, base, head } => (
             ChecksPrompt::IssueVersionNotRaised,
             Variables::new()
@@ -151,6 +155,10 @@ pub(super) fn named(texts: &ChecksPrompts, subject: &Subject) -> Result<String, 
         Subject::Path(path) => format!("`{path}`"),
         Subject::NoTests => texts
             .render(ChecksPrompt::QuestionTitleNoTests, &Variables::new())?
+            .trim()
+            .to_owned(),
+        Subject::CodeBeforeRed => texts
+            .render(ChecksPrompt::QuestionTitleCodeBeforeRed, &Variables::new())?
             .trim()
             .to_owned(),
         Subject::Commit { commit, path } => format!("commit {} in `{path}`", short(commit)),
@@ -289,6 +297,7 @@ pub(super) fn questions_with_commits(
                 Subject::NoTests | Subject::Commit { .. } => {
                     texts.render(ChecksPrompt::QuestionTitleNoTests, &Variables::new())?
                 }
+                Subject::CodeBeforeRed => texts.render(ChecksPrompt::QuestionTitleCodeBeforeRed, &Variables::new())?,
             }
         };
         let body = texts.render(
