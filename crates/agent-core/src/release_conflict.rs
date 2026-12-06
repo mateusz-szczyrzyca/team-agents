@@ -258,8 +258,8 @@ fn side_versions_are_owned(file: OwnedFile, side: &[&str], around: &Around<'_>) 
                 .iter()
                 .rev()
                 .chain(around.preceding.iter().rev())
-                .find(|candidate| is_section_header(candidate))
-                .is_some_and(|header| header.trim_end() == "[package]"),
+                .find_map(|candidate| toml_header(candidate))
+                .is_some_and(|header| header == "[package]"),
             OwnedFile::Lock => lock_stanza_is_workspace(side, idx, around),
             OwnedFile::WhatsNew => true,
         }
@@ -278,7 +278,7 @@ fn lock_stanza_is_workspace(side: &[&str], idx: usize, around: &Around<'_>) -> b
         .chain(around.following.iter().copied())
         .collect();
     let pos = around.preceding.len().saturating_add(idx);
-    let is_header = |line: &&str| line.trim_end() == "[[package]]";
+    let is_header = |line: &&str| toml_header(line).is_some_and(|header| header == "[[package]]");
     let Some(start) = all.get(..pos).and_then(|head| head.iter().rposition(is_header)) else {
         return false;
     };
@@ -287,13 +287,39 @@ fn lock_stanza_is_workspace(side: &[&str], idx: usize, around: &Around<'_>) -> b
         .and_then(|tail| tail.iter().position(is_header))
         .map_or(all.len(), |offset| pos.saturating_add(offset));
     let stanza = all.get(start..end).unwrap_or_default();
-    stanza.iter().any(|line| line.starts_with("name = ")) && !stanza.iter().any(|line| line.starts_with("source = "))
+    stanza.iter().any(|line| assigns_key(line, "name")) && !stanza.iter().any(|line| assigns_key(line, "source"))
 }
 
-/// Reports whether `raw_line` is a TOML table header (`[package]`, `[[package]]`) at the start of a line.
-fn is_section_header(raw_line: &str) -> bool {
-    let line = raw_line.trim_end();
-    line.starts_with('[') && line.ends_with(']')
+/// The table header on `raw_line` (`[package]`, `[[package]]`) with its whitespace and trailing comment removed, if the
+/// line is one. Indented headers and `[ package ] # comment` count: seeing too many headers only makes the resolver
+/// refuse more, seeing too few would let it take a dependency's version.
+fn toml_header(raw_line: &str) -> Option<String> {
+    let mut in_quotes = false;
+    let mut code = String::new();
+    for ch in raw_line.chars() {
+        match ch {
+            '"' | '\'' => {
+                in_quotes = !in_quotes;
+                code.push(ch);
+            }
+            '#' if !in_quotes => break,
+            _ => code.push(ch),
+        }
+    }
+    let code = code.trim();
+    if code.starts_with('[') && code.ends_with(']') {
+        Some(code.split_whitespace().collect())
+    } else {
+        None
+    }
+}
+
+/// Reports whether `raw_line` assigns the bare key `key` (`key = "x"` or `key="x"`, possibly indented).
+fn assigns_key(raw_line: &str, key: &str) -> bool {
+    raw_line
+        .trim_start()
+        .strip_prefix(key)
+        .is_some_and(|rest| rest.trim_start().starts_with('='))
 }
 
 /// Reports whether `raw_line` is a bare `version = "x.y.z"` assignment with three numeric components.
