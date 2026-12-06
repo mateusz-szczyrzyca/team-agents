@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1509,9 +1510,9 @@ func cmdDelegate(args []string) {
 	home := fs.String("home", "", "AGENTS_HOME of that agent command")
 	request := fs.String("request", "", "what the worker is to do")
 	context := fs.String("context", "", "what the worker needs to know")
-	// Step flags are accepted here; the old-form path is the RED stub.
+	// fields carries the same structured request as the MCP tool.
 	var fields DelegateFields
-	fs.String("plan", "", "the requester's plan")
+	plan := fs.String("plan", "", "the requester's plan")
 	fs.StringVar(&fields.Step, "for", "", "the plan step")
 	fs.StringVar(&fields.Files, "files", "", "the step's files")
 	fs.StringVar(&fields.Check, "check", "", "the step's check")
@@ -1521,9 +1522,23 @@ func cmdDelegate(args []string) {
 	fs.StringVar(&fields.Steps, "steps", "", "the exact actions")
 	fs.StringVar(&fields.Returns, "returns", "", "what to return")
 	parseFlags(fs, args)
-	s := &Server{bus: &Bus{dir: *dir}, me: *as, team: *team, agentCmd: *agentCmd, home: *home,
+	named := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "for" {
+			named = true
+		}
+	})
+	s := &Server{bus: &Bus{dir: *dir}, me: *as, team: *team, agentCmd: *agentCmd, home: *home, plan: *plan,
 		info: Presence{Task: *task, Repo: *repo, Branch: *branch, Worktree: *worktree}}
-	out, err := s.delegate(*request, *context)
+	// out is the same request ID line for both forms.
+	var out string
+	// err keeps the operation's cause and therefore its exit class.
+	var err *DelegateError
+	if named {
+		out, err = s.delegateFields(fields)
+	} else {
+		out, err = s.delegate(*request, *context)
+	}
 	exitOn(err.asError())
 	fmt.Println(out)
 }
