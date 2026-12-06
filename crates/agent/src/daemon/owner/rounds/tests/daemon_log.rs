@@ -881,6 +881,8 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::PublishSkipped,
             LogEvent::MergeQueueNext,
             LogEvent::MergeBaseUpdated,
+            LogEvent::ReleaseCommitMade,
+            LogEvent::ReleaseConflictResolved,
             LogEvent::WorkerRequestReturned,
             LogEvent::WorkerRequestRequeued,
             LogEvent::RunNoToolRetry,
@@ -1441,6 +1443,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     super::findings_tests::record_findings_events(&mut observed).await;
     super::merged_on_github_tests::record_publish_skipped(&mut observed).await;
     super::per_item_merge_up_to_date::record_per_item_merge_events(&mut observed).await;
+    super::per_item_release::record_per_item_release_events(&mut observed).await;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.db");
