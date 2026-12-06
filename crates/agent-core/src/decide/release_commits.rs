@@ -33,30 +33,73 @@ pub enum ReleaseCommit {
 /// The subject of the release commit of `pr` that raised `crates`: `Release agent 0.225.0, agent-core 0.224.0 for #582`.
 #[must_use]
 pub fn release_subject(crates: &[ReleasedCrate], pr: PrNumber) -> String {
-    let _ = (crates, pr);
-    String::new()
+    let raised: Vec<String> = crates
+        .iter()
+        .map(|released| format!("{} {}", released.tag, released.version))
+        .collect();
+    format!("{RELEASE_PREFIX}{}{PR_MARK}{pr}", raised.join(", "))
 }
 
 /// The subject of the commit that undoes the release commit of `pr`: `Revert the release for #582`.
 #[must_use]
 pub fn revert_subject(pr: PrNumber) -> String {
-    let _ = pr;
-    String::new()
+    format!("{REVERT_PREFIX}{PR_MARK}{pr}")
 }
 
 /// What `subject` says its commit is, when it has exactly the form [`release_subject`] or [`revert_subject`] writes.
 #[must_use]
 pub fn release_commit_kind(subject: &str) -> Option<ReleaseCommit> {
-    let _ = subject;
-    None
+    if let Some(rest) = subject.strip_prefix(REVERT_PREFIX) {
+        return pull_request(rest.strip_prefix(PR_MARK)?).map(|pr| ReleaseCommit::Revert { pr });
+    }
+    let rest = subject.strip_prefix(RELEASE_PREFIX)?;
+    let (crates, number) = rest.rsplit_once(PR_MARK)?;
+    if !crates.split(", ").all(is_released_crate) {
+        return None;
+    }
+    pull_request(number).map(|pr| ReleaseCommit::Release { pr })
 }
 
 /// The release commit of the list that is still in force: `commits`, oldest first, with what each is; a revert undoes the
 /// release commit before it. `None` when the branch has no release commit or the last one was reverted.
 #[must_use]
 pub fn pending_release(commits: &[(CommitId, ReleaseCommit)]) -> Option<&CommitId> {
-    let _ = commits;
-    None
+    let (last, kind) = commits.last()?;
+    match kind {
+        ReleaseCommit::Release { .. } => Some(last),
+        ReleaseCommit::Revert { .. } => None,
+    }
+}
+
+/// How the subject of a release commit starts.
+const RELEASE_PREFIX: &str = "Release ";
+
+/// How the subject of a revert of a release commit starts.
+const REVERT_PREFIX: &str = "Revert the release";
+
+/// What comes between the rest of a subject and the number of the pull request.
+const PR_MARK: &str = " for #";
+
+/// The pull request that `digits` number: ASCII digits only, and not zero.
+fn pull_request(digits: &str) -> Option<PrNumber> {
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().map(PrNumber::new)
+}
+
+/// Whether `entry` is `<tag> <major>.<minor>.<patch>`.
+fn is_released_crate(entry: &str) -> bool {
+    let Some((tag, version)) = entry.split_once(' ') else {
+        return false;
+    };
+    let numbers: Vec<&str> = version.split('.').collect();
+    !tag.is_empty()
+        && !tag.contains(' ')
+        && numbers.len() == 3
+        && numbers
+            .iter()
+            .all(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 #[cfg(test)]
