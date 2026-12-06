@@ -264,3 +264,159 @@ fn rejects_malformed_conflict_markers() {
         Err(ConflictError::Malformed { line: 4 })
     );
 }
+
+#[test]
+fn rejects_manifest_version_conflict_in_a_dependency_table() {
+    let text = concat!(
+        "[package]\n",
+        "name = \"agent-core\"\n",
+        "version = \"0.225.0\"\n",
+        "\n",
+        "[dependencies.serde]\n",
+        "<<<<<<< HEAD\n",
+        "version = \"1.0.229\"\n",
+        "=======\n",
+        "version = \"1.0.230\"\n",
+        ">>>>>>> origin/main\n",
+        "features = [\"derive\"]\n",
+    );
+
+    let err = resolve_owned_conflicts(OwnedFile::Manifest, text).expect_err("dependency version is not owned");
+
+    assert_eq!(err, ConflictError::NotOwned { line: 6 });
+}
+
+#[test]
+fn rejects_manifest_version_conflict_when_the_dependency_header_is_inside_the_block() {
+    let text = concat!(
+        "[package]\n",
+        "name = \"agent-core\"\n",
+        "<<<<<<< HEAD\n",
+        "\n",
+        "[dependencies.serde]\n",
+        "version = \"1.0.229\"\n",
+        "=======\n",
+        "\n",
+        "[dependencies.serde]\n",
+        "version = \"1.0.230\"\n",
+        ">>>>>>> origin/main\n",
+    );
+
+    let err = resolve_owned_conflicts(OwnedFile::Manifest, text).expect_err("dependency version is not owned");
+
+    assert_eq!(err, ConflictError::NotOwned { line: 3 });
+}
+
+#[test]
+fn rejects_lockfile_version_conflict_in_a_registry_stanza() {
+    let text = concat!(
+        "[[package]]\n",
+        "name = \"serde\"\n",
+        "<<<<<<< HEAD\n",
+        "version = \"1.0.229\"\n",
+        "=======\n",
+        "version = \"1.0.230\"\n",
+        ">>>>>>> origin/main\n",
+        "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+        "checksum = \"4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba\"\n",
+    );
+
+    let err = resolve_owned_conflicts(OwnedFile::Lock, text).expect_err("registry version is not owned");
+
+    assert_eq!(err, ConflictError::NotOwned { line: 3 });
+}
+
+#[test]
+fn rejects_lockfile_version_conflict_when_the_registry_source_is_inside_the_block() {
+    let text = concat!(
+        "[[package]]\n",
+        "name = \"serde\"\n",
+        "<<<<<<< HEAD\n",
+        "version = \"1.0.229\"\n",
+        "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+        "=======\n",
+        "version = \"1.0.230\"\n",
+        "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+        ">>>>>>> origin/main\n",
+    );
+
+    let err = resolve_owned_conflicts(OwnedFile::Lock, text).expect_err("registry version is not owned");
+
+    assert_eq!(err, ConflictError::NotOwned { line: 3 });
+}
+
+#[test]
+fn resolves_a_real_agent_manifest_header_conflict() {
+    let text = concat!(
+        "[package]\n",
+        "name = \"agent\"\n",
+        "description = \"The agent command: CLI commands and the daemon\"\n",
+        "<<<<<<< HEAD\n",
+        "version = \"0.248.0\"\n",
+        "=======\n",
+        "version = \"0.249.0\"\n",
+        ">>>>>>> origin/main\n",
+        "edition.workspace = true\n",
+        "rust-version.workspace = true\n",
+        "\n",
+        "[dependencies]\n",
+        "agent-core.workspace = true\n",
+    );
+
+    let out = resolve_owned_conflicts(OwnedFile::Manifest, text).expect("owned version");
+
+    assert_eq!(
+        out,
+        concat!(
+            "[package]\n",
+            "name = \"agent\"\n",
+            "description = \"The agent command: CLI commands and the daemon\"\n",
+            "version = \"0.249.0\"\n",
+            "edition.workspace = true\n",
+            "rust-version.workspace = true\n",
+            "\n",
+            "[dependencies]\n",
+            "agent-core.workspace = true\n",
+        )
+    );
+}
+
+#[test]
+fn resolves_a_real_workspace_stanza_next_to_a_registry_stanza() {
+    let text = concat!(
+        "[[package]]\n",
+        "name = \"agent-core\"\n",
+        "<<<<<<< HEAD\n",
+        "version = \"0.225.0\"\n",
+        "=======\n",
+        "version = \"0.226.0\"\n",
+        ">>>>>>> origin/main\n",
+        "dependencies = [\n",
+        " \"rand\",\n",
+        "]\n",
+        "\n",
+        "[[package]]\n",
+        "name = \"serde\"\n",
+        "version = \"1.0.229\"\n",
+        "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+    );
+
+    let out = resolve_owned_conflicts(OwnedFile::Lock, text).expect("workspace stanza");
+
+    assert_eq!(
+        out,
+        concat!(
+            "[[package]]\n",
+            "name = \"agent-core\"\n",
+            "version = \"0.226.0\"\n",
+            "dependencies = [\n",
+            " \"rand\",\n",
+            "]\n",
+            "\n",
+            "[[package]]\n",
+            "name = \"serde\"\n",
+            "version = \"1.0.229\"\n",
+            "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+        )
+    );
+}
