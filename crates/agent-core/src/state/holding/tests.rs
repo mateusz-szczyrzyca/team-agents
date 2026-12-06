@@ -43,6 +43,7 @@ fn a_task_handed_over_to_an_agent_outside_the_team_is_held_by_it_and_the_state_l
         vec![Holding {
             agent: normal("codex-1"),
             until: at(),
+            by_human: false,
         }]
     );
 }
