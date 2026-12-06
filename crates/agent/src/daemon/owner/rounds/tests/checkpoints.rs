@@ -403,6 +403,13 @@ pub(in crate::daemon::owner) async fn record_checkpoint_failed(observed: &mut BT
             .any(|taken| taken.cause == CheckpointCause::RunEnded && taken.snapshot.is_none())
     })
     .await;
+    // The checkpoint is recorded before its failure is logged: wait for the log row the asserts read.
+    rig.wait_for("the checkpoint failure to be logged", || {
+        Reader::open(&rig.home.history_file())
+            .and_then(|reader| reader.daemon_logs())
+            .is_ok_and(|logs| logs.iter().any(|entry| entry.event() == LogEvent::CheckpointFailed))
+    })
+    .await;
     let failed: Vec<_> = Reader::open(&rig.home.history_file())
         .unwrap()
         .daemon_logs()
