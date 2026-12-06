@@ -785,3 +785,59 @@ fn the_agent_chosen_by_the_replacement_rule_for_an_investigators_soloist_is_acce
         Ok(())
     );
 }
+
+/// The holder history of a member written before `by_human` existed: one harness hand-over, at 14:00 on 20.11.
+#[test]
+fn a_holding_written_before_by_human_loads_as_a_harness_choice() {
+    let member: crate::state::Member = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/member-with-holdings-before-by-human.json"
+    ))
+    .unwrap();
+    assert_eq!(member.past_holders().len(), 1);
+    assert!(!member.past_holders()[0].by_human);
+    assert_eq!(member.harness_takeovers(), 1);
+    let written = serde_json::to_value(&member).unwrap();
+    assert_eq!(written["past_holders"][0].get("by_human"), None);
+}
+
+#[test]
+fn a_harness_hand_over_is_not_marked_by_human() {
+    let mut state = old_state();
+    state.hand_over_task(&task(), normal("claude-9"), at()).unwrap();
+    let member = state.find_task(&task()).unwrap().member;
+    assert!(!member.past_holders()[0].by_human);
+}
+
+#[test]
+fn a_human_swap_marks_its_holding_by_human() {
+    let mut state = old_state();
+    state
+        .hand_over_task_as(&task(), normal("claude-9"), Choice::Human, at())
+        .unwrap();
+    let loaded = State::from_json(&state.to_json().unwrap()).unwrap();
+    let member = loaded.find_task(&task()).unwrap().member;
+    assert!(member.past_holders()[0].by_human);
+}
+
+#[test]
+fn harness_takeovers_since_counts_harness_holdings_from_the_given_time_only() {
+    let mut state = old_state();
+    let time = |minutes: u32| -> Timestamp { format!("2026-11-21T00:{minutes:02}:00Z").parse().unwrap() };
+    state.hand_over_task(&task(), normal("claude-9"), time(0)).unwrap();
+    state
+        .hand_over_task_as(&task(), normal("claude-8"), Choice::Human, time(10))
+        .unwrap();
+    state.hand_over_task(&task(), normal("claude-7"), time(20)).unwrap();
+    let member = State::from_json(&state.to_json().unwrap())
+        .unwrap()
+        .find_task(&task())
+        .unwrap()
+        .member
+        .clone();
+    assert_eq!(member.harness_takeovers(), 2);
+    assert_eq!(member.harness_takeovers_since(time(0)), 2);
+    assert_eq!(member.harness_takeovers_since(time(5)), 1);
+    assert_eq!(member.harness_takeovers_since(time(10)), 1);
+    assert_eq!(member.harness_takeovers_since(time(15)), 1);
+    assert_eq!(member.harness_takeovers_since(time(21)), 0);
+}

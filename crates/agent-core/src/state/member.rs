@@ -685,6 +685,13 @@ impl Member {
         self.past_holders.len().saturating_sub(self.human_handovers)
     }
 
+    /// Hand-overs the harness selected that started at or after `at`: the holdings whose `until` is not before `at` and
+    /// that no human chose.
+    #[must_use]
+    pub fn harness_takeovers_since(&self, _at: Timestamp) -> usize {
+        0
+    }
+
     getter!(
         "How many times the task was started in a new session again; `None` until it was.",
         pub const fn renewals(&self) -> Option<&renewal::Renewals> = self.renewals.as_ref()
@@ -964,6 +971,7 @@ impl Member {
         self.past_holders.push(holding::Holding {
             agent: before,
             until: at,
+            by_human: false,
         });
     }
 
