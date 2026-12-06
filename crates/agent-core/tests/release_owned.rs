@@ -5,6 +5,7 @@ use agent_core::release_plan::is_owned_file;
 use agent_core::repo_path::{PathPatterns, RepoPath};
 
 /// A repository path.
+#[expect(clippy::expect_used, reason = "a test helper: a panic is a failed test")]
 fn path(text: &str) -> RepoPath {
     text.parse().expect("a repository path")
 }

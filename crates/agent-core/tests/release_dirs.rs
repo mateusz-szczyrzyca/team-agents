@@ -6,6 +6,7 @@ use agent_core::decide::checks::{Change, FileChange, Lines};
 use agent_core::repo_path::{PathPatterns, RepoPath};
 
 /// A repository path.
+#[expect(clippy::expect_used, reason = "a test helper: a panic is a failed test")]
 fn path(text: &str) -> RepoPath {
     text.parse().expect("a repository path")
 }
@@ -20,6 +21,7 @@ fn modified(text: &str) -> FileChange {
 }
 
 /// Patterns from their texts.
+#[expect(clippy::expect_used, reason = "a test helper: a panic is a failed test")]
 fn patterns(texts: &[&str]) -> PathPatterns {
     serde_json::from_value(serde_json::json!(texts)).expect("patterns")
 }
