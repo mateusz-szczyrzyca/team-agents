@@ -316,6 +316,7 @@ async fn a_coordinator_a_member_and_a_worker_on_a_two_item_list_open_and_close_t
         AbsolutePath::from_str(rig.home.root().to_str().unwrap()).unwrap(),
     );
     bus.delegate(&Delegation {
+        step: None,
         team: team.clone(),
         requester: "claude-1".parse().unwrap(),
         task: tasks[1].clone(),
