@@ -623,7 +623,7 @@ async fn a_failed_member_of_an_older_state_stays_failed_until_resumed_and_can_be
     let mut rig = Rig::new(
         &[
             investigator("inv-lead", "sleep"),
-            normal("claude-1", "fail-tool"),
+            normal("claude-1", "fail-tool-then-hold"),
             investigator("inv-r1", APPROVE),
             investigator("inv-r2", APPROVE),
         ],
