@@ -366,6 +366,9 @@ pub struct Release {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawRepoConfig {
+    /// See [`RepoConfig::release`].
+    #[serde(default)]
+    release: Option<Release>,
     /// See [`RepoConfig::base_branch`].
     base_branch: BranchName,
     /// See [`RepoConfig::gate`].
@@ -426,7 +429,7 @@ impl From<RawRepoConfig> for RepoConfig {
             .map_or_else(PathPatterns::default, |checks| checks.versioned_dirs.clone());
         Self {
             base_branch: raw.base_branch,
-            release: None,
+            release: raw.release,
             gate: raw.gate,
             gate_timeout_minutes: raw.gate_timeout_minutes,
             checks: raw.checks.map(|checks| Checks {
