@@ -407,30 +407,7 @@ impl Owner {
                     head: tip,
                 }),
             },
-            MergeStep::Release => {
-                let made = match self.write_release(publisher, pr, &git, &base_commit, &tip).await {
-                    Ok(made) => made,
-                    // The texts, not git, refused: looking again would refuse again, so the human is asked.
-                    Err(PublishError::Release(error)) => {
-                        tracing::warn!(
-                            event = LogEvent::GitCallFailed.as_str(),
-                            team = %team,
-                            pr = %pr.number,
-                            reason = %error_chain(&error),
-                            "the release of an approved pull request cannot be made: the human is asked"
-                        );
-                        return Ok(BaseStep::Conflict {
-                            step: ConflictStep::AskHuman,
-                            head: tip,
-                        });
-                    }
-                    Err(error) => return Err(error),
-                };
-                git.push_commit(&pr.branch, &made.head).await?;
-                tracing::info!(event = LogEvent::ReleaseCommitMade.as_str(), team = %team, pr = %pr.number,
-                    commit = %made.head, crates = %made.crates, "the release was committed and pushed before the merge gate");
-                Ok(BaseStep::Wait)
-            }
+            MergeStep::Release => self.make_release(team, publisher, pr, &git, (&base_commit, tip)).await,
             MergeStep::RevertRelease => {
                 let commit = release_facts
                     .as_ref()

@@ -10,11 +10,13 @@ use agent_core::decide::release_commits::{
 };
 use agent_core::decide::release_merge::ReleaseFacts;
 use agent_core::fragment::parse_fragment;
-use agent_core::ids::Clock;
+use agent_core::ids::{Clock, TeamId};
+use agent_core::log::LogEvent;
 use agent_core::release_plan::{ReleaseCrate, ReleaseInput, is_owned_file, plan_release};
 use agent_core::repo_path::RepoPath;
 use agent_core::state::{CommitId, PullRequest};
 use agent_runtime::git::{CommitIdentity, Git, GitError, Revision};
+use agent_runtime::process::error_chain;
 use agent_runtime::text_file::{read_text_file, replace_text_file};
 
 use super::base_update::BaseStep;
@@ -107,6 +109,43 @@ impl Owner {
                 head: tip,
             }),
         }
+    }
+
+    /// Makes the release commit of `pr` from the base versions and pushes it; the gate runs on it in a later look. A
+    /// release the texts refuse is not tried again: the human is asked.
+    ///
+    /// # Errors
+    /// [`PublishError::Git`] when git cannot read, commit or push the release.
+    pub(super) async fn make_release(
+        &self,
+        team: &TeamId,
+        publisher: &Lead,
+        pr: &PullRequest,
+        git: &Git,
+        (base, tip): (&CommitId, CommitId),
+    ) -> Result<BaseStep, PublishError> {
+        let made = match self.write_release(publisher, pr, git, base, &tip).await {
+            Ok(made) => made,
+            // The texts, not git, refused: looking again would refuse again, so the human is asked.
+            Err(PublishError::Release(error)) => {
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %team,
+                    pr = %pr.number,
+                    reason = %error_chain(&error),
+                    "the release of an approved pull request cannot be made: the human is asked"
+                );
+                return Ok(BaseStep::Conflict {
+                    step: ConflictStep::AskHuman,
+                    head: tip,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        git.push_commit(&pr.branch, &made.head).await?;
+        tracing::info!(event = LogEvent::ReleaseCommitMade.as_str(), team = %team, pr = %pr.number,
+            commit = %made.head, crates = %made.crates, "the release was committed and pushed before the merge gate");
+        Ok(BaseStep::Wait)
     }
 
     /// The opt-in policy applies only to the publication mode kept on the team, even after configuration changes.
@@ -270,7 +309,7 @@ impl Owner {
                 // does not wait for a holder who has no changes.
                 if let Err(cleanup) = git.restore_paths(&paths).await {
                     tracing::warn!(
-                        event = agent_core::log::LogEvent::GitCallFailed.as_str(),
+                        event = LogEvent::GitCallFailed.as_str(),
                         reason = %cleanup,
                         "cannot restore the files of a release that failed"
                     );
