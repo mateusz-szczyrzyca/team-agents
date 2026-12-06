@@ -9,6 +9,8 @@
 #   opencode-verdict:V  as an OpenCode reviewer (its JSON records): ends with the line VERDICT: V, SUMMARY and STATUS: DONE
 #   done:TEXT       ends with TEXT, a line break and STATUS: DONE
 #   sleep           ends with STATUS: SLEEPING
+#   plan-sleep:NAME  copies `$home/fake-plans/NAME.md` to `.agent/plan.md`, then ends with STATUS: SLEEPING
+#   plan-done:NAME  copies `$home/fake-plans/NAME.md` to `.agent/plan.md`, then ends with STATUS: DONE
 #   env-sleep:N1+N2  writes each variable N1, N2 and its value (`<unset>` for one the run does not have), one `NAME=value` line each,
 #                   to the file `env-seen-AGENT.txt` of the home the configuration names (AGENT is the agent's name), then
 #                   ends with STATUS: SLEEPING: what the environment of the run of that agent held
@@ -778,6 +780,11 @@ case $action in
     mkdir -p .agent
     cp "$home/fake-plans/${action#plan-sleep:}.md" .agent/plan.md
     result 'Nothing to do now.\nSTATUS: SLEEPING'
+    ;;
+  plan-done:*)
+    mkdir -p .agent
+    cp "$home/fake-plans/${action#plan-done:}.md" .agent/plan.md
+    result 'Finished the work.\nSTATUS: DONE'
     ;;
   env-sleep:*)
     IFS=+ read -ra variables <<< "${action#env-sleep:}"
