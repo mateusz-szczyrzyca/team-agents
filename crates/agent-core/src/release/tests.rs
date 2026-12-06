@@ -511,3 +511,114 @@ fn raised_crates_returns_empty_when_no_dirs_match() {
     assert_eq!(raised_crates(&[], &base_versions), Vec::new());
     assert_eq!(raised_crates(&[path("docs")], &base_versions), Vec::new());
 }
+
+fn configured_tags() -> Vec<String> {
+    ["agent", "agent-core", "agent-runtime", "agent-web", "agentbus"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn pr(number: u32) -> PrNumber {
+    PrNumber::new(std::num::NonZeroU32::new(number).expect("non-zero PR number"))
+}
+
+fn calendar_date(year: i32, month: time::Month, day: u8) -> Date {
+    Date::from_calendar_date(year, month, day).expect("valid calendar date")
+}
+
+#[test]
+fn whatsnew_entry_matches_literal_expected_text_for_agent_and_runtime() {
+    let tags = configured_tags();
+    let fragment = crate::fragment::parse_fragment(
+        "### Enhancements\n- [agent] [agent-runtime] The harness raises crate versions and writes WhatsNew entries before merge.\n",
+        &tags,
+    )
+    .expect("valid fragment");
+    let raised = [
+        bump("agent-runtime", ver(0, 171, 0), ver(0, 172, 0)),
+        bump("agent", ver(0, 224, 0), ver(0, 225, 0)),
+    ];
+    let entry = whatsnew_entry(
+        &raised,
+        &tags,
+        calendar_date(2026, time::Month::December, 4),
+        pr(582),
+        &fragment,
+    );
+    let expected = "\
+## agent 0.225.0 · agent-runtime 0.172.0 — 04.12.2026 — PR #582
+
+### Enhancements
+- [agent] [agent-runtime] The harness raises crate versions and writes WhatsNew entries before merge.
+";
+    assert_eq!(entry, expected);
+}
+
+#[test]
+fn whatsnew_entry_renders_all_present_sections_in_standard_order_and_omits_empty_ones() {
+    let tags = configured_tags();
+    let fragment = crate::fragment::parse_fragment(
+        "\
+### Configuration
+- [agent] **Action:** Set `[repos.NAME.release]` to enable automated release commits.
+
+### New features
+- [agent-core] Pure release text helpers for manifests, lockfiles, and release notes.
+
+### Bug fixes
+- [agent-core] [agent-runtime] Fixed stale version conflicts between queued PRs.
+",
+        &tags,
+    )
+    .expect("valid multi-section fragment");
+    let raised = [
+        bump("agent-runtime", ver(0, 181, 0), ver(0, 182, 0)),
+        bump("agent-core", ver(0, 222, 0), ver(0, 223, 0)),
+        bump("agent", ver(0, 246, 0), ver(0, 247, 0)),
+    ];
+    let entry = whatsnew_entry(
+        &raised,
+        &tags,
+        calendar_date(2026, time::Month::December, 6),
+        pr(625),
+        &fragment,
+    );
+    let expected = "\
+## agent 0.247.0 · agent-core 0.223.0 · agent-runtime 0.182.0 — 06.12.2026 — PR #625
+
+### New features
+- [agent-core] Pure release text helpers for manifests, lockfiles, and release notes.
+
+### Bug fixes
+- [agent-core] [agent-runtime] Fixed stale version conflicts between queued PRs.
+
+### Configuration
+- [agent] **Action:** Set `[repos.NAME.release]` to enable automated release commits.
+";
+    assert_eq!(entry, expected);
+}
+
+#[test]
+fn whatsnew_entry_prepends_cleanly_into_real_whatsnew_head() {
+    let tags = configured_tags();
+    let fragment = crate::fragment::parse_fragment(
+        "### Enhancements\n- [agent] [agent-runtime] Queue merges raise versions automatically.\n",
+        &tags,
+    )
+    .expect("valid fragment");
+    let raised = [
+        bump("agent", ver(0, 246, 0), ver(0, 247, 0)),
+        bump("agent-runtime", ver(0, 181, 0), ver(0, 182, 0)),
+    ];
+    let entry = whatsnew_entry(
+        &raised,
+        &tags,
+        calendar_date(2026, time::Month::December, 6),
+        pr(626),
+        &fragment,
+    );
+    let updated = prepend_entry(REAL_WHATSNEW_HEAD, &entry).expect("prepend rendered entry");
+    let expected = REAL_WHATSNEW_HEAD.replacen("## agent 0.246.0", &format!("{entry}\n## agent 0.246.0"), 1);
+    assert_eq!(updated, expected);
+}

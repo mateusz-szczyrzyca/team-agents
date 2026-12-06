@@ -6,8 +6,12 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 
+use time::Date;
+
 use crate::decide::checks::versions::CrateVersion;
+use crate::fragment::Fragment;
 use crate::repo_path::RepoPath;
+use crate::state::PrNumber;
 
 /// A versioned crate directory and its version on the base branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,6 +257,23 @@ pub fn raised_crates(changed_dirs: &[RepoPath], base_versions: &[BaseCrateVersio
             new: base.version.raised(),
         })
         .collect()
+}
+
+/// Renders a `WhatsNew.md` release entry from the raised crates, date, pull request number, and parsed fragment.
+///
+/// The heading lists the raised crates in `tag_order` (with any crate absent from `tag_order` after them in input
+/// order), formatted as `## <crate> <version> · ... — DD.MM.YYYY — PR #<number>`. Each non-empty section of `fragment`
+/// follows in standard `WhatsNew` order (`New features`, `Bug fixes`, `Enhancements`, `Configuration`), with one blank
+/// line between sections and a trailing newline.
+#[must_use]
+pub fn whatsnew_entry(
+    _raised: &[RaisedCrate],
+    _tag_order: &[String],
+    _date: Date,
+    _pr: PrNumber,
+    _fragment: &Fragment,
+) -> String {
+    String::new()
 }
 
 /// Processes one `[[package]]` stanza from `Cargo.lock`, raising its `version` if it is a requested workspace crate.
