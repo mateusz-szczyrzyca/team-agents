@@ -17,7 +17,7 @@ use agent_core::decide::checks::release::{ReleaseRound, ReleaseText, VersionRoun
 use agent_core::decide::checks::versions;
 use agent_core::decide::checks::{
     DirVersions, FileChange, Issue, Judge, RoundFacts, Subject, TargetVersion, UnchangedLine, allowance_holds,
-    assess_near, markers,
+    assess_pushed, markers,
 };
 use agent_core::decide::disclosure::{test_fix_section, with_section};
 use agent_core::decide::round::{AskReason, Checking, ChecksPolicy, ChecksStep, CommitsLeft};
@@ -58,6 +58,9 @@ pub(super) struct Reviewing<'a> {
     pub(super) pr: PrNumber,
     /// The description of the pull request.
     pub(super) description: &'a str,
+    /// The head the harness pushed to the branch before this check, `None` when it had pushed none: the commits of it
+    /// are pushed and cannot be reordered (see `assess_pushed`).
+    pub(super) pushed: Option<CommitId>,
 }
 
 /// What the checks ask the owner to do about a round they hold back.
@@ -561,6 +564,7 @@ impl Owner {
             versions,
             release,
             target,
+            pushed: reviewing.pushed.clone(),
         })
     }
 
@@ -780,6 +784,8 @@ struct Gathered {
     release: Option<ReleaseInputs>,
     /// The versions that the same directories have at the tip of the target branch, which may have raised them since.
     target: Vec<TargetVersion>,
+    /// The head the harness pushed before this check, as [`Reviewing::pushed`] says.
+    pushed: Option<CommitId>,
 }
 
 /// The owned release inputs gathered before the pure round decision.
@@ -821,7 +827,13 @@ fn judge(
     items: &[ItemId],
     allowances: &[agent_core::task_allowance::TaskAllowance],
 ) -> Assessed {
-    let mut found = commits::split(assess_near(rules, &gathered.facts, &gathered.unchanged, &[]));
+    let mut found = commits::split(assess_pushed(
+        rules,
+        &gathered.facts,
+        &gathered.unchanged,
+        &[],
+        gathered.pushed.as_ref(),
+    ));
     let release = gathered.release.as_ref().map(|inputs| ReleaseRound {
         settings: &inputs.settings,
         texts: &inputs.texts,
