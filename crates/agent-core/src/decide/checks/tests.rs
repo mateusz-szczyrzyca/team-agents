@@ -2149,6 +2149,36 @@ fn code_added_after_a_pushed_red_commit_is_no_issue() {
     assert_eq!(found_pushed(&facts, &id('1')), []);
 }
 
+// Rule: only the commits that are the pushed head or its ancestors are pushed: code added after the pushed head is not.
+#[test]
+fn unpushed_code_after_the_pushed_head_is_an_issue_even_when_a_red_commit_follows_it() {
+    let facts = of_commits(vec![
+        commit('1', "0", "Add the code", vec![modified("src/a.rs", 5, 1)]),
+        commit('2', "1", "More code", vec![modified("src/b.rs", 2, 0)]),
+        commit('3', "2", "RED: the case", vec![added("tests/a.rs", 4)]),
+    ]);
+
+    assert_eq!(
+        found_pushed(&facts, &id('1')),
+        [Issue::CodeBeforeRed { commit: id('2') }]
+    );
+}
+
+// Rule: a `RED:` commit covers only the code that is among its ancestors: one on a sibling branch covers nothing else.
+#[test]
+fn pushed_code_that_a_red_commit_of_a_sibling_branch_does_not_follow_is_an_issue() {
+    let facts = of_commits(vec![
+        commit('1', "0", "Add the code", vec![modified("src/a.rs", 5, 1)]),
+        commit('2', "0", "RED: the case", vec![added("tests/a.rs", 4)]),
+        commit('3', "12", "Merge", vec![]),
+    ]);
+
+    assert_eq!(
+        found_pushed(&facts, &id('3')),
+        [Issue::CodeBeforeRed { commit: id('1') }]
+    );
+}
+
 // Rule: a round without test lines is `NoTests`, not both.
 #[test]
 fn a_round_with_no_test_lines_is_no_tests_and_not_code_before_red() {
