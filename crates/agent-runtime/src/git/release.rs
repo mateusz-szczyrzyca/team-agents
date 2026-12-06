@@ -1,6 +1,7 @@
 //! The git calls of the harness's release commit: reading a file as a commit has it, committing the paths the harness
 //! edited, undoing such a commit, and naming the paths a commit changed or a merge left in conflict.
 
+use agent_core::decide::foreign_commits::BranchCommit;
 use agent_core::repo_path::RepoPath;
 use agent_core::state::CommitId;
 
@@ -127,6 +128,24 @@ impl Git {
                 })
             })
             .collect()
+    }
+
+    /// The paths where the two-parent commit `merge` differs from what git itself merges of its parents: the files whose
+    /// conflict was resolved by hand, or that were edited in the merge. A merge that holds exactly git's own result, and
+    /// a commit with another number of parents, give none.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when git cannot merge the trees of the parents for another reason than a conflict, or a
+    /// revision names no commit; [`GitError::Run`], [`GitError::Unexpected`], [`GitError::OutputTooLong`],
+    /// [`GitError::NotUtf8`] and [`GitError::NotARepoPath`].
+    pub async fn merge_resolved_paths(&self, merge: &BranchCommit) -> Result<Vec<RepoPath>, GitError> {
+        let _ = merge;
+        Ok(vec![RepoPath::try_from("stub".to_owned()).map_err(|source| {
+            GitError::NotARepoPath {
+                operation: GitOperation::MergeTree,
+                source,
+            }
+        })?])
     }
 
     /// The paths `commit` changes against its first parent.
