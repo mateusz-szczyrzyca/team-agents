@@ -18,7 +18,7 @@ use crate::state::PrNumber;
 pub struct ReleaseCrate {
     /// The crate's directory, such as `crates/agent-core`.
     pub dir: RepoPath,
-    /// The crate's tag in the WhatsNew file and its package name: the last component of [`Self::dir`].
+    /// The crate's tag in the `WhatsNew` file and its package name: the last component of [`Self::dir`].
     pub tag: String,
     /// The crate's version on the base branch, from which the release raises.
     pub base: CrateVersion,
@@ -33,7 +33,7 @@ pub struct ReleaseInput<'a> {
     pub crates: &'a [ReleaseCrate],
     /// The text of `Cargo.lock` as the branch has it.
     pub lock: &'a str,
-    /// The text of the WhatsNew file as the branch has it.
+    /// The text of the `WhatsNew` file as the branch has it.
     pub whatsnew: &'a str,
     /// The pull request's own lines, from its fragment.
     pub fragment: &'a Fragment,
@@ -54,16 +54,16 @@ pub struct ReleaseEdits {
     pub manifests: Vec<(RepoPath, String)>,
     /// The new text of `Cargo.lock`.
     pub lock: String,
-    /// The new text of the WhatsNew file, with the entry of the pull request at the top.
+    /// The new text of the `WhatsNew` file, with the entry of the pull request at the top.
     pub whatsnew: String,
 }
 
 /// Raises the versions of `input.crates` by one minor each from the base's version, in their manifests and in the
-/// lock, and writes the entry of the pull request at the top of the WhatsNew file.
+/// lock, and writes the entry of the pull request at the top of the `WhatsNew` file.
 ///
 /// # Errors
 /// [`ReleaseError`] when a manifest has no version of its own, the lock does not hold a crate at the base's version, or
-/// the WhatsNew entry cannot be written.
+/// the `WhatsNew` entry cannot be written.
 pub fn plan_release(input: &ReleaseInput<'_>) -> Result<ReleaseEdits, ReleaseError> {
     let dirs: Vec<RepoPath> = input.crates.iter().map(|found| found.dir.clone()).collect();
     let bases: Vec<BaseCrateVersion> = input
