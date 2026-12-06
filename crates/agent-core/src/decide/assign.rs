@@ -754,6 +754,33 @@ Brief.
         ));
     }
 
+    #[test]
+    fn waiting_task_of_a_normal_agent_in_a_team_of_normal_agents_with_open_items_holds() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        let t = StateTeam::new(
+            team_id(1),
+            "team-agents".parse().unwrap(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(crate::state::fixtures::LIST.to_owned()).unwrap(),
+            Crew::team(TeamMembers {
+                coordinator: member(21, normal("codex-c")),
+                members: vec![member(22, normal("codex-2"))],
+                workers: vec![],
+            })
+            .unwrap(),
+        );
+        state.insert_team(t).unwrap();
+        go(&mut state, &task(22), &[TaskStatus::Running, TaskStatus::Waiting]);
+
+        assert!(holds_unfinished_crew_task_in_other_team(
+            &state,
+            "codex-2",
+            &team_id(0)
+        ));
+    }
+
     // --- Takeover scenarios (used by choose_for) --------------------------------------------------
 
     #[test]
