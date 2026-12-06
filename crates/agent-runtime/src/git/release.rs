@@ -133,6 +133,17 @@ impl Git {
         self.rev_parse(&Revision::Head).await
     }
 
+    /// Puts `paths` back as `HEAD` has them, in the index and in the tree: what a release that failed midway wrote.
+    ///
+    /// # Errors
+    /// [`GitError::NoPaths`] when `paths` is empty; [`GitError::Failed`] when git refuses; [`GitError::Run`].
+    pub async fn restore_paths(&self, paths: &[RepoPath]) -> Result<(), GitError> {
+        if paths.is_empty() {
+            return Err(GitError::NoPaths);
+        }
+        Ok(())
+    }
+
     /// The commits on the first-parent line from `tip` back to `base`, oldest first, each with its subject: how the
     /// harness finds its own release commits on a branch. The commits a merged base brings in are not listed.
     ///

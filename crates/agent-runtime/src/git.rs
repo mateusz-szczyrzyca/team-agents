@@ -322,6 +322,9 @@ pub enum GitOperation {
     /// `git revert --abort`, to leave a revert that conflicted.
     #[strum(serialize = "revert abort")]
     RevertAbort,
+    /// `git restore --staged --worktree`, to put files the harness wrote for a commit that failed back as `HEAD` has them.
+    #[strum(serialize = "restore paths")]
+    RestorePaths,
     /// `git symbolic-ref --quiet --short HEAD`, to see which branch a worktree has out.
     #[strum(serialize = "current branch")]
     CurrentBranch,
