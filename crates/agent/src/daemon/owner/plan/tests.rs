@@ -3972,9 +3972,21 @@ async fn a_check_batch_with_the_same_command_runs_once_and_judges_every_step() {
     // Three plan_check events were logged, one per step with its own step ID.
     let inputs = logged.0.lock().unwrap().clone();
     assert_eq!(inputs.len(), 3, "three plan_check log events");
-    assert!(inputs[0].contains("step=1.1"), "first event names step 1.1: {}", inputs[0]);
-    assert!(inputs[1].contains("step=1.2"), "second event names step 1.2: {}", inputs[1]);
-    assert!(inputs[2].contains("step=1.3"), "third event names step 1.3: {}", inputs[2]);
+    assert!(
+        inputs[0].contains("step=1.1"),
+        "first event names step 1.1: {}",
+        inputs[0]
+    );
+    assert!(
+        inputs[1].contains("step=1.2"),
+        "second event names step 1.2: {}",
+        inputs[1]
+    );
+    assert!(
+        inputs[2].contains("step=1.3"),
+        "third event names step 1.3: {}",
+        inputs[2]
+    );
 }
 
 #[tokio::test]
