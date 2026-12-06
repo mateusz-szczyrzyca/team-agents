@@ -678,7 +678,9 @@ async fn description_named_item_with_unpublished_work_stays_open() {
     );
     assert!(matches!(
         found.item("3.1".parse().unwrap()).unwrap().phase(),
-        ItemPhase::Done { completion: Completion::Merged { .. } }
+        ItemPhase::Done {
+            completion: Completion::Merged { .. }
+        }
     ));
     assert_eq!(rig.github.pulls().len(), 1);
 }
