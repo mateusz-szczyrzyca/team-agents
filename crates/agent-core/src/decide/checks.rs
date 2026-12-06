@@ -17,7 +17,8 @@
 //!   of the round says `Test-First: not possible — <reason>`.
 //! - **A commit that changes production code comes before the `RED:` commit with the tests** ([`Issue::CodeBeforeRed`],
 //!   TDD-1): it is not a `RED:` commit and has none among its ancestors in the round, unless `NoTests` holds the round
-//!   back already or a commit of the round says `Test-First: not possible — <reason>`.
+//!   back already or a commit of the round says `Test-First: not possible — <reason>`. Code pushed to `origin` before
+//!   its `RED:` commit is not an issue once a `RED:` commit with test lines comes after it.
 //! - **An added line that skips a test, suppresses a lint or asks whether the code runs under test**
 //!   ([`Issue::Marker`], TDD-11, LINT-3, TDD-12), in a file the description does not name; the markers are a built-in
 //!   table per file extension ([`markers`]).
@@ -482,13 +483,13 @@ pub fn assess_pushed(
     facts: &RoundFacts,
     unchanged: &[UnchangedLine],
     allowed: &[Subject],
-    _pushed: Option<&CommitId>,
+    pushed: Option<&CommitId>,
 ) -> Vec<Issue> {
     let mut issues = protected_changes(rules, facts);
     issues.extend(changed_tests(rules, facts));
     issues.extend(edited_red_tests(rules, facts));
     issues.extend(missing_tests(rules, facts));
-    issues.extend(code_before_red(rules, facts));
+    issues.extend(code_before_red(rules, facts, pushed));
     issues.extend(markers_added(rules, facts, unchanged));
     issues.retain(|issue| !allowed.contains(&issue.subject()));
     issues
@@ -712,20 +713,28 @@ fn says_test_first_not_possible(facts: &RoundFacts) -> bool {
 /// that a commit excuses with `Test-First: not possible`, is not judged again; nor is one whose diff has no production
 /// code.
 ///
+/// Code that is pushed (the commits up to `pushed`, the head of the round's branch on `origin`) is not judged when a
+/// `RED:` commit of the round comes after it: rewriting pushed history is refused, so the fix is a commit added after
+/// the code.
+///
 /// The ancestors are followed through every parent, so that the commits of a member branch merged into a lead's branch
 /// are judged by their own history and not by their place in the list.
-fn code_before_red(rules: &Checks, facts: &RoundFacts) -> Option<Issue> {
+fn code_before_red(rules: &Checks, facts: &RoundFacts, pushed: Option<&CommitId>) -> Option<Issue> {
     // A round whose diff leaves production code as it was has no code to judge, whatever its commits did on the way.
     if !round_changes_code(rules, facts) || missing_tests(rules, facts).is_some() || says_test_first_not_possible(facts)
     {
         return None;
     }
+    let reds: Vec<&CommitFacts> = facts.commits.iter().filter(|commit| is_red(rules, commit)).collect();
+    let covered_by_red = ancestors_of(facts, &red_parents(&reds));
+    let pushed_commits = ancestors_of(facts, &pushed.into_iter().collect::<Vec<_>>());
     // The commits that are red or come after one, in the order of `facts.commits`, in which a commit follows its parents.
     let mut after_red: HashSet<&CommitId> = HashSet::new();
     for commit in &facts.commits {
         let red = is_red(rules, commit);
         let follows_red = commit.parents.iter().any(|parent| after_red.contains(parent));
-        if !red && !follows_red && changes_code(rules, commit) {
+        let excused = pushed_commits.contains(&commit.id) && covered_by_red.contains(&commit.id);
+        if !red && !follows_red && changes_code(rules, commit) && !excused {
             return Some(Issue::CodeBeforeRed {
                 commit: commit.id.clone(),
             });
@@ -735,6 +744,28 @@ fn code_before_red(rules: &Checks, facts: &RoundFacts) -> Option<Issue> {
         }
     }
     None
+}
+
+/// The parents of the `RED:` commits `reds`: the commits from which the ancestors that a `RED:` commit covers start.
+fn red_parents<'a>(reds: &[&'a CommitFacts]) -> Vec<&'a CommitId> {
+    reds.iter().flat_map(|commit| commit.parents.iter()).collect()
+}
+
+/// The commits of the round that `starts` are or come after, following every parent through the commits of `facts`:
+/// a commit that is not in the round ends the walk.
+fn ancestors_of<'a>(facts: &'a RoundFacts, starts: &[&'a CommitId]) -> HashSet<&'a CommitId> {
+    let by_id: BTreeMap<&CommitId, &CommitFacts> = facts.commits.iter().map(|commit| (&commit.id, commit)).collect();
+    let mut seen: HashSet<&CommitId> = HashSet::new();
+    let mut stack: Vec<&CommitId> = starts.to_vec();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(commit) = by_id.get(id) {
+            stack.extend(commit.parents.iter());
+        }
+    }
+    seen
 }
 
 /// Whether a line of `message` is `Test-First: not possible`, a dash and a reason.
