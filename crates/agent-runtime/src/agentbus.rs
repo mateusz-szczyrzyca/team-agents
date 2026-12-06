@@ -6,7 +6,7 @@
 //! (`latest`, `unread`); it runs
 //! `agentbus` subcommands — one process per call, with an argument vector and never a shell — and reads what they
 //! print. An exit status says why a command failed (see [`FailureClass`]), and the daemon acts on the class, not on
-//! the message.
+//! the message, except for the delegation causes exposed by [`DelegateRefusal`].
 //!
 //! One [`AgentBus`] is one bus: the `AGENTS_HOME` it runs under, whose `bus/` directory holds the state. Nothing
 //! else of the environment decides where the bus is.
@@ -233,7 +233,17 @@ pub enum DelegateRefusal {
 impl DelegateRefusal {
     /// Classifies a failed delegation using its exit class and standard error.
     #[must_use]
-    pub fn from_failure(_class: FailureClass, message: &str) -> Self {
+    pub fn from_failure(class: FailureClass, message: &str) -> Self {
+        if class == FailureClass::InvalidState {
+            if message.starts_with("delegate: no worker of your team is free now:")
+                || message.starts_with("delegate: no worker of the pool is free now:")
+            {
+                return Self::NoFreeWorker;
+            }
+            if message.starts_with("delegate: first rate your task's worker results — ") {
+                return Self::UnratedResult;
+            }
+        }
         Self::Other(message.to_owned())
     }
 }
@@ -919,7 +929,7 @@ pub struct Delegation {
 impl Delegation {
     /// Builds the bus arguments without invoking a process.
     fn args(&self, home: &AbsolutePath) -> Args {
-        Args::new()
+        let args = Args::new()
             .flag("--team", self.team.as_str())
             .flag("--as", self.requester.as_str())
             .flag("--task", self.task.as_str())
@@ -929,7 +939,20 @@ impl Delegation {
             .flag("--agent-cmd", self.dispatcher.as_path())
             .flag("--home", home.as_path())
             .flag("--request", &self.request)
-            .flag("--context", &self.context)
+            .flag("--context", &self.context);
+        match &self.step {
+            Some(step) => args
+                .flag("--plan", step.plan.as_path())
+                .flag("--for", step.step.to_string())
+                .flag("--files", &step.files)
+                .flag("--check", &step.check)
+                .flag("--do", &step.doing)
+                .flag("--goal", &step.goal)
+                .flag("--workdir", self.worktree.as_path())
+                .flag("--steps", &step.steps)
+                .flag("--returns", &step.returns),
+            None => args,
+        }
     }
 }
 
@@ -1534,7 +1557,8 @@ impl AgentBus {
     /// Queues a request for a worker.
     ///
     /// # Errors
-    /// [`AgentBusError`]; [`FailureClass::InvalidArgument`] for an empty request.
+    /// [`AgentBusError`]; [`FailureClass::InvalidArgument`] for an empty request or an invalid step.
+    /// A failed delegation's actionable cause is available through [`AgentBusError::delegate_refusal`].
     pub async fn delegate(&self, delegation: &Delegation) -> Result<RequestId, AgentBusError> {
         let args = delegation.args(&self.home);
         let output = self.run(BusCommand::Delegate, args, None).await?;
