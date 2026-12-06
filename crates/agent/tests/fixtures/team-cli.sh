@@ -98,6 +98,9 @@
 #                   Code's stream JSON, which a test writes — and ends with STATUS: DONE: the steps the history is to record
 #   fix-held:K      like `fix-work:K`, but first creates `.fake-started-N` and waits for the test to create `.fake-release-N` (N is
 #                   the number of the run): a message can reach the agent while its run works
+#   fix-reword-pushed  amends the commit the harness pushed with a new message only (same tree), commits once more on top,
+#                   records the gate and ends with the findings answered (as `fix-work`) and STATUS: DONE
+#   fix-reword-changed  like `fix-reword-pushed`, but the amend also adds a file, so the pushed commit's tree changes
 #   held-write      re-publishes the record of the run's own prompt (`.fake-prompt-N`) through a held write window
 #                   (`.fake-held-N` until the test creates `.fake-release-N`): a reader that reads the record while the
 #                   window is open must see the whole record or no file, never a torn one
@@ -1004,6 +1007,23 @@ case $action in
     commit_work
     record_gate
     result 'FINDING 1: FIXED — café regression added\nFINDING 2: FIXED - wording clarified\nFINDING 3: FIXED: café regression added\nFINDING 4: FIXED\nSTATUS: DONE'
+    ;;
+  fix-reword-pushed|fix-reword-changed)
+    # Rewrites the commit the harness pushed to the branch: `fix-reword-pushed` changes its message only (the tree stays),
+    # `fix-reword-changed` changes its files too. Then one more commit on top, the gate recorded at the new head, and the
+    # findings answered as `fix-work` does; ends with STATUS: DONE.
+    hide_own_files
+    if [[ $action == fix-reword-changed ]]; then
+      echo "changed by run $n" > "changed-$n.txt"
+      git add "changed-$n.txt"
+      git "${GIT_FIXTURE[@]}" commit -q --amend --no-edit
+    else
+      git "${GIT_FIXTURE[@]}" commit -q --amend -m "Reworded pushed commit of run $n of $name"
+    fi
+    commit_work
+    record_gate
+    answers=$(awk '/^### Review by / {exit} /^[0-9]+\. \[(BLOCKER|MAJOR)\]/ {sub(/\./, "", $1); printf "FINDING %s: FIXED\\n", $1}' <<< "$prompt")
+    result 'Finished the item and rewrote the commit that was pushed.'"\n""$answers"'STATUS: DONE'
     ;;
   fix-work|fix-work:*|fix-work-pushed|fix-commit|fix-done|fix-gated|fix-script:*)
     # New fix actions preserve the original actions and answer the ledger before the attached reports.

@@ -595,7 +595,17 @@ impl Git {
             .map(OsString::as_os_str)
             .chain(args.iter().copied())
             .collect();
-        let captured = self.run_feeding(operation, Reach::Local, &args, Some(input)).await?;
+        let captured = self
+            .run_feeding(
+                operation,
+                Reach::Local,
+                &args,
+                super::Feed {
+                    input: Some(input),
+                    env: &[],
+                },
+            )
+            .await?;
         if captured.exit.succeeded() {
             return Ok(());
         }

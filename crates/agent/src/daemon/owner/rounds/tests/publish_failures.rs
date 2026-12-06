@@ -3018,3 +3018,111 @@ async fn a_failed_base_fetch_is_typed_and_retried_before_publication_or_send_bac
         "after the fetch recovers, the empty branch must reach the ordinary NoCommit decision"
     );
 }
+
+/// The reviewers' answers of a rig whose first review asks for changes and whose second one approves.
+const REQUEST_CHANGES_ONCE: &str = "verify:VERDICT: REQUEST_CHANGES\\nFINDINGS\\n1. [MAJOR] TDD-2 src/lib.rs:7 — the case is untested → add coverage\\n   CHECK: read src/lib.rs:7,verify:VERDICT: APPROVE\\nSUMMARY: fixed";
+
+/// The answer of a reviewer that approves.
+const APPROVE_ALL: &str = "verify:VERDICT: APPROVE\\nSUMMARY: fine";
+
+/// A solo rig whose lead runs `script` and whose first review asks for changes, so that its fix pass runs on the branch
+/// the harness has already pushed.
+async fn fix_pass_rig(script: &'static str) -> Rig {
+    Rig::new(
+        &[
+            normal("claude-1", script),
+            investigator("inv-r1", REQUEST_CHANGES_ONCE),
+            investigator("inv-r2", APPROVE_ALL),
+        ],
+        5,
+        false,
+    )
+    .await
+}
+
+/// Whether the `number`-th run of `task` has written its prompt, which the stand-in does before it acts.
+fn prompt_written(rig: &Rig, task: &agent_core::ids::TaskId, number: usize) -> bool {
+    rig.repo
+        .join(".git/fake-records")
+        .join(task.as_str())
+        .join(format!(".fake-prompt-{number}"))
+        .exists()
+}
+
+/// The commit `branch` points to in `origin`, or `None` when origin has no such branch.
+fn origin_head(origin: &std::path::Path, branch: &str) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(origin)
+        .args(["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")])
+        .output()
+        .expect("git runs");
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+#[tokio::test]
+async fn a_lead_that_rewords_its_pushed_commit_gets_its_tip_published_as_a_fast_forward() {
+    let mut rig = fix_pass_rig("work,fix-reword-pushed,fix-done").await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks[0].clone();
+    let branch = format!("agents/claude-1/{task}-1.1");
+    let lead = rig.worktree(&task);
+
+    // The fix pass starts on the commit the harness pushed; nothing of it is rewritten yet.
+    rig.wait_for("the fix pass run to start", || prompt_written(&rig, &task, 2))
+        .await;
+    let pushed = origin_head(&rig.origin, &branch).expect("the harness pushed the item branch");
+    rig.wait_for("the reworded tip to reach origin", || {
+        origin_head(&rig.origin, &branch).is_some_and(|head| head != pushed)
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    let published = origin_head(&rig.origin, &branch).expect("the item branch on origin");
+    git(&rig.origin, &["merge-base", "--is-ancestor", &pushed, &published]);
+    assert_eq!(
+        git(&rig.origin, &["rev-parse", &format!("{published}^{{tree}}")]),
+        git(&lead, &["rev-parse", "HEAD^{tree}"]),
+        "origin must carry the lead's tree"
+    );
+    // A publication failure sends the lead a new run (`tell_lead_publish_failed`): none was sent.
+    assert_eq!(
+        rig.kept_runs(&task),
+        2,
+        "no run was sent back for a publication failure"
+    );
+}
+
+#[tokio::test]
+async fn a_rewrite_that_changes_the_tree_of_a_pushed_commit_is_refused_with_the_rewritten_branch_text() {
+    let mut rig = fix_pass_rig("work,fix-reword-changed,fix-done").await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks[0].clone();
+    let branch = format!("agents/claude-1/{task}-1.1");
+
+    rig.wait_for("the fix pass run to start", || prompt_written(&rig, &task, 2))
+        .await;
+    let pushed = origin_head(&rig.origin, &branch).expect("the harness pushed the item branch");
+    // The refusal sends the lead a third run, whose first prompt is the rewritten-branch text.
+    rig.wait_for("the lead to be told about the refused publication", || {
+        prompt_written(&rig, &task, 3)
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        origin_head(&rig.origin, &branch).as_deref(),
+        Some(pushed.as_str()),
+        "origin must keep the pushed head when the tree of a pushed commit changed"
+    );
+    let told = rig.kept_prompt(&task, 3);
+    assert!(
+        told.contains("YOUR WORK IS NOT PUBLISHED: YOU REWROTE A PUSHED COMMIT"),
+        "the lead must get the rewritten-branch text: {told}"
+    );
+}
