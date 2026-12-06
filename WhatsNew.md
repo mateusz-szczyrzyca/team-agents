@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.250.0 · agent-core 0.227.0 — 06.12.2026 — PR #629
+
+### Bug fixes
+- [agent] [agent-core] Code that was pushed before its failing test is no longer sent back to the team when a `RED:` commit with the test comes after it: a pushed branch is not rewritten, so that is the way out.
+
 ## agent 0.249.0 · agent-core 0.226.0 — 06.12.2026 — PR #628
 
 ### New features
