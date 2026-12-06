@@ -298,14 +298,14 @@ gate = ["true"]
     }
 
     #[test]
-    fn an_investigator_that_leads_another_team_is_free_when_its_run_sleeps() {
+    fn an_investigator_that_leads_another_team_is_not_free_when_its_run_sleeps() {
         let mut state = state();
         state.insert_team(led_by("inv-b", 1)).unwrap();
         go(&mut state, 11, &[TaskStatus::Running, TaskStatus::Waiting]);
 
         let free = free_reviewers(&state, &config(), &team_id(0));
 
-        assert_eq!(names(&free), ["inv-b", "inv-c", "inv-d"]);
+        assert_eq!(names(&free), ["inv-c", "inv-d"]);
     }
 
     #[test]
@@ -339,6 +339,57 @@ gate = ["true"]
     }
 
     #[test]
+    fn an_investigator_whose_task_is_done_or_waiting_in_a_finished_team_is_free() {
+        for last in [TaskStatus::Done, TaskStatus::Waiting] {
+            let mut state = state();
+            // The team's only item is done, so the team is finished whatever its crew still holds.
+            let crew = Crew::team(TeamMembers {
+                coordinator: member(11, investigator("inv-b")),
+                members: vec![member(12, normal("claude-1"))],
+                workers: vec![],
+            })
+            .unwrap();
+            let finished = Team::new(
+                team_id(1),
+                "team-agents".parse().unwrap(),
+                at(0),
+                MergeMode::Autopilot,
+                TaskListText::new("Build the thing.\n\n1. First\n[x] 1.1 One\n    Done long ago.\n".to_owned())
+                    .unwrap(),
+                crew,
+            );
+            state.insert_team(finished).unwrap();
+            go(&mut state, 11, &[TaskStatus::Running, last]);
+
+            let free = free_reviewers(&state, &config(), &team_id(0));
+
+            assert!(names(&free).contains(&"inv-b"), "{last:?}");
+        }
+    }
+
+    #[test]
+    fn an_investigator_whose_task_is_done_in_an_unfinished_team_is_still_free() {
+        let mut state = state();
+        state.insert_team(led_by("inv-b", 1)).unwrap();
+        go(&mut state, 11, &[TaskStatus::Running, TaskStatus::Done]);
+
+        let free = free_reviewers(&state, &config(), &team_id(0));
+
+        assert!(names(&free).contains(&"inv-b"));
+    }
+
+    #[test]
+    fn an_investigator_whose_task_is_stopped_in_other_team_is_free() {
+        let mut state = state();
+        state.insert_team(led_by("inv-b", 1)).unwrap();
+        go(&mut state, 11, &[TaskStatus::Stopped]);
+
+        let free = free_reviewers(&state, &config(), &team_id(0));
+
+        assert!(names(&free).contains(&"inv-b"));
+    }
+
+    #[test]
     fn an_investigator_whose_review_is_asked_for_in_another_team_is_busy_even_while_it_waits() {
         let mut state = state();
         state.insert_team(led_by("inv-b", 1)).unwrap();
@@ -355,7 +406,7 @@ gate = ["true"]
     }
 
     #[test]
-    fn an_investigator_that_waits_after_a_review_in_another_team_is_free_and_new_here() {
+    fn an_investigator_that_waits_after_a_review_in_another_team_is_not_free_here() {
         let mut state = state();
         state.insert_team(led_by("inv-b", 1)).unwrap();
         go(&mut state, 11, &[TaskStatus::Running, TaskStatus::Done]);
@@ -364,7 +415,7 @@ gate = ["true"]
 
         let free = free_reviewers(&state, &config(), &team_id(0));
 
-        assert!(free.contains(&Reviewer {
+        assert!(!free.contains(&Reviewer {
             name: name("inv-c"),
             slot: Slot::New
         }));
@@ -441,16 +492,16 @@ gate = ["true"]
     }
 
     #[test]
-    fn sleeping_coordinator_is_free_elsewhere_but_never_for_own_team() {
+    fn sleeping_coordinator_is_not_free_for_another_team() {
         let mut state = state();
         state.insert_team(led_by("inv-b", 1)).unwrap();
         go(&mut state, 11, &[TaskStatus::Running, TaskStatus::Waiting]);
-        assert!(names(&free_reviewers(&state, &config(), &team_id(0))).contains(&"inv-b"));
+        assert!(!names(&free_reviewers(&state, &config(), &team_id(0))).contains(&"inv-b"));
         assert!(!names(&free_reviewers(&state, &config(), &team_id(1))).contains(&"inv-b"));
     }
 
     #[test]
-    fn questions_and_pauses_without_a_run_do_not_reserve_an_investigator() {
+    fn questions_and_pauses_reserve_an_investigator_for_other_teams() {
         for statuses in [
             vec![TaskStatus::Running, TaskStatus::Questions],
             vec![TaskStatus::Paused],
@@ -458,7 +509,7 @@ gate = ["true"]
             let mut state = state();
             state.insert_team(led_by("inv-b", 1)).unwrap();
             go(&mut state, 11, &statuses);
-            assert!(names(&free_reviewers(&state, &config(), &team_id(0))).contains(&"inv-b"));
+            assert!(!names(&free_reviewers(&state, &config(), &team_id(0))).contains(&"inv-b"));
         }
     }
 

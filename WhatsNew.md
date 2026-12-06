@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.249.0 · agent-core 0.226.0 · agent-runtime 0.183.0 — 06.12.2026 — PR #629
+## agent 0.250.0 · agent-core 0.227.0 · agent-runtime 0.183.0 — 06.12.2026 — PR #629
 
 ### New features
 - [agent] [agent-core] [agent-runtime] Before merging an approved per-item PR, the daemon writes and pushes its release commit from the current base versions, then gates and merges that exact commit. If the base advances, it restores the fragment and writes a fresh release after merging the base.
@@ -20,6 +20,15 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Configuration
 - [agent] changed: `[repos.NAME.release]` (default: absent, disabled) — enabling the table now makes the daemon write releases before the merge gate for per-item teams; `whatsnew`, `fragment` and `tags` keep their existing meanings and have no defaults.
+
+## agent 0.249.0 · agent-core 0.226.0 — 06.12.2026 — PR #628
+
+### New features
+- [agent] [agent-core] A round whose code was committed before its failing test goes back to the team before review.
+
+### Bug fixes
+- [agent] [agent-core] A review or a taken-over task is no longer given to an agent that still holds a waiting task in another team.
+- [agent] [agent-core] Items that the description of a merged pull request lists as done close with it, also when nobody had started them.
 
 ## agent-core 0.225.0 — 06.12.2026 — PR #627
 

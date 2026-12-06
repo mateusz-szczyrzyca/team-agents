@@ -181,7 +181,16 @@ impl Owner {
         let listed: Vec<(&AgentName, Tier, Activity)> = replacement
             .agents()
             .iter()
-            .filter(|name| name.as_str() != held.name() && !in_team.contains(&name.as_str()) && !refused.contains(name))
+            .filter(|name| {
+                name.as_str() != held.name()
+                    && !in_team.contains(&name.as_str())
+                    && !refused.contains(name)
+                    && !agent_core::decide::assign::holds_unfinished_crew_task_in_other_team(
+                        &self.parts.state,
+                        name.as_str(),
+                        found.team.id(),
+                    )
+            })
             .filter_map(|name| {
                 let activity = if busy.contains(&name.as_str()) {
                     Activity::InRun

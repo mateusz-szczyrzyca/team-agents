@@ -98,12 +98,12 @@ fn scripts(rig: &Rig) {
     script(
         rig,
         "add-test",
-        "echo case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'Add a test'\n",
+        "echo case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'Add a test' -m 'Test-First: not possible — stand-in'\n",
     );
     script(
         rig,
         "code-and-test",
-        "echo 'fn a() {}' > src/a.txt\necho case > tests/new.txt\ngit add src/a.txt tests/new.txt\ncommit -m 'Add code and its test'\n",
+        "echo case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: Add a test'\necho 'fn a() {}' > src/a.txt\ngit add src/a.txt\ncommit -m 'Add code'\n",
     );
     script(
         rig,
@@ -309,6 +309,46 @@ async fn a_round_that_changes_code_without_a_test_goes_back_to_the_team_with_the
     assert_eq!(rig.github.calls("POST", &format!("/repos/{SLUG}/pulls")).len(), 1);
     assert_eq!(rig.github.calls("POST", "/graphql").len(), 1);
     assert_eq!(record(&rig, &tasks[0]).await.passes_of(&["1.1".parse().unwrap()]), 1);
+}
+
+#[tokio::test]
+async fn a_round_whose_code_was_committed_before_its_red_commit_goes_back_to_the_team_naming_the_commit() {
+    let mut rig = checking_rig("script:code-then-red,done", 5, SILENT, SILENT).await;
+    script(
+        &rig,
+        "code-then-red",
+        "echo 'fn a() {}' > src/a.txt\ngit add src/a.txt\ncommit -m 'Add the code'\necho case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: its test'\n",
+    );
+    rig.start().await;
+
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let back = rig.prompt(&tasks[0], 2).await;
+    let code: String = git(
+        &rig.worktree(&tasks[0]),
+        &["log", "-1", "--format=%H", "--grep=^Add the code"],
+    )
+    .chars()
+    .take(7)
+    .collect();
+    rig.stop().await.unwrap();
+
+    assert!(
+        back.contains("THE ROUND IS NOT READY FOR ITS REVIEW (pull request #1, check 1)"),
+        "{back}"
+    );
+    assert!(
+        back.contains(&format!("Commit {code} changes production code")),
+        "{back}"
+    );
+    assert!(back.contains("`RED:`"), "{back}");
+    assert!(back.contains("Test-First: not possible"), "{back}");
+    // The team can fix it: the human was not asked and no review started.
+    assert_eq!(
+        rig.state().team(&team).unwrap().find(&tasks[0]).unwrap().1.questions(),
+        []
+    );
+    assert_eq!(rig.state().team(&team).unwrap().reviewers(), []);
+    assert_eq!(rig.github.calls("POST", "/graphql"), []);
 }
 
 #[tokio::test]
@@ -676,7 +716,7 @@ async fn a_file_that_somebody_names_in_the_description_after_the_check_is_disclo
     script(
         &rig,
         "allow-lint",
-        "printf '#[allow(dead_code)]\\nfn a() {}\\n' > src/lib.rs\necho case > tests/new.txt\ngit add src/lib.rs tests/new.txt\ncommit -m 'Add a function and its test'\n",
+        "echo case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: Add a test'\nprintf '#[allow(dead_code)]\\nfn a() {}\\n' > src/lib.rs\ngit add src/lib.rs\ncommit -m 'Add a function'\n",
     );
     rig.start().await;
 
@@ -1018,7 +1058,7 @@ async fn a_lint_suppression_named_in_the_lead_contribution_is_disclosed_before_r
         &rig,
         "description-lint",
         &format!(
-            "printf '#[allow(dead_code)]\\nfn a() {{}}\\n' > src/lib.rs\necho case > tests/new.txt\ngit add src/lib.rs tests/new.txt\ncommit -m 'Add a function and its test'\nprintf '## Suppressions\\n\\n- src/lib.rs: the function is wired by a later item.\\n' > '{}/tasks/'\"$(basename \"$PWD\")\"'/description.md'\n",
+            "echo case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: Add a test'\nprintf '#[allow(dead_code)]\\nfn a() {{}}\\n' > src/lib.rs\ngit add src/lib.rs\ncommit -m 'Add a function'\nprintf '## Suppressions\\n\\n- src/lib.rs: the function is wired by a later item.\\n' > '{}/tasks/'\"$(basename \"$PWD\")\"'/description.md'\n",
             rig.home.root().display()
         ),
     );
@@ -2254,7 +2294,7 @@ async fn an_allowed_test_file_that_only_gains_lines_in_a_fix_pass_is_not_asked_a
     script(
         &rig,
         "add-case",
-        "echo 'case' >> tests/existing.txt\ngit add tests/existing.txt\ncommit -m 'Add a case to the existing test'\n",
+        "echo 'case' >> tests/existing.txt\ngit add tests/existing.txt\ncommit -m 'Add a case to the existing test' -m 'Test-First: not possible — stand-in'\n",
     );
     rig.start().await;
 
