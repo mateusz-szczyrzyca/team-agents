@@ -44,6 +44,7 @@ pub mod pool;
 pub mod publish;
 pub mod refusal;
 pub mod rejection;
+pub mod release_commits;
 pub mod reminders;
 pub mod replacement;
 pub mod restart;
