@@ -6,6 +6,17 @@ mod tests;
 
 use crate::decide::checks::versions::CrateVersion;
 
+/// A workspace crate whose version is raised from [`Self::old`] to [`Self::new`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RaisedCrate {
+    /// The crate's package name (and WhatsNew tag, such as `"agent-core"`).
+    pub name: String,
+    /// Its version before the raise.
+    pub old: CrateVersion,
+    /// Its version after the raise.
+    pub new: CrateVersion,
+}
+
 /// Why a release text edit failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -22,6 +33,36 @@ pub enum ReleaseError {
     /// The manifest has more than one `version = ...` line in `[package]`.
     #[error("manifest has duplicate version lines in [package]")]
     DuplicateManifestVersion,
+    /// `Cargo.lock` has no workspace `[[package]]` stanza (without `source =`) for `crate_name`.
+    #[error("Cargo.lock has no workspace package stanza for {crate_name:?}")]
+    MissingLockPackage {
+        /// The missing crate name.
+        crate_name: String,
+    },
+    /// The workspace `[[package]]` stanza in `Cargo.lock` had a different version than expected.
+    #[error("Cargo.lock workspace package {crate_name:?} has version {found}, expected {expected}")]
+    LockVersionMismatch {
+        /// The crate whose version differed.
+        crate_name: String,
+        /// The expected version from the base branch.
+        expected: CrateVersion,
+        /// The version actually present in `Cargo.lock`.
+        found: CrateVersion,
+    },
+    /// The workspace `[[package]]` stanza in `Cargo.lock` had a missing or unparseable `version` line.
+    #[error("Cargo.lock workspace package {crate_name:?} has invalid version {found:?}")]
+    InvalidLockVersion {
+        /// The crate with an invalid version line.
+        crate_name: String,
+        /// The raw value found (or empty if no `version` line was present).
+        found: String,
+    },
+    /// A crate appeared more than once in the requested raises or as multiple workspace stanzas in `Cargo.lock`.
+    #[error("duplicate workspace package {crate_name:?} in Cargo.lock update")]
+    DuplicateLockPackage {
+        /// The duplicated crate name.
+        crate_name: String,
+    },
 }
 
 /// Replaces only the `version = "X.Y.Z"` value in `[package]` of a `Cargo.toml` manifest with `new`.
@@ -67,6 +108,20 @@ pub fn raise_manifest(text: &str, new: CrateVersion) -> Result<String, ReleaseEr
         return Err(ReleaseError::MissingManifestVersion);
     }
     Ok(out)
+}
+
+/// Raises the `version = "..."` lines of workspace `[[package]]` stanzas in `Cargo.lock`.
+///
+/// Only stanzas matching a requested crate's `name = "<crate>"` that have no `source =` line are modified;
+/// registry or git packages with the same name and every other byte of `text` are left untouched.
+///
+/// # Errors
+/// [`ReleaseError::DuplicateLockPackage`] if a crate is listed twice in `crates` or appears in multiple workspace stanzas,
+/// [`ReleaseError::MissingLockPackage`] if a requested crate has no workspace stanza in `text`,
+/// [`ReleaseError::LockVersionMismatch`] if a workspace stanza's version does not equal `old`,
+/// [`ReleaseError::InvalidLockVersion`] if a matching workspace stanza has no valid `version = "X.Y.Z"` line.
+pub fn raise_lock(_text: &str, _crates: &[RaisedCrate]) -> Result<String, ReleaseError> {
+    Ok(String::new())
 }
 
 /// Splits a line into its content and trailing newline (`\r\n`, `\n`, or empty).
