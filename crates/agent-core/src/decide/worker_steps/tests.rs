@@ -304,3 +304,30 @@ fn worker_steps_round_trip_every_state_and_refuse_unknown_fields_or_states() {
         );
     }
 }
+
+#[test]
+fn next_step_refuses_done_requests_until_the_holder_updates_the_plan() {
+    let plan = plan_with(&eligible("1.1"));
+    let requests = [
+        request(1, "1.1", RequestStatus::Done),
+        request(2, "1.1", RequestStatus::Failed),
+    ];
+    assert_eq!(next_step(&plan, &WorkerSteps::default(), &requests, 2), None);
+}
+
+#[test]
+fn next_step_refuses_unclear_requests_until_the_holder_updates_the_plan() {
+    let plan = plan_with(&eligible("1.1"));
+    let requests = [request(1, "1.1", RequestStatus::Unclear)];
+    assert_eq!(next_step(&plan, &WorkerSteps::default(), &requests, 2), None);
+}
+
+#[test]
+fn next_step_allows_failed_requests_until_hand_back_returns_the_step() {
+    let plan = plan_with(&eligible("1.1"));
+    let requests = [request(1, "1.1", RequestStatus::Failed)];
+    assert_eq!(
+        next_step(&plan, &WorkerSteps::default(), &requests, 2),
+        Some(step("1.1"))
+    );
+}
