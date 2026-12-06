@@ -13,6 +13,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### New features
 - [agent] [agent-core] [agent-runtime] Before merging an approved per-item PR, the daemon writes and pushes its release commit from the current base versions, then gates and merges that exact commit. If the base advances, it restores the fragment and writes a fresh release after merging the base.
+- [agent] [agent-core] In a per-item team the harness raises the versions of the crates a PR changes, updates Cargo.lock and writes the WhatsNew entry with the PR's number when it merges the PR; the PR only carries its lines in changes/next.md.
 
 ### Enhancements
 - [agent] [agent-core] [agent-runtime] The daemon resolves base-merge conflicts confined to release notes or owned version lines automatically. Other conflicts go to the holder with instructions to leave versions and release notes to the harness.
@@ -21,6 +22,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Configuration
 - [agent] changed: `[repos.NAME.release]` (default: absent, disabled) — enabling the table now makes the daemon write releases before the merge gate for per-item teams; `whatsnew`, `fragment` and `tags` keep their existing meanings and have no defaults.
+- [agent-core] new: [repos.NAME.release] whatsnew, fragment, tags (no default; the table is off when absent) — the harness owns the versions and the WhatsNew file of the repository's per-item PRs.
 
 ## agent 0.249.0 · agent-core 0.226.0 — 06.12.2026 — PR #628
 
