@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1493,11 +1494,25 @@ func cmdBoardAdd(args []string) {
 	fmt.Println(id)
 }
 
+// delegatePoolWorkers parses configured workers for CLI admission.
+func delegatePoolWorkers(raw string) []string {
+	// workers contains only nonempty names, as in the MCP server's pool context.
+	var workers []string
+	for _, worker := range strings.Split(raw, ",") {
+		if worker = strings.TrimSpace(worker); worker != "" {
+			workers = append(workers, worker)
+		}
+	}
+	return workers
+}
+
 // cmdDelegate (delegate) hands a request to a worker as an agent (--as) of a team, the way that agent's delegate would:
 // the worker gets that agent's task, branch and worktree, and its result comes to that agent as a message. It prints
 // what delegate answers. The script gives a fix pass's minor items to workers with it.
 func cmdDelegate(args []string) {
 	fs := newFlagSet("delegate")
+	workers := fs.String("workers", "", "configured pool workers, comma-separated")
+	tasksDir := fs.String("tasks-dir", "", "tasks directory (worker workspace records)")
 	dir := fs.String("dir", defaultDir(), "state directory")
 	team := fs.String("team", "", "team")
 	as := fs.String("as", "", "the agent the request is made as")
@@ -1509,10 +1524,38 @@ func cmdDelegate(args []string) {
 	home := fs.String("home", "", "AGENTS_HOME of that agent command")
 	request := fs.String("request", "", "what the worker is to do")
 	context := fs.String("context", "", "what the worker needs to know")
+	// fields carries the same structured request as the MCP tool.
+	var fields DelegateFields
+	plan := fs.String("plan", "", "the requester's plan")
+	fs.StringVar(&fields.Step, "for", "", "the plan step")
+	fs.StringVar(&fields.Files, "files", "", "the step's files")
+	fs.StringVar(&fields.Check, "check", "", "the step's check")
+	fs.StringVar(&fields.Doing, "do", "", "what to do")
+	fs.StringVar(&fields.Goal, "goal", "", "what the work is for")
+	fs.StringVar(&fields.Workdir, "workdir", "", "the worker's working directory")
+	fs.StringVar(&fields.Steps, "steps", "", "the exact actions")
+	fs.StringVar(&fields.Returns, "returns", "", "what to return")
 	parseFlags(fs, args)
-	s := &Server{bus: &Bus{dir: *dir}, me: *as, team: *team, agentCmd: *agentCmd, home: *home,
+	named := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "for" {
+			named = true
+		}
+	})
+	s := &Server{bus: &Bus{dir: *dir}, me: *as, team: *team, agentCmd: *agentCmd, home: *home, plan: *plan, workers: delegatePoolWorkers(*workers), tasksDir: *tasksDir,
 		info: Presence{Task: *task, Repo: *repo, Branch: *branch, Worktree: *worktree}}
-	out, err := s.delegate(*request, *context)
+	if s.tasksDir == "" {
+		s.tasksDir = filepath.Join(filepath.Dir(*dir), "tasks")
+	}
+	// out is the same request ID line for both forms.
+	var out string
+	// err keeps the operation's cause and therefore its exit class.
+	var err *DelegateError
+	if named {
+		out, err = s.delegateFields(fields)
+	} else {
+		out, err = s.delegate(*request, *context)
+	}
 	exitOn(err.asError())
 	fmt.Println(out)
 }

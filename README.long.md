@@ -890,7 +890,8 @@ background in the task's worktree, one at a time per task without blocking the d
 and a timeout of `[plan] check_seconds` (default 120; `0` disables command checks and leaves them declared; commands
 matching `[plan] check_refuse`, default `["agent gate", "make gate"]`, are refused and remain declared): exit `0`
 confirms the step, while a non-zero exit, a signal or a timeout is a mismatch with output saved to
-`tasks/<task>/checks/<run>/<step>.log`. Steps without checks or with `reviewer` remain declared. Stopping or
+`tasks/<task>/checks/<run>/<step>.log`. Steps that name the same command are judged by one run of it, and every
+step keeps the output path of the first step that names the command. Steps without checks or with `reviewer` remain declared. Stopping or
 restarting the daemon kills any running check process group (`tasks/<task>/checks/running`) and, on startup, finishes
 judging and settling any run that was waiting for its check without re-running the agent CLI or duplicating a
 recorded judgement. `agent status <task>` and `agent status <round>` show these states beside the steps.
@@ -2514,6 +2515,18 @@ none and is served as before). An agent without a plan — a worker, a reviewer,
 investigation request, a run of a home that keeps no plan, or a run whose worktree has no `.agent/plan.md` yet — sends
 the old form, which is for look-ups only and waits
 in the queue as before.
+
+The daemon's `agentbus delegate` subcommand accepts the same structured request with `--plan PATH`, `--for STEP`,
+`--files`, `--check`, `--do`, `--goal`, `--workdir`, `--steps` and `--returns`. With `--for`, it validates the request
+and the named plan through the same checks as the MCP tool, and records the step, files and check for settlement.
+Without `--for`, its existing `--request` and `--context` form is unchanged. Both forms print the same single request
+ID line; refusals retain their cause's exit class. The runtime distinguishes no free worker and unrated earlier
+results from other refusals using the exit class and the bus diagnostic, while retaining the original process error.
+
+The subcommand also accepts `--workers NAME,NAME` for the configured pool and `--tasks-dir PATH` for unsettled
+worker workspace records. As with the MCP server, an omitted tasks directory defaults to `tasks` beside the bus
+state directory. Pool-aware runtime delegation supplies the configured names and its home’s `tasks` directory;
+this lets idle pool workers take requests while workers with unsettled workspace records remain reserved.
 
 **A `board_done` needs a gate that passed at your last commit.** The bus asks the harness's hidden `agent
 _board_done_check <task>` when a member or a worker submits the result of a board item with `board_done`. The command

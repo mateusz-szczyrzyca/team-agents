@@ -209,6 +209,7 @@ async fn the_prompt_and_the_command_line_of_every_run_equal_what_its_cli_got_byt
         AbsolutePath::from_str(rig.home.root().to_str().unwrap()).unwrap(),
     );
     bus.delegate(&Delegation {
+        step: None,
         team: team.clone(),
         requester: "claude-1".parse().unwrap(),
         task: tasks[1].clone(),
@@ -368,6 +369,7 @@ async fn a_worker_that_serves_a_request_has_a_run_that_names_the_run_that_asked(
         AbsolutePath::from_str(rig.home.root().to_str().unwrap()).unwrap(),
     );
     bus.delegate(&Delegation {
+        step: None,
         team: team.clone(),
         requester: "claude-1".parse().unwrap(),
         task: tasks[1].clone(),
