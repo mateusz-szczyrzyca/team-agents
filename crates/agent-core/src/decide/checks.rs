@@ -476,7 +476,8 @@ pub fn assess_near(rules: &Checks, facts: &RoundFacts, unchanged: &[UnchangedLin
 }
 
 /// [`assess_near`] for a round whose head `pushed` is on `origin`: the commits up to it are pushed, so the `RED:` commit
-/// that comes after them clears them (see [`code_before_red`]). `None` when nothing of the round is pushed.
+/// that comes after them clears them (the rule of `code_before_red`, private to this module). `None` when nothing of
+/// the round is pushed.
 #[must_use]
 pub fn assess_pushed(
     rules: &Checks,
