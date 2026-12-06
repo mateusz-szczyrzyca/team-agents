@@ -365,7 +365,12 @@ async fn a_round_whose_pushed_code_has_a_red_commit_with_its_test_after_it_goes_
     reviews_asked(&rig).await;
     rig.stop().await.unwrap();
 
-    // The round is not sent back: the lead ran once, );
+    // The round is not sent back: the human was not asked, and no check pass was counted against the lead.
+    assert_eq!(
+        rig.state().team(&team).unwrap().find(&tasks[0]).unwrap().1.questions(),
+        []
+    );
+    assert_eq!(record(&rig, &tasks[0]).await.passes_of(&["1.1".parse().unwrap()]), 0);
 }
 
 #[tokio::test]
