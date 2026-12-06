@@ -719,4 +719,55 @@ Brief.
 
         assert!(!holds_unfinished_crew_task_in_other_team(&state, "codex-2", &team_id(0)));
     }
+
+    // --- Takeover scenarios (used by choose_for) --------------------------------------------------
+
+    #[test]
+    fn investigator_waiting_as_coordinator_of_another_team_is_not_available_for_takeover() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
+        go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Waiting]);
+
+        // inv-b holds a Waiting crew task in unfinished team 1 → holds.
+        assert!(holds_unfinished_crew_task_in_other_team(&state, "claude-2", &team_id(0)));
+        // The coordinator (investigator inv-b, task 11) is also Waiting → holds.
+        go(&mut state, &task(11), &[TaskStatus::Running, TaskStatus::Waiting]);
+        assert!(holds_unfinished_crew_task_in_other_team(&state, "inv-b", &team_id(0)));
+    }
+
+    #[test]
+    fn normal_agent_waiting_as_member_of_another_team_is_not_available_for_takeover() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state.insert_team(team_with(inv("inv-b"), normal("gemini-4-neon-medium"))).unwrap();
+        go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Waiting]);
+
+        // A normal agent holding a Waiting crew task in another unfinished team holds.
+        assert!(holds_unfinished_crew_task_in_other_team(
+            &state,
+            "gemini-4-neon-medium",
+            &team_id(0)
+        ));
+    }
+
+    #[test]
+    fn free_agent_is_available_for_takeover() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+
+        // An agent not in any other team does not hold.
+        assert!(!holds_unfinished_crew_task_in_other_team(&state, "claude-5", &team_id(0)));
+    }
+
+    #[test]
+    fn agent_whose_task_elsewhere_is_done_is_available_for_takeover() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
+        go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Done]);
+
+        // A normal agent with a Done task elsewhere does not hold.
+        assert!(!holds_unfinished_crew_task_in_other_team(&state, "claude-2", &team_id(0)));
+    }
 }
