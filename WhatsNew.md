@@ -9,10 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.247.0 · agent-core 0.223.0 — 06.12.2026
+## agent 0.248.0 · agent-core 0.224.0 — 06.12.2026
 
 ### Bug fixes
 - [agent] [agent-core] A review or a taken-over task is no longer given to an agent that still holds a waiting task in another team.
+
+## agent 0.247.0 · agent-core 0.223.0 — 06.12.2026 — PR #624
+
+### Bug fixes
+- [agent] [agent-core] A coordinator that proposed to split an item that had not started yet stopped the whole daemon, and the daemon stopped again at every start. Such a `SPLIT:` is now refused and the coordinator is told to propose it once the item's round is open; a saved proposal that cannot be used is dropped, and the daemon goes on.
 
 ## agent 0.246.0 · agent-core 0.222.0 · agent-runtime 0.181.0 — 06.12.2026 — PR #620
 

@@ -105,6 +105,12 @@ impl Owner {
                 return Ok(None);
             }
             Submission::Refused(refusal) => return self.refuse_split(task, located, &refusal, own).await,
+            // An approved split takes over the item's open working round; without one it could not be activated (#622).
+            Submission::Taken(item) if !team.takes_split(item) => {
+                return self
+                    .refuse_split(task, located, &Refusal::NotWorking { item }, own)
+                    .await;
+            }
             Submission::Taken(item) => item,
         };
         let keeping = team.split_proposal(item).cloned();
@@ -158,6 +164,11 @@ impl Owner {
         let (id, values, item) = match refusal {
             Refusal::AlreadySplit { item } => (
                 TeamPrompt::SplitRefusedAlready,
+                Variables::new().with("item", item.to_string()),
+                Some(*item),
+            ),
+            Refusal::NotWorking { item } => (
+                TeamPrompt::SplitRefusedNotWorking,
                 Variables::new().with("item", item.to_string()),
                 Some(*item),
             ),
@@ -247,13 +258,37 @@ impl Owner {
         );
         match decision {
             ProposalDecision::Approve(plan) => {
-                self.parts
-                    .state
-                    .team_mut(&located.team)
-                    .ok_or_else(|| OwnerError::LostTeam {
-                        team: located.team.clone(),
-                    })?
-                    .activate_split(plan.with_approval(agent_core::state::split::SplitApproval::Harness))?;
+                let activation = {
+                    let mut team = self
+                        .parts
+                        .state
+                        .team_mut(&located.team)
+                        .ok_or_else(|| OwnerError::LostTeam {
+                            team: located.team.clone(),
+                        })?;
+                    let activation =
+                        team.activate_split(plan.with_approval(agent_core::state::split::SplitApproval::Harness));
+                    if activation.is_err() {
+                        // One team's proposal never stops the daemon (#622): a saved one would be decided again at
+                        // every start. It is dropped; the coordinator runs again, and a new `SPLIT:` of the item is
+                        // judged afresh.
+                        team.drop_split_proposal(item);
+                    }
+                    activation
+                };
+                if let Err(error) = activation {
+                    tracing::warn!(event = LogEvent::RequestRefused.as_str(), team = %located.team, %task, %item,
+                        error = %error, "an approved split cannot be activated: its proposal is dropped");
+                    self.record_split_decision(
+                        task,
+                        located,
+                        item,
+                        &keeping,
+                        SplitDecision::Corrected,
+                        error.to_string(),
+                    );
+                    return Ok(ProposalEnd::Queued);
+                }
                 self.record_split_decision(task, located, item, &keeping, SplitDecision::Approved, String::new());
                 Ok(ProposalEnd::Queued)
             }
@@ -390,7 +425,11 @@ impl Owner {
                 },
                 ProposalEnd::Queued => (TaskStatus::Queued, None),
             };
-            self.move_to(&task, &located.team, status, &mut events)?;
+            // A coordinator still queued at the start (its run never began) stays queued: the table refuses the move
+            // to the status it already has, and that refusal would stop the daemon at every start (#622).
+            if self.member_mut(&task)?.1.status() != status {
+                self.move_to(&task, &located.team, status, &mut events)?;
+            }
             self.commit(&task, &located, now, events, notice).await?;
         }
         Ok(())
