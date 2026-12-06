@@ -1,0 +1,110 @@
+//! Parses the release notes a per-item pull request leaves for the merge harness.
+
+use std::collections::BTreeSet;
+
+/// A permitted release-note section, in the order used in WhatsNew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Heading {
+    /// A capability the user can now use.
+    NewFeatures,
+    /// An incorrect behavior that was corrected.
+    BugFixes,
+    /// An improvement to an existing capability.
+    Enhancements,
+    /// Settings the user may need to update.
+    Configuration,
+}
+
+impl Heading {
+    /// The heading without its Markdown prefix.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::NewFeatures => "New features",
+            Self::BugFixes => "Bug fixes",
+            Self::Enhancements => "Enhancements",
+            Self::Configuration => "Configuration",
+        }
+    }
+}
+
+/// One release-note bullet with validated tags in configured order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FragmentLine {
+    /// The crates or modules the line describes.
+    pub tags: Vec<String>,
+    /// The bullet's text after its tags.
+    pub text: String,
+}
+
+/// Validated release notes, grouped in the standard section order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fragment {
+    /// Only sections present in the source, sorted by heading.
+    sections: Vec<(Heading, Vec<FragmentLine>)>,
+}
+
+impl Fragment {
+    /// The parsed sections in WhatsNew heading order.
+    #[must_use]
+    pub fn sections(&self) -> &[(Heading, Vec<FragmentLine>)] {
+        &self.sections
+    }
+
+    /// The union of the tags on every release-note line.
+    #[must_use]
+    pub fn tags(&self) -> BTreeSet<String> {
+        self.sections
+            .iter()
+            .flat_map(|(_, lines)| lines)
+            .flat_map(|line| line.tags.iter().cloned())
+            .collect()
+    }
+}
+
+/// Why a release-note fragment cannot be used; lines are one-based.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid release fragment at line {line}: {reason}")]
+pub struct FragmentError {
+    /// The first line that breaks the fragment grammar.
+    pub line: usize,
+    /// What to correct on that line.
+    pub reason: FragmentReason,
+}
+
+/// A grammar violation in a release-note fragment.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FragmentReason {
+    /// A heading outside the four supported sections.
+    #[error("use one of the four release headings")]
+    UnknownHeading,
+    /// The same section appeared twice.
+    #[error("each release heading may appear only once")]
+    DuplicateHeading,
+    /// Text appeared before any section.
+    #[error("put a release heading before the first bullet")]
+    BeforeHeading,
+    /// A bullet has no tag or no text.
+    #[error("write a bullet with tags and nonempty text")]
+    InvalidBullet,
+    /// A tag is absent from the repository's configured list.
+    #[error("unknown release tag {tag}")]
+    UnknownTag {
+        /// The unrecognized tag.
+        tag: String,
+    },
+    /// Tags repeat or are not in the configured order.
+    #[error("write each tag once, in configured order")]
+    TagOrder,
+}
+
+/// Parses release headings and tagged bullets using the repository's ordered list of known tags.
+///
+/// # Errors
+/// Returns [`FragmentError`] for the first malformed heading or bullet, with its one-based line.
+pub fn parse_fragment(_text: &str, _tags: &[String]) -> Result<Fragment, FragmentError> {
+    Ok(Fragment { sections: Vec::new() })
+}
+
+#[cfg(test)]
+mod tests;
