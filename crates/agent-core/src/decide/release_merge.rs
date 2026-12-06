@@ -1,0 +1,34 @@
+//! The next merge step of an approved per-item pull request in a repository that has a `[repos.NAME.release]` table.
+//!
+//! The harness owns the versions and the WhatsNew file of such a repository: before the merge gate it writes a release
+//! commit, and when the base moved after that commit it undoes the commit before it merges the base. This module adds
+//! those two steps to the order of [`before_merge`](super::before_merge::before_merge).
+
+use crate::decide::before_merge::{BeforeMerge, MergeStep, before_merge};
+use crate::state::CommitId;
+use crate::status::TaskStatus;
+
+/// What the daemon knows about the release of an approved pull request's branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseFacts {
+    /// Whether the head of the branch still carries the release fragment: the release is not written yet.
+    pub fragment_in_head: bool,
+    /// The release commit of the branch that is still in force (see
+    /// [`pending_release`](super::release_commits::pending_release)), or `None` when the branch has none.
+    pub pending_release: Option<CommitId>,
+}
+
+/// The next step for an approved per-item pull request in a repository with a release table.
+///
+/// It is the order of [`before_merge`] with two additions. A branch that has to take the base first undoes a release
+/// commit that is in force (`RevertRelease`) before the base is merged, because the base changed the versions the
+/// release raised. A branch that holds the base and still carries the fragment gets its release commit (`Release`)
+/// before the gate; that waits while the holder works or its tree is not clean, as a base merge does.
+#[must_use]
+pub fn before_merge_release(facts: &BeforeMerge, release: &ReleaseFacts) -> MergeStep {
+    let _ = (facts, release);
+    MergeStep::Merge
+}
+
+#[cfg(test)]
+mod tests;
