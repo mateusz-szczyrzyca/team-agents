@@ -755,6 +755,7 @@ async fn record_delegated_request(observed: &mut BTreeSet<LogEvent>) {
         rig.home.absolute_root().clone(),
     )
     .delegate(&Delegation {
+        step: None,
         team: team.clone(),
         requester: "claude-1".parse().unwrap(),
         task: tasks[0].clone(),

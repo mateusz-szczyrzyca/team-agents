@@ -778,7 +778,7 @@ times (default `1`); when the retries are used up, or a quota's reset is later t
 The daemon hands a solo task or team member's task to the first free agent of another provider from `[replacement]
 agents`, then `[tiers] normal`. A lead goes to a free investigator. Candidates already in the team, at their run
 limit, or refused by their provider are skipped. The task keeps its worktree, branch and history, and the new agent receives a briefing. A team task moves to
-the new agent's name on the bus before its next run. Each takeover counts against `[replacement] replacements`.
+the new agent's name on the bus before its next run. Each takeover counts against `[replacement] replacements`. The count is over the round the task works for now: a member taken over on an earlier item keeps its replacement on a later one. A member past the cap in its round fails as before and the human is asked; routing it to its lead is not done yet.
 One notification and a
 `task_agent_changed` history log record name the old agent, its provider and return time, and the new agent.
 When none is free, the task stays paused and records `task_wait_for_free_agent` once. It starts when a suitable agent
@@ -960,7 +960,7 @@ unfinished work is assigned again, the latest abandoned round of each active ite
 and original opening time. A completed delivery, merged or approved round, older round, or pending or done item
 is not reopened. Reopening emits `round_opened` again and logs `round_changed` with `change = "reopened"`. A resume reopens only the rounds of the items its tasks work on and of the items in review or approved, which no task holds; a reopening it cannot apply is logged as `round_changed` with `change = "reopen_failed"` at `warn`, and the resume is still answered as applied.
 
-**A round that goes on too long.** A solo agent, a member or a coordinator that works on an item for more than
+**A round that goes on too long.** The takeovers that count against `[replacement] replacements` are those of the round the task works for; a member past the cap in its round fails as before and the human is asked. A solo agent, a member or a coordinator that works on an item for more than
 `[limits] round_minutes` (off by default; the example configuration gives `120`) without its pull request in review is stopped by the daemon, and the task is
 handed over as above at once, without a new session of the same agent first: to the first fitting agent of `[replacement]
 agents`, which is briefed in a new session on the same worktree and branch; to the team's lead; or, with nobody to take it
@@ -2515,6 +2515,18 @@ none and is served as before). An agent without a plan — a worker, a reviewer,
 investigation request, a run of a home that keeps no plan, or a run whose worktree has no `.agent/plan.md` yet — sends
 the old form, which is for look-ups only and waits
 in the queue as before.
+
+The daemon's `agentbus delegate` subcommand accepts the same structured request with `--plan PATH`, `--for STEP`,
+`--files`, `--check`, `--do`, `--goal`, `--workdir`, `--steps` and `--returns`. With `--for`, it validates the request
+and the named plan through the same checks as the MCP tool, and records the step, files and check for settlement.
+Without `--for`, its existing `--request` and `--context` form is unchanged. Both forms print the same single request
+ID line; refusals retain their cause's exit class. The runtime distinguishes no free worker and unrated earlier
+results from other refusals using the exit class and the bus diagnostic, while retaining the original process error.
+
+The subcommand also accepts `--workers NAME,NAME` for the configured pool and `--tasks-dir PATH` for unsettled
+worker workspace records. As with the MCP server, an omitted tasks directory defaults to `tasks` beside the bus
+state directory. Pool-aware runtime delegation supplies the configured names and its home’s `tasks` directory;
+this lets idle pool workers take requests while workers with unsettled workspace records remain reserved.
 
 **A `board_done` needs a gate that passed at your last commit.** The bus asks the harness's hidden `agent
 _board_done_check <task>` when a member or a worker submits the result of a board item with `board_done`. The command

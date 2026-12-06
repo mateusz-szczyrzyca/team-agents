@@ -633,6 +633,7 @@ mod agentbus_commands {
 
     fn delegation(request: &str) -> Delegation {
         Delegation {
+            step: None,
             team: team_id(),
             requester: agent("claude-1"),
             task: task("aaa1"),

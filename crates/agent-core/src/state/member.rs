@@ -313,7 +313,7 @@ impl CheckedMut<'_, Member> {
 
     /// Excludes a human-selected hand-over from the harness replacement allowance.
     pub(crate) fn record_human_handover(&mut self) {
-        self.value.human_handovers = self.value.human_handovers.saturating_add(1);
+        self.value.record_human_handover();
     }
 
     /// See [`Member::start_waiting`].
@@ -685,6 +685,25 @@ impl Member {
         self.past_holders.len().saturating_sub(self.human_handovers)
     }
 
+    /// Hand-overs the harness selected whose `until` is not before `at`.
+    ///
+    /// A holding written before `by_human` existed carries no mark, so an unmarked holding may be a human swap. The
+    /// human hand-overs that no mark accounts for (`human_handovers` less the marked holdings) are taken out of the
+    /// unmarked ones of the window first; the count is then the least it can be, so a legacy human swap inside the
+    /// window is never counted as a harness takeover, at the cost of missing a harness takeover that shares the window
+    /// with one. Holdings written with the mark are exact.
+    #[must_use]
+    pub fn harness_takeovers_since(&self, at: Timestamp) -> usize {
+        let marked_humans = self.past_holders.iter().filter(|holding| holding.by_human).count();
+        let unknown_humans = self.human_handovers.saturating_sub(marked_humans);
+        let unmarked_in_window = self
+            .past_holders
+            .iter()
+            .filter(|holding| !holding.by_human && holding.until >= at)
+            .count();
+        unmarked_in_window.saturating_sub(unknown_humans)
+    }
+
     getter!(
         "How many times the task was started in a new session again; `None` until it was.",
         pub const fn renewals(&self) -> Option<&renewal::Renewals> = self.renewals.as_ref()
@@ -964,11 +983,16 @@ impl Member {
         self.past_holders.push(holding::Holding {
             agent: before,
             until: at,
+            by_human: false,
         });
     }
 
     /// Excludes a human-selected hand-over from the harness replacement allowance.
     pub(crate) fn record_human_handover(&mut self) {
+        // Called right after `held_task`, so the last holding is the human's hand-over.
+        if let Some(holding) = self.past_holders.last_mut() {
+            holding.by_human = true;
+        }
         self.human_handovers = self.human_handovers.saturating_add(1);
     }
 

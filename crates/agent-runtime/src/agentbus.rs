@@ -6,7 +6,7 @@
 //! (`latest`, `unread`); it runs
 //! `agentbus` subcommands — one process per call, with an argument vector and never a shell — and reads what they
 //! print. An exit status says why a command failed (see [`FailureClass`]), and the daemon acts on the class, not on
-//! the message.
+//! the message, except for the delegation causes exposed by [`DelegateRefusal`].
 //!
 //! One [`AgentBus`] is one bus: the `AGENTS_HOME` it runs under, whose `bus/` directory holds the state. Nothing
 //! else of the environment decides where the bus is.
@@ -219,6 +219,35 @@ impl FailureClass {
     }
 }
 
+/// A delegation refusal the daemon can act on while retaining the original error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DelegateRefusal {
+    /// No worker can take this step now.
+    NoFreeWorker,
+    /// Earlier results of this task need feedback first.
+    UnratedResult,
+    /// Another refusal, with the bus's diagnostic preserved.
+    Other(String),
+}
+
+impl DelegateRefusal {
+    /// Classifies a failed delegation using its exit class and standard error.
+    #[must_use]
+    pub fn from_failure(class: FailureClass, message: &str) -> Self {
+        if class == FailureClass::InvalidState {
+            if message.starts_with("delegate: no worker of your team is free now:")
+                || message.starts_with("delegate: no worker of the pool is free now:")
+            {
+                return Self::NoFreeWorker;
+            }
+            if message.starts_with("delegate: first rate your task's worker results — ") {
+                return Self::UnratedResult;
+            }
+        }
+        Self::Other(message.to_owned())
+    }
+}
+
 /// Why a command of `agentbus` failed.
 #[derive(Debug, thiserror::Error)]
 pub enum AgentBusError {
@@ -296,6 +325,27 @@ pub enum AgentBusError {
 }
 
 impl AgentBusError {
+    /// The refusal of a failed delegation; transport and decoding errors have no refusal.
+    #[must_use]
+    pub fn delegate_refusal(&self) -> Option<DelegateRefusal> {
+        match self {
+            Self::Failed {
+                command: BusCommand::Delegate,
+                class,
+                message,
+                ..
+            } => Some(DelegateRefusal::from_failure(*class, message)),
+            Self::Failed { .. }
+            | Self::Run { .. }
+            | Self::Killed { .. }
+            | Self::OutputTooLong { .. }
+            | Self::NotUtf8 { .. }
+            | Self::FindingTime { .. }
+            | Self::Decode { .. }
+            | Self::Unexpected { .. } => None,
+        }
+    }
+
     /// The class of the failure, when the command ended with a failure status.
     #[must_use]
     pub fn class(&self) -> Option<FailureClass> {
@@ -830,9 +880,32 @@ pub struct NewBoardItem {
     pub designated_for: Option<AgentName>,
 }
 
+/// A plan step handed to a worker using the bus's plan validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepRequest {
+    /// The requester's plan, checked before the request is queued.
+    pub plan: AbsolutePath,
+    /// The step in that plan.
+    pub step: ItemId,
+    /// Comma-separated repository paths assigned to the worker.
+    pub files: String,
+    /// The command or file check that verifies the result.
+    pub check: String,
+    /// The work to perform on the step.
+    pub doing: String,
+    /// What the work is for.
+    pub goal: String,
+    /// The exact actions to take.
+    pub steps: String,
+    /// What the worker must return.
+    pub returns: String,
+}
+
 /// A request for a worker to queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delegation {
+    /// The plan step, or none for an unstructured request.
+    pub step: Option<StepRequest>,
     /// The requester's team.
     pub team: TeamId,
     /// The member that asks.
@@ -851,6 +924,36 @@ pub struct Delegation {
     pub request: String,
     /// What the worker needs to know.
     pub context: String,
+}
+
+impl Delegation {
+    /// Builds the bus arguments without invoking a process.
+    fn args(&self, home: &AbsolutePath) -> Args {
+        let args = Args::new()
+            .flag("--team", self.team.as_str())
+            .flag("--as", self.requester.as_str())
+            .flag("--task", self.task.as_str())
+            .flag("--repo", self.repo.as_str())
+            .flag("--branch", self.branch.as_str())
+            .flag("--worktree", self.worktree.as_path())
+            .flag("--agent-cmd", self.dispatcher.as_path())
+            .flag("--home", home.as_path())
+            .flag("--request", &self.request)
+            .flag("--context", &self.context);
+        match &self.step {
+            Some(step) => args
+                .flag("--plan", step.plan.as_path())
+                .flag("--for", step.step.to_string())
+                .flag("--files", &step.files)
+                .flag("--check", &step.check)
+                .flag("--do", &step.doing)
+                .flag("--goal", &step.goal)
+                .flag("--workdir", self.worktree.as_path())
+                .flag("--steps", &step.steps)
+                .flag("--returns", &step.returns),
+            None => args,
+        }
+    }
 }
 
 /// A request for a worker, as the bus has it.
@@ -1454,21 +1557,35 @@ impl AgentBus {
     /// Queues a request for a worker.
     ///
     /// # Errors
-    /// [`AgentBusError`]; [`FailureClass::InvalidArgument`] for an empty request.
+    /// [`AgentBusError`]; [`FailureClass::InvalidArgument`] for an empty request or an invalid step.
+    /// A failed delegation's actionable cause is available through [`AgentBusError::delegate_refusal`].
     pub async fn delegate(&self, delegation: &Delegation) -> Result<RequestId, AgentBusError> {
-        let args = Args::new()
-            .flag("--team", delegation.team.as_str())
-            .flag("--as", delegation.requester.as_str())
-            .flag("--task", delegation.task.as_str())
-            .flag("--repo", delegation.repo.as_str())
-            .flag("--branch", delegation.branch.as_str())
-            .flag("--worktree", delegation.worktree.as_path())
-            .flag("--agent-cmd", delegation.dispatcher.as_path())
-            .flag("--home", self.home.as_path())
-            .flag("--request", &delegation.request)
-            .flag("--context", &delegation.context);
+        self.delegate_with_workers(delegation, &[]).await
+    }
+
+    /// Queues a request using the configured pool workers for admission.
+    ///
+    /// # Errors
+    /// [`AgentBusError`] for the same failures as [`Self::delegate`].
+    pub async fn delegate_with_workers(
+        &self,
+        delegation: &Delegation,
+        workers: &[AgentName],
+    ) -> Result<RequestId, AgentBusError> {
+        let args = self.delegation_args(delegation, workers);
         let output = self.run(BusCommand::Delegate, args, None).await?;
         parse_request(&output)
+    }
+
+    /// Builds delegation arguments with pool admission context.
+    fn delegation_args(&self, delegation: &Delegation, workers: &[AgentName]) -> Args {
+        let args = delegation.args(&self.home);
+        if workers.is_empty() {
+            return args;
+        }
+        let workers = workers.iter().map(AgentName::as_str).collect::<Vec<_>>().join(",");
+        args.flag("--workers", workers)
+            .flag("--tasks-dir", self.home.as_path().join("tasks"))
     }
 
     /// Gives the oldest queued request to `worker`, which marks it `starting`; none when the queue is empty.
@@ -2202,6 +2319,10 @@ fn parse_status(output: &str) -> Result<BusStatus, AgentBusError> {
 }
 
 #[cfg(test)]
+#[path = "agentbus/step_request/tests.rs"]
+mod step_request_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::process::{ExitReport, Stream};
@@ -2897,3 +3018,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "agentbus/pool_delegation/tests.rs"]
+mod pool_delegation_tests;

@@ -9,6 +9,16 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-runtime 0.184.0 — 06.12.2026 — PR #639
+
+### Enhancements
+- [agent-runtime] The daemon can hand a plan step, with its files and its check, to a worker through the bus.
+
+## agent 0.252.0 · agent-core 0.229.0 — 06.12.2026 — PR #638
+
+### Bug fixes
+- [agent] [agent-core] A member taken over on an earlier item is no longer failed when the round limit cuts it on a later item; past the cap of takeovers in its round, the task fails as before.
+
 ## agent 0.251.0 · agent-core 0.228.0 — 06.12.2026 — PR #632
 
 ### New features

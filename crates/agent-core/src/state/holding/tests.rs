@@ -43,6 +43,7 @@ fn a_task_handed_over_to_an_agent_outside_the_team_is_held_by_it_and_the_state_l
         vec![Holding {
             agent: normal("codex-1"),
             until: at(),
+            by_human: false,
         }]
     );
 }
@@ -783,4 +784,120 @@ fn the_agent_chosen_by_the_replacement_rule_for_an_investigators_soloist_is_acce
         state.hand_over_task_as(&solo_task, Participant::Normal(agent), Choice::Replacement, at()),
         Ok(())
     );
+}
+
+/// The holder history of a member written before `by_human` existed: one harness hand-over, at 14:00 on 20.11.
+#[test]
+fn a_holding_written_before_by_human_loads_as_a_harness_choice() {
+    let member: crate::state::Member = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/member-with-holdings-before-by-human.json"
+    ))
+    .unwrap();
+    assert_eq!(member.past_holders().len(), 1);
+    assert!(!member.past_holders()[0].by_human);
+    assert_eq!(member.harness_takeovers(), 1);
+    let written = serde_json::to_value(&member).unwrap();
+    assert_eq!(written["past_holders"][0].get("by_human"), None);
+}
+
+#[test]
+fn a_harness_hand_over_is_not_marked_by_human() {
+    let mut state = old_state();
+    state.hand_over_task(&task(), normal("claude-9"), at()).unwrap();
+    let member = state.find_task(&task()).unwrap().member;
+    assert!(!member.past_holders()[0].by_human);
+}
+
+#[test]
+fn a_human_swap_marks_its_holding_by_human() {
+    let mut state = old_state();
+    state
+        .hand_over_task_as(&task(), normal("claude-9"), Choice::Human, at())
+        .unwrap();
+    let loaded = State::from_json(&state.to_json().unwrap()).unwrap();
+    let member = loaded.find_task(&task()).unwrap().member;
+    assert!(member.past_holders()[0].by_human);
+}
+
+/// Removes the `by_human` mark of every holding in `value`, as a state written before the mark existed has no mark.
+fn without_by_human(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::Array(holders)) = map.get_mut("past_holders") {
+                for holder in holders.iter_mut() {
+                    if let Some(entry) = holder.as_object_mut() {
+                        entry.remove("by_human");
+                    }
+                }
+            }
+            for child in map.values_mut() {
+                without_by_human(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                without_by_human(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn an_old_human_swap_without_the_mark_is_not_counted_as_a_harness_takeover() {
+    let mut state = old_state();
+    let time: Timestamp = "2026-11-21T00:00:00Z".parse().unwrap();
+    state
+        .hand_over_task_as(&task(), normal("claude-9"), Choice::Human, time)
+        .unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&state.to_json().unwrap()).unwrap();
+    without_by_human(&mut json);
+    let loaded = State::from_json(&json.to_string()).unwrap();
+    let member = loaded.find_task(&task()).unwrap().member;
+    assert!(!member.past_holders()[0].by_human);
+    assert_eq!(member.harness_takeovers(), 0);
+    assert_eq!(member.harness_takeovers_since(time), 0);
+}
+
+#[test]
+fn a_mixed_old_human_swap_inside_the_window_is_not_counted_as_a_harness_takeover() {
+    let mut state = old_state();
+    let time = |minutes: u32| -> Timestamp { format!("2026-11-21T00:{minutes:02}:00Z").parse().unwrap() };
+    state.hand_over_task(&task(), normal("claude-9"), time(0)).unwrap();
+    state
+        .hand_over_task_as(&task(), normal("claude-8"), Choice::Human, time(10))
+        .unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&state.to_json().unwrap()).unwrap();
+    without_by_human(&mut json);
+    let member = State::from_json(&json.to_string())
+        .unwrap()
+        .find_task(&task())
+        .unwrap()
+        .member
+        .clone();
+    assert_eq!(member.harness_takeovers(), 1);
+    assert_eq!(member.harness_takeovers_since(time(5)), 0);
+}
+
+#[test]
+fn harness_takeovers_since_counts_harness_holdings_from_the_given_time_only() {
+    let mut state = old_state();
+    let time = |minutes: u32| -> Timestamp { format!("2026-11-21T00:{minutes:02}:00Z").parse().unwrap() };
+    state.hand_over_task(&task(), normal("claude-9"), time(0)).unwrap();
+    state
+        .hand_over_task_as(&task(), normal("claude-8"), Choice::Human, time(10))
+        .unwrap();
+    state.hand_over_task(&task(), normal("claude-7"), time(20)).unwrap();
+    let member = State::from_json(&state.to_json().unwrap())
+        .unwrap()
+        .find_task(&task())
+        .unwrap()
+        .member
+        .clone();
+    assert_eq!(member.harness_takeovers(), 2);
+    assert_eq!(member.harness_takeovers_since(time(0)), 2);
+    assert_eq!(member.harness_takeovers_since(time(5)), 1);
+    assert_eq!(member.harness_takeovers_since(time(10)), 1);
+    assert_eq!(member.harness_takeovers_since(time(15)), 1);
+    assert_eq!(member.harness_takeovers_since(time(21)), 0);
 }

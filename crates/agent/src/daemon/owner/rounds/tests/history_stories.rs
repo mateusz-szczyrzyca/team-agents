@@ -569,6 +569,7 @@ rm "$barrier" "$barrier-ready"
         AbsolutePath::from_str(rig.home.root().to_str().unwrap()).unwrap(),
     );
     bus.delegate(&Delegation {
+        step: None,
         team: team.clone(),
         requester: "claude-1".parse().unwrap(),
         task: tasks[1].clone(),
