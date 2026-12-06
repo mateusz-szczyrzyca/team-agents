@@ -13,16 +13,6 @@ one of each.
 
 ```text
 Finish the guide, then publish it.           the intent: every line before the first stage
-```
-
-After dependency lists can be specified using `After:` lines in the step notes. Each `After:` line names comma-separated existing step IDs that must be completed before the current step can begin. Invalid, empty, or duplicate After lines are refused and retained unchanged in the note.
-
-```text
-[ ] 1.1 Write the outline
-    After: 2.1, 2.2
-    Files: docs/plan.md, src/a.rs
-    Check: exists docs/plan.md
-```
 
 1. Draft                                    a stage: "N. Title" at column 0
 [ ] 1.1 Write the outline                   a step: "[mark] N.M Title"
@@ -84,6 +74,11 @@ stage here, and what it calls an item is a step. A plan has no `Coordinator:` or
   (a check line with no number gets the next free one; an item with neither part has one requirement, `R1`, its
   title). `For:` stays in the note, so the plan writes it back; a `For:` line with nothing after it, or with a word that
   is no `R<n>` or `K<n>`, is an error of the plan. `Item::requirements()` lists them.
+
+- **`After:`** — at most one line of the note, naming existing step IDs separated by commas (`After: 1.2, 2.1`).
+  Every named step must be `[x]` before the harness may give this step to a worker; without this line there is no
+  dependency to wait for. An empty list, an invalid or unknown ID, the step's own ID, or a second `After:` line is
+  refused with its line number. A valid line stays in the note and is written back unchanged.
 
 Two words of a `Check:` line are not commands, and how a command is told from them:
 
