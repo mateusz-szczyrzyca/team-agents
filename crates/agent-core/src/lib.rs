@@ -73,6 +73,7 @@ pub mod prompt_stats;
 pub mod protocol;
 pub mod questions;
 pub mod release;
+pub mod release_plan;
 pub mod repo_path;
 pub mod review_findings;
 pub mod review_response;
