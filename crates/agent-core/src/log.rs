@@ -344,10 +344,6 @@ impl LogEvent {
 
     /// The severity level of this event.
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one exhaustive arm per log event keeps the levels auditable together"
-    )]
     pub const fn level(self) -> LogLevel {
         match self {
             Self::StateSaveFailed
