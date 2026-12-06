@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::ids::ItemId;
-use crate::plan::{Check, Plan, Step};
+use crate::plan::{Check, Doer, Plan, Step, StepState};
 use crate::repo_path::RepoPath;
 use crate::state::Timestamp;
 
@@ -113,34 +113,93 @@ pub struct StepRequestText {
 
 /// First eligible step in plan order, within the per-task unfinished-out limit.
 #[must_use]
-pub fn next_step(_plan: &Plan, _record: &WorkerSteps, _requests: &[TaskRequest], _limit: u32) -> Option<StepId> {
-    None
+pub fn next_step(plan: &Plan, record: &WorkerSteps, requests: &[TaskRequest], limit: u32) -> Option<StepId> {
+    let out = record
+        .steps
+        .values()
+        .filter(|state| match state {
+            WorkerStep::Out { request, .. } => requests.iter().any(|r| r.id == *request && r.status.unfinished()),
+            WorkerStep::Waiting { .. } | WorkerStep::HandedBack { .. } => false,
+        })
+        .fold(0_u32, |count, _| count.saturating_add(1));
+    if limit == 0 || out >= limit {
+        return None;
+    }
+    plan.steps()
+        .find(|step| {
+            step.state() == StepState::Todo
+                && step.doer() == Doer::Worker
+                && !step.files().is_empty()
+                && step.check().is_some_and(Check::shows_a_result)
+                && step
+                    .after()
+                    .iter()
+                    .all(|id| plan.step(id).is_some_and(|s| s.state() == StepState::Done))
+                && !matches!(record.steps.get(&step.id()), Some(WorkerStep::HandedBack { .. }))
+                && !requests
+                    .iter()
+                    .any(|r| r.step == Some(step.id()) && r.status.unfinished())
+        })
+        .map(Step::id)
+}
+
+impl RequestStatus {
+    /// Whether a request still owns its step and counts toward the task's limit.
+    const fn unfinished(self) -> bool {
+        match self {
+            Self::Queued | Self::Starting | Self::Running => true,
+            Self::Done | Self::Failed | Self::Unclear => false,
+        }
+    }
 }
 
 /// Builds the request for a step borrowed from `plan`; eligibility is decided by [`next_step`].
 #[must_use]
-pub fn request_for(_plan: &Plan, _step: &Step, _item_title: &str, worktree: &Path) -> StepRequestText {
+pub fn request_for(_plan: &Plan, step: &Step, item_title: &str, worktree: &Path) -> StepRequestText {
     StepRequestText {
-        goal: String::new(),
+        goal: format!("Step {} of item {item_title}: {}", step.id(), step.title()),
         workdir: worktree.to_path_buf(),
-        steps: String::new(),
-        returns: String::new(),
-        files: Vec::new(),
-        check: None,
-        doing: String::new(),
+        steps: step
+            .note()
+            .lines()
+            .filter(|line| !["By:", "For:", "After:"].iter().any(|prefix| line.starts_with(prefix)))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        returns: "Commit the files of the Files: line; say in one line what you changed".to_owned(),
+        files: step.files().to_vec(),
+        check: step.check().cloned(),
+        doing: step.title().to_owned(),
     }
 }
 
 /// Why a tracked step goes back now; `wait_minutes = 0` disables the waiting deadline.
 #[must_use]
 pub fn hand_back(
-    _record: &WorkerSteps,
-    _step: StepId,
-    _now: Timestamp,
-    _wait_minutes: u64,
-    _requests: &[TaskRequest],
+    record: &WorkerSteps,
+    step: StepId,
+    now: Timestamp,
+    wait_minutes: u64,
+    requests: &[TaskRequest],
 ) -> Option<HandBack> {
-    None
+    let state = record.steps.get(&step)?;
+    if matches!(state, WorkerStep::HandedBack { .. }) {
+        return None;
+    }
+    if requests
+        .iter()
+        .filter(|r| r.step == Some(step))
+        .max_by_key(|r| r.id)
+        .is_some_and(|r| r.status == RequestStatus::Failed)
+    {
+        return Some(HandBack::TriesFailed);
+    }
+    match state {
+        WorkerStep::Waiting { since, .. } if wait_minutes > 0 => {
+            let elapsed = (now.as_utc() - since.as_utc()).whole_minutes().max(0).unsigned_abs();
+            (elapsed >= wait_minutes).then_some(HandBack::NoWorker)
+        }
+        WorkerStep::Waiting { .. } | WorkerStep::Out { .. } | WorkerStep::HandedBack { .. } => None,
+    }
 }
 
 #[cfg(test)]
