@@ -317,7 +317,7 @@ async fn a_round_whose_code_was_committed_before_its_red_commit_goes_back_to_the
     script(
         &rig,
         "code-then-red",
-        "echo 'fn a() {}' > src/a.txt\ngit add src/a.txt\ncommit -m 'Add the code'\necho case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: its test'\n",
+        "echo 'fn a() {}' > src/a.txt\ngit add src/a.txt\ncommit -m 'Add the code'\necho case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'Add the test of the function'\n",
     );
     rig.start().await;
 
@@ -349,6 +349,28 @@ async fn a_round_whose_code_was_committed_before_its_red_commit_goes_back_to_the
     );
     assert_eq!(rig.state().team(&team).unwrap().reviewers(), []);
     assert_eq!(rig.github.calls("POST", "/graphql"), []);
+}
+
+#[tokio::test]
+async fn a_round_whose_pushed_code_has_a_red_commit_with_its_test_after_it_goes_on_to_review() {
+    let mut rig = checking_rig("script:code-then-red,done", 5, SILENT, SILENT).await;
+    script(
+        &rig,
+        "code-then-red",
+        "echo 'fn a() {}' > src/a.txt\ngit add src/a.txt\ncommit -m 'Add the code'\necho case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: its test'\n",
+    );
+    rig.start().await;
+
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    reviews_asked(&rig).await;
+    rig.stop().await.unwrap();
+
+    // The round is not sent back: the human was not asked, and no check pass was counted against the lead.
+    assert_eq!(
+        rig.state().team(&team).unwrap().find(&tasks[0]).unwrap().1.questions(),
+        []
+    );
+    assert_eq!(record(&rig, &tasks[0]).await.passes_of(&["1.1".parse().unwrap()]), 0);
 }
 
 #[tokio::test]
