@@ -5,6 +5,7 @@ use super::waiting::{WaitingStep, finished_member};
 use std::collections::{BTreeMap, HashMap};
 
 use agent_core::config::{PublicationMode, RepoName};
+use agent_core::decide::description_items::items_named_in_description;
 use agent_core::decide::merge_queue::{QueueCandidate, next_in_repository};
 use agent_core::decide::merge_refusal::{AfterRefusal, ConflictBudget, Refusal, after_refusal};
 use agent_core::decide::merged_pull::{MergedStep, PullSeen, merged_step};
@@ -992,6 +993,94 @@ impl Owner {
             tracing::info!(event = LogEvent::RoundChanged.as_str(), change = "delivered_in_base",
                 team = %site.team, %round, %item, pr = pr.number.get().get(),
                 "member work already carried by the base was delivered");
+        }
+        self.complete_named_pending_items(site.team, pr, &publisher, now, look)
+            .await
+    }
+
+    /// Closes the pending items that the description of the merged pull request names as done. Nobody started them:
+    /// each one gets a round that is opened and closed as merged with the pull request at once, the way a carried
+    /// round is delivered, so that a done item keeps its round. The description is the publishing item's
+    /// contribution, read as the publication read it; a working item named there is closed by its carried round
+    /// above, and its open work stays open.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTeam`] if the team is gone, [`OwnerError::Item`] if a pending item refuses the merge,
+    /// [`OwnerError::OpenRound`] if its round cannot be opened.
+    async fn complete_named_pending_items(
+        &mut self,
+        team_id: &TeamId,
+        pr: &PullRequest,
+        publisher: &Lead,
+        now: Timestamp,
+        look: &mut Look,
+    ) -> Result<(), OwnerError> {
+        let (publishing, valid) = {
+            let team = self
+                .parts
+                .state
+                .team(team_id)
+                .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
+            let publishing = team.items().iter().find_map(|item| match item.phase() {
+                ItemPhase::Done {
+                    completion: Completion::Merged { pr: merged, .. },
+                } if merged.number == pr.number => Some(item.id()),
+                ItemPhase::Pending
+                | ItemPhase::InProgress { .. }
+                | ItemPhase::InReview { .. }
+                | ItemPhase::Fixing { .. }
+                | ItemPhase::Approved { .. }
+                | ItemPhase::Done { .. } => None,
+            });
+            let valid: Vec<ItemId> = team.items().iter().map(agent_core::state::ItemProgress::id).collect();
+            (publishing, valid)
+        };
+        let text = match self.lead_description_of(&publisher.task, publishing).await {
+            Ok(text) => text,
+            Err(error) => {
+                // The merge is already complete; an unreadable description leaves the named items open.
+                tracing::warn!(event = LogEvent::RoundChanged.as_str(), change = "named_items_unreadable",
+                    team = %team_id, error = %error_chain(&error),
+                    "cannot read the items named by the merged pull request");
+                return Ok(());
+            }
+        };
+        for id in items_named_in_description(&text, &valid) {
+            let pending = self
+                .parts
+                .state
+                .team(team_id)
+                .and_then(|team| team.item(id))
+                .is_some_and(|item| matches!(item.phase(), ItemPhase::Pending));
+            if !pending {
+                continue;
+            }
+            // The round opens while the item is pending and closes after it is done, as complete_with does.
+            self.open_round(team_id, Some(id), now, look)?;
+            {
+                let mut team = self
+                    .parts
+                    .state
+                    .team_mut(team_id)
+                    .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
+                let Some(mut item) = team.item_mut(id) else {
+                    return Err(OwnerError::LostItem {
+                        team: team_id.clone(),
+                        item: id,
+                    });
+                };
+                item.complete_unstarted_with_pr(pr, now)
+                    .map_err(|source| OwnerError::Item {
+                        team: team_id.clone(),
+                        item: id,
+                        source,
+                    })?;
+            }
+            self.close_item_round(team_id, id, RoundEnd::Merged, now, look)?;
+            self.save().await?;
+            tracing::info!(event = LogEvent::RoundChanged.as_str(), change = "named_item_completed",
+                team = %team_id, %id, pr = pr.number.get().get(),
+                "item named by the merged pull request was completed without work");
         }
         Ok(())
     }
