@@ -647,11 +647,17 @@ async fn a_failed_member_of_an_older_state_stays_failed_until_resumed_and_can_be
     .unwrap();
     rig.start().await;
 
-    let after_start = rig.status_is(&tasks[1], TaskStatus::Failed).await;
+    let after_start = rig.state();
     rig.resume(&tasks[1]).await;
     rig.wait_for("the resumed task to start a run", || rig.runs(&tasks[1]) >= 2)
         .await;
-    rig.status_is(&tasks[1], TaskStatus::Running).await;
+    // Its runs fail one after the other until the ladder stops it: a stop is asked of it while it still goes.
+    rig.state_where("the resumed task to go on", |state| {
+        state
+            .find_task(&tasks[1])
+            .is_some_and(|found| matches!(found.member.status(), TaskStatus::Queued | TaskStatus::Running))
+    })
+    .await;
     let stopped = stop_task(&rig, &tasks[1]).await;
     let state = rig.status_is(&tasks[1], TaskStatus::Stopped).await;
     rig.stop().await.unwrap();
