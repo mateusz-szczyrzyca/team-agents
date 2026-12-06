@@ -176,11 +176,8 @@ fn step_state<'a>(
             Some(Marker::End),
         ) => {
             let around = Around {
-                before: start_line.checked_sub(2).and_then(|i| lines.get(i)).copied(),
-                after: lines.get(line_no).copied(),
-                section_before: lines
-                    .get(..start_line.saturating_sub(1))
-                    .and_then(|head| head.iter().rev().find(|line| is_section_header(line)).copied()),
+                preceding: non_marker_lines(lines.get(..start_line.saturating_sub(1)).unwrap_or_default()),
+                following: non_marker_lines(lines.get(line_no..).unwrap_or_default()),
             };
             if !is_resolvable(file, &ours, &theirs, &around) {
                 return Err(ConflictError::NotOwned { line: start_line });
@@ -214,14 +211,21 @@ fn classify_marker(raw_line: &str) -> Option<Marker> {
 }
 
 /// The lines around a conflict block that tell which table or stanza its lines belong to.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Around<'a> {
-    /// The line just before the opening marker, if any.
-    before: Option<&'a str>,
-    /// The line just after the closing marker, if any.
-    after: Option<&'a str>,
-    /// The last `[table]` header before the block, if any.
-    section_before: Option<&'a str>,
+    /// The lines before the opening marker, without the markers of other blocks.
+    preceding: Vec<&'a str>,
+    /// The lines after the closing marker, without the markers of other blocks.
+    following: Vec<&'a str>,
+}
+
+/// The lines of `lines` that are not conflict markers.
+fn non_marker_lines<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    lines
+        .iter()
+        .copied()
+        .filter(|line| classify_marker(line).is_none())
+        .collect()
 }
 
 /// Reports whether a conflict block between `ours` and `theirs` may be resolved by taking `theirs`.
@@ -240,30 +244,50 @@ fn is_resolvable(file: OwnedFile, ours: &[&str], theirs: &[&str], around: &Aroun
 }
 
 /// Reports whether every `version = "x.y.z"` line of one side of a block is the release's own: the `version` of
-/// `[package]` in a manifest, or of a stanza of `Cargo.lock` that has no `source =` line (a workspace crate).
+/// `[package]` in a manifest, or of a stanza of `Cargo.lock` that has a `name` and no `source =` line anywhere (a
+/// workspace crate).
 fn side_versions_are_owned(file: OwnedFile, side: &[&str], around: &Around<'_>) -> bool {
     side.iter().enumerate().all(|(idx, line)| {
         if !is_version_line(line) {
             return true;
         }
-        let head = side.get(..idx).unwrap_or_default();
         match file {
-            OwnedFile::Manifest => head
+            OwnedFile::Manifest => side
+                .get(..idx)
+                .unwrap_or_default()
                 .iter()
                 .rev()
+                .chain(around.preceding.iter().rev())
                 .find(|candidate| is_section_header(candidate))
-                .copied()
-                .or(around.section_before)
                 .is_some_and(|header| header.trim_end() == "[package]"),
-            OwnedFile::Lock => {
-                let previous = head.last().copied().or(around.before);
-                let next = side.get(idx.saturating_add(1)).copied().or(around.after);
-                previous.is_some_and(|prev| prev.starts_with("name = "))
-                    && !next.is_some_and(|following| following.starts_with("source = "))
-            }
+            OwnedFile::Lock => lock_stanza_is_workspace(side, idx, around),
             OwnedFile::WhatsNew => true,
         }
     })
+}
+
+/// Reports whether the `Cargo.lock` stanza that holds line `idx` of `side` has a `name =` line and no `source =`
+/// line, wherever in the stanza those lines are. The stanza runs from the `[[package]]` header before the line to
+/// the next one, across the block and the text around it.
+fn lock_stanza_is_workspace(side: &[&str], idx: usize, around: &Around<'_>) -> bool {
+    let all: Vec<&str> = around
+        .preceding
+        .iter()
+        .copied()
+        .chain(side.iter().copied())
+        .chain(around.following.iter().copied())
+        .collect();
+    let pos = around.preceding.len().saturating_add(idx);
+    let is_header = |line: &&str| line.trim_end() == "[[package]]";
+    let Some(start) = all.get(..pos).and_then(|head| head.iter().rposition(is_header)) else {
+        return false;
+    };
+    let end = all
+        .get(pos..)
+        .and_then(|tail| tail.iter().position(is_header))
+        .map_or(all.len(), |offset| pos.saturating_add(offset));
+    let stanza = all.get(start..end).unwrap_or_default();
+    stanza.iter().any(|line| line.starts_with("name = ")) && !stanza.iter().any(|line| line.starts_with("source = "))
 }
 
 /// Reports whether `raw_line` is a TOML table header (`[package]`, `[[package]]`) at the start of a line.
