@@ -17,16 +17,16 @@ use agent_core::decide::checks::release::{ReleaseRound, ReleaseText, VersionRoun
 use agent_core::decide::checks::versions;
 use agent_core::decide::checks::{
     DirVersions, FileChange, Issue, Judge, RoundFacts, Subject, TargetVersion, UnchangedLine, allowance_holds,
-    assess_near, markers,
+    assess_pushed, markers,
 };
 use agent_core::decide::disclosure::{test_fix_section, with_section};
 use agent_core::decide::round::{AskReason, Checking, ChecksPolicy, ChecksStep, CommitsLeft};
 use agent_core::history::{CheckOutcome, HistoryEvent};
-use agent_core::ids::{ItemId, TaskId, TeamId};
+use agent_core::ids::{BranchName, ItemId, TaskId, TeamId};
 use agent_core::prompt::Variables;
 use agent_core::repo_path::{PathPatterns, RepoPath};
 use agent_core::state::{Asked, Basis, ChecksRecord, CommitId, Covers, PrNumber, Sent, Timestamp};
-use agent_runtime::git::{Git, Revision};
+use agent_runtime::git::{Git, GitError, Revision};
 use agent_runtime::history::log_decision;
 use agent_runtime::notify::Notification;
 use agent_runtime::text_file::replace_text_file;
@@ -54,6 +54,8 @@ pub(super) struct Reviewing<'a> {
     pub(super) items: &'a [ItemId],
     /// The branch that is ready, in the lead's worktree.
     pub(super) ready: &'a Ready,
+    /// The branch of the pull request: its head on `origin` is the pushed head the checks judge pushed commits by.
+    pub(super) branch: &'a BranchName,
     /// The pull request the round goes to.
     pub(super) pr: PrNumber,
     /// The description of the pull request.
@@ -522,6 +524,7 @@ impl Owner {
             .collect();
         edited.dedup();
         let unchanged = git.range_unchanged_lines(&merge_base, tip, &edited).await?;
+        let pushed = pushed_head(git, reviewing.branch).await?;
         let repo = self
             .parts
             .settings
@@ -556,6 +559,7 @@ impl Owner {
         let target = git.target_versions(&Revision::RemoteBranch(base), &candidates).await?;
         Ok(Gathered {
             facts,
+            pushed,
             unchanged,
             versioned,
             versions,
@@ -770,6 +774,8 @@ struct RoundOf {
 struct Gathered {
     /// The files, the commits and the added lines of the round.
     facts: RoundFacts,
+    /// The head of the round's branch on `origin` when the checks run; `None` when the branch is not on `origin`.
+    pushed: Option<CommitId>,
     /// The lines near the added ones that the round left as they were.
     unchanged: Vec<UnchangedLine>,
     /// The directories the repository's `versioned_dirs` names.
@@ -821,7 +827,13 @@ fn judge(
     items: &[ItemId],
     allowances: &[agent_core::task_allowance::TaskAllowance],
 ) -> Assessed {
-    let mut found = commits::split(assess_near(rules, &gathered.facts, &gathered.unchanged, &[]));
+    let mut found = commits::split(assess_pushed(
+        rules,
+        &gathered.facts,
+        &gathered.unchanged,
+        &[],
+        gathered.pushed.as_ref(),
+    ));
     let release = gathered.release.as_ref().map(|inputs| ReleaseRound {
         settings: &inputs.settings,
         texts: &inputs.texts,
@@ -959,6 +971,19 @@ async fn allowance_holds_since(git: &Git, head: &CommitId, tip: &CommitId, file:
     };
     let texts: Vec<&str> = added.iter().map(|line| line.text.as_str()).collect();
     allowance_holds(file, &texts)
+}
+
+/// The head of `branch` on `origin` as the checks see it, read from the remote-tracking ref without fetching: `None` when
+/// the branch is not on `origin`, the pushed head the checks judge pushed commits by.
+///
+/// # Errors
+/// [`PublishError`] when git cannot read the ref for another reason than the branch being missing.
+async fn pushed_head(git: &Git, branch: &BranchName) -> Result<Option<CommitId>, PublishError> {
+    match git.rev_parse(&Revision::RemoteBranch(branch.clone())).await {
+        Ok(head) => Ok(Some(head)),
+        Err(GitError::UnknownRevision { .. }) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 mod release;

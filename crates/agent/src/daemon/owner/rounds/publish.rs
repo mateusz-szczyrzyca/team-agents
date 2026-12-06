@@ -1398,6 +1398,7 @@ impl Owner {
         let reviewing = Reviewing {
             items: &ids,
             ready,
+            branch: head_branch,
             pr: remote.number,
             description: &remote.body,
         };
@@ -1613,6 +1614,7 @@ impl Owner {
         let reviewing = Reviewing {
             items: &ids,
             ready,
+            branch: &pr.branch,
             pr: pr.number,
             description: &before.body,
         };
