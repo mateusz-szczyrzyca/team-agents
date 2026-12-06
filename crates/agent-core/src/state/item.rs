@@ -1025,13 +1025,20 @@ impl CheckedMut<'_, ItemProgress> {
     ///
     /// # Errors
     /// [`AdvanceError::Transition`] when the item is no longer pending.
-    pub fn complete_unstarted_with_pr(&mut self, _pr: &PullRequest, _at: Timestamp) -> Result<(), AdvanceError> {
-        Err(InvalidAdvance {
-            item: self.value.id,
-            from: self.value.phase.kind(),
-            to: PhaseKind::Done,
+    pub fn complete_unstarted_with_pr(&mut self, pr: &PullRequest, at: Timestamp) -> Result<(), AdvanceError> {
+        let from = self.value.phase.kind();
+        if !matches!(self.value.phase, ItemPhase::Pending) {
+            return Err(InvalidAdvance {
+                item: self.value.id,
+                from,
+                to: PhaseKind::Done,
+            }
+            .into());
         }
-        .into())
+        self.value.phase = ItemPhase::Done {
+            completion: Completion::Merged { pr: pr.clone(), at },
+        };
+        Ok(())
     }
 
     /// Completes an item whose pull request was merged on GitHub while in review or fixing.
