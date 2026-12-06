@@ -478,3 +478,94 @@ fn rejects_lockfile_version_conflict_when_the_registry_source_comes_before_the_v
 
     assert_eq!(err, ConflictError::NotOwned { line: 4 });
 }
+
+#[test]
+fn rejects_manifest_version_conflict_under_a_dependency_header_with_a_comment() {
+    let text = concat!(
+        "[package]\n",
+        "name = \"agent-core\"\n",
+        "\n",
+        "[dependencies.serde] # the derive feature\n",
+        "<<<<<<< HEAD\n",
+        "version = \"1.0.229\"\n",
+        "=======\n",
+        "version = \"1.0.230\"\n",
+        ">>>>>>> origin/main\n",
+    );
+
+    let err = resolve_owned_conflicts(OwnedFile::Manifest, text).expect_err("dependency version is not owned");
+
+    assert_eq!(err, ConflictError::NotOwned { line: 5 });
+}
+
+#[test]
+fn resolves_manifest_version_conflict_under_a_package_header_with_a_comment() {
+    let text = concat!(
+        "[ package ] # the crate\n",
+        "name = \"agent-core\"\n",
+        "<<<<<<< HEAD\n",
+        "version = \"0.225.0\"\n",
+        "=======\n",
+        "version = \"0.226.0\"\n",
+        ">>>>>>> origin/main\n",
+    );
+
+    let out = resolve_owned_conflicts(OwnedFile::Manifest, text).expect("owned version");
+
+    assert_eq!(
+        out,
+        concat!(
+            "[ package ] # the crate\n",
+            "name = \"agent-core\"\n",
+            "version = \"0.226.0\"\n",
+        )
+    );
+}
+
+#[test]
+fn rejects_lockfile_version_conflict_when_the_registry_source_has_no_spaces_around_the_equals_sign() {
+    let text = concat!(
+        "[[package]] # registry\n",
+        "name=\"serde\"\n",
+        "<<<<<<< HEAD\n",
+        "version = \"1.0.229\"\n",
+        "=======\n",
+        "version = \"1.0.230\"\n",
+        ">>>>>>> origin/main\n",
+        "source=\"registry+https://github.com/rust-lang/crates.io-index\"\n",
+    );
+
+    let err = resolve_owned_conflicts(OwnedFile::Lock, text).expect_err("registry version is not owned");
+
+    assert_eq!(err, ConflictError::NotOwned { line: 3 });
+}
+
+#[test]
+fn resolves_lockfile_version_conflict_of_a_workspace_stanza_written_without_spaces() {
+    let text = concat!(
+        "[[package]] # ours\n",
+        "name=\"agent-core\"\n",
+        "<<<<<<< HEAD\n",
+        "version = \"0.225.0\"\n",
+        "=======\n",
+        "version = \"0.226.0\"\n",
+        ">>>>>>> origin/main\n",
+        "dependencies = [\n",
+        " \"rand\",\n",
+        "]\n",
+    );
+
+    let out = resolve_owned_conflicts(OwnedFile::Lock, text).expect("workspace stanza");
+
+    assert_eq!(
+        out,
+        concat!(
+            "[[package]] # ours\n",
+            "name=\"agent-core\"\n",
+            "version = \"0.226.0\"\n",
+            "dependencies = [\n",
+            " \"rand\",\n",
+            "]\n",
+        )
+    );
+}
