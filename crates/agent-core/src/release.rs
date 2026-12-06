@@ -267,13 +267,59 @@ pub fn raised_crates(changed_dirs: &[RepoPath], base_versions: &[BaseCrateVersio
 /// line between sections and a trailing newline.
 #[must_use]
 pub fn whatsnew_entry(
-    _raised: &[RaisedCrate],
-    _tag_order: &[String],
-    _date: Date,
-    _pr: PrNumber,
-    _fragment: &Fragment,
+    raised: &[RaisedCrate],
+    tag_order: &[String],
+    date: Date,
+    pr: PrNumber,
+    fragment: &Fragment,
 ) -> String {
-    String::new()
+    let mut ordered: Vec<&RaisedCrate> = raised.iter().collect();
+    ordered.sort_by_key(|crate_bump| {
+        tag_order
+            .iter()
+            .position(|tag| tag == &crate_bump.name)
+            .unwrap_or(usize::MAX)
+    });
+
+    let mut out = String::new();
+    out.push_str("## ");
+    for (idx, crate_bump) in ordered.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(" · ");
+        }
+        out.push_str(&crate_bump.name);
+        out.push(' ');
+        out.push_str(&crate_bump.new.to_string());
+    }
+    if !ordered.is_empty() {
+        out.push_str(" — ");
+    }
+    let date_text = format!("{:02}.{:02}.{:04}", date.day(), u8::from(date.month()), date.year());
+    out.push_str(&date_text);
+    out.push_str(" — PR #");
+    out.push_str(&pr.to_string());
+    out.push('\n');
+
+    for (heading, lines) in fragment.sections() {
+        if lines.is_empty() {
+            continue;
+        }
+        out.push_str("\n### ");
+        out.push_str(heading.title());
+        out.push('\n');
+        for line in lines {
+            out.push_str("- ");
+            for tag in &line.tags {
+                out.push('[');
+                out.push_str(tag);
+                out.push_str("] ");
+            }
+            out.push_str(&line.text);
+            out.push('\n');
+        }
+    }
+
+    out
 }
 
 /// Processes one `[[package]]` stanza from `Cargo.lock`, raising its `version` if it is a requested workspace crate.
