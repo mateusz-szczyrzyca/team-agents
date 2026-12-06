@@ -339,6 +339,35 @@ gate = ["true"]
     }
 
     #[test]
+    fn an_investigator_whose_task_is_done_or_waiting_in_a_finished_team_is_free() {
+        for last in [TaskStatus::Done, TaskStatus::Waiting] {
+            let mut state = state();
+            // The team's only item is done, so the team is finished whatever its crew still holds.
+            let crew = Crew::team(TeamMembers {
+                coordinator: member(11, investigator("inv-b")),
+                members: vec![member(12, normal("claude-1"))],
+                workers: vec![],
+            })
+            .unwrap();
+            let finished = Team::new(
+                team_id(1),
+                "team-agents".parse().unwrap(),
+                at(0),
+                MergeMode::Autopilot,
+                TaskListText::new("Build the thing.\n\n1. First\n[x] 1.1 One\n    Done long ago.\n".to_owned())
+                    .unwrap(),
+                crew,
+            );
+            state.insert_team(finished).unwrap();
+            go(&mut state, 11, &[TaskStatus::Running, last]);
+
+            let free = free_reviewers(&state, &config(), &team_id(0));
+
+            assert!(names(&free).contains(&"inv-b"), "{last:?}");
+        }
+    }
+
+    #[test]
     fn an_investigator_whose_task_is_done_in_an_unfinished_team_is_still_free() {
         let mut state = state();
         state.insert_team(led_by("inv-b", 1)).unwrap();

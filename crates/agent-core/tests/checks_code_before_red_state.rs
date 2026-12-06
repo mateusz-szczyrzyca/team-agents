@@ -42,4 +42,18 @@ mod checks_code_before_red_state {
             ]
         );
     }
+
+    #[test]
+    fn a_record_with_code_before_red_refused_round_trips() {
+        let record: ChecksRecord =
+            serde_json::from_str(r#"{"items": {"1.1": {"passes": 2, "allowed": [], "refused": ["code_before_red"]}}}"#)
+                .unwrap();
+
+        let json = serde_json::to_string(&record).unwrap();
+        let back: ChecksRecord = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(back, record);
+        assert_eq!(back.refused_of(&[item()]), [Subject::CodeBeforeRed]);
+        assert_eq!(back.allowed_of(&[item()]), Vec::<Subject>::new());
+    }
 }
