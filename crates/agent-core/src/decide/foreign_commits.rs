@@ -53,6 +53,7 @@ pub fn after_review_clean(
 ) -> AfterReview {
     after_review_released(reviewed, commits, base_contains, is_clean, |_| false)
 }
+
 /// Like [`after_review_clean`], and a commit with one parent, the commit before it, is also accepted when `is_release`
 /// says it is a commit the harness made for the release (its release commit or the revert of it): the holder did not
 /// make it and the reviewers need not see it.
