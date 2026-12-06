@@ -1974,7 +1974,17 @@ fn a_red_commit_that_only_removes_test_lines_does_not_make_the_code_after_it_red
         commit('3', "2", "Add the test", vec![added("tests/b.rs", 4)]),
     ]);
 
-    assert_eq!(found(&facts), [Issue::CodeBeforeRed { commit: id('2') }]);
+    // Taking lines out of the test file is an issue of its own, found before the other.
+    assert_eq!(
+        found(&facts),
+        [
+            Issue::TestChanged {
+                path: path("tests/a.rs"),
+                how: TestChange::Edited { removed: 2 }
+            },
+            Issue::CodeBeforeRed { commit: id('2') }
+        ]
+    );
 }
 
 #[test]
