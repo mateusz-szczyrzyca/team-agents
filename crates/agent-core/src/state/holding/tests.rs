@@ -819,6 +819,46 @@ fn a_human_swap_marks_its_holding_by_human() {
     assert!(member.past_holders()[0].by_human);
 }
 
+/// Removes the `by_human` mark of every holding in `value`, as a state written before the mark existed has no mark.
+fn without_by_human(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::Array(holders)) = map.get_mut("past_holders") {
+                for holder in holders.iter_mut() {
+                    if let Some(entry) = holder.as_object_mut() {
+                        entry.remove("by_human");
+                    }
+                }
+            }
+            for child in map.values_mut() {
+                without_by_human(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                without_by_human(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn an_old_human_swap_without_the_mark_is_not_counted_as_a_harness_takeover() {
+    let mut state = old_state();
+    let time: Timestamp = "2026-11-21T00:00:00Z".parse().unwrap();
+    state
+        .hand_over_task_as(&task(), normal("claude-9"), Choice::Human, time)
+        .unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&state.to_json().unwrap()).unwrap();
+    without_by_human(&mut json);
+    let loaded = State::from_json(&json.to_string()).unwrap();
+    let member = loaded.find_task(&task()).unwrap().member;
+    assert!(!member.past_holders()[0].by_human);
+    assert_eq!(member.harness_takeovers(), 0);
+    assert_eq!(member.harness_takeovers_since(time), 0);
+}
+
 #[test]
 fn harness_takeovers_since_counts_harness_holdings_from_the_given_time_only() {
     let mut state = old_state();

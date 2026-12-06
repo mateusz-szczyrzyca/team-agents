@@ -685,14 +685,17 @@ impl Member {
         self.past_holders.len().saturating_sub(self.human_handovers)
     }
 
-    /// Hand-overs the harness selected that started at or after `at`: the holdings whose `until` is not before `at` and
-    /// that no human chose.
+    /// Hand-overs the harness selected whose `until` is not before `at`, never more than [`Self::harness_takeovers`]:
+    /// a holding written before `by_human` existed carries no mark, and the whole-life count, which knows the human
+    /// hand-overs through `human_handovers`, bounds it.
     #[must_use]
     pub fn harness_takeovers_since(&self, at: Timestamp) -> usize {
-        self.past_holders
+        let since = self
+            .past_holders
             .iter()
             .filter(|holding| !holding.by_human && holding.until >= at)
-            .count()
+            .count();
+        since.min(self.harness_takeovers())
     }
 
     getter!(
