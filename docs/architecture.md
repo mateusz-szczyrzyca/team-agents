@@ -837,6 +837,7 @@ like the existing publication corrections; a daemon restart may issue a fresh co
 When publication to GitHub fails (push rejection, pull request creation or update error), attempts are governed
 by pure decision `decide::publish::publish_tries_step` and bounded by `[publish] tries` (default 3). Below the
 limit, the harness retries with backoff. At the limit, the lead is notified once with `harness/pr/publish-failed.md`
+(`harness/pr/rewritten-branch.md` when the lead rewrote a pushed commit in a way the harness cannot re-graft)
 and sent back to correct the issue. Above the limit or when the limit is 0, the human is asked once in a questions file
 with `harness/pr/notice-publish-question.md`. The attempt counter and complete question identity (task, number, timestamp and publication branch) are persisted
 on `ItemProgress` across daemon restarts. Both ordinary and conflict publication honor backoff and defer escalation
