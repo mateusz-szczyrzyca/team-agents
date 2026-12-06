@@ -1032,6 +1032,7 @@ fn the_issues_come_in_the_order_of_the_rules() {
             Issue::TestChanged { .. } => "test changed",
             Issue::RedTestEdited { .. } => "red edited",
             Issue::NoTests => "no tests",
+            Issue::CodeBeforeRed { .. } => "code before red",
             Issue::Marker { .. } => "marker",
             Issue::VersionNotRaised { .. } | Issue::VersionRaisedWithoutChange { .. } => "version",
             Issue::ReleaseFragmentMissing { .. }
@@ -1890,4 +1891,141 @@ fn version_only_manifest_change_accepts_only_a_single_line_version_change_in_a_v
         },
         &raised,
     ));
+}
+
+// ---- code committed before its RED test ---------------------------------------------------------------------------
+
+// Rule: a commit that changes production code and is not a `RED:` commit with test lines needs such a commit among its
+// ancestors in the round (TDD-1); the first one, oldest first, is the issue. Exploring first is not judged, and a round
+// that has no test line at all is `NoTests` alone.
+/// A round whose files are those of its commits, so that the round's files and its commits agree.
+fn rounded(commits: Vec<CommitFacts>) -> RoundFacts {
+    let files = commits.iter().flat_map(|commit| commit.files.clone()).collect();
+    RoundFacts {
+        files,
+        commits,
+        ..RoundFacts::default()
+    }
+}
+
+#[test]
+fn a_red_commit_with_tests_before_the_code_is_no_issue() {
+    let facts = rounded(vec![
+        commit('1', "0", "RED: test a", vec![added("tests/a.rs", 10)]),
+        commit('2', "1", "Add a", vec![added("src/lib.rs", 5)]),
+    ]);
+
+    assert_eq!(found(&facts), []);
+}
+
+#[test]
+fn code_committed_before_its_red_tests_is_an_issue_that_names_the_code_commit() {
+    let facts = rounded(vec![
+        commit('1', "0", "Add a", vec![added("src/lib.rs", 5)]),
+        commit('2', "1", "RED: test a", vec![added("tests/a.rs", 10)]),
+    ]);
+
+    assert_eq!(found(&facts), [Issue::CodeBeforeRed { commit: id('1') }]);
+}
+
+#[test]
+fn code_and_its_tests_in_one_commit_that_is_not_red_is_an_issue() {
+    let facts = rounded(vec![commit(
+        '1',
+        "0",
+        "Add a",
+        vec![added("src/lib.rs", 5), added("tests/a.rs", 10)],
+    )]);
+
+    assert_eq!(found(&facts), [Issue::CodeBeforeRed { commit: id('1') }]);
+}
+
+#[test]
+fn a_red_commit_that_touches_no_test_file_does_not_count_as_red() {
+    let facts = rounded(vec![
+        commit('1', "0", "RED: stub", vec![added("WhatsNew.md", 2)]),
+        commit('2', "1", "Add a", vec![added("src/lib.rs", 5)]),
+        commit('3', "2", "Add tests", vec![added("tests/a.rs", 10)]),
+    ]);
+
+    assert_eq!(found(&facts), [Issue::CodeBeforeRed { commit: id('2') }]);
+}
+
+#[test]
+fn a_member_branch_with_its_own_red_history_merged_into_a_lead_is_no_issue() {
+    let member = [
+        commit('1', "0", "RED: test a", vec![added("tests/a.rs", 10)]),
+        commit('2', "1", "Add a", vec![added("src/lib.rs", 5)]),
+    ];
+    let lead = [
+        commit('3', "0", "Raise version", vec![modified("WhatsNew.md", 2, 0)]),
+        commit('4', "23", "Merge member", Vec::new()),
+    ];
+    let facts = RoundFacts {
+        files: vec![added("tests/a.rs", 10), added("src/lib.rs", 5)],
+        commits: member.into_iter().chain(lead).collect(),
+        ..RoundFacts::default()
+    };
+
+    assert_eq!(found(&facts), []);
+}
+
+#[test]
+fn code_first_with_a_test_first_not_possible_reason_is_no_issue() {
+    let facts = rounded(vec![
+        with_body(
+            commit('1', "0", "Add a", vec![added("src/lib.rs", 5)]),
+            "Test-First: not possible — layout only",
+        ),
+        commit('2', "1", "RED: test b", vec![added("tests/a.rs", 10)]),
+    ]);
+
+    assert_eq!(found(&facts), []);
+}
+
+#[test]
+fn a_round_without_any_test_line_is_no_code_before_red_only() {
+    let facts = rounded(vec![commit('1', "0", "Add a", vec![added("src/lib.rs", 5)])]);
+
+    assert_eq!(found(&facts), [Issue::NoTests]);
+}
+
+#[test]
+fn test_only_or_non_code_commits_before_a_red_commit_are_no_issue() {
+    let tests_only = rounded(vec![
+        commit('1', "0", "Add tests", vec![added("tests/a.rs", 10)]),
+        commit('2', "1", "RED: test b", vec![added("tests/b.rs", 10)]),
+    ]);
+    let not_code = rounded(vec![
+        commit(
+            '1',
+            "",
+            "Bump version",
+            vec![modified("Cargo.toml", 1, 1), added("WhatsNew.md", 3)],
+        ),
+        commit('2', "1", "RED: test a", vec![added("tests/a.rs", 10)]),
+    ]);
+
+    assert_eq!(found(&tests_only), []);
+    assert_eq!(found(&not_code), []);
+}
+
+#[test]
+fn an_allowed_code_before_red_issue_is_no_issue() {
+    let facts = rounded(vec![
+        commit('1', "0", "Add a", vec![added("src/lib.rs", 5)]),
+        commit('2', "1", "RED: test a", vec![added("tests/a.rs", 10)]),
+    ]);
+    let issues = assess(&rules(), &facts, &[Subject::CodeBeforeRed]);
+
+    assert_eq!(issues, []);
+}
+
+#[test]
+fn code_before_red_is_for_the_team_and_one_subject_for_the_round() {
+    let issue = Issue::CodeBeforeRed { commit: id('1') };
+
+    assert_eq!(issue.judge(), Judge::Team);
+    assert_eq!(issue.subject(), Subject::CodeBeforeRed);
+    assert_eq!(issue.kind(), IssueKind::CodeBeforeRed);
 }
