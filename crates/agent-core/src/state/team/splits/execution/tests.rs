@@ -253,7 +253,10 @@ fn only_an_item_in_progress_in_its_open_round_takes_a_split() {
     assert!(!team(1).takes_split(item), "a pending item without a round");
     let mut opened = team(1);
     opened.open_round(round_id(1), Some(item), at(1)).unwrap();
-    assert!(!opened.takes_split(item), "a round is open but the item is still pending");
+    assert!(
+        !opened.takes_split(item),
+        "a round is open but the item is still pending"
+    );
     let mut closed = working();
     closed.close_round(&round_id(1), at(2), RoundEnd::Abandoned).unwrap();
     assert!(!closed.takes_split(item), "the item's round is closed");

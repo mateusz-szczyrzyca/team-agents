@@ -27,8 +27,19 @@ impl Team {
         }
         Ok(())
     }
+
+    /// Forgets the saved proposal of `item`, if any: one that can no longer be decided must not be decided again at every
+    /// start of the daemon.
+    pub fn drop_split_proposal(&mut self, item: ItemId) {
+        self.split_proposals.remove(&item);
+    }
 }
 impl CheckedMut<'_, Team> {
+    /// See [`Team::drop_split_proposal`].
+    pub fn drop_split_proposal(&mut self, item: ItemId) {
+        self.value.drop_split_proposal(item);
+    }
+
     /// See [`Team::keep_split_proposal`].
     ///
     /// # Errors

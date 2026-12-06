@@ -45,8 +45,11 @@ impl Team {
     /// that is not ([`ActivateSplitError::NotWorking`]) is refused when it is submitted, before anything is saved.
     #[must_use]
     pub fn takes_split(&self, item: ItemId) -> bool {
-        // RED: the stub answers wrong for a working item.
-        self.item(item).is_none()
+        self.round_of(item).is_some_and(crate::state::Round::is_open)
+            && matches!(
+                self.item(item).map(crate::state::ItemProgress::phase),
+                Some(ItemPhase::InProgress { .. })
+            )
     }
 
     /// Records a whole plan and binds the working round to its first part.
