@@ -1780,7 +1780,8 @@ again for another `asleep_minutes`, its lead is told, and after one more you are
 with the tasks and the command to answer. Further SLEEPING runs on that item do not repeat the notice. When every task
 of the team sleeps, the watch above acts instead, so nobody is told twice. The steps
 are counted for each member task in `state.json` and survive a restart of the daemon; the count starts again when the
-member's run ends with anything but `STATUS: SLEEPING` or its item leaves "in progress" and "fixing". Each step is
+member's run ends with anything but `STATUS: SLEEPING`, its item leaves "in progress" and "fixing", or every
+step of its plan is marked `[x]`. Each step is
 logged as a `checks_decided` record with `outcome = "member_stuck"` and the `step` (`wake_member`, `tell_lead`,
 `tell_human`). The bus side of the same problem is described under "MCP tools available to agents": `wait_for_message`
 and `reserve` do not wait for a member who is out.
