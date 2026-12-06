@@ -712,7 +712,7 @@ async fn a_release_commit_that_also_changes_code_goes_back_to_review() {
 
 /// Gives the branch a version `0.30.0` that main's `0.20.0` conflicts with, as the reviewed head, and makes main
 /// release `0.20.0` (and change the code too when `code_too`).
-async fn branch_and_main_both_changed_the_version(rig: &Rig, tree: &Path, branch: &str, code_too: bool) {
+fn branch_and_main_both_changed_the_version(rig: &Rig, tree: &Path, branch: &str, code_too: bool) {
     let manifest = tree.join("crates/agent/Cargo.toml");
     std::fs::write(
         &manifest,
@@ -790,7 +790,7 @@ async fn a_hand_edit_of_an_owned_file_in_a_base_merge_goes_back_to_review() {
     let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
     let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
     let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
-    branch_and_main_both_changed_the_version(&rig, &tree, pr.branch.as_str(), false).await;
+    branch_and_main_both_changed_the_version(&rig, &tree, pr.branch.as_str(), false);
     holder_merges_main(&tree, "0.99.0");
     let merge = super::rig::git(&tree, &["rev-parse", "HEAD"]);
     merge_look(&mut stepped.owner, &team).await;
@@ -807,7 +807,7 @@ async fn an_owned_conflict_the_holder_resolved_as_the_harness_would_keeps_the_ap
     let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
     let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
     let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
-    branch_and_main_both_changed_the_version(&rig, &tree, pr.branch.as_str(), false).await;
+    branch_and_main_both_changed_the_version(&rig, &tree, pr.branch.as_str(), false);
     holder_merges_main(&tree, "0.20.0");
     merge_look(&mut stepped.owner, &team).await;
     assert!(still_approved(&stepped.owner, &team));
@@ -822,7 +822,7 @@ async fn a_conflict_in_an_owned_and_a_foreign_file_is_left_to_the_holder_untouch
     let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
     let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
     let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
-    branch_and_main_both_changed_the_version(&rig, &tree, pr.branch.as_str(), true).await;
+    branch_and_main_both_changed_the_version(&rig, &tree, pr.branch.as_str(), true);
     let before = super::rig::git(&tree, &["rev-parse", "HEAD"]);
     merge_look(&mut stepped.owner, &team).await;
     assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), before);
