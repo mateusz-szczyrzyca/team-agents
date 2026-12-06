@@ -128,7 +128,8 @@ pub(super) struct Reviewer {
 }
 
 /// The investigators that may review a pull request of `team` now, by name: configured, outside its crew, with no task
-/// that is running or queued. A sleeping crew member may serve another team.
+/// that is running or queued, and not holding an unfinished crew or reviewer task in another team. A sleeping crew
+/// member that holds an unfinished task elsewhere may not serve another team.
 pub(super) fn free_reviewers(state: &State, config: &Config, team: &TeamId) -> Vec<Reviewer> {
     let Some(reviewed) = state.team(team) else {
         return Vec::new();
@@ -137,7 +138,15 @@ pub(super) fn free_reviewers(state: &State, config: &Config, team: &TeamId) -> V
     config
         .investigators()
         .keys()
-        .filter(|name| !busy.contains(*name) && !in_crew(reviewed, name))
+        .filter(|name| {
+            !busy.contains(*name)
+                && !in_crew(reviewed, name)
+                && !agent_core::decide::assign::holds_unfinished_crew_task_in_other_team(
+                    state,
+                    name.as_str(),
+                    reviewed.id(),
+                )
+        })
         .filter_map(|name| {
             slot_in(reviewed, name).map(|slot| Reviewer {
                 name: name.clone(),

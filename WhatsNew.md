@@ -14,6 +14,9 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### New features
 - [agent] [agent-core] A round whose code was committed before its failing test goes back to the team before review.
 
+### Bug fixes
+- [agent] [agent-core] A review or a taken-over task is no longer given to an agent that still holds a waiting task in another team.
+
 ## agent 0.246.0 · agent-core 0.222.0 · agent-runtime 0.181.0 — 06.12.2026 — PR #620
 
 ### Bug fixes
