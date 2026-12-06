@@ -235,6 +235,12 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::MergeQueueNext, "merge_queue_next", LogLevel::Info),
         (LogEvent::MergeBaseUpdated, "merge_base_updated", LogLevel::Info),
         (LogEvent::MergeBaseGateFailed, "merge_base_gate_failed", LogLevel::Warn),
+        (LogEvent::ReleaseCommitMade, "release_commit_made", LogLevel::Info),
+        (
+            LogEvent::ReleaseConflictResolved,
+            "release_conflict_resolved",
+            LogLevel::Info,
+        ),
         (
             LogEvent::InvestigationKindUnknown,
             "investigation_kind_unknown",

@@ -1,0 +1,202 @@
+//! The git calls of the harness's release commit: reading a file as a commit has it, committing the paths the harness
+//! edited, undoing such a commit, and naming the paths a commit changed or a merge left in conflict.
+
+use agent_core::repo_path::RepoPath;
+use agent_core::state::CommitId;
+
+use super::{Git, GitError, GitOperation, Reach, Revision, arg, failed, whole};
+
+/// How a revert of a commit ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevertOutcome {
+    /// The commit was undone in a new commit, which is the new `HEAD`.
+    Reverted {
+        /// The commit that undoes it.
+        head: CommitId,
+    },
+    /// The undo collides with a later change: the tree is as it was before.
+    Conflicted,
+}
+
+impl Git {
+    /// The text of `path` in `revision`; `None` when the revision has no such file.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when `revision` names nothing; [`GitError::Run`], [`GitError::OutputTooLong`] and
+    /// [`GitError::NotUtf8`].
+    pub async fn file_at(&self, revision: &Revision, path: &RepoPath) -> Result<Option<String>, GitError> {
+        let operation = GitOperation::Show;
+        if !self.tracks(revision, path).await? {
+            return Ok(None);
+        }
+        let object = format!("{revision}:{path}");
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[arg("show"), arg("--end-of-options"), arg(&object)],
+            )
+            .await?;
+        utf8(operation, whole(operation, &captured.stdout, self.limits)?).map(Some)
+    }
+
+    /// Commits what the checkout has changed in `paths`, with `message`: the files written there, and the files
+    /// deleted there, are the commit; nothing else is.
+    ///
+    /// # Errors
+    /// [`GitError::EmptyMessage`]; [`GitError::Failed`] when git refuses (nothing changed in `paths`);
+    /// [`GitError::Run`] and the errors of [`Git::rev_parse`].
+    pub async fn commit_paths(&self, paths: &[RepoPath], message: &str) -> Result<CommitId, GitError> {
+        if message.trim().is_empty() {
+            return Err(GitError::EmptyMessage);
+        }
+        let specs: Vec<String> = paths.iter().map(literal).collect();
+        let mut add = vec![arg("add"), arg("--all"), arg("--")];
+        add.extend(specs.iter().map(|spec| arg(spec)));
+        self.run_ok(GitOperation::Add, Reach::Local, &add).await?;
+        let mut commit = vec![
+            arg("commit"),
+            arg("--quiet"),
+            arg("--no-verify"),
+            arg("--only"),
+            arg("-m"),
+            arg(message),
+            arg("--"),
+        ];
+        commit.extend(specs.iter().map(|spec| arg(spec)));
+        self.run_ok(GitOperation::Commit, Reach::Local, &commit).await?;
+        self.rev_parse(&Revision::Head).await
+    }
+
+    /// The paths `commit` changes against its first parent.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when `commit` names nothing; [`GitError::Run`], [`GitError::OutputTooLong`],
+    /// [`GitError::NotUtf8`] and [`GitError::NotARepoPath`].
+    pub async fn commit_paths_changed(&self, commit: &CommitId) -> Result<Vec<RepoPath>, GitError> {
+        let operation = GitOperation::DiffTree;
+        let id = commit.to_string();
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[
+                    arg("diff-tree"),
+                    arg("-r"),
+                    arg("-z"),
+                    arg("--no-renames"),
+                    arg("--root"),
+                    arg("--no-commit-id"),
+                    arg("--name-only"),
+                    arg(&id),
+                    arg("--"),
+                ],
+            )
+            .await?;
+        paths(operation, whole(operation, &captured.stdout, self.limits)?)
+    }
+
+    /// The paths of the checkout a merge left in conflict.
+    ///
+    /// # Errors
+    /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`], [`GitError::NotUtf8`] and
+    /// [`GitError::NotARepoPath`].
+    pub async fn unmerged_paths(&self) -> Result<Vec<RepoPath>, GitError> {
+        let operation = GitOperation::Diff;
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[arg("diff"), arg("--name-only"), arg("--diff-filter=U"), arg("-z")],
+            )
+            .await?;
+        paths(operation, whole(operation, &captured.stdout, self.limits)?)
+    }
+
+    /// Undoes `commit` in a new commit of `message`; a revert that collides is abandoned and leaves the tree as it was.
+    ///
+    /// # Errors
+    /// [`GitError::EmptyMessage`]; [`GitError::Failed`] when git refuses without a conflict; [`GitError::Run`] and the
+    /// errors of [`Git::rev_parse`].
+    pub async fn revert_commit(&self, commit: &CommitId, message: &str) -> Result<RevertOutcome, GitError> {
+        if message.trim().is_empty() {
+            return Err(GitError::EmptyMessage);
+        }
+        let id = commit.to_string();
+        let captured = self
+            .run(
+                GitOperation::Revert,
+                Reach::Local,
+                &[arg("revert"), arg("--no-commit"), arg("--end-of-options"), arg(&id)],
+            )
+            .await?;
+        if !captured.exit.succeeded() {
+            if self.unmerged_paths().await?.is_empty() {
+                return Err(failed(GitOperation::Revert, &captured));
+            }
+            self.run_ok(
+                GitOperation::RevertAbort,
+                Reach::Local,
+                &[arg("revert"), arg("--abort")],
+            )
+            .await?;
+            return Ok(RevertOutcome::Conflicted);
+        }
+        self.run_ok(
+            GitOperation::Commit,
+            Reach::Local,
+            &[
+                arg("commit"),
+                arg("--quiet"),
+                arg("--no-verify"),
+                arg("-m"),
+                arg(message),
+            ],
+        )
+        .await?;
+        let head = self.rev_parse(&Revision::Head).await?;
+        Ok(RevertOutcome::Reverted { head })
+    }
+
+    /// Ends the merge that waits in the tree with the files in `resolved`, which the caller wrote and which hold no
+    /// marker: stages them and commits with the message the merge prepared.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when git refuses (a path still in conflict, no merge under way); [`GitError::Run`] and
+    /// the errors of [`Git::rev_parse`].
+    pub async fn conclude_merge(&self, resolved: &[RepoPath]) -> Result<CommitId, GitError> {
+        let specs: Vec<String> = resolved.iter().map(literal).collect();
+        let mut add = vec![arg("add"), arg("--")];
+        add.extend(specs.iter().map(|spec| arg(spec)));
+        self.run_ok(GitOperation::Add, Reach::Local, &add).await?;
+        self.run_ok(
+            GitOperation::Commit,
+            Reach::Local,
+            &[arg("commit"), arg("--quiet"), arg("--no-verify"), arg("--no-edit")],
+        )
+        .await?;
+        self.rev_parse(&Revision::Head).await
+    }
+}
+
+/// The pathspec that names exactly `path`: no wildcard of it is a pattern.
+fn literal(path: &RepoPath) -> String {
+    format!(":(literal){path}")
+}
+
+/// The paths of a NUL-separated list that git printed.
+fn paths(operation: GitOperation, bytes: &[u8]) -> Result<Vec<RepoPath>, GitError> {
+    bytes
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let text = utf8(operation, name)?;
+            RepoPath::try_from(text).map_err(|source| GitError::NotARepoPath { operation, source })
+        })
+        .collect()
+}
+
+/// What git printed as text.
+fn utf8(operation: GitOperation, bytes: &[u8]) -> Result<String, GitError> {
+    String::from_utf8(bytes.to_vec()).map_err(|source| GitError::NotUtf8 { operation, source })
+}

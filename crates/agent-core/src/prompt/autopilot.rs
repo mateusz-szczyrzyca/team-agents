@@ -102,6 +102,9 @@ pub enum AutopilotPrompt {
     PrSplit,
     /// The lead's instructions after GitHub refused an approved pull request for a conflict with its base.
     PrMergeConflict,
+    /// Like [`Self::PrMergeConflict`], for a repository whose versions and WhatsNew file the harness writes: it leaves
+    /// those files to the harness.
+    MergeConflictRelease,
     /// The lead's instructions to put a merge conflict to the human, when its passes are used up.
     PrMergeConflictAsk,
     /// Gate provenance for a pull request.
@@ -338,6 +341,7 @@ impl AutopilotPrompt {
         Self::PrReturnedSteps,
         Self::PrSplit,
         Self::PrMergeConflict,
+        Self::MergeConflictRelease,
         Self::PrMergeConflictAsk,
         Self::PrGate,
         Self::PrGateRetry,
@@ -523,6 +527,7 @@ impl AutopilotPrompt {
             Self::PrReturnedSteps => "harness/pr/returned-steps.md",
             Self::PrSplit => "harness/pr/split.md",
             Self::PrMergeConflict => "harness/pr/merge-conflict.md",
+            Self::MergeConflictRelease => "harness/pr/merge-conflict-release.md",
             Self::PrMergeConflictAsk => "harness/pr/merge-conflict-ask.md",
             Self::PublishFailed => "harness/pr/publish-failed.md",
             Self::RewrittenBranch => "harness/pr/rewritten-branch.md",
@@ -685,6 +690,15 @@ impl AutopilotPrompt {
             Self::PrWorkerSteps | Self::PrReturnedSteps => &["steps"],
             Self::PrSplit => &["split"],
             Self::PrMergeConflict => &["pr", "base", "branch", "pass", "passes", "investigator_answer"],
+            Self::MergeConflictRelease => &[
+                "pr",
+                "base",
+                "branch",
+                "pass",
+                "passes",
+                "investigator_answer",
+                "whatsnew",
+            ],
             Self::PublishFailed | Self::RewrittenBranch => &["branch", "reason"],
             Self::NoticePublishQuestion => &["task", "items", "branch", "reason"],
             Self::PrMergeConflictAsk => &["pr", "base", "passes"],
