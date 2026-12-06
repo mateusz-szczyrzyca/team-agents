@@ -2098,7 +2098,11 @@ The history records `second_opinion_asked`, `finding_confirmed`, `finding_not_co
 Before the review the daemon checks the round's own diff and commits through git, with no model, if the repository has a
 `[repos.NAME.checks]` table in `agents.toml` ([`docs/configuration.md`](docs/configuration.md)): the lists of path patterns that
 say what is a test, what is production code and what judges a round. A round that changes an existing test other than by added
-lines, or a protected file, waits for your decision. The questions group findings by kind and judge: one question lists all
+lines, or a protected file, waits for your decision. A round that changes production code without a line in a test file is sent
+back to the team as `NoTests`. A round whose production code is committed before its `RED:` commit with the failing test (TDD-1)
+is sent back as `CodeBeforeRed`, naming the first such commit, unless a commit says `Test-First: not possible — <reason>`. A commit
+the harness had already pushed before the check cannot be reordered: a `RED:` commit with test lines after it clears it, and an
+unpushed commit needs the `RED:` commit before it. The questions group findings by kind and judge: one question lists all
 paths of that kind with their findings. Answer every question with `allow`, `refuse`, or `allow except <path> <path> ...`.
 The exception paths must belong to that question: they are refused and the others allowed. A refusal in any group refuses
 the path. `agent answer` and the daemon reject `ok`, blank verdicts, unsupported words and unknown exception paths before
