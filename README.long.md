@@ -2515,6 +2515,13 @@ investigation request, a run of a home that keeps no plan, or a run whose worktr
 the old form, which is for look-ups only and waits
 in the queue as before.
 
+The daemon's `agentbus delegate` subcommand accepts the same structured request with `--plan PATH`, `--for STEP`,
+`--files`, `--check`, `--do`, `--goal`, `--workdir`, `--steps` and `--returns`. With `--for`, it validates the request
+and the named plan through the same checks as the MCP tool, and records the step, files and check for settlement.
+Without `--for`, its existing `--request` and `--context` form is unchanged. Both forms print the same single request
+ID line; refusals retain their cause's exit class. The runtime distinguishes no free worker and unrated earlier
+results from other refusals using the exit class and the bus diagnostic, while retaining the original process error.
+
 **A `board_done` needs a gate that passed at your last commit.** The bus asks the harness's hidden `agent
 _board_done_check <task>` when a member or a worker submits the result of a board item with `board_done`. The command
 reads the task's recorded gate (`tasks/<task>/gate.json`, written by `agent gate`) and what git says about the task's
