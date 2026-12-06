@@ -530,7 +530,7 @@ The name is the repository's name as GitHub names it (`team-agents`; letters, di
 | `base_branch` | required | the branch pull requests are made against |
 | `gate` | required | an array — a program and its arguments, never a shell line — that must pass before a pull request is opened; run by `agent gate` in the task's worktree, with the `PATH` of `[binaries] agent_path`, one gate at a time on the machine |
 | `gate_timeout_minutes` | `30` | the gate is stopped, with everything it started, and counts as failed after this long; the time it waits for the gates asked before it does not count, the time it waits in line for the machine's test lock does |
-| `publication` | `"integration"` | how the items of a team are published: `"integration"` (member work goes through the coordinator's integration branch, as now) or `"per-item"` (every item from its holder's own branch, as a pull request of its own). Read when a team is created; a running team keeps its mode. The `"per-item"` mode is not complete yet: do not set it before the version that completes it says so |
+| `publication` | `"integration"` | how the items of a team are published: `"integration"` (member work goes through the coordinator's integration branch, as now) or `"per-item"` (every item from its holder's own branch, as a pull request of its own). Read when a team is created; a running team keeps its mode. |
 
 A repository the file does not list has no entry (`Config::repo` returns `None`); the commands that need one refuse,
 naming it.
@@ -549,6 +549,10 @@ names a repository or its layout: these lists are all it has.
 | `protected_paths` | `[]` | the files that judge a round: the gate's scripts, lint and CI configuration, the repository's rules. Changing one is for the human to allow |
 | `versioned_dirs` | `[]` | the directories that are versioned crates, as path patterns (`["crates/*"]`); `[]` switches the version rule off. A directory with a `Cargo.toml` whose `[package]` has a line `version = "X.Y.Z"` is a versioned crate. A round that changes a file of it other than a test (`test_paths`) and its `Cargo.toml` has to leave its version at the merge base's with the minor + 1 and the patch 0 (major unchanged) — or the target branch tip's, when that one is newer; a round that changes its version and nothing else in it but tests is sent back too. Both go back to the team, never to the human as a question, like a lint suppression. The versions are read with `git show` at the merge base, at the tip of the target branch and at the head; a directory with no `Cargo.toml`, or one that inherits its version, is left alone |
 | `commit_guard` | `true` | `false` turns off the early refusal of a commit that changes a frozen test (below); the checks before a review stay on |
+
+The manual version rule above applies when the release table is absent and to `integration` teams. With
+[`[repos.NAME.release]`](#reposnamerelease), a `per-item` PR carries a notes fragment and leaves its versions unchanged;
+the harness raises them from the current base immediately before the merge gate.
 
 Each list is an array of at most 256 path patterns. A **path pattern** is a glob over paths relative to the root of the
 repository, written with `/`:
@@ -579,13 +583,34 @@ Optional table that lets the harness own crate versions, `Cargo.lock` and `Whats
 before. When the table is present, it applies only to `per-item` teams; an `integration` team's pull request on the
 same repository is checked and merged as before.
 
-All three keys are required when the table exists, and unknown keys are refused:
+All three keys have no default and are required when the table exists; unknown keys are refused. Paths are relative
+to the repository root:
 
 | Key | Type | Meaning |
 |---|---|---|
 | `whatsnew` | relative path | path to the release notes file, such as `"WhatsNew.md"` |
 | `fragment` | relative path | path to the per-PR release notes fragment file, such as `"changes/next.md"` |
 | `tags` | list of strings | known crate/module tags in the order they appear in `WhatsNew` headings and lines, such as `["agent", "agent-core", "agent-runtime", "agent-web", "agentbus"]` |
+
+For a repository whose crates are under `crates/`, set `publication = "per-item"` in its existing `[repos.NAME]`
+table, `versioned_dirs = ["crates/*"]` in `[repos.NAME.checks]`, and add:
+
+```toml
+[repos.NAME.release]
+whatsnew = "WhatsNew.md"
+fragment = "changes/next.md"
+tags = ["agent", "agent-core", "agent-runtime", "agent-web", "agentbus"]
+```
+
+Use the tags of your own repository in their required order. The publication mode is read when a team is created;
+changing it does not switch an existing integration team to per-item mode.
+
+The PR writes its notes to `fragment` and leaves versions, `Cargo.lock` and `whatsnew` to the harness. Immediately
+before the merge gate, the harness raises only the crates whose code changed, updates the lock file and writes the
+notes with the actual PR number. It removes the fragment and pushes this release commit before gating it. If the base
+advances, the harness restores the fragment and repeats the release against the new base. See
+[Versions and WhatsNew in the per-item mode](../README.long.md#versions-and-whatsnew-in-the-per-item-mode) for the
+fragment format and conflict handling.
 
 ### `[disk]`
 

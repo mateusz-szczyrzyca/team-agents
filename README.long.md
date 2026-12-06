@@ -1771,11 +1771,24 @@ When a repository configures `[repos.NAME.release]` (`whatsnew`, `fragment`, `ta
 file for `publication = "per-item"` teams. The feature is off when the table is absent, and an `integration` team's
 pull request on the same repository is checked and merged as before.
 
+Set `publication = "per-item"` in the repository's table and configure its versioned crate directories with
+`[repos.NAME.checks] versioned_dirs` (for example, `["crates/*"]`). The release table's three keys are required, have
+no defaults; the two paths are relative to the repository root. The [configuration reference](docs/configuration.md#reposnamerelease)
+shows a complete release table. An existing team keeps the publication mode it was created with.
+
 - **Fragment form (`fragment`, e.g. `changes/next.md`).** A PR that changes versioned crates carries its release notes
   in the fragment file instead of editing `WhatsNew.md`. Only the four headings `### New features`, `### Bug fixes`,
   `### Enhancements` and `### Configuration` are allowed, each at most once and in any order (the harness writes them in the order above and leaves out an empty
   section), with nothing before the first heading. Each line has the form `- [tag] [tag] text`: every tag must be in `tags`, and tags on a
   line must appear in the configured `tags` order.
+  For example, a PR that changes only the `agent` crate can write this to `changes/next.md`:
+
+  ```markdown
+  ### Bug fixes
+  - [agent] Retry a failed push before starting the merge gate.
+  ```
+
+  Use the tags of the crates changed by your PR; a line about several crates lists each tag in the configured order.
 - **Checks in the PR round.** Before review, the harness checks that the fragment is present and valid whenever
   versioned crates change, that the tags used in the fragment match the crates changed by the PR, and that the PR does
   not modify the version lines of `Cargo.toml` / `Cargo.lock` or the configured `whatsnew` file.
@@ -1973,9 +1986,8 @@ mode (`*-per-item.md`); a team in the integration mode gets the old texts unchan
 Plan coupled per-item work as one item within the pull request size limit, or as a later feature with `Depends on:`.
 Items of different features never share a pull request in this mode; see [the task-list guide](docs/task-list.md#the-lines).
 
-The per-item mode is not complete yet: checks of the item branch and its merge come in later changes, so do not set
-the key before the version that
-completes it says so.
+Approved per-item pull requests enter the [merge queue](#how-a-per-item-pr-is-merged). To let the harness write their
+versions and release notes, configure the optional [release table](#versions-and-whatsnew-in-the-per-item-mode).
 
 Before publishing a lead's completed work, the harness fetches the configured base from `origin` and
 compares the item's tip with `origin/<base>`. A branch already contained in that remote base is sent back

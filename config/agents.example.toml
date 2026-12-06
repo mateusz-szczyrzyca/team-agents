@@ -405,8 +405,7 @@ gate = ["make", "gate"]
 gate_timeout_minutes = 30
 # publication = "integration"   the default: member work goes through the coordinator's integration branch. "per-item"
 #                               publishes every item from its holder's own branch, as a pull request of its own; it is
-#                               read when a team is created and is not complete yet, so do not set it before the
-#                               version that completes it says so.
+#                               read when a team is created. A running team keeps its mode.
 
 # The checks before a review look at the round's own diff, with no model. They know no repository: these lists are all
 # they have. A pattern is a glob over paths relative to the repository's root: `*` and `?` within a name, `**` for
@@ -432,8 +431,11 @@ code_paths = ["bin/", "agentbus/", "live/", "crates/", "tools/"]
 commit_guard = true
 protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile", "tools/gate.sh", "tools/test-lock.sh", "Cargo.toml", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml"]
 
-# Optional release table for `publication = "per-item"` teams (off when absent; integration teams are checked as today).
-# When present, all three keys are required and unknown keys are refused:
+# Optional release table for `publication = "per-item"` teams (off when absent; integration teams keep their behavior).
+# Set publication = "per-item" in [repos.team-agents] and versioned_dirs = ["crates/*"] in its checks table to use it.
+# The PR writes its notes to the fragment and leaves versions, Cargo.lock and WhatsNew to the harness.
+# Just before the merge gate, the harness writes and pushes the release commit with the actual PR number.
+# When present, all three keys have no defaults and are required; unknown keys are refused. Paths are repository-relative:
 #   whatsnew   relative path to the release notes file
 #   fragment   relative path to the per-PR release notes fragment written by the PR branch
 #   tags       known tags in the order they appear in release notes headings and lines
