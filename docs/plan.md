@@ -105,6 +105,8 @@ names the number of its line, counted from 1 over the whole file (the byte order
 included). A fault in the text of a step is reported before a broken line below it: the plan is read in the order of
 its faults.
 
+Unknown `After:` references are checked after the plan's syntax, once forward references can be resolved.
+
 | Error | When |
 |---|---|
 | `Empty` | nothing in the text but blank lines |
@@ -122,7 +124,11 @@ its faults.
 | `UnexpectedLine` | a line at column 0 inside a stage that is not a stage or a step |
 | `GivenUpWithoutReason` | a `[-]` step whose note is blank |
 | `BadFile` | a `Files:` path that is empty, absolute, has `..`, or is otherwise invalid (the cause in the error) |
-| `DuplicatePart` | a second `Files:` or `Check:` line (the line of the second) |
+| `DuplicatePart` | a second `Files:`, `Check:`, `For:` or `After:` line (the line of the second) |
+| `EmptyAfter` | an `After:` line with no dependency |
+| `BadAfter` | a dependency is not a step ID (the cause in the error) |
+| `UnknownAfter` | a dependency names no step in this plan |
+| `SelfAfter` | a step names itself as a dependency |
 | `EmptyCheck` | a `Check:` line with nothing after it |
 | `ExistsWithoutPath` | `Check: exists` with no path after it |
 | `BadCheck` | an `exists` check whose path is invalid (the cause in the error) |
