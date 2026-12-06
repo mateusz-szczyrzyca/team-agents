@@ -3900,20 +3900,11 @@ async fn a_check_batch_with_the_same_command_runs_once_and_judges_every_step() {
     // A script that appends a line to a counter file on each run.
     let counter = dir.path().join("runs");
     let script = worktree.join("check.sh");
-    std::fs::write(
-        &script,
-        format!(
-            "echo run >> {c}\n",
-            c = counter.display(),
-        ),
-    )
-    .unwrap();
+    std::fs::write(&script, format!("echo run >> {c}\n", c = counter.display())).unwrap();
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
-    let plan_text = format!(
-        "1. Stage\n[x] 1.1 First\n    Check: ./check.sh\n[x] 1.2 Second\n    Check: ./check.sh\n[x] 1.3 Third\n    Check: ./check.sh\n"
-    );
-    let job = multi_check_job(&worktree, &task_dir, &plan_text, Duration::from_millis(5));
+    let plan_text = "1. Stage\n[x] 1.1 First\n    Check: ./check.sh\n[x] 1.2 Second\n    Check: ./check.sh\n[x] 1.3 Third\n    Check: ./check.sh\n";
+    let job = multi_check_job(&worktree, &task_dir, plan_text, Duration::from_millis(5));
 
     let batch = run_command_checks(job).await;
     let records = batch.records.unwrap();
