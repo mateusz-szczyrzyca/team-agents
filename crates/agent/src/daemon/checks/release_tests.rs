@@ -50,3 +50,23 @@ async fn release_reasons_render_configured_paths_and_exact_corrections() {
         assert_eq!(reason(&texts, &issue).unwrap(), expected);
     }
 }
+
+#[tokio::test]
+async fn an_empty_side_of_the_tag_difference_is_rendered_as_none() {
+    let texts = ChecksPrompts::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
+        &Language::default(),
+    )
+    .await
+    .unwrap();
+    let issue = Issue::ReleaseFragmentTags {
+        fragment: "notes/pending.md".parse().unwrap(),
+        missing: vec!["agent-core".into()],
+        extra: vec![],
+    };
+
+    assert_eq!(
+        reason(&texts, &issue).unwrap(),
+        "Correct the tags in `notes/pending.md`: missing tags: agent-core; extra tags: none. Together the bullets must name exactly the crates whose code you changed. The harness raises versions and writes the release history when it merges."
+    );
+}

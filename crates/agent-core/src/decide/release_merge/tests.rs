@@ -145,3 +145,28 @@ fn a_conflict_of_the_last_base_merge_is_not_reverted_again() {
 
     assert_eq!(before_merge_release(&facts, &release), MergeStep::Conflict);
 }
+
+#[test]
+fn a_passed_gate_does_not_skip_the_release_of_a_fragment_still_in_the_head() {
+    let head = commit('a');
+    let facts = BeforeMerge {
+        holds_base: true,
+        gate: Some(gate(&head, GateOutcome::Passed)),
+        ..facts()
+    };
+
+    assert_eq!(before_merge_release(&facts, &fresh()), MergeStep::Release);
+}
+
+#[test]
+fn a_passed_gate_with_a_fragment_waits_while_the_holder_works() {
+    let head = commit('a');
+    let facts = BeforeMerge {
+        holds_base: true,
+        gate: Some(gate(&head, GateOutcome::Passed)),
+        holder: TaskStatus::Running,
+        ..facts()
+    };
+
+    assert_eq!(before_merge_release(&facts, &fresh()), MergeStep::WaitHolder);
+}

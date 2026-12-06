@@ -499,6 +499,9 @@ pub enum GitError {
     /// The message of a merge is empty.
     #[error("the message of a merge must not be empty")]
     EmptyMessage,
+    /// A commit of chosen paths was asked for with no path: it would have staged the whole checkout.
+    #[error("a commit of chosen paths needs at least one path")]
+    NoPaths,
     /// A merge is already under way: it must be finished or aborted first.
     #[error("a merge is already in progress; resolve its conflicts or abort it first")]
     MergeInProgress,

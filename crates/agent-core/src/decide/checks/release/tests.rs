@@ -239,3 +239,18 @@ fn release_checks_protect_all_workspace_lock_versions_regardless_of_directory_na
         }],
     );
 }
+
+#[test]
+fn a_package_header_with_a_comment_still_guards_the_version_line() {
+    let name = "crates/agent-core/Cargo.toml";
+    let manifest = "[package] # the crate\nname = \"agent-core\"\nversion = \"0.10.0\"\n";
+
+    assert_eq!(
+        check(
+            &[file(name)],
+            &[text(name, manifest, &manifest.replace("0.10.0", "0.11.0"))],
+            true
+        ),
+        vec![Issue::ReleaseFileTouched { path: path(name) }]
+    );
+}

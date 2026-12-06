@@ -140,6 +140,21 @@ mod release_git {
         assert!(matches!(error, GitError::Failed { .. }), "{error:?}");
     }
 
+    // Rule: a commit of no path is refused before anything is staged: the index stays as it was.
+    #[tokio::test]
+    async fn a_commit_of_no_path_is_refused_and_stages_nothing() {
+        let (_tmp, repo) = repository();
+        std::fs::write(repo.join("stray.txt"), "stray\n").expect("a file");
+
+        let error = handle(&repo)
+            .commit_paths(&[], "Release")
+            .await
+            .expect_err("no path to commit");
+
+        assert!(matches!(error, GitError::NoPaths), "{error:?}");
+        assert_eq!(raw(&repo, &["status", "--porcelain"]), "?? stray.txt");
+    }
+
     // Rule: a revert makes a new commit that undoes the commit: the tree is as before it.
     #[tokio::test]
     async fn a_revert_undoes_the_commit_in_a_new_commit() {
