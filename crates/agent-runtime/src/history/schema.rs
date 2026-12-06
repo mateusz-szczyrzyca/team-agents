@@ -574,8 +574,4 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 55,
         sql: include_str!("055-merge-queue-next.sql"),
     },
-    Migration {
-        version: 56,
-        sql: include_str!("056-release-events.sql"),
-    },
 ];
