@@ -53,6 +53,9 @@ const CHECK_PREFIX: &str = "Check:";
 /// The text that starts the line naming the requirements of the item that a step serves.
 const FOR_PREFIX: &str = "For:";
 
+/// Prefix of the note line listing a step's dependencies.
+const AFTER_PREFIX: &str = "After:";
+
 /// The line of a step's text that marks the step for a worker; it stays a line of the step's note, so it is written
 /// back with the plan. Only this line is the mark: any other line that starts with `By:` is a note like any other, so
 /// a plan written before the mark reads as it did.
@@ -341,9 +344,23 @@ impl Step {
     }
 
     /// IDs named by the step's `After:` line, in their written order.
+    ///
+    /// # Panics
+    /// Only if the internal invariant established by [`parse_plan`] is broken: every dependency is a valid ID.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "parse_plan validates every After ID before constructing a Step"
+    )]
     pub fn after(&self) -> Vec<ItemId> {
-        Vec::new()
+        self.note
+            .lines()
+            .find_map(|line| line.strip_prefix(AFTER_PREFIX))
+            .map_or_else(Vec::new, |rest| {
+                rest.split(',')
+                    .map(|id| id.trim().parse().expect("parse_plan validated the dependency ID"))
+                    .collect()
+            })
     }
 
     /// Who does the step: its holder, or a worker the holder gives it to (`By: worker`).
@@ -912,6 +929,8 @@ struct Parser<'a> {
     in_hand: Option<NonZeroUsize>,
     /// The step whose text is being read.
     step: Option<OpenStep<'a>>,
+    /// Dependencies and their note lines, checked against all step IDs once forward references are known.
+    dependencies: Vec<(NonZeroUsize, ItemId)>,
 }
 
 impl<'a> Parser<'a> {
@@ -1026,7 +1045,8 @@ impl<'a> Parser<'a> {
         let Some(OpenStep { line, at, body }) = self.step.take() else {
             return Ok(());
         };
-        let labeled = read_labels(&body, narrowest_indentation(&body))?;
+        let labeled = read_labels(&body, narrowest_indentation(&body), line.id)?;
+        self.dependencies.extend(labeled.dependencies);
         let note = task_list::join_trimmed(&labeled.note);
         if line.state == StepState::GivenUp && note.is_empty() {
             return Err(PlanError::GivenUpWithoutReason { line: at });
@@ -1048,6 +1068,11 @@ impl<'a> Parser<'a> {
     /// Ends the text: the plan, or [`PlanError::Empty`] when it has nothing in it.
     fn finish(mut self) -> Result<Plan, PlanError> {
         self.close_step()?;
+        for (line, step) in self.dependencies {
+            if !self.step_lines.contains_key(&step) {
+                return Err(PlanError::UnknownAfter { line, step });
+            }
+        }
         let intent = task_list::join_trimmed(&self.intent);
         if intent.is_empty() && self.stages.is_empty() {
             return Err(PlanError::Empty);
@@ -1076,13 +1101,17 @@ struct Labeled<'a> {
     check: Option<Check>,
     /// The text lines that are neither of the two lines, dedented.
     note: Vec<&'a str>,
+    /// Validly spelled, non-self dependencies with the line of their `After:` label.
+    dependencies: Vec<(NonZeroUsize, ItemId)>,
 }
 
 /// Reads a step's text lines, dedented by `narrowest`, into its `Files:` and `Check:` lines and the rest of its text.
-fn read_labels<'a>(body: &[(NonZeroUsize, &'a str)], narrowest: usize) -> Result<Labeled<'a>, PlanError> {
+fn read_labels<'a>(body: &[(NonZeroUsize, &'a str)], narrowest: usize, step: ItemId) -> Result<Labeled<'a>, PlanError> {
     let mut files: Option<Vec<RepoPath>> = None;
     let mut check: Option<Check> = None;
     let mut seen_for = false;
+    let mut seen_after = false;
+    let mut dependencies = Vec::new();
     let mut note: Vec<&'a str> = Vec::new();
     for &(line, text) in body {
         let part = task_list::dedent(text, narrowest);
@@ -1112,6 +1141,16 @@ fn read_labels<'a>(body: &[(NonZeroUsize, &'a str)], narrowest: usize) -> Result
             seen_for = true;
             read_for(line, rest)?;
             note.push(part);
+        } else if let Some(rest) = part.strip_prefix(AFTER_PREFIX) {
+            if seen_after {
+                return Err(PlanError::DuplicatePart {
+                    line,
+                    part: StepPart::After,
+                });
+            }
+            seen_after = true;
+            dependencies.extend(read_after(line, rest, step)?.into_iter().map(|id| (line, id)));
+            note.push(part);
         } else {
             note.push(part);
         }
@@ -1120,7 +1159,27 @@ fn read_labels<'a>(body: &[(NonZeroUsize, &'a str)], narrowest: usize) -> Result
         files: files.unwrap_or_default(),
         check,
         note,
+        dependencies,
     })
+}
+
+/// Reads the dependency IDs on `line`; references to later steps are checked when the parser finishes.
+fn read_after(line: NonZeroUsize, rest: &str, owner: ItemId) -> Result<Vec<ItemId>, PlanError> {
+    if rest.trim().is_empty() {
+        return Err(PlanError::EmptyAfter { line });
+    }
+    rest.split(',')
+        .map(|raw| {
+            let step = raw
+                .trim()
+                .parse()
+                .map_err(|problem| PlanError::BadAfter { line, problem })?;
+            if step == owner {
+                return Err(PlanError::SelfAfter { line, step });
+            }
+            Ok(step)
+        })
+        .collect()
 }
 
 /// The text after `For:` when `line` is a `For:` line.
