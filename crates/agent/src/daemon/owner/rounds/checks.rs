@@ -921,3 +921,5 @@ async fn allowance_holds_since(git: &Git, head: &CommitId, tip: &CommitId, file:
     let texts: Vec<&str> = added.iter().map(|line| line.text.as_str()).collect();
     allowance_holds(file, &texts)
 }
+
+mod release;
