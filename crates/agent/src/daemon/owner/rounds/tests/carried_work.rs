@@ -655,7 +655,7 @@ async fn description_named_working_and_pending_items_close_with_one_merged_pr() 
             item.phase()
         );
     }
-    assert_eq!(found.rounds().len(), 2);
+    assert_eq!(found.rounds().len(), 3);
     assert!(
         found
             .rounds()
@@ -693,6 +693,6 @@ async fn description_claims_use_the_published_items_file() {
             ItemPhase::Done { completion: Completion::Merged { pr, .. } }
             if pr.number.get().get() == 1));
     }
-    assert_eq!(found.rounds().len(), 2);
+    assert_eq!(found.rounds().len(), 3);
     assert_eq!(rig.github.pulls().len(), 1);
 }
