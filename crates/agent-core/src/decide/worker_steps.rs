@@ -136,9 +136,17 @@ pub fn next_step(plan: &Plan, record: &WorkerSteps, requests: &[TaskRequest], li
                     .iter()
                     .all(|id| plan.step(id).is_some_and(|s| s.state() == StepState::Done))
                 && !matches!(record.steps.get(&step.id()), Some(WorkerStep::HandedBack { .. }))
-                && !requests
-                    .iter()
-                    .any(|r| r.step == Some(step.id()) && r.status.unfinished())
+                && !requests.iter().any(|r| {
+                    r.step == Some(step.id())
+                        && match r.status {
+                            RequestStatus::Queued
+                            | RequestStatus::Starting
+                            | RequestStatus::Running
+                            | RequestStatus::Done
+                            | RequestStatus::Unclear => true,
+                            RequestStatus::Failed => false,
+                        }
+                })
         })
         .map(Step::id)
 }
