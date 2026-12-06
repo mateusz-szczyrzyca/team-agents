@@ -471,6 +471,19 @@ pub fn assess(rules: &Checks, facts: &RoundFacts, allowed: &[Subject]) -> Vec<Is
 /// were, in the same files and in the order of their numbers; the rest as in [`assess`].
 #[must_use]
 pub fn assess_near(rules: &Checks, facts: &RoundFacts, unchanged: &[UnchangedLine], allowed: &[Subject]) -> Vec<Issue> {
+    assess_pushed(rules, facts, unchanged, allowed, None)
+}
+
+/// [`assess_near`] for a round whose head `pushed` is on `origin`: the commits up to it are pushed, so the `RED:` commit
+/// that comes after them clears them (see [`code_before_red`]). `None` when nothing of the round is pushed.
+#[must_use]
+pub fn assess_pushed(
+    rules: &Checks,
+    facts: &RoundFacts,
+    unchanged: &[UnchangedLine],
+    allowed: &[Subject],
+    _pushed: Option<&CommitId>,
+) -> Vec<Issue> {
     let mut issues = protected_changes(rules, facts);
     issues.extend(changed_tests(rules, facts));
     issues.extend(edited_red_tests(rules, facts));

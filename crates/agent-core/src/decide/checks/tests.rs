@@ -95,6 +95,11 @@ fn found(facts: &RoundFacts) -> Vec<Issue> {
     assess(&rules(), facts, &[])
 }
 
+/// The issues of `facts` when the head `pushed` of the round is pushed to `origin`.
+fn found_pushed(facts: &RoundFacts, pushed: &CommitId) -> Vec<Issue> {
+    assess_pushed(&rules(), facts, &[], &[], Some(pushed))
+}
+
 // ---- protected files ----------------------------------------------------------------------------------------------
 
 // Rule: a protected file that changes in any way is an issue only the human may allow.
@@ -2082,6 +2087,66 @@ fn a_commit_that_says_why_a_test_first_was_not_possible_excuses_code_before_red(
     ]);
 
     assert_eq!(found(&facts), []);
+}
+
+// Rule: code that was pushed before its `RED:` commit was added is not judged again once a `RED:` commit with test lines
+// comes after it; the same code, not pushed, is still an issue.
+#[test]
+fn pushed_code_with_a_red_commit_after_it_is_no_issue() {
+    let facts = of_commits(vec![
+        commit('1', "0", "Add the code", vec![modified("src/lib.rs", 5, 1)]),
+        commit('2', "1", "RED: the case", vec![added("tests/a.rs", 4)]),
+    ]);
+
+    assert_eq!(found_pushed(&facts, &id('1')), []);
+}
+
+#[test]
+fn unpushed_code_with_a_red_commit_after_it_is_an_issue() {
+    let facts = of_commits(vec![
+        commit('1', "0", "Add the code", vec![modified("src/lib.rs", 5, 1)]),
+        commit('2', "1", "RED: the case", vec![added("tests/a.rs", 4)]),
+    ]);
+
+    assert_eq!(found(&facts), [Issue::CodeBeforeRed { commit: id('1') }]);
+}
+
+#[test]
+fn pushed_code_with_a_red_commit_after_it_that_adds_no_test_lines_is_an_issue() {
+    let facts = of_commits(vec![
+        commit('1', "0", "Add the code", vec![modified("src/lib.rs", 5, 1)]),
+        commit('2', "1", "RED: a note", vec![added("docs/notes.md", 4)]),
+        commit('3', "2", "Add the test", vec![added("tests/a.rs", 4)]),
+    ]);
+
+    assert_eq!(
+        found_pushed(&facts, &id('1')),
+        [Issue::CodeBeforeRed { commit: id('1') }]
+    );
+}
+
+#[test]
+fn pushed_code_followed_by_more_code_without_red_names_the_first_pushed_commit() {
+    let facts = of_commits(vec![
+        commit('1', "0", "Add the code", vec![modified("src/a.rs", 5, 1)]),
+        commit('2', "1", "More code", vec![modified("src/b.rs", 2, 0)]),
+        commit('3', "2", "Add the test", vec![added("tests/a.rs", 4)]),
+    ]);
+
+    assert_eq!(
+        found_pushed(&facts, &id('1')),
+        [Issue::CodeBeforeRed { commit: id('1') }]
+    );
+}
+
+#[test]
+fn code_added_after_a_pushed_red_commit_is_no_issue() {
+    let facts = of_commits(vec![
+        commit('1', "0", "RED: the case", vec![added("tests/a.rs", 4)]),
+        commit('2', "1", "Add the code", vec![modified("src/lib.rs", 5, 1)]),
+    ]);
+
+    assert_eq!(found_pushed(&facts, &id('1')), []);
 }
 
 // Rule: a round without test lines is `NoTests`, not both.
