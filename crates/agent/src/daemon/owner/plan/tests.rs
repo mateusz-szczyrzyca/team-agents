@@ -3889,6 +3889,34 @@ fn multi_check_job(
     }
 }
 
+/// Captures the `input` field of every `plan_check` decision event.
+#[derive(Clone, Default)]
+struct PlanCheckInputs(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for PlanCheckInputs {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        #[derive(Default)]
+        struct Fields {
+            decision: String,
+            input: String,
+        }
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "input" {
+                    self.input = format!("{value:?}");
+                }
+                if field.name() == "decision" {
+                    self.decision = format!("{value:?}");
+                }
+            }
+        }
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        if fields.decision.contains("plan_check") {
+            self.0.lock().unwrap().push(fields.input);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_check_batch_with_the_same_command_runs_once_and_judges_every_step() {
     use tracing_subscriber::layer::SubscriberExt;
@@ -3907,34 +3935,6 @@ async fn a_check_batch_with_the_same_command_runs_once_and_judges_every_step() {
 
     let plan_text = "1. Stage\n[x] 1.1 First\n    Check: ./check.sh\n[x] 1.2 Second\n    Check: ./check.sh\n[x] 1.3 Third\n    Check: ./check.sh\n";
     let job = multi_check_job(&worktree, &task_dir, plan_text, Duration::from_millis(5));
-
-    /// Captures the `input` field of every `plan_check` decision event.
-    #[derive(Clone, Default)]
-    struct PlanCheckInputs(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for PlanCheckInputs {
-        fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-            #[derive(Default)]
-            struct Fields {
-                decision: String,
-                input: String,
-            }
-            impl tracing::field::Visit for Fields {
-                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                    if field.name() == "input" {
-                        self.input = format!("{value:?}");
-                    }
-                    if field.name() == "decision" {
-                        self.decision = format!("{value:?}");
-                    }
-                }
-            }
-            let mut fields = Fields::default();
-            event.record(&mut fields);
-            if fields.decision.contains("plan_check") {
-                self.0.lock().unwrap().push(fields.input);
-            }
-        }
-    }
 
     let logged = PlanCheckInputs::default();
     let batch = {
