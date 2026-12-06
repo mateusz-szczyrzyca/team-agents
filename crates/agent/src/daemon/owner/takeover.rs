@@ -228,8 +228,7 @@ impl Owner {
                 activity: *activity,
             })
             .collect();
-        let handover = choose(role, held.tier(), &candidates, replacement.mode());
-        let chosen = match handover {
+        let chosen = match choose(role, held.tier(), &candidates, replacement.mode()) {
             Handover::Agent(name) => Some(Chosen::Agent(name.clone())),
             // The lead's account may be paused: the lead is no one to give work to now, and the member's task waits for
             // the reset, not failed.
