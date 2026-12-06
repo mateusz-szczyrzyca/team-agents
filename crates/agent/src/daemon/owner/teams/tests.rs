@@ -1650,6 +1650,7 @@ async fn a_request_for_a_worker_goes_to_the_first_free_worker_and_its_result_ret
     let id = f
         .bus()
         .delegate(&Delegation {
+            step: None,
             team: team.clone(),
             requester: agent("claude-1"),
             task: tasks[1].clone(),
@@ -1709,6 +1710,7 @@ async fn a_usable_worker_request_logs_one_decision_and_idle_polls_log_none() {
     let id = f
         .bus()
         .delegate(&Delegation {
+            step: None,
             team,
             requester: agent("claude-1"),
             task: tasks[1].clone(),
@@ -1772,6 +1774,7 @@ async fn a_worker_that_fails_returns_the_failure_to_the_requester() {
     let id = f
         .bus()
         .delegate(&Delegation {
+            step: None,
             team,
             requester: agent("claude-1"),
             task: tasks[1].clone(),
@@ -1821,6 +1824,7 @@ impl Fixture {
         let task = &pair.tasks[0];
         self.bus()
             .delegate(&Delegation {
+                step: None,
                 team: pair.team.clone(),
                 requester: agent(pair.requester),
                 task: task.clone(),
@@ -2470,6 +2474,7 @@ async fn in_a_team_on_a_list_without_items_the_coordinator_works_for_the_round_a
         f.status_is(task, TaskStatus::Waiting).await;
     }
     let asks = |requester: &str, task: &TaskId| Delegation {
+        step: None,
         team: team.clone(),
         requester: agent(requester),
         task: task.clone(),
@@ -3591,6 +3596,7 @@ async fn owned_crew_request_from_a_roundless_member_is_served() {
     let request = f
         .bus()
         .delegate(&Delegation {
+            step: None,
             team: pair.team.clone(),
             requester: agent("claude-1"),
             task: pair.tasks[1].clone(),
