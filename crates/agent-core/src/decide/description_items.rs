@@ -2,18 +2,21 @@
 
 use crate::ids::ItemId;
 
+/// Heading level (`##`) of the `What and why` section.
+const SECTION_LEVEL: usize = 2;
+
 /// Parses item IDs from lines starting with `- Item <id>:` inside the `## What and why` section of a PR description.
 ///
 /// Only IDs that appear in `valid_ids` are returned — any ID not in the team's items is ignored.
 /// Lines without the `- Item ` prefix, or lines outside the `## What and why` section, are skipped.
 ///
-/// The `## What and why` section ends at the next heading of the same or higher level (i.e., `##` or `#`).
-/// Deeper sub-headings (e.g. `###`) do not end the section.
+/// Only a heading of level two named `What and why` opens the section; it ends at the next heading of level two or
+/// above. Deeper sub-headings (e.g. `###`) do not end it, and do not open it when they sit under another section.
 #[must_use]
 pub fn items_named_in_description(text: &str, valid_ids: &[ItemId]) -> Vec<ItemId> {
     let mut found = Vec::new();
+    // Whether the lines being read are inside the `## What and why` section.
     let mut in_section = false;
-    let mut section_level: Option<usize> = None;
 
     for line in text.lines() {
         let trimmed = line.trim_start();
@@ -22,16 +25,8 @@ pub fn items_named_in_description(text: &str, valid_ids: &[ItemId]) -> Vec<ItemI
         if heading_level > 0 && heading_level <= 6 && trimmed.as_bytes().get(heading_level) == Some(&b' ') {
             if let Some(rest) = trimmed.get(heading_level..) {
                 let title = rest.trim().trim_end_matches('#').trim();
-                if in_section
-                    && let Some(level) = section_level
-                    && heading_level <= level
-                {
-                    in_section = false;
-                    section_level = None;
-                }
-                if title.eq_ignore_ascii_case("What and why") {
-                    in_section = true;
-                    section_level = Some(heading_level);
+                if heading_level <= SECTION_LEVEL {
+                    in_section = heading_level == SECTION_LEVEL && title.eq_ignore_ascii_case("What and why");
                 }
             }
             continue;
