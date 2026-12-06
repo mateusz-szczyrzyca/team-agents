@@ -490,16 +490,16 @@ impl Owner {
         // an obligation of the round as much as the lead's gate is.
         if team.publication() == agent_core::config::PublicationMode::PerItem {
             let round_item = round.item();
-            if let Some(holder_task) = team
+            let holder_task = team
                 .crew()
                 .roster()
                 .into_iter()
                 .find(|(_, member)| assigned_item(team, member.agent()).map(|item| &item.id) == round_item.as_ref())
-                .map(|(_, member)| member.task().clone())
+                .map(|(_, member)| member.task().clone());
+            if let Some(holder_task) = holder_task
+                && matches!(self.watch.own_gates.get(&holder_task), Some(OwnGate::Running { .. }))
             {
-                if matches!(self.watch.own_gates.get(&holder_task), Some(OwnGate::Running { .. })) {
-                    return Some(Obligation::Gate);
-                }
+                return Some(Obligation::Gate);
             }
         }
         if let Some(ledger) = item.and_then(agent_core::state::ItemProgress::findings) {
