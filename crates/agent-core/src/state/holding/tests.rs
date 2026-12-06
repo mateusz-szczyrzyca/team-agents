@@ -860,6 +860,26 @@ fn an_old_human_swap_without_the_mark_is_not_counted_as_a_harness_takeover() {
 }
 
 #[test]
+fn a_mixed_old_human_swap_inside_the_window_is_not_counted_as_a_harness_takeover() {
+    let mut state = old_state();
+    let time = |minutes: u32| -> Timestamp { format!("2026-11-21T00:{minutes:02}:00Z").parse().unwrap() };
+    state.hand_over_task(&task(), normal("claude-9"), time(0)).unwrap();
+    state
+        .hand_over_task_as(&task(), normal("claude-8"), Choice::Human, time(10))
+        .unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&state.to_json().unwrap()).unwrap();
+    without_by_human(&mut json);
+    let member = State::from_json(&json.to_string())
+        .unwrap()
+        .find_task(&task())
+        .unwrap()
+        .member
+        .clone();
+    assert_eq!(member.harness_takeovers(), 1);
+    assert_eq!(member.harness_takeovers_since(time(5)), 0);
+}
+
+#[test]
 fn harness_takeovers_since_counts_harness_holdings_from_the_given_time_only() {
     let mut state = old_state();
     let time = |minutes: u32| -> Timestamp { format!("2026-11-21T00:{minutes:02}:00Z").parse().unwrap() };
