@@ -106,15 +106,16 @@ impl Git {
         let mut fields: Vec<&str> = printed.split('\0').collect();
         // What follows the last NUL is the line break git ends the last commit with.
         fields.pop();
-        fields
-            .chunks_exact(3)
-            .map(|record| {
-                let [id, parents, subject] = record else {
-                    return Err(GitError::Unexpected {
-                        operation,
-                        output: record.concat().chars().take(200).collect(),
-                    });
-                };
+        let (records, rest) = fields.as_chunks::<3>();
+        if !rest.is_empty() {
+            return Err(GitError::Unexpected {
+                operation,
+                output: rest.concat().chars().take(200).collect(),
+            });
+        }
+        records
+            .iter()
+            .map(|[id, parents, subject]| {
                 let commit = id
                     .trim()
                     .parse()
