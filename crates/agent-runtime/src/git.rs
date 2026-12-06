@@ -326,10 +326,11 @@ pub enum GitOperation {
     /// `git log -1 --format=...`, to read the metadata (tree, author, committer, message) of a commit.
     #[strum(serialize = "read commit metadata")]
     ReadCommitMetadata,
-    /// `git branch -f` of a clean worktree, to refuse losing uncommitted changes.
+    /// `git update-ref refs/heads/<branch> <new> <old>` of a clean worktree, to move a branch (also a checked-out one)
+    /// without losing uncommitted changes or a commit made since the branch was read.
     #[strum(serialize = "branch move clean")]
     BranchMoveIfTreeClean,
-    /// `git log --first-parent --format=%H --reverse`, to list the commits on a first-parent line.
+    /// `git rev-list --first-parent --reverse`, to list the commits on a first-parent line.
     #[strum(serialize = "first parent line")]
     FirstParentLine,
 }
@@ -634,7 +635,7 @@ enum AmbientConfig {
 }
 
 /// The metadata of a commit needed to recreate it with [`Git::commit_tree_with_metadata`]:
-/// the tree, the message and the author and committer identity with their Unix timestamps.
+/// the tree, the parents, the message and the author and committer identity with their dates and zones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitMetadata {
     /// The tree hash of the commit.
@@ -645,13 +646,13 @@ pub struct CommitMetadata {
     pub author_name: String,
     /// The author's e-mail.
     pub author_email: String,
-    /// The author's Unix timestamp, as git prints it.
+    /// The author's date as `git log --date=raw` prints it: Unix seconds and the zone offset (`1700000000 +0530`).
     pub author_time: String,
     /// The committer's name.
     pub committer_name: String,
     /// The committer's e-mail.
     pub committer_email: String,
-    /// The committer's Unix timestamp, as git prints it.
+    /// The committer's date as `git log --date=raw` prints it: Unix seconds and the zone offset.
     pub committer_time: String,
     /// The full commit message.
     pub message: String,
@@ -913,33 +914,14 @@ impl Git {
         Ok(true)
     }
 
-    /// Moves `branch` to `commit`, but only when the worktree has no uncommitted changes.
+    /// Moves `branch` from where it is now to `commit`, but only when the worktree has no uncommitted changes.
     ///
     /// # Errors
     /// [`GitError::WorkTreeDirty`] when the worktree has changes;
     /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`] and [`GitError::Unexpected`].
     pub async fn branch_move_if_tree_clean(&self, branch: &BranchName, commit: &CommitId) -> Result<(), GitError> {
-        let state = self.tree_state().await?;
-        match state {
-            TreeState::Clean => {}
-            TreeState::Dirty(_) => return Err(GitError::WorkTreeDirty),
-        }
-        // `git branch -f` refuses a branch checked out in a worktree, so the reference is moved directly. The old
-        // value is given, so that a branch that moved meanwhile is not overwritten. The index and the files stay
-        // right only because the caller passes a commit with the tree of the clean worktree.
         let current = self.rev_parse(&Revision::Branch(branch.clone())).await?;
-        self.run_ok(
-            GitOperation::UpdateRef,
-            Reach::Local,
-            &[
-                arg("update-ref"),
-                arg(&format!("refs/heads/{branch}")),
-                arg(commit.as_str()),
-                arg(current.as_str()),
-            ],
-        )
-        .await
-        .map(drop)
+        self.branch_move_from_if_tree_clean(branch, &current, commit).await
     }
 
     /// Moves `branch` from `from` to `to`, but only when the worktree has no uncommitted changes and the branch is still
@@ -954,8 +936,25 @@ impl Git {
         from: &CommitId,
         to: &CommitId,
     ) -> Result<(), GitError> {
-        let _ = (branch, from, to);
-        Ok(())
+        match self.tree_state().await? {
+            TreeState::Clean => {}
+            TreeState::Dirty(_) => return Err(GitError::WorkTreeDirty),
+        }
+        // `git branch -f` refuses a branch checked out in a worktree, so the reference is moved directly. `from` is
+        // given as the old value: a branch that moved since the caller read it is not overwritten. The index and the
+        // files stay right only because the caller passes a commit with the tree of the clean worktree.
+        self.run_ok(
+            GitOperation::BranchMoveIfTreeClean,
+            Reach::Local,
+            &[
+                arg("update-ref"),
+                arg(&format!("refs/heads/{branch}")),
+                arg(to.as_str()),
+                arg(from.as_str()),
+            ],
+        )
+        .await
+        .map(drop)
     }
 
     /// The commits on the first-parent line of `tip` that `after` does not reach, oldest first; the whole line when
@@ -969,32 +968,20 @@ impl Git {
         tip: &CommitId,
         after: Option<&CommitId>,
     ) -> Result<Vec<CommitId>, GitError> {
-        let _ = (tip, after);
-        Ok(Vec::new())
-    }
-
-    /// The commits on the first-parent line of `commit`, oldest first, as `git log --first-parent
-    /// --format=%H --reverse` prints them.
-    ///
-    /// # Errors
-    /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`], [`GitError::NotUtf8`] and
-    /// [`GitError::NotACommit`].
-    pub async fn first_parent_line(&self, commit: &CommitId) -> Result<Vec<CommitId>, GitError> {
         let operation = GitOperation::FirstParentLine;
-        let captured = self
-            .run_ok(
-                operation,
-                Reach::Local,
-                &[
-                    arg("log"),
-                    arg("--first-parent"),
-                    arg("--format=%H"),
-                    arg("--reverse"),
-                    arg(commit.as_str()),
-                ],
-            )
-            .await?;
-        let printed = text(operation, &captured.stdout)?;
+        let excluded = after.map(|commit| format!("^{commit}"));
+        let mut args = vec![
+            arg("rev-list"),
+            arg("--first-parent"),
+            arg("--reverse"),
+            arg("--end-of-options"),
+            arg(tip.as_str()),
+        ];
+        if let Some(excluded) = &excluded {
+            args.push(arg(excluded));
+        }
+        let captured = self.run_ok(operation, Reach::Local, &args).await?;
+        let printed = whole_text(operation, &captured.stdout, self.limits)?;
         printed
             .lines()
             .filter(|line| !line.is_empty())
@@ -1004,6 +991,16 @@ impl Git {
                     .map_err(|source| GitError::NotACommit { operation, source })
             })
             .collect()
+    }
+
+    /// The commits on the first-parent line of `commit`, oldest first: [`Git::first_parent_line_after`] with nothing left
+    /// out.
+    ///
+    /// # Errors
+    /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`], [`GitError::NotUtf8`] and
+    /// [`GitError::NotACommit`].
+    pub async fn first_parent_line(&self, commit: &CommitId) -> Result<Vec<CommitId>, GitError> {
+        self.first_parent_line_after(commit, None).await
     }
 
     /// Lists every local branch of this repository, in the order git prints them.
@@ -2043,7 +2040,7 @@ impl Git {
             }
             ExitReport::Exited { .. } | ExitReport::Signaled { .. } => return Err(failed(operation, &captured)),
         }
-        let printed = text(operation, &captured.stdout)?;
+        let printed = whole_text(operation, &captured.stdout, self.limits)?;
         printed
             .trim_end()
             .parse()
@@ -2057,10 +2054,8 @@ impl Git {
     /// [`GitError::Unexpected`], [`GitError::NotACommit`] and [`GitError::UnknownRevision`].
     pub async fn read_commit_metadata(&self, commit: &CommitId) -> Result<CommitMetadata, GitError> {
         let operation = GitOperation::ReadCommitMetadata;
-        // Fields separated by NUL bytes: tree, author name, author email, author time (Unix),
-        // committer name, committer email, committer time (Unix), message.
-        let format_str = "--format=%T%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%B";
-        let format_arg = OsString::from(format_str);
+        // Fields separated by NUL bytes: tree, parents, author name, e-mail and date, committer name, e-mail and date,
+        // message. The message is last, so that it is kept whole.
         let captured = self
             .run_ok(
                 operation,
@@ -2068,43 +2063,49 @@ impl Git {
                 &[
                     arg("log"),
                     arg("-1"),
-                    &format_arg,
+                    arg("--date=raw"),
+                    arg("--format=%T%x00%P%x00%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%B"),
                     arg("--end-of-options"),
                     arg(commit.as_str()),
                 ],
             )
             .await?;
-        let printed = text(operation, &captured.stdout)?;
-        let fields: Vec<&str> = printed.split('\0').collect();
-        if fields.len() < 8 {
+        let printed = whole_text(operation, &captured.stdout, self.limits)?;
+        let fields: Vec<&str> = printed.splitn(9, '\0').collect();
+        let [
+            tree,
+            parents,
+            author_name,
+            author_email,
+            author_time,
+            committer_name,
+            committer_email,
+            committer_time,
+            message,
+        ] = fields.as_slice()
+        else {
             return Err(GitError::Unexpected {
                 operation,
                 output: printed.clone(),
             });
-        }
-        // SAFETY: the length check above ensures indices 0..=7 are valid.
-        #[expect(clippy::indexing_slicing, reason = "bounds checked above")]
-        {
-            let tree: CommitId = fields[0]
-                .trim_end()
-                .parse()
-                .map_err(|source| GitError::NotACommit { operation, source })?;
-            Ok(CommitMetadata {
-                tree,
-                parents: Vec::new(),
-                author_name: fields[1].to_owned(),
-                author_email: fields[2].to_owned(),
-                author_time: fields[3].to_owned(),
-                committer_name: fields[4].to_owned(),
-                committer_email: fields[5].to_owned(),
-                committer_time: fields[6].to_owned(),
-                message: fields[7].trim_end().to_owned(),
-            })
-        }
+        };
+        let parse = |id: &str| id.parse().map_err(|source| GitError::NotACommit { operation, source });
+        Ok(CommitMetadata {
+            tree: parse(tree.trim_end())?,
+            parents: parents.split_whitespace().map(parse).collect::<Result<_, _>>()?,
+            author_name: (*author_name).to_owned(),
+            author_email: (*author_email).to_owned(),
+            author_time: (*author_time).to_owned(),
+            committer_name: (*committer_name).to_owned(),
+            committer_email: (*committer_email).to_owned(),
+            committer_time: (*committer_time).to_owned(),
+            message: message.trim_end().to_owned(),
+        })
     }
 
-    /// Creates a commit from `tree` as a child of `parent`, with the author and committer taken from
-    /// `metadata`. Uses `git commit-tree` which writes the commit object and prints its hash to stdout.
+    /// Creates a commit from `tree` with `parent` as its first parent, with the author, committer, dates and message of
+    /// `metadata`, and the other parents of `metadata` after it: a recreated merge keeps the branches it merged. Uses
+    /// `git commit-tree`, which writes the commit object and prints its hash.
     ///
     /// The harness's own identity (set by the private command builder) is overridden: the new commit keeps the original
     /// author, committer and dates.
@@ -2119,32 +2120,35 @@ impl Git {
         metadata: &CommitMetadata,
     ) -> Result<CommitId, GitError> {
         let operation = GitOperation::CommitTree;
+        let mut args = vec![arg("commit-tree"), arg(tree.as_str()), arg("-p"), arg(parent.as_str())];
+        for other in metadata.parents.iter().skip(1) {
+            args.push(arg("-p"));
+            args.push(arg(other.as_str()));
+        }
+        args.push(arg("-m"));
+        args.push(arg(&metadata.message));
+        // `@` marks the raw form (seconds and zone), which git reads without guessing.
+        let author_date = format!("@{}", metadata.author_time);
+        let committer_date = format!("@{}", metadata.committer_time);
         let captured = self
             .run_with_extra_env(
                 operation,
                 Reach::Local,
-                &[
-                    arg("commit-tree"),
-                    arg(tree.as_str()),
-                    arg("-p"),
-                    arg(parent.as_str()),
-                    arg("-m"),
-                    arg(&metadata.message),
-                ],
+                &args,
                 &[
                     ("GIT_AUTHOR_NAME", &metadata.author_name),
                     ("GIT_AUTHOR_EMAIL", &metadata.author_email),
-                    ("GIT_AUTHOR_DATE", &metadata.author_time),
+                    ("GIT_AUTHOR_DATE", &author_date),
                     ("GIT_COMMITTER_NAME", &metadata.committer_name),
                     ("GIT_COMMITTER_EMAIL", &metadata.committer_email),
-                    ("GIT_COMMITTER_DATE", &metadata.committer_time),
+                    ("GIT_COMMITTER_DATE", &committer_date),
                 ],
             )
             .await?;
         if !captured.exit.succeeded() {
             return Err(failed(operation, &captured));
         }
-        let printed = text(operation, &captured.stdout)?;
+        let printed = whole_text(operation, &captured.stdout, self.limits)?;
         printed
             .trim_end()
             .parse()
@@ -2249,6 +2253,12 @@ fn parse_commit_line(operation: GitOperation, line: &str) -> Result<BranchCommit
         commit: parse(commit)?,
         parents,
     })
+}
+
+/// The text of `stream`, when it is whole.
+fn whole_text(operation: GitOperation, stream: &Stream, limits: GitLimits) -> Result<String, GitError> {
+    let bytes = whole(operation, stream, limits)?;
+    String::from_utf8(bytes.to_vec()).map_err(|source| GitError::NotUtf8 { operation, source })
 }
 
 /// The text of `stream`.

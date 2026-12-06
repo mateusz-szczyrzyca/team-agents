@@ -19,7 +19,7 @@ use agent_core::repo_path::PathPatterns;
 use agent_core::state::{CommitId, Completion, GateRecord, ItemPhase, PullRequest, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{DelegationStatus, TaskRequest};
-use agent_runtime::git::{CheckedTip, Foreign, Git, GitError, OtherItem, OtherStage, Revision};
+use agent_runtime::git::{CheckedTip, Foreign, Git, GitError, OtherItem, OtherStage, Revision, TreeState};
 use agent_runtime::github::{NewPullRequest, PullRequestUpdate, PullState, Readiness, RemotePullRequest, RepoSlug};
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
@@ -246,56 +246,41 @@ pub(super) struct Published {
     pub(super) items: Vec<ItemId>,
 }
 
-/// Tries to re-graft the commits of `tip` on top of `published` after the lead rewrote a pushed commit
-/// (different hash, same tree) and made more commits on top. Returns `Some(new_tip)` when a matching tree was
-/// found and later commits were recreated; `None` when no commit on the first-parent line of `tip` has the same
-/// tree as `published`.
+/// Tries to re-graft the commits of `tip` on top of `published` after the lead rewrote that pushed commit (a new hash
+/// with the same tree and the same parents) and made more commits on top. Returns the new tip when the rewritten commit
+/// was found and the later commits were recreated; `None` when the tip's first-parent line holds no such commit.
+///
+/// Only the commits after the pushed commit's first parent are read: on the tip's first-parent line, the one commit
+/// whose first parent that is must be the rewrite. A commit with the same tree on another base (a rebase onto other
+/// work) is not the lead's rewrite, and is not re-grafted away.
+///
+/// # Errors
+/// [`PublishError::Git`] when git cannot read the commits or write the recreated ones.
 async fn try_regraft(git: &Git, published: &CommitId, tip: &CommitId) -> Result<Option<CommitId>, PublishError> {
-    let pub_tree = git.tree_hash(published).await?;
-    // The parent of the pushed commit: a rewrite of it keeps this parent. A commit with the same tree that was put on
-    // another base (a rebase onto other work) is not the lead's rewrite, and must not be re-grafted away.
-    let pushed_line = git.first_parent_line(published).await?;
-    let pushed_parent = pushed_line
-        .len()
-        .checked_sub(2)
-        .and_then(|i| pushed_line.get(i))
-        .cloned();
-    let line = git.first_parent_line(tip).await?;
-
-    // Find the matching commit: walk newest first, and stop at the newest commit with the tree of the pushed one.
-    let mut match_idx: Option<usize> = None;
-    for (i, commit) in line.iter().enumerate().rev() {
-        if git.tree_hash(commit).await? == pub_tree {
-            let parent = i.checked_sub(1).and_then(|p| line.get(p)).cloned();
-            if parent == pushed_parent {
-                match_idx = Some(i);
-            }
-            break;
-        }
-    }
-
-    let Some(idx) = match_idx else {
+    let pushed = git.read_commit_metadata(published).await?;
+    let line = git.first_parent_line_after(tip, pushed.parents.first()).await?;
+    let Some((rewritten, later)) = line.split_first() else {
         return Ok(None);
     };
-
-    // The matching commit is the rewritten one; commits after it need to be recreated on top
-    // of the published head.
-    let to_recreate: Vec<&CommitId> = line.iter().skip(idx + 1).collect();
-
+    let rewrite = git.read_commit_metadata(rewritten).await?;
+    if rewrite.parents != pushed.parents || rewrite.tree != pushed.tree {
+        return Ok(None);
+    }
     let mut new_tip = published.clone();
-    for commit in &to_recreate {
+    for commit in later {
         let meta = git.read_commit_metadata(commit).await?;
         new_tip = git.commit_tree_with_metadata(&meta.tree, &new_tip, &meta).await?;
     }
-
     Ok(Some(new_tip))
 }
 
 /// Re-grafts the later commits of `branch` onto the commit the harness pushed to it, when the lead rewrote that pushed
-/// commit and made commits on top of it. Returns the new tip, which the branch is moved to; nothing is pushed here.
+/// commit and made commits on top of it. Returns the new tip, which the branch is moved to from `tip`; nothing is pushed
+/// here. A worktree with uncommitted changes is left as it is (`None`), for the gate to send back.
 ///
 /// # Errors
-/// [`PublishError`] when git cannot read the pushed commit, the trees of the commits or move the branch.
+/// [`PublishError`] when git cannot read the pushed commit, the worktree or the commits, or cannot move the branch:
+/// also when the branch is no longer at `tip`.
 async fn regraft_rewritten(git: &Git, branch: &BranchName, tip: &CommitId) -> Result<Option<CommitId>, PublishError> {
     let Some(published) = pushed_by_harness(git, branch).await? else {
         return Ok(None);
@@ -306,10 +291,15 @@ async fn regraft_rewritten(git: &Git, branch: &BranchName, tip: &CommitId) -> Re
     {
         return Ok(None);
     }
+    // A dirty worktree is the gate's to send back (`GateHold::DirtyTree`): the re-graft waits until it is clean.
+    match git.tree_state().await? {
+        TreeState::Clean => {}
+        TreeState::Dirty(_) => return Ok(None),
+    }
     let Some(new_tip) = try_regraft(git, &published, tip).await? else {
         return Ok(None);
     };
-    git.branch_move_if_tree_clean(branch, &new_tip).await?;
+    git.branch_move_from_if_tree_clean(branch, tip, &new_tip).await?;
     Ok(Some(new_tip))
 }
 
