@@ -93,11 +93,13 @@ pub fn version_or_release_issues(round: &VersionRound<'_>, release: Option<&Rele
     }
     if let Some(text) = text {
         match crate::fragment::parse_fragment(&text.head, &release.settings.tags) {
-            Err(error) => issues.push(Issue::ReleaseFragmentInvalid {
-                fragment: release.settings.fragment.clone(),
-                line: error.line,
-                reason: error.reason,
-            }),
+            Err(crate::fragment::FragmentError::Invalid { line, reason }) => {
+                issues.push(Issue::ReleaseFragmentInvalid {
+                    fragment: release.settings.fragment.clone(),
+                    line,
+                    reason,
+                })
+            }
             Ok(fragment) => {
                 let tags = fragment.tags();
                 let missing: Vec<_> = changed.difference(&tags).cloned().collect();

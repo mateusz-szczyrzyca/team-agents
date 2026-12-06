@@ -64,12 +64,15 @@ impl Fragment {
 
 /// Why a release-note fragment cannot be used; lines are one-based.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid release fragment at line {line}: {reason}")]
-pub struct FragmentError {
-    /// The first line that breaks the fragment grammar.
-    pub line: usize,
-    /// What to correct on that line.
-    pub reason: FragmentReason,
+pub enum FragmentError {
+    /// A grammar violation at a one-based line in the fragment.
+    #[error("invalid release fragment at line {line}: {reason}")]
+    Invalid {
+        /// The first line that breaks the fragment grammar.
+        line: usize,
+        /// What to correct on that line.
+        reason: FragmentReason,
+    },
 }
 
 /// A grammar violation in a release-note fragment.
@@ -110,7 +113,7 @@ pub fn parse_fragment(text: &str, tags: &[String]) -> Result<Fragment, FragmentE
         if raw.is_empty() {
             continue;
         }
-        let fail = |reason| FragmentError { line, reason };
+        let fail = |reason| FragmentError::Invalid { line, reason };
         if raw.starts_with('#') {
             let heading = match raw {
                 "### New features" => Heading::NewFeatures,
