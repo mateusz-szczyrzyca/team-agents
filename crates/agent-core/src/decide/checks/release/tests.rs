@@ -24,7 +24,7 @@ fn rules() -> Checks {
     Checks {
         test_paths: vec!["**/tests.rs".parse::<PathPattern>().unwrap()].try_into().unwrap(),
         code_paths: vec!["**/*.rs".parse::<PathPattern>().unwrap()].try_into().unwrap(),
-        protected_paths: Default::default(),
+        protected_paths: PathPatterns::default(),
     }
 }
 fn version() -> CrateVersion {
@@ -220,6 +220,7 @@ fn release_issues_are_actionable_team_issues_with_path_subjects() {
             })
         );
     }
-    assert_eq!(crate::decide::checks::commits::split(issues.to_vec()).rest, issues);
-    assert_ne!(issues[0].kind(), issues[1].kind());
+    let expected = issues.to_vec();
+    assert_eq!(crate::decide::checks::commits::split(issues.into()).rest, expected);
+    assert_ne!(expected[0].kind(), expected[1].kind());
 }
