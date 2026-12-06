@@ -110,6 +110,8 @@
 #   clean-sleep     hides own files and ends with STATUS: SLEEPING without changing the worktree
 #   clean-done:TEXT hides own files and ends with TEXT and STATUS: DONE without changing the worktree
 #   clean-held-done:TEXT does the same after the test creates .fake-release-N for this run
+#   proposal-for:I:NAME  writes the proposal fake-proposals/NAME.json for item I and ends with `SPLIT: I` and
+#                   STATUS: SLEEPING: a coordinator that proposes to split an item other than 1.1
 #   split-line:L@S  ends with the line `SPLIT: L` and `STATUS: S` (and, for QUESTIONS, writes questions-1.md in this task's
 #                   directory): a coordinator whose submission the harness may refuse, with the status it ends with
 #   deaf-ACTION     does ACTION without reading its messages first, like an agent that ignores the wake-up text
@@ -492,6 +494,12 @@ case $action in
   opencode-verdict:*)
     # As an OpenCode reviewer: its report is the verdict the action names, then STATUS: DONE (the `\\n` is a JSON line break).
     printf '{"type":"text","sessionID":"ses_fixture_%s","part":{"type":"text","text":"VERDICT: %s\\nSUMMARY: fine\\nSTATUS: DONE"}}\n' "$n" "${action#opencode-verdict:}"
+    ;;
+  proposal-for:*)
+    spec=${action#proposal-for:}
+    task=$(grep -o 'task-[0-9]\{8\}-[0-9]\{6\}-[a-z0-9]\{4\}' <<< "$prompt" | head -n 1)
+    cp "$home/fake-proposals/${spec#*:}.json" "$home/tasks/$task/split-proposal-${spec%%:*}.json"
+    result "SPLIT: ${spec%%:*}\nSTATUS: SLEEPING"
     ;;
   proposal:*)
     task=$(grep -o 'task-[0-9]\{8\}-[0-9]\{6\}-[a-z0-9]\{4\}' <<< "$prompt" | head -n 1)

@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.247.0 · agent-core 0.223.0 · agent-runtime 0.182.0 — 06.12.2026 — PR #623
+## agent 0.248.0 · agent-core 0.224.0 · agent-runtime 0.182.0 — 06.12.2026 — PR #623
 
 ### New features
 - [agent] [agent-core] A repository can have a `[repos.NAME.release]` table. For a per-item team's pull request the harness then asks for the WhatsNew lines in a fragment file (`changes/next.md`), checks its form and its crate tags against the crates the PR changed, and refuses a PR that edits the versions, `Cargo.lock` or the WhatsNew file itself. Nothing writes the release yet; that is the next part, so the table stays off by default.
@@ -18,6 +18,11 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ### Configuration
 - [agent-core] new: `[repos.NAME.release]` `whatsnew`, `fragment`, `tags` (no default; the table is off when absent) — the repository's WhatsNew file, the fragment a per-item PR carries its lines in, and the order of the crate tags.
+
+## agent 0.247.0 · agent-core 0.223.0 — 06.12.2026 — PR #624
+
+### Bug fixes
+- [agent] [agent-core] A coordinator that proposed to split an item that had not started yet stopped the whole daemon, and the daemon stopped again at every start. Such a `SPLIT:` is now refused and the coordinator is told to propose it once the item's round is open; a saved proposal that cannot be used is dropped, and the daemon goes on.
 
 ## agent 0.246.0 · agent-core 0.222.0 · agent-runtime 0.181.0 — 06.12.2026 — PR #620
 

@@ -32,6 +32,11 @@ pub enum Refusal {
         /// The item.
         item: ItemId,
     },
+    /// The item has no open working round, so no round could deliver the first part: it is pending, or between rounds.
+    NotWorking {
+        /// The item.
+        item: ItemId,
+    },
     /// No item of the team has the name that follows `SPLIT:`.
     UnknownItem {
         /// What follows `SPLIT:`, trimmed.

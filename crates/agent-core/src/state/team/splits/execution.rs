@@ -41,6 +41,17 @@ impl Team {
         crate::decide::split::ready_entries(plan, &merged).next()
     }
 
+    /// Whether a split of `item` can be activated now: the item is in progress in its open round. A `SPLIT:` of an item
+    /// that is not ([`ActivateSplitError::NotWorking`]) is refused when it is submitted, before anything is saved.
+    #[must_use]
+    pub fn takes_split(&self, item: ItemId) -> bool {
+        self.round_of(item).is_some_and(crate::state::Round::is_open)
+            && matches!(
+                self.item(item).map(crate::state::ItemProgress::phase),
+                Some(ItemPhase::InProgress { .. })
+            )
+    }
+
     /// Records a whole plan and binds the working round to its first part.
     ///
     /// # Errors
