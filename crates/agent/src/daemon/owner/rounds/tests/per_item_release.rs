@@ -759,9 +759,17 @@ fn holder_merges_main(tree: &Path, resolved: &str) {
         .current_dir(tree)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Fake")
+        .env("GIT_AUTHOR_EMAIL", "fake@example.com")
+        .env("GIT_COMMITTER_NAME", "Fake")
+        .env("GIT_COMMITTER_EMAIL", "fake@example.com")
         .output()
         .unwrap();
-    assert!(!output.status.success(), "the merge must conflict");
+    let said = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && said.contains("CONFLICT"),
+        "the merge must conflict: {said}"
+    );
     std::fs::write(
         tree.join("crates/agent/Cargo.toml"),
         format!("[package]\nname = \"agent\"\nversion = \"{resolved}\"\n"),
