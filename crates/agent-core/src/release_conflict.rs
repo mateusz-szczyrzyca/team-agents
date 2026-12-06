@@ -90,22 +90,25 @@ enum BlockState<'a> {
 /// resolvable block, leaving every byte outside conflict blocks unchanged.
 ///
 /// For [`OwnedFile::Manifest`] and [`OwnedFile::Lock`], a block is resolvable only when both sides have the same
-/// number of lines and every pair of differing lines is a `version = "x.y.z"` line on both sides. For
+/// number of lines, every pair of differing lines is a `version = "x.y.z"` line on both sides, and every such line is
+/// the release's own: the `version` of `[package]` in a manifest, or of a stanza without a `source =` line in
+/// `Cargo.lock`. A dependency's version is never taken from the base. For
 /// [`OwnedFile::WhatsNew`], every well-formed conflict block is resolvable.
 ///
 /// # Errors
-/// - [`ConflictError::NotOwned`] if a conflict block in a manifest or lockfile differs outside `version = "x.y.z"`
-///   lines or has different line counts between sides.
+/// - [`ConflictError::NotOwned`] if a conflict block in a manifest or lockfile differs outside the release's own
+///   `version = "x.y.z"` lines or has different line counts between sides.
 /// - [`ConflictError::Unterminated`] if a conflict block is not closed by `>>>>>>>` before the end of `text`.
 /// - [`ConflictError::Malformed`] if a conflict marker appears out of order.
 pub fn resolve_owned_conflicts(file: OwnedFile, text: &str) -> Result<String, ConflictError> {
     let mut out = String::with_capacity(text.len());
     let mut state = BlockState::Outside;
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
 
-    for (idx, raw_line) in text.split_inclusive('\n').enumerate() {
+    for (idx, raw_line) in lines.iter().copied().enumerate() {
         let line_no = idx.saturating_add(1);
         let marker = classify_marker(raw_line);
-        state = step_state(file, state, line_no, raw_line, marker, &mut out)?;
+        state = step_state(file, &lines, state, line_no, raw_line, marker, &mut out)?;
     }
 
     match state {
@@ -119,6 +122,7 @@ pub fn resolve_owned_conflicts(file: OwnedFile, text: &str) -> Result<String, Co
 /// Advances the conflict parser by one line, appending resolved or non-conflict lines to `out`.
 fn step_state<'a>(
     file: OwnedFile,
+    lines: &[&str],
     state: BlockState<'a>,
     line_no: usize,
     raw_line: &'a str,
@@ -171,7 +175,14 @@ fn step_state<'a>(
             },
             Some(Marker::End),
         ) => {
-            if !is_resolvable(file, &ours, &theirs) {
+            let around = Around {
+                before: start_line.checked_sub(2).and_then(|i| lines.get(i)).copied(),
+                after: lines.get(line_no).copied(),
+                section_before: lines
+                    .get(..start_line.saturating_sub(1))
+                    .and_then(|head| head.iter().rev().find(|line| is_section_header(line)).copied()),
+            };
+            if !is_resolvable(file, &ours, &theirs, &around) {
                 return Err(ConflictError::NotOwned { line: start_line });
             }
             for line in theirs {
@@ -202,8 +213,19 @@ fn classify_marker(raw_line: &str) -> Option<Marker> {
     }
 }
 
+/// The lines around a conflict block that tell which table or stanza its lines belong to.
+#[derive(Debug, Clone, Copy)]
+struct Around<'a> {
+    /// The line just before the opening marker, if any.
+    before: Option<&'a str>,
+    /// The line just after the closing marker, if any.
+    after: Option<&'a str>,
+    /// The last `[table]` header before the block, if any.
+    section_before: Option<&'a str>,
+}
+
 /// Reports whether a conflict block between `ours` and `theirs` may be resolved by taking `theirs`.
-fn is_resolvable(file: OwnedFile, ours: &[&str], theirs: &[&str]) -> bool {
+fn is_resolvable(file: OwnedFile, ours: &[&str], theirs: &[&str], around: &Around<'_>) -> bool {
     match file {
         OwnedFile::WhatsNew => true,
         OwnedFile::Manifest | OwnedFile::Lock => {
@@ -211,8 +233,43 @@ fn is_resolvable(file: OwnedFile, ours: &[&str], theirs: &[&str]) -> bool {
                 && ours.iter().zip(theirs.iter()).all(|(our_line, their_line)| {
                     our_line == their_line || (is_version_line(our_line) && is_version_line(their_line))
                 })
+                && side_versions_are_owned(file, ours, around)
+                && side_versions_are_owned(file, theirs, around)
         }
     }
+}
+
+/// Reports whether every `version = "x.y.z"` line of one side of a block is the release's own: the `version` of
+/// `[package]` in a manifest, or of a stanza of `Cargo.lock` that has no `source =` line (a workspace crate).
+fn side_versions_are_owned(file: OwnedFile, side: &[&str], around: &Around<'_>) -> bool {
+    side.iter().enumerate().all(|(idx, line)| {
+        if !is_version_line(line) {
+            return true;
+        }
+        let head = side.get(..idx).unwrap_or_default();
+        match file {
+            OwnedFile::Manifest => head
+                .iter()
+                .rev()
+                .find(|candidate| is_section_header(candidate))
+                .copied()
+                .or(around.section_before)
+                .is_some_and(|header| header.trim_end() == "[package]"),
+            OwnedFile::Lock => {
+                let previous = head.last().copied().or(around.before);
+                let next = side.get(idx.saturating_add(1)).copied().or(around.after);
+                previous.is_some_and(|prev| prev.starts_with("name = "))
+                    && !next.is_some_and(|following| following.starts_with("source = "))
+            }
+            OwnedFile::WhatsNew => true,
+        }
+    })
+}
+
+/// Reports whether `raw_line` is a TOML table header (`[package]`, `[[package]]`) at the start of a line.
+fn is_section_header(raw_line: &str) -> bool {
+    let line = raw_line.trim_end();
+    line.starts_with('[') && line.ends_with(']')
 }
 
 /// Reports whether `raw_line` is a bare `version = "x.y.z"` assignment with three numeric components.
