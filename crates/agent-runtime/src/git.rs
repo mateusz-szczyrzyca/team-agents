@@ -320,6 +320,18 @@ pub enum GitOperation {
     /// `git switch <branch>`, to put a worktree on an existing branch.
     #[strum(serialize = "switch branch")]
     SwitchBranch,
+    /// `git rev-parse <commit>^{tree}`, to read the tree hash of a commit.
+    #[strum(serialize = "tree hash")]
+    TreeHash,
+    /// `git log -1 --format=...`, to read the metadata (tree, author, committer, message) of a commit.
+    #[strum(serialize = "read commit metadata")]
+    ReadCommitMetadata,
+    /// `git branch -f` of a clean worktree, to refuse losing uncommitted changes.
+    #[strum(serialize = "branch move clean")]
+    BranchMoveIfTreeClean,
+    /// `git log --first-parent --format=%H --reverse`, to list the commits on a first-parent line.
+    #[strum(serialize = "first parent line")]
+    FirstParentLine,
 }
 
 /// Why the scratch area of a read of the uncommitted changes cannot be made.
@@ -481,6 +493,9 @@ pub enum GitError {
     /// A merge is already under way: it must be finished or aborted first.
     #[error("a merge is already in progress; resolve its conflicts or abort it first")]
     MergeInProgress,
+    /// The worktree has uncommitted changes; a branch move that would lose them is refused.
+    #[error("the worktree has uncommitted changes")]
+    WorkTreeDirty,
 }
 
 /// The branch a new worktree has out.
@@ -616,6 +631,28 @@ enum AmbientConfig {
     Kept,
     /// It does not: only the files of the repository, the user and the machine count.
     Dropped,
+}
+
+/// The metadata of a commit needed to recreate it with [`Git::commit_tree_with_metadata`]:
+/// the tree, the message and the author and committer identity with their Unix timestamps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitMetadata {
+    /// The tree hash of the commit.
+    pub tree: CommitId,
+    /// The author's name.
+    pub author_name: String,
+    /// The author's e-mail.
+    pub author_email: String,
+    /// The author's Unix timestamp, as git prints it.
+    pub author_time: String,
+    /// The committer's name.
+    pub committer_name: String,
+    /// The committer's e-mail.
+    pub committer_email: String,
+    /// The committer's Unix timestamp, as git prints it.
+    pub committer_time: String,
+    /// The full commit message.
+    pub message: String,
 }
 
 impl Git {
@@ -872,6 +909,68 @@ impl Git {
         }
         self.branch_point(branch, commit).await?;
         Ok(true)
+    }
+
+    /// Moves `branch` to `commit`, but only when the worktree has no uncommitted changes.
+    ///
+    /// # Errors
+    /// [`GitError::WorkTreeDirty`] when the worktree has changes;
+    /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`] and [`GitError::Unexpected`].
+    pub async fn branch_move_if_tree_clean(&self, branch: &BranchName, commit: &CommitId) -> Result<(), GitError> {
+        let state = self.tree_state().await?;
+        match state {
+            TreeState::Clean => {}
+            TreeState::Dirty(_) => return Err(GitError::WorkTreeDirty),
+        }
+        // `git branch -f` refuses a branch checked out in a worktree, so the reference is moved directly. The old
+        // value is given, so that a branch that moved meanwhile is not overwritten. The index and the files stay
+        // right only because the caller passes a commit with the tree of the clean worktree.
+        let current = self.rev_parse(&Revision::Branch(branch.clone())).await?;
+        self.run_ok(
+            GitOperation::UpdateRef,
+            Reach::Local,
+            &[
+                arg("update-ref"),
+                arg(&format!("refs/heads/{branch}")),
+                arg(commit.as_str()),
+                arg(current.as_str()),
+            ],
+        )
+        .await
+        .map(drop)
+    }
+
+    /// The commits on the first-parent line of `commit`, oldest first, as `git log --first-parent
+    /// --format=%H --reverse` prints them.
+    ///
+    /// # Errors
+    /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`], [`GitError::NotUtf8`] and
+    /// [`GitError::NotACommit`].
+    pub async fn first_parent_line(&self, commit: &CommitId) -> Result<Vec<CommitId>, GitError> {
+        let operation = GitOperation::FirstParentLine;
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[
+                    arg("log"),
+                    arg("--first-parent"),
+                    arg("--format=%H"),
+                    arg("--reverse"),
+                    arg(commit.as_str()),
+                ],
+            )
+            .await?;
+        let printed = text(operation, &captured.stdout)?;
+        printed
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                line.trim_end()
+                    .parse()
+                    .map_err(|source| GitError::NotACommit { operation, source })
+            })
+            .collect()
     }
 
     /// Lists every local branch of this repository, in the order git prints them.
@@ -1827,6 +1926,195 @@ impl Git {
         } else {
             Err(failed(operation, &captured))
         }
+    }
+
+    /// Runs git with `args` and `extra_env` set on the command, overriding the defaults set by
+    /// [`Git::command`]; the span and the history call are the same as for [`Git::run`].
+    async fn run_with_extra_env(
+        &self,
+        operation: GitOperation,
+        reach: Reach,
+        args: &[&OsStr],
+        extra_env: &[(&str, &str)],
+    ) -> Result<Captured, GitError> {
+        let span = git_span(operation);
+        async move {
+            let timeout = match reach {
+                Reach::Local => self.limits.local_timeout,
+                Reach::Network => self.limits.network_timeout,
+            };
+            let limits = CaptureLimits {
+                timeout: self.deadline.map_or(timeout, |deadline| {
+                    timeout.min(deadline.saturating_duration_since(tokio::time::Instant::now()))
+                }),
+                max_bytes: self.limits.max_output_bytes,
+            };
+            let mut process = self.command(args);
+            for (name, value) in extra_env {
+                process.env(*name, *value);
+            }
+            let attempt =
+                crate::history::calls::Attempt::new(crate::history::calls::Tool::Git, operation.to_string(), &process);
+            let started = std::time::Instant::now();
+            let mut partial = PartialOutput::default();
+            let captured = capture_feeding(process, limits, None, self.deadline, &mut partial).await;
+            let duration = started.elapsed();
+            crate::history::calls::record(attempt, duration, &captured, &partial);
+            match captured {
+                Ok(captured) => {
+                    let code = match captured.exit {
+                        ExitReport::Exited { code } => Some(code),
+                        ExitReport::Signaled { .. } => None,
+                    };
+                    let outcome = if captured.exit.succeeded() { "ok" } else { "failed" };
+                    crate::history::log_outside_call("git", &operation.to_string(), duration, code, outcome);
+                    Ok(captured)
+                }
+                Err(source) => {
+                    crate::history::log_outside_call("git", &operation.to_string(), duration, None, "error");
+                    Err(GitError::Run { operation, source })
+                }
+            }
+        }
+        .instrument(span)
+        .await
+    }
+
+    /// The tree hash of `commit`.
+    ///
+    /// # Errors
+    /// [`GitError::UnknownRevision`] when `commit` names nothing; [`GitError::Run`], [`GitError::Failed`],
+    /// [`GitError::OutputTooLong`], [`GitError::NotUtf8`] and [`GitError::Unexpected`].
+    pub async fn tree_hash(&self, commit: &CommitId) -> Result<CommitId, GitError> {
+        let operation = GitOperation::TreeHash;
+        let spec = format!("{commit}^{{tree}}");
+        let captured = self
+            .run(
+                operation,
+                Reach::Local,
+                &[
+                    arg("rev-parse"),
+                    arg("--verify"),
+                    arg("--quiet"),
+                    arg("--end-of-options"),
+                    arg(&spec),
+                ],
+            )
+            .await?;
+        match captured.exit {
+            ExitReport::Exited { code: 0 } => {}
+            ExitReport::Exited { code: 1 } => {
+                return Err(GitError::UnknownRevision {
+                    revision: commit.to_string(),
+                });
+            }
+            ExitReport::Exited { .. } | ExitReport::Signaled { .. } => return Err(failed(operation, &captured)),
+        }
+        let printed = text(operation, &captured.stdout)?;
+        printed
+            .trim_end()
+            .parse()
+            .map_err(|source| GitError::NotACommit { operation, source })
+    }
+
+    /// The metadata of `commit` needed to recreate it with [`Git::commit_tree_with_metadata`].
+    ///
+    /// # Errors
+    /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`], [`GitError::NotUtf8`],
+    /// [`GitError::Unexpected`], [`GitError::NotACommit`] and [`GitError::UnknownRevision`].
+    pub async fn read_commit_metadata(&self, commit: &CommitId) -> Result<CommitMetadata, GitError> {
+        let operation = GitOperation::ReadCommitMetadata;
+        // Fields separated by NUL bytes: tree, author name, author email, author time (Unix),
+        // committer name, committer email, committer time (Unix), message.
+        let format_str = "--format=%T%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%B";
+        let format_arg = OsString::from(format_str);
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[
+                    arg("log"),
+                    arg("-1"),
+                    &format_arg,
+                    arg("--end-of-options"),
+                    arg(commit.as_str()),
+                ],
+            )
+            .await?;
+        let printed = text(operation, &captured.stdout)?;
+        let fields: Vec<&str> = printed.split('\0').collect();
+        if fields.len() < 8 {
+            return Err(GitError::Unexpected {
+                operation,
+                output: printed.clone(),
+            });
+        }
+        // SAFETY: the length check above ensures indices 0..=7 are valid.
+        #[expect(clippy::indexing_slicing, reason = "bounds checked above")]
+        {
+            let tree: CommitId = fields[0]
+                .trim_end()
+                .parse()
+                .map_err(|source| GitError::NotACommit { operation, source })?;
+            Ok(CommitMetadata {
+                tree,
+                author_name: fields[1].to_owned(),
+                author_email: fields[2].to_owned(),
+                author_time: fields[3].to_owned(),
+                committer_name: fields[4].to_owned(),
+                committer_email: fields[5].to_owned(),
+                committer_time: fields[6].to_owned(),
+                message: fields[7].trim_end().to_owned(),
+            })
+        }
+    }
+
+    /// Creates a commit from `tree` as a child of `parent`, with the author and committer taken from
+    /// `metadata`. Uses `git commit-tree` which writes the commit object and prints its hash to stdout.
+    ///
+    /// The harness's own identity (set by the private command builder) is overridden: the new commit keeps the original
+    /// author, committer and dates.
+    ///
+    /// # Errors
+    /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`], [`GitError::NotUtf8`],
+    /// [`GitError::Unexpected`] and [`GitError::NotACommit`].
+    pub async fn commit_tree_with_metadata(
+        &self,
+        tree: &CommitId,
+        parent: &CommitId,
+        metadata: &CommitMetadata,
+    ) -> Result<CommitId, GitError> {
+        let operation = GitOperation::CommitTree;
+        let captured = self
+            .run_with_extra_env(
+                operation,
+                Reach::Local,
+                &[
+                    arg("commit-tree"),
+                    arg(tree.as_str()),
+                    arg("-p"),
+                    arg(parent.as_str()),
+                    arg("-m"),
+                    arg(&metadata.message),
+                ],
+                &[
+                    ("GIT_AUTHOR_NAME", &metadata.author_name),
+                    ("GIT_AUTHOR_EMAIL", &metadata.author_email),
+                    ("GIT_AUTHOR_DATE", &metadata.author_time),
+                    ("GIT_COMMITTER_NAME", &metadata.committer_name),
+                    ("GIT_COMMITTER_EMAIL", &metadata.committer_email),
+                    ("GIT_COMMITTER_DATE", &metadata.committer_time),
+                ],
+            )
+            .await?;
+        if !captured.exit.succeeded() {
+            return Err(failed(operation, &captured));
+        }
+        let printed = text(operation, &captured.stdout)?;
+        printed
+            .trim_end()
+            .parse()
+            .map_err(|source| GitError::NotACommit { operation, source })
     }
 }
 
@@ -3595,5 +3883,150 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    // ---- tree_hash, read_commit_metadata, commit_tree_with_metadata ---------------------------------------
+
+    #[tokio::test]
+    async fn tree_hash_returns_the_tree_of_a_commit() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let head = fixture.head();
+
+        let tree = git.tree_hash(&head).await.unwrap();
+        assert_ne!(tree, head, "the tree hash must differ from the commit id itself");
+    }
+
+    #[tokio::test]
+    async fn tree_hash_returns_unknown_revision_for_bogus_commit() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let bogus: CommitId = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef".parse().unwrap();
+
+        let result = git.tree_hash(&bogus).await;
+        assert!(
+            matches!(&result, Err(GitError::UnknownRevision { revision }) if *revision == bogus.to_string()),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_commit_metadata_reads_author_and_committer() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let head = fixture.head();
+
+        let meta = git.read_commit_metadata(&head).await.unwrap();
+        // RED: stub returns empty metadata — the real commit has an author and a message.
+        assert!(!meta.author_name.is_empty(), "RED: stub returns empty author");
+        assert_eq!(meta.message, "First", "RED: stub returns empty message");
+        assert!(meta.tree != head, "tree should differ from the commit itself");
+    }
+
+    #[tokio::test]
+    async fn commit_tree_with_metadata_creates_a_new_commit_and_preserves_metadata() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let head = fixture.head();
+        let meta = git.read_commit_metadata(&head).await.unwrap();
+
+        // Recreate the commit with a different message on top of the same head.
+        let new_meta = CommitMetadata {
+            message: "Recreated with commit-tree".to_owned(),
+            ..meta.clone()
+        };
+        let new_commit = git
+            .commit_tree_with_metadata(&meta.tree, &head, &new_meta)
+            .await
+            .unwrap();
+
+        // The new commit must be different from the parent.
+        assert_ne!(new_commit, head, "commit_tree must create a new commit");
+
+        // The new commit should have the expected tree and message.
+        let new_meta = git.read_commit_metadata(&new_commit).await.unwrap();
+        assert_eq!(new_meta.tree, meta.tree, "tree should be the same");
+        assert_eq!(new_meta.message, "Recreated with commit-tree");
+        // Author and committer should be preserved from the original.
+        assert_eq!(new_meta.author_name, meta.author_name);
+        assert_eq!(new_meta.author_email, meta.author_email);
+        assert_eq!(new_meta.committer_name, meta.committer_name);
+        assert_eq!(new_meta.committer_email, meta.committer_email);
+    }
+
+    #[tokio::test]
+    async fn commit_tree_with_metadata_preserves_dates() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let head = fixture.head();
+        let meta = git.read_commit_metadata(&head).await.unwrap();
+
+        let recreated = git.commit_tree_with_metadata(&meta.tree, &head, &meta).await.unwrap();
+        // The recreated commit must be different from the original.
+        assert_ne!(recreated, head, "recreated commit must differ from original");
+
+        let recreated_meta = git.read_commit_metadata(&recreated).await.unwrap();
+        assert_eq!(recreated_meta.author_time, meta.author_time, "author date preserved");
+        assert_eq!(
+            recreated_meta.committer_time, meta.committer_time,
+            "committer date preserved"
+        );
+        assert!(!recreated_meta.author_time.is_empty(), "author time must not be empty");
+    }
+
+    // ---- branch_move_if_tree_clean --------------------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn branch_move_if_tree_clean_moves_a_branch_when_the_worktree_is_clean() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let first = fixture.head();
+        // Make a second commit so we have something to move to.
+        fixture.commit("second.txt", "second\n", "Second commit");
+        let second = fixture.head();
+        let branch = branch("test-move");
+
+        // Create the branch at the first commit.
+        git.branch_point(&branch, &first).await.unwrap();
+        assert_eq!(git.branch_tip(&branch).await.unwrap(), Some(first.clone()));
+
+        // Move it to the second commit; the worktree is clean.
+        git.branch_move_if_tree_clean(&branch, &second).await.unwrap();
+        assert_eq!(git.branch_tip(&branch).await.unwrap(), Some(second));
+    }
+
+    #[tokio::test]
+    async fn branch_move_if_tree_clean_refuses_when_the_worktree_is_dirty() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let first = fixture.head();
+        fixture.commit("second.txt", "second\n", "Second commit");
+        let second = fixture.head();
+        let branch = branch("test-move");
+
+        git.branch_point(&branch, &first).await.unwrap();
+        // Dirty the worktree with an unstaged change.
+        std::fs::write(fixture.repo.join("unstaged.txt"), "dirty\n").unwrap();
+
+        let result = git.branch_move_if_tree_clean(&branch, &second).await;
+        assert!(matches!(result, Err(GitError::WorkTreeDirty)), "{result:?}");
+        // The branch was not moved.
+        assert_eq!(git.branch_tip(&branch).await.unwrap(), Some(first));
+    }
+
+    // ---- first_parent_line ---------------------------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn first_parent_line_lists_commits_oldest_first() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let first = fixture.head();
+        fixture.commit("second.txt", "second\n", "Second");
+        let second = fixture.head();
+        fixture.commit("third.txt", "third\n", "Third");
+        let third = fixture.head();
+
+        let line = git.first_parent_line(&third).await.unwrap();
+        assert_eq!(line, vec![first, second, third], "oldest first");
     }
 }

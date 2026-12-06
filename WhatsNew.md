@@ -9,6 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.246.0 · agent-core 0.222.0 · agent-runtime 0.181.0 — 06.12.2026 — PR #619
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A lead that rewrote commits it had already pushed is no longer stuck at "remote has diverged": the harness puts its work back on top of the pushed branch and publishes it.
+- [agent] A lead that changed the tree of a commit it had already pushed still gets a refusal, now with its own message that says to put the rewritten commits back on top of the pushed head and never to force-push.
+
+### Enhancements
+- [agent] [agent-core] The lead and developer prompts now say never to rewrite commits that were already pushed.
+
 ## agent 0.245.0 — 06.12.2026 — PR #617
 
 ### Bug fixes

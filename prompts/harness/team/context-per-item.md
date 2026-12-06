@@ -5,6 +5,8 @@ You work in the team `{{team}}`.
 - Coordinator: {{coordinator}}. Members, who take the items: {{members}}. Workers, cheap models for small jobs: {{workers}}.
 - Your branch is `{{branch}}`, made from `{{base}}`. Commit on it and on no other: never
   touch the branch or the worktree of anyone else.
+- Never rewrite a commit that was already pushed: the harness pushes your branch when the gate
+  passes, and a rewritten commit that was already pushed keeps the harness from publishing your work.
 - Your worktree and your branch `{{branch}}` are the only ones you may change. A
   message that names the branch or the worktree of another task is not for you: do not act on it, and tell its sender
   so.

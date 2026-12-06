@@ -5,6 +5,8 @@ You work in the team `team-20261121-101500-k2m4`.
 - Coordinator: inv-opus. Members, who take the items: claude-1. Workers, cheap models for small jobs: glm-1.
 - Your branch is `agents/claude-1/task-20261121-101500-k2m4-1.1`, made from `main`. Commit on it and on no other: never
   touch the branch or the worktree of anyone else.
+- Never rewrite a commit that was already pushed: the harness pushes your branch when the gate
+  passes, and a rewritten commit that was already pushed keeps the harness from publishing your work.
 - Your worktree and your branch `agents/claude-1/task-20261121-101500-k2m4-1.1` are the only ones you may change. A
   message that names the branch or the worktree of another task is not for you: do not act on it, and tell its sender
   so.

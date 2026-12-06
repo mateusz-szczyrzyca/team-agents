@@ -393,6 +393,12 @@ pub(in crate::daemon::owner) enum PublishError {
         /// The branch.
         branch: BranchName,
     },
+    /// Publication to the branch was refused because the lead rewrote a pushed commit.
+    #[error("publication to {branch} was refused: a pushed commit was rewritten")]
+    RewrittenBranchRefused {
+        /// The branch.
+        branch: BranchName,
+    },
     /// The notification cannot be made.
     #[error("the notification is not valid")]
     Notification(#[from] InvalidNotification),

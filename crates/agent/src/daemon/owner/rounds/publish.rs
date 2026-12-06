@@ -246,6 +246,85 @@ pub(super) struct Published {
     pub(super) items: Vec<ItemId>,
 }
 
+/// Tries to re-graft the commits of `tip` on top of `published` after the lead rewrote a pushed commit
+/// (different hash, same tree) and made more commits on top. Returns `Some(new_tip)` when a matching tree was
+/// found and later commits were recreated; `None` when no commit on the first-parent line of `tip` has the same
+/// tree as `published`.
+async fn try_regraft(git: &Git, published: &CommitId, tip: &CommitId) -> Result<Option<CommitId>, PublishError> {
+    let pub_tree = git.tree_hash(published).await?;
+    // The parent of the pushed commit: a rewrite of it keeps this parent. A commit with the same tree that was put on
+    // another base (a rebase onto other work) is not the lead's rewrite, and must not be re-grafted away.
+    let pushed_line = git.first_parent_line(published).await?;
+    let pushed_parent = pushed_line
+        .len()
+        .checked_sub(2)
+        .and_then(|i| pushed_line.get(i))
+        .cloned();
+    let line = git.first_parent_line(tip).await?;
+
+    // Find the matching commit: walk newest first, and stop at the newest commit with the tree of the pushed one.
+    let mut match_idx: Option<usize> = None;
+    for (i, commit) in line.iter().enumerate().rev() {
+        if git.tree_hash(commit).await? == pub_tree {
+            let parent = i.checked_sub(1).and_then(|p| line.get(p)).cloned();
+            if parent == pushed_parent {
+                match_idx = Some(i);
+            }
+            break;
+        }
+    }
+
+    let Some(idx) = match_idx else {
+        return Ok(None);
+    };
+
+    // The matching commit is the rewritten one; commits after it need to be recreated on top
+    // of the published head.
+    let to_recreate: Vec<&CommitId> = line.iter().skip(idx + 1).collect();
+
+    let mut new_tip = published.clone();
+    for commit in &to_recreate {
+        let meta = git.read_commit_metadata(commit).await?;
+        new_tip = git.commit_tree_with_metadata(&meta.tree, &new_tip, &meta).await?;
+    }
+
+    Ok(Some(new_tip))
+}
+
+/// Re-grafts the later commits of `branch` onto the commit the harness pushed to it, when the lead rewrote that pushed
+/// commit and made commits on top of it. Returns the new tip, which the branch is moved to; nothing is pushed here.
+///
+/// # Errors
+/// [`PublishError`] when git cannot read the pushed commit, the trees of the commits or move the branch.
+async fn regraft_rewritten(git: &Git, branch: &BranchName, tip: &CommitId) -> Result<Option<CommitId>, PublishError> {
+    let Some(published) = pushed_by_harness(git, branch).await? else {
+        return Ok(None);
+    };
+    if git
+        .is_ancestor(&Revision::Commit(published.clone()), &Revision::Commit(tip.clone()))
+        .await?
+    {
+        return Ok(None);
+    }
+    let Some(new_tip) = try_regraft(git, &published, tip).await? else {
+        return Ok(None);
+    };
+    git.branch_move_if_tree_clean(branch, &new_tip).await?;
+    Ok(Some(new_tip))
+}
+
+/// The commit the harness itself last pushed to `branch`, or `None` when the harness has pushed nothing to it.
+///
+/// # Errors
+/// [`PublishError`] when the harness's record of the pushed commit cannot be read.
+async fn pushed_by_harness(git: &Git, branch: &BranchName) -> Result<Option<CommitId>, PublishError> {
+    match git.rev_parse(&Revision::Published(branch.clone())).await {
+        Ok(pushed) => Ok(Some(pushed)),
+        Err(GitError::UnknownRevision { .. }) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Makes `origin` carry `ready.tip` on the branch decided by [`agent_core::decide::publish::publish_decision`]: pushes it, unless `origin` has it
 /// there already (`carried`, what GitHub says the branch is at).
 async fn carry(
@@ -269,6 +348,14 @@ async fn carry(
         }
         None => agent_core::decide::publish::RemoteState::Behind,
     };
+    // A lead that rewrote a commit the harness pushed is refused here: the later commits were not re-grafted before the
+    // gate (`regraft_rewritten`), and the harness does not put them back on the pushed head by itself.
+    if let (agent_core::decide::publish::RemoteState::Diverged, Some(published)) = (remote_state, carried) {
+        let target = agent_core::decide::publish::publish_decision(round, branches, remote_state).branch;
+        if pushed_by_harness(&ready.git, target).await?.as_ref() == Some(published) {
+            return Err(PublishError::RewrittenBranchRefused { branch: target.clone() });
+        }
+    }
     let decided = agent_core::decide::publish::publish_decision(round, branches, remote_state);
     match decided.action {
         agent_core::decide::publish::PublishAction::UpToDate => {
@@ -1081,6 +1168,11 @@ impl Owner {
         let lead = site.lead;
         let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
         let ItemTip { tip, checked_out } = self.item_tip(lead, &publication.head_branch).await?;
+        // A lead that is done and rewrote a commit the harness pushed gets its later commits re-grafted onto it. The tip
+        // is new, so the gate runs on it: this pass ends here, and the next one publishes the re-grafted tip.
+        if checked_out && lead.done && regraft_rewritten(&git, &publication.head_branch, &tip).await?.is_some() {
+            return Ok(Attempt::Nothing);
+        }
         // A gate of the harness that still runs decides nothing yet; the record is read after it, so that it is not older.
         let own = self.own_gate_state(&lead.task, &tip);
         if own == Own::Running {
@@ -2459,7 +2551,11 @@ impl Owner {
                 self.save().await?;
             }
             agent_core::decide::publish::PublishTriesStep::TellLead => {
-                self.tell_lead_publish_failed(site, publication, &reason, (max_tries, limit), look)?;
+                let prompt = match error {
+                    PublishError::RewrittenBranchRefused { .. } => AutopilotPrompt::RewrittenBranch,
+                    _ => AutopilotPrompt::PublishFailed,
+                };
+                self.tell_lead_publish_failed(site, publication, &reason, (max_tries, limit), look, prompt)?;
                 self.save().await?;
             }
             agent_core::decide::publish::PublishTriesStep::AskHuman => {
@@ -2575,6 +2671,7 @@ impl Owner {
         reason: &str,
         (tries, limit): (u32, u32),
         look: &mut Look,
+        prompt: AutopilotPrompt,
     ) -> Result<(), OwnerError> {
         tracing::warn!(
             event = LogEvent::ChecksDecided.as_str(),
@@ -2596,7 +2693,7 @@ impl Owner {
         let text = site
             .pulls
             .texts
-            .render(AutopilotPrompt::PublishFailed, &vars)
+            .render(prompt, &vars)
             .map_err(|source| PublishQuestionError::Render {
                 task: site.lead.task.clone(),
                 source,
