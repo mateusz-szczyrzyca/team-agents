@@ -259,6 +259,8 @@ account and never a value; the values of `[account_env.NAME]` are cut from `agen
 Files without accounts load as before. See [`docs/configuration.md`](docs/configuration.md), `[accounts.NAME]`. To attach
 another Anthropic or OpenAI subscription step by step, see [`docs/accounts.md`](docs/accounts.md).
 
+Worker-step coordination is handled through the daemon's core infrastructure. Steps can now specify `After:` dependencies that define which other steps must complete before they can begin. Worker tasks are limited to `steps_per_task` steps (default 2) and individual steps wait at most `step_wait_minutes` (default 30) for their dependencies before timing out. These preparatory core support mechanisms ensure efficient coordination between worker tasks while preventing indefinite waits.
+
 **The pause of an account.** When the provider refuses a run of an agent that has an account — an exhausted quota or a rate
 limit — the daemon pauses the account: every queued task of every agent of the account that a team's own agent works on, and the
 task of the refused run, is paused until the same moment (the reset the provider named, or `[limits] quota_pause_minutes` / `rate_limit_pause_minutes`),

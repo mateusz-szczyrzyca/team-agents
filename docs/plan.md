@@ -13,6 +13,16 @@ one of each.
 
 ```text
 Finish the guide, then publish it.           the intent: every line before the first stage
+```
+
+After dependency lists can be specified using `After:` lines in the step notes. Each `After:` line names comma-separated existing step IDs that must be completed before the current step can begin. Invalid, empty, or duplicate After lines are refused and retained unchanged in the note.
+
+```text
+[ ] 1.1 Write the outline
+    After: 2.1, 2.2
+    Files: docs/plan.md, src/a.rs
+    Check: exists docs/plan.md
+```
 
 1. Draft                                    a stage: "N. Title" at column 0
 [ ] 1.1 Write the outline                   a step: "[mark] N.M Title"

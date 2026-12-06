@@ -341,6 +341,8 @@ A restart while the request waits for its second worker does not lose it.
 | `tries` | `2` | how many tries a request gets, its first try included. `1` never gives it to a second worker; `0` is refused (`WorkersTriesZero`). A request gets one second try at most: a value above `2` behaves as `2` |
 | `seconds` | `0` | how long a worker's run may last, in seconds; a run past it is a wrong result. `0` has no limit |
 | `wait_seconds` | `600` | how long a request waits in the queue for a free worker of the pool, in seconds. A request nobody takes for that long is answered `failed` with the words `Nobody took your request H3 (step 2) for 10 minutes: no worker of the pool was free. Do the step yourself now.`, and its requester does the step itself. `0` has no limit |
+| `steps_per_task` | `2` | maximum number of steps a worker task can execute; `0` means unlimited steps per task |
+| `step_wait_minutes` | `30` | how long a worker step may wait for dependencies before timing out; `0` means no wait limit |
 
 A file without `[workers]`, or without `wait_seconds`, gets these defaults, so existing configurations need no change.
 
