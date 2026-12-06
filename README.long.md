@@ -2616,6 +2616,14 @@ mechanical edit by a stated rule — never a decision, a design, a step whose ch
 the requester's uncommitted work changed; a refused or failed request is done by the requester itself. A plan marks
 such a step with the line `By: worker` in its text (`docs/plan.md`).
 
+A plan can also name dependencies in its note: `After: 1.2, 2.1` lists existing steps that must be `[x]` before
+the harness may give the marked step to a worker. The parser refuses empty, invalid, unknown, self-referential or
+repeated `After:` lines, and writes valid lines back unchanged. The core decisions and `[workers]` settings
+`steps_per_task` (default `2`, `0` disables automatic assignment) and `step_wait_minutes` (default `30`, `0` never)
+prepare automatic assignment; daemon wiring follows in a later item. The first limits concurrent steps per holder's
+task; the second limits waiting for a free worker before a step returns to its holder. Explicit `delegate` requests
+continue to work as before. See [the configuration reference](docs/configuration.md).
+
 **The requests are seen.** `agent status <task>` (and `--task`) shows the requests for workers of each task under its
 plan, as the bus has them (`agentbus helper-dump --task <task>`, JSON):
 

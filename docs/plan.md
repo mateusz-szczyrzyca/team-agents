@@ -75,6 +75,11 @@ stage here, and what it calls an item is a step. A plan has no `Coordinator:` or
   title). `For:` stays in the note, so the plan writes it back; a `For:` line with nothing after it, or with a word that
   is no `R<n>` or `K<n>`, is an error of the plan. `Item::requirements()` lists them.
 
+- **`After:`** — at most one line of the note, naming existing step IDs separated by commas (`After: 1.2, 2.1`).
+  Every named step must be `[x]` before the harness may give this step to a worker; without this line there is no
+  dependency to wait for. An empty list, an invalid or unknown ID, the step's own ID, or a second `After:` line is
+  refused with its line number. A valid line stays in the note and is written back unchanged.
+
 Two words of a `Check:` line are not commands, and how a command is told from them:
 
 | `Check:` line | The check |
@@ -100,6 +105,8 @@ names the number of its line, counted from 1 over the whole file (the byte order
 included). A fault in the text of a step is reported before a broken line below it: the plan is read in the order of
 its faults.
 
+Unknown `After:` references are checked after the plan's syntax, once forward references can be resolved.
+
 | Error | When |
 |---|---|
 | `Empty` | nothing in the text but blank lines |
@@ -117,7 +124,11 @@ its faults.
 | `UnexpectedLine` | a line at column 0 inside a stage that is not a stage or a step |
 | `GivenUpWithoutReason` | a `[-]` step whose note is blank |
 | `BadFile` | a `Files:` path that is empty, absolute, has `..`, or is otherwise invalid (the cause in the error) |
-| `DuplicatePart` | a second `Files:` or `Check:` line (the line of the second) |
+| `DuplicatePart` | a second `Files:`, `Check:`, `For:` or `After:` line (the line of the second) |
+| `EmptyAfter` | an `After:` line with no dependency |
+| `BadAfter` | a dependency is not a step ID (the cause in the error) |
+| `UnknownAfter` | a dependency names no step in this plan |
+| `SelfAfter` | a step names itself as a dependency |
 | `EmptyCheck` | a `Check:` line with nothing after it |
 | `ExistsWithoutPath` | `Check: exists` with no path after it |
 | `BadCheck` | an `exists` check whose path is invalid (the cause in the error) |
