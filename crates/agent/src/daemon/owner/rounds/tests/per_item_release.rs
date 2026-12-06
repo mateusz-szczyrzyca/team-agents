@@ -142,14 +142,14 @@ async fn approved_release(enabled: bool) -> (Rig, agent_core::ids::TeamId) {
     super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
     let scripts = rig.home.root().join("fake-scripts");
     std::fs::create_dir_all(&scripts).unwrap();
-    std::fs::write(scripts.join("release-item.sh"), r#"set -eu
+    std::fs::write(scripts.join("release-item.sh"), r"set -eu
 mkdir -p changes
 printf '### Enhancements\n- [agent] Make the value useful.\n' > changes/next.md
 printf 'pub const VALUE: u8 = 1;\n' > crates/agent/src/lib.rs
 git add changes/next.md crates/agent/src/lib.rs
 export GIT_AUTHOR_NAME=Fake GIT_AUTHOR_EMAIL=fake@example.com GIT_COMMITTER_NAME=Fake GIT_COMMITTER_EMAIL=fake@example.com
 git -c commit.gpgsign=false commit -q -m 'Implement value'
-"#).unwrap();
+").unwrap();
     let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
     std::fs::write(
         rig.home.config_file(),
