@@ -98,7 +98,7 @@ fn scripts(rig: &Rig) {
     script(
         rig,
         "add-test",
-        "base=$(git merge-base HEAD origin/main)\ngit reset -q --soft \"$base\"\ngit reset -q \"$base\"\necho case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: Add a test'\necho 'fn a() {}' > src/a.txt\ngit add src/a.txt\ncommit -m 'GREEN: Add code'\n",
+        "echo case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: Add a test'\n",
     );
     script(
         rig,
@@ -2254,7 +2254,7 @@ async fn an_allowed_test_file_that_only_gains_lines_in_a_fix_pass_is_not_asked_a
     script(
         &rig,
         "add-case",
-        "echo 'case' >> tests/existing.txt\ngit add tests/existing.txt\ncommit -m 'Add a case to the existing test'\n",
+        "echo 'case' >> tests/existing.txt\ngit add tests/existing.txt\ncommit -m 'RED: Add a case to the existing test'\n",
     );
     rig.start().await;
 
