@@ -4,14 +4,21 @@
 
 use time::Date;
 
+use crate::config::Release;
 use crate::decide::checks::versions::CrateVersion;
 use crate::fragment::Fragment;
 use crate::release::{
     BaseCrateVersion, RaisedCrate, ReleaseError, prepend_entry, raise_lock, raise_manifest, raised_crates,
     whatsnew_entry,
 };
-use crate::repo_path::RepoPath;
+use crate::repo_path::{PathPatterns, RepoPath};
 use crate::state::PrNumber;
+
+/// The lock file of the workspace, which the release edits.
+const LOCK_FILE: &str = "Cargo.lock";
+
+/// What a crate's manifest path ends with after its directory.
+const MANIFEST_SUFFIX: &str = "/Cargo.toml";
 
 /// A crate the pull request changed, as the release reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +63,18 @@ pub struct ReleaseEdits {
     pub lock: String,
     /// The new text of the `WhatsNew` file, with the entry of the pull request at the top.
     pub whatsnew: String,
+}
+
+/// Whether `path` is a file the harness owns in a repository with the release table `release`: the fragment, the
+/// `WhatsNew` file, `Cargo.lock` and the `Cargo.toml` of a directory of `versioned`.
+#[must_use]
+pub fn is_owned_file(release: &Release, versioned: &PathPatterns, path: &RepoPath) -> bool {
+    if *path == release.fragment || *path == release.whatsnew || path.as_str() == LOCK_FILE {
+        return true;
+    }
+    path.as_str()
+        .strip_suffix(MANIFEST_SUFFIX)
+        .is_some_and(|dir| RepoPath::try_from(dir.to_owned()).is_ok_and(|dir| versioned.matches(&dir)))
 }
 
 /// Raises the versions of `input.crates` by one minor each from the base's version, in their manifests and in the

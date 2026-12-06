@@ -220,6 +220,16 @@ pub fn version_only_manifest_change(file: &FileChange, versions: &[DirVersions])
     })
 }
 
+/// The directories of `versioned` whose code `files` change: the crates a release raises. A directory whose only changes
+/// are tests or its own manifest is not among them.
+#[must_use]
+pub fn code_changed_dirs(rules: &Checks, versioned: &PathPatterns, files: &[FileChange]) -> Vec<RepoPath> {
+    version_candidates(versioned, files)
+        .into_iter()
+        .filter(|dir| changes_code(rules, files, dir))
+        .collect()
+}
+
 /// Whether the round changes a file of `dir` that is neither a test nor the directory's own manifest.
 pub(super) fn changes_code(rules: &Checks, files: &[FileChange], dir: &RepoPath) -> bool {
     files.iter().flat_map(touched_paths).any(|path| {

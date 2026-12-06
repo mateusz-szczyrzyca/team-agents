@@ -1,10 +1,11 @@
 //! The git calls of the harness's release commit: reading a file as a commit has it, committing the paths the harness
 //! edited, undoing such a commit, and naming the paths a commit changed or a merge left in conflict.
 
+use agent_core::decide::foreign_commits::BranchCommit;
 use agent_core::repo_path::RepoPath;
 use agent_core::state::CommitId;
 
-use super::{Git, GitError, GitOperation, Reach, Revision, arg, failed, whole};
+use super::{ExitReport, Git, GitError, GitOperation, Reach, Revision, arg, failed, whole};
 
 /// A commit of a branch with the first line of its message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,15 +107,16 @@ impl Git {
         let mut fields: Vec<&str> = printed.split('\0').collect();
         // What follows the last NUL is the line break git ends the last commit with.
         fields.pop();
-        fields
-            .chunks_exact(3)
-            .map(|record| {
-                let [id, parents, subject] = record else {
-                    return Err(GitError::Unexpected {
-                        operation,
-                        output: record.concat().chars().take(200).collect(),
-                    });
-                };
+        let (records, rest) = fields.as_chunks::<3>();
+        if !rest.is_empty() {
+            return Err(GitError::Unexpected {
+                operation,
+                output: rest.concat().chars().take(200).collect(),
+            });
+        }
+        records
+            .iter()
+            .map(|[id, parents, subject]| {
                 let commit = id
                     .trim()
                     .parse()
@@ -126,6 +128,65 @@ impl Git {
                 })
             })
             .collect()
+    }
+
+    /// The paths where the two-parent commit `merge` differs from what git itself merges of its parents: the files whose
+    /// conflict was resolved by hand, or that were edited in the merge. A merge that holds exactly git's own result, and
+    /// a commit with another number of parents, give none.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when git cannot merge the trees of the parents for another reason than a conflict, or a
+    /// revision names no commit; [`GitError::Run`], [`GitError::Unexpected`], [`GitError::OutputTooLong`],
+    /// [`GitError::NotUtf8`] and [`GitError::NotARepoPath`].
+    pub async fn merge_resolved_paths(&self, merge: &BranchCommit) -> Result<Vec<RepoPath>, GitError> {
+        let [first, second] = merge.parents.as_slice() else {
+            return Ok(Vec::new());
+        };
+        let operation = GitOperation::MergeTree;
+        let captured = self
+            .run(
+                operation,
+                Reach::Local,
+                &[
+                    arg("merge-tree"),
+                    arg("--write-tree"),
+                    arg(first.as_str()),
+                    arg(second.as_str()),
+                ],
+            )
+            .await?;
+        // Git answers 1 when the parents conflict; the tree it wrote then holds the conflict markers, which is what
+        // a hand resolution differs from.
+        match captured.exit {
+            ExitReport::Exited { code: 0 | 1 } => {}
+            ExitReport::Exited { .. } | ExitReport::Signaled { .. } => return Err(failed(operation, &captured)),
+        }
+        let printed = utf8(operation, whole(operation, &captured.stdout, self.limits)?)?;
+        let Some(made) = printed.lines().next() else {
+            return Err(GitError::Unexpected {
+                operation,
+                output: printed,
+            });
+        };
+        let held = format!("{}^{{tree}}", merge.commit);
+        let operation = GitOperation::DiffTree;
+        let differing = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[
+                    arg("diff-tree"),
+                    arg("-r"),
+                    arg("-z"),
+                    arg("--no-renames"),
+                    arg("--name-only"),
+                    arg(made.trim()),
+                    arg(&held),
+                    arg("--"),
+                ],
+            )
+            .await?;
+        paths(operation, whole(operation, &differing.stdout, self.limits)?)
     }
 
     /// The paths `commit` changes against its first parent.
