@@ -125,8 +125,8 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
             ChecksPrompt::IssueReleaseFragmentTags,
             Variables::new()
                 .with("fragment", fragment.as_str())?
-                .with("missing", missing.join(", "))?
-                .with("extra", extra.join(", "))?,
+                .with("missing", tag_list(missing))?
+                .with("extra", tag_list(extra))?,
         ),
         Issue::ReleaseFileTouched { path } => (
             ChecksPrompt::IssueReleaseFileTouched,
@@ -162,6 +162,15 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
         ),
     };
     Ok(texts.render(prompt, &values)?.trim().to_owned())
+}
+
+/// The tags of one side of a difference, joined for a text; `none` when the side has no tag.
+fn tag_list(tags: &[String]) -> String {
+    if tags.is_empty() {
+        "none".to_owned()
+    } else {
+        tags.join(", ")
+    }
 }
 
 /// The reasons of `issues`, one on each line, each after a dash.

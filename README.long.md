@@ -1770,8 +1770,8 @@ pull request on the same repository is checked and merged as before.
 
 - **Fragment form (`fragment`, e.g. `changes/next.md`).** A PR that changes versioned crates carries its release notes
   in the fragment file instead of editing `WhatsNew.md`. Only the four headings `### New features`, `### Bug fixes`,
-  `### Enhancements` and `### Configuration` are allowed (in that order, only the sections that have lines), with nothing
-  before the first heading. Each line has the form `- [tag] [tag] text`: every tag must be in `tags`, and tags on a
+  `### Enhancements` and `### Configuration` are allowed, each at most once and in any order (the harness writes them in the order above and leaves out an empty
+  section), with nothing before the first heading. Each line has the form `- [tag] [tag] text`: every tag must be in `tags`, and tags on a
   line must appear in the configured `tags` order.
 - **Checks in the PR round.** Before review, the harness checks that the fragment is present and valid whenever
   versioned crates change, that the tags used in the fragment match the crates changed by the PR, and that the PR does

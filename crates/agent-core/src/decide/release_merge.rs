@@ -23,15 +23,15 @@ pub struct ReleaseFacts {
 /// It is the order of [`before_merge`] with two additions. A branch that has to take the base first undoes a release
 /// commit that is in force (`RevertRelease`) before the base is merged, because the base changed the versions the
 /// release raised. A branch that holds the base and still carries the fragment gets its release commit (`Release`)
-/// before the gate; that waits while the holder works or its tree is not clean, as a base merge does.
+/// before the gate, also when the head already passed a gate: that gate did not see the release. It waits while the holder works or its tree is not clean, as a base merge does.
 #[must_use]
 pub fn before_merge_release(facts: &BeforeMerge, release: &ReleaseFacts) -> MergeStep {
     let step = before_merge(facts);
     let may_write = facts.holder != TaskStatus::Running && facts.tree_clean;
     match step {
         MergeStep::UpdateBase if release.pending_release.is_some() => MergeStep::RevertRelease,
-        MergeStep::StartGate if release.fragment_in_head && !may_write => MergeStep::WaitHolder,
-        MergeStep::StartGate if release.fragment_in_head => MergeStep::Release,
+        MergeStep::StartGate | MergeStep::Merge if release.fragment_in_head && !may_write => MergeStep::WaitHolder,
+        MergeStep::StartGate | MergeStep::Merge if release.fragment_in_head => MergeStep::Release,
         step => step,
     }
 }

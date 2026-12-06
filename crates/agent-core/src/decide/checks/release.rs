@@ -123,7 +123,11 @@ fn package_version_lines(text: &str) -> Vec<&str> {
         .filter(|line| {
             let trimmed = line.trim();
             if trimmed.starts_with('[') {
-                package = trimmed == "[package]";
+                // A table header may carry a comment: `[package] # the crate` is still the package table.
+                package = trimmed
+                    .split('#')
+                    .next()
+                    .is_some_and(|header| header.trim_end() == "[package]");
             }
             package && assignment(trimmed, "version").is_some()
         })

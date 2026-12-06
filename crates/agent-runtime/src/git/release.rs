@@ -56,11 +56,15 @@ impl Git {
     /// deleted there, are the commit; nothing else is.
     ///
     /// # Errors
-    /// [`GitError::EmptyMessage`]; [`GitError::Failed`] when git refuses (nothing changed in `paths`);
-    /// [`GitError::Run`] and the errors of [`Git::rev_parse`].
+    /// [`GitError::EmptyMessage`]; [`GitError::NoPaths`] when `paths` is empty (nothing is staged then);
+    /// [`GitError::Failed`] when git refuses (nothing changed in `paths`); [`GitError::Run`] and the errors of
+    /// [`Git::rev_parse`].
     pub async fn commit_paths(&self, paths: &[RepoPath], message: &str) -> Result<CommitId, GitError> {
         if message.trim().is_empty() {
             return Err(GitError::EmptyMessage);
+        }
+        if paths.is_empty() {
+            return Err(GitError::NoPaths);
         }
         let specs: Vec<String> = paths.iter().map(literal).collect();
         let mut add = vec![arg("add"), arg("--all"), arg("--")];

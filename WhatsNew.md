@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.247.0 · agent-core 0.223.0 · agent-runtime 0.182.0 — 06.12.2026 — PR #622
+## agent 0.247.0 · agent-core 0.223.0 · agent-runtime 0.182.0 — 06.12.2026 — PR #623
 
 ### New features
 - [agent] [agent-core] A repository can have a `[repos.NAME.release]` table. For a per-item team's pull request the harness then asks for the WhatsNew lines in a fragment file (`changes/next.md`), checks its form and its crate tags against the crates the PR changed, and refuses a PR that edits the versions, `Cargo.lock` or the WhatsNew file itself. Nothing writes the release yet; that is the next part, so the table stays off by default.
