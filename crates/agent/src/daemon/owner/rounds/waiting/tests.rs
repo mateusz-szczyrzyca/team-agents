@@ -1607,6 +1607,32 @@ fn per_item_idle_round(phase: ItemPhase, end: RunEnd) -> (State, TeamId, RoundId
     (state, team, round)
 }
 
+/// A per-item team whose lead has a running harness gate: `round_obligation` is still Gate.
+#[tokio::test]
+async fn a_gate_of_the_harness_for_the_lead_is_still_waited_for_in_a_per_item_team() {
+    let (state, team, round) = per_item_idle_round(in_progress(), LEAD_DONE);
+
+    let found = obligation_after(
+        &state,
+        |owner, _lead, _round| {
+            let (_, answer) = tokio::sync::oneshot::channel();
+            owner.watch.own_gates.insert(
+                task(1),
+                OwnGate::Running {
+                    tip: "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+                    retry: false,
+                    answer,
+                },
+            );
+        },
+        &round,
+        &team,
+    )
+    .await;
+
+    assert_eq!(found, Some(Obligation::Gate));
+}
+
 /// A per-item team whose item holder has a running harness gate: `round_obligation` is Gate.
 #[tokio::test]
 async fn a_gate_of_the_harness_for_the_item_holder_is_waited_for_in_a_per_item_team() {
