@@ -492,10 +492,28 @@ async fn run_check_until_the_lock_is_free(
 }
 
 /// Runs the commands of `job` one after another, in the background, persisting each command's judgement before
-/// starting the next command, and returns their records.
+/// starting the next command, and returns their records. Steps that name the same command are judged by one run
+/// of that command; each step still gets its own record, log line and history row with its own step ID.
 async fn run_command_checks(job: CheckJob) -> CheckBatch {
     let mut records = Vec::with_capacity(job.commands.len());
-    for (step, command) in &job.commands {
+
+    // Group steps by command string, preserving the order of first appearance.
+    let mut groups: Vec<(&str, Vec<&Step>)> = Vec::new();
+    {
+        let mut seen: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::with_capacity(job.commands.len());
+        for (step, command) in &job.commands {
+            if let Some(&idx) = seen.get(command.as_str()) {
+                groups[idx].1.push(step);
+            } else {
+                seen.insert(command.as_str(), groups.len());
+                groups.push((command.as_str(), vec![step]));
+            }
+        }
+    }
+
+    for (command, steps) in &groups {
+        let representative = steps.first().expect("a group has at least one step");
         let context = CheckContext {
             worktree: &job.worktree,
             task_dir: &job.task_dir,
@@ -504,35 +522,39 @@ async fn run_command_checks(job: CheckJob) -> CheckBatch {
             check_refuse: &job.refuse,
             envs: &job.envs,
         };
-        let judged = run_check_until_the_lock_is_free(&job, &context, step, command).await;
+        let judged = run_check_until_the_lock_is_free(&job, &context, representative, command).await;
         let at = match Timestamp::now(&job.clock) {
             Ok(at) => at,
             Err(error) => {
                 return CheckBatch { records: Err(error) };
             }
         };
-        let record = judged.into_record(job.task.clone(), job.team.clone(), job.run.clone(), at, step.id());
-        log_decision(
-            "plan_check",
-            &format!("task={}, step={}", job.task, record.step),
-            &format!(
-                "state={}, reason={:?}, output={:?}",
-                record.state.as_str(),
-                record.reason,
-                record.output_path
-            ),
-        );
-        if job.history.is_writing()
-            && let Err(error) = job.history.persist_judgements(vec![record.clone()]).await
-        {
-            tracing::warn!(
-                event = LogEvent::HistoryRecordIncomplete.as_str(),
-                task = %job.task,
-                error = %error_chain(&error),
-                "plan judgements remain only in memory because history could not keep them"
+        for step in steps {
+            let record = judged
+                .clone()
+                .into_record(job.task.clone(), job.team.clone(), job.run.clone(), at, step.id());
+            log_decision(
+                "plan_check",
+                &format!("task={}, step={}", job.task, record.step),
+                &format!(
+                    "state={}, reason={:?}, output={:?}",
+                    record.state.as_str(),
+                    record.reason,
+                    record.output_path
+                ),
             );
+            if job.history.is_writing()
+                && let Err(error) = job.history.persist_judgements(vec![record.clone()]).await
+            {
+                tracing::warn!(
+                    event = LogEvent::HistoryRecordIncomplete.as_str(),
+                    task = %job.task,
+                    error = %error_chain(&error),
+                    "plan judgements remain only in memory because history could not keep them"
+                );
+            }
+            records.push(record);
         }
-        records.push(record);
     }
     CheckBatch { records: Ok(records) }
 }
