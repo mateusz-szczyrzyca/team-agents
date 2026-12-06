@@ -339,6 +339,28 @@ gate = ["true"]
     }
 
     #[test]
+    fn an_investigator_whose_task_is_done_in_an_unfinished_team_is_still_free() {
+        let mut state = state();
+        state.insert_team(led_by("inv-b", 1)).unwrap();
+        go(&mut state, 11, &[TaskStatus::Running, TaskStatus::Done]);
+
+        let free = free_reviewers(&state, &config(), &team_id(0));
+
+        assert!(names(&free).contains(&"inv-b"));
+    }
+
+    #[test]
+    fn an_investigator_whose_task_is_stopped_in_other_team_is_free() {
+        let mut state = state();
+        state.insert_team(led_by("inv-b", 1)).unwrap();
+        go(&mut state, 11, &[TaskStatus::Stopped]);
+
+        let free = free_reviewers(&state, &config(), &team_id(0));
+
+        assert!(names(&free).contains(&"inv-b"));
+    }
+
+    #[test]
     fn an_investigator_whose_review_is_asked_for_in_another_team_is_busy_even_while_it_waits() {
         let mut state = state();
         state.insert_team(led_by("inv-b", 1)).unwrap();
