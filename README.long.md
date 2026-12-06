@@ -890,7 +890,8 @@ background in the task's worktree, one at a time per task without blocking the d
 and a timeout of `[plan] check_seconds` (default 120; `0` disables command checks and leaves them declared; commands
 matching `[plan] check_refuse`, default `["agent gate", "make gate"]`, are refused and remain declared): exit `0`
 confirms the step, while a non-zero exit, a signal or a timeout is a mismatch with output saved to
-`tasks/<task>/checks/<run>/<step>.log`. Steps without checks or with `reviewer` remain declared. Stopping or
+`tasks/<task>/checks/<run>/<step>.log`. Steps that name the same command are judged by one run of it, and every
+step keeps the output path of the first step that names the command. Steps without checks or with `reviewer` remain declared. Stopping or
 restarting the daemon kills any running check process group (`tasks/<task>/checks/running`) and, on startup, finishes
 judging and settling any run that was waiting for its check without re-running the agent CLI or duplicating a
 recorded judgement. `agent status <task>` and `agent status <round>` show these states beside the steps.
