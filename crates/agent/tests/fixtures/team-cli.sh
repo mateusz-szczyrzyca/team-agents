@@ -32,6 +32,8 @@
 #                   a declared failure after real work that a new session does not change
 #   fail-tool-dirty  like fail-tool, and leaves the file draft.txt uncommitted; its second run waits for `.fake-continue`
 #                   in the worktree first, so a test can stop the daemon while that run goes on
+#   fail-tool-then-hold  like fail-tool; its second run records the same tool call, then waits for `.fake-continue` in the worktree
+#                   (hidden like the fake's own files) instead of reporting FAILED, so that a test can stop a resumed run while it goes
 #   fail-tool-committed-dirty  like fail-tool, after it committed a file (`work-N.txt`) and left draft.txt uncommitted: a
 #                   member that fails with real work done, part of it on its branch and part of it not
 #   fail-tool-committed  like fail-tool, after it committed a file (`work-N.txt`) and left nothing uncommitted: a member that
@@ -946,6 +948,19 @@ case $action in
     fi
     printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"mcp__agentbus__read_messages","input":{}}]}}'
     result 'I could not do it.\nSTATUS: FAILED'
+    ;;
+  fail-tool-then-hold)
+    # Like fail-tool; its second run records the same tool call, then waits for `.fake-continue` in the worktree (hidden like
+    # the fake's own files) instead of reporting FAILED, so that a test can stop a resumed run while it goes.
+    hide_own_files
+    printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"mcp__agentbus__read_messages","input":{}}]}}'
+    if ((n == 2)); then
+      while [[ ! -f .fake-continue ]]; do
+        sleep 0.05
+      done
+    else
+      result 'I could not do it.\nSTATUS: FAILED'
+    fi
     ;;
   fail-tool-committed-dirty)
     hide_own_files

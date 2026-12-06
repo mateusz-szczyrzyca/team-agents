@@ -195,6 +195,11 @@ async fn finding_path_failure_scope(has_finding: bool) {
     use agent_runtime::history::{HistoryLayer, Reader};
 
     let mut rig = rig().await;
+    // The publication fails because of the deleted origin/main below; with few tries the daemon tells the lead about it,
+    // and that run would be started before the resume. Raise the tries so only the test's own request moves the task.
+    let mut config_text = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    config_text.push_str("\n[publish]\ntries = 100000\n");
+    std::fs::write(rig.home.config_file(), config_text).unwrap();
     let layer = HistoryLayer::deferred(LogLevel::Info, rig.history_test_clock(), Secrets::default());
     rig.start_with_log_layer(layer).await;
     let (team, tasks) = rig.run(&["codex-1"], ONE, MergeMode::Autopilot, None).await;
