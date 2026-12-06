@@ -84,3 +84,22 @@ fn team_tasks_trade_holders_and_record_human_handover() {
     assert_eq!(coord_after.past_holders().last().unwrap().agent, coord_before);
     assert_eq!(member_after.past_holders().last().unwrap().agent, member_before);
 }
+
+#[test]
+fn a_trade_of_team_tasks_marks_both_holdings_by_human() {
+    let mut state = worked_state();
+    let team_id = state.teams()[0].id().clone();
+    let coord_task = state.teams()[0].crew().coordinator().unwrap().task().clone();
+    let member_task = task();
+
+    state
+        .trade_team_tasks(&team_id, &coord_task, &member_task, at())
+        .unwrap();
+
+    let coord_after = state.find_task(&coord_task).unwrap().member;
+    let member_after = state.find_task(&member_task).unwrap().member;
+    assert!(coord_after.past_holders().last().unwrap().by_human);
+    assert!(member_after.past_holders().last().unwrap().by_human);
+    assert_eq!(coord_after.harness_takeovers(), 0);
+    assert_eq!(member_after.harness_takeovers(), 0);
+}
