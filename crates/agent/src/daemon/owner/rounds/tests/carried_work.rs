@@ -666,6 +666,24 @@ async fn description_named_working_and_pending_items_close_with_one_merged_pr() 
 }
 
 #[tokio::test]
+async fn description_named_item_with_unpublished_work_stays_open() {
+    let (rig, team) = description_merge(true, "description.md").await;
+    let state = rig.state();
+    let found = state.team(&team).unwrap();
+    let item = found.item("2.1".parse().unwrap()).unwrap();
+    assert!(
+        !matches!(item.phase(), ItemPhase::Done { .. }),
+        "2.1 has a commit outside the base and must stay open: {:?}",
+        item.phase()
+    );
+    assert!(matches!(
+        found.item("3.1".parse().unwrap()).unwrap().phase(),
+        ItemPhase::Done { completion: Completion::Merged { .. } }
+    ));
+    assert_eq!(rig.github.pulls().len(), 1);
+}
+
+#[tokio::test]
 async fn description_claims_use_the_published_items_file() {
     let (rig, team) = description_merge(false, "description-1.1.md").await;
     let state = rig.state();
