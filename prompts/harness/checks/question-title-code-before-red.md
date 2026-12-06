@@ -1,1 +1,1 @@
-Allow production code committed before its failing test?
+Allow the round to commit production code before the `RED:` commit with its test?

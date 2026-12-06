@@ -620,7 +620,7 @@ async fn record_checks_and_reviews(observed: &mut BTreeSet<LogEvent>) {
     script(
         &rig,
         "add-test",
-        "echo case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'RED: Add a test'\n",
+        "echo case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'Add a test' -m 'Test-First: not possible — stand-in'\n",
     );
     rig.start().await;
     let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;

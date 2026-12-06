@@ -106,7 +106,7 @@ async fn a_round_that_raises_a_version_and_changes_only_tests_goes_back_to_the_t
         &rig,
         "raise-only",
         "mkdir -p crates/a/tests\necho case > crates/a/tests/t.txt\nsed -i 's/0.5.3/0.6.0/' crates/a/Cargo.toml\n\
-         git add crates/a\ncommit -m 'RED: Add a test and raise the version'\n",
+         git add crates/a\ncommit -m 'Add a test and raise the version'\n",
     );
     script(
         &rig,

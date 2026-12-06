@@ -29,7 +29,7 @@ pub enum ChecksPrompt {
     IssueRedEdited,
     /// The reason: production code changed and no test line was added.
     IssueNoTests,
-    /// The reason: a commit changed production code before any `RED:` commit with tests in its history.
+    /// The reason: production code was committed before the `RED:` commit with its tests.
     IssueCodeBeforeRed,
     /// The reason: code of a versioned directory changed and its version was not raised by one minor.
     IssueVersionNotRaised,
@@ -63,7 +63,7 @@ pub enum ChecksPrompt {
     QuestionTitlePath,
     /// The title of the question about the lack of tests.
     QuestionTitleNoTests,
-    /// The title of the question about production code committed before its `RED:` tests.
+    /// The title of the question about code committed before its failing test.
     QuestionTitleCodeBeforeRed,
     /// The title of a question about several paths of one kind.
     QuestionTitleGroup,

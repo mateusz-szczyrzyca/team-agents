@@ -17,6 +17,7 @@ use agent_core::decide::round::AskReason;
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::prompt::{ChecksPrompt, Variables, VariablesError};
 use agent_core::questions::{ComposeError, Entry, EntryError, QuestionsFile, Verdict};
+use agent_core::repo_path::RepoPath;
 use agent_core::state::{CommitId, PrNumber};
 use agent_runtime::checks_prompts::{ChecksPrompts, RenderChecksTextError};
 
@@ -60,44 +61,13 @@ fn short(id: &CommitId) -> String {
     id.as_str().chars().take(SHORT_ID_LEN).collect()
 }
 
-/// The variables of the text that names the commit which changed code before its `RED:` commit.
-///
-/// # Errors
-/// [`ChecksTextError`] when a variable cannot be set.
-fn commit_variables(commit: &CommitId) -> Result<Variables, ChecksTextError> {
-    Ok(Variables::new().with("commit", short(commit))?)
-}
-
 /// The reason of `issue`, as the team and the human are told it.
 ///
 /// # Errors
 /// [`ChecksTextError`].
 pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, ChecksTextError> {
     let (prompt, values) = match issue {
-        Issue::TestChanged { path, how } => match how {
-            TestChange::Deleted => (
-                ChecksPrompt::IssueTestDeleted,
-                Variables::new().with("path", path.as_str())?,
-            ),
-            TestChange::Renamed { to } => (
-                ChecksPrompt::IssueTestRenamed,
-                Variables::new().with("path", path.as_str())?.with("to", to.as_str())?,
-            ),
-            TestChange::Edited { removed } => (
-                ChecksPrompt::IssueTestEdited,
-                Variables::new()
-                    .with("path", path.as_str())?
-                    .with("removed", removed.to_string())?,
-            ),
-            TestChange::ModeChanged => (
-                ChecksPrompt::IssueTestMode,
-                Variables::new().with("path", path.as_str())?,
-            ),
-            TestChange::EditedBinary => (
-                ChecksPrompt::IssueTestBinary,
-                Variables::new().with("path", path.as_str())?,
-            ),
-        },
+        Issue::TestChanged { path, how } => test_change_reason(path, how)?,
         Issue::ProtectedChanged { path, change } => (
             ChecksPrompt::IssueProtected,
             Variables::new()
@@ -112,7 +82,10 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
                 .with("edit", short(edit))?,
         ),
         Issue::NoTests => (ChecksPrompt::IssueNoTests, Variables::new()),
-        Issue::CodeBeforeRed { commit } => (ChecksPrompt::IssueCodeBeforeRed, commit_variables(commit)?),
+        Issue::CodeBeforeRed { commit } => (
+            ChecksPrompt::IssueCodeBeforeRed,
+            Variables::new().with("commit", short(commit))?,
+        ),
         Issue::ReleaseFragmentMissing { fragment, whatsnew } => (
             ChecksPrompt::IssueReleaseFragmentMissing,
             Variables::new()
@@ -171,6 +144,34 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
         ),
     };
     Ok(texts.render(prompt, &values)?.trim().to_owned())
+}
+
+/// The text and the variables of a change of the test file `path`.
+fn test_change_reason(path: &RepoPath, how: &TestChange) -> Result<(ChecksPrompt, Variables), ChecksTextError> {
+    Ok(match how {
+        TestChange::Deleted => (
+            ChecksPrompt::IssueTestDeleted,
+            Variables::new().with("path", path.as_str())?,
+        ),
+        TestChange::Renamed { to } => (
+            ChecksPrompt::IssueTestRenamed,
+            Variables::new().with("path", path.as_str())?.with("to", to.as_str())?,
+        ),
+        TestChange::Edited { removed } => (
+            ChecksPrompt::IssueTestEdited,
+            Variables::new()
+                .with("path", path.as_str())?
+                .with("removed", removed.to_string())?,
+        ),
+        TestChange::ModeChanged => (
+            ChecksPrompt::IssueTestMode,
+            Variables::new().with("path", path.as_str())?,
+        ),
+        TestChange::EditedBinary => (
+            ChecksPrompt::IssueTestBinary,
+            Variables::new().with("path", path.as_str())?,
+        ),
+    })
 }
 
 /// The tags of one side of a difference, joined for a text; `none` when the side has no tag.

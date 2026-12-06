@@ -724,7 +724,7 @@ Each is derived or lives elsewhere, so that there is one place for it:
   and TEST-FIX disclosure. Missing or empty text does not block a round. It is not part of `state.json`.
 - **The checks before a review** — `tasks/<lead>/checks.json`, the **checks record** of a team's lead, written by the daemon only:
   `{"items": {"<item id>": {"passes": N, "allowed": [<subject>, ...]}}, "asked": {...}, "sent": {...}}`. For each item the passes the
-  checks sent its round back and what the human allowed (a subject is `{"path": "tests/a.rs"}`, `"no_tests"`, `"code_before_red"` — a round whose production code was committed before its `RED:` test, one per round — or, since 0.54.0, a commit — see `refused`). Five optional
+  checks sent its round back and what the human allowed (a subject is `{"path": "tests/a.rs"}`, `"no_tests"`, `"code_before_red"` (since 0.249.0: the round committed production code before its `RED:` commit; an older state has none and loads unchanged) or, since 0.54.0, a commit — see `refused`). Five optional
   keys, left out when empty and absent from a record an earlier daemon wrote (it loads, and its allowances hold as before):
   `refused`, the subjects the human refused for the item, kept until it is closed (a subject can be `{"commit": {"commit": "<id>", "path": "tests/a.rs"}}`, a commit that took lines out of a frozen test, kept by the commit and the path; one in `allowed` is never revoked, because a commit never changes; a record without `refused` loads as it did);
   `human_only`, the subjects of `allowed` that the human allowed in answer to a question about the issues they alone may allow,

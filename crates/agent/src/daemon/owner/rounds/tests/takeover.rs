@@ -5,7 +5,7 @@
 use agent_core::state::{ItemPhase, MergeMode, State};
 use agent_core::status::TaskStatus;
 
-use super::rig::{ONE, Rig, investigator, normal};
+use super::rig::{Agent, ONE, Rig, investigator, normal};
 
 /// A reviewer that approves.
 const APPROVE: &str = "verify:VERDICT: APPROVE\\nSUMMARY: fine";
@@ -686,4 +686,110 @@ async fn a_member_taken_over_is_woken_for_each_new_message_to_its_name_on_the_bu
         10,
         "one wake-up for each message"
     );
+}
+
+/// Runs a team of `elsewhere` (the first one is its lead when `lead` is set) whose tasks reach `elsewhere_is`, then a team
+/// of `failing`, whose task fails in both sessions, with `listed` as the `[replacement]` agents. Returns the state
+/// once the task of `claude-1` was taken over or, with nobody to take it, failed, with the tasks of both teams.
+async fn takeover_beside_a_team(
+    agents: &[Agent],
+    failing: &str,
+    elsewhere: &[&str],
+    lead: bool,
+    listed: &str,
+    elsewhere_is: TaskStatus,
+) -> (State, Vec<agent_core::ids::TaskId>, Vec<agent_core::ids::TaskId>) {
+    let mut rig = Rig::new(agents, 5, lead).await;
+    configure(&rig, &format!("[replacement]\nagents = [{listed}]\n"));
+    rig.start().await;
+    let coordinator = lead.then(|| elsewhere[0]);
+    let (_, other) = rig.run(elsewhere, ONE, MergeMode::Autopilot, coordinator).await;
+    for task in &other {
+        rig.status_is(task, elsewhere_is).await;
+    }
+    let (_, tasks) = rig.run(&[failing], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks[0].clone();
+    let state = rig
+        .state_where("the task of claude-1 was taken over", |state| {
+            let member = state.find_task(&task).unwrap().member;
+            let taken_over =
+                member.agent().name() != failing && member.current_run().is_none() && member.runs().len() >= 7;
+            taken_over || member.status() == TaskStatus::Failed
+        })
+        .await;
+    rig.stop().await.unwrap();
+    (state, tasks, other)
+}
+
+// Rule: a normal agent that holds a waiting task as a member of another team is not chosen for a takeover; the next
+// listed agent takes the task.
+#[tokio::test]
+async fn an_agent_waiting_as_a_member_of_another_team_is_left_out_of_the_takeover() {
+    let agents = [
+        normal("claude-1", BAD_IN_BOTH_SESSIONS),
+        normal("claude-2", "clean-sleep"),
+        normal("claude-3", "work"),
+        investigator("inv-r1", APPROVE),
+        investigator("inv-r2", APPROVE),
+    ];
+    let (state, tasks, other) = takeover_beside_a_team(
+        &agents,
+        "claude-1",
+        &["claude-2"],
+        false,
+        "\"claude-2\", \"claude-3\"",
+        TaskStatus::Waiting,
+    )
+    .await;
+    assert_eq!(holder(&state, &tasks[0]), "claude-3");
+    assert_eq!(holder(&state, &other[0]), "claude-2", "claude-2 keeps its waiting task");
+}
+
+// Rule: an investigator that waits as the coordinator of another team is not chosen for a takeover either.
+#[tokio::test]
+async fn an_investigator_waiting_as_a_coordinator_of_another_team_is_left_out_of_the_takeover() {
+    let agents = [
+        investigator("inv-a", BAD_IN_BOTH_SESSIONS),
+        investigator("inv-b", "clean-sleep"),
+        normal("claude-4", "clean-sleep"),
+        investigator("inv-r1", APPROVE),
+        investigator("inv-r2", APPROVE),
+    ];
+    let (state, tasks, other) = takeover_beside_a_team(
+        &agents,
+        "inv-a",
+        &["inv-b", "claude-4"],
+        true,
+        "\"inv-b\"",
+        TaskStatus::Waiting,
+    )
+    .await;
+    assert_eq!(
+        holder(&state, &tasks[0]),
+        "inv-a",
+        "nobody else fits: the task fails as before"
+    );
+    assert_eq!(holder(&state, &other[0]), "inv-b", "inv-b keeps its waiting task");
+}
+
+// Rule: a listed agent whose task elsewhere is done is free and is chosen, first in the list.
+#[tokio::test]
+async fn an_agent_whose_task_in_another_team_is_done_is_chosen_for_the_takeover() {
+    let agents = [
+        normal("claude-1", BAD_IN_BOTH_SESSIONS),
+        normal("claude-2", "work"),
+        normal("claude-3", "work"),
+        investigator("inv-r1", APPROVE),
+        investigator("inv-r2", APPROVE),
+    ];
+    let (state, tasks, _) = takeover_beside_a_team(
+        &agents,
+        "claude-1",
+        &["claude-2"],
+        false,
+        "\"claude-2\", \"claude-3\"",
+        TaskStatus::Done,
+    )
+    .await;
+    assert_eq!(holder(&state, &tasks[0]), "claude-2");
 }

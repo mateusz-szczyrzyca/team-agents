@@ -15,9 +15,9 @@
 //!   `TEST-FIX:` and the pull request's description names it under `## Tests changed after RED`.
 //! - **The round changes production code and adds no line to a test file** ([`Issue::NoTests`], TDD-1), unless a commit
 //!   of the round says `Test-First: not possible — <reason>`.
-//! - **A commit changes production code and no `RED:` commit with test lines is among its ancestors in the round**
-//!   ([`Issue::CodeBeforeRed`], TDD-1), unless the round is `NoTests` or a commit says `Test-First: not possible`, or
-//!   the commit is pushed and a `RED:` commit of the round comes after it (a pushed commit cannot be reordered).
+//! - **A commit that changes production code comes before the `RED:` commit with the tests** ([`Issue::CodeBeforeRed`],
+//!   TDD-1): it is not a `RED:` commit and has none among its ancestors in the round, unless `NoTests` holds the round
+//!   back already or a commit of the round says `Test-First: not possible — <reason>`.
 //! - **An added line that skips a test, suppresses a lint or asks whether the code runs under test**
 //!   ([`Issue::Marker`], TDD-11, LINT-3, TDD-12), in a file the description does not name; the markers are a built-in
 //!   table per file extension ([`markers`]).
@@ -27,7 +27,7 @@
 //! The issues of the first two rules are [`Judge::Human`]'s: the team cannot allow them. The others are the team's to
 //! fix, and the human's to allow when the team cannot.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -203,7 +203,8 @@ pub enum Issue {
     },
     /// The round changes production code and adds no line to a test file.
     NoTests,
-    /// A commit that changes production code has no `RED:` commit with test lines before it in the round.
+    /// A commit of the round changes production code and has no `RED:` commit with test lines among its ancestors in
+    /// the round.
     CodeBeforeRed {
         /// The first such commit, oldest first.
         commit: CommitId,
@@ -317,7 +318,7 @@ pub enum Subject {
     Path(RepoPath),
     /// That the round has no tests for the code it changes.
     NoTests,
-    /// That a commit of the round changed code before the `RED:` commit with its tests: one decision for the round.
+    /// That the round committed production code before the `RED:` commit with its tests: one decision for the round.
     CodeBeforeRed,
     /// A test that one commit of the round took lines out of: the commit is in the branch for good, so what the human
     /// says about it holds for the item whatever else happens to the round.
@@ -358,7 +359,7 @@ pub enum IssueKind {
     RedTestEdited,
     /// Production code lacks tests.
     NoTests,
-    /// Production code was committed before its `RED:` tests.
+    /// Production code was committed before a `RED:` commit with tests.
     CodeBeforeRed,
     /// Each marker kind has its own question.
     Marker(markers::Marker),
@@ -470,25 +471,11 @@ pub fn assess(rules: &Checks, facts: &RoundFacts, allowed: &[Subject]) -> Vec<Is
 /// were, in the same files and in the order of their numbers; the rest as in [`assess`].
 #[must_use]
 pub fn assess_near(rules: &Checks, facts: &RoundFacts, unchanged: &[UnchangedLine], allowed: &[Subject]) -> Vec<Issue> {
-    assess_pushed(rules, facts, unchanged, allowed, None)
-}
-
-/// As [`assess_near`], with `pushed`: the head of the round's branch on `origin` when the checks run, `None` when
-/// nothing of the branch is pushed. A commit is pushed when it is that head or one of its ancestors in the round: a
-/// pushed commit cannot be reordered, so a `RED:` commit after it is what the team can add (TDD-1).
-#[must_use]
-pub fn assess_pushed(
-    rules: &Checks,
-    facts: &RoundFacts,
-    unchanged: &[UnchangedLine],
-    allowed: &[Subject],
-    pushed: Option<&CommitId>,
-) -> Vec<Issue> {
     let mut issues = protected_changes(rules, facts);
     issues.extend(changed_tests(rules, facts));
     issues.extend(edited_red_tests(rules, facts));
     issues.extend(missing_tests(rules, facts));
-    issues.extend(code_before_red(rules, facts, pushed));
+    issues.extend(code_before_red(rules, facts));
     issues.extend(markers_added(rules, facts, unchanged));
     issues.retain(|issue| !allowed.contains(&issue.subject()));
     issues
@@ -666,53 +653,25 @@ fn is_production(rules: &Checks, path: &RepoPath) -> bool {
     rules.code_paths.matches(path) && !rules.test_paths.matches(path)
 }
 
-/// `NoTests` when the round changes production code, adds no line to a test file and has no commit that says why.
-fn missing_tests(rules: &Checks, facts: &RoundFacts) -> Option<Issue> {
-    let changes_code = facts.files.iter().any(|file| {
+/// Whether the round, as a whole, changes production code: a file of it is production code or was renamed out of it.
+fn round_changes_code(rules: &Checks, facts: &RoundFacts) -> bool {
+    facts.files.iter().any(|file| {
         is_production(rules, &file.path)
             || matches!(&file.change, Change::Renamed { from } if is_production(rules, from))
-    });
+    })
+}
+
+/// `NoTests` when the round changes production code, adds no line to a test file and has no commit that says why.
+fn missing_tests(rules: &Checks, facts: &RoundFacts) -> Option<Issue> {
     let adds_tests = facts
         .files
         .iter()
         .any(|file| rules.test_paths.matches(&file.path) && file.puts_lines_in());
-    let excused = facts.commits.iter().any(says_no_test_first_in);
-    (changes_code && !adds_tests && !excused).then_some(Issue::NoTests)
+    let excused = says_test_first_not_possible(facts);
+    (round_changes_code(rules, facts) && !adds_tests && !excused).then_some(Issue::NoTests)
 }
 
-/// `CodeBeforeRed` for the first commit of the round that changes code with no `RED:` commit with test lines among its
-/// ancestors in the round, unless [`missing_tests`] already raised `NoTests` or a commit says why there is no test first.
-fn code_before_red(rules: &Checks, facts: &RoundFacts, pushed: Option<&CommitId>) -> Option<Issue> {
-    if missing_tests(rules, facts).is_some() || facts.commits.iter().any(says_no_test_first_in) {
-        return None;
-    }
-    let by_id: HashMap<&CommitId, &CommitFacts> = facts.commits.iter().map(|commit| (&commit.id, commit)).collect();
-    let pushed_commits = pushed.map_or_else(HashSet::new, |head| reached_from(&by_id, head));
-    facts
-        .commits
-        .iter()
-        .find(|commit| {
-            changes_code(rules, commit)
-                && !is_red(rules, commit)
-                && !has_red_ancestor(rules, &by_id, commit)
-                && !(pushed_commits.contains(&commit.id) && has_red_descendant(rules, &by_id, facts, commit))
-        })
-        .map(|commit| Issue::CodeBeforeRed {
-            commit: commit.id.clone(),
-        })
-}
-
-/// Whether `commit` changes production code: it has one parent, and one of its files is production code or was moved
-/// out of a production path. A merge is judged by the commits it brings in, which are checked on their own.
-fn changes_code(rules: &Checks, commit: &CommitFacts) -> bool {
-    commit.parents.len() == 1
-        && commit.files.iter().any(|file| {
-            is_production(rules, &file.path)
-                || matches!(&file.change, Change::Renamed { from } if is_production(rules, from))
-        })
-}
-
-/// Whether `commit` is a `RED:` commit that puts lines into a test file (TDD-1).
+/// Whether `commit` is a `RED:` commit: its subject says so and it puts lines into a test file.
 fn is_red(rules: &Checks, commit: &CommitFacts) -> bool {
     commit.subject.starts_with(RED_PREFIX)
         && commit
@@ -721,59 +680,48 @@ fn is_red(rules: &Checks, commit: &CommitFacts) -> bool {
             .any(|file| rules.test_paths.matches(&file.path) && file.puts_lines_in())
 }
 
-/// Whether a `RED:` commit of the round comes after `commit`: it has `commit` among its ancestors in the round.
-fn has_red_descendant(
-    rules: &Checks,
-    by_id: &HashMap<&CommitId, &CommitFacts>,
-    facts: &RoundFacts,
-    commit: &CommitFacts,
-) -> bool {
+/// Whether `commit` changes production code: it has one parent, so that a merge is judged by the commits it brings, and
+/// one of its files is production code.
+fn changes_code(rules: &Checks, commit: &CommitFacts) -> bool {
+    commit.parents.len() == 1 && commit.files.iter().any(|file| is_production(rules, &file.path))
+}
+
+/// Whether a commit of the round says why its test could not come first.
+fn says_test_first_not_possible(facts: &RoundFacts) -> bool {
     facts
         .commits
         .iter()
-        .filter(|red| is_red(rules, red))
-        .any(|red| reached_from(by_id, &red.id).contains(&commit.id))
+        .any(|commit| says_no_test_first(&commit.subject) || says_no_test_first(&commit.body))
 }
 
-/// `start` and every commit of the round it comes after, through all of its parents; a parent outside the round ends
-/// the walk.
-fn reached_from<'a>(by_id: &HashMap<&'a CommitId, &'a CommitFacts>, start: &'a CommitId) -> HashSet<&'a CommitId> {
-    let mut seen: HashSet<&CommitId> = HashSet::new();
-    let mut pending: Vec<&CommitId> = vec![start];
-    while let Some(id) = pending.pop() {
-        if !seen.insert(id) {
-            continue;
+/// `CodeBeforeRed` when a commit that changes production code is not a `RED:` commit and has no `RED:` commit among
+/// its ancestors in the round (TDD-1): the first such commit, oldest first. A round that `NoTests` already holds back, or
+/// that a commit excuses with `Test-First: not possible`, is not judged again; nor is one whose diff has no production
+/// code.
+///
+/// The ancestors are followed through every parent, so that the commits of a member branch merged into a lead's branch
+/// are judged by their own history and not by their place in the list.
+fn code_before_red(rules: &Checks, facts: &RoundFacts) -> Option<Issue> {
+    // A round whose diff leaves production code as it was has no code to judge, whatever its commits did on the way.
+    if !round_changes_code(rules, facts) || missing_tests(rules, facts).is_some() || says_test_first_not_possible(facts)
+    {
+        return None;
+    }
+    // The commits that are red or come after one, in the order of `facts.commits`, in which a commit follows its parents.
+    let mut after_red: HashSet<&CommitId> = HashSet::new();
+    for commit in &facts.commits {
+        let red = is_red(rules, commit);
+        let follows_red = commit.parents.iter().any(|parent| after_red.contains(parent));
+        if !red && !follows_red && changes_code(rules, commit) {
+            return Some(Issue::CodeBeforeRed {
+                commit: commit.id.clone(),
+            });
         }
-        if let Some(commit) = by_id.get(id) {
-            pending.extend(commit.parents.iter());
+        if red || follows_red {
+            after_red.insert(&commit.id);
         }
     }
-    seen
-}
-
-/// Whether some commit before `commit` in the round, through all of its parents, is red. A parent outside the round
-/// is the base of the branch and ends the walk.
-fn has_red_ancestor(rules: &Checks, by_id: &HashMap<&CommitId, &CommitFacts>, commit: &CommitFacts) -> bool {
-    let mut pending: Vec<&CommitId> = commit.parents.iter().collect();
-    let mut seen: HashSet<&CommitId> = HashSet::new();
-    while let Some(id) = pending.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        let Some(ancestor) = by_id.get(id) else {
-            continue;
-        };
-        if is_red(rules, ancestor) {
-            return true;
-        }
-        pending.extend(ancestor.parents.iter());
-    }
-    false
-}
-
-/// Whether the commit's message, its subject or its body, says `Test-First: not possible`.
-fn says_no_test_first_in(commit: &CommitFacts) -> bool {
-    says_no_test_first(&commit.subject) || says_no_test_first(&commit.body)
+    None
 }
 
 /// Whether a line of `message` is `Test-First: not possible`, a dash and a reason.

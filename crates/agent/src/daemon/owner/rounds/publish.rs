@@ -1388,9 +1388,6 @@ impl Owner {
         }
         let github = self.github_for(pulls, &lead.repo, &ready.git).await?;
         let existing = github.find_open_pull_request(head_branch).await?;
-        // The head the harness pushed before this attempt: the checks run after the push below, so the commits of
-        // this attempt are not yet pushed for them, and a `RED:` commit after them is judged as their own TDD order.
-        let pushed = pushed_by_harness(&ready.git, head_branch).await?;
         let published_branch =
             carry_open_pull(ready, head_branch, &ids, self.parts.state.team(team), existing.as_ref()).await?;
         let head_branch = &published_branch;
@@ -1403,7 +1400,6 @@ impl Owner {
             ready,
             pr: remote.number,
             description: &remote.body,
-            pushed,
         };
         if let Some(held) = self.check_before_review(site, &reviewing, now).await? {
             return Ok(Attempt::Held(held));
@@ -1619,7 +1615,6 @@ impl Owner {
             ready,
             pr: pr.number,
             description: &before.body,
-            pushed: pushed_by_harness(&ready.git, &pr.branch).await?,
         };
         if let Some(held) = self.check_before_review(site, &reviewing, now).await? {
             return Ok(Attempt::Held(held));
@@ -1731,7 +1726,11 @@ impl Owner {
     }
 
     /// Reads the item's bounded contribution, falling back only when its file is missing.
-    async fn lead_description_of(&self, task: &TaskId, item: Option<ItemId>) -> Result<String, PublishError> {
+    pub(super) async fn lead_description_of(
+        &self,
+        task: &TaskId,
+        item: Option<ItemId>,
+    ) -> Result<String, PublishError> {
         use crate::daemon::pr::description::{LEAD_DESCRIPTION_FILE, MAX_DESCRIPTION_BYTES, lead_description_file};
 
         let directory = self.parts.store.home().task_dir(task);

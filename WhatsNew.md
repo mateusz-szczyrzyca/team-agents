@@ -9,10 +9,19 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.250.0 · agent-core 0.227.0 — 06.12.2026 — PR #TBD
+## agent 0.249.0 · agent-core 0.226.0 — 06.12.2026 — PR #628
 
 ### New features
 - [agent] [agent-core] A round whose code was committed before its failing test goes back to the team before review.
+
+### Bug fixes
+- [agent] [agent-core] A review or a taken-over task is no longer given to an agent that still holds a waiting task in another team.
+- [agent] [agent-core] Items that the description of a merged pull request lists as done close with it, also when nobody had started them.
+
+## agent-core 0.225.0 — 06.12.2026 — PR #627
+
+### Enhancements
+- [agent-core] Added the resolver for merge conflicts in the files the release owns (versions, `Cargo.lock`, WhatsNew); not used by the daemon yet.
 
 ## agent 0.248.0 · agent-core 0.224.0 · agent-runtime 0.182.0 — 06.12.2026 — PR #623
 

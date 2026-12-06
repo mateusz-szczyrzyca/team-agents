@@ -1980,6 +1980,13 @@ is closed as merged with the team's last merged pull request when that member re
 is still open. Without a merged pull request of the team, or if the member still has commits absent from
 the base, the normal rules apply. A member branch merged into the base as the same commits is not closed
 this way.
+When a team pull request merges, other items named in the lead's contribution close with that same PR.
+List each completed item as `- Item 2.1: What was done` under `## What and why`; the next `## ` heading
+ends that section. Only IDs in the team's task list count. A pending item gets a round that opens and closes
+as merged with that PR at once; a working item's open round closes only when its branch has no commit outside the refreshed base.
+A branch with unpublished work stays open even when the description names its item. The contribution
+is read from the publishing lead's file for the published item, with the `description.md` fallback
+above, so a different item's description cannot supply these claims.
 Otherwise, if a member has reported DONE on another branch, the lead is told to merge that branch instead.
 If the fetch fails, publication waits for a retry.
 
@@ -2098,11 +2105,7 @@ The history records `second_opinion_asked`, `finding_confirmed`, `finding_not_co
 Before the review the daemon checks the round's own diff and commits through git, with no model, if the repository has a
 `[repos.NAME.checks]` table in `agents.toml` ([`docs/configuration.md`](docs/configuration.md)): the lists of path patterns that
 say what is a test, what is production code and what judges a round. A round that changes an existing test other than by added
-lines, or a protected file, waits for your decision. A round that changes production code without a line in a test file is sent
-back to the team as `NoTests`. A round whose production code is committed before its `RED:` commit with the failing test (TDD-1)
-is sent back as `CodeBeforeRed`, naming the first such commit, unless a commit says `Test-First: not possible — <reason>`. A commit
-the harness had already pushed before the check cannot be reordered: a `RED:` commit with test lines after it clears it, and an
-unpushed commit needs the `RED:` commit before it. The questions group findings by kind and judge: one question lists all
+lines, or a protected file, waits for your decision. The questions group findings by kind and judge: one question lists all
 paths of that kind with their findings. Answer every question with `allow`, `refuse`, or `allow except <path> <path> ...`.
 The exception paths must belong to that question: they are refused and the others allowed. A refusal in any group refuses
 the path. `agent answer` and the daemon reject `ok`, blank verdicts, unsupported words and unknown exception paths before
@@ -2160,7 +2163,10 @@ differs between the base and the tip, you are not asked about it, and a raise ma
 your allowance back. A manifest diff that changes any other line as well (a dependency, a feature) is asked as before.
 
 A round that changes code without adding tests, or adds a skipped test, a lint suppression or code that asks whether it
-runs under test goes back to the team with the reasons, `[review] check_passes` times (2), and then you are asked. If a check also finds changes that only you may allow, you are asked about those
+runs under test, or commits production code before the `RED:` commit with its failing test (TDD-1: the test and its stub
+come first; a commit that says `Test-First: not possible — <reason>` is the way out, and what was never committed is not
+judged; the check follows the ancestry of each commit, so a member's branch merged into a lead's is judged by its own
+history, and a round without any test lines is `NoTests` only) goes back to the team with the reasons, `[review] check_passes` times (2), and then you are asked. If a check also finds changes that only you may allow, you are asked about those
 changes first, before the team starts its next pass. After your answer, the remaining findings go back to the team;
 the question itself uses no team pass, and what you allowed is asked again if the team changes that file
 afterwards, unless the change only adds lines to it and no added line skips, compiles out, returns early from or makes

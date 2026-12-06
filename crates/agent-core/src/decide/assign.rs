@@ -156,6 +156,56 @@ pub fn first_free_worker<'a>(workers: &'a [AgentName], busy: &[AgentName]) -> Op
     workers.iter().find(|worker| !busy.contains(worker))
 }
 
+/// Whether the agent named `name` holds a crew or reviewer task that is not Done, Stopped or Failed in a team that is
+/// not finished, other than the team `asked_about`.
+#[must_use]
+pub fn holds_unfinished_crew_task_in_other_team(
+    state: &crate::state::State,
+    name: &str,
+    asked_about: &crate::ids::TeamId,
+) -> bool {
+    use crate::state::ItemPhase;
+
+    state.teams().iter().any(|team| {
+        // Skip the team asking the question.
+        if team.id() == asked_about {
+            return false;
+        }
+        // A team whose every item is settled is finished: what its crew still holds there is no reason to keep an
+        // agent from another team. An item is settled when it is done, or approved in a team that does not merge: that
+        // pull request is the human's now and the team does no more work on it. A team without items is one piece of
+        // work for its lead, so it is not finished here.
+        let merge = team.merge();
+        if !team.items().is_empty()
+            && team.items().iter().all(|progress| match progress.phase() {
+                ItemPhase::Done { .. } => true,
+                ItemPhase::Approved { .. } => merge == MergeMode::NoMerge,
+                ItemPhase::Pending
+                | ItemPhase::InProgress { .. }
+                | ItemPhase::InReview { .. }
+                | ItemPhase::Fixing { .. } => false,
+            })
+        {
+            return false;
+        }
+        // Check crew members and reviewers for an unfinished task held by `name`.
+        team.crew()
+            .roster()
+            .into_iter()
+            .map(|(_, member)| member)
+            .chain(team.reviewers().iter())
+            .filter(|member| member.agent().name() == name)
+            .any(|member| {
+                !matches!(
+                    member.status(),
+                    crate::status::TaskStatus::Done
+                        | crate::status::TaskStatus::Stopped
+                        | crate::status::TaskStatus::Failed
+                )
+            })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
@@ -563,5 +613,316 @@ Brief.
         );
         assert_eq!(first_free_worker(&workers, &names(&["glm", "qwen", "kimi"])), None);
         assert_eq!(first_free_worker(&[], &[]), None);
+    }
+
+    // --- holds_unfinished_crew_task_in_other_team -----------------------------------------------
+
+    use crate::state::fixtures::{at, inv, member, normal, task, team, team_id};
+    use crate::state::{Crew, MergeMode, Participant, State, TaskListText, Team as StateTeam, TeamMembers};
+    use crate::status::TaskStatus;
+
+    /// A team with the given coordinator and member, at `team_id(1)`; it is finished when its items are done.
+    fn team_with(coordinator: Participant, member_agent: Participant) -> StateTeam {
+        let crew = Crew::team(TeamMembers {
+            coordinator: member(11, coordinator),
+            members: vec![member(12, member_agent)],
+            workers: vec![],
+        })
+        .unwrap();
+        StateTeam::new(
+            team_id(1),
+            "team-agents".parse().unwrap(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(crate::state::fixtures::LIST.to_owned()).unwrap(),
+            crew,
+        )
+    }
+
+    /// Moves the member of task `n` in `state` through `statuses`.
+    fn go(state: &mut State, task_id: &crate::ids::TaskId, statuses: &[TaskStatus]) {
+        let (_, mut found) = state.find_task_mut(task_id).unwrap();
+        for status in statuses {
+            found.transition(*status).unwrap();
+        }
+    }
+
+    #[test]
+    fn waiting_task_in_other_team_holds() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
+        go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Waiting]);
+
+        assert!(holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
+    }
+
+    #[test]
+    fn questions_task_in_other_team_holds() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
+        go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Questions]);
+
+        assert!(holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
+    }
+
+    #[test]
+    fn paused_task_in_other_team_holds() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
+        go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Paused]);
+
+        assert!(holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
+    }
+
+    #[test]
+    fn done_task_in_other_team_does_not_hold() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
+        go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Done]);
+
+        assert!(!holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
+    }
+
+    #[test]
+    fn stopped_task_in_other_team_does_not_hold() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
+        go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Stopped]);
+
+        assert!(!holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
+    }
+
+    #[test]
+    fn failed_task_in_other_team_does_not_hold() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
+        go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Failed]);
+
+        assert!(!holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
+    }
+
+    #[test]
+    fn waiting_task_in_finished_team_does_not_hold() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        // A team whose every item is done is finished, whoever of its crew still waits.
+        let t = StateTeam::new(
+            team_id(1),
+            "team-agents".parse().unwrap(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new("Coordinator: inv-opus\n\nBuild the thing.\n\n1. First feature\n[x] 1.1 Done long ago\n    Nothing to do.\n".to_owned()).unwrap(),
+            Crew::team(TeamMembers {
+                coordinator: member(21, normal("codex-c")),
+                members: vec![member(22, normal("codex-2"))],
+                workers: vec![],
+            })
+            .unwrap(),
+        );
+        state.insert_team(t).unwrap();
+        go(&mut state, &task(22), &[TaskStatus::Running, TaskStatus::Waiting]);
+
+        assert!(!holds_unfinished_crew_task_in_other_team(
+            &state,
+            "codex-2",
+            &team_id(0)
+        ));
+    }
+
+    #[test]
+    fn waiting_task_of_a_normal_agent_in_a_team_of_normal_agents_with_open_items_holds() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        let t = StateTeam::new(
+            team_id(1),
+            "team-agents".parse().unwrap(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(crate::state::fixtures::LIST.to_owned()).unwrap(),
+            Crew::team(TeamMembers {
+                coordinator: member(21, normal("codex-c")),
+                members: vec![member(22, normal("codex-2"))],
+                workers: vec![],
+            })
+            .unwrap(),
+        );
+        state.insert_team(t).unwrap();
+        go(&mut state, &task(22), &[TaskStatus::Running, TaskStatus::Waiting]);
+
+        assert!(holds_unfinished_crew_task_in_other_team(&state, "codex-2", &team_id(0)));
+    }
+
+    /// Team 1 of codex-c and codex-2 with one item, 1.1, approved by `inv-r1` (pull request 7), merged as `merge`.
+    fn team_with_approved_item(merge: MergeMode) -> StateTeam {
+        use crate::state::{PullRequest, Review, ReviewOutcome};
+        use crate::status::ReviewVerdict;
+
+        let mut t = StateTeam::new(
+            team_id(1),
+            "team-agents".parse().unwrap(),
+            at(0),
+            merge,
+            TaskListText::new("Brief.\n\n1. First\n[ ] 1.1 One\n".to_owned()).unwrap(),
+            Crew::team(TeamMembers {
+                coordinator: member(21, normal("codex-c")),
+                members: vec![member(22, normal("codex-2"))],
+                workers: vec![],
+            })
+            .unwrap(),
+        );
+        let pr = PullRequest {
+            number: crate::state::PrNumber::new(std::num::NonZeroU32::new(7).unwrap()),
+            branch: "agents/codex-2/item".parse().unwrap(),
+            opened_at: at(1),
+        };
+        let review = |outcome| Review {
+            reviewer: "inv-r1".parse().unwrap(),
+            task: task(23),
+            requested_at: at(2),
+            outcome,
+        };
+        let id: ItemId = "1.1".parse().unwrap();
+        let mut item = t.item_mut(id).unwrap();
+        item.advance(ItemPhase::InProgress {
+            assignee: "codex-2".parse().unwrap(),
+            branch: "agents/codex-2/item".parse().unwrap(),
+        })
+        .unwrap();
+        item.advance(ItemPhase::InReview {
+            pr: pr.clone(),
+            reviews: vec![review(ReviewOutcome::Pending)],
+        })
+        .unwrap();
+        item.submit_review(&task(23), ReviewVerdict::Approve, at(3)).unwrap();
+        item.advance(ItemPhase::Approved {
+            pr,
+            reviews: vec![review(ReviewOutcome::Submitted {
+                verdict: ReviewVerdict::Approve,
+                at: at(3),
+            })],
+        })
+        .unwrap();
+        t
+    }
+
+    #[test]
+    fn waiting_task_in_a_no_merge_team_whose_items_are_approved_does_not_hold() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state.insert_team(team_with_approved_item(MergeMode::NoMerge)).unwrap();
+        go(&mut state, &task(22), &[TaskStatus::Running, TaskStatus::Waiting]);
+
+        assert!(!holds_unfinished_crew_task_in_other_team(
+            &state,
+            "codex-2",
+            &team_id(0)
+        ));
+    }
+
+    #[test]
+    fn waiting_task_in_a_merging_team_whose_items_are_approved_holds() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state
+            .insert_team(team_with_approved_item(MergeMode::Autopilot))
+            .unwrap();
+        go(&mut state, &task(22), &[TaskStatus::Running, TaskStatus::Waiting]);
+
+        assert!(holds_unfinished_crew_task_in_other_team(&state, "codex-2", &team_id(0)));
+    }
+
+    // --- Takeover scenarios (used by choose_for) --------------------------------------------------
+
+    #[test]
+    fn investigator_waiting_as_coordinator_of_another_team_is_not_available_for_takeover() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
+        go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Waiting]);
+
+        // inv-b holds a Waiting crew task in unfinished team 1 → holds.
+        assert!(holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
+        // The coordinator (investigator inv-b, task 11) is also Waiting → holds.
+        go(&mut state, &task(11), &[TaskStatus::Running, TaskStatus::Waiting]);
+        assert!(holds_unfinished_crew_task_in_other_team(&state, "inv-b", &team_id(0)));
+    }
+
+    #[test]
+    fn normal_agent_waiting_as_member_of_another_team_is_not_available_for_takeover() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state
+            .insert_team(team_with(inv("inv-b"), normal("gemini-4-neon-medium")))
+            .unwrap();
+        go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Waiting]);
+
+        // A normal agent holding a Waiting crew task in another unfinished team holds.
+        assert!(holds_unfinished_crew_task_in_other_team(
+            &state,
+            "gemini-4-neon-medium",
+            &team_id(0)
+        ));
+    }
+
+    #[test]
+    fn free_agent_is_available_for_takeover() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+
+        // An agent not in any other team does not hold.
+        assert!(!holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-5",
+            &team_id(0)
+        ));
+    }
+
+    #[test]
+    fn agent_whose_task_elsewhere_is_done_is_available_for_takeover() {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
+        go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Done]);
+
+        // A normal agent with a Done task elsewhere does not hold.
+        assert!(!holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
     }
 }
