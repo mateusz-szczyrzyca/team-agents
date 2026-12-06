@@ -137,6 +137,7 @@ async fn approved_release(enabled: bool) -> (Rig, agent_core::ids::TeamId) {
         "# Changes\n\n## agent 0.10.0 — old\n\n### Enhancements\n- [agent] Old change.\n",
     )
     .unwrap();
+    std::fs::write(rig.repo.join(".gitignore"), ".fake-*\n").unwrap();
     super::rig::git(&rig.repo, &["add", "."]);
     super::rig::git(&rig.repo, &["commit", "-m", "Seed release files"]);
     super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
