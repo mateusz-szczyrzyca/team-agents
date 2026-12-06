@@ -9,6 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.230.0 — 06.12.2026 — PR #647
+
+### Enhancements
+- [agent-core] A plan step can name the steps it waits for with an `After:` line.
+
+### Configuration
+- [agent-core] new: `[workers] steps_per_task` (default `2`) — how many `By: worker` steps of one task are out with workers at once; `0` turns the harness's giving out off.
+- [agent-core] new: `[workers] step_wait_minutes` (default `30`) — how long a step waits for a free worker before it goes back to its holder; `0` never.
+
 ## agent 0.253.0 — 06.12.2026 — PR #635
 
 ### Enhancements
