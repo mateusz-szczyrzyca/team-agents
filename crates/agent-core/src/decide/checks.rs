@@ -16,7 +16,8 @@
 //! - **The round changes production code and adds no line to a test file** ([`Issue::NoTests`], TDD-1), unless a commit
 //!   of the round says `Test-First: not possible — <reason>`.
 //! - **A commit changes production code and no `RED:` commit with test lines is among its ancestors in the round**
-//!   ([`Issue::CodeBeforeRed`], TDD-1), unless the round is `NoTests` or a commit says `Test-First: not possible`.
+//!   ([`Issue::CodeBeforeRed`], TDD-1), unless the round is `NoTests` or a commit says `Test-First: not possible`, or
+//!   the commit is pushed and a `RED:` commit of the round comes after it (a pushed commit cannot be reordered).
 //! - **An added line that skips a test, suppresses a lint or asks whether the code runs under test**
 //!   ([`Issue::Marker`], TDD-11, LINT-3, TDD-12), in a file the description does not name; the markers are a built-in
 //!   table per file extension ([`markers`]).
@@ -481,13 +482,13 @@ pub fn assess_pushed(
     facts: &RoundFacts,
     unchanged: &[UnchangedLine],
     allowed: &[Subject],
-    _pushed: Option<&CommitId>,
+    pushed: Option<&CommitId>,
 ) -> Vec<Issue> {
     let mut issues = protected_changes(rules, facts);
     issues.extend(changed_tests(rules, facts));
     issues.extend(edited_red_tests(rules, facts));
     issues.extend(missing_tests(rules, facts));
-    issues.extend(code_before_red(rules, facts));
+    issues.extend(code_before_red(rules, facts, pushed));
     issues.extend(markers_added(rules, facts, unchanged));
     issues.retain(|issue| !allowed.contains(&issue.subject()));
     issues
@@ -681,16 +682,20 @@ fn missing_tests(rules: &Checks, facts: &RoundFacts) -> Option<Issue> {
 
 /// `CodeBeforeRed` for the first commit of the round that changes code with no `RED:` commit with test lines among its
 /// ancestors in the round, unless [`missing_tests`] already raised `NoTests` or a commit says why there is no test first.
-fn code_before_red(rules: &Checks, facts: &RoundFacts) -> Option<Issue> {
+fn code_before_red(rules: &Checks, facts: &RoundFacts, pushed: Option<&CommitId>) -> Option<Issue> {
     if missing_tests(rules, facts).is_some() || facts.commits.iter().any(says_no_test_first_in) {
         return None;
     }
     let by_id: HashMap<&CommitId, &CommitFacts> = facts.commits.iter().map(|commit| (&commit.id, commit)).collect();
+    let pushed_commits = pushed.map_or_else(HashSet::new, |head| reached_from(&by_id, head));
     facts
         .commits
         .iter()
         .find(|commit| {
-            changes_code(rules, commit) && !is_red(rules, commit) && !has_red_ancestor(rules, &by_id, commit)
+            changes_code(rules, commit)
+                && !is_red(rules, commit)
+                && !has_red_ancestor(rules, &by_id, commit)
+                && !(pushed_commits.contains(&commit.id) && has_red_descendant(rules, &by_id, facts, commit))
         })
         .map(|commit| Issue::CodeBeforeRed {
             commit: commit.id.clone(),
@@ -714,6 +719,36 @@ fn is_red(rules: &Checks, commit: &CommitFacts) -> bool {
             .files
             .iter()
             .any(|file| rules.test_paths.matches(&file.path) && file.puts_lines_in())
+}
+
+/// Whether a `RED:` commit of the round comes after `commit`: it has `commit` among its ancestors in the round.
+fn has_red_descendant(
+    rules: &Checks,
+    by_id: &HashMap<&CommitId, &CommitFacts>,
+    facts: &RoundFacts,
+    commit: &CommitFacts,
+) -> bool {
+    facts
+        .commits
+        .iter()
+        .filter(|red| is_red(rules, red))
+        .any(|red| reached_from(by_id, &red.id).contains(&commit.id))
+}
+
+/// `start` and every commit of the round it comes after, through all of its parents; a parent outside the round ends
+/// the walk.
+fn reached_from<'a>(by_id: &HashMap<&'a CommitId, &'a CommitFacts>, start: &'a CommitId) -> HashSet<&'a CommitId> {
+    let mut seen: HashSet<&CommitId> = HashSet::new();
+    let mut pending: Vec<&CommitId> = vec![start];
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(commit) = by_id.get(id) {
+            pending.extend(commit.parents.iter());
+        }
+    }
+    seen
 }
 
 /// Whether some commit before `commit` in the round, through all of its parents, is red. A parent outside the round
