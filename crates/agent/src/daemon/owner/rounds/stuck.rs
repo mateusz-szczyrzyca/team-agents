@@ -219,29 +219,32 @@ impl Owner {
             .roster()
             .into_iter()
             .filter(|(role, _)| *role == Role::Member)
-            .filter(|(_, member)| {
-                !self
-                    .task_plans
-                    .get(member.task())
-                    .is_some_and(|steps| !steps.is_empty() && steps.iter().all(|step| step.mark == StepState::Done))
-            })
             .map(|(_, member)| {
                 let name = member.agent().name();
-                let item = team
-                    .items()
-                    .iter()
-                    .filter(|progress| {
-                        team.round_of(progress.id())
-                            .is_none_or(|round| round.delivered_by().is_none())
-                    })
-                    .find(|progress| {
-                        matches!(
-                            progress.phase(),
-                            ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. }
-                                if assignee.as_str() == name
-                        ) && !reported_done(team, progress, member.runs())
-                    })
-                    .map(|progress| progress.id().to_string());
+                // A member that marked every step of its plan done has finished its work: it has no unfinished item,
+                // so it takes no step and its count of steps is cleared like that of any member whose sleep is over.
+                let plan_done = self
+                    .task_plans
+                    .get(member.task())
+                    .is_some_and(|steps| !steps.is_empty() && steps.iter().all(|step| step.mark == StepState::Done));
+                let item = if plan_done {
+                    None
+                } else {
+                    team.items()
+                        .iter()
+                        .filter(|progress| {
+                            team.round_of(progress.id())
+                                .is_none_or(|round| round.delivered_by().is_none())
+                        })
+                        .find(|progress| {
+                            matches!(
+                                progress.phase(),
+                                ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. }
+                                    if assignee.as_str() == name
+                            ) && !reported_done(team, progress, member.runs())
+                        })
+                        .map(|progress| progress.id().to_string())
+                };
                 let last = match member.runs().last().map(Run::state) {
                     Some(RunState::Ended { at, end }) => Some((*at, end.clone())),
                     Some(RunState::Running) | None => None,
