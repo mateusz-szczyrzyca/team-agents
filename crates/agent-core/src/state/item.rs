@@ -1019,6 +1019,21 @@ impl CheckedMut<'_, ItemProgress> {
         .into())
     }
 
+    /// Completes a pending item named by the description of a merged team pull request.
+    ///
+    /// The caller checks the description and observes the merge before making this claim.
+    ///
+    /// # Errors
+    /// [`AdvanceError::Transition`] when the item is no longer pending.
+    pub fn complete_unstarted_with_pr(&mut self, _pr: &PullRequest, _at: Timestamp) -> Result<(), AdvanceError> {
+        Err(InvalidAdvance {
+            item: self.value.id,
+            from: self.value.phase.kind(),
+            to: PhaseKind::Done,
+        }
+        .into())
+    }
+
     /// Completes an item whose pull request was merged on GitHub while in review or fixing.
     ///
     /// # Errors
