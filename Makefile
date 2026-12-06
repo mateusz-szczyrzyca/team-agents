@@ -14,6 +14,9 @@ GO_MODULES := agentbus tools/doccheck tools/errgen
 SHELL_SCRIPTS := tools/install-linters.sh tools/gate.sh tools/test-lock.sh examples/notify/*.sh
 # Linters are looked up in PATH and in ~/.local/bin, where `make tools` installs them.
 export PATH := $(HOME)/.local/bin:$(PATH)
+# The publication mode of the agent run that calls make (`AGENT_PUBLICATION=per-item` in a per-item team) must not reach
+# the tests: the guard in their fixtures would judge the fixtures' merges by it (#636). `agent gate` clears it too.
+unexport AGENT_PUBLICATION
 
 # Every target that runs tests holds the machine's test lock (tools/test-lock.sh): one test run at a time. A busy
 # lock refuses with "another tests are running now - please wait before you try again" (exit 75); GATE_WAIT=1 waits.
