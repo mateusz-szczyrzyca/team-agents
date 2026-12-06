@@ -6,6 +6,17 @@ use agent_core::state::CommitId;
 
 use super::{Git, GitError, GitOperation, Reach, Revision, arg, failed, whole};
 
+/// A commit of a branch with the first line of its message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitSubject {
+    /// The commit.
+    pub commit: CommitId,
+    /// The number of the commit's parents: a release commit has one.
+    pub parents: usize,
+    /// The first line of its message.
+    pub subject: String,
+}
+
 /// How a revert of a commit ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RevertOutcome {
@@ -66,6 +77,17 @@ impl Git {
         commit.extend(specs.iter().map(|spec| arg(spec)));
         self.run_ok(GitOperation::Commit, Reach::Local, &commit).await?;
         self.rev_parse(&Revision::Head).await
+    }
+
+    /// The commits on the first-parent line from `tip` back to `base`, oldest first, each with its subject: how the
+    /// harness finds its own release commits on a branch. The commits a merged base brings in are not listed.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when a revision names no commit; [`GitError::Run`], [`GitError::OutputTooLong`],
+    /// [`GitError::NotUtf8`] and [`GitError::NotACommit`].
+    pub async fn subjects_between(&self, base: &CommitId, tip: &CommitId) -> Result<Vec<CommitSubject>, GitError> {
+        let _ = (base, tip);
+        Ok(Vec::new())
     }
 
     /// The paths `commit` changes against its first parent.

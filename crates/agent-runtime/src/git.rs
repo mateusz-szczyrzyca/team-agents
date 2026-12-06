@@ -49,7 +49,7 @@ pub use range::{
     CheckedTip, CommitMessage, Foreign, ForeignCommit, ForeignMerge, OtherItem, OtherStage, RoundGitFacts,
     StagedAgainst,
 };
-pub use release::RevertOutcome;
+pub use release::{CommitSubject, RevertOutcome};
 pub use snapshot::{CheckpointSnapshot, Snapshot, SnapshotOrigin};
 
 /// How long a local git command may run before its group is killed.
