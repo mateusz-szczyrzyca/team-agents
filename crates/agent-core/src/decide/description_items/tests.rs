@@ -156,3 +156,15 @@ fn stops_at_next_heading_at_same_or_higher_level() {
     // The `### Subsection` is at level 3, deeper than What and why (level 2), so it's still inside.
     assert_eq!(found, ids(&["1.1", "2.1"]));
 }
+
+#[test]
+fn a_what_and_why_heading_below_level_two_does_not_open_the_section() {
+    let text = "## Out of scope\n### What and why\n- Item 2.1: Not delivered\n";
+    assert_eq!(items_named_in_description(text, &ids(&["2.1"])), Vec::<ItemId>::new());
+}
+
+#[test]
+fn a_what_and_why_heading_above_level_two_does_not_open_the_section() {
+    let text = "# What and why\n- Item 2.1: Not delivered\n";
+    assert_eq!(items_named_in_description(text, &ids(&["2.1"])), Vec::<ItemId>::new());
+}
