@@ -504,7 +504,9 @@ async fn run_command_checks(job: CheckJob) -> CheckBatch {
             std::collections::HashMap::with_capacity(job.commands.len());
         for (step, command) in &job.commands {
             if let Some(&idx) = seen.get(command.as_str()) {
-                groups[idx].1.push(step);
+                if let Some(group) = groups.get_mut(idx) {
+                    group.1.push(step);
+                }
             } else {
                 seen.insert(command.as_str(), groups.len());
                 groups.push((command.as_str(), vec![step]));
@@ -513,7 +515,10 @@ async fn run_command_checks(job: CheckJob) -> CheckBatch {
     }
 
     for (command, steps) in &groups {
-        let representative = steps.first().expect("a group has at least one step");
+        let Some(representative) = steps.first() else {
+            // A group always has at least one step: every command comes from a step.
+            continue;
+        };
         let context = CheckContext {
             worktree: &job.worktree,
             task_dir: &job.task_dir,
