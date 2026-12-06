@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.223.0 — 06.12.2026 — PR #TBD
+
+### Enhancements
+- [agent-core] Added release helpers to raise crate versions in manifests and the lockfile and to format and prepend release notes entries.
+
 ## agent 0.246.0 · agent-core 0.222.0 · agent-runtime 0.181.0 — 06.12.2026 — PR #620
 
 ### Bug fixes
