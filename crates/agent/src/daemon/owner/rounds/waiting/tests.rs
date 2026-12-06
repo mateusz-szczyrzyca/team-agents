@@ -1607,7 +1607,7 @@ fn per_item_idle_round(phase: ItemPhase, end: RunEnd) -> (State, TeamId, RoundId
     (state, team, round)
 }
 
-/// A per-item team whose item holder has a running harness gate: round_obligation is Gate.
+/// A per-item team whose item holder has a running harness gate: `round_obligation` is Gate.
 #[tokio::test]
 async fn a_gate_of_the_harness_for_the_item_holder_is_waited_for_in_a_per_item_team() {
     let (state, team, round) = per_item_idle_round(in_progress(), LEAD_DONE);
