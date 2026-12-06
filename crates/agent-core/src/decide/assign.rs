@@ -172,7 +172,11 @@ pub fn holds_unfinished_crew_task_in_other_team(
             return false;
         }
         // A team that is finished (no Working activities) does not count.
-        if !team.activities().iter().any(|a| matches!(a.outcome(), ActivityOutcome::Working)) {
+        if !team
+            .activities()
+            .iter()
+            .any(|a| matches!(a.outcome(), ActivityOutcome::Working))
+        {
             return false;
         }
         // Check crew members and reviewers for an unfinished task held by `name`.
@@ -182,12 +186,14 @@ pub fn holds_unfinished_crew_task_in_other_team(
             .map(|(_, member)| member)
             .chain(team.reviewers().iter())
             .filter(|member| member.agent().name() == name)
-            .any(|member| !matches!(
-                member.status(),
-                crate::status::TaskStatus::Done
-                    | crate::status::TaskStatus::Stopped
-                    | crate::status::TaskStatus::Failed
-            ))
+            .any(|member| {
+                !matches!(
+                    member.status(),
+                    crate::status::TaskStatus::Done
+                        | crate::status::TaskStatus::Stopped
+                        | crate::status::TaskStatus::Failed
+                )
+            })
     })
 }
 
@@ -602,8 +608,8 @@ Brief.
 
     // --- holds_unfinished_crew_task_in_other_team -----------------------------------------------
 
-    use crate::state::fixtures::{at, inv, member, normal, team, team_id, task};
-    use crate::state::{Participant, State, TaskListText, Team as StateTeam, Crew, MergeMode, TeamMembers};
+    use crate::state::fixtures::{at, inv, member, normal, task, team, team_id};
+    use crate::state::{Crew, MergeMode, Participant, State, TaskListText, Team as StateTeam, TeamMembers};
     use crate::status::TaskStatus;
 
     /// A team with the given coordinator and member, at team_id(1), with one working activity.
@@ -642,7 +648,11 @@ Brief.
         state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
         go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Waiting]);
 
-        assert!(holds_unfinished_crew_task_in_other_team(&state, "claude-2", &team_id(0)));
+        assert!(holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
     }
 
     #[test]
@@ -652,7 +662,11 @@ Brief.
         state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
         go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Questions]);
 
-        assert!(holds_unfinished_crew_task_in_other_team(&state, "claude-2", &team_id(0)));
+        assert!(holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
     }
 
     #[test]
@@ -662,7 +676,11 @@ Brief.
         state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
         go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Paused]);
 
-        assert!(holds_unfinished_crew_task_in_other_team(&state, "claude-2", &team_id(0)));
+        assert!(holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
     }
 
     #[test]
@@ -672,7 +690,11 @@ Brief.
         state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
         go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Done]);
 
-        assert!(!holds_unfinished_crew_task_in_other_team(&state, "claude-2", &team_id(0)));
+        assert!(!holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
     }
 
     #[test]
@@ -682,7 +704,11 @@ Brief.
         state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
         go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Stopped]);
 
-        assert!(!holds_unfinished_crew_task_in_other_team(&state, "claude-2", &team_id(0)));
+        assert!(!holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
     }
 
     #[test]
@@ -692,7 +718,11 @@ Brief.
         state.insert_team(team_with(inv("inv-b"), normal("claude-2"))).unwrap();
         go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Failed]);
 
-        assert!(!holds_unfinished_crew_task_in_other_team(&state, "claude-2", &team_id(0)));
+        assert!(!holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
     }
 
     #[test]
@@ -717,7 +747,11 @@ Brief.
         // The member (task 22) is Waiting but the team has no investigators → no Working activities → finished.
         go(&mut state, &task(22), &[TaskStatus::Running, TaskStatus::Waiting]);
 
-        assert!(!holds_unfinished_crew_task_in_other_team(&state, "codex-2", &team_id(0)));
+        assert!(!holds_unfinished_crew_task_in_other_team(
+            &state,
+            "codex-2",
+            &team_id(0)
+        ));
     }
 
     // --- Takeover scenarios (used by choose_for) --------------------------------------------------
@@ -730,7 +764,11 @@ Brief.
         go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Waiting]);
 
         // inv-b holds a Waiting crew task in unfinished team 1 → holds.
-        assert!(holds_unfinished_crew_task_in_other_team(&state, "claude-2", &team_id(0)));
+        assert!(holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
         // The coordinator (investigator inv-b, task 11) is also Waiting → holds.
         go(&mut state, &task(11), &[TaskStatus::Running, TaskStatus::Waiting]);
         assert!(holds_unfinished_crew_task_in_other_team(&state, "inv-b", &team_id(0)));
@@ -740,7 +778,9 @@ Brief.
     fn normal_agent_waiting_as_member_of_another_team_is_not_available_for_takeover() {
         let mut state = State::new();
         state.insert_team(team(0)).unwrap();
-        state.insert_team(team_with(inv("inv-b"), normal("gemini-4-neon-medium"))).unwrap();
+        state
+            .insert_team(team_with(inv("inv-b"), normal("gemini-4-neon-medium")))
+            .unwrap();
         go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Waiting]);
 
         // A normal agent holding a Waiting crew task in another unfinished team holds.
@@ -757,7 +797,11 @@ Brief.
         state.insert_team(team(0)).unwrap();
 
         // An agent not in any other team does not hold.
-        assert!(!holds_unfinished_crew_task_in_other_team(&state, "claude-5", &team_id(0)));
+        assert!(!holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-5",
+            &team_id(0)
+        ));
     }
 
     #[test]
@@ -768,6 +812,10 @@ Brief.
         go(&mut state, &task(12), &[TaskStatus::Running, TaskStatus::Done]);
 
         // A normal agent with a Done task elsewhere does not hold.
-        assert!(!holds_unfinished_crew_task_in_other_team(&state, "claude-2", &team_id(0)));
+        assert!(!holds_unfinished_crew_task_in_other_team(
+            &state,
+            "claude-2",
+            &team_id(0)
+        ));
     }
 }
