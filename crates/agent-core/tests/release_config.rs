@@ -30,6 +30,6 @@ fn release_config_refuses_unknown_keys_missing_fields_and_unsafe_paths() {
         RELEASE.replace("tags = [\"agent\", \"agent-core\"]\n", ""),
         RELEASE.replace("WhatsNew.md", "../WhatsNew.md"),
     ] {
-        assert!(toml::from_str::<RepoConfig>(&format!("{REPO}{table}")).is_err());
+        toml::from_str::<RepoConfig>(&format!("{REPO}{table}")).unwrap_err();
     }
 }
