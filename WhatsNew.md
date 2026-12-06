@@ -11,8 +11,9 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ## agent 0.250.0 · agent-core 0.227.0 — 06.12.2026 — PR #629
 
-### Bug fixes
-- [agent] [agent-core] Code that was pushed before its failing test is no longer sent back to the team when a `RED:` commit with the test comes after it: a pushed branch is not rewritten, so that is the way out.
+### New features
+- [agent] [agent-core] A round whose code was committed before its failing test goes back to the team before review.
+- [agent] [agent-core] Code that was pushed before its failing test is not sent back when a `RED:` commit with the test comes after it: a pushed branch is not rewritten, so that is the way out.
 
 ## agent 0.249.0 · agent-core 0.226.0 — 06.12.2026 — PR #628
 
