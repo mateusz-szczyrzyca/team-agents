@@ -29,6 +29,8 @@ pub enum ChecksPrompt {
     IssueRedEdited,
     /// The reason: production code changed and no test line was added.
     IssueNoTests,
+    /// The reason: a commit changed production code before any `RED:` commit with tests in its history.
+    IssueCodeBeforeRed,
     /// The reason: code of a versioned directory changed and its version was not raised by one minor.
     IssueVersionNotRaised,
     /// The reason: the version of a directory was raised and nothing but tests changed in it.
@@ -61,6 +63,8 @@ pub enum ChecksPrompt {
     QuestionTitlePath,
     /// The title of the question about the lack of tests.
     QuestionTitleNoTests,
+    /// The title of the question about production code committed before its `RED:` tests.
+    QuestionTitleCodeBeforeRed,
     /// The title of a question about several paths of one kind.
     QuestionTitleGroup,
     /// The title of the question about the commits that changed frozen tests.
@@ -106,6 +110,7 @@ impl ChecksPrompt {
         Self::IssueProtected,
         Self::IssueRedEdited,
         Self::IssueNoTests,
+        Self::IssueCodeBeforeRed,
         Self::IssueVersionNotRaised,
         Self::IssueVersionRaisedWithoutChange,
         Self::IssueReleaseFragmentMissing,
@@ -122,6 +127,7 @@ impl ChecksPrompt {
         Self::QuestionsTitle,
         Self::QuestionTitlePath,
         Self::QuestionTitleNoTests,
+        Self::QuestionTitleCodeBeforeRed,
         Self::QuestionTitleGroup,
         Self::QuestionTitleCommits,
         Self::QuestionCommit,
@@ -163,6 +169,7 @@ impl ChecksPrompt {
                 &["path", "red", "edit"],
             ),
             Self::IssueNoTests => ("harness/checks/issue-no-tests.md", Audience::Model, &[]),
+            Self::IssueCodeBeforeRed => ("harness/checks/issue-code-before-red.md", Audience::Model, &["commit"]),
             Self::IssueVersionNotRaised => (
                 "harness/checks/issue-version-not-raised.md",
                 Audience::Model,
@@ -223,6 +230,7 @@ impl ChecksPrompt {
             Self::QuestionsTitle
             | Self::QuestionTitlePath
             | Self::QuestionTitleNoTests
+            | Self::QuestionTitleCodeBeforeRed
             | Self::QuestionInvalidVerdict
             | Self::QuestionTitleGroup
             | Self::QuestionTitleCommits
@@ -253,6 +261,9 @@ impl ChecksPrompt {
             }
             Self::QuestionTitleNoTests => {
                 PromptSpec::new("harness/checks/question-title-no-tests.md", Audience::Human, &[])
+            }
+            Self::QuestionTitleCodeBeforeRed => {
+                PromptSpec::new("harness/checks/question-title-code-before-red.md", Audience::Human, &[])
             }
             Self::QuestionInvalidVerdict => {
                 PromptSpec::new("harness/checks/question-invalid-verdict.md", Audience::Human, &[])
@@ -315,6 +326,7 @@ impl ChecksPrompt {
             | Self::IssueProtected
             | Self::IssueRedEdited
             | Self::IssueNoTests
+            | Self::IssueCodeBeforeRed
             | Self::IssueVersionNotRaised
             | Self::IssueVersionRaisedWithoutChange
             | Self::IssueReleaseFragmentMissing

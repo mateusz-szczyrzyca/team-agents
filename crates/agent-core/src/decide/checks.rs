@@ -668,14 +668,16 @@ fn missing_tests(rules: &Checks, facts: &RoundFacts) -> Option<Issue> {
 /// `CodeBeforeRed` for the first commit of the round that changes code with no `RED:` commit with test lines among its
 /// ancestors in the round, unless [`missing_tests`] already raised `NoTests` or a commit says why there is no test first.
 fn code_before_red(rules: &Checks, facts: &RoundFacts) -> Option<Issue> {
-    if missing_tests(rules, facts).is_some() || facts.commits.iter().any(|commit| says_no_test_first_in(commit)) {
+    if missing_tests(rules, facts).is_some() || facts.commits.iter().any(says_no_test_first_in) {
         return None;
     }
     let by_id: HashMap<&CommitId, &CommitFacts> = facts.commits.iter().map(|commit| (&commit.id, commit)).collect();
     facts
         .commits
         .iter()
-        .find(|commit| changes_code(rules, commit) && !is_red(rules, commit) && !has_red_ancestor(rules, &by_id, commit))
+        .find(|commit| {
+            changes_code(rules, commit) && !is_red(rules, commit) && !has_red_ancestor(rules, &by_id, commit)
+        })
         .map(|commit| Issue::CodeBeforeRed {
             commit: commit.id.clone(),
         })

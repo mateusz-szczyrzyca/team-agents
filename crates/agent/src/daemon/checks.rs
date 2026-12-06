@@ -60,6 +60,14 @@ fn short(id: &CommitId) -> String {
     id.as_str().chars().take(SHORT_ID_LEN).collect()
 }
 
+/// The variables of the text that names the commit which changed code before its `RED:` commit.
+///
+/// # Errors
+/// [`ChecksTextError`] when a variable cannot be set.
+fn commit_variables(commit: &CommitId) -> Result<Variables, ChecksTextError> {
+    Ok(Variables::new().with("commit", short(commit))?)
+}
+
 /// The reason of `issue`, as the team and the human are told it.
 ///
 /// # Errors
@@ -104,6 +112,7 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
                 .with("edit", short(edit))?,
         ),
         Issue::NoTests => (ChecksPrompt::IssueNoTests, Variables::new()),
+        Issue::CodeBeforeRed { commit } => (ChecksPrompt::IssueCodeBeforeRed, commit_variables(commit)?),
         Issue::ReleaseFragmentMissing { fragment, whatsnew } => (
             ChecksPrompt::IssueReleaseFragmentMissing,
             Variables::new()
@@ -188,6 +197,10 @@ pub(super) fn named(texts: &ChecksPrompts, subject: &Subject) -> Result<String, 
         Subject::Path(path) => format!("`{path}`"),
         Subject::NoTests => texts
             .render(ChecksPrompt::QuestionTitleNoTests, &Variables::new())?
+            .trim()
+            .to_owned(),
+        Subject::CodeBeforeRed => texts
+            .render(ChecksPrompt::QuestionTitleCodeBeforeRed, &Variables::new())?
             .trim()
             .to_owned(),
         Subject::Commit { commit, path } => format!("commit {} in `{path}`", short(commit)),
@@ -326,6 +339,7 @@ pub(super) fn questions_with_commits(
                 Subject::NoTests | Subject::Commit { .. } => {
                     texts.render(ChecksPrompt::QuestionTitleNoTests, &Variables::new())?
                 }
+                Subject::CodeBeforeRed => texts.render(ChecksPrompt::QuestionTitleCodeBeforeRed, &Variables::new())?,
             }
         };
         let body = texts.render(
