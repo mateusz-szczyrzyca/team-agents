@@ -1760,7 +1760,7 @@ repository's candidates are ordered by lower PR number alone. The remaining PRs 
 Teams with `publication = "integration"` keep their existing merge behavior and do not enter this queue.
 The daemon logs its selection as `merge_queue_next`, with `repo`, `pr`, and the number of other PRs `waiting`, when the selection of a repository changes (not at every look). A PR that waits for the human or for a conflict pass is skipped, so it does not hold the queue.
 
-Before the merge, the daemon brings an approved per-item PR up to the current base itself, without a model: when the base moved, it merges the base into the item's branch (`Merge <base> into <branch> before merging #<pr>`), pushes the merge commit, and starts the harness's own gate on that head (`merge_base_updated` records the old and the new head). While the holder's task runs, or its worktree has a change to a tracked file, nothing is merged: the daemon waits and logs the reason once. The approval stays valid across this clean merge only: a commit the holder adds after the approval, or a merge of the base that carries a change of its own (a conflict resolution, an edited file), sends the item back to review. A merge conflict is aborted, leaves the branch as it was and goes to the conflict flow with the holder, whose worktree has the branch out, in place of the lead. GitHub is asked to merge exactly the head the gate passed on; a refusal because the head moved is not retried blindly, the next look reads the branch and the gate again.
+Before the merge, the daemon brings an approved per-item PR up to the current base itself, without a model: when the base moved, it merges the base into the item's branch (`Merge <base> into <branch> before merging #<pr>`), pushes the merge commit, and starts the harness's own gate on that head (`merge_base_updated` records the old and the new head). While the holder's task runs, or its worktree has a change to a tracked file, nothing is merged: the daemon waits and logs the reason once. Without a release table, the approval stays valid across this clean merge only: a commit the holder adds after the approval, or a merge of the base that carries a change of its own (a conflict resolution, an edited file), sends the item back to review. A merge conflict is aborted, leaves the branch as it was and goes to the conflict flow with the holder, whose worktree has the branch out, in place of the lead. GitHub is asked to merge exactly the head the gate passed on; a refusal because the head moved is not retried blindly, the next look reads the branch and the gate again.
 
 When an approved per-item PR fails its gate after the harness merges the base, its holder receives a fix pass before the fix is reviewed again. The saved state records the failed gate separately from the real review approvals. These passes use the gate send-back allowance and do not consume the review-fix allowance. Older state files remain readable and begin with no recorded base-gate fixes.
 
@@ -1779,14 +1779,20 @@ pull request on the same repository is checked and merged as before.
 - **Checks in the PR round.** Before review, the harness checks that the fragment is present and valid whenever
   versioned crates change, that the tags used in the fragment match the crates changed by the PR, and that the PR does
   not modify the version lines of `Cargo.toml` / `Cargo.lock` or the configured `whatsnew` file.
-- **Release at merge time (a later part; the daemon does not do this yet).** Right before the merge gate, the harness raises the versions of the changed crates by
+- **Release at merge time.** Right before the merge gate, the harness raises the versions of the changed crates by
   `0.1.0` from the base branch's current versions, updates `Cargo.lock`, writes the `WhatsNew` entry with the real pull
-  request number, removes the fragment file, and commits `Release <crates and versions> for #<pr>`.
-- **Base updates and conflicts (a later part; not done yet).** If the base branch moves after that release commit, the harness reverts its release
+  request number, removes the fragment file, and commits `Release <crates and versions> for #<pr>` with the holder's identity, without running a commit hook.
+  It pushes that commit before starting the merge gate; GitHub merges exactly the head that passed the gate.
+  The daemon records this as `release_commit_made`.
+- **Base updates and conflicts.** If the base branch moves after that release commit, the harness reverts its release
   commit in a commit of its own (`Revert the release for #<pr>`), merges the new base, and creates a fresh release
   commit against it. Merge conflicts that touch only release-owned files (version lines in `Cargo.toml` / `Cargo.lock`,
   or `WhatsNew`) are resolved automatically by taking the base's side; any other conflict goes to the holder with the
-  conflict prompt without the manual versions and `WhatsNew` step.
+  conflict prompt without the manual versions and `WhatsNew` step. The daemon records an automatic resolution as
+  `release_conflict_resolved`. The approval survives the harness's release and revert commits (recognised by their
+  subject, author and owned paths), and base merges containing exactly these permitted conflict resolutions.
+  Other changes after approval still require review. The log history migrates automatically to schema version 56
+  and preserves existing entries; the release setting adds no persisted task-state fields.
 
 A lead whose gate keeps failing is sent back at most three times before the human is told and the lead is held.
 The count survives a restart of the daemon. The hold also survives a restart.
