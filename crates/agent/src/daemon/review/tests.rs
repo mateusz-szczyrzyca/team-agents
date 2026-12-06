@@ -298,14 +298,14 @@ gate = ["true"]
     }
 
     #[test]
-    fn an_investigator_that_leads_another_team_is_free_when_its_run_sleeps() {
+    fn an_investigator_that_leads_another_team_is_not_free_when_its_run_sleeps() {
         let mut state = state();
         state.insert_team(led_by("inv-b", 1)).unwrap();
         go(&mut state, 11, &[TaskStatus::Running, TaskStatus::Waiting]);
 
         let free = free_reviewers(&state, &config(), &team_id(0));
 
-        assert_eq!(names(&free), ["inv-b", "inv-c", "inv-d"]);
+        assert_eq!(names(&free), ["inv-c", "inv-d"]);
     }
 
     #[test]
@@ -355,7 +355,7 @@ gate = ["true"]
     }
 
     #[test]
-    fn an_investigator_that_waits_after_a_review_in_another_team_is_free_and_new_here() {
+    fn an_investigator_that_waits_after_a_review_in_another_team_is_not_free_here() {
         let mut state = state();
         state.insert_team(led_by("inv-b", 1)).unwrap();
         go(&mut state, 11, &[TaskStatus::Running, TaskStatus::Done]);
@@ -364,7 +364,7 @@ gate = ["true"]
 
         let free = free_reviewers(&state, &config(), &team_id(0));
 
-        assert!(free.contains(&Reviewer {
+        assert!(!free.contains(&Reviewer {
             name: name("inv-c"),
             slot: Slot::New
         }));
