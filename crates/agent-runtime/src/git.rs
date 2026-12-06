@@ -39,6 +39,7 @@ pub use delivery::{DeliveryGitError, DeliveryRead};
 #[cfg(test)]
 mod deadline_tests;
 mod range;
+mod release;
 mod size;
 mod snapshot;
 
@@ -48,6 +49,7 @@ pub use range::{
     CheckedTip, CommitMessage, Foreign, ForeignCommit, ForeignMerge, OtherItem, OtherStage, RoundGitFacts,
     StagedAgainst,
 };
+pub use release::{CommitSubject, RevertOutcome};
 pub use snapshot::{CheckpointSnapshot, Snapshot, SnapshotOrigin};
 
 /// How long a local git command may run before its group is killed.
@@ -314,6 +316,12 @@ pub enum GitOperation {
     /// `git commit`, of a change the harness makes itself.
     #[strum(serialize = "commit")]
     Commit,
+    /// `git revert --no-commit`, to undo a commit of the harness in the tree.
+    #[strum(serialize = "revert")]
+    Revert,
+    /// `git revert --abort`, to leave a revert that conflicted.
+    #[strum(serialize = "revert abort")]
+    RevertAbort,
     /// `git symbolic-ref --quiet --short HEAD`, to see which branch a worktree has out.
     #[strum(serialize = "current branch")]
     CurrentBranch,
@@ -491,6 +499,9 @@ pub enum GitError {
     /// The message of a merge is empty.
     #[error("the message of a merge must not be empty")]
     EmptyMessage,
+    /// A commit of chosen paths was asked for with no path: it would have staged the whole checkout.
+    #[error("a commit of chosen paths needs at least one path")]
+    NoPaths,
     /// A merge is already under way: it must be finished or aborted first.
     #[error("a merge is already in progress; resolve its conflicts or abort it first")]
     MergeInProgress,

@@ -104,6 +104,34 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
                 .with("edit", short(edit))?,
         ),
         Issue::NoTests => (ChecksPrompt::IssueNoTests, Variables::new()),
+        Issue::ReleaseFragmentMissing { fragment, whatsnew } => (
+            ChecksPrompt::IssueReleaseFragmentMissing,
+            Variables::new()
+                .with("fragment", fragment.as_str())?
+                .with("whatsnew", whatsnew.as_str())?,
+        ),
+        Issue::ReleaseFragmentInvalid { fragment, line, reason } => (
+            ChecksPrompt::IssueReleaseFragmentInvalid,
+            Variables::new()
+                .with("fragment", fragment.as_str())?
+                .with("line", line.to_string())?
+                .with("reason", reason.to_string())?,
+        ),
+        Issue::ReleaseFragmentTags {
+            fragment,
+            missing,
+            extra,
+        } => (
+            ChecksPrompt::IssueReleaseFragmentTags,
+            Variables::new()
+                .with("fragment", fragment.as_str())?
+                .with("missing", tag_list(missing))?
+                .with("extra", tag_list(extra))?,
+        ),
+        Issue::ReleaseFileTouched { path } => (
+            ChecksPrompt::IssueReleaseFileTouched,
+            Variables::new().with("path", path.as_str())?,
+        ),
         Issue::VersionNotRaised { dir, base, head } => (
             ChecksPrompt::IssueVersionNotRaised,
             Variables::new()
@@ -134,6 +162,15 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
         ),
     };
     Ok(texts.render(prompt, &values)?.trim().to_owned())
+}
+
+/// The tags of one side of a difference, joined for a text; `none` when the side has no tag.
+fn tag_list(tags: &[String]) -> String {
+    if tags.is_empty() {
+        "none".to_owned()
+    } else {
+        tags.join(", ")
+    }
 }
 
 /// The reasons of `issues`, one on each line, each after a dash.
@@ -689,3 +726,6 @@ pub(super) fn answered(texts: &ChecksPrompts) -> Result<String, ChecksTextError>
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod release_tests;

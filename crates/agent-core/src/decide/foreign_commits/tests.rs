@@ -120,3 +120,81 @@ fn a_plain_commit_is_foreign_whatever_the_clean_check_says() {
         AfterReview::Foreign { commit: commit('2') }
     );
 }
+
+#[test]
+fn a_release_commit_on_the_reviewed_head_is_accepted() {
+    let commits = [with_parents('2', &['1'])];
+
+    assert_eq!(
+        after_review_released(&commit('1'), &commits, base_contains, |_| true, |_| true),
+        AfterReview::OnlyBaseMerges
+    );
+}
+
+#[test]
+fn a_plain_commit_is_foreign_when_it_is_not_a_release_commit() {
+    let commits = [with_parents('2', &['1'])];
+
+    assert_eq!(
+        after_review_released(&commit('1'), &commits, base_contains, |_| true, |_| false),
+        AfterReview::Foreign { commit: commit('2') }
+    );
+}
+
+#[test]
+fn release_and_base_merges_may_follow_each_other() {
+    let commits = [
+        with_parents('2', &['1']),
+        with_parents('3', &['2']),
+        with_parents('4', &['3', '5']),
+        with_parents('5', &['4']),
+    ];
+    let releases = [commit('2'), commit('3'), commit('5')];
+
+    assert_eq!(
+        after_review_released(
+            &commit('1'),
+            &commits,
+            base_contains,
+            |_| true,
+            |release| releases.contains(&release.commit)
+        ),
+        AfterReview::OnlyBaseMerges
+    );
+}
+
+#[test]
+fn a_release_commit_that_does_not_sit_on_the_commit_before_it_is_foreign() {
+    let commits = [with_parents('2', &['9'])];
+
+    assert_eq!(
+        after_review_released(&commit('1'), &commits, base_contains, |_| true, |_| true),
+        AfterReview::Foreign { commit: commit('2') }
+    );
+}
+
+#[test]
+fn a_release_merge_commit_with_two_parents_is_not_a_release_commit() {
+    let commits = [with_parents('2', &['1', '7'])];
+
+    assert_eq!(
+        after_review_released(&commit('1'), &commits, base_contains, |_| true, |_| true),
+        AfterReview::Foreign { commit: commit('2') }
+    );
+}
+
+#[test]
+fn an_unclean_base_merge_is_foreign_even_among_release_commits() {
+    let commits = [with_parents('2', &['1']), with_parents('3', &['2', '5'])];
+
+    assert_eq!(
+        after_review_released(
+            &commit('1'),
+            &commits,
+            base_contains,
+            |_| false,
+            |release| release.commit == commit('2')
+        ),
+        AfterReview::Foreign { commit: commit('3') }
+    );
+}

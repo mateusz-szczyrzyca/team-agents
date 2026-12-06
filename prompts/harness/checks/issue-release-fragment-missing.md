@@ -1,0 +1,1 @@
+Write your WhatsNew lines into `{{fragment}}` (headings `### New features`, `### Bug fixes`, `### Enhancements`, `### Configuration`; each line starts with the tags of the crates you changed). The harness raises the versions and writes `{{whatsnew}}` when it merges.

@@ -43,6 +43,14 @@ pub enum MergeStep {
     Conflict,
     /// The gate failed on the head: send the holder back to fix the branch.
     GateFailed,
+    /// The branch holds the base and carries the release fragment: the harness writes the release commit, and the gate
+    /// runs on that commit. [`before_merge`] never returns it; [`before_merge_release`](super::release_merge::before_merge_release)
+    /// does, for a repository with a release table.
+    Release,
+    /// The branch carries a release commit and the base moved after it: the harness undoes the release in a commit of
+    /// its own before it merges the base. Only [`before_merge_release`](super::release_merge::before_merge_release)
+    /// returns it.
+    RevertRelease,
 }
 
 /// The next step for an approved per-item pull request, decided in this order.

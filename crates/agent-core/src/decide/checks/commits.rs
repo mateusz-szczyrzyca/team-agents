@@ -60,7 +60,11 @@ pub fn split(issues: Vec<Issue>) -> Findings {
             | Issue::NoTests
             | Issue::Marker { .. }
             | Issue::VersionNotRaised { .. }
-            | Issue::VersionRaisedWithoutChange { .. }) => found.rest.push(other),
+            | Issue::VersionRaisedWithoutChange { .. }
+            | Issue::ReleaseFragmentMissing { .. }
+            | Issue::ReleaseFragmentInvalid { .. }
+            | Issue::ReleaseFragmentTags { .. }
+            | Issue::ReleaseFileTouched { .. }) => found.rest.push(other),
         }
     }
     found

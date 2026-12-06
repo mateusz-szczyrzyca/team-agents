@@ -51,13 +51,31 @@ pub fn after_review_clean(
     base_contains: impl Fn(&CommitId) -> bool,
     is_clean: impl Fn(&BranchCommit) -> bool,
 ) -> AfterReview {
+    after_review_released(reviewed, commits, base_contains, is_clean, |_| false)
+}
+
+/// Like [`after_review_clean`], and a commit with one parent, the commit before it, is also accepted when `is_release`
+/// says it is a commit the harness made for the release (its release commit or the revert of it): the holder did not
+/// make it and the reviewers need not see it.
+#[must_use]
+pub fn after_review_released(
+    reviewed: &CommitId,
+    commits: &[BranchCommit],
+    base_contains: impl Fn(&CommitId) -> bool,
+    is_clean: impl Fn(&BranchCommit) -> bool,
+    is_release: impl Fn(&BranchCommit) -> bool,
+) -> AfterReview {
     let mut earlier = reviewed;
     for branch_commit in commits {
         let is_base_merge = matches!(
             branch_commit.parents.as_slice(),
             [first, second] if first == earlier && base_contains(second)
         ) && is_clean(branch_commit);
-        if !is_base_merge {
+        let is_release_commit = matches!(
+            branch_commit.parents.as_slice(),
+            [first] if first == earlier
+        ) && is_release(branch_commit);
+        if !is_base_merge && !is_release_commit {
             return AfterReview::Foreign {
                 commit: branch_commit.commit.clone(),
             };

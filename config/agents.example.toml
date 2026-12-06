@@ -431,3 +431,13 @@ test_paths = ["**/tests/", "**/tests.rs", "*_tests.rs", "*_test.go", "*.bats"]
 code_paths = ["bin/", "agentbus/", "live/", "crates/", "tools/"]
 commit_guard = true
 protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile", "tools/gate.sh", "tools/test-lock.sh", "Cargo.toml", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml"]
+
+# Optional release table for `publication = "per-item"` teams (off when absent; integration teams are checked as today).
+# When present, all three keys are required and unknown keys are refused:
+#   whatsnew   relative path to the release notes file
+#   fragment   relative path to the per-PR release notes fragment written by the PR branch
+#   tags       known tags in the order they appear in release notes headings and lines
+# [repos.team-agents.release]
+# whatsnew = "WhatsNew.md"
+# fragment = "changes/next.md"
+# tags = ["agent", "agent-core", "agent-runtime", "agent-web", "agentbus"]
