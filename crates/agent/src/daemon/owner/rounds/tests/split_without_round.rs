@@ -55,7 +55,7 @@ async fn a_split_of_a_pending_item_is_refused_and_told_and_the_daemon_goes_on() 
 
     let team = state.team(&id).unwrap();
     assert!(team.split_proposal(second()).is_none(), "nothing is saved");
-    assert!(team.splits().is_empty());
+    assert_eq!(team.splits().len(), 0);
     assert!(matches!(team.item(second()).unwrap().phase(), ItemPhase::Pending));
     let messages = std::fs::read_to_string(rig.home.root().join("bus/messages.jsonl")).unwrap();
     assert!(messages.contains("Item 1.2 has no open round"), "{messages}");
@@ -78,8 +78,7 @@ async fn a_saved_proposal_that_cannot_be_activated_is_dropped_at_the_start() {
     rig.stop().await.unwrap();
 
     let mut state = rig.state();
-    let keeping =
-        agent_core::state::split::keeping::ProposalKeeping::new(second_item_proposal().to_string()).unwrap();
+    let keeping = agent_core::state::split::keeping::ProposalKeeping::new(second_item_proposal().to_string()).unwrap();
     state
         .team_mut(&id)
         .unwrap()
@@ -97,5 +96,5 @@ async fn a_saved_proposal_that_cannot_be_activated_is_dropped_at_the_start() {
         .await;
     rig.stop().await.unwrap();
 
-    assert!(state.team(&id).unwrap().splits().is_empty());
+    assert_eq!(state.team(&id).unwrap().splits().len(), 0);
 }
