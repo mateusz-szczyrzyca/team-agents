@@ -429,12 +429,12 @@ impl Issue {
             Self::TestChanged { path, .. }
             | Self::ProtectedChanged { path, .. }
             | Self::RedTestEdited { path, .. }
-            | Self::Marker { path, .. } => Subject::Path(path.clone()),
+            | Self::Marker { path, .. }
+            | Self::ReleaseFileTouched { path } => Subject::Path(path.clone()),
             Self::VersionNotRaised { dir, .. } | Self::VersionRaisedWithoutChange { dir } => Subject::Path(dir.clone()),
             Self::ReleaseFragmentMissing { fragment, .. }
             | Self::ReleaseFragmentInvalid { fragment, .. }
             | Self::ReleaseFragmentTags { fragment, .. } => Subject::Path(fragment.clone()),
-            Self::ReleaseFileTouched { path } => Subject::Path(path.clone()),
             Self::NoTests => Subject::NoTests,
         }
     }
