@@ -9,11 +9,24 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.250.0 · agent-core 0.227.0 — 06.12.2026 — PR #629
+## agent 0.251.0 · agent-core 0.228.0 — 06.12.2026 — PR #TBD
 
 ### New features
 - [agent] [agent-core] A round whose code was committed before its failing test goes back to the team before review.
 - [agent] [agent-core] Code that was pushed before its failing test is not sent back when a `RED:` commit with the test comes after it: a pushed branch is not rewritten, so that is the way out.
+
+## agent 0.250.0 · agent-core 0.227.0 · agent-runtime 0.183.0 — 06.12.2026 — PR #629
+
+### New features
+- [agent] [agent-core] [agent-runtime] Before merging an approved per-item PR, the daemon writes and pushes its release commit from the current base versions, then gates and merges that exact commit. If the base advances, it restores the fragment and writes a fresh release after merging the base.
+
+### Enhancements
+- [agent] [agent-core] [agent-runtime] The daemon resolves base-merge conflicts confined to release notes or owned version lines automatically. Other conflicts go to the holder with instructions to leave versions and release notes to the harness.
+- [agent] [agent-runtime] A release that fails midway puts the files it wrote back and asks the human, instead of leaving a dirty worktree that the daemon waits on forever; a branch with a fragment but no changed crate is refused the same way.
+- [agent-runtime] Existing history databases retain their log entries when upgraded to record release commits and automatic release conflict resolutions.
+
+### Configuration
+- [agent] changed: `[repos.NAME.release]` (default: absent, disabled) — enabling the table now makes the daemon write releases before the merge gate for per-item teams; `whatsnew`, `fragment` and `tags` keep their existing meanings and have no defaults.
 
 ## agent 0.249.0 · agent-core 0.226.0 — 06.12.2026 — PR #628
 

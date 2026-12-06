@@ -285,6 +285,12 @@ pub enum LogEvent {
     MergeBaseUpdated,
     /// The gate of the harness did not pass on an approved per-item PR's head after its base merge.
     MergeBaseGateFailed,
+    /// The daemon wrote the release commit of an approved per-item PR in a repository with a release table: it raised the
+    /// versions, updated `Cargo.lock`, wrote the `WhatsNew` entry and removed the fragment, and pushed the commit.
+    ReleaseCommitMade,
+    /// The daemon resolved a conflict of a base merge that was only in files it owns (version lines, the `WhatsNew` file) by
+    /// taking the base's side.
+    ReleaseConflictResolved,
     /// An investigation with an unsupported kind is failed without starting a task.
     InvestigationKindUnknown,
     /// An unfinished investigation is queued for a different investigator.
@@ -344,6 +350,10 @@ impl LogEvent {
 
     /// The severity level of this event.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the exhaustive event-to-level catalog stays together"
+    )]
     pub const fn level(self) -> LogLevel {
         match self {
             Self::StateSaveFailed
@@ -437,6 +447,8 @@ impl LogEvent {
             | Self::MergeConflictInvestigated
             | Self::MergeQueueNext
             | Self::MergeBaseUpdated
+            | Self::ReleaseCommitMade
+            | Self::ReleaseConflictResolved
             | Self::InvestigationAnswered
             | Self::InvestigationRequeued
             | Self::InvestigationFailed

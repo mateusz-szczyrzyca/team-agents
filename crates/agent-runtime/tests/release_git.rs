@@ -47,6 +47,18 @@ mod release_git {
         .without_ambient_config()
     }
 
+    /// A handle whose commits are signed with a key that does not exist, so that every commit it makes fails.
+    fn signing_handle(dir: &Path) -> Git {
+        Git::new(
+            AbsolutePath::from_str(dir.to_str().expect("a UTF-8 path")).expect("an absolute path"),
+            CommitIdentity::new(
+                "Harness".to_owned(),
+                "harness@example.com".to_owned(),
+                Some(AbsolutePath::from_str("/nonexistent/signing-key").expect("an absolute path")),
+            ),
+        )
+    }
+
     /// A repository on `main` with `WhatsNew.md` and `Cargo.lock` committed.
     fn repository() -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().expect("a temporary directory");
@@ -205,6 +217,53 @@ mod release_git {
 
         assert_eq!(outcome, RevertOutcome::Conflicted);
         assert_eq!(raw(&repo, &["rev-parse", "HEAD"]), later.to_string());
+        assert_eq!(raw(&repo, &["status", "--porcelain"]), "");
+    }
+
+    // Rule: files written for a commit that failed are put back as HEAD has them, in the index and in the tree.
+    #[tokio::test]
+    async fn a_commit_that_fails_leaves_its_paths_restorable() {
+        let (_tmp, repo) = repository();
+        std::fs::write(repo.join("WhatsNew.md"), "released\n").expect("a file");
+        std::fs::remove_file(repo.join("changes/next.md")).expect("the fragment goes");
+        let git = signing_handle(&repo);
+        let paths = [path("WhatsNew.md"), path("changes/next.md")];
+
+        let refused = git.commit_paths(&paths, "Release agent 0.2.0 for #7").await;
+        assert!(matches!(refused, Err(GitError::Failed { .. })), "{refused:?}");
+        git.restore_paths(&paths).await.expect("the paths are restored");
+
+        assert_eq!(raw(&repo, &["status", "--porcelain"]), "");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("changes/next.md")).expect("the fragment is back"),
+            "### Bug fixes\n- [agent] Fixed.\n"
+        );
+    }
+
+    // Rule: nothing to restore is a mistake of the caller, as for a commit of no path.
+    #[tokio::test]
+    async fn restoring_no_path_is_refused() {
+        let (_tmp, repo) = repository();
+        let refused = handle(&repo).restore_paths(&[]).await;
+        assert!(matches!(refused, Err(GitError::NoPaths)), "{refused:?}");
+    }
+
+    // Rule: a revert whose commit fails leaves the tree as it was, not half reverted.
+    #[tokio::test]
+    async fn a_revert_whose_commit_fails_leaves_the_tree_as_it_was() {
+        let (_tmp, repo) = repository();
+        std::fs::write(repo.join("WhatsNew.md"), "released\n").expect("a file");
+        let git = handle(&repo);
+        let release = git
+            .commit_paths(&[path("WhatsNew.md")], "Release agent 0.2.0 for #7")
+            .await
+            .expect("the commit is made");
+        let git = signing_handle(&repo);
+
+        let refused = git.revert_commit(&release, "Revert the release of #7").await;
+
+        assert!(matches!(refused, Err(GitError::Failed { .. })), "{refused:?}");
+        assert_eq!(raw(&repo, &["rev-parse", "HEAD"]), release.to_string());
         assert_eq!(raw(&repo, &["status", "--porcelain"]), "");
     }
 
