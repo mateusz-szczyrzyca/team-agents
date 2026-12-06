@@ -403,13 +403,19 @@ pub(in crate::daemon::owner) async fn record_checkpoint_failed(observed: &mut BT
             .any(|taken| taken.cause == CheckpointCause::RunEnded && taken.snapshot.is_none())
     })
     .await;
-    let failed: Vec<_> = Reader::open(&rig.home.history_file())
-        .unwrap()
-        .daemon_logs()
-        .unwrap()
-        .into_iter()
-        .filter(|entry| entry.event() == LogEvent::CheckpointFailed)
-        .collect();
+    let failed_logs = || -> Vec<_> {
+        Reader::open(&rig.home.history_file())
+            .unwrap()
+            .daemon_logs()
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.event() == LogEvent::CheckpointFailed)
+            .collect()
+    };
+    // The record of the checkpoint and the log row of its failure are written one after the other.
+    rig.wait_for("the log row of the failed checkpoint", || !failed_logs().is_empty())
+        .await;
+    let failed = failed_logs();
     assert_ne!(failed.len(), 0);
     assert_eq!(failed[0].level(), LogEvent::CheckpointFailed.level());
     let ended = checkpoints(&rig, &team)
