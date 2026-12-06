@@ -3856,6 +3856,145 @@ async fn a_failure_without_the_lock_message_runs_once_and_logs_no_refusal() {
     assert_eq!(checked.records[0].state, JudgementState::Mismatch);
 }
 
+// ---- deduplication: same command runs once ----
+
+/// Builds a [`CheckJob`] whose commands are the `Check:` lines of the plan `text`, in order.
+fn multi_check_job(
+    worktree: &std::path::Path,
+    task_dir: &std::path::Path,
+    text: &str,
+    lock_retry: Duration,
+) -> CheckJob {
+    let plan = parse_plan(text).unwrap();
+    let commands: Vec<(agent_core::plan::Step, String)> = plan
+        .steps()
+        .filter_map(|step| {
+            let command = step.check()?.to_string();
+            Some((step.clone(), command))
+        })
+        .collect();
+    CheckJob {
+        task: task(1),
+        team: team_id(0),
+        worktree: worktree.to_path_buf(),
+        task_dir: task_dir.to_path_buf(),
+        run: None,
+        check_seconds: 30,
+        refuse: Vec::new(),
+        envs: Vec::new(),
+        commands,
+        history: History::disabled(),
+        clock: SharedClock::new(ManualClock::new(at(0))),
+        lock_retry,
+    }
+}
+
+#[tokio::test]
+async fn a_check_batch_with_the_same_command_runs_once_and_judges_every_step() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    // A script that appends a line to a counter file on each run.
+    let counter = dir.path().join("runs");
+    let script = worktree.join("check.sh");
+    std::fs::write(&script, format!("echo run >> {c}\n", c = counter.display())).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let plan_text = "1. Stage\n[x] 1.1 First\n    Check: ./check.sh\n[x] 1.2 Second\n    Check: ./check.sh\n[x] 1.3 Third\n    Check: ./check.sh\n";
+    let job = multi_check_job(&worktree, &task_dir, plan_text, Duration::from_millis(5));
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 3, "three records, one per step");
+    for record in &records {
+        assert_eq!(record.state, JudgementState::Confirmed);
+    }
+    // The command ran once, so the counter file has exactly one line.
+    let runs = std::fs::read_to_string(&counter).unwrap().lines().count();
+    assert_eq!(runs, 1, "the command ran once");
+}
+
+#[tokio::test]
+async fn a_check_batch_with_different_commands_runs_each_once() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    // Two scripts that each append a distinct marker to a counter file.
+    let counter = dir.path().join("runs");
+    let first_script = worktree.join("first.sh");
+    let second_script = worktree.join("second.sh");
+    std::fs::write(&first_script, format!("echo first >> {c}\n", c = counter.display())).unwrap();
+    std::fs::write(&second_script, format!("echo second >> {c}\n", c = counter.display())).unwrap();
+    std::fs::set_permissions(&first_script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&second_script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let plan_text = "1. Stage\n[x] 1.1 First\n    Check: ./first.sh\n[x] 1.2 Second\n    Check: ./second.sh\n";
+    let job = multi_check_job(&worktree, &task_dir, plan_text, Duration::from_millis(5));
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 2, "two records, one per step");
+    for record in &records {
+        assert_eq!(record.state, JudgementState::Confirmed);
+    }
+    // Two distinct commands ran, so the counter file has two lines.
+    let runs = std::fs::read_to_string(&counter).unwrap().lines().count();
+    assert_eq!(runs, 2, "each distinct command ran once");
+}
+
+#[tokio::test]
+async fn a_refused_check_of_multiple_steps_retries_and_judges_all() {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    // A script that fails with the lock message once, then succeeds.
+    let counter = task_dir.join("attempt");
+    let script = worktree.join("check.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "count=$(cat {c} 2>/dev/null || echo 0)\n\
+             echo $((count + 1)) > {c}\n\
+             if [ \"$count\" -lt 1 ]; then\n  echo '{msg}' >&2\n  exit 2\n\
+             else\n  exit 0\nfi\n",
+            c = counter.display(),
+            msg = LOCK_BUSY_MESSAGE,
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    // Two steps with the same command that is first refused by the lock.
+    let plan_text = "1. Stage\n[x] 1.1 First\n    Check: ./check.sh\n[x] 1.2 Second\n    Check: ./check.sh\n";
+    let job = multi_check_job(&worktree, &task_dir, plan_text, Duration::from_millis(1));
+
+    let logged = LockBusyAttempts::default();
+    let batch = {
+        let _installed = tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+        run_command_checks(job).await
+    };
+
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 2, "two records, one per step");
+    for record in &records {
+        assert_eq!(record.state, JudgementState::Confirmed);
+    }
+    // One refusal logged, then the retry succeeded — both steps get the confirmed result.
+    let refusals = logged.0.lock().unwrap().clone();
+    assert_eq!(refusals, vec!["1".to_owned()]);
+}
+
 #[tokio::test]
 async fn answering_a_to_a_plan_question_settles_a_solo_tasks_done_without_a_new_run() {
     use agent_core::log::LogEvent;
