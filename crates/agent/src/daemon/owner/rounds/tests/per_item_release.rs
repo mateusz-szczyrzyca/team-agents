@@ -359,3 +359,215 @@ async fn per_item_release_without_a_table_keeps_the_fragment_and_legacy_head() {
     drop(stepped.owner);
     crate::daemon::history::close(stepped.writer).await;
 }
+
+/// The exact next-run addition produced by the daemon's prompt path.
+async fn release_conflict_prompt(owner: &Owner, task: &agent_core::ids::TaskId, working: &Path) -> String {
+    let pulls = owner.pulls.clone().unwrap();
+    let ctx = crate::daemon::owner::start::Context {
+        state: &owner.parts.state,
+        settings: &owner.parts.settings,
+        texts: &owner.parts.texts,
+        team_texts: &owner.parts.team_texts,
+        question_texts: &owner.parts.question_texts,
+        rules: &owner.parts.rules,
+        home: owner.parts.store.home(),
+        clock: &owner.parts.clock,
+        why: owner.reasons.get(task),
+        autopilot: Some(&pulls.texts),
+        checks: Some(&pulls.checks),
+    };
+    let found = owner.parts.state.find_task(task).unwrap();
+    match crate::daemon::owner::rounds::prompts::sections_for(&ctx, &pulls.texts, &found, working, ctx.why)
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        crate::daemon::owner::rounds::prompts::Addition::Append(text)
+        | crate::daemon::owner::rounds::prompts::Addition::Replace(text) => text,
+    }
+}
+
+#[tokio::test]
+async fn per_item_release_sends_other_conflicts_to_the_holder_with_release_instructions() {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    let before = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    std::fs::write(rig.repo.join("crates/agent/src/lib.rs"), "pub const VALUE: u8 = 2;\n").unwrap();
+    super::rig::git(&rig.repo, &["add", "."]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Change the same code on main"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+    merge_look(&mut stepped.owner, &team).await;
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), before);
+    assert_eq!(
+        super::rig::git(&tree, &["status", "--porcelain", "--untracked-files=no"]),
+        ""
+    );
+    let text = release_conflict_prompt(&stepped.owner, &publisher.task, &tree).await;
+    assert!(
+        text.contains("do not change versions, `Cargo.lock` or `WhatsNew.md`; the harness does"),
+        "{text}"
+    );
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
+#[tokio::test]
+async fn per_item_release_resolves_owned_version_conflicts_and_preserves_approval() {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    let manifest = tree.join("crates/agent/Cargo.toml");
+    std::fs::write(
+        &manifest,
+        std::fs::read_to_string(&manifest).unwrap().replace("0.10.0", "0.30.0"),
+    )
+    .unwrap();
+    super::rig::git(&tree, &["add", "crates/agent/Cargo.toml"]);
+    super::rig::git(
+        &tree,
+        &[
+            "-c",
+            "user.name=Fake",
+            "-c",
+            "user.email=fake@example.com",
+            "commit",
+            "-m",
+            "Legacy branch version",
+        ],
+    );
+    let reviewed = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    super::rig::git(
+        &tree,
+        &[
+            "update-ref",
+            &format!("refs/team-agents/reviewed/{}", pr.branch),
+            &reviewed,
+        ],
+    );
+    for path in ["crates/agent/Cargo.toml", "Cargo.lock"] {
+        let text = std::fs::read_to_string(rig.repo.join(path))
+            .unwrap()
+            .replace("0.10.0", "0.20.0");
+        std::fs::write(rig.repo.join(path), text).unwrap();
+    }
+    super::rig::git(&rig.repo, &["add", "."]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Release another item on main"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+    merge_look(&mut stepped.owner, &team).await;
+    assert_eq!(
+        super::rig::git(&tree, &["show", "-s", "--format=%P", "HEAD"])
+            .split_whitespace()
+            .count(),
+        2
+    );
+    assert!(std::fs::read_to_string(&manifest).unwrap().contains("0.20.0"));
+    assert_eq!(
+        super::rig::git(&tree, &["status", "--porcelain", "--untracked-files=no"]),
+        ""
+    );
+    gate_and_merge(&mut stepped, &rig, &team).await;
+    assert_eq!(
+        super::rig::git(&tree, &["log", "-1", "--format=%s"]),
+        format!("Release agent 0.21.0 for #{}", pr.number)
+    );
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
+/// Provokes both release events through the real merge path and checks their persisted level and team scope.
+pub(in crate::daemon::owner) async fn record_per_item_release_events(
+    observed: &mut std::collections::BTreeSet<agent_core::log::LogEvent>,
+) {
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    let manifest = tree.join("crates/agent/Cargo.toml");
+    std::fs::write(
+        &manifest,
+        std::fs::read_to_string(&manifest).unwrap().replace("0.10.0", "0.30.0"),
+    )
+    .unwrap();
+    super::rig::git(&tree, &["add", "."]);
+    super::rig::git(
+        &tree,
+        &[
+            "-c",
+            "user.name=Fake",
+            "-c",
+            "user.email=fake@example.com",
+            "commit",
+            "-m",
+            "Reviewed legacy version",
+        ],
+    );
+    let reviewed = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    super::rig::git(
+        &tree,
+        &[
+            "update-ref",
+            &format!("refs/team-agents/reviewed/{}", pr.branch),
+            &reviewed,
+        ],
+    );
+    for path in ["crates/agent/Cargo.toml", "Cargo.lock"] {
+        std::fs::write(
+            rig.repo.join(path),
+            std::fs::read_to_string(rig.repo.join(path))
+                .unwrap()
+                .replace("0.10.0", "0.20.0"),
+        )
+        .unwrap();
+    }
+    super::rig::git(&rig.repo, &["add", "."]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Release another item on main"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Info,
+        stepped.owner.parts.clock.clone(),
+        agent_core::config::Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    Box::pin(async {
+        merge_look(&mut stepped.owner, &team).await;
+        merge_look(&mut stepped.owner, &team).await;
+    })
+    .with_subscriber(dispatch)
+    .await;
+    started.writer.close().unwrap();
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    for event in [LogEvent::ReleaseCommitMade, LogEvent::ReleaseConflictResolved] {
+        let log = logs
+            .iter()
+            .find(|log| log.event() == event)
+            .unwrap_or_else(|| panic!("missing {event}: {logs:?}"));
+        assert_eq!(log.level(), LogLevel::Info);
+        assert_eq!(log.team(), Some(&team));
+        observed.insert(event);
+    }
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
