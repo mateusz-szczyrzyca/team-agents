@@ -6,7 +6,10 @@ use time::Date;
 
 use crate::decide::checks::versions::CrateVersion;
 use crate::fragment::Fragment;
-use crate::release::{RaisedCrate, ReleaseError};
+use crate::release::{
+    BaseCrateVersion, RaisedCrate, ReleaseError, prepend_entry, raise_lock, raise_manifest, raised_crates,
+    whatsnew_entry,
+};
 use crate::repo_path::RepoPath;
 use crate::state::PrNumber;
 
@@ -62,11 +65,30 @@ pub struct ReleaseEdits {
 /// [`ReleaseError`] when a manifest has no version of its own, the lock does not hold a crate at the base's version, or
 /// the WhatsNew entry cannot be written.
 pub fn plan_release(input: &ReleaseInput<'_>) -> Result<ReleaseEdits, ReleaseError> {
+    let dirs: Vec<RepoPath> = input.crates.iter().map(|found| found.dir.clone()).collect();
+    let bases: Vec<BaseCrateVersion> = input
+        .crates
+        .iter()
+        .map(|found| BaseCrateVersion {
+            dir: found.dir.clone(),
+            name: found.tag.clone(),
+            version: found.base,
+        })
+        .collect();
+    let raised = raised_crates(&dirs, &bases);
+    let manifests = input
+        .crates
+        .iter()
+        .map(|found| Ok((found.dir.clone(), raise_manifest(&found.manifest, found.base.raised())?)))
+        .collect::<Result<Vec<_>, ReleaseError>>()?;
+    let lock = raise_lock(input.lock, &raised)?;
+    let entry = whatsnew_entry(&raised, input.tags, input.date, input.pr, input.fragment);
+    let whatsnew = prepend_entry(input.whatsnew, &entry)?;
     Ok(ReleaseEdits {
-        raised: Vec::new(),
-        manifests: Vec::new(),
-        lock: input.lock.to_owned(),
-        whatsnew: input.whatsnew.to_owned(),
+        raised,
+        manifests,
+        lock,
+        whatsnew,
     })
 }
 
