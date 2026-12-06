@@ -420,3 +420,61 @@ fn resolves_a_real_workspace_stanza_next_to_a_registry_stanza() {
         )
     );
 }
+
+#[test]
+fn rejects_lockfile_version_conflict_when_the_registry_source_follows_other_lines() {
+    let text = concat!(
+        "[[package]]\n",
+        "name = \"serde\"\n",
+        "<<<<<<< HEAD\n",
+        "version = \"1.0.229\"\n",
+        "checksum = \"4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba\"\n",
+        "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+        "=======\n",
+        "version = \"1.0.230\"\n",
+        "checksum = \"4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba\"\n",
+        "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+        ">>>>>>> origin/main\n",
+    );
+
+    let err = resolve_owned_conflicts(OwnedFile::Lock, text).expect_err("registry version is not owned");
+
+    assert_eq!(err, ConflictError::NotOwned { line: 3 });
+}
+
+#[test]
+fn rejects_lockfile_version_conflict_when_the_registry_source_comes_after_the_block_and_other_lines() {
+    let text = concat!(
+        "[[package]]\n",
+        "name = \"serde\"\n",
+        "<<<<<<< HEAD\n",
+        "version = \"1.0.229\"\n",
+        "=======\n",
+        "version = \"1.0.230\"\n",
+        ">>>>>>> origin/main\n",
+        "checksum = \"4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba\"\n",
+        "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+    );
+
+    let err = resolve_owned_conflicts(OwnedFile::Lock, text).expect_err("registry version is not owned");
+
+    assert_eq!(err, ConflictError::NotOwned { line: 3 });
+}
+
+#[test]
+fn rejects_lockfile_version_conflict_when_the_registry_source_comes_before_the_version() {
+    let text = concat!(
+        "[[package]]\n",
+        "name = \"serde\"\n",
+        "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+        "<<<<<<< HEAD\n",
+        "version = \"1.0.229\"\n",
+        "=======\n",
+        "version = \"1.0.230\"\n",
+        ">>>>>>> origin/main\n",
+    );
+
+    let err = resolve_owned_conflicts(OwnedFile::Lock, text).expect_err("registry version is not owned");
+
+    assert_eq!(err, ConflictError::NotOwned { line: 4 });
+}
