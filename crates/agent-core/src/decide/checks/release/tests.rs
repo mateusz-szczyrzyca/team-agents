@@ -224,3 +224,18 @@ fn release_issues_are_actionable_team_issues_with_path_subjects() {
     assert_eq!(crate::decide::checks::commits::split(issues.into()).rest, expected);
     assert_ne!(expected[0].kind(), expected[1].kind());
 }
+
+#[test]
+fn release_checks_protect_all_workspace_lock_versions_regardless_of_directory_name() {
+    let lock = "version = 4\n\n[[package]]\nname = \"different-package-name\"\nversion = \"0.10.0\"\n";
+    assert_eq!(
+        check(
+            &[file("Cargo.lock")],
+            &[text("Cargo.lock", lock, &lock.replace("0.10.0", "0.11.0"))],
+            true,
+        ),
+        vec![Issue::ReleaseFileTouched {
+            path: path("Cargo.lock")
+        }],
+    );
+}
