@@ -1771,14 +1771,17 @@ The count survives a restart of the daemon.
 A member that sleeps while the team does not (two members that wait for each other, or one that waits for a teammate who
 failed, while the lead or a third member works) is found too. A member is stuck when its last run ended with
 `STATUS: SLEEPING`, it is the assignee of an item in progress or being fixed, it has no open investigation and no open
-delegation, and `[watchdog] asleep_minutes` passed since its run ended. An item the member already reported done
+delegation, and `[watchdog] asleep_minutes` passed since its run ended. A member whose plan has at least one step
+and every step marked `[x]` is not stuck. An item the member already reported done
 (`STATUS: DONE` in a run for that item) does not count while it waits for the lead to take it, also when the member was
 woken after that and slept again; a fix pass or a `RETURNED:` of the lead after that run makes it count again. The daemon then tells it, on the bus, how long it
 slept and how every task of the crew stands, so that it stops waiting for someone who is out or asleep. If it sleeps
-again for another `asleep_minutes`, its lead is told, and after one more you are told once, with the tasks and the
-command to answer. When every task of the team sleeps, the watch above acts instead, so nobody is told twice. The steps
+again for another `asleep_minutes`, its lead is told, and after one more you are told once per member task and item,
+with the tasks and the command to answer. Further SLEEPING runs on that item do not repeat the notice. When every task
+of the team sleeps, the watch above acts instead, so nobody is told twice. The steps
 are counted for each member task in `state.json` and survive a restart of the daemon; the count starts again when the
-member's run ends with anything but `STATUS: SLEEPING` or its item leaves "in progress" and "fixing". Each step is
+member's run ends with anything but `STATUS: SLEEPING`, its item leaves "in progress" and "fixing", or every
+step of its plan is marked `[x]`. Each step is
 logged as a `checks_decided` record with `outcome = "member_stuck"` and the `step` (`wake_member`, `tell_lead`,
 `tell_human`). The bus side of the same problem is described under "MCP tools available to agents": `wait_for_message`
 and `reserve` do not wait for a member who is out.
