@@ -905,7 +905,7 @@ impl Owner {
             values,
             now,
         );
-        self.complete_carried_items(about, look).await?;
+        self.complete_carried_items(about, items.first().copied(), look).await?;
         // A member that finished on another open round while the lead's pull request was open is told DONE again: its
         // work waited for this merge, and the lead is woken for it. It comes last: a notice that cannot be built must
         // not skip the human's announcement or the fetch of the base.
@@ -913,11 +913,14 @@ impl Owner {
         Ok(())
     }
 
-    /// Finds open item rounds whose exact commits reached the refreshed base through a merge.
+    /// Finds open item rounds whose exact commits reached the refreshed base through a merge. A branch that merely sits
+    /// on the base's first-parent line is not carried work, unless the description of the merged pull request names its
+    /// item (`named`): then the description says the item is done and its branch has nothing outside the base.
     async fn carried_rounds_after_merge(
         &self,
         team_id: &TeamId,
         publisher: &Lead,
+        named: &[ItemId],
     ) -> Result<Vec<(ItemId, RoundId)>, PublishError> {
         let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
         let base = Revision::RemoteBranch(self.base_branch(&publisher.repo)?);
@@ -935,11 +938,12 @@ impl Owner {
             let Some(round) = team.round_of(item.id()).filter(|round| round.is_open()) else {
                 continue;
             };
+            let is_named = named.contains(&item.id());
             let result = async {
                 let tip = git.rev_parse(&Revision::Branch(branch.clone())).await?;
                 Ok::<bool, GitError>(
                     git.is_ancestor(&Revision::Commit(tip.clone()), &base).await?
-                        && !git.on_first_parent_line(&base, &tip).await?,
+                        && (is_named || !git.on_first_parent_line(&base, &tip).await?),
                 )
             }
             .await;
@@ -957,20 +961,30 @@ impl Owner {
         Ok(carried)
     }
 
-    /// Delivers other working items with the exact pull request whose merge was just observed.
-    async fn complete_carried_items(&mut self, about: &About<'_>, look: &mut Look) -> Result<(), OwnerError> {
+    /// Delivers other working items with the exact pull request whose merge was just observed, and the items that its
+    /// description names as done. `publishing` is the item the pull request was opened from, whose description is read.
+    async fn complete_carried_items(
+        &mut self,
+        about: &About<'_>,
+        publishing: Option<ItemId>,
+        look: &mut Look,
+    ) -> Result<(), OwnerError> {
         let About { site, pr, now, .. } = *about;
         let Some(publisher) = self.pr_publisher(site.team, pr)? else {
             return Ok(());
         };
         self.fetch_base(&publisher).await;
-        let rounds = match self.carried_rounds_after_merge(site.team, &publisher).await {
+        let named = self
+            .items_named_by_description(site.team, &publisher, publishing)
+            .await?;
+        let rounds = match self.carried_rounds_after_merge(site.team, &publisher, &named).await {
             Ok(rounds) => rounds,
             Err(error) => {
-                // The merge is already complete; an unavailable checkout leaves other items open.
+                // The merge is already complete; an unavailable checkout leaves working items open, but a pending item
+                // needs no git check.
                 tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %site.team,
                     error = %error_chain(&error), "cannot find items carried by the merged pull request");
-                return Ok(());
+                Vec::new()
             }
         };
         for (item, round) in rounds {
@@ -994,15 +1008,46 @@ impl Owner {
                 team = %site.team, %round, %item, pr = pr.number.get().get(),
                 "member work already carried by the base was delivered");
         }
-        self.complete_named_pending_items(site.team, pr, &publisher, now, look)
+        self.complete_named_pending_items(site.team, pr, &named, now, look)
             .await
     }
 
-    /// Closes the pending items that the description of the merged pull request names as done. Nobody started them:
-    /// each one gets a round that is opened and closed as merged with the pull request at once, the way a carried
-    /// round is delivered, so that a done item keeps its round. The description is the publishing item's
-    /// contribution, read as the publication read it; a working item named there is closed by its carried round
-    /// above, and its open work stays open.
+    /// The items of `team_id` that the description of the merged pull request names as done. The description is the
+    /// contribution of `publishing`, the item the pull request was opened from, read as the publication read it. An
+    /// unreadable description names nothing: the merge is already complete.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTeam`] if the team is gone.
+    async fn items_named_by_description(
+        &self,
+        team_id: &TeamId,
+        publisher: &Lead,
+        publishing: Option<ItemId>,
+    ) -> Result<Vec<ItemId>, OwnerError> {
+        let valid: Vec<ItemId> = self
+            .parts
+            .state
+            .team(team_id)
+            .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?
+            .items()
+            .iter()
+            .map(agent_core::state::ItemProgress::id)
+            .collect();
+        match self.lead_description_of(&publisher.task, publishing).await {
+            Ok(text) => Ok(items_named_in_description(&text, &valid)),
+            Err(error) => {
+                tracing::warn!(event = LogEvent::RoundChanged.as_str(), change = "named_items_unreadable",
+                    team = %team_id, error = %error_chain(&error),
+                    "cannot read the items named by the merged pull request");
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    /// Closes the pending items among `named`, the items that the description of the merged pull request names as done.
+    /// Nobody started them: each one gets a round that is opened and closed as merged with the pull request at once,
+    /// the way a carried round is delivered, so that a done item keeps its round. A working item named there is closed
+    /// by its carried round, and its open work stays open.
     ///
     /// # Errors
     /// [`OwnerError::LostTeam`] if the team is gone, [`OwnerError::Item`] if a pending item refuses the merge,
@@ -1011,41 +1056,11 @@ impl Owner {
         &mut self,
         team_id: &TeamId,
         pr: &PullRequest,
-        publisher: &Lead,
+        named: &[ItemId],
         now: Timestamp,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
-        let (publishing, valid) = {
-            let team = self
-                .parts
-                .state
-                .team(team_id)
-                .ok_or_else(|| OwnerError::LostTeam { team: team_id.clone() })?;
-            let publishing = team.items().iter().find_map(|item| match item.phase() {
-                ItemPhase::Done {
-                    completion: Completion::Merged { pr: merged, .. },
-                } if merged.number == pr.number => Some(item.id()),
-                ItemPhase::Pending
-                | ItemPhase::InProgress { .. }
-                | ItemPhase::InReview { .. }
-                | ItemPhase::Fixing { .. }
-                | ItemPhase::Approved { .. }
-                | ItemPhase::Done { .. } => None,
-            });
-            let valid: Vec<ItemId> = team.items().iter().map(agent_core::state::ItemProgress::id).collect();
-            (publishing, valid)
-        };
-        let text = match self.lead_description_of(&publisher.task, publishing).await {
-            Ok(text) => text,
-            Err(error) => {
-                // The merge is already complete; an unreadable description leaves the named items open.
-                tracing::warn!(event = LogEvent::RoundChanged.as_str(), change = "named_items_unreadable",
-                    team = %team_id, error = %error_chain(&error),
-                    "cannot read the items named by the merged pull request");
-                return Ok(());
-            }
-        };
-        for id in items_named_in_description(&text, &valid) {
+        for &id in named {
             let pending = self
                 .parts
                 .state
