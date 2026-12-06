@@ -1,0 +1,1 @@
+The harness gave step {{step}} of your plan to a worker (request {{request}}). Do not do it and do not edit its files ({{files}}): commits on them are refused while it is out. Its result comes to you as a message; then mark the step `[x]`.

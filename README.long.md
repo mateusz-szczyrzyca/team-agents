@@ -2624,6 +2624,13 @@ prepare automatic assignment; daemon wiring follows in a later item. The first l
 task; the second limits waiting for a free worker before a step returns to its holder. Explicit `delegate` requests
 continue to work as before. See [the configuration reference](docs/configuration.md).
 
+**Automatic worker selection** happens at most one step per task per look when `[workers] steps_per_task` is above `0`.
+The harness evaluates steps marked `By: worker` that have no pending dependencies and assigns them to free workers
+in the pool. When no worker is free, the task waits until `[workers] step_wait_minutes` expires or a worker becomes
+available. A step that waited and gets no worker within the timeout returns to its holder. Recovery by bus step ID
+ensures that steps are not duplicated even after daemon restarts. Other refusals such as conflicting dependencies or
+already assigned steps are blocked until the plan changes.
+
 **The requests are seen.** `agent status <task>` (and `--task`) shows the requests for workers of each task under its
 plan, as the bus has them (`agentbus helper-dump --task <task>`, JSON):
 
