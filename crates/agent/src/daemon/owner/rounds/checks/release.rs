@@ -4,7 +4,7 @@ use agent_core::config::{PublicationMode, Release};
 use agent_core::decide::checks::{FileChange, release::ReleaseText};
 use agent_core::repo_path::{PathPatterns, RepoPath};
 use agent_core::state::CommitId;
-use agent_runtime::git::{Git, GitError};
+use agent_runtime::git::{Git, GitError, Revision};
 
 /// The release table applies only to per-item teams.
 pub(super) fn policy(release: Option<&Release>, publication: PublicationMode) -> Option<&Release> {
@@ -15,6 +15,9 @@ pub(super) fn policy(release: Option<&Release>, publication: PublicationMode) ->
 }
 
 /// Reads the changed release files and all versioned crate directories at either end of the diff.
+///
+/// # Errors
+/// Returns [`GitError`] when a tree or file cannot be read, decoded or represented as a repository path.
 pub(super) async fn inputs(
     git: &Git,
     base: &CommitId,
@@ -62,35 +65,20 @@ pub(super) async fn inputs(
     let mut texts = Vec::new();
     for path in paths {
         texts.push(ReleaseText {
-            base: text_at_end(git, head, base, &path).await?,
-            head: text_at_end(git, base, head, &path).await?,
+            base: text_at(git, base, &path).await?,
+            head: text_at(git, head, &path).await?,
             path,
         });
     }
     Ok((dirs.into_iter().collect(), texts))
 }
 
-/// Reassembles the whole text from numbered added and unchanged diff lines.
-async fn text_at_end(git: &Git, base: &CommitId, head: &CommitId, path: &RepoPath) -> Result<String, GitError> {
-    let paths = std::slice::from_ref(path);
-    let mut lines: std::collections::BTreeMap<_, _> = git
-        .range_added_lines(base, head, paths)
-        .await?
-        .into_iter()
-        .map(|line| (line.number, line.text))
-        .collect();
-    lines.extend(
-        git.range_unchanged_lines(base, head, paths)
-            .await?
-            .into_iter()
-            .map(|line| (line.number, line.text)),
-    );
-    let mut text = String::new();
-    for line in lines.into_values() {
-        text.push_str(&line);
-        text.push('\n');
+/// A missing file has empty text; all other read failures remain errors.
+async fn text_at(git: &Git, commit: &CommitId, path: &RepoPath) -> Result<String, GitError> {
+    match git.file_at(&Revision::Commit(commit.clone()), path).await? {
+        Some(text) => Ok(text),
+        None => Ok(String::new()),
     }
-    Ok(text)
 }
 
 #[cfg(test)]
