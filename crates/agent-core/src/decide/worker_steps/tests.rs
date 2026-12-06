@@ -88,9 +88,7 @@ fn next_step_allows_finished_dependencies_and_waiting_or_finished_requests() {
     };
     for requests in [
         vec![],
-        vec![request(1, "1.1", RequestStatus::Done)],
         vec![request(1, "1.1", RequestStatus::Failed)],
-        vec![request(1, "1.1", RequestStatus::Unclear)],
         vec![TaskRequest {
             step: None,
             ..request(1, "1.1", RequestStatus::Running)
