@@ -705,6 +705,15 @@ const DEFAULT_SNAPSHOT_WARN_MB: u64 = 200;
 /// Default number of snapshots of a task kept in a round.
 const DEFAULT_SNAPSHOT_KEEP: u32 = 3;
 
+impl Snapshot {
+    /// How many of the newest snapshots of a task stay in a round. Reading the configuration refuses a `keep` of 0, so the
+    /// fallback to one, for a value built in code, is never met in a running daemon: a briefing needs the newest snapshot.
+    #[must_use]
+    pub fn keep_newest(&self) -> NonZeroU32 {
+        NonZeroU32::new(self.keep).unwrap_or(NonZeroU32::MIN)
+    }
+}
+
 impl Default for Snapshot {
     /// The default warning size: 200 megabytes.
     fn default() -> Self {

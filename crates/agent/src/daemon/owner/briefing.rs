@@ -797,6 +797,7 @@ impl Owner {
         let record = take_snapshot(worktree, round, task, now, warn_bytes).await?;
         let reference = format!("refs/agents/snapshots/{round}/{task}/{}", record.number);
         self.history.record(Record::Snapshot(Box::new(record)));
+        self.prune_after_snapshot(worktree, round, task, now).await;
         Ok(reference)
     }
 }

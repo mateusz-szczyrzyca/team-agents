@@ -9,10 +9,11 @@ use agent_core::config::AbsolutePath;
 use agent_core::history::Record;
 use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_core::log::LogEvent;
+use agent_core::snapshot_prune::{HeldSnapshot, PruneReason, SnapshotPrune};
 use agent_core::state::{RunEnd, RunState, Timestamp};
 use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
-use agent_runtime::snapshot::take_snapshot;
+use agent_runtime::snapshot::{PruneRule, prune_numbered_snapshots, take_snapshot};
 use tracing::Instrument;
 
 use super::Owner;
@@ -77,6 +78,9 @@ impl Owner {
                     );
                     self.cut_snapshots.insert(target.task.clone(), reference);
                     self.history.record(Record::Snapshot(Box::new(record)));
+                    self.prune_after_snapshot(&worktree, &target.round, &target.task, now)
+                        .instrument(span.clone())
+                        .await;
                 }
                 Err(error) => {
                     let _entered = span.enter();
@@ -90,6 +94,64 @@ impl Owner {
                 }
             }
         }
+    }
+
+    /// Removes the snapshots of `task` in `round` beyond the newest `[snapshot] keep`, once a new one is taken and recorded.
+    /// The snapshot a briefing was built from and the agent has not been told of stays. A failure is a side effect: it is
+    /// logged, nothing fails, and the next snapshot of the task tries again.
+    pub(super) async fn prune_after_snapshot(
+        &self,
+        worktree: &AbsolutePath,
+        round: &RoundId,
+        task: &TaskId,
+        now: Timestamp,
+    ) {
+        let in_use: Vec<HeldSnapshot> = self
+            .cut_snapshots
+            .get(task)
+            .and_then(|reference| held_snapshot(reference, round, task))
+            .into_iter()
+            .collect();
+        let rule = PruneRule::Task {
+            round,
+            task,
+            keep: self.parts.settings.config.snapshot().keep_newest(),
+            in_use: &in_use,
+        };
+        self.prune(worktree, rule, PruneReason::BeyondKeep, now).await;
+    }
+
+    /// Removes the numbered snapshots `rule` names from the repository of `worktree`, tells the history what went and logs
+    /// what could not; returns how many references were removed.
+    pub(super) async fn prune(
+        &self,
+        worktree: &AbsolutePath,
+        rule: PruneRule<'_>,
+        reason: PruneReason,
+        now: Timestamp,
+    ) -> usize {
+        let report = prune_numbered_snapshots(worktree, rule).await;
+        if let Some(failure) = &report.failure {
+            tracing::warn!(
+                event = LogEvent::SnapshotFailed.as_str(),
+                error = %error_chain(failure),
+                "old snapshots cannot be pruned: they stay, and the next prune tries again"
+            );
+        }
+        let removed = report.removed.iter().map(|pruned| pruned.numbers.len()).sum();
+        let prunes = report
+            .removed
+            .into_iter()
+            .map(|pruned| SnapshotPrune {
+                round: pruned.round,
+                task: pruned.task,
+                at: now,
+                numbers: pruned.numbers,
+                reason,
+            })
+            .collect();
+        self.history.write_snapshot_prunes(prunes);
+        removed
     }
 
     /// Every task in the state whose last run was cut by an unclean crash (`interrupted`) or by a graceful stop
@@ -134,6 +196,19 @@ impl Owner {
         }
         targets
     }
+}
+
+/// The numbered snapshot `reference` names, when it is one of `task` in `round`; a checkpoint's snapshot has no number.
+fn held_snapshot(reference: &str, round: &RoundId, task: &TaskId) -> Option<HeldSnapshot> {
+    let rest = reference.strip_prefix(&format!("refs/agents/snapshots/{round}/{task}/"))?;
+    // Not a number: the reference of another kind of snapshot, which no prune touches.
+    let Ok(number) = rest.parse() else {
+        return None;
+    };
+    Some(HeldSnapshot {
+        task: task.clone(),
+        number,
+    })
 }
 
 /// Validates `path` as an [`AbsolutePath`], returning the human-readable cause when `path` is not valid UTF-8 or not an
