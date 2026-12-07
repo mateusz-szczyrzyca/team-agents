@@ -2621,8 +2621,8 @@ A plan can also name dependencies in its note: `After: 1.2, 2.1` lists existing 
 the harness may give the marked step to a worker. The parser refuses empty, invalid, unknown, self-referential or
 repeated `After:` lines, and writes valid lines back unchanged. The `[workers]` setting `steps_per_task`
 (default `2`, `0` disables automatic assignment) limits
-concurrent steps per holder's task. `step_wait_minutes` (default `30`, `0` never) is reserved for the
-waiting deadline implemented in the next item. Explicit `delegate` requests continue to work as before.
+concurrent steps per holder's task. `step_wait_minutes` (default `30`, `0` disables the waiting deadline)
+controls how long a step waits for a free worker. Explicit `delegate` requests continue to work as before.
 See [the configuration reference](docs/configuration.md).
 
 **Automatic worker selection** gives at most one step per task per daemon look to the configured `[tiers] workers`
@@ -2634,15 +2634,26 @@ No free worker or an unrated earlier result leaves the step waiting; the first w
 Other bus refusals prevent another attempt until the plan text changes. A request missing from the bus remains
 recorded as out, leaving its disposition to the holder.
 
-The task's `worker-steps.json` records waiting and accepted assignments; `worker-step-refusals.json` retains the
+At the waiting deadline, or when the request fails after its last worker try, the harness returns the step
+to its holder in the same look, with the reason and the request number for failed results. The holder does
+the work itself. A returned step is never assigned automatically again for that task, including after a
+daemon restart. A zero waiting deadline still returns requests whose worker tries failed.
+
+The task's `worker-steps.json` records waiting, accepted and returned assignments; `worker-step-refusals.json` retains the
 plan text and permanent refusals. Before submitting a request, `worker-step-claims.json` records its step so
 recovery can distinguish automatic submissions from explicit holder delegation. The claim is removed after
 saving an accepted assignment or receiving a definite refusal; an uncertain bus result retains it for recovery.
 A waiting record alone never adopts an explicit holder request. `worker-step-notices.json`
-records which accepted requests have been announced to the holder. These files are bounded UTF-8 JSON,
+records which accepted requests have been announced to the holder. `worker-step-returns.json` saves each
+return's time, cause, full reason and pending or sent notice status before changing the step record; a pending
+notice recovers the original decision if saving was interrupted. These files are bounded UTF-8 JSON,
 replaced atomically. Missing files mean empty records, so
 existing tasks need no migration. Recovery looks up accepted requests by plan step and delivers pending holder
 notices before submitting another one, including after a restart between submission and saving the record.
+Return notices are marked sent after the bus accepts them. An interruption between bus acceptance and
+saving the notice status can repeat the notice; the step remains returned and is never assigned again.
+History migration 58 admits `worker_step_handed_back` while retaining old rows and search entries.
+Older daemons refuse this newer history schema; restore a pre-upgrade history backup before downgrading.
 
 **The requests are seen.** `agent status <task>` (and `--task`) shows the requests for workers of each task under its
 plan, as the bus has them (`agentbus helper-dump --task <task>`, JSON):
