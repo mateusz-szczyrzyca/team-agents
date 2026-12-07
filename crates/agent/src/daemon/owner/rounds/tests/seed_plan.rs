@@ -184,3 +184,170 @@ async fn first_run_records_seeded_or_unread_steps_with_their_scope() {
     record_seed_plan_events(&mut observed).await;
     assert_eq!(observed.len(), 2);
 }
+
+/// Moves a stopped fixture's member between item rounds without publishing either item.
+async fn select_seed_item(
+    rig: &Rig,
+    task: &agent_core::ids::TaskId,
+    item: &str,
+) -> Result<(), agent_runtime::store::StoreError> {
+    use agent_core::state::{ItemPhase, RoundEnd, Timestamp};
+
+    let store = super::rig::open_store(rig).await;
+    let mut state = store.load().await?;
+    let found = state.find_task(task).unwrap();
+    let team_id = found.team.id().clone();
+    let old = found.team.open_rounds().next().unwrap();
+    let old_id = old.id().clone();
+    let old_item = old.item().unwrap();
+    let ItemPhase::InProgress { branch, .. } = found.team.item(old_item).unwrap().phase() else {
+        panic!("fixture item must be in progress");
+    };
+    let branch = branch.clone();
+    let target = item.parse().unwrap();
+    let existing = found.team.round_of(target).map(|round| round.id().clone());
+    let at = Timestamp::now(rig.clock_of()).unwrap();
+    let mut team = state.team_mut(&team_id).unwrap();
+    team.close_round(&old_id, at, RoundEnd::Abandoned).unwrap();
+    team.advance_item(old_item, ItemPhase::Pending).unwrap();
+    if existing.is_none() {
+        team.open_round("round-20261207-000001-seed".parse().unwrap(), Some(target), at)
+            .unwrap();
+    }
+    team.advance_item(
+        target,
+        ItemPhase::InProgress {
+            assignee: "claude-1".parse().unwrap(),
+            branch,
+        },
+    )
+    .unwrap();
+    if let Some(id) = existing {
+        team.reopen_round(&id, at).unwrap();
+    }
+    store.save(&state).await?;
+    Ok(())
+}
+
+/// Resumes one failed run and joins the fixture before returning the bytes the CLI saw.
+async fn observe_seed_resume(rig: &mut Rig, task: &agent_core::ids::TaskId, runs: usize) -> std::io::Result<String> {
+    let observation = rig.home.root().join("fake-scripts/observed-again");
+    if observation.exists() {
+        std::fs::remove_file(&observation)?;
+    }
+    rig.start().await;
+    rig.resume(task).await;
+    rig.state_where("failed seed continuation", |state| {
+        let member = state.find_task(task).unwrap().member;
+        member.runs().len() == runs && member.status() == TaskStatus::Failed
+    })
+    .await;
+    rig.stop().await.unwrap();
+    std::fs::read_to_string(observation)
+}
+
+#[tokio::test]
+async fn second_item_replaces_the_previous_items_plan_before_its_first_cli() {
+    let mut rig = rig().await;
+    let list = format!(
+        "{LIST}[ ] 1.2 Second item\n    Worker steps:\n    - W1 Second worker\n      Files: second.md\n      Check: exists second.md\n"
+    );
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], &list, MergeMode::NoMerge, None).await;
+    let task = &tasks[0];
+    rig.status_is(task, TaskStatus::Failed).await;
+    rig.stop().await.unwrap();
+    select_seed_item(&rig, task, "1.2").await.unwrap();
+    let actual = observe_seed_resume(&mut rig, task, 2).await.unwrap();
+    assert_eq!(
+        actual,
+        "Item 1.2: Second item. Add your own stages after stage 1.\n\n1. Worker steps\n[ ] 1.1 Second worker\n    Files: second.md\n    Check: exists second.md\n    By: worker\n"
+    );
+    assert_eq!(
+        rig.state()
+            .find_task(task)
+            .unwrap()
+            .member
+            .plan()
+            .unwrap()
+            .seeded_steps()
+            .iter()
+            .map(|step| step.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Second worker"]
+    );
+
+    // Return to a previously visited item, keeping the holder's own plan byte for byte.
+    let original = "Keep the first item's fix plan.\n\n1. Fix\n[>] 1.1 Żółć\n";
+    std::fs::write(rig.worktree(task).join(".agent/plan.md"), original).unwrap();
+    select_seed_item(&rig, task, "1.1").await.unwrap();
+    assert_eq!(observe_seed_resume(&mut rig, task, 3).await.unwrap(), original);
+}
+
+#[tokio::test]
+async fn returning_to_an_earlier_item_does_not_recreate_its_missing_plan() {
+    let mut rig = rig().await;
+    let list = format!("{LIST}[ ] 1.2 Second item\n    No worker block.\n");
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], &list, MergeMode::NoMerge, None).await;
+    let task = &tasks[0];
+    rig.status_is(task, TaskStatus::Failed).await;
+    rig.stop().await.unwrap();
+    select_seed_item(&rig, task, "1.2").await.unwrap();
+    assert_eq!(observe_seed_resume(&mut rig, task, 2).await.unwrap(), SEEDED);
+    std::fs::remove_file(rig.worktree(task).join(".agent/plan.md")).unwrap();
+    select_seed_item(&rig, task, "1.1").await.unwrap();
+    assert_eq!(observe_seed_resume(&mut rig, task, 3).await.unwrap(), "missing");
+}
+
+#[tokio::test]
+async fn fix_pass_of_the_same_item_keeps_its_plan_byte_for_byte() {
+    let mut rig = rig().await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], LIST, MergeMode::NoMerge, None).await;
+    let task = &tasks[0];
+    rig.status_is(task, TaskStatus::Failed).await;
+    rig.stop().await.unwrap();
+    // Persist an actual fix phase while retaining the original run and round.
+    let store = super::rig::open_store(&rig).await;
+    let mut state = store.load().await.unwrap();
+    let found = state.find_task(task).unwrap();
+    let team_id = found.team.id().clone();
+    let item = "1.1".parse().unwrap();
+    let agent_core::state::ItemPhase::InProgress { assignee, branch } = found.team.item(item).unwrap().phase().clone()
+    else {
+        panic!("first run must be assigned");
+    };
+    git(&rig.worktree(task), &["push", "-q", "origin", branch.as_str()]);
+    let pr = agent_core::state::PullRequest {
+        number: agent_core::state::PrNumber::new(
+            std::num::NonZeroU32::new(rig.github.foreign_pull(branch.as_str())).unwrap(),
+        ),
+        branch: branch.clone(),
+        opened_at: agent_core::state::Timestamp::now(rig.clock_of()).unwrap(),
+    };
+    let mut team = state.team_mut(&team_id).unwrap();
+    team.advance_item(
+        item,
+        agent_core::state::ItemPhase::InReview {
+            pr: pr.clone(),
+            reviews: vec![agent_core::state::Review {
+                reviewer: "inv-r1".parse().unwrap(),
+                task: "task-20261207-000001-seed".parse().unwrap(),
+                requested_at: pr.opened_at,
+                outcome: agent_core::state::ReviewOutcome::Submitted {
+                    verdict: agent_core::status::ReviewVerdict::RequestChanges,
+                    at: pr.opened_at,
+                },
+            }],
+        },
+    )
+    .unwrap();
+    team.advance_item(item, agent_core::state::ItemPhase::Fixing { assignee, branch, pr })
+        .unwrap();
+    store.save(&state).await.unwrap();
+    drop(store);
+    let original = "Keep my fix plan.\n\n1. Fix\n[>] 1.1 Żółć\n";
+    std::fs::write(rig.worktree(task).join(".agent/plan.md"), original).unwrap();
+    assert_eq!(observe_seed_resume(&mut rig, task, 2).await.unwrap(), original);
+}
