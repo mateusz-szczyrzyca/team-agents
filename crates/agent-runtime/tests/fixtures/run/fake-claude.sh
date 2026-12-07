@@ -225,8 +225,20 @@ read_text() {
   done
 }
 
+# Calls and how they ended: two that end (one well, one with an error), one that never ends and a result whose call the
+# stream never showed.
+finish_calls() {
+  init
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"echo hi"}},{"type":"tool_use","id":"toolu_2","name":"Read","input":{"file_path":"/w/a.rs"}}]},"session_id":"%s"}\n' "$session"
+  printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_2","content":"denied\\nby policy","is_error":true},{"type":"tool_result","tool_use_id":"toolu_1","content":"hi","is_error":false}]}}\n'
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_3","name":"Bash","input":{"command":"sleep 9"}}]},"session_id":"%s"}\n' "$session"
+  printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_9","content":"x","is_error":false}]}}\n'
+  result false 'Finished the item.\nSTATUS: DONE'
+}
+
 case $scenario in
   done) finish_done ;;
+  calls) finish_calls ;;
   done-exit-3) finish_done; exit 3 ;;
   serena-reads)
     init
