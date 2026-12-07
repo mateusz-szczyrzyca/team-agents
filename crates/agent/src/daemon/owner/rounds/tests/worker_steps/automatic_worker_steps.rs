@@ -695,3 +695,127 @@ async fn owner_look_uses_the_configured_harness_binary_directory() {
         Some(WorkerStep::Out { .. })
     ));
 }
+
+/// Occupies the only pool worker without launching a real agent CLI.
+fn occupy_hand_back_worker(daemon: &Daemon) -> std::path::PathBuf {
+    let busy = daemon.home.root().join("tasks/task-20261111-153101-busy");
+    std::fs::create_dir_all(&busy).unwrap();
+    let fence = busy.join("request-workspace-1.json");
+    std::fs::write(&fence, r#"{"worker":"glm-1","stage":"working"}"#).unwrap();
+    fence
+}
+
+#[tokio::test]
+async fn automatic_worker_steps_waiting_deadline_returns_once_across_restart() {
+    use agent_core::decide::worker_steps::HandBack;
+
+    let (daemon, dispatcher) = setup(true, 2);
+    let fence = occupy_hand_back_worker(&daemon);
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    daemon.clock.advance(time::Duration::minutes(29));
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert!(matches!(
+        record(&daemon).steps.get(&"1.1".parse().unwrap()),
+        Some(WorkerStep::Waiting { .. })
+    ));
+    let before = messages(&daemon);
+    daemon.clock.advance(time::Duration::minutes(1));
+    // A worker becoming free at the deadline must not take the returned step.
+    std::fs::remove_file(fence).unwrap();
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    assert!(matches!(
+        record(&daemon).steps.get(&"1.1".parse().unwrap()),
+        Some(WorkerStep::HandedBack {
+            why: HandBack::NoWorker,
+            ..
+        })
+    ));
+    let notice = messages(&daemon);
+    assert_eq!(notice.lines().count(), before.lines().count() + 1);
+    assert!(notice.contains("Step 1.1 of your plan is yours again: no worker was free for 30 minutes (last answer: no_free_worker). Do it yourself; the harness will not give it to a worker again."), "{notice}");
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+    drop(owner);
+    drop(sinks);
+    let (mut restarted, _sinks) = daemon.bare_owner().await;
+    restarted.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(messages(&daemon), notice);
+    assert_eq!(restarted.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+    assert!(matches!(
+        record(&daemon).steps.get(&"1.1".parse().unwrap()),
+        Some(WorkerStep::HandedBack {
+            why: HandBack::NoWorker,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn automatic_worker_steps_failed_last_try_returns_with_request_reason() {
+    use agent_core::decide::worker_steps::HandBack;
+
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    owner
+        .parts
+        .bus
+        .helper_set(
+            requests[0].id,
+            &DelegationUpdate {
+                status: Some(DelegationStatus::Failed),
+                task: None,
+                summary: Some("Both worker results were wrong".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+    let before = messages(&daemon);
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    assert!(matches!(
+        record(&daemon).steps.get(&"1.1".parse().unwrap()),
+        Some(WorkerStep::HandedBack {
+            why: HandBack::TriesFailed,
+            ..
+        })
+    ));
+    let notice = messages(&daemon);
+    assert_eq!(notice.lines().count(), before.lines().count() + 1);
+    assert!(notice.contains("Step 1.1 of your plan is yours again: two workers' results were wrong — read the result messages of request H1. Do it yourself; the harness will not give it to a worker again."), "{notice}");
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(messages(&daemon), notice);
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn automatic_worker_steps_zero_wait_keeps_waiting_and_allows_later_assignment() {
+    let (daemon, dispatcher) = setup(true, 2);
+    let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    std::fs::write(daemon.home.config_file(), format!("{config}step_wait_minutes = 0\n")).unwrap();
+    let fence = occupy_hand_back_worker(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let first = record(&daemon);
+    let before = messages(&daemon);
+    daemon.clock.advance(time::Duration::days(365));
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    assert_eq!(record(&daemon), first);
+    assert_eq!(messages(&daemon), before);
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+    std::fs::remove_file(fence).unwrap();
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert!(matches!(
+        record(&daemon).steps.get(&"1.1".parse().unwrap()),
+        Some(WorkerStep::Out { .. })
+    ));
+}
