@@ -11,6 +11,7 @@ use agent_core::log::LogEvent;
 use agent_core::plan::{Plan, Step, parse_plan};
 use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::state::Timestamp;
+use agent_core::status::TaskStatus;
 use agent_core::task_list::MAX_TASK_LIST_BYTES;
 use agent_runtime::agentbus::{DelegateRefusal, Delegation, DelegationStatus, Outgoing, StepRequest};
 use agent_runtime::process::error_chain;
@@ -89,7 +90,7 @@ impl Owner {
         let Some(team) = self.parts.state.team(team) else {
             return Ok(());
         };
-        if crate::daemon::team::is_finished(team) {
+        if crate::daemon::team::is_finished(team) || super::round_state::is_stopped(team) {
             return Ok(());
         }
         let holders: Vec<_> = team
@@ -97,6 +98,10 @@ impl Owner {
             .roster()
             .into_iter()
             .filter(|(role, _)| matches!(role, Role::Solo | Role::Member | Role::Coordinator))
+            .filter(|(_, member)| match member.status() {
+                TaskStatus::Queued | TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Questions => true,
+                TaskStatus::Stopped | TaskStatus::Paused | TaskStatus::Failed | TaskStatus::Done => false,
+            })
             .map(|(role, member)| Holder {
                 team: team.id().clone(),
                 repo: team.repo().clone(),
