@@ -347,6 +347,35 @@ mod snapshot_prune {
     }
 
     #[tokio::test]
+    async fn a_non_canonical_number_does_not_count_as_a_newer_snapshot() {
+        let (_tmp, repo) = repository();
+        take(&repo, ROUND, TASK, 4).await;
+        let (round, task) = (round(ROUND), task(TASK));
+        // `+5` and `01` are not the references a numbered snapshot is kept under. If they counted, `+5` would take the
+        // place of snapshot 4 among the newest two, and `01` would be taken for snapshot 1.
+        for leaf in ["+5", "01"] {
+            raw(&repo, &["update-ref", &reference(ROUND, TASK, leaf), "HEAD"]);
+        }
+        let rule = PruneRule::Task {
+            round: &round,
+            task: &task,
+            keep: keep(2),
+            in_use: &[],
+        };
+
+        let report = prune_numbered_snapshots(&abs(&repo), rule).await;
+
+        assert!(report.failure.is_none(), "{:?}", report.failure);
+        assert_eq!(report.removed, vec![pruned(ROUND, TASK, &[1, 2])]);
+        let mut expected: Vec<String> = ["3", "4", "+5", "01"]
+            .iter()
+            .map(|leaf| reference(ROUND, TASK, leaf))
+            .collect();
+        expected.sort();
+        assert_eq!(references(&repo), expected);
+    }
+
+    #[tokio::test]
     async fn a_listing_that_fails_removes_nothing_and_says_so() {
         let tmp = tempfile::tempdir().expect("a temporary directory");
         let broken = tmp.path().canonicalize().expect("a canonical path").join("broken");
