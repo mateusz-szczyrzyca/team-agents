@@ -433,4 +433,19 @@ cat '{}'
         assert!(warning.contains("cannot parse plan"), "{warning}");
         assert!(warning.contains(path.to_str().unwrap()), "{warning}");
     }
+    #[test]
+    fn worker_step_closed_allows_holder_commit_without_querying_bus() {
+        for mark in ["x", "-"] {
+            let trial = Trial::new();
+            trial.record(OUT);
+            let path = trial.holder.join(".agent/plan.md");
+            let plan = std::fs::read_to_string(&path)
+                .unwrap()
+                .replace("[ ]", &format!("[{mark}]"));
+            std::fs::write(&path, plan).unwrap();
+            trial.stage();
+            git(&trial.holder, &["commit", "-q", "-m", "Change file\n\nStep: 1.1"]);
+            assert!(!trial.home.root().join("guard-bus-calls").exists());
+        }
+    }
 }

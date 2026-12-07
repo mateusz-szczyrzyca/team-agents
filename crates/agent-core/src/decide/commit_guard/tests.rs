@@ -602,3 +602,39 @@ fn live_worker_step_guard_releases_finished_requests_and_tracks_retries() {
         })
     );
 }
+
+/// Closed plan steps never protect files, even if stale bus facts still say running.
+#[test]
+fn worker_step_closed_is_not_a_candidate_or_live_refusal() {
+    use crate::decide::worker_steps::{RequestId, RequestStatus, TaskRequest, WorkerStep, WorkerSteps};
+    use std::collections::BTreeMap;
+    use std::num::NonZeroU64;
+
+    let step = "1.1".parse().unwrap();
+    let id = RequestId(NonZeroU64::new(42).unwrap());
+    let record = WorkerSteps {
+        steps: BTreeMap::from([(
+            step,
+            WorkerStep::Out {
+                request: id,
+                given: "2026-12-07T06:00:00Z".parse().unwrap(),
+            },
+        )]),
+    };
+    let requests = [TaskRequest {
+        id,
+        step: Some(step),
+        status: RequestStatus::Running,
+    }];
+    for mark in ["x", "-"] {
+        let plan = crate::plan::parse_plan(&format!(
+            "Protect files.\n\n1. Work\n[{mark}] 1.1 Change file\n    Files: first.txt\n    Closed by holder.\n"
+        ))
+        .unwrap();
+        assert_eq!(judge_worker_steps(&plan, Some(&record), &[path("first.txt")]), None);
+        assert_eq!(
+            judge_live_worker_steps(&plan, Some(&record), &[path("first.txt")], &requests),
+            None
+        );
+    }
+}
