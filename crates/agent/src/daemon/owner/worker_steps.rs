@@ -13,6 +13,7 @@ use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::state::Timestamp;
 use agent_core::task_list::MAX_TASK_LIST_BYTES;
 use agent_runtime::agentbus::{DelegateRefusal, Delegation, DelegationStatus, Outgoing, StepRequest};
+use agent_runtime::process::error_chain;
 use agent_runtime::text_file::{read_text_file, replace_text_file};
 
 use super::{Owner, OwnerError, item_line_of_task};
@@ -105,7 +106,17 @@ impl Owner {
             })
             .collect();
         for holder in holders {
-            self.give_worker_step(&holder, dispatcher).await?;
+            if let Err(error) = self.give_worker_step(&holder, dispatcher).await {
+                let event = if matches!(&error, OwnerError::RequestBus(_) | OwnerError::Bus { .. }) {
+                    LogEvent::BusDown
+                } else if matches!(&error, OwnerError::WorkerSteps(WorkerStepsError::Git(_))) {
+                    LogEvent::GitCallFailed
+                } else {
+                    LogEvent::RequestRefused
+                };
+                // A holder's external failure is retried on the next look; other tasks must still progress.
+                tracing::warn!(event = event.as_str(), task = %holder.task, error = %error_chain(&error), "cannot process this holder's automatic worker steps");
+            }
         }
         Ok(())
     }
