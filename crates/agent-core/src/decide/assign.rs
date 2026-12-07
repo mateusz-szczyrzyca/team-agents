@@ -188,22 +188,37 @@ pub fn holds_unfinished_crew_task_in_other_team(
         {
             return false;
         }
-        // Check crew members and reviewers for an unfinished task held by `name`.
-        team.crew()
+        // A crew task not done, stopped or failed holds its agent: the team counts on it until the team is finished.
+        let crew_holds = team
+            .crew()
             .roster()
             .into_iter()
             .map(|(_, member)| member)
-            .chain(team.reviewers().iter())
             .filter(|member| member.agent().name() == name)
-            .any(|member| {
-                !matches!(
-                    member.status(),
-                    crate::status::TaskStatus::Done
-                        | crate::status::TaskStatus::Stopped
-                        | crate::status::TaskStatus::Failed
-                )
-            })
+            .any(|member| !settled(member.status()));
+        // A reviewer task holds its investigator only while it has work: a reviewer task kept `Waiting` after its review,
+        // to be reused for the next pass, is no commitment, and holding it would lock the investigator out of every other
+        // team until this one finishes (#653).
+        let review_holds = team
+            .reviewers()
+            .iter()
+            .filter(|member| member.agent().name() == name)
+            .any(|member| match member.status() {
+                crate::status::TaskStatus::Waiting => {
+                    member.current_run().is_some() || crate::decide::investigator::has_pending_review(team, member)
+                }
+                status => !settled(status),
+            });
+        crew_holds || review_holds
     })
+}
+
+/// Whether a task in `status` is finished for good: done, stopped or failed.
+const fn settled(status: crate::status::TaskStatus) -> bool {
+    matches!(
+        status,
+        crate::status::TaskStatus::Done | crate::status::TaskStatus::Stopped | crate::status::TaskStatus::Failed
+    )
 }
 
 #[cfg(test)]
