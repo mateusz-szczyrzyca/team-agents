@@ -204,3 +204,61 @@ async fn restart_after_bus_acceptance_recovers_out_without_a_second_request() {
         Some(WorkerStep::Out { .. })
     ));
 }
+
+#[tokio::test]
+async fn permanent_refusal_is_retried_only_after_the_plan_changes() {
+    let (daemon, dispatcher) = setup(true, 2);
+    let calls = daemon.home.root().join("calls");
+    let script = format!(
+        "#!/bin/sh\nprintf 'call\\n' >> '{}'\nprintf 'REFUSED missing-files\\nInvalid files\\n'\n",
+        calls.display()
+    );
+    std::fs::write(daemon.home.root().join("agent"), script).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
+    std::fs::write(
+        daemon.home.worktree_dir(&repo(), &task(2)).join(".agent/plan.md"),
+        format!("{PLAN}\n"),
+    )
+    .unwrap();
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 2);
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn unrated_result_waits_without_submitting_the_next_step() {
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let first = owner.parts.bus.helper_dump(&task(2)).await.unwrap().remove(0);
+    owner
+        .parts
+        .bus
+        .helper_set(
+            first.id,
+            &DelegationUpdate {
+                status: Some(DelegationStatus::Done),
+                summary: Some("Committed the result".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    std::fs::write(
+        daemon.home.worktree_dir(&repo(), &task(2)).join(".agent/plan.md"),
+        format!(
+            "{PLAN}[ ] 1.2 Write another file\n    By: worker\n    Files: second.txt\n    Check: exists second.txt\n"
+        ),
+    )
+    .unwrap();
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+    assert!(
+        matches!(record(&daemon).steps.get(&"1.2".parse().unwrap()), Some(WorkerStep::Waiting { last_refusal, .. }) if last_refusal == "unrated_result")
+    );
+}
