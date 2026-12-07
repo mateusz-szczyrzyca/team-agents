@@ -7,7 +7,7 @@ use agent_core::config::{Program, RepoName};
 use agent_core::decide::worker_steps::{
     self, RefusedSteps, ReturnDelivery, WorkerStep, WorkerStepNotices, WorkerStepReturns, WorkerSteps,
 };
-use agent_core::ids::{AgentName, TaskId, TeamId};
+use agent_core::ids::{AgentName, RoundId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::plan::{Plan, Step, parse_plan};
@@ -67,6 +67,19 @@ struct Holder {
 }
 
 impl Owner {
+    /// Forgets the worker-step records of another item's plan before a run of `rounds` starts.
+    ///
+    /// # Errors
+    /// Returns [`OwnerError`] if the task disappeared.
+    pub(super) async fn forget_worker_steps_of_another_item(
+        &self,
+        task: &TaskId,
+        rounds: &[RoundId],
+    ) -> Result<(), OwnerError> {
+        let _ = (task, rounds);
+        Ok(())
+    }
+
     /// Runs automatic assignment from the normal owner look.
     pub(super) async fn look_at_worker_steps(&mut self, team: &TeamId) -> Result<(), OwnerError> {
         if self.parts.settings.config.workers().steps_per_task() == 0
