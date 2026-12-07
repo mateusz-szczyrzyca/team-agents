@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"01a1b1cd-aaa4-71f0-92c7-c15aee8ed288"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/usr/bin/zsh -lc 'cat AGENTS.md'","aggregated_output":"# AGENTS.md\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/usr/bin/zsh -lc 'cat AGENTS.md'","aggregated_output":"# AGENTS.md\n","exit_code":0,"status":"completed"}}
+{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":0}}

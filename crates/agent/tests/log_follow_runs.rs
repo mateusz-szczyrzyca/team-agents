@@ -441,4 +441,53 @@ mod tests {
 
         assert_eq!(printed, told[..=last_result], "the follow lost or repeated a line");
     }
+
+    #[tokio::test]
+    async fn the_end_of_a_call_that_a_cut_run_left_open_is_told_once_by_the_run_that_follows() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let home = Home::new(&abs(dir.path()));
+        let first = open_history(&home);
+        record_team(&first.history);
+        record_start(&first.history, &run_id(5), CliKind::Codex, dir.path());
+        first.history.flush();
+        let follower = Follower::start(dir.path());
+
+        play(
+            &home,
+            &first.history,
+            CliKind::Codex,
+            "codex/unfinished.jsonl",
+            &run_id(5),
+        )
+        .await;
+        let mut printed = follower.lines_until(|lines| lines.iter().any(|line| line.contains("never ended")));
+        first.writer.close().expect("the writer closes");
+        let second = open_history(&home);
+        // The run that follows the cut one is told the end of the call twice, as a replayed stream does.
+        play(
+            &home,
+            &second.history,
+            CliKind::Codex,
+            "codex/resumed-end.jsonl",
+            &run_id(6),
+        )
+        .await;
+        printed.extend(follower.lines_until(|lines| lines.iter().any(|line| is_result(line))));
+        second.writer.close().expect("the writer closes");
+
+        // The follow stops at the first result it prints; the history holds all the run recorded.
+        assert_eq!(results_in(&home, &run_id(6)), 1, "the end is lost or repeated");
+
+        let results: Vec<&String> = printed.iter().filter(|line| is_result(line)).collect();
+        assert_eq!(results.len(), 1, "the end is lost or repeated: {printed:?}");
+        assert!(results[0].contains("result: exit 0"), "{printed:?}");
+        let calls = printed
+            .iter()
+            .filter(|line| !is_result(line) && line.contains("command: "))
+            .count();
+        assert_eq!(
+            calls, 2,
+            "one call of the cut run and one told with its end: {printed:?}"
+        );
+    }
 }
