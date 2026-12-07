@@ -262,3 +262,32 @@ async fn unrated_result_waits_without_submitting_the_next_step() {
         matches!(record(&daemon).steps.get(&"1.2".parse().unwrap()), Some(WorkerStep::Waiting { last_refusal, .. }) if last_refusal == "unrated_result")
     );
 }
+
+#[tokio::test]
+async fn recovery_delivers_a_missing_holder_notice_before_another_assignment() {
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    for name in ["worker-steps.json", "worker-step-notices.json"] {
+        let path = daemon.home.task_dir(&task(2)).join(name);
+        if path.exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let message_path = daemon.home.root().join("bus/messages.jsonl");
+    std::fs::remove_file(&message_path).unwrap();
+    drop(owner);
+    drop(sinks);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert!(
+        message_path.exists(),
+        "recovering a queued step must also tell its holder"
+    );
+    let notice = messages(&daemon);
+    assert!(notice.contains("The harness gave step 1.1 of your plan to a worker (request H1)"));
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(messages(&daemon), notice);
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+}

@@ -435,3 +435,31 @@ fn finished_requests_do_not_reset_the_first_waiting_timestamp_during_recovery() 
         assert_eq!(record, before);
     }
 }
+
+#[test]
+fn holder_notices_are_pending_only_for_unannounced_out_requests() {
+    let now = time("2026-12-06T14:00:00Z");
+    let id = request(1, "1.1", RequestStatus::Queued).id;
+    let mut record = WorkerSteps::default();
+    assert!(record_waiting(&mut record, step("1.2"), "no_free_worker", now));
+    record.steps.insert(
+        step("1.1"),
+        WorkerStep::Out {
+            request: id,
+            given: now,
+        },
+    );
+    let mut notices = WorkerStepNotices::default();
+    assert_eq!(pending_notices(&record, &notices), vec![(step("1.1"), id)]);
+    notices.requests.insert(step("1.1"), id);
+    assert_eq!(pending_notices(&record, &notices), vec![]);
+    let newer = request(2, "1.1", RequestStatus::Queued).id;
+    record.steps.insert(
+        step("1.1"),
+        WorkerStep::Out {
+            request: newer,
+            given: now,
+        },
+    );
+    assert_eq!(pending_notices(&record, &notices), vec![(step("1.1"), newer)]);
+}

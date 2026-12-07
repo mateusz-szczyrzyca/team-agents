@@ -27,6 +27,20 @@ pub struct WorkerSteps {
     pub steps: BTreeMap<StepId, WorkerStep>,
 }
 
+/// Holder notices already delivered for accepted requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerStepNotices {
+    /// Latest request announced for each plan step.
+    pub requests: BTreeMap<StepId, RequestId>,
+}
+
+/// Accepted assignments whose holder notice still needs delivery.
+#[must_use]
+pub fn pending_notices(_record: &WorkerSteps, _notices: &WorkerStepNotices) -> Vec<(StepId, RequestId)> {
+    Vec::new()
+}
+
 /// Refusals that cannot be retried until the holder edits its plan.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
