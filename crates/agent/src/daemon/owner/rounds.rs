@@ -1289,6 +1289,10 @@ mod team_replace_delivery_tests;
 mod investigations_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/investigator_busy.rs"]
+mod investigator_busy_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/checkpoints.rs"]
 mod checkpoints_tests;
 
