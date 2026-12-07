@@ -10,7 +10,6 @@ use agent_core::status::TaskStatus;
 use agent_runtime::github::{GitHubError, Outlook};
 use agent_runtime::process::error_chain;
 
-use super::super::start::assigned_item;
 use super::super::{Owner, OwnerError};
 use super::publish::{GATE_SEND_BACKS, OwnGate};
 use super::{Announcement, AutopilotNotice, PublishError};
@@ -488,19 +487,12 @@ impl Owner {
         let item = round.item().and_then(|id| team.item(id));
         // In a per-item team the harness runs the merge gate for the item's holder, not for the lead. Its running gate is
         // an obligation of the round as much as the lead's gate is.
-        if team.publication() == agent_core::config::PublicationMode::PerItem {
-            let round_item = round.item();
-            let holder_task = team
-                .crew()
-                .roster()
-                .into_iter()
-                .find(|(_, member)| assigned_item(team, member.agent()).map(|item| &item.id) == round_item.as_ref())
-                .map(|(_, member)| member.task().clone());
-            if let Some(holder_task) = holder_task
-                && matches!(self.watch.own_gates.get(&holder_task), Some(OwnGate::Running { .. }))
-            {
-                return Some(Obligation::Gate);
-            }
+        if team.publication() == agent_core::config::PublicationMode::PerItem
+            && let Some(round_item_id) = round.item()
+            && let Some(holder_task) = Self::holder_task_of_item(team, round_item_id)
+            && matches!(self.watch.own_gates.get(&holder_task), Some(OwnGate::Running { .. }))
+        {
+            return Some(Obligation::Gate);
         }
         if let Some(ledger) = item.and_then(agent_core::state::ItemProgress::findings) {
             // An opinion that is still unassigned after the scheduling of a look has no free independent investigator.
@@ -567,6 +559,24 @@ impl Owner {
                 ItemPhase::Pending | ItemPhase::Done { .. } | ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. },
             )
             | None => None,
+        }
+    }
+
+    /// The task that holds `item_id` in a per-item team, whichever phase the item is in.
+    fn holder_task_of_item(team: &Team, item_id: agent_core::ids::ItemId) -> Option<TaskId> {
+        let item = team.item(item_id)?;
+        let roster = team.crew().roster();
+        match item.phase() {
+            ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. } => roster
+                .into_iter()
+                .find(|(_, member)| member.agent().name() == assignee.as_str())
+                .map(|(_, member)| member.task().clone()),
+            ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } => roster
+                .into_iter()
+                .filter(|(_, member)| agent_core::decide::assign::dispatch::names_task(&pr.branch, member.task()))
+                .max_by_key(|(_, member)| member.task().as_str().len())
+                .map(|(_, member)| member.task().clone()),
+            ItemPhase::Pending | ItemPhase::Done { .. } => None,
         }
     }
 }
