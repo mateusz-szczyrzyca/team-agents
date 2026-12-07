@@ -13,7 +13,7 @@ use agent_core::snapshot_prune::{HeldSnapshot, PruneReason, SnapshotPrune};
 use agent_core::state::{RunEnd, RunState, Timestamp};
 use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
-use agent_runtime::snapshot::{PruneRule, prune_numbered_snapshots, take_snapshot};
+use agent_runtime::snapshot::{PruneRule, PrunedSnapshots, prune_numbered_snapshots, take_snapshot};
 use tracing::Instrument;
 
 use super::Owner;
@@ -122,14 +122,14 @@ impl Owner {
     }
 
     /// Removes the numbered snapshots `rule` names from the repository of `worktree`, tells the history what went and logs
-    /// what could not; returns how many references were removed.
+    /// what could not; returns what was removed.
     pub(super) async fn prune(
         &self,
         worktree: &AbsolutePath,
         rule: PruneRule<'_>,
         reason: PruneReason,
         now: Timestamp,
-    ) -> usize {
+    ) -> Vec<PrunedSnapshots> {
         let report = prune_numbered_snapshots(worktree, rule).await;
         if let Some(failure) = &report.failure {
             tracing::warn!(
@@ -138,20 +138,19 @@ impl Owner {
                 "old snapshots cannot be pruned: they stay, and the next prune tries again"
             );
         }
-        let removed = report.removed.iter().map(|pruned| pruned.numbers.len()).sum();
         let prunes = report
             .removed
-            .into_iter()
+            .iter()
             .map(|pruned| SnapshotPrune {
-                round: pruned.round,
-                task: pruned.task,
+                round: pruned.round.clone(),
+                task: pruned.task.clone(),
                 at: now,
-                numbers: pruned.numbers,
+                numbers: pruned.numbers.clone(),
                 reason,
             })
             .collect();
         self.history.write_snapshot_prunes(prunes);
-        removed
+        report.removed
     }
 
     /// Every task in the state whose last run was cut by an unclean crash (`interrupted`) or by a graceful stop

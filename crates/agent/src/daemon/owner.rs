@@ -45,6 +45,7 @@ mod job_checkpoint;
 mod last_step;
 #[cfg(test)]
 mod launch_tests;
+mod merged_snapshots;
 mod outside_round;
 mod owned_request;
 mod plan;
@@ -745,6 +746,9 @@ pub(super) struct Owner {
     /// The reference of the snapshot a restart took of the worktree of each task whose run it cut and started anew: the
     /// briefing of the task's new session names it instead of taking another. Empty after the first run of each.
     cut_snapshots: HashMap<TaskId, String>,
+    /// The rounds closed as merged, each with its team, whose numbered snapshots are not removed yet: the daemon removes them
+    /// at the head of its next turn, before the worktrees of the merged team go.
+    merged_unpruned: Vec<(TeamId, RoundId)>,
     /// The newest message of the bus when each lead's run that goes on began: what the lead says to its member after it is
     /// the reason of what it returns in that run. Not kept over a restart: a run that was going is not finished by the
     /// daemon that starts. A task whose mark could not be read has none.
@@ -968,6 +972,7 @@ impl Owner {
             questions_at_start: HashMap::new(),
             leads_being_told: HashSet::new(),
             cut_snapshots: HashMap::new(),
+            merged_unpruned: Vec::new(),
             lead_marks: HashMap::new(),
             wake_counts: HashMap::new(),
             wake_notes: HashMap::new(),
@@ -1082,6 +1087,7 @@ impl Owner {
                 idle_checked_at = Some(now);
             }
             self.flush_checkpoints().await;
+            self.prune_merged_rounds().await;
             self.team_life().await?;
             self.start_queued().await?;
             tokio::select! {
@@ -1176,6 +1182,7 @@ impl Owner {
         self.hangs.extend(recovery.hangs);
         self.record_recovered_ends(&recovery.interrupted);
         self.snapshot_interrupted(&recovery.interrupted, now).await;
+        self.prune_rounds_merged_earlier().await;
         self.checkpoint_daemon_started().await;
         self.load_plan_snapshots().await;
         self.load_human_pauses().await;
