@@ -524,8 +524,9 @@ cli = "claude"
     .unwrap()
 }
 
-/// A team of `inv-a` as its coordinator (task 21) and a `claude-2` member (task 22), with no items, so it is not
-/// finished, held under `team_id`. The coordinator's task is driven through `statuses` in the state.
+/// A team of `inv-a` as its coordinator (task 21) and a `claude-2` member (task 22), with the open items of
+/// `fixtures::LIST`, so it is not finished. It is held under `team_id`, and the coordinator's task is driven through
+/// `statuses` in the state.
 fn coordinator_team_state(team_id: crate::ids::TeamId, statuses: &[crate::status::TaskStatus]) -> crate::state::State {
     use crate::state::{Crew, MergeMode, State, TaskListText, Team, TeamMembers, fixtures};
 
