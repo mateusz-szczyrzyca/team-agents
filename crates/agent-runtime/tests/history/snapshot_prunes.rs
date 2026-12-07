@@ -226,3 +226,23 @@ fn a_snapshot_pruned_twice_keeps_its_first_mark() {
         .expect("the prunes are read");
     assert_eq!(read, vec![first]);
 }
+
+#[test]
+fn a_prune_naming_no_number_is_refused_and_marks_nothing() {
+    let (_dir, path, mut db) = database();
+    db.write(&[snapshot(FIRST_TASK, 1)]).expect("a snapshot");
+    let empty = [prune(ROUND, FIRST_TASK, &[], PruneReason::BeyondKeep, 1)];
+
+    let result = db.write_snapshot_prunes(&empty);
+
+    assert!(
+        matches!(result, Err(agent_runtime::history::WriteError::Rule { .. })),
+        "{result:?}"
+    );
+    drop(db);
+    let read = Reader::open(&path)
+        .expect("the history opens")
+        .snapshot_prunes_of_round(&round(ROUND))
+        .expect("the prunes are read");
+    assert_eq!(read, Vec::new());
+}
