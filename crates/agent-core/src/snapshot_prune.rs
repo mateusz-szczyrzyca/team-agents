@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
-use crate::ids::TaskId;
+use crate::ids::{RoundId, TaskId};
+use crate::state::Timestamp;
 
 #[cfg(test)]
 mod tests;
@@ -16,6 +17,35 @@ pub struct HeldSnapshot {
     pub task: TaskId,
     /// The number of the snapshot among those of its task, counted from 1; a higher number is a newer snapshot.
     pub number: u32,
+}
+
+/// Why snapshots were removed.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, strum::Display, strum::EnumString, strum::IntoStaticStr, strum::VariantArray,
+)]
+#[strum(serialize_all = "snake_case")]
+pub enum PruneReason {
+    /// A new snapshot of the task was taken and the older ones were beyond `[snapshot] keep`.
+    BeyondKeep,
+    /// The round was merged.
+    RoundMerged,
+    /// The round had been merged before this version removed the snapshots of merged rounds; found at the start.
+    MergedEarlier,
+}
+
+/// What the history keeps of a prune: the snapshots of one task in one round that were removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotPrune {
+    /// The round the snapshots were kept under.
+    pub round: RoundId,
+    /// The task whose snapshots they were.
+    pub task: TaskId,
+    /// When they were removed.
+    pub at: Timestamp,
+    /// The numbers of the removed snapshots, oldest first; never empty.
+    pub numbers: Vec<u32>,
+    /// Why they were removed.
+    pub reason: PruneReason,
 }
 
 /// How much of a round's snapshots stays.

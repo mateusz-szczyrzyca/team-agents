@@ -139,3 +139,4 @@ mod share_events;
 mod split_refused_solo;
 
 mod merge_queue_event;
+mod snapshot_prunes;

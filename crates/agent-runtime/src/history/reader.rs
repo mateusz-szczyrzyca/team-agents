@@ -24,6 +24,7 @@ use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::log::{InvalidLogEntry, LogEntry, LogEntryParts, LogEvent, LogLevel};
 use agent_core::protocol::{Client, ControlAction};
 use agent_core::repo_path::RepoPath;
+use agent_core::snapshot_prune::SnapshotPrune;
 use agent_core::state::{CommitId, MergeMode, PrNumber, RunEnd, SessionId, Timestamp};
 use agent_core::status::RunOutcome;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
@@ -814,6 +815,15 @@ impl Reader {
             });
         }
         Ok(snapshots)
+    }
+
+    /// The prunes of the snapshots of `round`, oldest first; a history before snapshots were pruned has none.
+    ///
+    /// # Errors
+    /// [`ReadError`] if a row or database cannot be read.
+    pub fn snapshot_prunes_of_round(&self, round: &RoundId) -> Result<Vec<SnapshotPrune>, ReadError> {
+        let _ = round;
+        Ok(Vec::new())
     }
 
     /// The plan versions of `task`, oldest first; empty for a database written before plans.
