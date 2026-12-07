@@ -543,3 +543,157 @@ fn automatic_recovery_does_not_adopt_explicit_requests_for_waiting_steps() {
     ));
     assert_eq!(record, before);
 }
+
+#[test]
+fn hand_back_prepares_exact_reasons_and_recovers_pending_record() {
+    let since = time("2026-12-06T14:00:00Z");
+    let now = time("2026-12-06T14:30:00Z");
+    let failed = request(7, "1.2", RequestStatus::Failed);
+    let mut record = WorkerSteps {
+        steps: [
+            (
+                step("1.1"),
+                WorkerStep::Waiting {
+                    since,
+                    last_refusal: "no_free_worker".into(),
+                },
+            ),
+            (
+                step("1.2"),
+                WorkerStep::Out {
+                    request: failed.id,
+                    given: since,
+                },
+            ),
+        ]
+        .into(),
+    };
+    let original = record.clone();
+    let mut returns = WorkerStepReturns::default();
+    assert!(prepare_returns(&mut record, &mut returns, now, 30, &[failed]));
+    assert_eq!(
+        returns.notices,
+        [
+            (
+                step("1.1"),
+                ReturnNotice {
+                    at: now,
+                    why: HandBack::NoWorker,
+                    reason: "no worker was free for 30 minutes (last answer: no_free_worker)".into(),
+                    delivery: ReturnDelivery::Pending
+                }
+            ),
+            (
+                step("1.2"),
+                ReturnNotice {
+                    at: now,
+                    why: HandBack::TriesFailed,
+                    reason: "two workers' results were wrong — read the result messages of request H7".into(),
+                    delivery: ReturnDelivery::Pending
+                }
+            ),
+        ]
+        .into()
+    );
+    assert_eq!(
+        record.steps,
+        [
+            (
+                step("1.1"),
+                WorkerStep::HandedBack {
+                    at: now,
+                    why: HandBack::NoWorker
+                }
+            ),
+            (
+                step("1.2"),
+                WorkerStep::HandedBack {
+                    at: now,
+                    why: HandBack::TriesFailed
+                }
+            ),
+        ]
+        .into()
+    );
+    assert!(!prepare_returns(&mut record, &mut returns, now, 30, &[failed]));
+    let mut interrupted = original;
+    assert!(prepare_returns(
+        &mut interrupted,
+        &mut returns,
+        time("2026-12-06T15:00:00Z"),
+        0,
+        &[]
+    ));
+    assert_eq!(interrupted, record);
+    for notice in returns.notices.values_mut() {
+        notice.delivery = ReturnDelivery::Sent;
+    }
+    let delivered = returns.clone();
+    assert!(!prepare_returns(&mut record, &mut returns, now, 30, &[failed]));
+    assert_eq!(returns, delivered);
+}
+
+#[test]
+fn hand_back_zero_deadline_and_unfinished_request_do_not_prepare_notices() {
+    let now = time("2026-12-06T14:30:00Z");
+    let running = request(2, "1.2", RequestStatus::Running);
+    let mut record = WorkerSteps {
+        steps: [
+            (
+                step("1.1"),
+                WorkerStep::Waiting {
+                    since: time("2026-12-05T14:00:00Z"),
+                    last_refusal: "unrated_result".into(),
+                },
+            ),
+            (
+                step("1.2"),
+                WorkerStep::Out {
+                    request: running.id,
+                    given: now,
+                },
+            ),
+        ]
+        .into(),
+    };
+    let original = record.clone();
+    let mut returns = WorkerStepReturns::default();
+    assert!(!prepare_returns(&mut record, &mut returns, now, 0, &[running]));
+    assert_eq!(record, original);
+    assert_eq!(returns, WorkerStepReturns::default());
+}
+
+#[test]
+fn hand_back_protocol_retains_old_record_and_new_pending_notice() {
+    let record: WorkerSteps = serde_json::from_str(
+        r#"{"steps":{"1.1":{"state":"handed_back","at":"2026-12-06T14:30:00Z","why":"no_worker"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        record.steps.get(&step("1.1")),
+        Some(&WorkerStep::HandedBack {
+            at: time("2026-12-06T14:30:00Z"),
+            why: HandBack::NoWorker
+        })
+    );
+    let mut returns = WorkerStepReturns::default();
+    let mut waiting = WorkerSteps {
+        steps: [(
+            step("1.2"),
+            WorkerStep::Waiting {
+                since: time("2026-12-06T14:00:00Z"),
+                last_refusal: "no_free_worker".into(),
+            },
+        )]
+        .into(),
+    };
+    assert!(prepare_returns(
+        &mut waiting,
+        &mut returns,
+        time("2026-12-06T14:30:00Z"),
+        30,
+        &[]
+    ));
+    let encoded = serde_json::to_string(&returns).unwrap();
+    assert_eq!(serde_json::from_str::<WorkerStepReturns>(&encoded).unwrap(), returns);
+}

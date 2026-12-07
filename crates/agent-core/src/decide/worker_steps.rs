@@ -50,6 +50,49 @@ pub fn pending_notices(record: &WorkerSteps, notices: &WorkerStepNotices) -> Vec
     pending
 }
 
+/// Durable holder notices for steps returned by the harness; absent on older tasks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerStepReturns {
+    /// Reasons retained before the corresponding hand-back record is saved.
+    pub notices: BTreeMap<StepId, ReturnNotice>,
+}
+
+/// The reason and delivery state of one permanent hand-back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReturnNotice {
+    /// Original decision time, preserved during recovery.
+    pub at: Timestamp,
+    /// Why the worker path ended.
+    pub why: HandBack,
+    /// Explanation inserted into the holder's catalog prompt.
+    pub reason: String,
+    /// Whether the holder has received the notice.
+    pub delivery: ReturnDelivery,
+}
+
+/// Delivery state retained across daemon restarts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReturnDelivery {
+    /// The notice still needs to reach the holder.
+    Pending,
+    /// The bus accepted the notice.
+    Sent,
+}
+
+/// Prepares new hand-backs and recovers pending ones; save notices before the record.
+pub fn prepare_returns(
+    _record: &mut WorkerSteps,
+    _returns: &mut WorkerStepReturns,
+    _now: Timestamp,
+    _wait_minutes: u64,
+    _requests: &[TaskRequest],
+) -> bool {
+    false
+}
+
 /// Refusals that cannot be retried until the holder edits its plan.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
