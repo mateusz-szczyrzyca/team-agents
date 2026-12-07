@@ -139,5 +139,7 @@ mod share_events;
 mod split_refused_solo;
 
 mod merge_queue_event;
+#[cfg(test)]
 mod snapshot_prunes;
+#[cfg(test)]
 mod writer_snapshot_prunes;
