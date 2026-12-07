@@ -572,7 +572,7 @@ async fn listing_text(
     })
 }
 
-/// What teams with open rounds or running tasks say, in `detail`, showing only open rounds.
+/// What teams with open rounds, running tasks or human questions say, in `detail`, showing only open rounds.
 async fn running_text(
     connection: &mut Connection,
     activity: &Activity,
@@ -581,13 +581,16 @@ async fn running_text(
 ) -> Result<Shown, StatusError> {
     let listing = teams(connection, None, query).await?;
     let reads = activity.reads(&listing.teams).await?;
-    // Running tasks stay visible even when their last round closed; merged parts still come from the whole team.
+    // Tasks running or awaiting human answers stay visible after their last round; merged parts use the whole team.
     let listed: Vec<TeamSummary> = listing
         .teams
         .iter()
         .filter(|team| {
             team.rounds.iter().any(|round| *round.life() == RoundLife::Open)
-                || team.members.iter().any(|member| member.status == TaskStatus::Running)
+                || team
+                    .members
+                    .iter()
+                    .any(|member| matches!(member.status, TaskStatus::Running | TaskStatus::Questions))
         })
         .cloned()
         .collect();
@@ -1264,7 +1267,7 @@ struct RoundNotes<'a> {
     outside: Option<&'a dyn Fn(&TaskId) -> bool>,
 }
 
-/// The short view's task lines, restricted to running tasks when authoritative round notes show no open round.
+/// The short view's task lines: running tasks and human questions when authoritative notes show no open round.
 fn kept_members<'a>(
     team: &'a TeamSummary,
     view: View,
@@ -1272,7 +1275,10 @@ fn kept_members<'a>(
 ) -> impl Iterator<Item = &'a MemberSummary> {
     let roundless = rounds.outside.is_some() && !team.rounds.iter().any(|round| *round.life() == RoundLife::Open);
     team.members.iter().filter(move |member| {
-        members::listed(member) && (view == View::Full || !roundless || member.status == TaskStatus::Running)
+        members::listed(member)
+            && (view == View::Full
+                || !roundless
+                || matches!(member.status, TaskStatus::Running | TaskStatus::Questions))
     })
 }
 

@@ -317,3 +317,29 @@ fn listing_finished_reviewers_leaves_the_count_line_as_it_was() {
 
     assert_eq!(short.lines().last(), Some("  tasks: 2 running, 2 done"), "{short}");
 }
+
+#[test]
+fn every_counted_failed_reviewer_has_a_line_even_after_reporting() {
+    for outcome in [
+        None,
+        Some(ActivityOutcome::Working),
+        Some(finished(ActivityEnd::Reported)),
+        Some(finished(ActivityEnd::Failed { reason: None })),
+        Some(finished(ActivityEnd::Stopped)),
+    ] {
+        let mut team = team_with_a_finished_reviewer();
+        team.members[3].status = TaskStatus::Failed;
+        team.activities = outcome.as_ref().map(|value| vec![review(4, value)]).unwrap_or_default();
+        let short = shown(&[team], View::Full, Detail::Short);
+        assert!(
+            short
+                .lines()
+                .any(|line| line.starts_with("  task-20261111-153004-k3x9  reviewer")),
+            "{outcome:?}: {short}"
+        );
+        assert!(
+            short.lines().last().unwrap().contains("1 failed"),
+            "{outcome:?}: {short}"
+        );
+    }
+}

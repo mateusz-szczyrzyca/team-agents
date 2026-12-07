@@ -4589,3 +4589,20 @@ fn plan_answer_maps_ok_with_option_a_to_go_on_and_other_answers_to_once_more() {
         assert_eq!(plan_answer(&file), expected, "verdict: {verdict:?}");
     }
 }
+
+#[tokio::test]
+async fn correction_prompt_quotes_the_refused_path_and_its_rule() {
+    let mut daemon = running_with_plan(&solo_state(), 1, Some("1. Work\n[x] 1.1 Finish\n    Files: docs/\n")).await;
+    daemon.status_is(1, TaskStatus::Questions).await;
+    daemon.stop().await.unwrap();
+
+    let prompt = daemon.recorded(1, ".fake-args");
+    for detail in [
+        "line 3: invalid path in Files:",
+        "invalid repository path \"docs/\"",
+        "the line reads \"    Files: docs/\"",
+        "a path names one file of the repository, not a directory",
+    ] {
+        assert!(prompt.contains(detail), "missing {detail:?} in {prompt}");
+    }
+}

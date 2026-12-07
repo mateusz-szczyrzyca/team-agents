@@ -590,4 +590,28 @@ mod guard_process {
         let abort = world.git(&world.worktree, &["rebase", "--abort"]);
         assert!(abort.status.success(), "{}", stderr(&abort));
     }
+
+    #[tokio::test]
+    async fn a_test_fix_mixing_frozen_tests_and_production_names_every_non_test_file() {
+        let world = World::new(true).await;
+        world.red();
+        let before = world.count();
+        std::fs::create_dir_all(world.worktree.join("src")).unwrap();
+        std::fs::write(world.worktree.join("src/lib.rs"), "pub fn value() {}\n").unwrap();
+        std::fs::write(world.worktree.join("README.md"), "Changed documentation\n").unwrap();
+
+        let output = world.commit("tests/a.rs", "one\nTWO\nthree\n", "TEST-FIX: Correct the assertion");
+
+        assert!(!output.status.success());
+        assert_eq!(world.count(), before);
+        let message = stderr(&output);
+        assert!(message.contains("src/lib.rs"), "{message}");
+        assert!(message.contains("README.md"), "{message}");
+        assert!(message.contains("Unstage every file that is not a test"), "{message}");
+        let staged = world.git(&world.worktree, &["diff", "--cached", "--name-only"]);
+        assert_eq!(
+            String::from_utf8(staged.stdout).unwrap(),
+            "README.md\nsrc/lib.rs\ntests/a.rs\n"
+        );
+    }
 }

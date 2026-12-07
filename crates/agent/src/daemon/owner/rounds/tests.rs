@@ -3080,3 +3080,60 @@ async fn standing_item_legacy_utc_notice_is_not_duplicated_after_restart_in_a_no
         .collect();
     assert_eq!(notices, vec![notice]);
 }
+
+#[tokio::test]
+async fn short_status_lists_every_failed_reviewer_from_fake_cli_runs() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", "fail-tool"),
+            investigator("inv-r2", "fail-tool"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (team, _) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.state_where("both reviewers to fail", |state| {
+        let reviewers = state.team(&team).unwrap().reviewers();
+        reviewers.len() == 2 && reviewers.iter().all(|member| member.status() == TaskStatus::Failed)
+    })
+    .await;
+    let mut shown = Vec::new();
+    crate::commands::status::status_shown(
+        &mut crate::client::Connection::connect(&rig.home.socket_file())
+            .await
+            .unwrap(),
+        None,
+        &crate::commands::status::Activity::new(
+            rig.home.clone(),
+            agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
+        ),
+        crate::commands::status::Detail::Short,
+        &mut shown,
+    )
+    .await
+    .unwrap();
+    rig.stop().await.unwrap();
+
+    let shown = String::from_utf8(shown).unwrap();
+    let state = rig.state();
+    let reviewers = state.team(&team).unwrap().reviewers();
+    assert_eq!(reviewers.len(), 2);
+    for reviewer in reviewers {
+        assert_eq!(reviewer.status(), TaskStatus::Failed);
+        assert!(
+            shown
+                .lines()
+                .any(|line| line.contains(reviewer.task().as_str()) && line.contains("reviewer")),
+            "{shown}"
+        );
+    }
+    assert!(
+        shown
+            .lines()
+            .any(|line| line.contains("tasks:") && line.contains("2 failed")),
+        "{shown}"
+    );
+}

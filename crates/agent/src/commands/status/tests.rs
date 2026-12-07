@@ -2382,3 +2382,28 @@ async fn approved_itemless_round_visibility_covers_members_and_workers_without_n
         assert!(line.contains("running, last activity 2026-11-11 19:15:21"), "{line}");
     }
 }
+
+#[tokio::test]
+async fn running_visibility_lists_questioning_tasks_without_an_open_round() {
+    for number in [1, 2] {
+        let mut team = sample().remove(0);
+        team.members.retain(|member| member.task == task(number));
+        team.members[0].status = TaskStatus::Questions;
+        team.members[0].open_question = NonZeroU32::new(1);
+        let count = format!(
+            "  tasks: 1 with questions; questions number 1 wait for answers ({}, {})",
+            team.members[0].agent.name(),
+            task(number)
+        );
+        let text = visibility_text(team, None).await;
+        let task_line = text
+            .lines()
+            .find(|line| line.starts_with(&format!("  {}  ", task(number))));
+        assert_eq!(
+            task_line.map(|line| line.contains("questions, questions number 1 wait for answers")),
+            Some(true),
+            "{text}"
+        );
+        assert_eq!(text.lines().last(), Some(count.as_str()));
+    }
+}

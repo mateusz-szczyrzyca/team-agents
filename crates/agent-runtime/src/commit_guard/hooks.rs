@@ -8,6 +8,10 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[cfg(test)]
+mod tests;
 
 use crate::git::{Git, GitError};
 
@@ -82,15 +86,12 @@ const PLAIN_GIT: &str = "GIT_CONFIG_COUNT=0 GIT_CONFIG_PARAMETERS=";
 
 /// What a hook says about itself, and how it finds the hook that is to run: in the repository it was made for, the hook
 /// `original`; in another, that repository's own hook of this `name`. A hook never runs itself.
-fn chain(name: &str, common_dir: &str, original: &str) -> String {
+fn chain(common_dir: &str, original: &str) -> String {
     format!(
         "# Made by team-agents for the runs of an agent; it is not part of the repository.\n\
          mine={common_dir}\n\
-         here=$({PLAIN_GIT} git rev-parse --path-format=absolute --git-common-dir)\n\
          if [ \"$here\" = \"$mine\" ]; then\n\
          \ttarget={original}\n\
-         else\n\
-         \ttarget=$({PLAIN_GIT} git rev-parse --git-path hooks/{name})\n\
          fi\n\
          if [ -x \"$target\" ] && [ ! \"$target\" -ef \"$0\" ]; then\n\
          \texec \"$target\" \"$@\"\n\
@@ -102,12 +103,68 @@ fn chain(name: &str, common_dir: &str, original: &str) -> String {
 /// `guard <status>`, `skipped other-repo` or `skipped no-agent`.
 const CALLS_FILE: &str = "commit-guard-calls";
 
+/// Maximum time the guard may hold up a commit.
+const GUARD_LIMIT: Duration = Duration::from_secs(5);
+
+/// Exit status from `timeout` when the guard exceeds its deadline.
+const TIMEOUT_STATUS: u8 = 124;
+
+/// Exit status from `timeout` when the guard requires forced termination.
+const KILLED_STATUS: u8 = 137;
+
+/// Grace after the deadline before a guard ignoring termination is killed.
+const GUARD_KILL_AFTER: Duration = Duration::from_secs(1);
+
+/// How the hook treats a guard's exit status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Disposition {
+    /// A timely refusal stops the commit.
+    Refuse,
+    /// A missed deadline allows the commit with a warning.
+    Late,
+    /// Any other result allows the commit.
+    Allow,
+}
+
+/// Decides the fail-open policy independently of process execution.
+fn disposition(status: u8) -> Disposition {
+    match status {
+        REFUSED => Disposition::Refuse,
+        TIMEOUT_STATUS | KILLED_STATUS => Disposition::Late,
+        _ => Disposition::Allow,
+    }
+}
+
+/// Renders the policy into the shell that actually handles each exceptional status.
+fn guard_case(status: u8) -> String {
+    match disposition(status) {
+        Disposition::Refuse => format!("{status}) exit {REFUSED} ;;"),
+        Disposition::Late => {
+            format!("{status}) printf '%s\\n' 'team-agents: commit guard timed out; allowing commit' >&2 ;;")
+        }
+        Disposition::Allow => String::new(),
+    }
+}
+
 /// The text of the hook `name`: it runs the repository's own hook of that name, and `commit-msg` asks `agent` first, for
 /// the repository it was made for only, writing what came of every call of it to [`CALLS_FILE`] beside the hooks.
-fn hook_text(name: &str, agent: &Path, common_dir: &Path, original: &Path) -> Result<String, HooksError> {
+fn hook_text(
+    name: &str,
+    agent: &Path,
+    common_dir: &Path,
+    original: &Path,
+    limit: Duration,
+) -> Result<String, HooksError> {
     let (common_dir, original) = (quoted(common_dir)?, quoted(original)?);
     let guard = if name == COMMIT_MSG {
         let agent = quoted(agent)?;
+        let seconds = limit.as_secs_f64();
+        let kill_after_seconds = GUARD_KILL_AFTER.as_secs_f64();
+        let cases = (0..=u8::MAX)
+            .map(guard_case)
+            .filter(|case| !case.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
         // Only the refusal of the guard (its status) stops the commit: a program that is missing or fails in another way
         // is a fault of the harness, and the checks before the review look at the commit again. The line goes into the
         // run's record either way, so a commit nobody could judge is seen afterwards: a record that cannot be written
@@ -116,26 +173,29 @@ fn hook_text(name: &str, agent: &Path, common_dir: &Path, original: &Path) -> Re
         // of a merge it does not allow there, where the daemon reads them back at the run's end.
         format!(
             "agent={agent}\n\
-             here=$({PLAIN_GIT} git rev-parse --path-format=absolute --git-common-dir)\n\
              code=0\n\
              if [ \"$here\" != {common_dir} ]; then\n\
              \tline='skipped other-repo'\n\
              elif [ ! -x \"$agent\" ]; then\n\
              \tline='skipped no-agent'\n\
              else\n\
-             \t\"$agent\" guard-commit --run-dir \"$(dirname \"$0\")/..\" \"$1\"\n\
+             \ttimeout --kill-after={kill_after_seconds}s {seconds}s \"$agent\" guard-commit --run-dir \"$(dirname \"$0\")/..\" \"$1\"\n\
              \tcode=$?\n\
              \tline=\"guard $code\"\n\
              fi\n\
              printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/../{CALLS_FILE}\" 2>/dev/null || :\n\
-             if [ \"$code\" -eq {REFUSED} ]; then exit {REFUSED}; fi\n"
+             case \"$code\" in\n{cases}\nesac\n"
         )
     } else {
         String::new()
     };
     Ok(format!(
-        "#!/bin/sh\n{guard}{chain}",
-        chain = chain(name, &common_dir, &original)
+        "#!/bin/sh\n\
+         paths=$({PLAIN_GIT} git rev-parse --path-format=absolute --git-common-dir --git-path hooks/{name} 2>/dev/null) || exit 0\n\
+         here=${{paths%%'\n'*}}\n\
+         target=${{paths#*'\n'}}\n\
+         {guard}{chain}",
+        chain = chain(&common_dir, &original)
     ))
 }
 
@@ -157,7 +217,7 @@ pub async fn install_hooks(git: &Git, into: &Path, agent: &Path) -> Result<PathB
     tokio::fs::create_dir_all(into).await.map_err(make(into))?;
     for name in CLIENT_HOOKS {
         let hook = into.join(name);
-        let text = hook_text(name, agent, &common_dir, &original.join(name))?;
+        let text = hook_text(name, agent, &common_dir, &original.join(name), GUARD_LIMIT)?;
         // A hook of an earlier run is replaced whole, with its mode.
         tokio::fs::write(&hook, text).await.map_err(make(&hook))?;
         tokio::fs::set_permissions(&hook, std::fs::Permissions::from_mode(HOOK_MODE))

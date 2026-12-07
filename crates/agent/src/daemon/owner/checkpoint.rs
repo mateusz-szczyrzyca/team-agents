@@ -638,8 +638,13 @@ impl Owner {
             }
             Err(error) => {
                 failed(&error_chain(&error));
-                if let PlanFileError::Parse { digest, source } = &error {
-                    self.tell_plan_unreadable(&facts.task, *digest, &source.to_string())
+                if let PlanFileError::Parse {
+                    digest,
+                    diagnostic,
+                    source,
+                } = &error
+                {
+                    self.tell_plan_unreadable(&facts.task, *digest, &source.to_string(), diagnostic)
                         .await;
                 }
                 return None;

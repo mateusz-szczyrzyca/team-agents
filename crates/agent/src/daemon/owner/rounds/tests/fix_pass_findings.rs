@@ -261,3 +261,62 @@ async fn reported_fix_pass_resumes_with_findings_without_repeating_the_developer
     assert!(!prompt.contains("# Rust developer rules"), "{prompt}");
     assert!(!prompt.contains("## Your item"), "{prompt}");
 }
+
+// The schema-14 fixture retains the fields written before #176, including a queued correction without a findings file.
+#[tokio::test]
+async fn a_pre_findings_file_state_resumes_its_waiting_correction() {
+    let mut rig = changes_requested("work,fix-work:99,fix-held:1,answer:1").await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = rig.worktree(&tasks[0]);
+    rig.wait_for("the corrected run to start", || lead.join(".fake-started-3").exists())
+        .await;
+    rig.stop().await.unwrap();
+    let file = rig.home.fix_pass_findings_file_of(
+        &tasks[0],
+        agent_core::state::PrNumber::new(std::num::NonZeroU32::new(1).unwrap()),
+        1,
+    );
+    std::fs::remove_file(&file).unwrap();
+    let live: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(rig.home.state_file()).unwrap()).unwrap();
+    let mut legacy = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/state-before-fix-pass-files.json"
+    ))
+    .to_owned();
+    // Only identities and the real temporary repository's head vary; the old persisted structure stays in the fixture.
+    for (placeholder, pointer) in [
+        ("{{team}}", "/teams/0/id"),
+        ("{{round}}", "/teams/0/rounds/0/id"),
+        ("{{lead}}", "/teams/0/crew/member/task"),
+        ("{{reviewer1}}", "/teams/0/reviewers/0/task"),
+        ("{{reviewer2}}", "/teams/0/reviewers/1/task"),
+        (
+            "{{reviewed_head}}",
+            "/teams/0/items/0/findings/verification/reviewed_head",
+        ),
+        ("{{lead_session}}", "/teams/0/crew/member/runs/0/session"),
+        ("{{reviewer1_session}}", "/teams/0/reviewers/0/runs/0/session"),
+        ("{{reviewer2_session}}", "/teams/0/reviewers/1/runs/0/session"),
+    ] {
+        legacy = legacy.replace(placeholder, live.pointer(pointer).unwrap().as_str().unwrap());
+    }
+    assert!(!legacy.contains("{{"));
+    std::fs::write(rig.home.state_file(), legacy).unwrap();
+
+    rig.start().await;
+    let prompt = rig.prompt(&tasks[0], 4).await;
+    rig.stop().await.unwrap();
+
+    assert!(prompt.contains("# CORRECT YOUR FIX RESPONSE"), "{prompt}");
+    assert!(prompt.contains(&file.display().to_string()), "{prompt}");
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("café regression missing")
+    );
+    let migrated: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(rig.home.state_file()).unwrap()).unwrap();
+    assert_eq!(migrated["schema_version"], 15);
+}
