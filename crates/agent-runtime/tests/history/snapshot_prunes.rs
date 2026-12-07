@@ -8,7 +8,7 @@ use agent_core::ids::{RoundId, TaskId};
 use agent_core::snapshot_prune::{PruneReason, SnapshotPrune};
 use agent_core::state::CommitId;
 use agent_runtime::history::schema::MIGRATIONS;
-use agent_runtime::history::{HistoryDb, Reader, Store, WriteError};
+use agent_runtime::history::{HistoryDb, Reader, Store};
 use rusqlite::Connection;
 
 use super::support::{at, database, roomy};
@@ -192,20 +192,20 @@ fn a_history_of_schema_62_is_migrated_keeps_its_snapshots_and_takes_a_prune() {
 }
 
 #[test]
-fn a_prune_of_a_snapshot_the_history_has_no_row_of_is_refused_and_marks_nothing() {
+fn a_prune_of_a_snapshot_the_history_has_no_row_of_marks_the_rows_it_has() {
     let (_dir, path, mut db) = database();
     db.write(&[snapshot(FIRST_TASK, 1)]).expect("a snapshot");
-    let refused = [prune(ROUND, FIRST_TASK, &[1, 2], PruneReason::BeyondKeep, 1)];
+    let partly_known = [prune(ROUND, FIRST_TASK, &[1, 2], PruneReason::BeyondKeep, 1)];
 
-    let result = db.write_snapshot_prunes(&refused);
+    db.write_snapshot_prunes(&partly_known)
+        .expect("the prune is written: a reference without a row has nothing to mark");
 
-    assert!(matches!(result, Err(WriteError::Rule { .. })), "{result:?}");
     drop(db);
     let read = Reader::open(&path)
         .expect("the history opens")
         .snapshot_prunes_of_round(&round(ROUND))
         .expect("the prunes are read");
-    assert_eq!(read, Vec::new());
+    assert_eq!(read, vec![prune(ROUND, FIRST_TASK, &[1], PruneReason::BeyondKeep, 1)]);
 }
 
 #[test]
