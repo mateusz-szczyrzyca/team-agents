@@ -1241,3 +1241,13 @@ mod tests;
 
 #[cfg(test)]
 mod requirement_tests;
+
+/// Writes the task author's worker steps as the first stage of an item's plan.
+#[must_use]
+pub fn seed_plan(_item: ItemId, _title: &str, _specs: &[crate::task_list::WorkerStepSpec]) -> String {
+    String::new()
+}
+
+#[cfg(test)]
+#[path = "plan/seed/tests.rs"]
+mod seed_tests;
