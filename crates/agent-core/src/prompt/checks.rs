@@ -183,31 +183,11 @@ impl ChecksPrompt {
                 Audience::Model,
                 &["dir"],
             ),
-            Self::IssueReleaseFragmentMissing => (
-                "harness/checks/issue-release-fragment-missing.md",
-                Audience::Model,
-                &["fragment", "whatsnew"],
-            ),
-            Self::IssueReleaseFragmentInvalid => (
-                "harness/checks/issue-release-fragment-invalid.md",
-                Audience::Model,
-                &["fragment", "line", "reason"],
-            ),
-            Self::IssueReleaseFragmentTags => (
-                "harness/checks/issue-release-fragment-tags.md",
-                Audience::Model,
-                &["fragment", "missing", "extra"],
-            ),
-            Self::IssueReleaseFragmentWithoutCode => (
-                "harness/checks/issue-release-fragment-without-code.md",
-                Audience::Model,
-                &["fragment"],
-            ),
-            Self::IssueReleaseFileTouched => (
-                "harness/checks/issue-release-file-touched.md",
-                Audience::Model,
-                &["path"],
-            ),
+            Self::IssueReleaseFragmentMissing
+            | Self::IssueReleaseFragmentInvalid
+            | Self::IssueReleaseFragmentTags
+            | Self::IssueReleaseFragmentWithoutCode
+            | Self::IssueReleaseFileTouched => return self.release_spec(),
             Self::IssueSkipsTest => (
                 "harness/checks/issue-skips-test.md",
                 Audience::Model,
@@ -256,6 +236,74 @@ impl ChecksPrompt {
             | Self::NoticeSelfAnsweredKept => return self.question_spec(),
         };
         PromptSpec::new(path, audience, variables)
+    }
+
+    /// [`Self::spec`] of the texts that tell the team how to correct its release fragment or the harness-owned release files.
+    const fn release_spec(self) -> PromptSpec {
+        match self {
+            Self::IssueReleaseFragmentMissing => PromptSpec::new(
+                "harness/checks/issue-release-fragment-missing.md",
+                Audience::Model,
+                &["fragment", "whatsnew"],
+            ),
+            Self::IssueReleaseFragmentInvalid => PromptSpec::new(
+                "harness/checks/issue-release-fragment-invalid.md",
+                Audience::Model,
+                &["fragment", "line", "reason"],
+            ),
+            Self::IssueReleaseFragmentTags => PromptSpec::new(
+                "harness/checks/issue-release-fragment-tags.md",
+                Audience::Model,
+                &["fragment", "missing", "extra"],
+            ),
+            Self::IssueReleaseFragmentWithoutCode => PromptSpec::new(
+                "harness/checks/issue-release-fragment-without-code.md",
+                Audience::Model,
+                &["fragment"],
+            ),
+            Self::IssueReleaseFileTouched => PromptSpec::new(
+                "harness/checks/issue-release-file-touched.md",
+                Audience::Model,
+                &["path"],
+            ),
+            Self::IssueTestDeleted
+            | Self::IssueTestRenamed
+            | Self::IssueTestEdited
+            | Self::IssueTestBinary
+            | Self::IssueTestMode
+            | Self::IssueProtected
+            | Self::IssueRedEdited
+            | Self::IssueNoTests
+            | Self::IssueCodeBeforeRed
+            | Self::IssueVersionNotRaised
+            | Self::IssueVersionRaisedWithoutChange
+            | Self::IssueSkipsTest
+            | Self::IssueSuppressesLint
+            | Self::IssueChecksUnderTest
+            | Self::TeamPass
+            | Self::Refused
+            | Self::AskRelay
+            | Self::Answered
+            | Self::QuestionsTitle
+            | Self::QuestionTitlePath
+            | Self::QuestionTitleNoTests
+            | Self::QuestionTitleCodeBeforeRed
+            | Self::QuestionInvalidVerdict
+            | Self::QuestionTitleGroup
+            | Self::QuestionTitleCommits
+            | Self::QuestionCommit
+            | Self::QuestionCommitBinary
+            | Self::QuestionBodyCommits
+            | Self::QuestionBefore
+            | Self::QuestionsInstructions
+            | Self::QuestionBody
+            | Self::QuestionRecommend
+            | Self::WhyOnlyHuman
+            | Self::WhyPassesUsed
+            | Self::NoticeNotAsked
+            | Self::NoticeSelfAnswered
+            | Self::NoticeSelfAnsweredKept => self.spec(),
+        }
     }
 
     /// [`Self::spec`] of the texts the human reads: the questions, their parts and the notification.
