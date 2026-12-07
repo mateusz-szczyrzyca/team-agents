@@ -7,6 +7,7 @@
 //! touches no state: what the end means for the task is the daemon's decision.
 
 pub mod activity;
+mod call_steps;
 pub mod compose;
 pub mod context;
 mod hold;
