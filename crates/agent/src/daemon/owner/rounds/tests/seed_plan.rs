@@ -411,3 +411,46 @@ async fn first_item_after_an_unscoped_run_seeds_only_a_missing_plan() {
         }
     }
 }
+
+#[tokio::test]
+async fn next_split_part_keeps_the_items_plan_byte_for_byte() {
+    let mut rig = rig().await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], LIST, MergeMode::NoMerge, None).await;
+    let task = &tasks[0];
+    rig.status_is(task, TaskStatus::Failed).await;
+    rig.stop().await.unwrap();
+    let store = super::rig::open_store(&rig).await;
+    let mut value = serde_json::to_value(store.load().await.unwrap()).unwrap();
+    let parts = ["First part", "Second part"]
+        .into_iter()
+        .map(|title| agent_core::state::split::PartDefinition {
+            title: title.into(),
+            delivers: "A document".into(),
+            checks: "Review the document".into(),
+            depends_on: vec![],
+        })
+        .collect();
+    let split = agent_core::state::split::SplitPlan::new("1.1".parse().unwrap(), parts).unwrap();
+    value["teams"][0]["splits"] = serde_json::to_value(vec![split]).unwrap();
+    let rounds = value["teams"][0]["rounds"].as_array_mut().unwrap();
+    assert_eq!(rounds.len(), 1);
+    rounds[0]["part"] = serde_json::json!({"status":"working", "key":"a"});
+    let mut next = rounds[0].clone();
+    next["id"] = serde_json::json!("round-20261207-000002-seed");
+    next["part"]["key"] = serde_json::json!("b");
+    rounds[0]["state"] = serde_json::json!({"status":"closed", "at":rounds[0]["opened_at"], "how":"abandoned"});
+    rounds.push(next);
+    let state: agent_core::state::State = serde_json::from_value(value).unwrap();
+    let found = state.find_task(task).unwrap();
+    let before = found.team.scopes_of(found.member.runs()[0].rounds());
+    let now = found.team.scopes_of(&["round-20261207-000002-seed".parse().unwrap()]);
+    assert_eq!(before[0].item, now[0].item);
+    assert_eq!(before[0].part.unwrap().to_string(), "a");
+    assert_eq!(now[0].part.unwrap().to_string(), "b");
+    store.save(&state).await.unwrap();
+    drop(store);
+    let original = "Keep the item's own plan.\n\n1. Work\n[>] 1.1 Finish part b\n";
+    std::fs::write(rig.worktree(task).join(".agent/plan.md"), original).unwrap();
+    assert_eq!(observe_seed_resume(&mut rig, task, 2).await.unwrap(), original);
+}
