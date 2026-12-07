@@ -163,3 +163,53 @@ fn a_migrated_history_takes_a_result_and_refuses_result_columns_on_another_kind(
         )
     );
 }
+
+#[test]
+fn a_restart_between_a_call_and_its_result_loses_neither_and_repeats_neither() {
+    let (_dir, path, mut db) = database();
+    let world = complete(91_002);
+    db.write(&world.records()).unwrap();
+    let run = world.runs[0].start.run.clone();
+    let at = world.runs[0].steps[0].at;
+    let call = u32::try_from(world.runs[0].steps.len()).unwrap() + 1;
+    let step = |number: u32, event: ActivityEvent| {
+        Record::Step(Box::new(Step {
+            run: run.clone(),
+            number: number.try_into().unwrap(),
+            at,
+            event,
+        }))
+    };
+    db.write(&[step(call, ActivityEvent::Command("cargo test".to_owned()))])
+        .unwrap();
+    let seen_before_restart = Reader::open(&path).unwrap().steps(&run).unwrap().len();
+
+    // The daemon stops here and starts again on the same history; the end of the call is recorded afterwards.
+    drop(db);
+    let mut db = HistoryDb::open(&path, roomy()).unwrap();
+    db.write(&[step(
+        call + 1,
+        ended(
+            call,
+            "command: cargo test",
+            CallResult {
+                outcome: CallOutcome::Ok,
+                exit_code: Some(0),
+                duration: None,
+                failure: None,
+            },
+        ),
+    )])
+    .unwrap();
+
+    let read = Reader::open(&path).unwrap().steps(&run).unwrap();
+    let numbers: Vec<u32> = read.iter().map(|row| row.value.number.get()).collect();
+    let expected: Vec<u32> = (1..=call + 1).collect();
+    assert_eq!(seen_before_restart, usize::try_from(call).unwrap());
+    assert_eq!(numbers, expected);
+    let results = read
+        .iter()
+        .filter(|row| matches!(row.value.event, ActivityEvent::Ended { .. }))
+        .count();
+    assert_eq!(results, 1);
+}
