@@ -137,7 +137,19 @@ fn step_line_names_its_agent_beside_another_and_tells_each_kind_of_step_for_each
                 Some(&run),
                 &[agent(who), agent("codex-1")],
             );
-            assert_eq!(line, format!("{AT} {rest}"), "{cli:?} {event:?}");
+            let is_call = matches!(
+                event,
+                ActivityEvent::Command(_)
+                    | ActivityEvent::FileEdit { .. }
+                    | ActivityEvent::ToolCall { .. }
+                    | ActivityEvent::BusCall { .. }
+            );
+            let expected = if is_call {
+                rest.replacen(&format!("{who} "), &format!("{who} #{number} "), 1)
+            } else {
+                rest.clone()
+            };
+            assert_eq!(line, format!("{AT} {expected}"), "{cli:?} {event:?}");
         }
     }
 }
@@ -195,16 +207,19 @@ fn step_line_in_writes_the_time_of_the_step_in_the_zone_given() {
         &[],
         &zone,
     );
-    assert_eq!(line, "2026-11-21 07:50:32 command: cargo test");
+    assert_eq!(line, "2026-11-21 07:50:32 #1 command: cargo test");
 }
 
 #[test]
-fn the_full_line_of_a_call_names_its_step_so_that_its_result_can_be_found_and_the_brief_line_does_not() {
+fn the_line_of_a_call_names_its_step_in_both_details_so_that_its_result_can_be_found() {
     use crate::log::render::event::Detail;
     use crate::log::render::steps::step_line_with;
 
     let cases = [
-        (ActivityEvent::Command("cargo test".to_owned()), "command: cargo test"),
+        (
+            ActivityEvent::Command("cargo test".to_owned()),
+            "#7 command: cargo test",
+        ),
         (ActivityEvent::Text("hello".to_owned()), "hello"),
     ];
     let numbered = [

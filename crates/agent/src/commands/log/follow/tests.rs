@@ -164,7 +164,7 @@ fn the_opening_is_the_newest_lines_of_rows_and_steps_together_in_the_order_they_
         lines[1].contains(" run run-20261121-132909-0001 started by claude-1"),
         "{text}"
     );
-    assert_eq!(lines[2], "2026-11-21T12:50:04Z command: cargo test", "{text}");
+    assert_eq!(lines[2], "2026-11-21T12:50:04Z #2 command: cargo test", "{text}");
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn the_opening_with_no_lines_prints_nothing_and_what_comes_is_printed() {
         lines[0].contains(" run run-20261121-132909-0001 started by claude-1"),
         "{page}"
     );
-    assert_eq!(lines[1], "2026-11-21T12:50:03Z command: cargo test");
+    assert_eq!(lines[1], "2026-11-21T12:50:03Z #2 command: cargo test");
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn a_page_prints_each_step_once_and_the_run_only_before_its_first_step() {
 
     assert_eq!(poll(&mut feed, &path), "", "nothing was recorded since the opening");
     db.write(&[step(1, 2, 3, "cargo test")]).expect("the step is written");
-    assert_eq!(poll(&mut feed, &path), "2026-11-21T12:50:03Z command: cargo test\n");
+    assert_eq!(poll(&mut feed, &path), "2026-11-21T12:50:03Z #2 command: cargo test\n");
     assert_eq!(poll(&mut feed, &path), "", "the step is not printed again");
 }
 
@@ -224,7 +224,7 @@ fn a_row_recorded_with_an_earlier_time_than_a_printed_step_is_printed_once_and_t
     let (mut feed, _opening) = open(&path, of_task(1), 10);
 
     db.write(&[step(1, 2, 8, "cargo test")]).expect("the step is written");
-    assert_eq!(poll(&mut feed, &path), "2026-11-21T12:50:08Z command: cargo test\n");
+    assert_eq!(poll(&mut feed, &path), "2026-11-21T12:50:08Z #2 command: cargo test\n");
     db.write_logs(&[row(LogEvent::TaskStatusChanged, 1, 1, 7)])
         .expect("the row is written");
     let page = poll(&mut feed, &path);
@@ -262,7 +262,7 @@ fn the_next_run_of_the_task_is_followed_from_its_first_step() {
         lines[0].contains(" run run-20261121-132909-0002 started by claude-1"),
         "{page}"
     );
-    assert_eq!(lines[1], "2026-11-21T12:50:10Z command: git status");
+    assert_eq!(lines[1], "2026-11-21T12:50:10Z #1 command: git status");
 }
 
 #[test]
@@ -312,11 +312,11 @@ fn a_round_followed_names_the_agent_of_each_step() {
     let (_feed, text) = open(&path, filter, 10);
 
     assert!(
-        text.contains("2026-11-21T12:50:02Z claude-1 command: cargo build"),
+        text.contains("2026-11-21T12:50:02Z claude-1 #1 command: cargo build"),
         "{text}"
     );
     assert!(
-        text.contains("2026-11-21T12:50:03Z codex-1 command: cargo test"),
+        text.contains("2026-11-21T12:50:03Z codex-1 #1 command: cargo test"),
         "{text}"
     );
 }
@@ -390,7 +390,7 @@ fn a_value_the_history_masks_is_masked_in_the_step_a_follow_prints() {
     let (_feed, text) = open(&path, of_task(1), 10);
 
     assert!(
-        text.contains("2026-11-21T12:50:02Z command: curl -H 'Authorization: [REDACTED]' https://example.com"),
+        text.contains("2026-11-21T12:50:02Z #1 command: curl -H 'Authorization: [REDACTED]' https://example.com"),
         "{text}"
     );
     assert!(!text.contains("private"), "{text}");
@@ -435,7 +435,7 @@ fn a_step_stands_between_the_rows_recorded_before_and_after_it() {
         lines[1].contains(" run run-20261121-132909-0001 started by claude-1"),
         "{text}"
     );
-    assert_eq!(lines[2], "2026-11-21T12:50:12Z command: cargo test");
+    assert_eq!(lines[2], "2026-11-21T12:50:12Z #1 command: cargo test");
     assert!(
         lines[3].starts_with("2026-11-21T12:50:15Z info task_status_changed "),
         "{text}"
@@ -462,7 +462,7 @@ fn a_page_puts_a_step_between_the_rows_around_it_too() {
     let lines = lines_of(&page);
     assert_eq!(lines.len(), 4, "{page}");
     assert!(lines[0].starts_with("2026-11-21T12:50:05Z "), "{page}");
-    assert_eq!(lines[2], "2026-11-21T12:50:12Z command: cargo test");
+    assert_eq!(lines[2], "2026-11-21T12:50:12Z #1 command: cargo test");
     assert!(lines[3].starts_with("2026-11-21T12:50:15Z "), "{page}");
 }
 
@@ -485,7 +485,7 @@ fn the_line_of_a_run_does_not_take_a_place_of_the_newest_lines() {
         text.contains("2026-11-21T12:50:05Z info task_status_changed "),
         "{text}"
     );
-    assert!(text.contains("2026-11-21T12:50:08Z command: cargo test"), "{text}");
+    assert!(text.contains("2026-11-21T12:50:08Z #1 command: cargo test"), "{text}");
 }
 
 #[test]
@@ -530,7 +530,10 @@ fn a_step_outside_the_times_of_the_filter_is_not_printed() {
 
     assert!(!after.contains("command"), "{after}");
     assert!(!before.contains("command"), "{before}");
-    assert!(inside.contains("2026-11-21T12:50:12Z command: cargo test"), "{inside}");
+    assert!(
+        inside.contains("2026-11-21T12:50:12Z #1 command: cargo test"),
+        "{inside}"
+    );
 }
 
 #[test]
@@ -543,7 +546,7 @@ fn a_step_that_does_not_contain_the_searched_phrase_is_not_printed() {
     let (_feed, found) = open(&path, filtered(|filter| filter.grep = Some("CARGO".to_owned())), 10);
 
     assert!(!missing.contains("command"), "{missing}");
-    assert!(found.contains("2026-11-21T12:50:12Z command: cargo test"), "{found}");
+    assert!(found.contains("2026-11-21T12:50:12Z #1 command: cargo test"), "{found}");
 }
 
 #[test]
@@ -562,7 +565,7 @@ fn a_page_leaves_out_the_steps_a_filter_refuses_and_still_goes_past_them() {
 
     assert_eq!(refused, "");
     assert!(
-        accepted.ends_with("2026-11-21T12:50:04Z command: cargo test\n"),
+        accepted.ends_with("2026-11-21T12:50:04Z #2 command: cargo test\n"),
         "{accepted}"
     );
     assert!(!accepted.contains("build"), "{accepted}");

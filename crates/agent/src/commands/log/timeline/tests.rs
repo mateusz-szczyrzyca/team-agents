@@ -147,7 +147,7 @@ mod timeline_tests {
             lines[1].contains("12:50:00Z run run-20261121-132909-0001 started by inv-claude-sonnet"),
             "{text}"
         );
-        assert!(lines[2].contains("12:50:12Z command: cargo test"), "{text}");
+        assert!(lines[2].contains("12:50:12Z #1 command: cargo test"), "{text}");
         assert!(lines[3].contains("12:50:15Z info task_status_changed"), "{text}");
         assert_eq!(timeline.newest(1).lines().count(), 1);
     }

@@ -185,11 +185,11 @@ mod tests {
         let found = text(dir.path(), &["--task", "task-20261121-132909-0001"]);
 
         let expected = [
-            "2026-11-21 12:50:03 command: cargo test\n",
+            "2026-11-21 12:50:03 #1 command: cargo test\n",
             "2026-11-21 12:50:04 result: exit 0 in 1.5s — #1 command: cargo test\n",
             "2026-11-21 12:50:06 result: failed, exit 101 in 1.5s: error: boom — #3 command: cargo build\n",
             "2026-11-21 12:50:08 result: failed in 1.5s: not found — #5 tool call: Read /w/a.rs\n",
-            "2026-11-21 12:50:09 command: sleep 1000\n",
+            "2026-11-21 12:50:09 #7 command: sleep 1000\n",
         ];
         for line in expected {
             assert!(found.contains(line), "{line:?} is not in\n{found}");

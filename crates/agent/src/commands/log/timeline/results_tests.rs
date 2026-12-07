@@ -115,7 +115,7 @@ fn the_result_of_a_call_follows_it_with_its_exit_code() {
 
     assert_eq!(lines.len(), 3, "{lines:?}");
     assert!(
-        lines[1].ends_with("2026-11-21T12:50:05Z command: cargo test"),
+        lines[1].ends_with("2026-11-21T12:50:05Z #1 command: cargo test"),
         "{lines:?}"
     );
     assert!(
