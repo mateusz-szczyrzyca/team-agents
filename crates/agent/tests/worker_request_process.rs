@@ -1211,7 +1211,11 @@ Integrate the guide.
         for number in 2..=4 {
             git(
                 &world.worktree(&member),
-                &["update-ref", &format!("refs/agents/snapshots/{round}/{member}/{number}"), "HEAD"],
+                &[
+                    "update-ref",
+                    &format!("refs/agents/snapshots/{round}/{member}/{number}"),
+                    "HEAD",
+                ],
             );
         }
         world.worker_ended_and_daemon_down(
@@ -1221,18 +1225,35 @@ Integrate the guide.
             &counting_request(),
         );
         let config = std::fs::read_to_string(world.home.join("agents.toml")).unwrap();
-        std::fs::write(world.home.join("agents.toml"), format!("{config}\n[snapshot]\nkeep = 1\n")).unwrap();
+        std::fs::write(
+            world.home.join("agents.toml"),
+            format!("{config}\n[snapshot]\nkeep = 1\n"),
+        )
+        .unwrap();
 
         world.start();
 
         world.request_is("1", "done");
         assert_eq!(world.brought_over(&member), 1);
-        let listed = world.git_output(&member, &["for-each-ref", "--format=%(refname)", "refs/agents/snapshots/"]);
+        let listed = world.git_output(
+            &member,
+            &["for-each-ref", "--format=%(refname)", "refs/agents/snapshots/"],
+        );
         let numbered: Vec<&str> = listed
             .lines()
-            .filter(|reference| reference.contains(&format!("/{member}/")) && reference.rsplit('/').next().is_some_and(|leaf| leaf.parse::<u32>().is_ok()))
+            .filter(|reference| {
+                reference.contains(&format!("/{member}/"))
+                    && reference
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|leaf| leaf.parse::<u32>().is_ok())
+            })
             .collect();
-        assert_eq!(numbered.len(), 1, "the numbered snapshots of the requester are {numbered:?}, not one for keep = 1:\n{listed}");
+        assert_eq!(
+            numbered.len(),
+            1,
+            "the numbered snapshots of the requester are {numbered:?}, not one for keep = 1:\n{listed}"
+        );
     }
 
     #[test]
