@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.256.0 — 07.12.2026 — PR #649
+
+### Bug fixes
+- [agent] `agent status` no longer says an approved item waits for the human while the harness runs its merge gate on the member that holds it.
+
 ## agent 0.255.0 · agent-core 0.232.0 · agent-runtime 0.185.0 — 07.12.2026 — PR #651
 
 ### New features
