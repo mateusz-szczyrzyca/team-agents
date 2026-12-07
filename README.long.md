@@ -873,6 +873,13 @@ Creation is logged as `plan_seeded` with the task, item and step count. A malfor
 already held by the daemon stays as text, logs `worker_steps_unread` once for that item's first run,
 and does not stop the team. `agent run` validates new lists before starting them.
 
+At the end of a run that reports `STATUS: DONE`, dropping or renaming a worker step actually seeded from the task
+file sends the run back with "Step 1.1 came from the task file: keep it, or give it up with `[-]` and the reason".
+The original number and title must remain, including in the first run's plan. Marking the step `[-]` with a reason
+is accepted; `[ ]` and `[>]` keep the obligation but remain unfinished. This check uses the identities saved when
+the plan was seeded, survives daemon restarts, and follows the usual bounce limit and human release. An existing
+plan that was never seeded is unaffected.
+
 The daemon reads the file at the end of every run and keeps each new version in the history. A run of a role in
 `[plan] roles` that ends `STATUS: DONE` while its plan is missing, does not parse, has a step still to do or in hand,
 lost a step of its last version, or has a done step whose check failed (`mismatch`, sent back with the step, its check,
