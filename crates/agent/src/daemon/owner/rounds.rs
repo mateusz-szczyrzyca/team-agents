@@ -957,6 +957,9 @@ mod publish_failures_tests;
 #[path = "rounds/tests/queued_run.rs"]
 mod queued_run_tests;
 #[cfg(test)]
+#[path = "rounds/tests/release_split.rs"]
+mod release_split_tests;
+#[cfg(test)]
 #[path = "rounds/tests/restart_counts.rs"]
 mod restart_counts;
 #[cfg(test)]
