@@ -82,15 +82,12 @@ const PLAIN_GIT: &str = "GIT_CONFIG_COUNT=0 GIT_CONFIG_PARAMETERS=";
 
 /// What a hook says about itself, and how it finds the hook that is to run: in the repository it was made for, the hook
 /// `original`; in another, that repository's own hook of this `name`. A hook never runs itself.
-fn chain(name: &str, common_dir: &str, original: &str) -> String {
+fn chain(common_dir: &str, original: &str) -> String {
     format!(
         "# Made by team-agents for the runs of an agent; it is not part of the repository.\n\
          mine={common_dir}\n\
-         here=$({PLAIN_GIT} git rev-parse --path-format=absolute --git-common-dir)\n\
          if [ \"$here\" = \"$mine\" ]; then\n\
          \ttarget={original}\n\
-         else\n\
-         \ttarget=$({PLAIN_GIT} git rev-parse --git-path hooks/{name})\n\
          fi\n\
          if [ -x \"$target\" ] && [ ! \"$target\" -ef \"$0\" ]; then\n\
          \texec \"$target\" \"$@\"\n\
@@ -116,7 +113,6 @@ fn hook_text(name: &str, agent: &Path, common_dir: &Path, original: &Path) -> Re
         // of a merge it does not allow there, where the daemon reads them back at the run's end.
         format!(
             "agent={agent}\n\
-             here=$({PLAIN_GIT} git rev-parse --path-format=absolute --git-common-dir)\n\
              code=0\n\
              if [ \"$here\" != {common_dir} ]; then\n\
              \tline='skipped other-repo'\n\
@@ -134,8 +130,12 @@ fn hook_text(name: &str, agent: &Path, common_dir: &Path, original: &Path) -> Re
         String::new()
     };
     Ok(format!(
-        "#!/bin/sh\n{guard}{chain}",
-        chain = chain(name, &common_dir, &original)
+        "#!/bin/sh\n\
+         paths=$({PLAIN_GIT} git rev-parse --path-format=absolute --git-common-dir --git-path hooks/{name} 2>/dev/null) || exit 0\n\
+         here=${{paths%%'\n'*}}\n\
+         target=${{paths#*'\n'}}\n\
+         {guard}{chain}",
+        chain = chain(&common_dir, &original)
     ))
 }
 
