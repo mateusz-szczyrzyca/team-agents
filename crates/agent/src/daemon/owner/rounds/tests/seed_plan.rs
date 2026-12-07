@@ -131,3 +131,56 @@ async fn first_cli_keeps_an_existing_plan_byte_for_byte() {
         []
     );
 }
+
+/// Provokes both new events through first-run preparation, with their durable scope and fields.
+pub(in crate::daemon::owner) async fn record_seed_plan_events(
+    observed: &mut std::collections::BTreeSet<agent_core::log::LogEvent>,
+) {
+    use agent_core::log::LogLevel;
+    use agent_runtime::history::Reader;
+
+    for malformed in [false, true] {
+        let mut rig = rig().await;
+        let list = if malformed {
+            LIST.replace("Check: grep -q worker_step_given docs/log.md", "Check: reviewer")
+        } else {
+            LIST.to_owned()
+        };
+        rig.start().await;
+        let (team, tasks) = rig.run(&["claude-1"], &list, MergeMode::NoMerge, None).await;
+        let task = &tasks[0];
+        rig.status_is(task, TaskStatus::Failed).await;
+        rig.stop().await.unwrap();
+        let expected = if malformed {
+            "worker_steps_unread"
+        } else {
+            "plan_seeded"
+        };
+        let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+        let matching: Vec<_> = logs.iter().filter(|log| log.event().as_str() == expected).collect();
+        assert_eq!(matching.len(), 1, "{expected}: {logs:?}");
+        let row = matching[0];
+        assert_eq!(row.level(), if malformed { LogLevel::Warn } else { LogLevel::Info });
+        assert_eq!(row.team(), Some(&team));
+        assert_eq!(row.task(), Some(task));
+        assert_eq!(row.fields()["item"], "1.1");
+        if malformed {
+            assert_eq!(
+                std::fs::read_to_string(rig.home.root().join("fake-scripts/observed")).unwrap(),
+                "missing"
+            );
+            assert!(!rig.worktree(task).join(".agent/plan.md").exists());
+            assert!(row.fields()["error"].as_str().unwrap().contains("line 8"));
+        } else {
+            assert_eq!(row.fields()["steps"], 2);
+        }
+        observed.insert(row.event());
+    }
+}
+
+#[tokio::test]
+async fn first_run_records_seeded_or_unread_steps_with_their_scope() {
+    let mut observed = std::collections::BTreeSet::new();
+    record_seed_plan_events(&mut observed).await;
+    assert_eq!(observed.len(), 2);
+}
