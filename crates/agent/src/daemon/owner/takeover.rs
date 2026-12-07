@@ -8,7 +8,7 @@ use agent_core::decide::replacement::{Activity, Candidate, Handover, Replacement
 use agent_core::history::CheckpointCause;
 use agent_core::ids::{AgentName, ItemId, TaskId, TeamId};
 use agent_core::kinds::{CliKind, Role, Tier};
-use agent_core::state::{Choice, ItemPhase, Participant, Team, Timestamp};
+use agent_core::state::{Choice, ItemPhase, Member, Participant, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::history::log_decision;
 
@@ -179,10 +179,14 @@ impl Owner {
         if replacement.mode() == ReplacementMode::Off {
             return Ok(None);
         }
-        // Past the cap the task fails as before and the human is asked: routing the work to the lead here is left for a
-        // later item, because the existing tests of a second trouble in the same round expect that question.
+        let now = Timestamp::now(&self.parts.clock)?;
+        // Past the cap a member's work goes to its lead when the lead can take it (#630); any other task fails as before
+        // and the human is asked.
         if taken_over >= replacement.replacements().get() {
-            return Ok(None);
+            return Ok(match role {
+                Role::Member => self.lead_for(found.team, member, now),
+                _ => None,
+            });
         }
         let held = member.agent();
         // An agent of the team is never offered a task of it: its own place in the team would be lost.
@@ -196,7 +200,6 @@ impl Owner {
             .map(|member| member.agent().name())
             .collect();
         let busy = self.agents_in_runs();
-        let now = Timestamp::now(&self.parts.clock)?;
         let refused = self.unavailable_agents_at(now);
         let listed: Vec<(&AgentName, Tier, Activity)> = replacement
             .agents()
@@ -232,19 +235,25 @@ impl Owner {
             Handover::Agent(name) => Some(Chosen::Agent(name.clone())),
             // The lead's account may be paused: the lead is no one to give work to now, and the member's task waits for
             // the reset, not failed.
-            Handover::Lead if agent_core::decide::assign::dispatch::coordinator_can_take_over(found.team, member) => {
-                let paused_until = found
-                    .team
-                    .crew()
-                    .coordinator()
-                    .and_then(|lead| self.account_paused_until(lead.agent().name(), now));
-                Some(paused_until.map_or(Chosen::Lead, |until| Chosen::Wait { until }))
-            }
-            // A lead that cannot take the work, and the question to the human after the last step, which is not asked
-            // yet: the task fails as before.
-            Handover::Lead | Handover::Human => None,
+            // A lead that cannot take the work fails the task as before.
+            Handover::Lead => self.lead_for(found.team, member, now),
+            // The question to the human after the last step, which is not asked yet: the task fails as before.
+            Handover::Human => None,
         };
         Ok(chosen)
+    }
+
+    /// The lead's taking of `member`'s work at `now`: `Chosen::Lead`, `Chosen::Wait` while the lead's account is paused
+    /// (the member's task waits for the reset, not failed), or `None` when the lead cannot take it.
+    fn lead_for(&self, team: &Team, member: &Member, now: Timestamp) -> Option<Chosen> {
+        if !agent_core::decide::assign::dispatch::coordinator_can_take_over(team, member) {
+            return None;
+        }
+        let paused_until = team
+            .crew()
+            .coordinator()
+            .and_then(|lead| self.account_paused_until(lead.agent().name(), now));
+        Some(paused_until.map_or(Chosen::Lead, |until| Chosen::Wait { until }))
     }
 
     /// Gives `task`, held by `held`, to the agent `name` at `at`, with the items it works on, and starts it anew after
