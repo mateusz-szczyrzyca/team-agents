@@ -40,6 +40,15 @@ pub struct ReleaseRound<'a> {
     pub texts: &'a [ReleaseText],
 }
 
+/// The reserved release files among `texts` that a round changed: the fragment history, a workspace package version
+/// line of a manifest in `dirs`, or a workspace version in `Cargo.lock`.
+///
+/// Stub: returns no issue yet.
+#[must_use]
+pub fn reserved_release_issues(_settings: &Release, _dirs: &[RepoPath], _texts: &[ReleaseText]) -> Vec<Issue> {
+    Vec::new()
+}
+
 /// Checks the fragment and reserved release files when opted in; otherwise applies the legacy version rule.
 #[must_use]
 pub fn version_or_release_issues(round: &VersionRound<'_>, release: Option<&ReleaseRound<'_>>) -> Vec<Issue> {
