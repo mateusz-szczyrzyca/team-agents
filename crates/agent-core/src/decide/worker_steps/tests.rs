@@ -463,3 +463,66 @@ fn holder_notices_are_pending_only_for_unannounced_out_requests() {
     );
     assert_eq!(pending_notices(&record, &notices), vec![(step("1.1"), newer)]);
 }
+
+#[test]
+fn automatic_recovery_preserves_explicit_delegation_without_a_harness_claim() {
+    let now = time("2026-12-06T14:00:00Z");
+    let requests = [request(1, "1.1", RequestStatus::Queued)];
+    let mut record = WorkerSteps::default();
+    assert!(!recover_claimed_assignments(
+        &mut record,
+        &BTreeSet::new(),
+        &requests,
+        now
+    ));
+    assert_eq!(record, WorkerSteps::default());
+}
+
+#[test]
+fn automatic_recovery_adopts_claimed_requests_after_an_interrupted_record_write() {
+    let now = time("2026-12-06T14:00:00Z");
+    let requests = [request(1, "1.1", RequestStatus::Queued)];
+    let mut record = WorkerSteps::default();
+    assert!(recover_claimed_assignments(
+        &mut record,
+        &[step("1.1")].into(),
+        &requests,
+        now
+    ));
+    assert_eq!(
+        record.steps.get(&step("1.1")),
+        Some(&WorkerStep::Out {
+            request: requests[0].id,
+            given: now
+        })
+    );
+}
+
+#[test]
+fn automatic_recovery_keeps_tracking_old_records_without_a_claim_sidecar() {
+    let now = time("2026-12-06T14:00:00Z");
+    let requests = [request(2, "1.1", RequestStatus::Queued)];
+    let mut record = WorkerSteps {
+        steps: [(
+            step("1.1"),
+            WorkerStep::Out {
+                request: request(1, "1.1", RequestStatus::Failed).id,
+                given: now,
+            },
+        )]
+        .into(),
+    };
+    assert!(recover_claimed_assignments(
+        &mut record,
+        &BTreeSet::new(),
+        &requests,
+        now
+    ));
+    assert_eq!(
+        record.steps.get(&step("1.1")),
+        Some(&WorkerStep::Out {
+            request: requests[0].id,
+            given: now
+        })
+    );
+}

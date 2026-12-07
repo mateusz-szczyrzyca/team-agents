@@ -344,3 +344,46 @@ async fn recovery_delivers_a_missing_holder_notice_before_another_assignment() {
     assert_eq!(messages(&daemon), notice);
     assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn explicit_delegation_is_not_adopted_or_announced_by_automatic_recovery() {
+    use agent_runtime::agentbus::{Delegation, StepRequest};
+
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    let worktree = daemon.home.worktree_dir(&repo(), &task(2));
+    let request = Delegation {
+        team: team_id(0),
+        requester: "claude-2".parse().unwrap(),
+        task: task(2),
+        repo: repo(),
+        branch: "main".parse().unwrap(),
+        worktree: worktree.to_str().unwrap().parse().unwrap(),
+        dispatcher: dispatcher.clone(),
+        request: "Write the first file".to_owned(),
+        context: String::new(),
+        step: Some(StepRequest {
+            plan: worktree.join(".agent/plan.md").to_str().unwrap().parse().unwrap(),
+            step: "1.1".parse().unwrap(),
+            files: "first.txt".to_owned(),
+            check: "exists first.txt".to_owned(),
+            doing: "Write the first file".to_owned(),
+            goal: "Write files".to_owned(),
+            steps: "Write the first file".to_owned(),
+            returns: "Commit first.txt".to_owned(),
+        }),
+    };
+    owner
+        .parts
+        .bus
+        .delegate_with_workers(&request, owner.parts.settings.config.worker_agents())
+        .await
+        .unwrap();
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    assert!(!daemon.home.task_dir(&task(2)).join("worker-steps.json").exists());
+    assert!(!daemon.home.root().join("bus/messages.jsonl").exists());
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+}
