@@ -872,7 +872,9 @@ mod git_bring_over {
             .await
             .expect_err("the branch is locked");
 
-        let snapshot = failure.snapshot.expect("the snapshot taken before the merge is returned");
+        let snapshot = failure
+            .snapshot
+            .expect("the snapshot taken before the merge is returned");
         assert_eq!(snapshot.number, 1);
         assert_eq!(std::fs::read(repo.join("guide.md")).expect("the file"), b"one\n");
     }
