@@ -135,6 +135,18 @@ impl Calls {
         }
     }
 
+    /// Whether the end of the call named `id`, whose start the stream never showed, was told before: the same ID, the
+    /// same call and the same result. A call that was not told before is remembered, up to [`MAX_CLOSED_CALLS`].
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired in by the commit that follows"))]
+    pub(crate) fn tell_unseen_once(
+        &mut self,
+        _id: Option<&str>,
+        _call: &ActivityEvent,
+        _result: &CallResult,
+    ) -> Closed {
+        Closed::NeverOpened
+    }
+
     /// Whether the call named `id` was shown and has not ended.
     pub(crate) fn is_open(&self, id: &str) -> bool {
         self.open.contains_key(id)
