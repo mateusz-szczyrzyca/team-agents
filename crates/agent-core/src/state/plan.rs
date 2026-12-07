@@ -199,17 +199,22 @@ pub struct PlanKeeping {
     /// A finished run whose command checks or plan settlement are in progress; `None` when none is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     running_check: Option<RunningPlanCheck>,
+    /// Identities written from the task file; absent in states made before plan seeding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    seeded_steps: Vec<SeededStep>,
 }
 
 impl PlanKeeping {
     /// The task-authored steps actually written for the current item.
     #[must_use]
     pub fn seeded_steps(&self) -> &[SeededStep] {
-        &[]
+        &self.seeded_steps
     }
 
     /// Records the steps actually written for the current item.
-    pub fn record_seeded_steps(&mut self, _steps: Vec<SeededStep>) {}
+    pub fn record_seeded_steps(&mut self, steps: Vec<SeededStep>) {
+        self.seeded_steps = steps;
+    }
 
     /// The plan keeping of a new task created under step judging (`#163` or newer).
     #[must_use]
@@ -365,6 +370,7 @@ impl PlanKeeping {
         self.unread_answers = None;
         self.refused_gate.clear();
         self.running_check = None;
+        self.seeded_steps.clear();
     }
 }
 
