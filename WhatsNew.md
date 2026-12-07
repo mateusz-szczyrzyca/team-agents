@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.269.0 — 07.12.2026 — PR #680
+
+### Bug fixes
+- [agent] A task that moves to its next item no longer carries the previous item's worker steps along: a new item's
+  step with the same number was handed back to the holder at once, or never given to a worker.
+
 ## agent 0.268.0 · agent-core 0.243.0 · agent-runtime 0.191.0 — 07.12.2026 — PR #674
 
 ### Bug fixes
