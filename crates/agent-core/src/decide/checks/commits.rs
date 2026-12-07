@@ -65,6 +65,7 @@ pub fn split(issues: Vec<Issue>) -> Findings {
             | Issue::ReleaseFragmentMissing { .. }
             | Issue::ReleaseFragmentInvalid { .. }
             | Issue::ReleaseFragmentTags { .. }
+            | Issue::ReleaseFragmentWithoutCode { .. }
             | Issue::ReleaseFileTouched { .. }) => found.rest.push(other),
         }
     }
