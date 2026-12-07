@@ -87,3 +87,42 @@ fn the_oldest_open_call_is_forgotten_past_the_bound() {
     let told: Vec<EmittedCall> = calls.take().into_iter().map(|end| end.call).collect();
     assert_eq!(told, vec![EmittedCall(1)]);
 }
+
+#[test]
+fn a_call_that_ended_is_told_apart_from_one_never_shown_when_its_end_comes_again() {
+    let mut calls = Calls::default();
+    calls.open(Some("a"), 0);
+
+    let first = calls.close(Some("a"), well());
+    let again = calls.close(Some("a"), well());
+    let never = calls.close(Some("b"), well());
+    let without_id = calls.close(None, well());
+
+    assert_eq!(
+        (first, again, never, without_id),
+        (
+            Closed::Paired,
+            Closed::AlreadyClosed,
+            Closed::NeverOpened,
+            Closed::NeverOpened
+        )
+    );
+    assert_eq!(calls.take().len(), 1);
+}
+
+#[test]
+fn the_ids_of_ended_calls_are_remembered_up_to_a_bound_and_the_oldest_forgotten_first() {
+    let mut calls = Calls::default();
+    for number in 0..=MAX_CLOSED_CALLS {
+        calls.remember_closed(&format!("call-{number}"));
+    }
+
+    assert_eq!(
+        (
+            calls.was_closed("call-0"),
+            calls.was_closed("call-1"),
+            calls.was_closed(&format!("call-{MAX_CLOSED_CALLS}"))
+        ),
+        (false, true, true)
+    );
+}
