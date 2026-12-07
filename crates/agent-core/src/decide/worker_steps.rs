@@ -82,7 +82,10 @@ pub enum ReturnDelivery {
     Sent,
 }
 
-/// Prepares new hand-backs and recovers pending ones; save notices before the record.
+/// Prepares new hand-backs and recovers pending ones.
+///
+/// Returns whether either record changed; if so, save notices before the step record.
+#[must_use]
 pub fn prepare_returns(
     record: &mut WorkerSteps,
     returns: &mut WorkerStepReturns,
