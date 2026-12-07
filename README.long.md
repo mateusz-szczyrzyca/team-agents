@@ -2257,7 +2257,12 @@ another item's commits is still not published. An amend is judged against the pa
 worktree of a repository with `commit_guard = false`, a commit other than such a merge in a repository with no
 `[repos.NAME.checks]` table, a directory that is no task's
 worktree and a home that cannot be read are not judged (the last one says so). Only the guard's refusal, which has a status of its own
-(86), stops a commit; any other status of `agent` lets it through. An amend is recognised from the command line of `git`
+(86), stops a commit; any other status of `agent` lets it through. The guard has five seconds to answer; on timeout the
+hook allows the commit and writes `team-agents: commit guard timed out; allowing commit` to stderr. A guard that ignores
+termination is killed after one further second. The call record keeps the timeout status (`guard 124`, or `guard 137`
+after forced termination), and the checks before review still judge the commit. Each hook discovers the repository and
+its original hook in one git call. When the repository cannot yet be identified, as during `git init` or `git clone`,
+the hook quietly allows the transaction. An amend is recognised from the command line of `git`
 (`--amend` and its abbreviations, a value of `-m` is not an option); an alias that hides `--amend` in its definition is
 judged as a new commit. `git commit --no-verify`, `git -c core.hooksPath= commit` and a commit in a cleaned environment skip
 the hook. **The second look at the end of a run.** When a run's process is gone, every commit it made (the commits after the one
