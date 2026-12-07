@@ -448,4 +448,19 @@ cat '{}'
             assert!(!trial.home.root().join("guard-bus-calls").exists());
         }
     }
+    #[test]
+    fn worker_step_bus_failure_preserves_a_missing_step_refusal() {
+        let trial = Trial::new();
+        trial.record(OUT);
+        std::fs::write(trial.home.root().join("guard-requests.json"), "broken").unwrap();
+        trial.stage();
+
+        let result = git_output(&trial.holder, &["commit", "-q", "-m", "Change file"]);
+
+        assert_eq!(result.status.code(), Some(1));
+        let warning = String::from_utf8(result.stderr).unwrap();
+        assert!(warning.contains("worker files"), "{warning}");
+        assert!(warning.contains("cannot read worker requests"), "{warning}");
+        assert!(warning.contains("Step:"), "{warning}");
+    }
 }
