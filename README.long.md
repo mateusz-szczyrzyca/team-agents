@@ -1121,7 +1121,8 @@ Decisions appear in history as `split_decision` and, at debug log level, as `dec
 has no open working round yet (it is pending, or between rounds: a split takes over the round that works on the item) —
 is answered, not dropped: it is recorded in the log and in the history as a correction with its reason, the coordinator is
 sent a text of the catalog on the bus that says what was refused, why and what to do instead (deliver the part of its round;
-what does not fit is described for a task of its own), and it is woken for it, with no question to you. A saved proposal
+what does not fit is described for a task of its own), and it is woken for it, with no question to you. If the bus cannot deliver the explanation to a
+sleeping coordinator, the daemon logs `bus_down` and includes the explanation in its next run's prompt instead. A saved proposal
 that can no longer be activated when the daemon decides it (also one saved by an earlier version, decided again at a
 start) is dropped and logged (`request_refused`); the daemon goes on, and the coordinator runs again. The status the run ended with is acted on as before, and a coordinator that repeats the
 line is told as many times as a proposal is corrected (`[split] corrections`, and at least once); after that only its own status counts. The count survives a restart of the daemon. Every refusal is in the log (`request_refused`) and the history. A solo task cannot split: its `SPLIT: <item>` has no bus team to be answered on, so the daemon logs `split_refused_solo` (fields `task`, `item`) and notifies you once for each task and item, also across a restart of the daemon (the history holds the record, which the daemon reads back); the run's end is handled as before, and the proposal file stays in its worktree. To split the item, run the list as a team. Only `SPLIT:` and an
