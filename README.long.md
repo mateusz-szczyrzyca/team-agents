@@ -2660,7 +2660,8 @@ Return notices are marked sent after the bus accepts them. An interruption betwe
 saving the notice status can repeat the notice; the step remains returned and is never assigned again.
 
 While a step is out with a worker, the holder's commit guard refuses staged paths equal to its `Files:`
-entries. The refusal names the step, request and path; wait for its result or for the step to return before
+entries. An amend checks the complete replacement commit, including changes already in `HEAD`.
+The refusal names the step, request and path; wait for its result or for the step to return before
 changing that file. Waiting and returned steps do not reserve files. The daemon can still bring the worker's
 commit onto the holder's branch. A missing, damaged or unreadable `worker-steps.json` allows the commit.
 The hook appends refusals as JSON lines in the run's `commit-refused-worker-step.jsonl`; after the run ends,
