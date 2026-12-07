@@ -109,7 +109,6 @@ enum Kept {
 /// The subject of the commit that takes a plan committed by mistake out of a task's branch.
 const OUT_OF_DELIVERY: &str = "Keep the plan out of the delivery";
 
-
 /// Whether the steps of a run's plan are judged at its end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StepJudging {
@@ -854,7 +853,8 @@ impl Owner {
         } else {
             StepJudging::Judge
         };
-        self.plan_step_for_regular_task(task, located, end, settled, judging).await
+        self.plan_step_for_regular_task(task, located, end, settled, judging)
+            .await
     }
 
     /// Processes the plan step at end of run for a regular task (not an itemless per-item coordinator): reads the plan
@@ -969,7 +969,6 @@ impl Owner {
             .await?;
         Ok(PlanStep::Done(settled, held))
     }
-
 
     /// Tells a per-item coordinator that holds no item of its commits that reach no pull request. The notice is sent
     /// once per tip: when the coordinator was already told of this tip, nothing is sent or logged. The tip is stored and
