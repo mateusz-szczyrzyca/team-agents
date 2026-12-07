@@ -62,7 +62,7 @@ fn agent(name: &str) -> AgentName {
 
 #[test]
 fn step_line_names_its_agent_beside_another_and_tells_each_kind_of_step_for_each_cli() {
-    let cut = format!("{}…", "y".repeat(120));
+    let whole = "y".repeat(300);
     let multibyte = format!("{}…", "ż".repeat(120));
     let rows: Vec<(&str, ActivityEvent, String)> = vec![
         (
@@ -78,7 +78,7 @@ fn step_line_names_its_agent_beside_another_and_tells_each_kind_of_step_for_each
         (
             "codex-1",
             ActivityEvent::Command("y".repeat(300)),
-            format!("codex-1 command: {cut}"),
+            format!("codex-1 command: {whole}"),
         ),
         (
             "agy-1",
@@ -158,13 +158,13 @@ fn the_end_of_a_call_is_told_as_each_cli_records_it_with_one_agent_and_with_two(
             "inv-claude-sonnet",
             CliKind::Claude,
             ActivityEvent::Error("Exit code 1\nfatal: not a git repository".to_owned()),
-            "error: Exit code 1…",
+            "error: Exit code 1\\nfatal: not a git repository",
         ),
         (
             "opencode-1",
             CliKind::Opencode,
             ActivityEvent::Error("Invalid arguments for tool \"shell\":\n- command: Missing key".to_owned()),
-            "error: Invalid arguments for tool \"shell\":…",
+            "error: Invalid arguments for tool \"shell\":\\n- command: Missing key",
         ),
         (
             "gemini-1",

@@ -144,7 +144,7 @@ fn a_migrated_history_takes_a_result_and_refuses_result_columns_on_another_kind(
     );
 
     assert!(matches!(result, Ok(1)), "{result:?}");
-    assert!(refused.is_err());
+    assert!(matches!(refused, Err(rusqlite::Error::SqliteFailure(..))), "{refused:?}");
     let read = Reader::open(&path).unwrap().steps(&run).unwrap();
     assert_eq!(
         read[1].value.event,
