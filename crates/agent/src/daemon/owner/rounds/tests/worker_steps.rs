@@ -15,6 +15,9 @@ use agent_runtime::agentbus::{AgentBus, DelegationStatus, DelegationUpdate};
 use super::fake_github::SLUG;
 use super::rig::{ONE, Rig, investigator, normal};
 
+#[path = "worker_steps/automatic_worker_steps.rs"]
+mod automatic_worker_steps;
+
 /// A reviewer that approves at once.
 const APPROVING: &str = "verify:VERDICT: APPROVE\\nSUMMARY: fine";
 
@@ -380,4 +383,9 @@ async fn a_bus_that_does_not_read_a_returned_request_at_the_first_try_delays_the
                 && text.contains("The harness tries again by itself")),
         "the human is told that the harness tries again: {told:?}"
     );
+}
+
+/// Exercises automatic worker-step causes for the exhaustive daemon log catalog.
+pub(super) async fn record_worker_step_events(observed: &mut std::collections::BTreeSet<agent_core::log::LogEvent>) {
+    automatic_worker_steps::record_worker_step_events(observed).await;
 }

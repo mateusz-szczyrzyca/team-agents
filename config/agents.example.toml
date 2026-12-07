@@ -200,6 +200,10 @@ check_refuse = ["agent gate", "make gate"]
 tries = 2
 seconds = 0
 wait_seconds = 600
+# Automatic plan-step assignment: concurrent steps per holder task; 0 disables it.
+steps_per_task = 2
+# Minutes waiting for a free worker before returning a step to its holder; 0 never.
+step_wait_minutes = 30
 
 # Coordinator proposals are approved whole when valid and unchanged in scope.
 # Estimates are compared only when their unit matches the repository unit (case, spaces and a plural s are ignored).

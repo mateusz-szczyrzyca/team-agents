@@ -254,6 +254,10 @@ pub enum LogEvent {
     CommitCut,
     /// A request that no worker of the pool took for `[workers] wait_seconds` was failed and returned to its requester.
     WorkerWaitReturned,
+    /// The harness queued a marked plan step on behalf of its holder.
+    WorkerStepGiven,
+    /// A marked plan step could not be queued, with the bus refusal cause.
+    WorkerStepWaiting,
     /// A worker's request ended: its result was settled (or the request went back to the queue or was returned for its
     /// interruptions), with who asked, who served, the try, the outcome, the time it took and what it cost.
     WorkerRequestEnded,
@@ -436,6 +440,8 @@ impl LogEvent {
             | Self::CommitFollowed
             | Self::WorkerRequestReturned
             | Self::WorkerRequestRequeued
+            | Self::WorkerStepGiven
+            | Self::WorkerStepWaiting
             | Self::WorkerWaitReturned
             | Self::WorkerRequestEnded
             | Self::WorktreeSwitched

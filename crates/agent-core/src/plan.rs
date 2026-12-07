@@ -30,6 +30,10 @@ use crate::task_list::{self, MAX_TASK_LIST_BYTES, NumberProblem};
 
 pub mod judge;
 
+#[cfg(test)]
+#[path = "plan/after/tests.rs"]
+mod after_tests;
+
 /// Where a task keeps its plan, relative to the root of its worktree: the task's working file, never part of what it
 /// delivers.
 pub const PLAN_FILE: &str = ".agent/plan.md";
@@ -48,6 +52,9 @@ const CHECK_PREFIX: &str = "Check:";
 
 /// The text that starts the line naming the requirements of the item that a step serves.
 const FOR_PREFIX: &str = "For:";
+
+/// Prefix of the note line listing a step's dependencies.
+const AFTER_PREFIX: &str = "After:";
 
 /// The line of a step's text that marks the step for a worker; it stays a line of the step's note, so it is written
 /// back with the plan. Only this line is the mark: any other line that starts with `By:` is a note like any other, so
@@ -336,6 +343,26 @@ impl Step {
         self.note.lines().any(|line| for_line(line).is_some())
     }
 
+    /// IDs named by the step's `After:` line, in their written order.
+    ///
+    /// # Panics
+    /// Only if the internal invariant established by [`parse_plan`] is broken: every dependency is a valid ID.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "parse_plan validates every After ID before constructing a Step"
+    )]
+    pub fn after(&self) -> Vec<ItemId> {
+        self.note
+            .lines()
+            .find_map(|line| line.strip_prefix(AFTER_PREFIX))
+            .map_or_else(Vec::new, |rest| {
+                rest.split(',')
+                    .map(|id| id.trim().parse().expect("parse_plan validated the dependency ID"))
+                    .collect()
+            })
+    }
+
     /// Who does the step: its holder, or a worker the holder gives it to (`By: worker`).
     #[must_use]
     pub fn doer(&self) -> Doer {
@@ -346,8 +373,8 @@ impl Step {
         }
     }
 
-    /// The text of the step that is not its `Files:` or `Check:` line, dedented, with its `For:` line and its `By: worker`
-    /// mark, which stay in it; for a step given up, why.
+    /// The text of the step that is not its `Files:` or `Check:` line, dedented, with its `For:` and `After:` lines
+    /// and its `By: worker` mark, which stay in it; for a step given up, why.
     #[must_use]
     pub fn note(&self) -> &str {
         &self.note
@@ -484,6 +511,8 @@ pub enum StepPart {
     Check,
     /// The part after `For:`.
     For,
+    /// The dependencies after `After:`.
+    After,
 }
 
 impl std::fmt::Display for StepPart {
@@ -492,6 +521,7 @@ impl std::fmt::Display for StepPart {
             Self::Files => "Files:",
             Self::Check => "Check:",
             Self::For => "For:",
+            Self::After => "After:",
         })
     }
 }
@@ -669,6 +699,37 @@ pub enum PlanError {
         #[source]
         problem: InvalidRequirementId,
     },
+    /// An `After:` line names no dependency.
+    #[error("line {line}: After: names no step")]
+    EmptyAfter {
+        /// The dependency line.
+        line: NonZeroUsize,
+    },
+    /// An `After:` token is not a step ID.
+    #[error("line {line}: invalid step ID in After:")]
+    BadAfter {
+        /// The dependency line.
+        line: NonZeroUsize,
+        /// Why the ID was refused.
+        #[source]
+        problem: crate::ids::InvalidItemId,
+    },
+    /// An `After:` dependency does not exist in this plan.
+    #[error("line {line}: After: names missing step {step}")]
+    UnknownAfter {
+        /// The dependency line.
+        line: NonZeroUsize,
+        /// The absent step.
+        step: ItemId,
+    },
+    /// A step names itself as a dependency.
+    #[error("line {line}: step {step} cannot follow itself")]
+    SelfAfter {
+        /// The dependency line.
+        line: NonZeroUsize,
+        /// The step that named itself.
+        step: ItemId,
+    },
     /// A check read alone, outside a plan, that is more than one line: a step's `Check:` is one line.
     #[error("line {line}: Check: is more than one line")]
     MultilineCheck {
@@ -707,6 +768,10 @@ impl PlanError {
             | Self::BadFile { line, .. }
             | Self::DuplicatePart { line, .. }
             | Self::EmptyCheck { line }
+            | Self::EmptyAfter { line }
+            | Self::BadAfter { line, .. }
+            | Self::UnknownAfter { line, .. }
+            | Self::SelfAfter { line, .. }
             | Self::EmptyFor { line }
             | Self::BadRequirement { line, .. }
             | Self::ExistsWithoutPath { line }
@@ -864,6 +929,8 @@ struct Parser<'a> {
     in_hand: Option<NonZeroUsize>,
     /// The step whose text is being read.
     step: Option<OpenStep<'a>>,
+    /// Dependencies and their note lines, checked against all step IDs once forward references are known.
+    dependencies: Vec<(NonZeroUsize, ItemId)>,
 }
 
 impl<'a> Parser<'a> {
@@ -978,7 +1045,8 @@ impl<'a> Parser<'a> {
         let Some(OpenStep { line, at, body }) = self.step.take() else {
             return Ok(());
         };
-        let labeled = read_labels(&body, narrowest_indentation(&body))?;
+        let labeled = read_labels(&body, narrowest_indentation(&body), line.id)?;
+        self.dependencies.extend(labeled.dependencies);
         let note = task_list::join_trimmed(&labeled.note);
         if line.state == StepState::GivenUp && note.is_empty() {
             return Err(PlanError::GivenUpWithoutReason { line: at });
@@ -1000,6 +1068,11 @@ impl<'a> Parser<'a> {
     /// Ends the text: the plan, or [`PlanError::Empty`] when it has nothing in it.
     fn finish(mut self) -> Result<Plan, PlanError> {
         self.close_step()?;
+        for (line, step) in self.dependencies {
+            if !self.step_lines.contains_key(&step) {
+                return Err(PlanError::UnknownAfter { line, step });
+            }
+        }
         let intent = task_list::join_trimmed(&self.intent);
         if intent.is_empty() && self.stages.is_empty() {
             return Err(PlanError::Empty);
@@ -1028,13 +1101,17 @@ struct Labeled<'a> {
     check: Option<Check>,
     /// The text lines that are neither of the two lines, dedented.
     note: Vec<&'a str>,
+    /// Validly spelled, non-self dependencies with the line of their `After:` label.
+    dependencies: Vec<(NonZeroUsize, ItemId)>,
 }
 
 /// Reads a step's text lines, dedented by `narrowest`, into its `Files:` and `Check:` lines and the rest of its text.
-fn read_labels<'a>(body: &[(NonZeroUsize, &'a str)], narrowest: usize) -> Result<Labeled<'a>, PlanError> {
+fn read_labels<'a>(body: &[(NonZeroUsize, &'a str)], narrowest: usize, step: ItemId) -> Result<Labeled<'a>, PlanError> {
     let mut files: Option<Vec<RepoPath>> = None;
     let mut check: Option<Check> = None;
     let mut seen_for = false;
+    let mut seen_after = false;
+    let mut dependencies = Vec::new();
     let mut note: Vec<&'a str> = Vec::new();
     for &(line, text) in body {
         let part = task_list::dedent(text, narrowest);
@@ -1064,6 +1141,16 @@ fn read_labels<'a>(body: &[(NonZeroUsize, &'a str)], narrowest: usize) -> Result
             seen_for = true;
             read_for(line, rest)?;
             note.push(part);
+        } else if let Some(rest) = part.strip_prefix(AFTER_PREFIX) {
+            if seen_after {
+                return Err(PlanError::DuplicatePart {
+                    line,
+                    part: StepPart::After,
+                });
+            }
+            seen_after = true;
+            dependencies.extend(read_after(line, rest, step)?.into_iter().map(|id| (line, id)));
+            note.push(part);
         } else {
             note.push(part);
         }
@@ -1072,7 +1159,27 @@ fn read_labels<'a>(body: &[(NonZeroUsize, &'a str)], narrowest: usize) -> Result
         files: files.unwrap_or_default(),
         check,
         note,
+        dependencies,
     })
+}
+
+/// Reads the dependency IDs on `line`; references to later steps are checked when the parser finishes.
+fn read_after(line: NonZeroUsize, rest: &str, owner: ItemId) -> Result<Vec<ItemId>, PlanError> {
+    if rest.trim().is_empty() {
+        return Err(PlanError::EmptyAfter { line });
+    }
+    rest.split(',')
+        .map(|raw| {
+            let step = raw
+                .trim()
+                .parse()
+                .map_err(|problem| PlanError::BadAfter { line, problem })?;
+            if step == owner {
+                return Err(PlanError::SelfAfter { line, step });
+            }
+            Ok(step)
+        })
+        .collect()
 }
 
 /// The text after `For:` when `line` is a `For:` line.
