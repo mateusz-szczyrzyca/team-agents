@@ -52,10 +52,10 @@ pub mod codex;
 pub mod opencode;
 
 /// The longest part of an agentbus call's arguments that an [`ActivityEvent::BusCall`] keeps, in characters.
-const MAX_BUS_ARGUMENTS_CHARS: usize = 200;
+const MAX_BUS_ARGUMENTS_CHARS: usize = 20_000;
 
 /// The longest summary of an [`ActivityEvent::ToolCall`], in characters.
-const MAX_TOOL_SUMMARY_CHARS: usize = 160;
+const MAX_TOOL_SUMMARY_CHARS: usize = 20_000;
 
 /// The longest line of the stream that is kept for the error tail, in characters: a provider's error can carry a
 /// whole response body.
