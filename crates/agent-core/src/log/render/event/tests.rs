@@ -235,7 +235,10 @@ fn a_long_label_is_cut_to_the_call_it_names_in_the_brief_text_and_whole_with_the
 
     assert_eq!(
         short,
-        format!("result: exit 0 — #2 command: {}… (2929 characters left out)", "x".repeat(71))
+        format!(
+            "result: exit 0 — #2 command: {}… (2929 characters left out)",
+            "x".repeat(71)
+        )
     );
     assert_eq!(whole, format!("result: exit 0 — #2 {command}"));
 }

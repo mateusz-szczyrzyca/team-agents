@@ -207,7 +207,10 @@ fn the_full_line_of_a_call_names_its_step_so_that_its_result_can_be_found_and_th
         (ActivityEvent::Command("cargo test".to_owned()), "command: cargo test"),
         (ActivityEvent::Text("hello".to_owned()), "hello"),
     ];
-    let numbered = [("2026-11-21T12:50:32Z #7 command: cargo test"), ("2026-11-21T12:50:32Z hello")];
+    let numbered = [
+        ("2026-11-21T12:50:32Z #7 command: cargo test"),
+        ("2026-11-21T12:50:32Z hello"),
+    ];
 
     for ((event, brief), full) in cases.into_iter().zip(numbered) {
         let step = step(event, 7);
