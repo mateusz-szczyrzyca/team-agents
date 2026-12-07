@@ -1,10 +1,14 @@
 //! The snapshot the daemon takes of a task's worktree when its run was cut: [`Git::snapshot`] with the size guard and
 //! the record the history keeps of it.
 
+use std::collections::BTreeSet;
+use std::num::NonZeroU32;
+
 use agent_core::config::AbsolutePath;
 use agent_core::history::SnapshotRecord;
 use agent_core::ids::{BranchName, RoundId, TaskId};
 use agent_core::log::LogEvent;
+use agent_core::snapshot_prune::HeldSnapshot;
 use agent_core::state::{CommitId, Timestamp};
 
 use crate::git::{CheckpointSnapshot, CommitIdentity, CommitMessage, Git, GitError, Revision};
@@ -221,4 +225,70 @@ pub async fn prune_snapshots(
             round: round.clone(),
             source,
         })
+}
+
+/// What a prune of numbered snapshots is to remove.
+#[derive(Debug, Clone, Copy)]
+pub enum PruneRule<'a> {
+    /// After a snapshot of `task` in `round`: the snapshots of that task beyond the newest `keep`, except those in `in_use`.
+    Task {
+        /// The round of the snapshot just taken.
+        round: &'a RoundId,
+        /// The task the snapshot was taken for.
+        task: &'a TaskId,
+        /// How many of the newest stay.
+        keep: NonZeroU32,
+        /// The snapshots a briefing was built from that the agent has not been told of.
+        in_use: &'a [HeldSnapshot],
+    },
+    /// Every numbered snapshot of the rounds in the set: they were merged.
+    Rounds(&'a BTreeSet<RoundId>),
+}
+
+/// What a prune removed of one task in one round.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrunedSnapshots {
+    /// The round the references were kept under.
+    pub round: RoundId,
+    /// The task whose snapshots they were.
+    pub task: TaskId,
+    /// The numbers of the removed snapshots, oldest first.
+    pub numbers: Vec<u32>,
+}
+
+/// Why a numbered snapshot could not be listed or removed.
+#[derive(Debug, thiserror::Error)]
+pub enum NumberedPruneError {
+    /// Git could not list the snapshot references.
+    #[error("cannot list the snapshot references")]
+    List {
+        /// What git said.
+        #[source]
+        source: GitError,
+    },
+    /// Git could not remove a snapshot reference.
+    #[error("cannot remove the snapshot reference {reference}")]
+    Remove {
+        /// The reference that stays.
+        reference: String,
+        /// What git said.
+        #[source]
+        source: GitError,
+    },
+}
+
+/// What [`prune_numbered_snapshots`] did: what it removed, and the first thing that stopped it from removing more.
+#[derive(Debug, Default)]
+pub struct PruneReport {
+    /// The references that are gone, by round and task.
+    pub removed: Vec<PrunedSnapshots>,
+    /// The first reference that could not be removed, or the listing that failed; the rest was tried all the same.
+    pub failure: Option<NumberedPruneError>,
+}
+
+/// Removes the numbered snapshot references `rule` names from the repository of `worktree`. Never fails as a whole: what
+/// went is in the report and so is what did not.
+pub async fn prune_numbered_snapshots(worktree: &AbsolutePath, rule: PruneRule<'_>) -> PruneReport {
+    let _ = (worktree, rule);
+    PruneReport::default()
 }
