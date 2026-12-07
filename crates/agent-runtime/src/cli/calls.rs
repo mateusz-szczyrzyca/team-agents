@@ -41,6 +41,11 @@ pub(crate) struct Calls {
     closed_order: VecDeque<String>,
     /// The same IDs as `closed_order`, for the lookup.
     closed: BTreeSet<String>,
+    /// The ends told for calls the stream never showed, by the CLI's ID: the same ID with the same result again is a
+    /// repeat. At most [`MAX_CLOSED_CALLS`]; a stream may number unrelated calls alike, so a different result is not.
+    told_unseen: BTreeMap<String, CallResult>,
+    /// The IDs of `told_unseen`, oldest first.
+    told_unseen_order: VecDeque<String>,
     /// The ends found in the line read last.
     ends: Vec<CallEnd>,
     /// The ends of calls the stream never showed, found in the line read last.
@@ -90,7 +95,11 @@ impl Calls {
                 Closed::Paired
             }
             None if self.closed.contains(id) => Closed::Repeated,
-            None => Closed::NeverOpened,
+            None if self.told_unseen.get(id) == Some(&result) => Closed::Repeated,
+            None => {
+                self.remember_unseen(id, result);
+                Closed::NeverOpened
+            }
         }
     }
 
@@ -110,6 +119,19 @@ impl Calls {
             && let Some(oldest) = self.closed_order.pop_front()
         {
             self.closed.remove(&oldest);
+        }
+    }
+
+    /// Notes that the end of the call named `id`, whose start the stream never showed, was told with `result`. The
+    /// oldest is forgotten past [`MAX_CLOSED_CALLS`].
+    fn remember_unseen(&mut self, id: &str, result: CallResult) {
+        if self.told_unseen.insert(id.to_owned(), result).is_none() {
+            self.told_unseen_order.push_back(id.to_owned());
+        }
+        while self.told_unseen_order.len() > MAX_CLOSED_CALLS
+            && let Some(oldest) = self.told_unseen_order.pop_front()
+        {
+            self.told_unseen.remove(&oldest);
         }
     }
 

@@ -126,3 +126,32 @@ fn the_ids_of_ended_calls_are_remembered_up_to_a_bound_and_the_oldest_forgotten_
         (false, true, true)
     );
 }
+
+#[test]
+fn an_end_of_a_call_never_shown_is_a_repeat_only_with_the_same_id_and_result() {
+    let mut calls = Calls::default();
+    let ok = result_of(None);
+    let failed = result_of(Some("denied"));
+
+    let first = calls.close(Some("t"), ok.clone());
+    let same_again = calls.close(Some("t"), ok);
+    let other_result = calls.close(Some("t"), failed);
+
+    assert_eq!(
+        (first, same_again, other_result),
+        (Closed::NeverOpened, Closed::Repeated, Closed::NeverOpened)
+    );
+}
+
+#[test]
+fn the_ends_told_for_calls_never_shown_are_remembered_up_to_a_bound_and_the_oldest_forgotten_first() {
+    let mut calls = Calls::default();
+    for number in 0..=MAX_CLOSED_CALLS {
+        calls.close(Some(&format!("call-{number}")), result_of(None));
+    }
+
+    let oldest = calls.close(Some("call-0"), result_of(None));
+    let newest = calls.close(Some(&format!("call-{MAX_CLOSED_CALLS}")), result_of(None));
+
+    assert_eq!((oldest, newest), (Closed::NeverOpened, Closed::Repeated));
+}
