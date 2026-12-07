@@ -7,6 +7,7 @@ use std::str::FromStr;
 use agent_core::config::{AbsolutePath, Release};
 use agent_core::decide::checks::Issue;
 use agent_core::decide::checks::release::reserved_release_issues;
+use agent_core::decide::release_commits::{ReleaseCommit, release_commit_kind};
 use agent_core::repo_path::{PathPattern, PathPatterns, RepoPath};
 use agent_core::state::CommitId;
 use agent_runtime::git::{CommitIdentity, Git};
@@ -157,4 +158,35 @@ async fn without_a_release_in_force_the_whole_round_is_checked_as_before() {
             },
         ]
     );
+}
+
+#[tokio::test]
+async fn a_reverted_release_is_checked_over_the_whole_round_as_before() {
+    let (dir, base, _team, _release) = release_branch();
+    let revert = commit(
+        dir.path(),
+        "Revert the release for #1",
+        &[
+            ("WhatsNew.md", "## agent 0.1.0\n"),
+            (
+                "crates/agent/Cargo.toml",
+                "[package]\nname = \"agent\"\nversion = \"0.1.0\"\n",
+            ),
+            ("changes/next.md", "### Bug fixes\n- [agent] A fix.\n"),
+        ],
+        &[],
+    );
+    assert!(matches!(
+        release_commit_kind("Revert the release for #1"),
+        Some(ReleaseCommit::Revert { .. })
+    ));
+    let git = open(dir.path());
+    let files = git.range_changes(&base, &revert).await.unwrap();
+    let (dirs, inputs) = release_inputs(&git, &base, &revert, &settings(), &files, &versioned(), None)
+        .await
+        .unwrap();
+
+    assert!(inputs.files.iter().any(|file| file.path.as_str() == "changes/next.md"));
+    assert_eq!(inputs.after.len(), 0);
+    assert_eq!(reserved_release_issues(&settings(), &dirs, &inputs.texts), Vec::new());
 }
