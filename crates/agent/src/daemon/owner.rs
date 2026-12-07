@@ -63,6 +63,7 @@ mod returned;
 mod round_limit;
 mod round_state;
 mod rounds;
+mod seed_plan;
 mod session_account;
 mod shares;
 mod shift;
@@ -212,6 +213,9 @@ struct RunTaskFailed(#[source] JoinError);
 /// Why the owner stopped with an error: something it cannot go on without.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OwnerError {
+    /// The first run could not create its task-authored worker plan.
+    #[error("cannot seed worker plan")]
+    SeedPlan(#[from] seed_plan::SeedPlanError),
     /// A marked plan step cannot be read, submitted or retained.
     #[error("cannot process automatic worker steps")]
     WorkerSteps(#[from] worker_steps::WorkerStepsError),
@@ -1724,7 +1728,7 @@ impl Owner {
     async fn begin(
         &mut self,
         task: &TaskId,
-        plan: Plan,
+        mut plan: Plan,
         rounds: Vec<RoundId>,
         (reason, woke): (RunWhy, Option<wakes::WakeNote>),
     ) -> Result<(), OwnerError> {
@@ -1732,6 +1736,7 @@ impl Owner {
         let now = Timestamp::now(&self.parts.clock)?;
         let mut events = Vec::new();
         self.rearm_outside_round_notice(task, &plan.run, &rounds).await?;
+        let seeded = self.seed_worker_plan(task, &rounds, &mut plan).await?;
         self.parts
             .state
             .begin_run(
@@ -1747,6 +1752,14 @@ impl Owner {
                 task: task.clone(),
                 source,
             })?;
+        if !seeded.is_empty() {
+            let (_, mut member) = self
+                .parts
+                .state
+                .find_task_mut(task)
+                .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+            member.record_seeded_steps(seeded);
+        }
         // A member that is started again for items its lead returned makes those returns rejections.
         self.confirm_returns(task, now)?;
         self.mark_lead_run(task, located.role).await;

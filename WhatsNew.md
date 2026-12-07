@@ -9,6 +9,32 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.264.0 · agent-core 0.240.0 — 07.12.2026 — PR #670
+
+### Enhancements
+- [agent] [agent-core] A run that drops or renames a worker step seeded from its task file goes back to the same agent with a reminder to keep it or give it up with a reason.
+
+## agent 0.263.0 · agent-core 0.239.0 · agent-runtime 0.189.0 — 07.12.2026 — PR #665
+
+### New features
+- [agent] [agent-core] An item's first run starts with its task-authored worker steps in `.agent/plan.md`, ready for workers. A new item replaces the earlier item's plan; later parts of the same split item, fix passes and returns to an earlier item preserve the current plan. A run given a seeded plan is told to keep the worker stage and add its own stages.
+
+### Enhancements
+- [agent] [agent-runtime] Plan creation and unread worker blocks are recorded in the daemon history; older histories upgrade without losing records.
+
+## agent 0.262.0 — 07.12.2026 — PR #669
+
+### Bug fixes
+- [agent] A team member whose replacement also goes bad in the same round now hands its work to the team's lead, as a first takeover does, instead of failing and asking you; a solo task, a coordinator, or a member whose lead cannot take the work still asks you.
+
+### Configuration
+- [agent] changed: `[replacement] replacements` (default `1`) — still counts the takeovers in a task's round; past it, a member's work now goes to its lead (modes `auto` and `lead`) instead of failing, and only other tasks fail and ask you.
+
+## agent-core 0.238.0 — 07.12.2026 — PR #663
+
+### Bug fixes
+- [agent-core] An investigator that finished its review in one team and sits idle there is free again for reviews and second opinions of other teams; before, it counted as busy until that team ended, and a second opinion could wait for hours.
+
 ## agent 0.261.0 · agent-core 0.237.0 · agent-runtime 0.188.0 — 07.12.2026 — PR #658
 
 ### Bug fixes

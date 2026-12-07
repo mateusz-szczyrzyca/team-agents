@@ -1160,7 +1160,7 @@ const STEP_CUTS: &[&str] = &["text", "path", "tool", "detail"];
 const STEP_COLUMN_COUNT: usize = 15;
 
 /// The first version of the database whose steps can be the result of a call.
-const STEP_RESULTS_VERSION: u32 = 61;
+const STEP_RESULTS_VERSION: u32 = 62;
 
 /// The columns [`decode_step`] reads, each with `prefix`. A history before [`STEP_RESULTS_VERSION`] has no columns of a
 /// result: they are read as absent, so a step of such a history reads as it did.

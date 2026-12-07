@@ -1,5 +1,6 @@
 //! The takeover cap counts the hand-overs of the round a task holds now: a member taken over on an earlier round is not
-//! past the cap of a later one. Past the cap the task fails and the human is asked, as before; a solo task fails too.
+//! past the cap of a later one. Past the cap a member's work goes to its lead (#630); a solo task fails and the human is
+//! asked.
 
 use agent_core::decide::ladder::Trouble;
 use agent_core::ids::RoundId;
@@ -72,20 +73,20 @@ async fn a_member_taken_over_before_its_round_goes_to_a_replacement() {
     );
 }
 
-// Rule: a member taken over once in the round it works for is past the cap; the task fails and the human is asked, as
-// before. Routing it to the lead past the cap is left for a later item.
+// Rule: a member taken over once in the round it works for is past the cap; its work goes to its lead, which can take it
+// (#630).
 #[tokio::test]
-async fn a_member_taken_over_in_its_current_round_is_not_given_to_its_lead() {
+async fn a_member_taken_over_in_its_current_round_is_given_to_its_lead() {
     let daemon = daemon_for(&taken_over_for_round(2, 1));
     let (mut owner, _sinks) = daemon.bare_owner().await;
 
     let takeover = owner.take_over(&task(2), Role::Member, Trouble::RoundOverdue).unwrap();
 
-    assert_eq!(takeover, Takeover::Nobody);
+    assert_eq!(takeover, Takeover::Lead);
 }
 
 // Rule: a task that works for no open round keeps the count of its whole life: a takeover in a round that is now closed
-// still uses up the replacement.
+// still uses up the replacement, so the member's work goes to its lead and not to another agent (#630).
 #[tokio::test]
 async fn a_member_taken_over_in_a_closed_round_is_past_the_cap_of_its_whole_life() {
     let mut state = taken_over_for_round(1, 2);
@@ -95,7 +96,7 @@ async fn a_member_taken_over_in_a_closed_round_is_past_the_cap_of_its_whole_life
 
     let takeover = owner.take_over(&task(2), Role::Member, Trouble::RoundOverdue).unwrap();
 
-    assert_eq!(takeover, Takeover::Nobody);
+    assert_eq!(takeover, Takeover::Lead);
 }
 
 // Rule: a solo task past the cap is not given to its lead, which it has none of: it fails, as before.

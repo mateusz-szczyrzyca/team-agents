@@ -35,6 +35,16 @@ pub struct RunningPlanCheck {
     pub ended_at: Option<super::Timestamp>,
 }
 
+/// A task-authored step that the harness actually wrote into an item's plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeededStep {
+    /// The number of the step in the written plan.
+    pub id: ItemId,
+    /// The task author's title, used together with the number to identify the step.
+    pub title: String,
+}
+
 /// Where the task is with its plan: going back until it is clean, asked about, or released by the human.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,6 +84,12 @@ pub enum PlanReason {
         /// The steps, in the order of the version before.
         steps: Vec<ItemId>,
     },
+    /// A task-authored worker step actually seeded by the harness is missing or renamed.
+    WorkerStepDropped(
+        /// The number assigned to the task-authored step in the seeded plan.
+        #[serde(with = "worker_step_id")]
+        ItemId,
+    ),
     /// A step check failed or timed out.
     Mismatch {
         /// The step ID.
@@ -189,9 +205,23 @@ pub struct PlanKeeping {
     /// A finished run whose command checks or plan settlement are in progress; `None` when none is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     running_check: Option<RunningPlanCheck>,
+    /// Identities written from the task file; absent in states made before plan seeding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    seeded_steps: Vec<SeededStep>,
 }
 
 impl PlanKeeping {
+    /// The task-authored steps actually written for the current item.
+    #[must_use]
+    pub fn seeded_steps(&self) -> &[SeededStep] {
+        &self.seeded_steps
+    }
+
+    /// Records the steps actually written for the current item.
+    pub fn record_seeded_steps(&mut self, steps: Vec<SeededStep>) {
+        self.seeded_steps = steps;
+    }
+
     /// The plan keeping of a new task created under step judging (`#163` or newer).
     #[must_use]
     pub fn new() -> Self {
@@ -346,8 +376,42 @@ impl PlanKeeping {
         self.unread_answers = None;
         self.refused_gate.clear();
         self.running_check = None;
+        self.seeded_steps.clear();
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "plan/seed/tests.rs"]
+mod seed_tests;
+
+/// Keeps a dropped step as an object under the internally tagged reason enum.
+mod worker_step_id {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::ids::ItemId;
+
+    /// The persisted identity of a dropped task-authored step.
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Wire {
+        /// The number used in the seeded plan.
+        step: ItemId,
+    }
+
+    /// Serializes the identity as an object, propagating the serializer's error.
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's with serializer passes the field by reference"
+    )]
+    pub(super) fn serialize<S: Serializer>(step: &ItemId, serializer: S) -> Result<S::Ok, S::Error> {
+        Wire { step: *step }.serialize(serializer)
+    }
+
+    /// Reads the identity object, rejecting missing, invalid or unknown fields.
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ItemId, D::Error> {
+        Wire::deserialize(deserializer).map(|wire| wire.step)
+    }
+}

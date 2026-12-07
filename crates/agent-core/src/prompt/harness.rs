@@ -203,11 +203,15 @@ pub enum HarnessPrompt {
     PlanUnfinished,
     /// What a run sent back because its plan lost a step of the version before is told.
     PlanLostStep,
+    /// What a run that dropped or renamed a worker step seeded from its task file is told.
+    PlanWorkerStepDropped,
     /// What a run sent back because steps of its plan name no requirement of its item, or one it does not have, is
     /// told.
     PlanNoRequirement,
     /// What a run that starts another item than its task's previous run worked on is told: its plan starts anew.
     PlanNewItem,
+    /// What a run given a task-authored worker plan is told: keep stage 1 and extend it.
+    PlanSeeded,
     /// What a run sent back because a step check failed is told.
     PlanMismatch,
     /// What a run whose step check was refused because it ran the gate is told on its next run.
@@ -330,8 +334,10 @@ impl HarnessPrompt {
         Self::PlanUnreadableNow,
         Self::PlanUnfinished,
         Self::PlanLostStep,
+        Self::PlanWorkerStepDropped,
         Self::PlanNoRequirement,
         Self::PlanNewItem,
+        Self::PlanSeeded,
         Self::PlanMismatch,
         Self::PlanGateRefused,
         Self::NoticePlanQuestion,
@@ -653,12 +659,16 @@ impl HarnessPrompt {
             }
             Self::PlanUnfinished => PromptSpec::new("harness/run/plan-unfinished.md", Audience::Model, &["steps"]),
             Self::PlanLostStep => PromptSpec::new("harness/run/plan-lost-step.md", Audience::Model, &["steps"]),
+            Self::PlanWorkerStepDropped => {
+                PromptSpec::new("harness/run/plan-worker-step-dropped.md", Audience::Model, &["step"])
+            }
             Self::PlanNoRequirement => PromptSpec::new(
                 "harness/run/plan-no-requirement.md",
                 Audience::Model,
                 &["known", "unknown", "without"],
             ),
             Self::PlanNewItem => PromptSpec::new("harness/run/plan-new-item.md", Audience::Model, &["item_id"]),
+            Self::PlanSeeded => PromptSpec::new("harness/run/plan-seeded.md", Audience::Model, &["item_id"]),
             Self::PlanMismatch => PromptSpec::new(
                 "harness/run/plan-mismatch.md",
                 Audience::Model,

@@ -126,6 +126,34 @@ Both parse with `TaskList::parse`.
 - **The description** — the indented lines (spaces or tabs) after the item line, until the next line at column 0. The
   smallest indentation of the item's lines is removed; relative indentation, blank lines inside, and non-ASCII text are
   kept; blank lines at the start and the end are dropped.
+- **`Worker steps:`** — alone on a line at the item's normal text indentation, before `Expected result:` or
+  `Checks:`. It declares work the harness gives to workers, rather than relying on the holder to add it to the plan:
+
+  ```text
+  [ ] 2.1 Update the reference files
+      Worker steps:
+      - W1 Add the rows of the three new log events
+        Files: docs/log.md
+        Check: grep -q worker_step_given docs/log.md
+      - W2 Add the two keys to the example configuration
+        Files: config/agents.example.toml
+        Check: grep -q steps_per_task config/agents.example.toml
+        After: W1
+  ```
+
+  Each step starts with `- W<n>` and a nonempty title. Numbers are unique within the item, from 1 to 65535,
+  without leading zeros; they need not be consecutive. Each step needs one nonempty `Files:` line naming
+  repository-relative paths and one nonempty `Check:` command or `exists PATH` check; `reviewer` is refused.
+  Put these fields deeper than the step heading. Optional `After: W1, W2` names earlier steps of the same item;
+  it cannot name a later step or a step of another item. Steps without dependencies may run independently.
+  There is at most one block per item. The block ends at the first nonblank line indented less than its
+  `- W` lines; the item's `Expected result:`, `Checks:` and `Share:` labels also end it.
+
+  `agent run` refuses an unreadable block with its line number in the whole task list and the reason, before
+  starting work. A daemon reading a list it already holds instead leaves an unreadable block as text and logs
+  `worker_steps_unread` once, so an existing team keeps running. Before the item's first run the harness seeds
+  stage `1. Worker steps` in its plan; see [the plan guide](plan.md). A seeded step must keep its number and title,
+  or be given up with `[-]` and a reason. A run reporting `STATUS: DONE` that drops or renames one is sent back.
 - **`Share: TEXT`** — an indented line inside an item (spaces or tabs), after the item line. The text after the label,
   trimmed, is one share of the item, and the shares keep the order of the lines. The line also stays in the item's
   description and parts, where the holder reads it. A line with no text after the label is no share and no error.

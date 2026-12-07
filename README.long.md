@@ -778,7 +778,7 @@ times (default `1`); when the retries are used up, or a quota's reset is later t
 The daemon hands a solo task or team member's task to the first free agent of another provider from `[replacement]
 agents`, then `[tiers] normal`. A lead goes to a free investigator. Candidates already in the team, at their run
 limit, or refused by their provider are skipped. The task keeps its worktree, branch and history, and the new agent receives a briefing. A team task moves to
-the new agent's name on the bus before its next run. Each takeover counts against `[replacement] replacements`. The count is over the round the task works for now: a member taken over on an earlier item keeps its replacement on a later one. A member past the cap in its round fails as before and the human is asked; routing it to its lead is not done yet.
+the new agent's name on the bus before its next run. Each takeover counts against `[replacement] replacements`. The count is over the round the task works for now: a member taken over on an earlier item keeps its replacement on a later one. A member past the cap in its round goes to its lead when the lead can take the work (it waits while the lead's account is paused); a solo task, a coordinator, or a member whose lead cannot take it fails as before and the human is asked.
 One notification and a
 `task_agent_changed` history log record name the old agent, its provider and return time, and the new agent.
 When none is free, the task stays paused and records `task_wait_for_free_agent` once. It starts when a suitable agent
@@ -860,6 +860,26 @@ resumed session is told once, a new one anew; the reminder is kept in memory, so
 
 A solo agent, a member and a coordinator keep the plan of their task in `.agent/plan.md` of
 their worktree: its stages and steps, each marked to do, in hand, done or given up ([`docs/plan.md`](docs/plan.md)).
+When an item has a `Worker steps:` block in its task list, the daemon seeds a plan before
+its first CLI run. Stage `1. Worker steps` contains the declared titles, files and checks, `By: worker`,
+and dependencies translated from `W1` to `1.1`. The holder adds its own stages after stage 1. A run given this seeded plan is told to keep
+stage `1. Worker steps` and its step IDs, then add its own stages.
+The task's first item scope preserves an existing plan, even after runs without an assigned item.
+The first run for another item replaces the earlier
+item's plan atomically. Later parts of the same split item, fix passes and returns to an item
+already run keep the plan byte for byte, even after another item, and never recreate a missing
+plan. An item without a worker block leaves the plan untouched.
+Creation is logged as `plan_seeded` with the task, item and step count. A malformed block in a team
+already held by the daemon stays as text, logs `worker_steps_unread` once for that item's first run,
+and does not stop the team. `agent run` validates new lists before starting them.
+
+At the end of a run that reports `STATUS: DONE`, dropping or renaming a worker step actually seeded from the task
+file sends the run back with "Step 1.1 came from the task file: keep it, or give it up with `[-]` and the reason".
+The original number and title must remain, including in the first run's plan. Marking the step `[-]` with a reason
+is accepted; `[ ]` and `[>]` keep the obligation but remain unfinished. This check uses the identities saved when
+the plan was seeded, survives daemon restarts, and follows the usual bounce limit and human release. An existing
+plan that was never seeded is unaffected.
+
 The daemon reads the file at the end of every run and keeps each new version in the history. A run of a role in
 `[plan] roles` that ends `STATUS: DONE` while its plan is missing, does not parse, has a step still to do or in hand,
 lost a step of its last version, or has a done step whose check failed (`mismatch`, sent back with the step, its check,
@@ -867,7 +887,7 @@ the reason and up to 40 trailing lines of output) goes back to the same agent wi
 times per item (default 3; `0` only records); after that you are asked once, in the task's questions file, whether to go
 on as it is or send it back once more. A step whose check matches `[plan] check_refuse` stays `declared`, and the task's
 next run is told once in its prompt that the gate is never a step's check. Tasks created before plans were checked are never
-sent back. The plan belongs to the item: a task's first run for another item (the next item of a member, the next part of a split) is judged as a first plan, with the send-backs and the "go on" of the item before closed, and is told in its prompt that its plan starts anew ([`docs/plan.md`](docs/plan.md)). A step counts as renamed only when no earlier version gave its ID that title. The plan is kept out of git and out of the pull request: a plan an agent commits by mistake is taken out of
+sent back. The plan belongs to the item: a task's first run for another item (the next item of a member, the next part of a split) is judged as a first plan, with the send-backs and the "go on" of the item before closed, and is told in its prompt that its plan starts anew ([`docs/plan.md`](docs/plan.md)). When the harness seeded worker steps, the prompt instead tells the run to keep stage 1 and extend that plan. A step counts as renamed only when no earlier version gave its ID that title. The plan is kept out of git and out of the pull request: a plan an agent commits by mistake is taken out of
 its branch by a commit "Keep the plan out of the delivery". See [configuration](docs/configuration.md#plan).
 
 An agent whose plan does not read (a member, a coordinator or a solo task) is not left to learn it when it says DONE: the checkpoint that finds the
@@ -960,7 +980,7 @@ unfinished work is assigned again, the latest abandoned round of each active ite
 and original opening time. A completed delivery, merged or approved round, older round, or pending or done item
 is not reopened. Reopening emits `round_opened` again and logs `round_changed` with `change = "reopened"`. A resume reopens only the rounds of the items its tasks work on and of the items in review or approved, which no task holds; a reopening it cannot apply is logged as `round_changed` with `change = "reopen_failed"` at `warn`, and the resume is still answered as applied.
 
-**A round that goes on too long.** The takeovers that count against `[replacement] replacements` are those of the round the task works for; a member past the cap in its round fails as before and the human is asked. A solo agent, a member or a coordinator that works on an item for more than
+**A round that goes on too long.** The takeovers that count against `[replacement] replacements` are those of the round the task works for; a member past the cap in its round goes to its lead, and only a task with nobody left fails and asks the human. A solo agent, a member or a coordinator that works on an item for more than
 `[limits] round_minutes` (off by default; the example configuration gives `120`) without its pull request in review is stopped by the daemon, and the task is
 handed over as above at once, without a new session of the same agent first: to the first fitting agent of `[replacement]
 agents`, which is briefed in a new session on the same worktree and branch; to the team's lead; or, with nobody to take it
@@ -2627,6 +2647,14 @@ the requester's uncommitted work changed. Mark a plan step `By: worker` with its
 `After:` the steps it needs done first; the harness gives it to a worker itself and tells the holder. Use `delegate`
 yourself only for look-ups or a step you did not mark. For an explicit request, a refusal or failure means the
 requester does the step itself; for an automatic assignment, wait for the result or hand-back notice.
+
+The task file's author can put a `Worker steps:` block inside an item's indented description, before its
+`Expected result:` and `Checks:` parts. Each `- W<n> Title` has `Files:` and a machine `Check:`, with optional
+`After:` references to earlier worker steps of that item. `agent run` refuses malformed blocks with a line number
+and reason. The harness writes valid steps into stage `1. Worker steps` before the item's first run, marks them
+`By: worker`, and translates `W<n>` to `1.<n>`. The holder adds its own stages after stage 1. A run reporting
+`STATUS: DONE` that drops a seeded number or title is sent back to keep it or give it up with `[-]` and a reason.
+See [the block format](docs/task-list.md#the-lines) and [plan seeding](docs/plan.md).
 
 A plan can also name dependencies in its note: `After: 1.2, 2.1` lists existing steps that must be `[x]` before
 the harness may give the marked step to a worker. The parser refuses empty, invalid, unknown, self-referential or

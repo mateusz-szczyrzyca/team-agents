@@ -25,6 +25,10 @@ mod tests;
 #[cfg(test)]
 mod requirement_tests;
 
+#[cfg(test)]
+#[path = "plan/worker/tests.rs"]
+mod worker_tests;
+
 /// What the daemon read at the end of the run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanRead {
@@ -211,7 +215,8 @@ pub fn decide_plan_for_item(
         known,
         tied: keeping.requirements_tied(),
     });
-    let reason = match (fault(facts.read, facts.earlier, tie), mismatch) {
+    let structural = worker_step_dropped(facts.read, keeping).or_else(|| fault(facts.read, facts.earlier, tie));
+    let reason = match (structural, mismatch) {
         (
             Some(PlanReason::Unfinished { steps }),
             Some(PlanReason::Mismatch {
@@ -278,6 +283,16 @@ pub fn decide_plan_for_item(
 #[must_use]
 pub fn decide_plan(facts: PlanFacts<'_>) -> PlanVerdict {
     decide_plan_with_mismatch(facts, None)
+}
+
+/// A seeded identity is authoritative even before a first end-of-run snapshot exists.
+fn worker_step_dropped(read: &PlanRead, keeping: &PlanKeeping) -> Option<PlanReason> {
+    let plan = read.plan()?;
+    keeping
+        .seeded_steps()
+        .iter()
+        .find(|seed| plan.step(&seed.id).is_none_or(|step| step.title() != seed.title))
+        .map(|seed| PlanReason::WorkerStepDropped(seed.id))
 }
 
 /// Why the plan a task read has a fault, the first of them being the one reported; `None` when it has none.

@@ -596,6 +596,10 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
     },
     Migration {
         version: 61,
-        sql: include_str!("061-step-results.sql"),
+        sql: include_str!("061-worker-plan-seeding.sql"),
+    },
+    Migration {
+        version: 62,
+        sql: include_str!("062-step-results.sql"),
     },
 ];

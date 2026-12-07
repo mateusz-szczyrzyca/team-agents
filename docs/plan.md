@@ -2,12 +2,35 @@
 
 Every task keeps a plan of its steps in its worktree, at **`.agent/plan.md`**: what the task is for, the stages it is
 done in, and the steps, each with the check that shows it is done. A plan belongs to the task, not to the harness: the
-agent writes and keeps it up to date, and the harness reads the file only, so a task that was interrupted can be
-started again from what the plan says is left. The reader is [`parse_plan`](../crates/agent-core/src/plan.rs); what
+agent keeps it up to date, so an interrupted task can start again from what the plan says is left. The reader is [`parse_plan`](../crates/agent-core/src/plan.rs); what
 the daemon does with the file is in [The daemon and the plan](#the-daemon-and-the-plan).
 
 The plan is not only for code. A team may write a document or make a set of images, and the three examples below show
 one of each.
+
+Before an item's first run, the daemon seeds a plan from its task list's `Worker steps:` block.
+It writes the intent `Item <item>: <title>. Add your own stages after stage 1.`, followed by stage
+`1. Worker steps`. Each `W<n>` becomes pending step `1.<n>` with its title, `Files:`, `Check:` and
+`By: worker`; `After:` references become plan step numbers. The holder adds its own stages after stage 1. A run given this seeded plan is told to keep
+stage `1. Worker steps` and its step IDs, then add its own stages.
+On the task's first item scope, an existing plan is preserved, including when earlier runs had no assigned item. On the first run for another item, the daemon
+atomically replaces the earlier item's plan. Later parts of the same split item write nothing.
+A fix pass or return to an item already run keeps the plan byte for byte, and never recreates
+a missing plan. An item without a worker block leaves the plan untouched.
+A malformed block in an already running team is left as text and logged once as `worker_steps_unread`.
+
+For example, `W2` with `After: W1` in the [task-list block](task-list.md#the-lines) becomes:
+
+```text
+[ ] 1.2 Add the two keys to the example configuration
+    Files: config/agents.example.toml
+    Check: grep -q steps_per_task config/agents.example.toml
+    By: worker
+    After: 1.1
+```
+
+Keep this generated stage and add the holder's own work in stage 2 or later. To give up a seeded step, keep its
+number and title, mark it `[-]`, and write the reason in its note.
 
 ## Format
 
@@ -167,7 +190,8 @@ error. An unchanged plan makes no new record.
 member, or the next part of a split item — is a first plan: the daemon does not compare it with the versions of the
 item before, so a step that item had and this one does not is not a lost step, and the send-backs already spent and a
 "go on" the human gave in the item before start again from zero. The versions of the item before stay in the history.
-The run is told so in its prompt. A run that goes on with the same item keeps the count: a fix pass, a send-back, a run
+The run is told so in its prompt. When the harness seeded worker steps, it instead tells the run to keep
+stage 1 and extend that plan. A run that goes on with the same item keeps the count: a fix pass, a send-back, a run
 after an answer, a new session, a take-over and a restart of the daemon. A coordinator, whose runs list all the rounds it
 has open, is never taken to start another item while its rounds only grow. A step is also not reported as renamed when
 an earlier version of the same item gave its ID that title: restoring the title a send-back asked to change is no rename.
@@ -213,15 +237,26 @@ plan keeps its previous status format.
 
 **Sent back.** A run of a role named in [`[plan] roles`](configuration.md#plan) (default: solo, member, coordinator)
 that ends `STATUS: DONE` goes back to the same agent, in the same session, when its plan says it is not done. There are
-four reasons, in this order, each with its own text of the catalog (`prompts/harness/run/plan-*.md`):
+the following reasons, each with its own text of the catalog (`prompts/harness/run/plan-*.md`):
 
 | Reason | When | The agent is told |
 |---|---|---|
 | missing | there is no `.agent/plan.md` | to write it, with every step marked as it is |
 | unreadable | it does not parse | the error with its line, as the table of [Errors](#errors) gives it |
+| worker step dropped | a step actually seeded from the task file no longer has its original number and title | "Step 1.2 came from the task file: keep it, or give it up with `[-]` and the reason" |
 | lost step | a step that any version kept from an earlier run had is gone, or its ID names another step than in the newest of them — so the same plan handed in again after a send-back for a lost step goes back again | the step IDs, and that a step is given up, never deleted |
 | unfinished | a step is to do (`[ ]`) or in hand (`[>]`) | the step IDs, and to finish them or give them up with a reason |
 | no requirement | a step that is not given up has no `For:` line, or names a requirement the item does not have | the step IDs of each kind and the requirements the item has |
+
+Seeded worker steps are checked before lost steps, unfinished steps and requirement ties, including at the end of
+the first run, before any earlier plan snapshot exists. A run that ends otherwise than `STATUS: DONE` is not judged;
+a step dropped while the holder sleeps is never given to a worker, and is sent back at the run that reports `DONE`.
+Keeping the original number and title preserves the step;
+`[x]` or `[-]` with a reason satisfies it, while `[ ]` and `[>]` remain unfinished under the usual policy. The
+obligation survives daemon restarts. It ends when the task moves on to another item: a later return to an earlier
+item seeds nothing, and dropped steps of that item are not checked. An existing plan that the harness never seeded
+has no such obligation, even when the item's task file declares worker steps. The normal bounce limit and human
+release still apply.
 
 The "no requirement" send-back is for a task of an item whose first run started under numbered requirements (the marker
 `requirements_tied` of its plan in `state.json`). A task whose first run started before is checked only once a step of its plan has a

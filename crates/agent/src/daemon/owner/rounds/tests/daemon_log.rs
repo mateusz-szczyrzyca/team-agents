@@ -837,6 +837,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
 
         // warn (16)
         for variant in [
+            LogEvent::WorkerStepsUnread,
             LogEvent::ShareReturned,
             LogEvent::MergeBaseGateFailed,
             LogEvent::RunNoToolFailed,
@@ -879,6 +880,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
 
         // info (8)
         for variant in [
+            LogEvent::PlanSeeded,
             LogEvent::PublishSkipped,
             LogEvent::MergeQueueNext,
             LogEvent::MergeBaseUpdated,
@@ -1558,6 +1560,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     crate::daemon::owner::commit_reminder::tests::record_commit_cut(&mut observed).await;
     crate::daemon::owner::teams::tests::worker_wait::record_worker_wait_returned(&mut observed).await;
     super::worker_steps_tests::record_worker_step_events(&mut observed).await;
+    super::seed_plan_tests::record_seed_plan_events(&mut observed).await;
     super::worker_steps_tests::record_worker_step_hand_back_event(&mut observed).await;
     crate::daemon::owner::worker_result::tests::record_worker_request_ended(&mut observed).await;
     super::item_branch_tests::record_worktree_switch_events(&mut observed).await;

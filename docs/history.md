@@ -273,7 +273,7 @@ Every step of a run, in order. Key `(run, n)`, `WITHOUT ROWID`. A step has the c
 `kind`: `message`, `command`, `file_edit`, `bus_call`, `tool_call`, `error`, `info` (the model and the end of the run),
 `control` and `result` (how a command or a tool call ended: a step of its own, with the next number of the run when the CLI
 records the end, so a call that is still going has no result yet and one that never ends never gets one; a history
-written before version 61 has none and its steps read as they did). A control used while a run goes (a stop, a pause, a `say`) is a step of that run; one used on a task that has no
+written before version 62 has none and its steps read as they did). A control used while a run goes (a stop, a pause, a `say`) is a step of that run; one used on a task that has no
 run going (a resume, an unpause) is in the activity log of the task, not in a run.
 
 ### `run_ends`
@@ -602,9 +602,12 @@ of a run that started before — and counts them.
 
 ## Versions and migrations
 
-Migration `61` makes `steps` again, with the kind `result` and the columns `call`, `outcome`, `exit_code` and `duration_ms`
+Migration `62` makes `steps` again, with the kind `result` and the columns `call`, `outcome`, `exit_code` and `duration_ms`
 ([above](#steps)). The rows keep their numbers and their order; a history of version 60 or older reads as it did, and the
 reader gives its steps no result.
+
+Migration `61` admits the `plan_seeded` info event and `worker_steps_unread` warning event.
+It preserves existing log IDs, round links, search entries and cursors.
 
 Migration `58` admits the `worker_step_handed_back` info event. It preserves existing log IDs,
 round links, search entries and cursors, including histories written with schema `57`.
