@@ -43,7 +43,7 @@ mod release;
 mod size;
 mod snapshot;
 
-pub use bring_over::{BringOver, Merged, Written};
+pub use bring_over::{BringOver, BringOverFailure, Merged, Written};
 pub use changes::WorkChanges;
 pub use range::{
     CheckedTip, CommitMessage, Foreign, ForeignCommit, ForeignMerge, OtherItem, OtherStage, RoundGitFacts,

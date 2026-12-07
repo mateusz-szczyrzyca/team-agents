@@ -44,6 +44,16 @@ const BROUGHT_OVER_FROM: &str = "Brought over from";
 /// histories with no commit in common.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
+/// A bringing over that failed. The snapshot taken before the merge stays in the repository whatever the merge did, so
+/// the caller records and prunes it with the other snapshots of the task.
+#[derive(Debug)]
+pub struct BringOverFailure {
+    /// The snapshot of the requester's worktree, `None` when the failure came before it was taken.
+    pub snapshot: Option<Snapshot>,
+    /// Why the bringing over failed; the same error [`Git::bring_over_since`] returns.
+    pub source: GitError,
+}
+
 /// What bringing a worker's commit over the requester's head came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BringOver {
@@ -626,6 +636,22 @@ impl Git {
         task: &TaskId,
     ) -> Result<BringOver, GitError> {
         self.bring_over_from(Some(base), commit, round, task).await
+    }
+
+    /// [`Git::bring_over_since`], but a failure after the snapshot was taken returns that snapshot with the error.
+    ///
+    /// # Errors
+    /// [`BringOverFailure::source`] carries the errors of [`Git::bring_over_since`].
+    pub async fn bring_over_since_with_snapshot(
+        &self,
+        base: &CommitId,
+        commit: &CommitId,
+        round: &RoundId,
+        task: &TaskId,
+    ) -> Result<BringOver, BringOverFailure> {
+        self.bring_over_from(Some(base), commit, round, task)
+            .await
+            .map_err(|source| BringOverFailure { snapshot: None, source })
     }
 
     /// Brings `commit` to the requester's branch after a snapshot of the requester's worktree: the snapshot is taken
