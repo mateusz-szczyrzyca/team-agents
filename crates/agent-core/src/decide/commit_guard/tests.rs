@@ -523,3 +523,82 @@ fn worker_step_out_refuses_exact_staged_files_only() {
         assert_eq!(judge_worker_steps(&plan, Some(&record), &[path("src/café.rs")]), None);
     }
 }
+
+/// Finished requests release files; a retry protects by step rather than the old request number.
+#[test]
+fn live_worker_step_guard_releases_finished_requests_and_tracks_retries() {
+    use crate::decide::worker_steps::{RequestId, RequestStatus, TaskRequest, WorkerStep, WorkerSteps};
+    use std::collections::BTreeMap;
+    use std::num::NonZeroU64;
+
+    let plan = crate::plan::parse_plan("Protect files.\n\n1. Work\n[ ] 1.1 Change file\n    Files: first.txt\n[ ] 1.2 Other file\n    Files: second.txt\n").unwrap();
+    let step = "1.1".parse().unwrap();
+    let other = "1.2".parse().unwrap();
+    let id = RequestId(NonZeroU64::new(42).unwrap());
+    let retry = RequestId(NonZeroU64::new(43).unwrap());
+    let given = "2026-12-07T06:00:00Z".parse().unwrap();
+    let record = WorkerSteps {
+        steps: BTreeMap::from([
+            (step, WorkerStep::Out { request: id, given }),
+            (other, WorkerStep::Out { request: id, given }),
+        ]),
+    };
+    let staged = [path("first.txt"), path("second.txt")];
+    assert_eq!(judge_live_worker_steps(&plan, Some(&record), &staged, &[]), None);
+    for status in [RequestStatus::Done, RequestStatus::Unclear, RequestStatus::Failed] {
+        let facts = [TaskRequest {
+            id,
+            step: Some(step),
+            status,
+        }];
+        assert_eq!(judge_live_worker_steps(&plan, Some(&record), &staged, &facts), None);
+    }
+    for status in [RequestStatus::Queued, RequestStatus::Starting, RequestStatus::Running] {
+        let facts = [TaskRequest {
+            id: retry,
+            step: Some(step),
+            status,
+        }];
+        assert_eq!(
+            judge_live_worker_steps(&plan, Some(&record), &staged, &facts),
+            Some(WorkerStepRefusal {
+                step,
+                request: retry,
+                path: path("first.txt")
+            })
+        );
+        assert_eq!(judge_live_worker_steps(&plan, None, &staged, &facts), None);
+        assert_eq!(
+            judge_live_worker_steps(&plan, Some(&record), &[path("unrelated.txt")], &facts),
+            None
+        );
+    }
+    for request_step in [None, Some("1.3".parse().unwrap())] {
+        let facts = [TaskRequest {
+            id,
+            step: request_step,
+            status: RequestStatus::Running,
+        }];
+        assert_eq!(judge_live_worker_steps(&plan, Some(&record), &staged, &facts), None);
+    }
+    let facts = [
+        TaskRequest {
+            id,
+            step: Some(step),
+            status: RequestStatus::Done,
+        },
+        TaskRequest {
+            id: retry,
+            step: Some(other),
+            status: RequestStatus::Running,
+        },
+    ];
+    assert_eq!(
+        judge_live_worker_steps(&plan, Some(&record), &staged, &facts),
+        Some(WorkerStepRefusal {
+            step: other,
+            request: retry,
+            path: path("second.txt")
+        })
+    );
+}

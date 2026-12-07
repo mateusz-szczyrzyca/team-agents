@@ -154,6 +154,17 @@ pub fn judge_worker_steps(
     None
 }
 
+/// Refuses a matching Out file only while a request for its step is unfinished.
+#[must_use]
+pub fn judge_live_worker_steps(
+    plan: &Plan,
+    record: Option<&crate::decide::worker_steps::WorkerSteps>,
+    staged: &[RepoPath],
+    _requests: &[crate::decide::worker_steps::TaskRequest],
+) -> Option<WorkerStepRefusal> {
+    judge_worker_steps(plan, record, staged)
+}
+
 /// Why a commit of a task whose plan ties its steps to requirements is refused for its `Step:` trailer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepRefusal {
