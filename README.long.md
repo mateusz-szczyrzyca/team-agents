@@ -2638,6 +2638,10 @@ At the waiting deadline, or when the request fails after its last worker try, th
 to its holder in the same look, with the reason and the request number for failed results. The holder does
 the work itself. A returned step is never assigned automatically again for that task, including after a
 daemon restart. A zero waiting deadline still returns requests whose worker tries failed.
+A new return requires the step to remain `[ ]` in the current plan: completed, given-up, in-hand and
+removed steps receive no new hand-back notice. A latest queued, starting, running, done or unclear request,
+including an explicit holder delegation, suppresses the waiting deadline without being adopted as an
+automatic assignment. Already-saved pending return notices still recover their original decision.
 
 The task's `worker-steps.json` records waiting, accepted and returned assignments; `worker-step-refusals.json` retains the
 plan text and permanent refusals. Before submitting a request, `worker-step-claims.json` records its step so
