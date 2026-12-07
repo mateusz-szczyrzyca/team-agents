@@ -34,3 +34,6 @@ and signatures; Antigravity's list of tools; opencode's snapshots and metadata).
 (200 in `opencode/`) is cut and ends with `…`. Nothing else was edited.
 
 No run was made for these files: a real run costs the human money and quota (`AGENTS.md`, rule 4).
+
+`codex/unfinished.jsonl`: the first two lines of `codex/cut.jsonl` and the start of the command of `codex/edit.jsonl`, which
+never completes: a run killed while a command was running.

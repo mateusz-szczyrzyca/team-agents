@@ -1,0 +1,3 @@
+{"type":"thread.started","thread_id":"01a1b1cd-aaa4-71f0-92c7-c15aee8ed288"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/usr/bin/zsh -lc 'cat AGENTS.md'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
