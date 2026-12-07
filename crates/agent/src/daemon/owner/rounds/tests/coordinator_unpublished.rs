@@ -369,7 +369,6 @@ async fn coordinator_without_item_is_not_judged_by_a_failing_check() {
     rig.stop().await.unwrap();
 
     let checks = rig.home.root().join("tasks").join(tasks[0].as_str()).join("checks");
-    eprintln!("DBGX checks={} exists={}", checks.display(), checks.exists());
     assert!(
         !checks.exists(),
         "no check may be recorded for an itemless coordinator: {}",
