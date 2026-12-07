@@ -2656,7 +2656,17 @@ existing tasks need no migration. Recovery looks up accepted requests by plan st
 notices before submitting another one, including after a restart between submission and saving the record.
 Return notices are marked sent after the bus accepts them. An interruption between bus acceptance and
 saving the notice status can repeat the notice; the step remains returned and is never assigned again.
-History migration 58 admits `worker_step_handed_back` while retaining old rows and search entries.
+
+While a step is out with a worker, the holder's commit guard refuses staged paths equal to its `Files:`
+entries. The refusal names the step, request and path; wait for its result or for the step to return before
+changing that file. Waiting and returned steps do not reserve files. The daemon can still bring the worker's
+commit onto the holder's branch. A missing, damaged or unreadable `worker-steps.json` allows the commit.
+The hook appends refusals as JSON lines in the run's `commit-refused-worker-step.jsonl`; after the run ends,
+the daemon logs `commit_refused_worker_step` at warn level with `task`, `run`, `step`, `request` and `path`.
+Unreadable or malformed refusal notes produce `git_call_failed` warnings.
+
+History migration 59 admits `commit_refused_worker_step`, preserving earlier rows, round links, search entries
+and cursors. Migration 58 admitted `worker_step_handed_back`.
 Older daemons refuse this newer history schema; restore a pre-upgrade history backup before downgrading.
 
 **The requests are seen.** `agent status <task>` (and `--task`) shows the requests for workers of each task under its
