@@ -1209,7 +1209,7 @@ impl Owner {
             return returned("the requester's worktree is not there to keep a snapshot of".to_owned());
         };
         match git
-            .bring_over_since(&base, &head, &round, &pending.requester_task)
+            .bring_over_since_with_snapshot(&base, &head, &round, &pending.requester_task)
             .await
         {
             Ok(BringOver::Applied { snapshot, commit }) => {
@@ -1226,7 +1226,17 @@ impl Owner {
                     files: files.iter().map(|path| path.as_str().to_owned()).collect(),
                 }
             }
-            Err(error) => returned(format!("the commit cannot be brought over: {}", error_chain(&error))),
+            Err(failure) => {
+                // The snapshot was taken before the merge failed: it is kept and pruned like the others.
+                if let Some(snapshot) = failure.snapshot {
+                    self.note_snapshot(&worktree, &round, &pending.requester_task, snapshot)
+                        .await;
+                }
+                returned(format!(
+                    "the commit cannot be brought over: {}",
+                    error_chain(&failure.source)
+                ))
+            }
         }
     }
 
