@@ -394,23 +394,20 @@ async fn first_item_after_an_unscoped_run_seeds_only_a_missing_plan() {
         let steps = state.find_task(task).unwrap().member.plan().unwrap().seeded_steps();
         let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
         let seeded: Vec<_> = logs.iter().filter(|row| row.event() == LogEvent::PlanSeeded).collect();
-        match existing {
-            Some(_) => {
-                assert_eq!(steps, []);
-                assert_eq!(seeded.len(), 1);
-            }
-            None => {
-                assert_eq!(
-                    steps.iter().map(|step| step.title.as_str()).collect::<Vec<_>>(),
-                    vec!["Write żółć", "Write keys"]
-                );
-                assert_eq!(seeded.len(), 2);
-                let row = seeded.last().unwrap();
-                assert_eq!(row.team(), Some(&team));
-                assert_eq!(row.task(), Some(task));
-                assert_eq!(row.fields()["item"], "1.1");
-                assert_eq!(row.fields()["steps"], 2);
-            }
+        if existing.is_some() {
+            assert_eq!(steps, []);
+            assert_eq!(seeded.len(), 1);
+        } else {
+            assert_eq!(
+                steps.iter().map(|step| step.title.as_str()).collect::<Vec<_>>(),
+                vec!["Write żółć", "Write keys"]
+            );
+            assert_eq!(seeded.len(), 2);
+            let row = seeded.last().unwrap();
+            assert_eq!(row.team(), Some(&team));
+            assert_eq!(row.task(), Some(task));
+            assert_eq!(row.fields()["item"], "1.1");
+            assert_eq!(row.fields()["steps"], 2);
         }
     }
 }
