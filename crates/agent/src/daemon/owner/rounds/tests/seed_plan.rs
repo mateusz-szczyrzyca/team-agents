@@ -351,3 +351,66 @@ async fn fix_pass_of_the_same_item_keeps_its_plan_byte_for_byte() {
     std::fs::write(rig.worktree(task).join(".agent/plan.md"), original).unwrap();
     assert_eq!(observe_seed_resume(&mut rig, task, 2).await.unwrap(), original);
 }
+
+#[tokio::test]
+async fn first_item_after_an_unscoped_run_seeds_only_a_missing_plan() {
+    use agent_core::log::LogEvent;
+    use agent_runtime::history::Reader;
+
+    for existing in [
+        None,
+        Some("Keep this first-item plan.\n\n1. Work\n[>] 1.1 Holder's stage\n"),
+    ] {
+        let mut rig = rig().await;
+        rig.start().await;
+        let (team, tasks) = rig.run(&["claude-1"], LIST, MergeMode::NoMerge, None).await;
+        let task = &tasks[0];
+        rig.status_is(task, TaskStatus::Failed).await;
+        rig.stop().await.unwrap();
+
+        // Restore the persisted state of a member whose earlier run had no assigned item.
+        let store = super::rig::open_store(&rig).await;
+        let mut value = serde_json::to_value(store.load().await.unwrap()).unwrap();
+        let member = &mut value["teams"][0]["crew"]["member"];
+        assert_eq!(member["task"], task.as_str());
+        member["runs"][0]["rounds"] = serde_json::json!([]);
+        member["plan"] = serde_json::to_value(PlanKeeping::new()).unwrap();
+        let state: agent_core::state::State = serde_json::from_value(value).unwrap();
+        let prior = state.find_task(task).unwrap().member;
+        assert_eq!(prior.runs().len(), 1);
+        assert_eq!(prior.runs()[0].rounds(), []);
+        assert_eq!(prior.plan().unwrap().seeded_steps(), []);
+        store.save(&state).await.unwrap();
+        drop(store);
+
+        let plan = rig.worktree(task).join(".agent/plan.md");
+        match existing {
+            Some(text) => std::fs::write(&plan, text).unwrap(),
+            None => std::fs::remove_file(&plan).unwrap(),
+        }
+        let actual = observe_seed_resume(&mut rig, task, 2).await.unwrap();
+        assert_eq!(actual, existing.unwrap_or(SEEDED));
+        let state = rig.state();
+        let steps = state.find_task(task).unwrap().member.plan().unwrap().seeded_steps();
+        let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+        let seeded: Vec<_> = logs.iter().filter(|row| row.event() == LogEvent::PlanSeeded).collect();
+        match existing {
+            Some(_) => {
+                assert_eq!(steps, []);
+                assert_eq!(seeded.len(), 1);
+            }
+            None => {
+                assert_eq!(
+                    steps.iter().map(|step| step.title.as_str()).collect::<Vec<_>>(),
+                    vec!["Write żółć", "Write keys"]
+                );
+                assert_eq!(seeded.len(), 2);
+                let row = seeded.last().unwrap();
+                assert_eq!(row.team(), Some(&team));
+                assert_eq!(row.task(), Some(task));
+                assert_eq!(row.fields()["item"], "1.1");
+                assert_eq!(row.fields()["steps"], 2);
+            }
+        }
+    }
+}
