@@ -1418,3 +1418,7 @@ mod per_item_merge_up_to_date;
 #[cfg(test)]
 #[path = "rounds/tests/per_item_release.rs"]
 mod per_item_release;
+
+#[cfg(test)]
+#[path = "rounds/tests/seed_plan.rs"]
+mod seed_plan_tests;

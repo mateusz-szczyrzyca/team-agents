@@ -63,6 +63,7 @@ mod returned;
 mod round_limit;
 mod round_state;
 mod rounds;
+mod seed_plan;
 mod session_account;
 mod shares;
 mod shift;
@@ -1732,6 +1733,7 @@ impl Owner {
         let now = Timestamp::now(&self.parts.clock)?;
         let mut events = Vec::new();
         self.rearm_outside_round_notice(task, &plan.run, &rounds).await?;
+        let seeded = self.seed_worker_plan(task, &rounds).await?;
         self.parts
             .state
             .begin_run(
@@ -1747,6 +1749,9 @@ impl Owner {
                 task: task.clone(),
                 source,
             })?;
+        if let Some((_, mut member)) = self.parts.state.find_task_mut(task) {
+            member.record_seeded_steps(seeded);
+        }
         // A member that is started again for items its lead returned makes those returns rejections.
         self.confirm_returns(task, now)?;
         self.mark_lead_run(task, located.role).await;
