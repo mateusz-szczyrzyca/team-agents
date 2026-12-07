@@ -2619,11 +2619,30 @@ such a step with the line `By: worker` in its text (`docs/plan.md`).
 
 A plan can also name dependencies in its note: `After: 1.2, 2.1` lists existing steps that must be `[x]` before
 the harness may give the marked step to a worker. The parser refuses empty, invalid, unknown, self-referential or
-repeated `After:` lines, and writes valid lines back unchanged. The core decisions and `[workers]` settings
-`steps_per_task` (default `2`, `0` disables automatic assignment) and `step_wait_minutes` (default `30`, `0` never)
-prepare automatic assignment; daemon wiring follows in a later item. The first limits concurrent steps per holder's
-task; the second limits waiting for a free worker before a step returns to its holder. Explicit `delegate` requests
-continue to work as before. See [the configuration reference](docs/configuration.md).
+repeated `After:` lines, and writes valid lines back unchanged. The `[workers]` setting `steps_per_task`
+(default `2`, `0` disables automatic assignment) limits
+concurrent steps per holder's task. `step_wait_minutes` (default `30`, `0` never) is reserved for the
+waiting deadline implemented in the next item. Explicit `delegate` requests continue to work as before.
+See [the configuration reference](docs/configuration.md).
+
+**Automatic worker selection** gives at most one step per task per daemon look to the configured `[tiers] workers`
+pool. The harness selects an unchecked `By: worker` step with files, a machine check and completed dependencies,
+then tells its holder which files are reserved for the worker. A missing worker tier disables this selection.
+Stopped teams and holders that are stopped, paused, failed or done receive no new automatic assignments.
+A bus, git or protocol-file failure is logged for that holder and retried on a later look; other holders continue.
+No free worker or an unrated earlier result leaves the step waiting; the first waiting time is retained.
+Other bus refusals prevent another attempt until the plan text changes. A request missing from the bus remains
+recorded as out, leaving its disposition to the holder.
+
+The task's `worker-steps.json` records waiting and accepted assignments; `worker-step-refusals.json` retains the
+plan text and permanent refusals. Before submitting a request, `worker-step-claims.json` records its step so
+recovery can distinguish automatic submissions from explicit holder delegation. The claim is removed after
+saving an accepted assignment or receiving a definite refusal; an uncertain bus result retains it for recovery.
+A waiting record alone never adopts an explicit holder request. `worker-step-notices.json`
+records which accepted requests have been announced to the holder. These files are bounded UTF-8 JSON,
+replaced atomically. Missing files mean empty records, so
+existing tasks need no migration. Recovery looks up accepted requests by plan step and delivers pending holder
+notices before submitting another one, including after a restart between submission and saving the record.
 
 **The requests are seen.** `agent status <task>` (and `--task`) shows the requests for workers of each task under its
 plan, as the bus has them (`agentbus helper-dump --task <task>`, JSON):

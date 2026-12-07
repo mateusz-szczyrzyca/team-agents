@@ -559,6 +559,7 @@ impl Owner {
             self.refresh_tier_waits(team, &mut look)?;
             self.ask_tier_waits(team).await?;
             self.settle_worker_results(team).await?;
+            self.look_at_worker_steps(team).await?;
             self.serve_requests(team, &mut look).await?;
             self.close_if_finished(team, &mut look).await?;
             self.observe_round_waits(team);

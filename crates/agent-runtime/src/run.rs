@@ -467,6 +467,12 @@ impl RunEngine {
         }
     }
 
+    /// The configured directory containing the harness executable.
+    #[must_use]
+    pub fn agent_binary_dir(&self) -> &AbsolutePath {
+        &self.parts.agent_binary_dir
+    }
+
     /// The readings of rate-limit windows that the runs ended since the last call showed, oldest first, each once.
     #[must_use]
     pub fn take_readings(&self) -> Vec<RunReadings> {
