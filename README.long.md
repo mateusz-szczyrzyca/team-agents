@@ -2661,9 +2661,14 @@ saving the notice status can repeat the notice; the step remains returned and is
 
 While a step is out with a worker, the holder's commit guard refuses staged paths equal to its `Files:`
 entries. An amend checks the complete replacement commit, including changes already in `HEAD`.
-The refusal names the step, request and path; wait for its result or for the step to return before
-changing that file. Waiting and returned steps do not reserve files. The daemon can still bring the worker's
-commit onto the holder's branch. A missing, damaged or unreadable `worker-steps.json` allows the commit.
+For a matching path, the hook reads that task's requests with `agentbus helper-dump`. Only a queued,
+starting or running request for the same step protects its files; a retry can have a different request number.
+The refusal names the step, current request and path; wait for its result or for the step to return before
+changing that file. A done, unclear, failed or absent request releases the files even if the record still says
+`Out`. Waiting and returned steps do not reserve files. The daemon can still bring the worker's commit onto
+the holder's branch; after its request finishes, the holder can commit corrections on those files.
+A missing, damaged or unreadable `worker-steps.json` allows the commit. If the bus cannot be read, the hook
+warns and allows the commit. No bus query is made without a staged path matching an `Out` step.
 The hook appends refusals as JSON lines in the run's `commit-refused-worker-step.jsonl`; after the run ends,
 the daemon logs `commit_refused_worker_step` at warn level with `task`, `run`, `step`, `request` and `path`.
 Unreadable or malformed refusal notes produce `git_call_failed` warnings.
