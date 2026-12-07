@@ -1244,8 +1244,24 @@ mod requirement_tests;
 
 /// Writes the task author's worker steps as the first stage of an item's plan.
 #[must_use]
-pub fn seed_plan(_item: ItemId, _title: &str, _specs: &[crate::task_list::WorkerStepSpec]) -> String {
-    String::new()
+pub fn seed_plan(item: ItemId, title: &str, specs: &[crate::task_list::WorkerStepSpec]) -> String {
+    let mut text = format!("Item {item}: {title}. Add your own stages after stage 1.\n\n1. Worker steps\n");
+    for spec in specs {
+        text.push_str(&format!(
+            "[ ] 1.{} {}\n    Files: {}\n    Check: {}\n    By: worker\n",
+            spec.number, spec.title, spec.files, spec.check
+        ));
+        if !spec.after.is_empty() {
+            let after = spec
+                .after
+                .iter()
+                .map(|number| format!("1.{number}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            text.push_str(&format!("    After: {after}\n"));
+        }
+    }
+    text
 }
 
 #[cfg(test)]
