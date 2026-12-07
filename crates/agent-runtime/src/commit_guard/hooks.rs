@@ -8,6 +8,10 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[cfg(test)]
+mod tests;
 
 use crate::git::{Git, GitError};
 
@@ -99,9 +103,34 @@ fn chain(common_dir: &str, original: &str) -> String {
 /// `guard <status>`, `skipped other-repo` or `skipped no-agent`.
 const CALLS_FILE: &str = "commit-guard-calls";
 
+/// Maximum time the guard may hold up a commit.
+const GUARD_LIMIT: Duration = Duration::from_secs(5);
+
+/// How the hook treats a guard's exit status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Disposition {
+    /// A timely refusal stops the commit.
+    Refuse,
+    /// A missed deadline allows the commit with a warning.
+    Late,
+    /// Any other result allows the commit.
+    Allow,
+}
+
+/// Decides the fail-open policy independently of process execution.
+fn disposition(_status: u8) -> Disposition {
+    Disposition::Allow
+}
+
 /// The text of the hook `name`: it runs the repository's own hook of that name, and `commit-msg` asks `agent` first, for
 /// the repository it was made for only, writing what came of every call of it to [`CALLS_FILE`] beside the hooks.
-fn hook_text(name: &str, agent: &Path, common_dir: &Path, original: &Path) -> Result<String, HooksError> {
+fn hook_text(
+    name: &str,
+    agent: &Path,
+    common_dir: &Path,
+    original: &Path,
+    _limit: Duration,
+) -> Result<String, HooksError> {
     let (common_dir, original) = (quoted(common_dir)?, quoted(original)?);
     let guard = if name == COMMIT_MSG {
         let agent = quoted(agent)?;
@@ -157,7 +186,7 @@ pub async fn install_hooks(git: &Git, into: &Path, agent: &Path) -> Result<PathB
     tokio::fs::create_dir_all(into).await.map_err(make(into))?;
     for name in CLIENT_HOOKS {
         let hook = into.join(name);
-        let text = hook_text(name, agent, &common_dir, &original.join(name))?;
+        let text = hook_text(name, agent, &common_dir, &original.join(name), GUARD_LIMIT)?;
         // A hook of an earlier run is replaced whole, with its mode.
         tokio::fs::write(&hook, text).await.map_err(make(&hook))?;
         tokio::fs::set_permissions(&hook, std::fs::Permissions::from_mode(HOOK_MODE))
