@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use agent_core::config::{Program, RepoName};
-use agent_core::decide::worker_steps::{self, RefusedSteps, WorkerStep, WorkerStepNotices, WorkerSteps};
+use agent_core::decide::worker_steps::{
+    self, RefusedSteps, ReturnDelivery, WorkerStep, WorkerStepNotices, WorkerStepReturns, WorkerSteps,
+};
 use agent_core::ids::{AgentName, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
@@ -156,6 +158,8 @@ impl Owner {
             save(&claims_path, serde_json::to_value(&claims)).await?;
         }
         self.notify_worker_assignments(holder, &plan, &record).await?;
+        self.return_worker_steps(holder, &plan, &mut record, &facts, now)
+            .await?;
         let refused_path = directory.join("worker-step-refusals.json");
         let mut refused: RefusedSteps = load(&refused_path, |text| serde_json::from_str(text)).await?;
         let Some(id) = worker_steps::next_assignment(
@@ -225,6 +229,54 @@ impl Owner {
         }
         Ok(())
     }
+    /// Persists hand-backs before notifying the holder and before another assignment is considered.
+    async fn return_worker_steps(
+        &mut self,
+        holder: &Holder,
+        plan: &Plan,
+        record: &mut WorkerSteps,
+        requests: &[worker_steps::TaskRequest],
+        now: Timestamp,
+    ) -> Result<(), OwnerError> {
+        let directory = self.parts.store.home().task_dir(&holder.task);
+        let path = directory.join("worker-step-returns.json");
+        let mut returns: WorkerStepReturns = load(&path, |text| serde_json::from_str(text)).await?;
+        if worker_steps::prepare_returns(
+            plan,
+            record,
+            &mut returns,
+            now,
+            self.parts.settings.config.workers().step_wait_minutes(),
+            requests,
+        ) {
+            // Retain the reason first: recovery can replay a pending notice's decision after an interrupted save.
+            save(&path, serde_json::to_value(&returns)).await?;
+            save(&directory.join("worker-steps.json"), serde_json::to_value(&record)).await?;
+        }
+        let pending: Vec<_> = returns
+            .notices
+            .iter()
+            .filter(|(_, notice)| notice.delivery == ReturnDelivery::Pending)
+            .map(|(step, notice)| (*step, notice.reason.clone()))
+            .collect();
+        for (step, reason) in pending {
+            let text = self.parts.team_texts.render(
+                TeamPrompt::WorkerStepBack,
+                &Variables::new()
+                    .with("step", step.to_string())?
+                    .with("why", reason.clone())?,
+            )?;
+            self.send_from_harness(&self.recipient_of(&holder.task)?, &Outgoing::Chat { text })
+                .await?;
+            if let Some(notice) = returns.notices.get_mut(&step) {
+                notice.delivery = ReturnDelivery::Sent;
+            }
+            save(&path, serde_json::to_value(&returns)).await?;
+            tracing::info!(event = LogEvent::WorkerStepHandedBack.as_str(), task = %holder.task, step = %step, why = %reason, "the worker step is back with its holder");
+        }
+        Ok(())
+    }
+
     /// Delivers recovered and newly accepted assignments before another request can be made.
     async fn notify_worker_assignments(
         &mut self,

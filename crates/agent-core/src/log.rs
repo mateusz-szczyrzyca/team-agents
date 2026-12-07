@@ -258,6 +258,8 @@ pub enum LogEvent {
     WorkerStepGiven,
     /// A marked plan step could not be queued, with the bus refusal cause.
     WorkerStepWaiting,
+    /// A marked step returned permanently to its holder after waiting or failed tries.
+    WorkerStepHandedBack,
     /// A worker's request ended: its result was settled (or the request went back to the queue or was returned for its
     /// interruptions), with who asked, who served, the try, the outcome, the time it took and what it cost.
     WorkerRequestEnded,
@@ -442,6 +444,7 @@ impl LogEvent {
             | Self::WorkerRequestRequeued
             | Self::WorkerStepGiven
             | Self::WorkerStepWaiting
+            | Self::WorkerStepHandedBack
             | Self::WorkerWaitReturned
             | Self::WorkerRequestEnded
             | Self::WorktreeSwitched
