@@ -682,6 +682,7 @@ impl RunEngine {
             after: remind_after(&job, &self.parts.config),
             cli: job.cli,
             steps: 0,
+            calls: call_steps::CallSteps::default(),
             progress: Progress::Nothing,
             used_tool: false,
             unreadable: Unreadable::default(),
@@ -1128,6 +1129,8 @@ struct Follow<'a> {
     cli: CliKind,
     /// The number of the step being fed: the steps of the run before it, then this one.
     steps: u32,
+    /// The steps the parser returned and the ones recorded for them, to record the end of a call as a result.
+    calls: call_steps::CallSteps,
     /// Whether an event that is more than the start or an error was seen.
     progress: Progress,
     /// Whether a step that calls a tool was recorded in this run.
@@ -1251,10 +1254,19 @@ impl Follow<'_> {
                 self.steps = self.steps.saturating_add(1);
                 let due = self.note_reminder(&event);
                 let step_number = self.steps;
-                self.engine.history.step(self.run, at, event);
+                let recorded = self.engine.history.step(self.run, at, event.clone());
+                self.calls.returned(&event, recorded);
                 if let Some(searches) = due {
                     self.log_reminder(step_number, searches);
                 }
+            }
+            for end in self.parser.take_ends() {
+                let Some(result) = self.calls.ended(&end) else {
+                    continue;
+                };
+                let at = Timestamp::now(&self.engine.parts.clock)?;
+                self.steps = self.steps.saturating_add(1);
+                self.engine.history.step(self.run, at, result);
             }
         }
         if !lines.is_empty() {
