@@ -109,20 +109,24 @@ when it begins and its end when it is recorded. The line tells which call it is:
 
 ```text
 2026-12-07 12:50:03 command: cargo test
-2026-12-07 12:50:09 result: exit 0 in 5.9s — command: cargo test
-2026-12-07 12:50:12 result: failed, exit 101: error: could not compile — command: cargo build
-2026-12-07 12:50:15 result: failed: not found — tool call: Read /w/a.rs
-2026-12-07 12:50:16 result: ok in 250ms — tool call: Read /w/b.rs
+2026-12-07 12:50:09 result: exit 0 in 5.9s — #1 command: cargo test
+2026-12-07 12:50:12 result: failed, exit 101: error: could not compile — #3 command: cargo build
+2026-12-07 12:50:15 result: failed: not found — #5 tool call: Read /w/a.rs
+2026-12-07 12:50:16 result: ok in 250ms — #7 tool call: Read /w/b.rs
 ```
 
-What a result says is what the CLI recorded, and no more: a code the CLI did not record is never made up. A call of
-which the log has the beginning and not the end is shown as started; its end is printed when it is recorded, and a call
-that never ends has none. An end whose call the stream never showed is not told.
+What a result says is what the CLI recorded, and no more: a code the CLI did not record is never made up. `#N` is the
+number of the step of the call, so that two calls with the same text are told apart when they end in the other order;
+`--full` puts the same `#N` on the line of the call. The call after it is cut after `80` characters with the number
+left out, whole with `--full`. A call of which the log has the beginning and not the end is shown as started and its end
+is printed when it is recorded. When the run is over, each call that never ended has an `info` step, `the call of step N
+never ended`. An end whose call the stream never showed (Codex, Claude Code) is recorded after a step that tells the call
+as far as the end does. `--grep` looks in the whole line of a result, its exit code and word included.
 
 | CLI | Exit code of a command | Failed or not | How long | First line of the error |
 |---|---|---|---|---|
 | Claude Code | no | yes (`is_error` of the `tool_result`) | no | yes |
-| Codex | yes, also `0` | yes (a code other than `0`, or none recorded) | no | yes, of the output of a failed command |
+| Codex | yes, also `0` | yes (a code other than `0`, or none recorded and a `status` other than `completed`) | no | yes, of the output of a failed command |
 | OpenCode | no | yes (the `status` of the call) | yes, when the call records its start and end | yes |
 | Antigravity | no | yes (the state of the step) | yes (`duration_seconds`) | yes |
 
