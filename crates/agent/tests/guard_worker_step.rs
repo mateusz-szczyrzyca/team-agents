@@ -385,4 +385,33 @@ cat '{}'
             "{warning}"
         );
     }
+    #[test]
+    fn worker_step_prompt_errors_name_the_path() {
+        for missing in [true, false] {
+            let trial = Trial::new();
+            trial.record(OUT);
+            let prompts = trial.home.prompts_dir();
+            std::fs::remove_file(&prompts).unwrap();
+            let copied = Command::new("cp")
+                .arg("-R")
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"))
+                .arg(&prompts)
+                .status()
+                .unwrap();
+            assert!(copied.success());
+            let path = prompts.join("harness/guard/worker-step-out.md");
+            if missing {
+                std::fs::remove_file(&path).unwrap();
+            } else {
+                std::fs::write(&path, [0xff]).unwrap();
+            }
+            trial.stage();
+
+            let result = git_output(&trial.holder, &["commit", "-q", "-m", "Change file\n\nStep: 1.1"]);
+
+            assert_eq!(result.status.code(), Some(0));
+            let warning = String::from_utf8(result.stderr).unwrap();
+            assert!(warning.contains(path.to_str().unwrap()), "{warning}");
+        }
+    }
 }
