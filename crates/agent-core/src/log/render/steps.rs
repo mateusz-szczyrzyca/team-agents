@@ -49,6 +49,7 @@ fn text(event: &ActivityEvent) -> String {
         ActivityEvent::Error(text) => ("error: ", text.clone()),
         ActivityEvent::Info(text) => ("info: ", text.clone()),
         ActivityEvent::Control { action, by } => ("control: ", format!("{action} {}", client(by.clone()))),
+        ActivityEvent::Ended { .. } => ("result: ", String::new()),
     };
     format!("{kind}{}", value(&text))
 }

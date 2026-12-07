@@ -139,6 +139,7 @@ fn is_serena_call(step: &Step) -> bool {
         | ActivityEvent::Text(_)
         | ActivityEvent::Error(_)
         | ActivityEvent::Info(_)
+        | ActivityEvent::Ended { .. }
         | ActivityEvent::Control { .. } => false,
     }
 }
@@ -161,6 +162,7 @@ fn tool_calls_of(steps: &[Step]) -> ToolCalls {
             ActivityEvent::Text(_)
             | ActivityEvent::Error(_)
             | ActivityEvent::Info(_)
+            | ActivityEvent::Ended { .. }
             | ActivityEvent::Control { .. } => {}
         }
     }

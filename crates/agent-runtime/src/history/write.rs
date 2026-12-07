@@ -16,6 +16,7 @@ use agent_core::history::{
 use agent_core::ids::{AgentName, RunId};
 use agent_core::log::{LogLevel, LogRecord, LogTaskScope, LogTeamScope};
 use agent_core::state::RunEnd;
+use rusqlite::types::ToSql;
 use rusqlite::{Transaction, params};
 
 use super::codec::time_text;
@@ -331,6 +332,7 @@ fn insert_step(tx: &Transaction<'_>, step: &Step, limit: MaxTextBytes) -> Result
     let mut action = None;
     let mut client = None;
     let mut login = None;
+    let mut result = None;
     match &step.event {
         ActivityEvent::Text(value)
         | ActivityEvent::Command(value)
@@ -347,6 +349,15 @@ fn insert_step(tx: &Transaction<'_>, step: &Step, limit: MaxTextBytes) -> Result
             tool = Some(cut.keep("tool", name, limit));
             detail = Some(cut.keep("detail", summary, limit));
         }
+        ActivityEvent::Ended {
+            call,
+            label,
+            result: ended,
+        } => {
+            text = Some(cut.keep("text", label, limit));
+            detail = ended.failure.as_ref().map(|failure| cut.keep("detail", failure, limit));
+            result = Some((call.get(), ended));
+        }
         ActivityEvent::Control { action: done, by } => {
             action = Some(done.to_string());
             client = Some(ClientKind::of(by).to_string());
@@ -356,24 +367,52 @@ fn insert_step(tx: &Transaction<'_>, step: &Step, limit: MaxTextBytes) -> Result
             };
         }
     }
-    tx.execute(
-        "INSERT INTO steps (run, n, at, kind, text, path, tool, detail, action, client, login, cut) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) ON CONFLICT (run, n) DO NOTHING",
-        params![
-            step.run.as_str(),
-            step.number.get(),
-            time_text(step.at),
-            StepKind::of(&step.event).to_string(),
-            text,
-            path,
-            tool,
-            detail,
-            action,
-            client,
-            login,
-            cut.to_string()
-        ],
-    )
+    let duration_ms = result
+        .and_then(|(_, ended)| ended.duration)
+        .map(|duration| i64::try_from(duration.as_millis()))
+        .transpose()
+        .map_err(|_| WriteError::Rule {
+            record: RecordKind::Step,
+            rule: "a duration of a call fits in milliseconds of 64 bits",
+        })?;
+    let kind = StepKind::of(&step.event).to_string();
+    let at = time_text(step.at);
+    let cut = cut.to_string();
+    let columns = params![
+        step.run.as_str(),
+        step.number.get(),
+        at,
+        kind,
+        text,
+        path,
+        tool,
+        detail,
+        action,
+        client,
+        login,
+        cut
+    ];
+    match result {
+        // A step that is not a result is written with the columns every version of the schema has, so that a history
+        // that is not migrated yet takes it as it did.
+        None => tx.execute(
+            "INSERT INTO steps (run, n, at, kind, text, path, tool, detail, action, client, login, cut) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) ON CONFLICT (run, n) DO NOTHING",
+            columns,
+        ),
+        Some((call, ended)) => tx.execute(
+            "INSERT INTO steps (run, n, at, kind, text, path, tool, detail, action, client, login, cut, \
+             call, outcome, exit_code, duration_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
+             ON CONFLICT (run, n) DO NOTHING",
+            rusqlite::params_from_iter(columns.iter().copied().chain([
+                &call as &dyn ToSql,
+                &ended.outcome.as_str(),
+                &ended.exit_code,
+                &duration_ms,
+            ])),
+        ),
+    }
     .map_err(sql(RecordKind::Step))?;
     Ok(())
 }

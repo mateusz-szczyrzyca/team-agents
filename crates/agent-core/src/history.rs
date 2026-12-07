@@ -198,6 +198,8 @@ pub enum StepKind {
     Info,
     /// A control of the human.
     Control,
+    /// How a call of the agent ended.
+    Result,
 }
 
 impl Keyword for StepKind {
@@ -217,6 +219,7 @@ impl StepKind {
             ActivityEvent::Error(_) => Self::Error,
             ActivityEvent::Info(_) => Self::Info,
             ActivityEvent::Control { .. } => Self::Control,
+            ActivityEvent::Ended { .. } => Self::Result,
         }
     }
 }

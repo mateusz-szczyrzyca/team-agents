@@ -594,4 +594,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 60,
         sql: include_str!("060-coordinator-work-unpublished.sql"),
     },
+    Migration {
+        version: 61,
+        sql: include_str!("061-step-results.sql"),
+    },
 ];

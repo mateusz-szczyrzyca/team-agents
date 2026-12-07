@@ -59,6 +59,7 @@ pub fn written_by_a_run(steps: &[Step], file: &Path, since: Timestamp) -> Option
             | ActivityEvent::BusCall { .. }
             | ActivityEvent::Error(_)
             | ActivityEvent::Info(_)
+            | ActivityEvent::Ended { .. }
             | ActivityEvent::Control { .. } => None,
         }?;
         Some(SelfAnswer {

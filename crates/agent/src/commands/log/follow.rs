@@ -257,6 +257,9 @@ fn searchable(event: &ActivityEvent) -> String {
         ActivityEvent::FileEdit { path } => path.clone(),
         ActivityEvent::BusCall { tool, arguments } => format!("{tool} {arguments}"),
         ActivityEvent::ToolCall { name, summary } => format!("{name} {summary}"),
+        ActivityEvent::Ended { label, result, .. } => {
+            format!("{label} {}", result.failure.as_deref().unwrap_or_default())
+        }
         ActivityEvent::Control { .. } => String::new(),
     }
 }

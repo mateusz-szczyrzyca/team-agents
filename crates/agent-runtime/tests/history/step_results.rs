@@ -1,0 +1,162 @@
+//! A step that is the result of a call: written and read with every field, and a history made before results existed
+//! reads as it did and takes them after its migration.
+
+use std::time::Duration;
+
+use agent_core::cli::{ActivityEvent, CallOutcome, CallResult};
+use agent_core::history::{Record, Step};
+use agent_core::ids::RunId;
+use agent_runtime::history::{HistoryDb, Reader, Store};
+use rusqlite::Connection;
+
+use super::support::{complete, database, roomy};
+
+/// The result of the step `call`, with the label `label`.
+fn ended(call: u32, label: &str, result: CallResult) -> ActivityEvent {
+    ActivityEvent::Ended {
+        call: call.try_into().unwrap(),
+        label: label.to_owned(),
+        result,
+    }
+}
+
+#[test]
+fn a_result_is_written_and_read_back_with_every_field() {
+    let (_dir, path, mut db) = database();
+    let world = complete(91_001);
+    db.write(&world.records()).unwrap();
+    let run = world.runs[0].start.run.clone();
+    let first = u32::try_from(world.runs[0].steps.len()).unwrap() + 1;
+    let events = [
+        ended(
+            1,
+            "command: cargo test",
+            CallResult {
+                outcome: CallOutcome::Ok,
+                exit_code: Some(0),
+                duration: Some(Duration::from_millis(3200)),
+                failure: None,
+            },
+        ),
+        ended(
+            1,
+            "command: cargo test — ünï",
+            CallResult {
+                outcome: CallOutcome::Failed,
+                exit_code: Some(101),
+                duration: None,
+                failure: Some("error: boom".to_owned()),
+            },
+        ),
+        ended(
+            2,
+            "tool call: Read /w/a.rs",
+            CallResult {
+                outcome: CallOutcome::Ok,
+                exit_code: None,
+                duration: None,
+                failure: None,
+            },
+        ),
+        ended(
+            2,
+            "tool call: Read /w/a.rs",
+            CallResult {
+                outcome: CallOutcome::Failed,
+                exit_code: None,
+                duration: Some(Duration::ZERO),
+                failure: None,
+            },
+        ),
+    ];
+    let steps: Vec<Step> = events
+        .iter()
+        .zip(first..)
+        .map(|(event, number)| Step {
+            run: run.clone(),
+            number: number.try_into().unwrap(),
+            at: world.runs[0].steps[0].at,
+            event: event.clone(),
+        })
+        .collect();
+    let records: Vec<Record> = steps.iter().map(|step| Record::Step(Box::new(step.clone()))).collect();
+
+    db.write(&records).unwrap();
+
+    let read = Reader::open(&path).unwrap().steps(&run).unwrap();
+    let results: Vec<Step> = read
+        .into_iter()
+        .skip(world.runs[0].steps.len())
+        .map(|row| row.value)
+        .collect();
+    assert_eq!(results, steps);
+}
+
+/// A history in the shape the version before results made, with one command step of a run.
+fn legacy() -> (tempfile::TempDir, std::path::PathBuf, RunId) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch(include_str!("../fixtures/history-before-step-results.sql"))
+        .unwrap();
+    raw.execute_batch(
+        "INSERT INTO runs (run, team, task, at, agent, tier, cli, role, why, prompt, worktree, branch, cut) \
+         VALUES ('run-20261126-100000-r1r1', 'team-20261126-100000-t1t1', 'task-20261126-100000-k1k1', \
+         '2026-04-13T08:59:00Z', 'claude-1', 'normal', 'claude', 'solo', 'first_run', 'p', '/w', 'b', '');",
+    )
+    .unwrap();
+    raw.execute_batch(
+        "INSERT INTO steps (run, n, at, kind, text, cut) \
+         VALUES ('run-20261126-100000-r1r1', 1, '2026-04-13T09:00:00Z', 'command', 'cargo test', '');",
+    )
+    .unwrap();
+    (dir, path, "run-20261126-100000-r1r1".parse().unwrap())
+}
+
+#[test]
+fn a_history_before_results_reads_its_steps_as_it_did_and_after_its_migration_too() {
+    let (_dir, path, run) = legacy();
+    let before = Reader::open(&path).unwrap().steps(&run).unwrap();
+
+    drop(HistoryDb::open(&path, roomy()).unwrap());
+
+    let after = Reader::open(&path).unwrap().steps(&run).unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].value.event, ActivityEvent::Command("cargo test".to_owned()));
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_migrated_history_takes_a_result_and_refuses_result_columns_on_another_kind() {
+    let (_dir, path, run) = legacy();
+    drop(HistoryDb::open(&path, roomy()).unwrap());
+    let raw = Connection::open(&path).unwrap();
+
+    let result = raw.execute(
+        "INSERT INTO steps (run, n, at, kind, text, cut, call, outcome, exit_code, duration_ms) \
+         VALUES ('run-20261126-100000-r1r1', 2, '2026-04-13T09:00:01Z', 'result', 'command: cargo test', '', 1, 'ok', 0, 1500)",
+        [],
+    );
+    let refused = raw.execute(
+        "INSERT INTO steps (run, n, at, kind, text, cut, call) \
+         VALUES ('run-20261126-100000-r1r1', 3, '2026-04-13T09:00:02Z', 'command', 'ls', '', 1)",
+        [],
+    );
+
+    assert!(matches!(result, Ok(1)), "{result:?}");
+    assert!(refused.is_err());
+    let read = Reader::open(&path).unwrap().steps(&run).unwrap();
+    assert_eq!(
+        read[1].value.event,
+        ended(
+            1,
+            "command: cargo test",
+            CallResult {
+                outcome: CallOutcome::Ok,
+                exit_code: Some(0),
+                duration: Some(Duration::from_millis(1500)),
+                failure: None,
+            }
+        )
+    );
+}

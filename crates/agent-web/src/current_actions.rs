@@ -191,9 +191,11 @@ fn tool_call_text(event: &ActivityEvent) -> LastKind {
         ActivityEvent::ToolCall { name, summary } => {
             LastKind::Other(format!("tool call: {}", cut(&format!("{name} {summary}"))))
         }
-        ActivityEvent::Text(_) | ActivityEvent::Error(_) | ActivityEvent::Info(_) | ActivityEvent::Control { .. } => {
-            LastKind::Other(StepKind::of(event).to_string())
-        }
+        ActivityEvent::Text(_)
+        | ActivityEvent::Error(_)
+        | ActivityEvent::Info(_)
+        | ActivityEvent::Ended { .. }
+        | ActivityEvent::Control { .. } => LastKind::Other(StepKind::of(event).to_string()),
     }
 }
 

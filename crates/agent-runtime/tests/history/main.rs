@@ -27,6 +27,8 @@ mod snapshots;
 #[cfg(test)]
 mod states;
 #[cfg(test)]
+mod step_results;
+#[cfg(test)]
 mod support;
 #[cfg(test)]
 mod tampered;

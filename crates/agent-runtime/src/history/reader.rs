@@ -11,7 +11,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
-use agent_core::cli::ActivityEvent;
+use agent_core::cli::{ActivityEvent, CallOutcome, CallResult};
 use agent_core::config::{AbsolutePath, EnvName, ModelName, TailscaleLogin};
 use agent_core::decide::checks::{Change, FileChange, Lines};
 use agent_core::history::{
@@ -747,16 +747,17 @@ impl Reader {
     /// [`ReadError`] for unreadable or invalid stored records.
     pub fn steps_of_task(&self, task: &TaskId) -> Result<Vec<Stored<Step>>, ReadError> {
         let snapshot = self.snapshot("steps")?;
+        let columns = step_columns(&snapshot, "s.").map_err(query("steps"))?;
         let mut statement = snapshot
-            .prepare(
-                "SELECT s.n,s.at,s.kind,s.text,s.path,s.tool,s.detail,s.action,s.client,s.login,s.cut,s.run \
-             FROM runs r JOIN steps s ON s.run=r.run WHERE r.task=?1 ORDER BY r.at,r.rowid,s.n",
-            )
+            .prepare(&format!(
+                "SELECT {columns},s.run \
+             FROM runs r JOIN steps s ON s.run=r.run WHERE r.task=?1 ORDER BY r.at,r.rowid,s.n"
+            ))
             .map_err(query("steps"))?;
         let mut rows = statement.query(params![task.as_str()]).map_err(query("steps"))?;
         let mut steps = Vec::new();
         while let Some(row) = rows.next().map_err(query("steps"))? {
-            let id: String = row.get(11).map_err(query("steps"))?;
+            let id: String = row.get(STEP_COLUMN_COUNT).map_err(query("steps"))?;
             let run = Row_::of("runs", &id).value("run", RunId::from_str(&id))?;
             steps.push(decode_step(&run, row)?);
         }
@@ -1154,6 +1155,27 @@ const RUN_CUTS: &[&str] = &["prompt"];
 const LAUNCH_CUTS: &[&str] = &["args"];
 /// The fields a step row can cut.
 const STEP_CUTS: &[&str] = &["text", "path", "tool", "detail"];
+
+/// How many columns [`step_columns`] selects: the position of the column after them.
+const STEP_COLUMN_COUNT: usize = 15;
+
+/// The first version of the database whose steps can be the result of a call.
+const STEP_RESULTS_VERSION: u32 = 61;
+
+/// The columns [`decode_step`] reads, each with `prefix`. A history before [`STEP_RESULTS_VERSION`] has no columns of a
+/// result: they are read as absent, so a step of such a history reads as it did.
+fn step_columns(snapshot: &Transaction<'_>, prefix: &str) -> Result<String, rusqlite::Error> {
+    let old = [
+        "n", "at", "kind", "text", "path", "tool", "detail", "action", "client", "login", "cut",
+    ];
+    let mut columns: Vec<String> = old.iter().map(|name| format!("{prefix}{name}")).collect();
+    if version_of(snapshot)? >= STEP_RESULTS_VERSION {
+        columns.extend(["call", "outcome", "exit_code", "duration_ms"].map(|name| format!("{prefix}{name}")));
+    } else {
+        columns.extend(["NULL"; 4].map(str::to_owned));
+    }
+    Ok(columns.join(","))
+}
 /// The fields a run end row can cut.
 const END_CUTS: &[&str] = &["final_message"];
 /// The fields a commit row can cut.
@@ -1194,11 +1216,12 @@ fn read_newest_tool_call(snapshot: &Transaction<'_>, run: &RunId) -> Result<Opti
         StepKind::ToolCall,
     ]
     .map(|kind| kind.to_string());
+    let columns = step_columns(snapshot, "").map_err(query("steps"))?;
     let mut statement = snapshot
-        .prepare(
-            "SELECT n, at, kind, text, path, tool, detail, action, client, login, cut FROM steps \
-             WHERE run = ?1 AND kind IN (?2, ?3, ?4, ?5) ORDER BY n DESC LIMIT 1",
-        )
+        .prepare(&format!(
+            "SELECT {columns} FROM steps \
+             WHERE run = ?1 AND kind IN (?2, ?3, ?4, ?5) ORDER BY n DESC LIMIT 1"
+        ))
         .map_err(query("steps"))?;
     let [first, second, third, fourth] = kinds;
     let mut rows = statement
@@ -1212,11 +1235,12 @@ fn read_newest_tool_call(snapshot: &Transaction<'_>, run: &RunId) -> Result<Opti
 
 /// The step of `run` right after step `number`, when there is one.
 fn read_step_after(snapshot: &Transaction<'_>, run: &RunId, number: u32) -> Result<Option<Stored<Step>>, ReadError> {
+    let columns = step_columns(snapshot, "").map_err(query("steps"))?;
     let mut statement = snapshot
-        .prepare(
-            "SELECT n, at, kind, text, path, tool, detail, action, client, login, cut FROM steps \
-             WHERE run = ?1 AND n > ?2 ORDER BY n LIMIT 1",
-        )
+        .prepare(&format!(
+            "SELECT {columns} FROM steps \
+             WHERE run = ?1 AND n > ?2 ORDER BY n LIMIT 1"
+        ))
         .map_err(query("steps"))?;
     let mut rows = statement.query(params![run.as_str(), number]).map_err(query("steps"))?;
     match rows.next().map_err(query("steps"))? {
@@ -1226,10 +1250,9 @@ fn read_step_after(snapshot: &Transaction<'_>, run: &RunId, number: u32) -> Resu
 }
 
 fn read_steps(snapshot: &Transaction<'_>, run: &RunId) -> Result<Vec<Stored<Step>>, ReadError> {
+    let columns = step_columns(snapshot, "").map_err(query("steps"))?;
     let mut statement = snapshot
-        .prepare(
-            "SELECT n, at, kind, text, path, tool, detail, action, client, login, cut FROM steps WHERE run = ?1 ORDER BY n",
-        )
+        .prepare(&format!("SELECT {columns} FROM steps WHERE run = ?1 ORDER BY n"))
         .map_err(query("steps"))?;
     let mut rows = statement.query(params![run.as_str()]).map_err(query("steps"))?;
     let mut steps = Vec::new();
@@ -1739,6 +1762,52 @@ fn decode_control(
     Ok(ActivityEvent::Control { action, by })
 }
 
+/// The columns of a step that only a result has.
+struct StepResultColumns {
+    /// The number of the step the result is of.
+    call: Option<i64>,
+    /// `ok` or `failed`.
+    outcome: Option<String>,
+    /// The exit code of a command, when the CLI recorded one.
+    exit_code: Option<i64>,
+    /// How long the call took, in milliseconds, when the CLI recorded it.
+    duration_ms: Option<i64>,
+}
+
+fn decode_result(
+    here: &Row_,
+    label: String,
+    failure: Option<String>,
+    columns: &StepResultColumns,
+) -> Result<ActivityEvent, ReadError> {
+    let call = columns
+        .call
+        .ok_or_else(|| here.rule("call", "a result needs the step of its call"))?;
+    let call = here.value("call", u32::try_from(call))?;
+    let outcome = match here.needed("outcome", columns.outcome.as_deref())? {
+        "ok" => CallOutcome::Ok,
+        "failed" => CallOutcome::Failed,
+        _ => return Err(here.rule("outcome", "an outcome is ok or failed")),
+    };
+    let duration = columns
+        .duration_ms
+        .map(|millis| {
+            here.value("duration_ms", u64::try_from(millis))
+                .map(Duration::from_millis)
+        })
+        .transpose()?;
+    Ok(ActivityEvent::Ended {
+        call: NonZeroU32::new(call).ok_or_else(|| here.rule("call", "steps count from 1"))?,
+        label,
+        result: CallResult {
+            outcome,
+            exit_code: columns.exit_code,
+            duration,
+            failure,
+        },
+    })
+}
+
 fn decode_step(run: &RunId, row: &Row<'_>) -> Result<Stored<Step>, ReadError> {
     let table = query("steps");
     let number: i64 = row.get(0).map_err(&table)?;
@@ -1753,6 +1822,12 @@ fn decode_step(run: &RunId, row: &Row<'_>) -> Result<Stored<Step>, ReadError> {
     let client: Option<String> = row.get(8).map_err(&table)?;
     let login: Option<String> = row.get(9).map_err(&table)?;
     let cut: String = row.get(10).map_err(&table)?;
+    let result = StepResultColumns {
+        call: row.get(11).map_err(&table)?,
+        outcome: row.get(12).map_err(&table)?,
+        exit_code: row.get(13).map_err(&table)?,
+        duration_ms: row.get(14).map_err(&table)?,
+    };
     let kind = here.value("kind", StepKind::from_str(&kind))?;
     let event = match kind {
         StepKind::Message | StepKind::Command | StepKind::Error | StepKind::Info => {
@@ -1772,9 +1847,12 @@ fn decode_step(run: &RunId, row: &Row<'_>) -> Result<Stored<Step>, ReadError> {
                 StepKind::Message => ActivityEvent::Text(own),
                 StepKind::Command => ActivityEvent::Command(own),
                 StepKind::Error => ActivityEvent::Error(own),
-                StepKind::Info | StepKind::FileEdit | StepKind::BusCall | StepKind::ToolCall | StepKind::Control => {
-                    ActivityEvent::Info(own)
-                }
+                StepKind::Info
+                | StepKind::FileEdit
+                | StepKind::BusCall
+                | StepKind::ToolCall
+                | StepKind::Control
+                | StepKind::Result => ActivityEvent::Info(own),
             }
         }
         StepKind::FileEdit => {
@@ -1821,6 +1899,20 @@ fn decode_step(run: &RunId, row: &Row<'_>) -> Result<Stored<Step>, ReadError> {
                 &[("text", &text), ("path", &path), ("tool", &tool), ("detail", &detail)],
             )?;
             decode_control(&here, action.as_deref(), client.as_deref(), login.as_deref())?
+        }
+        StepKind::Result => {
+            all_absent(
+                &here,
+                &[
+                    ("path", &path),
+                    ("tool", &tool),
+                    ("action", &action),
+                    ("client", &client),
+                    ("login", &login),
+                ],
+            )?;
+            let label = here.needed("text", text.as_deref())?.to_owned();
+            decode_result(&here, label, detail, &result)?
         }
     };
     let number = here.value("n", u32::try_from(number))?;

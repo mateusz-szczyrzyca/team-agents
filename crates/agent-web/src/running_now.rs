@@ -104,9 +104,11 @@ fn what_of(event: &ActivityEvent) -> What {
         ActivityEvent::FileEdit { path } => What::Other(format!("file edit: {path}")),
         ActivityEvent::BusCall { tool, arguments } => What::Other(format!("bus call: {tool} {arguments}")),
         ActivityEvent::ToolCall { name, summary } => What::Other(format!("tool call: {name} {summary}")),
-        ActivityEvent::Text(_) | ActivityEvent::Error(_) | ActivityEvent::Info(_) | ActivityEvent::Control { .. } => {
-            What::Other(StepKind::of(event).to_string())
-        }
+        ActivityEvent::Text(_)
+        | ActivityEvent::Error(_)
+        | ActivityEvent::Info(_)
+        | ActivityEvent::Ended { .. }
+        | ActivityEvent::Control { .. } => What::Other(StepKind::of(event).to_string()),
     }
 }
 

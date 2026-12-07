@@ -246,6 +246,16 @@ pub enum ActivityEvent {
         /// What it is asked to do, in a line.
         summary: String,
     },
+    /// A call that ended: the command or tool call is the step `call` of the run, and the CLI recorded how it ended. A
+    /// parser never returns this; the runtime makes it from a parser's [`CallEnd`] once it knows the call's step.
+    Ended {
+        /// The number of the step that shows the call.
+        call: NonZeroU32,
+        /// The call, shortened to a line, so that the end tells which call it is without the step at hand.
+        label: String,
+        /// What the CLI recorded of its end.
+        result: CallResult,
+    },
     /// An error the CLI reports or a tool call that failed.
     Error(String),
     /// Metadata of the run: the model, the session.
@@ -266,6 +276,17 @@ pub enum CallOutcome {
     Ok,
     /// The call failed: a command with a non-zero exit code, a tool call the CLI marks as an error.
     Failed,
+}
+
+impl CallOutcome {
+    /// The word the history, `--json` and the log use for the outcome.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Failed => "failed",
+        }
+    }
 }
 
 /// What a CLI recorded of the end of one call. A field the CLI does not record is `None`, never a made-up value: only

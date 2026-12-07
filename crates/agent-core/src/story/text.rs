@@ -783,6 +783,7 @@ fn step_text(event: &ActivityEvent) -> String {
         ActivityEvent::Error(text) => ("error", text.clone()),
         ActivityEvent::Info(text) => ("info", text.clone()),
         ActivityEvent::Control { action, by } => ("control", format!("{action} {}", client(by))),
+        ActivityEvent::Ended { .. } => ("result", String::new()),
     };
     let first = text.lines().next().unwrap_or_default();
     let mut shown: String = first.chars().take(STEP_SUMMARY_CHARS).collect();
