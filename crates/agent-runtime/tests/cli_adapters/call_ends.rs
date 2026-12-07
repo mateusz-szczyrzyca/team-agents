@@ -377,3 +377,31 @@ fn a_parser_tells_the_calls_still_open_when_the_stream_is_over() -> TestResult {
     assert_eq!(unfinished(CliKind::Opencode, &[OPENCODE_OK])?, Vec::new());
     Ok(())
 }
+
+#[test]
+fn a_tool_call_keeps_its_arguments_whole_up_to_a_large_limit_so_that_the_full_log_can_show_them() -> TestResult {
+    let long = "x".repeat(3000);
+    let claude = format!(
+        r#"{{"type":"assistant","message":{{"id":"m1","content":[{{"type":"tool_use","id":"toolu_1","name":"Custom","input":{{"zzz":"{long}"}}}}]}}}}"#
+    );
+    let bus = format!(
+        r#"{{"type":"assistant","message":{{"id":"m2","content":[{{"type":"tool_use","id":"toolu_2","name":"mcp__agentbus__board_add","input":{{"zzz":"{long}"}}}}]}}}}"#
+    );
+
+    let shown = feed(CliKind::Claude, &[&claude, &bus])?;
+
+    assert_eq!(
+        shown.events,
+        vec![
+            ActivityEvent::ToolCall {
+                name: "Custom".to_owned(),
+                summary: format!(r#"{{"zzz":"{long}"}}"#),
+            },
+            ActivityEvent::BusCall {
+                tool: "board_add".to_owned(),
+                arguments: format!(r#"{{"zzz":"{long}"}}"#),
+            },
+        ]
+    );
+    Ok(())
+}
