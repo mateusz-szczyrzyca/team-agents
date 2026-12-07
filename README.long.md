@@ -2354,7 +2354,10 @@ changes and what you must do (**Action:**); [`docs/state.md`](docs/state.md) and
 have the formats.
 
 Team tasks can queue investigation requests. When an investigator is free, the daemon selects the least recently
-used eligible investigator and creates a new task in the requester's team, detached at the requester's branch tip.
+used eligible investigator and creates a new task in the requester's team, detached at the tip of the branch the
+requester's worktree has out (its item branch in the per-item mode; the branch the requester registered on the bus when
+its worktree has a detached HEAD). When no commit can be resolved, only that investigation fails, the requester is told
+why, and the daemon goes on.
 An investigator that holds unfinished work in another team is not given an investigation.
 Its prompt asks for instructions and exact commands, forbids pushing, opening pull requests or messaging others,
 and ends with `STATUS: DONE` or `STATUS: FAILED`. The daemon saves a completed answer in the request's file,
