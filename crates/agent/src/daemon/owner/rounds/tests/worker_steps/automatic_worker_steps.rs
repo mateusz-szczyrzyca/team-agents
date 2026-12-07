@@ -380,10 +380,11 @@ async fn explicit_delegation_is_not_adopted_or_announced_by_automatic_recovery()
         .delegate_with_workers(&request, owner.parts.settings.config.worker_agents())
         .await
         .unwrap();
+    let before = messages(&daemon);
 
     owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
 
     assert!(!daemon.home.task_dir(&task(2)).join("worker-steps.json").exists());
-    assert!(!daemon.home.root().join("bus/messages.jsonl").exists());
+    assert_eq!(messages(&daemon), before);
     assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
 }
