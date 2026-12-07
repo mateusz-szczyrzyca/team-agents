@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 use super::fake_github::{ACCOUNT, FakeGitHub};
 use super::patience::{Patience, Wait};
 use crate::client::Connection;
-use crate::daemon::{DaemonError, DaemonSetup, Surroundings, Timings, run_in, run_with_log_layer};
+use crate::daemon::{DaemonError, DaemonSetup, Surroundings, Timings, run_in, run_with_rng_and_log_layer};
 
 /// The failure bound for waits on a single run or file.
 pub(super) const PATIENCE: Duration = Duration::from_secs(60);
@@ -355,7 +355,8 @@ impl Rig {
         }
     }
 
-    /// Starts the daemon with an explicit log layer, retaining its stderr sink and applying the loaded settings.
+    /// Starts the daemon with an explicit log layer, retaining its stderr sink and applying the loaded settings. The
+    /// daemon measures the rig's fake free space, never the disk of the machine (#644).
     pub(super) async fn start_with_log_layer(&mut self, layer: HistoryLayer) {
         self.shutdown = CancellationToken::new();
         let socket = self.home.socket_file();
@@ -363,7 +364,14 @@ impl Rig {
         'attempts: loop {
             let mut setup = self.setup();
             setup.zone = agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC);
-            let daemon = tokio::spawn(run_with_log_layer(setup, self.shutdown.clone(), layer.clone()));
+            let rng = <rand::rngs::StdRng as rand::SeedableRng>::try_from_rng(&mut rand::rngs::SysRng).unwrap();
+            let daemon = tokio::spawn(run_with_rng_and_log_layer(
+                setup,
+                self.surroundings(),
+                rng,
+                self.shutdown.clone(),
+                Some(layer.clone()),
+            ));
             while !socket.exists() {
                 if daemon.is_finished() {
                     match daemon.await.unwrap() {
@@ -730,12 +738,13 @@ fn config(agents: &[Agent], github: &str, fix_passes: u32, home: &Home, bus: boo
 }
 
 impl Rig {
-    /// Starts the real daemon with a reproducible random source for selection-history proofs.
+    /// Starts the real daemon with a reproducible random source for selection-history proofs. The daemon measures the
+    /// rig's fake free space, never the disk of the machine (#644).
     pub(super) async fn start_with_rng(&mut self, rng: rand::rngs::StdRng) {
         self.shutdown = CancellationToken::new();
         let daemon = tokio::spawn(crate::daemon::run_with_rng(
             self.setup(),
-            crate::daemon::Surroundings::from_process(),
+            self.surroundings(),
             rng,
             self.shutdown.clone(),
         ));

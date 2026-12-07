@@ -154,6 +154,10 @@ pub enum TeamPrompt {
     WorkerInterruptedReturned,
     /// The request returned to its requester because no worker of the pool took it in time.
     WorkerWaitReturned,
+    /// Tells a holder which plan step the harness gave to a worker.
+    WorkerStepGiven,
+    /// Tells a holder why a marked step is permanently theirs again.
+    WorkerStepBack,
     /// The coordinator is told that an observed unmerged close returned an item to its member.
     DeliveryClosed,
     /// The bus tells the team who holds an item now after a busy agent's waiting task was handed over.
@@ -176,6 +180,9 @@ pub enum TeamPrompt {
     ShareAnswer,
     /// The message to a member whose answer of a share has no file, or an empty one: it is asked to write the file.
     ShareNoFile,
+    /// The message to a per-item coordinator that holds no item and has unpublished commits on its branch: its commits
+    /// reach no pull request, and it must hold an item or hand the commits to the item's holder.
+    CoordinatorWorkUnpublished,
 }
 
 impl TeamPrompt {
@@ -251,6 +258,8 @@ impl TeamPrompt {
         Self::WorkerStepReturnedOnce,
         Self::WorkerInterruptedReturned,
         Self::WorkerWaitReturned,
+        Self::WorkerStepGiven,
+        Self::WorkerStepBack,
         Self::NoticeTeamDone,
         Self::SoloBecameTeam,
         Self::ShareGiven,
@@ -260,6 +269,7 @@ impl TeamPrompt {
         Self::ShareReturnedMember,
         Self::ShareAnswer,
         Self::ShareNoFile,
+        Self::CoordinatorWorkUnpublished,
     ];
 
     /// Where the text is, who reads it and which variables it uses.
@@ -477,6 +487,14 @@ impl TeamPrompt {
                 Audience::Model,
                 &["request_id", "worker", "step", "causes"],
             ),
+            Self::WorkerStepBack => {
+                PromptSpec::new("harness/team/worker-step-back.md", Audience::Model, &["step", "why"])
+            }
+            Self::WorkerStepGiven => PromptSpec::new(
+                "harness/team/worker-step-given.md",
+                Audience::Model,
+                &["step", "request", "files"],
+            ),
             Self::WorkerWaitReturned => PromptSpec::new(
                 "harness/team/worker-wait-returned.md",
                 Audience::Model,
@@ -515,6 +533,11 @@ impl TeamPrompt {
                 &["share", "member", "path", "answer"],
             ),
             Self::ShareNoFile => PromptSpec::new("harness/team/share-no-file.md", Audience::Model, &["share", "file"]),
+            Self::CoordinatorWorkUnpublished => PromptSpec::new(
+                "harness/team/coordinator-work-unpublished.md",
+                Audience::Model,
+                &["task", "team", "ahead", "items"],
+            ),
         }
     }
 }

@@ -1792,7 +1792,9 @@ shows a complete release table. An existing team keeps the publication mode it w
   Use the tags of the crates changed by your PR; a line about several crates lists each tag in the configured order.
 - **Checks in the PR round.** Before review, the harness checks that the fragment is present and valid whenever
   versioned crates change, that the tags used in the fragment match the crates changed by the PR, and that the PR does
-  not modify the version lines of `Cargo.toml` / `Cargo.lock` or the configured `whatsnew` file.
+  not modify the version lines of `Cargo.toml` / `Cargo.lock` or the configured `whatsnew` file. When the branch still
+  carries the harness's own release commit (after a failed merge gate), these checks leave that commit out and judge
+  only the changes before it in full; the commits after it may not touch the reserved release files.
 - **Release at merge time.** Right before the merge gate, the harness raises the versions of the changed crates by
   `0.1.0` from the base branch's current versions, updates `Cargo.lock`, writes the `WhatsNew` entry with the real pull
   request number, removes the fragment file, and commits `Release <crates and versions> for #<pr>` with the holder's identity, without running a commit hook.
@@ -1969,7 +1971,10 @@ of a feature waits for its predecessor to be done, also under `--no-merge`: appr
 
 In the per-item mode the coordinator integrates nothing: it plans, splits, answers questions, delegates and may read a
 member's branch, but never merges, cherry-picks or copies it, and a `DELIVERED: #N` claim is refused (the refusal says
-"this team publishes each item from its own branch; nothing is delivered through another pull request"). A member
+"this team publishes each item from its own branch; nothing is delivered through another pull request"). A coordinator
+that holds no item skips plan step checks at run end — it has no item to judge the steps against — and when its branch has
+commits ahead of the base, the daemon tells it on the bus and logs `coordinator_work_unpublished` (level `warn`, fields
+`team`, `task`, `ahead`, once per tip). Without commits ahead, nothing is sent. A member
 works only on its item's branch, merges only `origin/<base>` into it, runs `agent gate` on it and ends with
 `STATUS: DONE`; the harness publishes the item, and the fix of its pull request comes back to it. Before pushing a
 per-item branch, the harness checks it against `origin/<base>` and every other active item branch on the same
@@ -2324,6 +2329,7 @@ have the formats.
 
 Team tasks can queue investigation requests. When an investigator is free, the daemon selects the least recently
 used eligible investigator and creates a new task in the requester's team, detached at the requester's branch tip.
+An investigator that holds unfinished work in another team is not given an investigation.
 Its prompt asks for instructions and exact commands, forbids pushing, opening pull requests or messaging others,
 and ends with `STATUS: DONE` or `STATUS: FAILED`. The daemon saves a completed answer in the request's file,
 marks the request done, and sends the whole answer directly to the requester, waking its task. Investigation
@@ -2613,16 +2619,81 @@ when the worker's CLI did not tell it); `agent log` shows it with the others. Op
 instructions of every run that may call `delegate` (an investigator answering an investigation request among them),
 say it: a step with one result, named files and a check a machine runs, the reading and listing of many files, a
 mechanical edit by a stated rule — never a decision, a design, a step whose check is `reviewer` or anything that needs
-the requester's uncommitted work changed; a refused or failed request is done by the requester itself. A plan marks
-such a step with the line `By: worker` in its text (`docs/plan.md`).
+the requester's uncommitted work changed. Mark a plan step `By: worker` with its `Files:`, a machine `Check:` and
+`After:` the steps it needs done first; the harness gives it to a worker itself and tells the holder. Use `delegate`
+yourself only for look-ups or a step you did not mark. For an explicit request, a refusal or failure means the
+requester does the step itself; for an automatic assignment, wait for the result or hand-back notice.
 
 A plan can also name dependencies in its note: `After: 1.2, 2.1` lists existing steps that must be `[x]` before
 the harness may give the marked step to a worker. The parser refuses empty, invalid, unknown, self-referential or
-repeated `After:` lines, and writes valid lines back unchanged. The core decisions and `[workers]` settings
-`steps_per_task` (default `2`, `0` disables automatic assignment) and `step_wait_minutes` (default `30`, `0` never)
-prepare automatic assignment; daemon wiring follows in a later item. The first limits concurrent steps per holder's
-task; the second limits waiting for a free worker before a step returns to its holder. Explicit `delegate` requests
-continue to work as before. See [the configuration reference](docs/configuration.md).
+repeated `After:` lines, and writes valid lines back unchanged. The `[workers]` setting `steps_per_task`
+(default `2`, `0` disables automatic assignment) limits
+concurrent steps per holder's task. `step_wait_minutes` (default `30`, `0` disables the waiting deadline)
+controls how long a step waits for a free worker. Explicit `delegate` requests continue to work as before.
+See [the configuration reference](docs/configuration.md).
+
+#### Steps the harness gives out
+
+The harness gives at most one step per task per daemon look to the configured `[tiers] workers` pool, up to
+`[workers] steps_per_task` out at once. It selects a `[ ]` step marked `By: worker` with `Files:`, a `Check:` other
+than `reviewer`, every `After:` dependency `[x]`, no outstanding bus request and no previous hand-back. It submits
+the request as the holder, with the holder's task, branch and worktree, so worker checks, commit bring-over,
+retries and result messages follow the same path as an explicit request. It tells the holder which files are
+reserved for the worker. A missing worker tier disables this selection.
+Stopped teams and holders that are stopped, paused, failed or done receive no new automatic assignments.
+A bus, git or protocol-file failure is logged for that holder and retried on a later look; other holders continue.
+No free worker or an unrated earlier result leaves the step waiting; the first waiting time is retained.
+Other bus refusals prevent another attempt until the plan text changes. A request missing from the bus remains
+recorded as out, leaving its disposition to the holder.
+
+At the waiting deadline, or when the request fails after its last worker try, the harness returns the step
+to its holder in the same look, with the reason and the request number for failed results. The holder does
+the work itself. A returned step is never assigned automatically again for that task, including after a
+daemon restart. A zero waiting deadline still returns requests whose worker tries failed.
+A new return requires the step to remain `[ ]` in the current plan: completed, given-up, in-hand and
+removed steps receive no new hand-back notice. A latest queued, starting, running, done or unclear request,
+including an explicit holder delegation, suppresses the waiting deadline without being adopted as an
+automatic assignment. Already-saved pending return notices still recover their original decision.
+
+The task's `worker-steps.json` records waiting, accepted and returned assignments; `worker-step-refusals.json` retains the
+plan text and permanent refusals. Before submitting a request, `worker-step-claims.json` records its step so
+recovery can distinguish automatic submissions from explicit holder delegation. The claim is removed after
+saving an accepted assignment or receiving a definite refusal; an uncertain bus result retains it for recovery.
+A waiting record alone never adopts an explicit holder request. `worker-step-notices.json`
+records which accepted requests have been announced to the holder. `worker-step-returns.json` saves each
+return's time, cause, full reason and pending or sent notice status before changing the step record; a pending
+notice recovers the original decision if saving was interrupted. These files are bounded UTF-8 JSON,
+replaced atomically. Missing files mean empty records, so
+existing tasks need no migration. Recovery looks up accepted requests by plan step and delivers pending holder
+notices before submitting another one, including after a restart between submission and saving the record.
+Return notices are marked sent after the bus accepts them. An interruption between bus acceptance and
+saving the notice status can repeat the notice; the step remains returned and is never assigned again.
+
+While an open step is out with a worker, the holder's commit guard refuses staged paths equal to its `Files:`
+entries. Steps marked done (`[x]`) or given up (`[-]`) do not protect files or trigger a bus query.
+An amend checks the complete replacement commit, including changes already in `HEAD`.
+For a matching path, the hook reads that task's requests with `agentbus helper-dump`. Only a queued,
+starting or running request for the same step protects its files; a retry can have a different request number.
+The refusal names the step, current request (for example `H42`) and path; wait for its result or for the step
+to return before changing that file. A done, unclear, failed or absent request releases the files even if the record still says
+`Out`. Waiting and returned steps do not reserve files. The daemon can still bring the worker's commit onto
+the holder's branch; after its request finishes, the holder can commit corrections on those files.
+A missing, damaged or unreadable `worker-steps.json` skips worker-file protection. A worker check that cannot
+read the bus, plan or index, or cannot load its refusal prompt, warns and skips only worker-file protection;
+other checks, including frozen tests, foreign merges and `Step:` trailers, still apply. Plan and prompt errors
+name the failing file. No bus query is made without a staged path matching an open `Out` step.
+The hook appends refusals as JSON lines in the run's `commit-refused-worker-step.jsonl`; after the run ends,
+the daemon logs `commit_refused_worker_step` at warn level with `task`, `run`, `step`, `request` (for example
+`H42`) and `path`.
+Unreadable or malformed refusal notes produce `git_call_failed` warnings.
+
+Automatic assignment logs `worker_step_given` when a worker takes a step, `worker_step_waiting` when the step
+must wait, and `worker_step_handed_back` when the holder must finish it. Together with `commit_refused_worker_step`,
+these events can be inspected with `agent log`; their levels and fields are listed in [the log reference](docs/log.md).
+
+History migration 59 admits `commit_refused_worker_step`, preserving earlier rows, round links, search entries
+and cursors. Migration 58 admitted `worker_step_handed_back`.
+Older daemons refuse this newer history schema; restore a pre-upgrade history backup before downgrading.
 
 **The requests are seen.** `agent status <task>` (and `--task`) shows the requests for workers of each task under its
 plan, as the bus has them (`agentbus helper-dump --task <task>`, JSON):

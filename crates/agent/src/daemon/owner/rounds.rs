@@ -957,6 +957,9 @@ mod publish_failures_tests;
 #[path = "rounds/tests/queued_run.rs"]
 mod queued_run_tests;
 #[cfg(test)]
+#[path = "rounds/tests/release_split.rs"]
+mod release_split_tests;
+#[cfg(test)]
 #[path = "rounds/tests/restart_counts.rs"]
 mod restart_counts;
 #[cfg(test)]
@@ -1203,6 +1206,9 @@ mod answer_reason_tests;
 #[cfg(test)]
 #[path = "rounds/tests/disk.rs"]
 mod disk_tests;
+#[cfg(test)]
+#[path = "rounds/tests/rig_free_space.rs"]
+mod rig_free_space_tests;
 
 #[cfg(test)]
 #[path = "rounds/tests/split_findings.rs"]
@@ -1287,6 +1293,10 @@ mod team_replace_delivery_tests;
 #[cfg(test)]
 #[path = "rounds/tests/investigations.rs"]
 mod investigations_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/investigator_busy.rs"]
+mod investigator_busy_tests;
 
 #[cfg(test)]
 #[path = "rounds/tests/checkpoints.rs"]
@@ -1408,3 +1418,7 @@ mod per_item_merge_up_to_date;
 #[cfg(test)]
 #[path = "rounds/tests/per_item_release.rs"]
 mod per_item_release;
+
+#[cfg(test)]
+#[path = "rounds/tests/coordinator_unpublished.rs"]
+mod coordinator_unpublished_tests;

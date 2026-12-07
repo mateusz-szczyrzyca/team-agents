@@ -9,6 +9,50 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.261.0 · agent-core 0.237.0 · agent-runtime 0.188.0 — 07.12.2026 — PR #658
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A per-item coordinator that holds no item is no longer sent to fix plan steps of its members' items; it is told when its own commits would reach no pull request.
+
+## agent 0.260.0 · agent-core 0.236.0 — 07.12.2026 — PR #662
+
+### Enhancements
+- [agent] [agent-core] `agent run` checks task-file `Worker steps:` blocks before starting a team and reports malformed steps with their task-list line numbers.
+
+## agent 0.259.0 · agent-core 0.235.0 · agent-runtime 0.187.0 — 07.12.2026 — PR #657
+
+### Enhancements
+- [agent] [agent-core] [agent-runtime] The holder cannot commit the files of a step that is out with a worker; the commit is refused and names the step.
+
+## agent 0.258.0 · agent-core 0.234.0 — 07.12.2026 — PR #655
+
+### Bug fixes
+- [agent] [agent-core] After a failed merge gate the checks before the review no longer ask the team to undo the harness's own release commit.
+
+## agent 0.257.0 · agent-core 0.233.0 · agent-runtime 0.186.0 — 07.12.2026 — PR #656
+
+### Bug fixes
+- [agent] [agent-core] Worker-step hand-back respects the holder's current plan and explicit worker requests.
+
+### Enhancements
+- [agent] [agent-core] A worker step that waits 30 minutes for a free worker, or whose two tries failed, goes back to its holder with the reason.
+- [agent-runtime] History retains existing records while adding the event for a worker step returned to its holder.
+
+## agent 0.256.0 — 07.12.2026 — PR #649
+
+### Bug fixes
+- [agent] `agent status` no longer says an approved item waits for the human while the harness runs its merge gate on the member that holds it.
+
+## agent 0.255.0 · agent-core 0.232.0 · agent-runtime 0.185.0 — 07.12.2026 — PR #651
+
+### New features
+- [agent] [agent-core] [agent-runtime] The harness now gives a plan step marked `By: worker` to a free worker itself, at most one per task per look, and tells the holder.
+
+## agent 0.254.0 · agent-core 0.231.0 — 07.12.2026 — PR #650
+
+### Bug fixes
+- [agent] [agent-core] An investigation is no longer given to an investigator that is busy as the coordinator or member of another working team.
+
 ## agent-core 0.230.0 — 06.12.2026 — PR #647
 
 ### Enhancements

@@ -254,3 +254,50 @@ fn a_package_header_with_a_comment_still_guards_the_version_line() {
         vec![Issue::ReleaseFileTouched { path: path(name) }]
     );
 }
+
+#[test]
+fn reserved_release_issues_flag_a_whatsnew_manifest_or_lock_version_change_after_a_release() {
+    let texts = vec![
+        text("WhatsNew.md", "## agent 0.1.0\n", "## agent 0.2.0\n"),
+        text(
+            "crates/agent-core/Cargo.toml",
+            "[package]\nname = \"agent-core\"\nversion = \"0.10.0\"\n",
+            "[package]\nname = \"agent-core\"\nversion = \"0.11.0\"\n",
+        ),
+        text(
+            "Cargo.lock",
+            "[[package]]\nname = \"agent-core\"\nversion = \"0.10.0\"\n",
+            "[[package]]\nname = \"agent-core\"\nversion = \"0.11.0\"\n",
+        ),
+    ];
+    assert_eq!(
+        reserved_release_issues(&settings(), &[path("crates/agent-core")], &texts),
+        vec![
+            Issue::ReleaseFileTouched {
+                path: path("WhatsNew.md"),
+            },
+            Issue::ReleaseFileTouched {
+                path: path("crates/agent-core/Cargo.toml"),
+            },
+            Issue::ReleaseFileTouched {
+                path: path("Cargo.lock"),
+            },
+        ]
+    );
+}
+
+#[test]
+fn reserved_release_issues_ignore_the_fragment_and_a_manifest_without_a_version_change() {
+    let texts = vec![
+        fragment("### Bug fixes\n- [agent-core] A fix.\n"),
+        text(
+            "crates/agent-core/Cargo.toml",
+            "[package]\nname = \"agent-core\"\nversion = \"0.10.0\"\n\n[dependencies]\n",
+            "[package]\nname = \"agent-core\"\nversion = \"0.10.0\"\n\n[dependencies]\nserde = \"1\"\n",
+        ),
+    ];
+    assert_eq!(
+        reserved_release_issues(&settings(), &[path("crates/agent-core")], &texts),
+        Vec::new()
+    );
+}

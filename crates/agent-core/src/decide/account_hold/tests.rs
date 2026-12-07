@@ -343,7 +343,7 @@ fn an_investigator_of_a_held_account_is_refused_for_reviews_and_requests() {
     let config = with_investigators();
 
     let refused = refused_investigators(&state, &config, now());
-    let free = free_for_request(&state, &config, now());
+    let free = free_for_request(&state, &config, now(), &"team-20261111-153601-k3x9".parse().unwrap());
 
     assert_eq!(refused, ["comp-inv".parse::<InvestigatorName>().unwrap()].into());
     assert_eq!(

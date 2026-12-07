@@ -152,6 +152,11 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
             "itemless_work_unpublished",
             LogLevel::Warn,
         ),
+        (
+            LogEvent::CoordinatorWorkUnpublished,
+            "coordinator_work_unpublished",
+            LogLevel::Warn,
+        ),
         (LogEvent::TeamRemoved, "team_removed", LogLevel::Info),
         (LogEvent::RoundChanged, "round_changed", LogLevel::Info),
         (LogEvent::DeliveryClosed, "delivery_closed", LogLevel::Warn),
@@ -202,6 +207,13 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::ContextReminded, "context_reminded", LogLevel::Info),
         (LogEvent::CommitCut, "commit_cut", LogLevel::Info),
         (LogEvent::WorkerWaitReturned, "worker_wait_returned", LogLevel::Info),
+        (LogEvent::WorkerStepGiven, "worker_step_given", LogLevel::Info),
+        (LogEvent::WorkerStepWaiting, "worker_step_waiting", LogLevel::Info),
+        (
+            LogEvent::WorkerStepHandedBack,
+            "worker_step_handed_back",
+            LogLevel::Info,
+        ),
         (LogEvent::WorkerRequestEnded, "worker_request_ended", LogLevel::Info),
         (LogEvent::WorktreeSwitched, "worktree_switched", LogLevel::Info),
         (
@@ -266,6 +278,11 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (
             LogEvent::CommitRefusedForeignMerge,
             "commit_refused_foreign_merge",
+            LogLevel::Warn,
+        ),
+        (
+            LogEvent::CommitRefusedWorkerStep,
+            "commit_refused_worker_step",
             LogLevel::Warn,
         ),
         (

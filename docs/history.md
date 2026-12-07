@@ -594,6 +594,9 @@ of a run that started before — and counts them.
 
 ## Versions and migrations
 
+Migration `58` admits the `worker_step_handed_back` info event. It preserves existing log IDs,
+round links, search entries and cursors, including histories written with schema `57`.
+
 Migration `33` admits the `investigator` run role and preserves existing runs, related records,
 log IDs, round links, search entries and cursors.
 
@@ -995,3 +998,7 @@ you need to return to an older daemon.
 History version 46 admits `gate_plan_unreadable` (warn). Its forward-only migration preserves log IDs, round links, search entries and cursors. Older daemons refuse the upgraded history; keep a backup before upgrading if you need to return to an older daemon.
 
 History version 47 admits `share_given` and `share_reminded` (info), `share_returned` (warn) and `share_dropped` (info), the events of the shares of an item. Its forward-only migration preserves log IDs, round links, search entries and cursors. Older daemons refuse the upgraded history; keep a backup before upgrading if you need to return to an older daemon.
+
+History migration `59` admits `commit_refused_worker_step` at warn level. It preserves log IDs,
+round links, search entries and cursors from schema `58`. Older daemons refuse this newer schema;
+keep a pre-upgrade backup if a downgrade is needed.

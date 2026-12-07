@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
-use agent_core::config::{AbsolutePath, InvalidValue, RepoName};
+use agent_core::config::{AbsolutePath, InvalidValue, PublicationMode, RepoName};
 use agent_core::decide::last_step::names_option_a;
 use agent_core::decide::plan::{
     DoneEnds, PlanFacts, PlanRead, PlanVerdict, another_item, decide_plan_for_item, done_ends_with,
@@ -18,10 +18,11 @@ use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::plan::judge::{CheckRun, JudgementState, check_run, steps_to_judge_with};
 use agent_core::plan::{PLAN_FILE, Plan, PlanError, Step, StepState, parse_plan};
-use agent_core::prompt::{HarnessPrompt, Variables, VariablesError};
+use agent_core::prompt::{HarnessPrompt, TeamPrompt, Variables, VariablesError};
 use agent_core::protocol::PlanStepSummary;
 use agent_core::questions::{Entry, QuestionsFile, Verdict, quote};
 use agent_core::repo_path::{InvalidRepoPath, RepoPath};
+use agent_core::state::CommitId;
 use agent_core::state::{ItemProgress, PlanFault, PlanKeeping, PlanReason, PlanStage};
 use agent_core::state::{RunEnd, RunState, Team, Timestamp};
 use agent_core::status::{RunOutcome, TaskStatus};
@@ -41,9 +42,12 @@ use agent_runtime::run::compose::ComposeError;
 use agent_runtime::text_file::{ReplaceError, TextFileError, read_text_file, replace_text_file};
 use tracing::instrument::WithSubscriber;
 
+use agent_runtime::agentbus::{Outgoing, Recipient};
+
 use super::start::{assigned_item, next_number};
 use super::{FinishedRun, Located, Owner, OwnerError};
 use crate::daemon::settle::Settled;
+use crate::daemon::team::task_branch;
 
 /// Why the plan of a task cannot be taken out of its branch.
 #[derive(Debug, thiserror::Error)]
@@ -104,6 +108,15 @@ enum Kept {
 
 /// The subject of the commit that takes a plan committed by mistake out of a task's branch.
 const OUT_OF_DELIVERY: &str = "Keep the plan out of the delivery";
+
+/// Whether the steps of a run's plan are judged at its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepJudging {
+    /// The done steps are judged, and a failing one starts a fix run.
+    Judge,
+    /// The plan is kept but no step is judged: a per-item coordinator that holds no item has no item to check against.
+    Skip,
+}
 
 impl Owner {
     /// Takes the plan of `task` out of its branch when its agent committed it, keeping the file in the worktree: the plan
@@ -216,6 +229,15 @@ pub(super) enum PlanQuestion {
     Written,
     /// It could not be made or written (logged): the run's end is settled as the done it reported.
     NotWritten,
+}
+
+/// Whether the bus accepted the notice of unpublished work sent to a per-item coordinator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoticeOutcome {
+    /// The bus accepted the notice: the tip is stored and the event logged.
+    Sent,
+    /// The notice could not be built, rendered or sent (already logged): the tip stays unstored, so the next run end tries again.
+    Failed,
 }
 
 /// Whether the end of a run was held back for its plan.
@@ -818,6 +840,38 @@ impl Owner {
         end: &RunEnd,
         settled: Settled,
     ) -> Result<PlanStep, OwnerError> {
+        // A per-item coordinator that holds no item skips plan step checks: it has no item to check against.
+        // When its branch has commits ahead of the base, it is told on the bus and the event is logged.
+        let itemless = self.parts.state.find_task(task).is_some_and(|found| {
+            found.team.publication() == PublicationMode::PerItem
+                && located.role == Role::Coordinator
+                && assigned_item(found.team, found.member.agent()).is_none()
+        });
+        let judging = if itemless {
+            self.tell_coordinator_of_unpublished_work(task).await;
+            StepJudging::Skip
+        } else {
+            StepJudging::Judge
+        };
+        self.plan_step_for_regular_task(task, located, end, settled, judging)
+            .await
+    }
+
+    /// Processes the plan step at end of run for every task: reads the plan from the worktree, keeps it, and decides
+    /// whether to send the task back. `judging` says whether its done steps are judged (inline and command checks, a
+    /// fix run on failure): [`StepJudging::Judge`] for every task, [`StepJudging::Skip`] for an itemless per-item
+    /// coordinator, which keeps its plan but has no item to check its steps against.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the task is gone or has no questions number left.
+    async fn plan_step_for_regular_task(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        end: &RunEnd,
+        settled: Settled,
+        judging: StepJudging,
+    ) -> Result<PlanStep, OwnerError> {
         let worktree = match self.worktree_of(task, located) {
             Ok(worktree) => worktree,
             Err(error) => {
@@ -861,7 +915,7 @@ impl Owner {
             self.keep_plan(task, located, run.clone(), &found)?;
         }
         let mut failed = None;
-        if let PlanRead::Parsed(_) = &found.read {
+        if let (StepJudging::Judge, PlanRead::Parsed(_)) = (judging, &found.read) {
             let judged = self
                 .judge_steps_at_end(
                     task,
@@ -916,6 +970,216 @@ impl Owner {
             )
             .await?;
         Ok(PlanStep::Done(settled, held))
+    }
+
+    /// Tells a per-item coordinator that holds no item of its commits that reach no pull request. The notice is sent
+    /// once per tip: when the coordinator was already told of this tip, nothing is sent or logged. The tip is stored and
+    /// the event logged only after the bus accepted the notice, so a notice that failed is tried again at the next run end.
+    async fn tell_coordinator_of_unpublished_work(&mut self, task: &TaskId) {
+        // Extract the info we need from the state before mutable calls.
+        let (repo, team_id, branch, items_text, agent_name) = match self.parts.state.find_task(task) {
+            Some(found) => {
+                let Ok(branch) = task_branch(&found.member.bus_agent().agent_name(), found.member.task()) else {
+                    return;
+                };
+                let items_text = found
+                    .team
+                    .items()
+                    .iter()
+                    .filter_map(|progress| {
+                        found
+                            .team
+                            .task_list()
+                            .list()
+                            .item(progress.id())
+                            .map(|item| format!("- {} {}", item.id, item.title))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (
+                    found.team.repo().clone(),
+                    found.team.id().clone(),
+                    branch,
+                    items_text,
+                    found.member.agent().agent_name(),
+                )
+            }
+            None => return,
+        };
+        let Some((ahead, tip)) = self
+            .check_coordinator_branch_ahead(&repo, &team_id, task, &branch, &agent_name)
+            .await
+        else {
+            return;
+        };
+        let already_told = self
+            .parts
+            .state
+            .find_task(task)
+            .is_some_and(|found| found.member.coordinator_notified_tip() == Some(&tip));
+        if already_told {
+            return;
+        }
+        if self
+            .send_coordinator_notice(task, &team_id, &agent_name, ahead, &items_text)
+            .await
+            == NoticeOutcome::Failed
+        {
+            return;
+        }
+        tracing::warn!(
+            event = LogEvent::CoordinatorWorkUnpublished.as_str(),
+            team = %team_id,
+            task = %task,
+            ahead = %ahead,
+            "a per-item coordinator holds no item and has commits that reach no pull request"
+        );
+        if let Some((_, mut member)) = self.parts.state.find_task_mut(task) {
+            member.set_coordinator_notified_tip(Some(tip));
+        }
+    }
+
+    /// Sends the coordinator a bus notice of unpublished work on its branch. Returns whether the bus accepted it; a
+    /// failure is logged here and nothing else is done.
+    async fn send_coordinator_notice(
+        &mut self,
+        task: &TaskId,
+        team_id: &TeamId,
+        agent_name: &AgentName,
+        ahead: u64,
+        items_text: &str,
+    ) -> NoticeOutcome {
+        let values = match Variables::new()
+            .with("task", task.as_str())
+            .and_then(|v| v.with("team", team_id.as_str()))
+            .and_then(|v| v.with("ahead", ahead.to_string()))
+            .and_then(|v| v.with("items", items_text.to_owned()))
+        {
+            Ok(v) => v,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::NotificationFailed.as_str(),
+                    team = %team_id,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "cannot build the notice of unpublished work of the coordinator"
+                );
+                return NoticeOutcome::Failed;
+            }
+        };
+        let text = match self
+            .parts
+            .team_texts
+            .render(TeamPrompt::CoordinatorWorkUnpublished, &values)
+        {
+            Ok(t) => t,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::NotificationFailed.as_str(),
+                    team = %team_id,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "cannot render the notice of unpublished work of the coordinator"
+                );
+                return NoticeOutcome::Failed;
+            }
+        };
+        let recipient = Recipient::Task {
+            agent: agent_name.clone(),
+            task: task.clone(),
+        };
+        match self.send_from_harness(&recipient, &Outgoing::Chat { text }).await {
+            Ok(()) => NoticeOutcome::Sent,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::NotificationFailed.as_str(),
+                    team = %team_id,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "cannot tell the coordinator of unpublished work"
+                );
+                NoticeOutcome::Failed
+            }
+        }
+    }
+
+    /// Returns `(ahead_count, tip)` when the coordinator's branch has commits ahead of the base; returns `None` when there
+    /// are none or a git call failed (the failure is logged).
+    async fn check_coordinator_branch_ahead(
+        &mut self,
+        repo: &RepoName,
+        team_id: &TeamId,
+        task: &TaskId,
+        branch: &BranchName,
+        agent_name: &AgentName,
+    ) -> Option<(u64, CommitId)> {
+        let base = match self.base_branch(repo) {
+            Ok(base) => base,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::ConfigurationNameMissing.as_str(),
+                    team = %team_id,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "the coordinator cannot be told of unpublished work"
+                );
+                return None;
+            }
+        };
+        let git = match self.worktree_git(repo, task, agent_name) {
+            Ok(git) => git,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %team_id,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "the coordinator cannot be told of unpublished work"
+                );
+                return None;
+            }
+        };
+        let branch_rev = Revision::Branch(branch.clone());
+        let ahead = match git.commits_ahead(&Revision::Branch(base), &branch_rev).await {
+            Ok(0) => return None,
+            Ok(count) => count,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %team_id,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "the coordinator cannot be told of unpublished work"
+                );
+                return None;
+            }
+        };
+        let tip = match git.rev_parse(&branch_rev).await {
+            Ok(rev) => match CommitId::from_str(rev.as_str()) {
+                Ok(tip) => tip,
+                Err(error) => {
+                    tracing::warn!(
+                        event = LogEvent::GitCallFailed.as_str(),
+                        team = %team_id,
+                        task = %task,
+                        error = %error_chain(&error),
+                        "the coordinator cannot be told of unpublished work"
+                    );
+                    return None;
+                }
+            },
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %team_id,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "the coordinator cannot be told of unpublished work"
+                );
+                return None;
+            }
+        };
+        Some((ahead, tip))
     }
 
     /// What [`Owner::plan_step_at_end`] comes to for a caller that cannot wait for command checks: the status and the

@@ -465,3 +465,176 @@ fn the_step_of_a_message_is_the_last_step_trailer_that_reads() {
         );
     }
 }
+
+/// Only exact Files entries of Out steps exclude the holder from committing.
+#[test]
+fn worker_step_out_refuses_exact_staged_files_only() {
+    use crate::decide::worker_steps::{HandBack, RequestId, WorkerStep, WorkerSteps};
+    use crate::state::Timestamp;
+    use std::collections::BTreeMap;
+    use std::num::NonZeroU64;
+
+    let plan = crate::plan::parse_plan(
+        "Protect worker files.\n\n1. Work\n[ ] 1.1 Change café\n    Files: src/café.rs, src/other.rs\n",
+    )
+    .unwrap();
+    let step = "1.1".parse().unwrap();
+    let request = RequestId(NonZeroU64::new(42).unwrap());
+    let at = "2026-12-07T05:00:00Z".parse::<Timestamp>().unwrap();
+    let out = WorkerSteps {
+        steps: BTreeMap::from([(step, WorkerStep::Out { request, given: at })]),
+    };
+    for name in ["src/café.rs", "src/other.rs"] {
+        assert_eq!(
+            judge_worker_steps(&plan, Some(&out), &[path(name)]),
+            Some(WorkerStepRefusal {
+                step,
+                request,
+                path: path(name),
+            })
+        );
+    }
+    for staged in [
+        vec![],
+        vec![path("src/café.rs.bak")],
+        vec![path("src/café.rs/child")],
+        vec![path("src/unrelated.rs")],
+    ] {
+        assert_eq!(judge_worker_steps(&plan, Some(&out), &staged), None);
+    }
+    assert_eq!(judge_worker_steps(&plan, None, &[path("src/café.rs")]), None);
+    assert_eq!(
+        judge_worker_steps(&plan, Some(&WorkerSteps::default()), &[path("src/café.rs")]),
+        None
+    );
+    for state in [
+        WorkerStep::Waiting {
+            since: at,
+            last_refusal: "no_free_worker".into(),
+        },
+        WorkerStep::HandedBack {
+            at,
+            why: HandBack::NoWorker,
+        },
+    ] {
+        let record = WorkerSteps {
+            steps: BTreeMap::from([(step, state)]),
+        };
+        assert_eq!(judge_worker_steps(&plan, Some(&record), &[path("src/café.rs")]), None);
+    }
+}
+
+/// Finished requests release files; a retry protects by step rather than the old request number.
+#[test]
+fn live_worker_step_guard_releases_finished_requests_and_tracks_retries() {
+    use crate::decide::worker_steps::{RequestId, RequestStatus, TaskRequest, WorkerStep, WorkerSteps};
+    use std::collections::BTreeMap;
+    use std::num::NonZeroU64;
+
+    let plan = crate::plan::parse_plan("Protect files.\n\n1. Work\n[ ] 1.1 Change file\n    Files: first.txt\n[ ] 1.2 Other file\n    Files: second.txt\n").unwrap();
+    let step = "1.1".parse().unwrap();
+    let other = "1.2".parse().unwrap();
+    let id = RequestId(NonZeroU64::new(42).unwrap());
+    let retry = RequestId(NonZeroU64::new(43).unwrap());
+    let given = "2026-12-07T06:00:00Z".parse().unwrap();
+    let record = WorkerSteps {
+        steps: BTreeMap::from([
+            (step, WorkerStep::Out { request: id, given }),
+            (other, WorkerStep::Out { request: id, given }),
+        ]),
+    };
+    let staged = [path("first.txt"), path("second.txt")];
+    assert_eq!(judge_live_worker_steps(&plan, Some(&record), &staged, &[]), None);
+    for status in [RequestStatus::Done, RequestStatus::Unclear, RequestStatus::Failed] {
+        let facts = [TaskRequest {
+            id,
+            step: Some(step),
+            status,
+        }];
+        assert_eq!(judge_live_worker_steps(&plan, Some(&record), &staged, &facts), None);
+    }
+    for status in [RequestStatus::Queued, RequestStatus::Starting, RequestStatus::Running] {
+        let facts = [TaskRequest {
+            id: retry,
+            step: Some(step),
+            status,
+        }];
+        assert_eq!(
+            judge_live_worker_steps(&plan, Some(&record), &staged, &facts),
+            Some(WorkerStepRefusal {
+                step,
+                request: retry,
+                path: path("first.txt")
+            })
+        );
+        assert_eq!(judge_live_worker_steps(&plan, None, &staged, &facts), None);
+        assert_eq!(
+            judge_live_worker_steps(&plan, Some(&record), &[path("unrelated.txt")], &facts),
+            None
+        );
+    }
+    for request_step in [None, Some("1.3".parse().unwrap())] {
+        let facts = [TaskRequest {
+            id,
+            step: request_step,
+            status: RequestStatus::Running,
+        }];
+        assert_eq!(judge_live_worker_steps(&plan, Some(&record), &staged, &facts), None);
+    }
+    let facts = [
+        TaskRequest {
+            id,
+            step: Some(step),
+            status: RequestStatus::Done,
+        },
+        TaskRequest {
+            id: retry,
+            step: Some(other),
+            status: RequestStatus::Running,
+        },
+    ];
+    assert_eq!(
+        judge_live_worker_steps(&plan, Some(&record), &staged, &facts),
+        Some(WorkerStepRefusal {
+            step: other,
+            request: retry,
+            path: path("second.txt")
+        })
+    );
+}
+
+/// Closed plan steps never protect files, even if stale bus facts still say running.
+#[test]
+fn worker_step_closed_is_not_a_candidate_or_live_refusal() {
+    use crate::decide::worker_steps::{RequestId, RequestStatus, TaskRequest, WorkerStep, WorkerSteps};
+    use std::collections::BTreeMap;
+    use std::num::NonZeroU64;
+
+    let step = "1.1".parse().unwrap();
+    let id = RequestId(NonZeroU64::new(42).unwrap());
+    let record = WorkerSteps {
+        steps: BTreeMap::from([(
+            step,
+            WorkerStep::Out {
+                request: id,
+                given: "2026-12-07T06:00:00Z".parse().unwrap(),
+            },
+        )]),
+    };
+    let requests = [TaskRequest {
+        id,
+        step: Some(step),
+        status: RequestStatus::Running,
+    }];
+    for mark in ["x", "-"] {
+        let plan = crate::plan::parse_plan(&format!(
+            "Protect files.\n\n1. Work\n[{mark}] 1.1 Change file\n    Files: first.txt\n    Closed by holder.\n"
+        ))
+        .unwrap();
+        assert_eq!(judge_worker_steps(&plan, Some(&record), &[path("first.txt")]), None);
+        assert_eq!(
+            judge_live_worker_steps(&plan, Some(&record), &[path("first.txt")], &requests),
+            None
+        );
+    }
+}

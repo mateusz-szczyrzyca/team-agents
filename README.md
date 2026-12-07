@@ -2,11 +2,15 @@
 
 \<NotAI\>
 
-This is an agent orchestrator software for managing and coordinating many AI agents within a system. Currently it works on Linux machine, but macOS and multi machine support is in progress. It's design to support various types of agentic AI work. Especially programming and researching, but it's not limited to. You can provide your own rules to manage AI agents work to you.
+![team-agent's web interface](img/ta1.png)
 
-Let many AI agents from different vendors work for you solo or as a team. Combine many paid subscriptions to save your tokens and finish work faster. Don't trust one inteligent agent does job fine - let others to review it as well. All this job is autonomous and may work for you 24/7/365 without breaks.
+This is an agent orchestrator/harness software for managing and coordinating many AI agents within a system. Currently it works on Linux machine, but macOS and multi machine support is in progress. It's design to support various types of agentic AI work. Especially programming and researching, but it's not limited to. You can provide your own rules to manage AI agents work to you.
+
+Let many AI agents from different vendors work for you solo or as a team. Combine many paid subscriptions to save your tokens and finish work faster. Don't trust one inteligent agent does job fine - let others to review it as well. All this job is autonomous and may work for you 24/7/365 without any breaks.
 
 For non tech users: team agents is a kind of car self repair shop. You bring your car with problems (task) and your own paid technicians. You don't bother how many technicians work on it. You don't bother who is specialist at wheel, who at an engine, who at body. That's the shop responsibility to judge this. You only want to have working car back. You believe the shop provide quality control and organise job of these technicians. If requirements are opaque or non clear - the shop will ask you before action with recommendation. Or decide by itself if you prefer.
+
+![team-agent's web interface](img/ta2.png)
 
 This orchestrator use many techniques to manage agents:
 - create teams with different agents from different vendors to finish job faster. More members, more work to spread.
@@ -30,11 +34,13 @@ Dashboard does not support any authorization yet. Now it's supposed to work with
 
 What's in the roadmap:
 - docker support and much simpler installation
-- web dashboard (authorization later)
+- web dashboard authorization (currently for tailscale)
 - live terminal interfaces like ncurses, etc
 - better security hardening (landlock, dockerize some stuff)
-- multi instances support (spreading agents across many machines) within tailscale
+- multi instances support (spreading agents across many machines) within tailscale network
 - macOS support
+
+![team-agent's web interface](img/ta3.png)
 
 \<\/NotAI\>
 

@@ -103,13 +103,16 @@ pub fn choose(
     )
 }
 
-/// The investigators of `config` that may take a new investigation request: configured,
-/// not occupied anywhere, with no task currently [`crate::status::TaskStatus::Paused`], and not refused at `now`.
+/// The investigators of `config` that may take a new investigation request for the team `asked_by`: configured,
+/// not occupied anywhere, with no task currently [`crate::status::TaskStatus::Paused`], not refused at `now`, and not
+/// holding unfinished crew or reviewer work in another team (see
+/// [`crate::decide::assign::holds_unfinished_crew_task_in_other_team`]).
 #[must_use]
 pub fn free_for_request(
     state: &crate::state::State,
     config: &crate::config::Config,
     now: Timestamp,
+    asked_by: &crate::ids::TeamId,
 ) -> BTreeSet<InvestigatorName> {
     let occupied = occupied_investigators(state);
     let refused = refused_investigators(state, config, now);
@@ -121,6 +124,7 @@ pub fn free_for_request(
                 && !refused.contains(name)
                 && !has_paused_task(state, name)
                 && !provider_cooling_down(state, config, name, now)
+                && !crate::decide::assign::holds_unfinished_crew_task_in_other_team(state, name.as_str(), asked_by)
         })
         .cloned()
         .collect()
