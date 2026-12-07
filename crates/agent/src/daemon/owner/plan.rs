@@ -986,61 +986,8 @@ impl Owner {
         else {
             return;
         };
-        // Do not tell again for the same tip.
-        let already_told = self
-            .parts
-            .state
-            .find_task(task)
-            .is_some_and(|found| found.member.coordinator_notified_tip() == Some(&tip));
-        if !already_told {
-            let values = Variables::new()
-                .with("task", task.as_str())
-                .and_then(|v| v.with("team", team_id.as_str()))
-                .and_then(|v| v.with("ahead", ahead.to_string()))
-                .and_then(|v| v.with("items", items_text));
-            match values {
-                Ok(values) => match self
-                    .parts
-                    .team_texts
-                    .render(TeamPrompt::CoordinatorWorkUnpublished, &values)
-                {
-                    Ok(text) => {
-                        let recipient = Recipient::Task {
-                            agent: agent_name.clone(),
-                            task: task.clone(),
-                        };
-                        let result = self.send_from_harness(&recipient, &Outgoing::Chat { text }).await;
-                        if let Err(error) = &result {
-                            tracing::warn!(
-                                event = LogEvent::NotificationFailed.as_str(),
-                                team = %team_id,
-                                task = %task,
-                                error = %error_chain(error),
-                                "cannot tell the coordinator of unpublished work"
-                            );
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            event = LogEvent::NotificationFailed.as_str(),
-                            team = %team_id,
-                            task = %task,
-                            error = %error_chain(&error),
-                            "cannot render the notice of unpublished work of the coordinator"
-                        );
-                    }
-                },
-                Err(error) => {
-                    tracing::warn!(
-                        event = LogEvent::NotificationFailed.as_str(),
-                        team = %team_id,
-                        task = %task,
-                        error = %error_chain(&error),
-                        "cannot build the notice of unpublished work of the coordinator"
-                    );
-                }
-            }
-        }
+        self.send_coordinator_notice(task, &team_id, &agent_name, ahead, &tip, &items_text)
+            .await;
         tracing::warn!(
             event = LogEvent::CoordinatorWorkUnpublished.as_str(),
             team = %team_id,
@@ -1051,6 +998,74 @@ impl Owner {
         // Record the notified tip so the same tip is not told again.
         if let Some((_, mut member)) = self.parts.state.find_task_mut(task) {
             member.set_coordinator_notified_tip(Some(tip));
+        }
+    }
+
+    /// Sends the coordinator a bus notice of unpublished work on its branch, once per tip.
+    async fn send_coordinator_notice(
+        &mut self,
+        task: &TaskId,
+        team_id: &TeamId,
+        agent_name: &AgentName,
+        ahead: u64,
+        tip: &str,
+        items_text: &str,
+    ) {
+        let already_told = self
+            .parts
+            .state
+            .find_task(task)
+            .is_some_and(|found| found.member.coordinator_notified_tip() == Some(tip));
+        if already_told {
+            return;
+        }
+        let values = match Variables::new()
+            .with("task", task.as_str())
+            .and_then(|v| v.with("team", team_id.as_str()))
+            .and_then(|v| v.with("ahead", ahead.to_string()))
+            .and_then(|v| v.with("items", items_text.to_owned()))
+        {
+            Ok(v) => v,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::NotificationFailed.as_str(),
+                    team = %team_id,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "cannot build the notice of unpublished work of the coordinator"
+                );
+                return;
+            }
+        };
+        let text = match self
+            .parts
+            .team_texts
+            .render(TeamPrompt::CoordinatorWorkUnpublished, &values)
+        {
+            Ok(t) => t,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::NotificationFailed.as_str(),
+                    team = %team_id,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "cannot render the notice of unpublished work of the coordinator"
+                );
+                return;
+            }
+        };
+        let recipient = Recipient::Task {
+            agent: agent_name.clone(),
+            task: task.clone(),
+        };
+        if let Err(error) = self.send_from_harness(&recipient, &Outgoing::Chat { text }).await {
+            tracing::warn!(
+                event = LogEvent::NotificationFailed.as_str(),
+                team = %team_id,
+                task = %task,
+                error = %error_chain(&error),
+                "cannot tell the coordinator of unpublished work"
+            );
         }
     }
 
