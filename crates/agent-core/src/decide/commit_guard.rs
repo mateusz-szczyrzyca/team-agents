@@ -9,7 +9,7 @@
 use crate::config::Checks;
 use crate::decide::checks::{Change, CommitFacts, FileChange, Lines, RED_PREFIX, TEST_FIX_PREFIX};
 use crate::ids::ItemId;
-use crate::plan::{Plan, Step};
+use crate::plan::{Plan, Step, StepState};
 use crate::repo_path::RepoPath;
 use crate::state::CommitId;
 
@@ -141,6 +141,9 @@ pub fn judge_worker_steps(
 ) -> Option<WorkerStepRefusal> {
     let record = record?;
     for step in plan.steps() {
+        if matches!(step.state(), StepState::Done | StepState::GivenUp) {
+            continue;
+        }
         if let Some(crate::decide::worker_steps::WorkerStep::Out { request, .. }) = record.steps.get(&step.id())
             && let Some(path) = staged.iter().find(|path| step.files().contains(path))
         {
@@ -166,6 +169,9 @@ pub fn judge_live_worker_steps(
 
     let record = record?;
     for step in plan.steps() {
+        if matches!(step.state(), StepState::Done | StepState::GivenUp) {
+            continue;
+        }
         if !matches!(record.steps.get(&step.id()), Some(WorkerStep::Out { .. })) {
             continue;
         }
