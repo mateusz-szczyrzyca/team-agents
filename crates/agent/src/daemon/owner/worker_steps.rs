@@ -43,6 +43,14 @@ pub(crate) enum WorkerStepsError {
     /// An atomic replacement failed.
     #[error("cannot save worker-step record")]
     Write(#[from] agent_runtime::text_file::ReplaceError),
+    /// The task's directory for its records cannot be created.
+    #[error("cannot create worker-step directory {path:?}")]
+    Directory {
+        /// The task's directory.
+        path: PathBuf,
+        /// The filesystem failure.
+        source: std::io::Error,
+    },
     /// A record of another item's plan cannot be removed.
     #[error("cannot remove worker-step record {path:?}")]
     Remove {
@@ -119,7 +127,16 @@ impl Owner {
             })
         });
         match pinned {
-            Some(refused) => save(&refusals, serde_json::to_value(&refused)).await?,
+            Some(refused) => {
+                // A task that never kept a record may have no directory yet.
+                tokio::fs::create_dir_all(&directory)
+                    .await
+                    .map_err(|source| WorkerStepsError::Directory {
+                        path: directory.clone(),
+                        source,
+                    })?;
+                save(&refusals, serde_json::to_value(&refused)).await?;
+            }
             None => remove_record(refusals).await?,
         }
         // The claims go first: a claim left without its record would adopt the old plan's request again.
