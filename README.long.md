@@ -1194,7 +1194,7 @@ the step it was for is neither recorded as failed nor waits, and is tried again 
 
 Read a round with `agent log --round <round-id>`, or a team's rounds with `agent log --team <team-id>`. Both read the history directly and work with the daemon stopped.
 The "ended:" line of each run tells how its process ended when the history has it: `ended: reported DONE (exit code 0)`, `ended: reported DONE (exit code 2)` or `ended: stopped by the human (signal 15)`; a run that ended without a `STATUS:` line tells its exit code as before, and a run of a history written before version 42 tells none. `--json` does not carry the exit yet.
-Use `--prompts` for whole prompts, `--no-steps` to omit individual steps, or `--json` for every record exactly once
+Use `--prompts` for whole prompts, `--no-steps` to omit individual steps, `--full` for steps and results with no cut, or `--json` for every record exactly once
 as JSON lines. In text, adjacent reviewer run blocks of the same team, pull request and pass follow their first recorded
 review requests, and the pass's review reports follow all of those runs; if any request is missing, their original order
 remains. Every other event stays in place, run timestamps and contents are preserved, and JSON stays chronological. An unknown round or team exits with code `3`. See [`docs/log.md`](docs/log.md) for the story format,
@@ -1220,8 +1220,12 @@ A line of a row names the task, the agent, the run and what changed (`task-… (
 print their fields as `key=value`. With `--task`, `--agent`, `--run`, or with `-f` and a round or a team, `agent log` also
 prints the steps of the runs it covers — the agent's messages, commands and tool calls, and their results — between the
 rows, as one text of the newest `-n` lines (default `100`); `-f` goes on with the new rows and steps as they are recorded,
-across runs and daemon restarts, and says what the round waits for when a run ends. `--no-steps` leaves the steps out;
-`--json` is unchanged. See [`docs/log.md`](docs/log.md).
+across runs and daemon restarts, and says what the round waits for when a run ends. Every command and tool call shows how
+it ended on a line of its own after it: the exit code of a command, also `0` (`result: exit 0 in 5.9s — command: cargo test`),
+or `failed` with the first line of its error; a CLI that records no exit code (every one but Codex) says `ok` or `failed`
+and never makes a code up, and a call still going is shown as started. A command is printed whole on one line and cut only
+above `2000` characters, with the number left out; `--full` prints steps, results and messages with no cut at all.
+`--no-steps` leaves the steps out; `--json` is unchanged. See [`docs/log.md`](docs/log.md).
 
 To read the prompt one task was given, use `agent log --task <task> --prompts`: in the rows, `--prompts` prints the
 whole prompt of each run, every line indented by four spaces, after the line `run … started`. The same prompt as a
