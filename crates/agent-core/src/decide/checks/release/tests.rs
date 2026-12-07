@@ -301,3 +301,46 @@ fn reserved_release_issues_ignore_the_fragment_and_a_manifest_without_a_version_
         Vec::new()
     );
 }
+
+// Rule: a branch that changes the code of no versioned crate has no release, so its fragment is to be removed (#672).
+#[test]
+fn a_fragment_on_a_branch_without_crate_code_is_to_be_removed() {
+    let files = [file("README.long.md"), file("changes/next.md")];
+    assert_eq!(
+        check(
+            &files,
+            &[fragment("### Enhancements\n- [agent] [agent-core] Documented.\n")],
+            true
+        ),
+        vec![Issue::ReleaseFragmentWithoutCode {
+            fragment: path("changes/next.md")
+        }]
+    );
+}
+
+#[test]
+fn an_invalid_fragment_on_a_branch_without_crate_code_is_to_be_removed_too() {
+    let files = [file("docs/log.md"), file("changes/next.md")];
+    assert_eq!(
+        check(&files, &[fragment("### Other\n")], true),
+        vec![Issue::ReleaseFragmentWithoutCode {
+            fragment: path("changes/next.md")
+        }]
+    );
+}
+
+#[test]
+fn a_branch_without_crate_code_and_without_a_fragment_has_no_release_issue() {
+    assert_eq!(check(&[file("README.long.md")], &[], true), vec![]);
+}
+
+#[test]
+fn a_fragment_without_code_is_judged_by_the_team() {
+    use crate::decide::checks::{IssueKind, Subject};
+    let issue = Issue::ReleaseFragmentWithoutCode {
+        fragment: path("changes/next.md"),
+    };
+    assert_eq!(issue.judge(), Judge::Team);
+    assert_eq!(issue.kind(), IssueKind::ReleaseFragmentWithoutCode);
+    assert_eq!(issue.subject(), Subject::Path(path("changes/next.md")));
+}

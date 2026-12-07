@@ -70,3 +70,21 @@ async fn an_empty_side_of_the_tag_difference_is_rendered_as_none() {
         "Correct the tags in `notes/pending.md`: missing tags: agent-core; extra tags: none. Together the bullets must name exactly the crates whose code you changed. The harness raises versions and writes the release history when it merges."
     );
 }
+
+#[tokio::test]
+async fn a_fragment_without_crate_code_is_told_to_be_removed() {
+    let texts = ChecksPrompts::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
+        &Language::default(),
+    )
+    .await
+    .unwrap();
+    let issue = Issue::ReleaseFragmentWithoutCode {
+        fragment: "notes/pending.md".parse().unwrap(),
+    };
+
+    assert_eq!(
+        reason(&texts, &issue).unwrap(),
+        "This branch changes the code of no versioned crate, so it has no release: remove `notes/pending.md` (`git rm notes/pending.md`) and commit. The harness merges it without raising a version or writing the release history."
+    );
+}
