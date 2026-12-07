@@ -861,6 +861,94 @@ Brief.
         assert!(holds_unfinished_crew_task_in_other_team(&state, "codex-2", &team_id(0)));
     }
 
+    /// Team 1 of codex-c and codex-2 whose item 1.1 is in review (pull request 7), with `inv-r1` as reviewer of task 23.
+    /// The review of task 23 is still pending when `pending` is true; otherwise it was submitted and the item went back
+    /// to the holder for fixes, so the reviewer task waits only to be reused for the next pass.
+    fn team_with_reviewer(pending: bool) -> StateTeam {
+        use crate::state::{PullRequest, Review, ReviewOutcome};
+        use crate::status::ReviewVerdict;
+
+        let mut t = StateTeam::new(
+            team_id(1),
+            "team-agents".parse().unwrap(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new("Brief.\n\n1. First\n[ ] 1.1 One\n".to_owned()).unwrap(),
+            Crew::team(TeamMembers {
+                coordinator: member(21, normal("codex-c")),
+                members: vec![member(22, normal("codex-2"))],
+                workers: vec![],
+            })
+            .unwrap(),
+        );
+        let pr = PullRequest {
+            number: crate::state::PrNumber::new(std::num::NonZeroU32::new(7).unwrap()),
+            branch: "agents/codex-2/item".parse().unwrap(),
+            opened_at: at(1),
+        };
+        let id: ItemId = "1.1".parse().unwrap();
+        let mut item = t.item_mut(id).unwrap();
+        item.advance(ItemPhase::InProgress {
+            assignee: "codex-2".parse().unwrap(),
+            branch: "agents/codex-2/item".parse().unwrap(),
+        })
+        .unwrap();
+        item.advance(ItemPhase::InReview {
+            pr: pr.clone(),
+            reviews: vec![Review {
+                reviewer: "inv-r1".parse().unwrap(),
+                task: task(23),
+                requested_at: at(2),
+                outcome: ReviewOutcome::Pending,
+            }],
+        })
+        .unwrap();
+        if !pending {
+            item.submit_review(&task(23), ReviewVerdict::RequestChanges, at(3))
+                .unwrap();
+            item.advance(ItemPhase::Fixing {
+                assignee: "codex-2".parse().unwrap(),
+                branch: "agents/codex-2/item".parse().unwrap(),
+                pr,
+            })
+            .unwrap();
+        }
+        t
+    }
+
+    /// `team_with_reviewer(pending)` with the reviewer task 23 of `inv-r1` added and moved to `Waiting`.
+    fn state_with_waiting_reviewer(pending: bool) -> State {
+        let mut state = State::new();
+        state.insert_team(team(0)).unwrap();
+        state.insert_team(team_with_reviewer(pending)).unwrap();
+        state.add_reviewer(&team_id(1), member(23, inv("inv-r1"))).unwrap();
+        go(&mut state, &task(23), &[TaskStatus::Running, TaskStatus::Waiting]);
+        state
+    }
+
+    #[test]
+    fn idle_reviewer_task_in_other_unfinished_team_does_not_hold() {
+        let state = state_with_waiting_reviewer(false);
+
+        // Team 1 still has work (its item is being fixed), but inv-r1 only keeps its finished reviewer task for reuse.
+        assert!(!holds_unfinished_crew_task_in_other_team(&state, "inv-r1", &team_id(0)));
+    }
+
+    #[test]
+    fn reviewer_task_with_a_pending_review_in_other_team_holds() {
+        let state = state_with_waiting_reviewer(true);
+
+        assert!(holds_unfinished_crew_task_in_other_team(&state, "inv-r1", &team_id(0)));
+    }
+
+    #[test]
+    fn running_reviewer_task_in_other_team_holds() {
+        let mut state = state_with_waiting_reviewer(false);
+        go(&mut state, &task(23), &[TaskStatus::Queued, TaskStatus::Running]);
+
+        assert!(holds_unfinished_crew_task_in_other_team(&state, "inv-r1", &team_id(0)));
+    }
+
     // --- Takeover scenarios (used by choose_for) --------------------------------------------------
 
     #[test]
