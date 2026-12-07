@@ -106,6 +106,15 @@ const CALLS_FILE: &str = "commit-guard-calls";
 /// Maximum time the guard may hold up a commit.
 const GUARD_LIMIT: Duration = Duration::from_secs(5);
 
+/// Exit status from `timeout` when the guard exceeds its deadline.
+const TIMEOUT_STATUS: u8 = 124;
+
+/// Exit status from `timeout` when the guard requires forced termination.
+const KILLED_STATUS: u8 = 137;
+
+/// Grace after the deadline before a guard ignoring termination is killed.
+const GUARD_KILL_AFTER: Duration = Duration::from_secs(1);
+
 /// How the hook treats a guard's exit status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Disposition {
@@ -121,7 +130,7 @@ enum Disposition {
 fn disposition(status: u8) -> Disposition {
     match status {
         REFUSED => Disposition::Refuse,
-        124 | 137 => Disposition::Late,
+        TIMEOUT_STATUS | KILLED_STATUS => Disposition::Late,
         _ => Disposition::Allow,
     }
 }
@@ -150,7 +159,12 @@ fn hook_text(
     let guard = if name == COMMIT_MSG {
         let agent = quoted(agent)?;
         let seconds = limit.as_secs_f64();
-        let cases = [REFUSED, 124, 137].map(guard_case).join("\n");
+        let kill_after_seconds = GUARD_KILL_AFTER.as_secs_f64();
+        let cases = (0..=u8::MAX)
+            .map(guard_case)
+            .filter(|case| !case.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
         // Only the refusal of the guard (its status) stops the commit: a program that is missing or fails in another way
         // is a fault of the harness, and the checks before the review look at the commit again. The line goes into the
         // run's record either way, so a commit nobody could judge is seen afterwards: a record that cannot be written
@@ -165,7 +179,7 @@ fn hook_text(
              elif [ ! -x \"$agent\" ]; then\n\
              \tline='skipped no-agent'\n\
              else\n\
-             \ttimeout --kill-after=1s {seconds}s \"$agent\" guard-commit --run-dir \"$(dirname \"$0\")/..\" \"$1\"\n\
+             \ttimeout --kill-after={kill_after_seconds}s {seconds}s \"$agent\" guard-commit --run-dir \"$(dirname \"$0\")/..\" \"$1\"\n\
              \tcode=$?\n\
              \tline=\"guard $code\"\n\
              fi\n\
