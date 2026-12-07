@@ -218,19 +218,9 @@ impl Owner {
     /// pruned once every worktree is gone. Called at the start and before the merged worktrees are removed.
     pub(super) async fn remember_checkouts(&self) {
         let root = self.parts.store.home().worktrees_dir();
-        let mut found = Vec::new();
         for repo in directory_entries(&root).await {
-            found.extend(directory_entries(&repo).await);
-        }
-        for path in found {
-            match validate_worktree_path(&path) {
-                Ok(worktree) => self.remember_checkout(&worktree).await,
-                Err(cause) => tracing::warn!(
-                    event = LogEvent::SnapshotFailed.as_str(),
-                    directory = %path.display(),
-                    error = %cause,
-                    "a worktree path cannot be used to record its checkout"
-                ),
+            if let Some(worktree) = worktree_in(&repo).await {
+                self.remember_checkout(&worktree).await;
             }
         }
     }
@@ -238,10 +228,33 @@ impl Owner {
     /// A worktree of `repo` that is on disk: git runs there, and the references it works on are the repository's. None when
     /// no worktree of the repository is left, or when the directory cannot be read.
     async fn worktree_of_repo(&self, repo: &RepoName) -> Option<AbsolutePath> {
-        let directory = self.parts.store.home().worktrees_dir().join(repo.as_str());
-        let mut entries = match tokio::fs::read_dir(&directory).await {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        worktree_in(&self.parts.store.home().worktrees_dir().join(repo.as_str())).await
+    }
+}
+
+/// The first worktree in `directory` that is on disk, as an absolute path: an entry without a `.git` is no worktree and is
+/// skipped, so git never runs in a directory that is not one. None when there is none, or when the directory cannot be read.
+async fn worktree_in(directory: &Path) -> Option<AbsolutePath> {
+    let mut entries = match tokio::fs::read_dir(directory).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!(
+                event = LogEvent::SnapshotFailed.as_str(),
+                error = %error,
+                directory = %directory.display(),
+                "the worktrees of a repository cannot be listed: its merged snapshots stay until the next start"
+            );
+            return None;
+        }
+    };
+    let mut found: BTreeSet<PathBuf> = BTreeSet::new();
+    loop {
+        match entries.next_entry().await {
+            Ok(Some(entry)) => {
+                found.insert(entry.path());
+            }
+            Ok(None) => break,
             Err(error) => {
                 tracing::warn!(
                     event = LogEvent::SnapshotFailed.as_str(),
@@ -251,46 +264,28 @@ impl Owner {
                 );
                 return None;
             }
-        };
-        let mut found: BTreeSet<PathBuf> = BTreeSet::new();
-        loop {
-            match entries.next_entry().await {
-                Ok(Some(entry)) => {
-                    found.insert(entry.path());
-                }
-                Ok(None) => break,
-                Err(error) => {
-                    tracing::warn!(
-                        event = LogEvent::SnapshotFailed.as_str(),
-                        error = %error,
-                        directory = %directory.display(),
-                        "the worktrees of a repository cannot be listed: its merged snapshots stay until the next start"
-                    );
-                    return None;
-                }
-            }
         }
-        for path in found {
-            match tokio::fs::try_exists(path.join(".git")).await {
-                Ok(true) => {}
-                // A directory that is no worktree is not one to run git in.
-                Ok(false) => continue,
-                Err(error) => {
-                    tracing::warn!(
-                        event = LogEvent::SnapshotFailed.as_str(),
-                        error = %error,
-                        directory = %path.display(),
-                        "a worktree of a repository cannot be looked at: another is tried for its merged snapshots"
-                    );
-                    continue;
-                }
-            }
-            if let Ok(worktree) = validate_worktree_path(&path) {
-                return Some(worktree);
-            }
-        }
-        None
     }
+    for path in found {
+        match tokio::fs::try_exists(path.join(".git")).await {
+            Ok(true) => {}
+            // A directory that is no worktree is not one to run git in.
+            Ok(false) => continue,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::SnapshotFailed.as_str(),
+                    error = %error,
+                    directory = %path.display(),
+                    "a worktree of a repository cannot be looked at: another is tried for its merged snapshots"
+                );
+                continue;
+            }
+        }
+        if let Ok(worktree) = validate_worktree_path(&path) {
+            return Some(worktree);
+        }
+    }
+    None
 }
 
 /// The entries of `dir`, or none when it does not exist. A failure to read it is logged, and the entries read before it are
