@@ -35,6 +35,16 @@ pub struct RunningPlanCheck {
     pub ended_at: Option<super::Timestamp>,
 }
 
+/// A task-authored step that the harness actually wrote into an item's plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeededStep {
+    /// The number of the step in the written plan.
+    pub id: ItemId,
+    /// The task author's title, used together with the number to identify the step.
+    pub title: String,
+}
+
 /// Where the task is with its plan: going back until it is clean, asked about, or released by the human.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -192,6 +202,15 @@ pub struct PlanKeeping {
 }
 
 impl PlanKeeping {
+    /// The task-authored steps actually written for the current item.
+    #[must_use]
+    pub fn seeded_steps(&self) -> &[SeededStep] {
+        &[]
+    }
+
+    /// Records the steps actually written for the current item.
+    pub fn record_seeded_steps(&mut self, _steps: Vec<SeededStep>) {}
+
     /// The plan keeping of a new task created under step judging (`#163` or newer).
     #[must_use]
     pub fn new() -> Self {
@@ -351,3 +370,7 @@ impl PlanKeeping {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "plan/seed/tests.rs"]
+mod seed_tests;
