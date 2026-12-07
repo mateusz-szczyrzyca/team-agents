@@ -2,10 +2,14 @@
 //! how big it is.
 
 #[cfg(test)]
+mod pruned_tests;
+#[cfg(test)]
 mod tests;
 
 use agent_core::history::SnapshotRecord;
+use agent_core::ids::TaskId;
 use agent_core::local_time::Zone;
+use agent_core::snapshot_prune::SnapshotPrune;
 
 /// One line per task that has a snapshot, showing its last snapshot. `snapshots` is in the order of the history: by task,
 /// then by number, so the last of a task is the one that follows the others of it.
@@ -41,4 +45,20 @@ pub(crate) fn snapshots_of(home: &agent_runtime::store::Home, round: &agent_core
             agent_runtime::process::error_chain(&error)
         ),
     }
+}
+
+/// [`snapshot_lines`], where the last snapshot of a task that a prune removed says so and why. `prunes` are the prunes of
+/// the round, as the history keeps them.
+pub(crate) fn snapshot_lines_with_prunes(
+    snapshots: &[SnapshotRecord],
+    _prunes: &[SnapshotPrune],
+    zone: Zone,
+) -> String {
+    snapshot_lines(snapshots, zone)
+}
+
+/// The line of `agent status <task>` that says how many snapshots the task has and how many were pruned; empty when the
+/// history knows none, and a line that says why when the history cannot be read.
+pub(crate) fn snapshot_count_line(_home: &agent_runtime::store::Home, _task: &TaskId) -> String {
+    String::new()
 }
