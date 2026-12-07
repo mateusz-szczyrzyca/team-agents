@@ -3,15 +3,18 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
+use agent_core::config::RepoName;
 use agent_core::decide::investigator::Activity;
 use agent_core::history::{CheckpointCause, CheckpointJob, investigation_meant};
-use agent_core::ids::{AgentName, InvestigatorName, ItemId, TaskId, TeamId};
+use agent_core::ids::{AgentName, BranchName, InvestigatorName, ItemId, TaskId, TeamId};
 use agent_core::kinds::{Role, Tier};
 use agent_core::log::LogEvent;
-use agent_core::state::{InvestigationRecord, ItemPhase, Member, Participant, PullRequest, RunEnd, Team, Timestamp};
+use agent_core::state::{
+    CommitId, InvestigationRecord, ItemPhase, Member, Participant, PullRequest, RunEnd, Team, Timestamp,
+};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{InvTransition, Investigation, InvestigationKind, InvestigationStatus};
-use agent_runtime::git::Revision;
+use agent_runtime::git::{Git, Revision};
 
 use super::Owner;
 use super::job_checkpoint::JobFacts;
@@ -210,25 +213,9 @@ impl Owner {
             .worktree_git(&lead.repo, &lead.task, &lead.agent)
             .map_err(|source| OwnerError::InvestigationWorkspace(source.into()))?;
         let agent: AgentName = chosen.as_str().parse()?;
-        let revision = if let InvestigationKind::Conflict { item } = req.kind {
-            let branch = self
-                .parts
-                .state
-                .team(team_id)
-                .and_then(|team| conflict_pull_request(team, item))
-                .map(|pr| pr.branch.clone());
-            let Some(branch) = branch else {
-                let requester = self.locate(&req.from_task)?;
-                self.fail_investigation(req, "the item has no open pull request", Some(&requester))
-                    .await?;
-                return Ok(());
-            };
-            git.fetch(&branch).await.map_err(OwnerError::InvestigationGit)?;
-            Revision::RemoteBranch(branch)
-        } else {
-            Revision::Branch(req.branch.clone())
+        let Some(head) = self.investigation_head(&git, team_id, &lead.repo, req).await? else {
+            return Ok(());
         };
-        let head = git.rev_parse(&revision).await.map_err(OwnerError::InvestigationGit)?;
         let (_path, _branch) = self
             .make_worktree(&git, &lead, &agent, &task, &head)
             .await
@@ -304,6 +291,77 @@ impl Owner {
         }
         self.look_at(team_id);
         Ok(())
+    }
+}
+
+impl Owner {
+    /// The commit the investigator of `req` starts at, or `None` when the request was failed because none can be
+    /// resolved: a conflict's pull request is missing, or the branch to start at names no commit.
+    async fn investigation_head(
+        &mut self,
+        git: &Git,
+        team_id: &TeamId,
+        repo: &RepoName,
+        req: &Investigation,
+    ) -> Result<Option<CommitId>, OwnerError> {
+        let revision = if let InvestigationKind::Conflict { item } = req.kind {
+            let branch = self
+                .parts
+                .state
+                .team(team_id)
+                .and_then(|team| conflict_pull_request(team, item))
+                .map(|pr| pr.branch.clone());
+            let Some(branch) = branch else {
+                let requester = self.locate(&req.from_task)?;
+                self.fail_investigation(req, "the item has no open pull request", Some(&requester))
+                    .await?;
+                return Ok(None);
+            };
+            git.fetch(&branch).await.map_err(OwnerError::InvestigationGit)?;
+            Revision::RemoteBranch(branch)
+        } else {
+            match self.requester_branch(repo, req).await {
+                Ok(branch) => Revision::Branch(branch),
+                Err(reason) => return self.refuse_investigation(req, &reason).await.map(|()| None),
+            }
+        };
+        match git.rev_parse(&revision).await {
+            Ok(head) => Ok(Some(head)),
+            Err(source) => {
+                let reason = format!("`{revision}` names no commit: {source}");
+                self.refuse_investigation(req, &reason).await.map(|()| None)
+            }
+        }
+    }
+
+    /// The branch the requester's worktree has out. It follows a per-item rename, which the branch the bus registered
+    /// for the requester does not (#675); that registered branch is the answer when the requester is not in the state
+    /// or its worktree has a detached HEAD.
+    ///
+    /// # Errors
+    /// The reason to fail the investigation with, when the requester's worktree cannot be read.
+    async fn requester_branch(&self, repo: &RepoName, req: &Investigation) -> Result<BranchName, String> {
+        let Ok(requester) = self.locate(&req.from_task) else {
+            return Ok(req.branch.clone());
+        };
+        let agent: AgentName = requester
+            .agent
+            .parse()
+            .map_err(|source| format!("the requester's agent name cannot be read: {source}"))?;
+        let git = self
+            .worktree_git(repo, &req.from_task, &agent)
+            .map_err(|source| format!("the requester's worktree cannot be opened: {source}"))?;
+        match git.current_branch().await {
+            Ok(Some(branch)) => Ok(branch),
+            Ok(None) => Ok(req.branch.clone()),
+            Err(source) => Err(format!("the requester's branch cannot be read: {source}")),
+        }
+    }
+
+    /// Fails `req` for good with `reason`, told to its requester, instead of stopping the daemon over one request.
+    async fn refuse_investigation(&mut self, req: &Investigation, reason: &str) -> Result<(), OwnerError> {
+        let requester = self.locate(&req.from_task).ok();
+        self.fail_investigation(req, reason, requester.as_ref()).await
     }
 }
 

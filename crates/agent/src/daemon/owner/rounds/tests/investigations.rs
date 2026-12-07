@@ -1340,7 +1340,9 @@ async fn a_request_naming_a_branch_that_is_gone_starts_at_the_requesters_branch(
         )
         .await;
     rig.state_where("the member sleeps", |state| {
-        state.find_task(&tasks[1]).is_some_and(|found| found.member.status() == TaskStatus::Waiting)
+        state
+            .find_task(&tasks[1])
+            .is_some_and(|found| found.member.status() == TaskStatus::Waiting)
     })
     .await;
 
@@ -1397,7 +1399,9 @@ async fn a_request_whose_branch_cannot_be_resolved_fails_and_the_daemon_goes_on(
         )
         .await;
     rig.state_where("the member sleeps", |state| {
-        state.find_task(&tasks[1]).is_some_and(|found| found.member.status() == TaskStatus::Waiting)
+        state
+            .find_task(&tasks[1])
+            .is_some_and(|found| found.member.status() == TaskStatus::Waiting)
     })
     .await;
     super::rig::git(&rig.worktree(&tasks[1]), &["checkout", "--quiet", "--detach"]);
