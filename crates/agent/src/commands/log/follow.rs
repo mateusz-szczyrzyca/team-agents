@@ -14,7 +14,7 @@ use agent_core::cli::ActivityEvent;
 use agent_core::history::RunStart;
 use agent_core::ids::{AgentName, RoundId, RunId};
 use agent_core::local_time::Zone;
-use agent_core::log::render::event::Detail;
+use agent_core::log::render::event::{Detail, event_text};
 use agent_core::log::{LogEntry, LogEvent};
 use agent_core::story::{PromptView, StepView, usage_line};
 use agent_runtime::history::{LogFilter, LogWindow, Reader, RunRow};
@@ -263,9 +263,8 @@ fn searchable(event: &ActivityEvent) -> String {
         ActivityEvent::FileEdit { path } => path.clone(),
         ActivityEvent::BusCall { tool, arguments } => format!("{tool} {arguments}"),
         ActivityEvent::ToolCall { name, summary } => format!("{name} {summary}"),
-        ActivityEvent::Ended { label, result, .. } => {
-            format!("{label} {}", result.failure.as_deref().unwrap_or_default())
-        }
+        // The text the log prints for a result, so that the code and the word it shows are what `--grep` finds.
+        ActivityEvent::Ended { .. } => event_text(event, Detail::Full),
         ActivityEvent::Control { .. } => String::new(),
     }
 }

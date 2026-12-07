@@ -1119,6 +1119,7 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
             || args.json
             || args.prompts
             || args.no_steps
+            || args.full
         {
             return Err(LogError::RemindersAlone.into());
         }
