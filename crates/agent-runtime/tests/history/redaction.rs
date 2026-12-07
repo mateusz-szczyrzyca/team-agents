@@ -281,3 +281,55 @@ fn the_debug_escaped_form_of_an_account_secret_is_redacted() {
         ActivityEvent::Text(r#"field "[REDACTED]" and plain [REDACTED]"#.to_owned())
     );
 }
+
+#[test]
+fn the_label_and_the_failure_of_a_result_are_redacted_whole_also_when_a_secret_crosses_character_eighty() {
+    use agent_core::cli::{CallOutcome, CallResult};
+
+    let w = super::support::complete(4);
+    let secret = "sk-0123456789abcdefghij";
+    let label = format!("command: {}{secret}{}", "a".repeat(70), "b".repeat(3000));
+    let result = CallResult {
+        outcome: CallOutcome::Failed,
+        exit_code: Some(1),
+        duration: None,
+        failure: Some(format!("denied for {secret}")),
+    };
+    let secrets = Secrets::parse(&format!("github_token = '{secret}'"), 0o600).unwrap();
+    let store = Memory::default();
+    let stored = Arc::clone(&store.0);
+    let started = History::start_with_secrets(
+        store,
+        Setup {
+            capacity: DEFAULT_QUEUE,
+            reporter: Arc::new(Reports::default()),
+        },
+        secrets,
+    )
+    .unwrap();
+
+    started.history.record(Record::Step(Box::new(agent_core::history::Step {
+        run: w.runs[0].start.run.clone(),
+        number: 2.try_into().unwrap(),
+        at: w.team.at,
+        event: ActivityEvent::Ended {
+            call: 1.try_into().unwrap(),
+            label: label.clone(),
+            result,
+        },
+    })));
+    started.writer.close().unwrap();
+
+    let got = stored.lock().unwrap();
+    let Some(Record::Step(step)) = got.first() else {
+        panic!("{got:?}")
+    };
+    let ActivityEvent::Ended {
+        label: kept, result, ..
+    } = &step.event
+    else {
+        panic!("{:?}", step.event)
+    };
+    assert_eq!(*kept, label.replace(secret, "[REDACTED]"));
+    assert_eq!(result.failure.as_deref(), Some("denied for [REDACTED]"));
+}
