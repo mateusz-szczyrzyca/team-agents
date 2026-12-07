@@ -243,6 +243,14 @@ pub enum PruneRule<'a> {
     },
     /// Every numbered snapshot of the rounds in the set: they were merged.
     Rounds(&'a BTreeSet<RoundId>),
+    /// The snapshots of every task in the rounds of the set beyond the newest `keep` of each task: the retention that
+    /// the daemon applies at its start to rounds that are still open, whatever was pruned before.
+    Open {
+        /// The open rounds the retention is applied to.
+        rounds: &'a BTreeSet<RoundId>,
+        /// How many of the newest snapshots of each task stay.
+        keep: NonZeroU32,
+    },
 }
 
 /// What a prune removed of one task in one round.
@@ -293,7 +301,7 @@ pub async fn prune_numbered_snapshots(worktree: &AbsolutePath, rule: PruneRule<'
     let git = Git::new(worktree.clone(), identity);
     let scope = match rule {
         PruneRule::Task { round, .. } => Some(round),
-        PruneRule::Rounds(_) => None,
+        PruneRule::Rounds(_) | PruneRule::Open { .. } => None,
     };
     let listed = match git.numbered_snapshots(scope).await {
         Ok(listed) => listed,
@@ -346,6 +354,18 @@ fn doomed_by(rule: PruneRule<'_>, listed: Vec<ListedSnapshot>) -> Vec<ListedSnap
                     continue;
                 }
                 snapshots_to_remove(&held, Retention::Nothing, &[])
+            }
+            PruneRule::Open { rounds, keep } => {
+                if !rounds.contains(&round) {
+                    continue;
+                }
+                let tasks: BTreeSet<TaskId> = held.iter().map(|snapshot| snapshot.task.clone()).collect();
+                let mut beyond = Vec::new();
+                for task in tasks {
+                    let of_task: Vec<HeldSnapshot> = held.iter().filter(|snapshot| snapshot.task == task).cloned().collect();
+                    beyond.extend(snapshots_to_remove(&of_task, Retention::Newest(keep), &[]));
+                }
+                beyond
             }
         };
         doomed.extend(removed.into_iter().map(|snapshot| ListedSnapshot {

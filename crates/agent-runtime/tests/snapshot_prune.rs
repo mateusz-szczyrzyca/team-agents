@@ -364,4 +364,28 @@ mod snapshot_prune {
         );
         assert_eq!(report.removed, Vec::new());
     }
+    #[tokio::test]
+    async fn an_open_round_keeps_the_newest_of_each_task_and_no_other_round_is_touched() {
+        let (_tmp, repo) = repository();
+        take(&repo, ROUND, TASK, 4).await;
+        take(&repo, OTHER_ROUND, TASK, 4).await;
+        let open: BTreeSet<RoundId> = [round(ROUND)].into_iter().collect();
+
+        let report = prune_numbered_snapshots(
+            &abs(&repo),
+            PruneRule::Open {
+                rounds: &open,
+                keep: keep(2),
+            },
+        )
+        .await;
+
+        assert!(report.failure.is_none(), "{:?}", report.failure);
+        assert_eq!(report.removed, vec![pruned(ROUND, TASK, &[1, 2])]);
+        // Numbers count per task across rounds: the second round continues at five.
+        let mut expected = vec![reference(ROUND, TASK, "3"), reference(ROUND, TASK, "4")];
+        expected.extend((5..=8).map(|number| reference(OTHER_ROUND, TASK, &number.to_string())));
+        expected.sort();
+        assert_eq!(references(&repo), expected);
+    }
 }
