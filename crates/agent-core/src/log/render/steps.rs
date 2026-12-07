@@ -4,6 +4,7 @@
 mod tests;
 
 use super::event::{Detail, event_text};
+use crate::cli::ActivityEvent;
 use crate::history::{RunStart, Step};
 use crate::ids::AgentName;
 use crate::local_time::Zone;
@@ -14,8 +15,8 @@ const MAX_TEXT_CHARS: usize = 120;
 /// The mark that ends a text the line cut.
 const CUT_MARK: &str = "…";
 
-/// The line of `step` that `agent log` prints as text: the time, the step as `kind: what` in its first line, cut,
-/// and the name of its agent when more than one is followed. `run` names the step's agent and task when the history
+/// The line of `step` that `agent log` prints as text: the time, the step as `kind: what` on one line, cut only above
+/// a large limit, and the name of its agent when more than one is followed. `run` names the step's agent and task when the history
 /// knows its start.
 #[must_use]
 pub fn step_line(step: &Step, run: Option<&RunStart>, followed: &[AgentName]) -> String {
@@ -45,8 +46,26 @@ pub fn step_line_with(
         line.push_str(&value(name));
         line.push(' ');
     }
+    if detail == Detail::Full && is_call(&step.event) {
+        line.push_str(&format!("#{} ", step.number));
+    }
     line.push_str(&event_text(&step.event, detail));
     line
+}
+
+/// Whether `event` is a command or a tool call, the steps a result can end.
+fn is_call(event: &ActivityEvent) -> bool {
+    match event {
+        ActivityEvent::Command(_)
+        | ActivityEvent::FileEdit { .. }
+        | ActivityEvent::BusCall { .. }
+        | ActivityEvent::ToolCall { .. } => true,
+        ActivityEvent::Text(_)
+        | ActivityEvent::Ended { .. }
+        | ActivityEvent::Error(_)
+        | ActivityEvent::Info(_)
+        | ActivityEvent::Control { .. } => false,
+    }
 }
 
 /// `text` on one line, cut after [`MAX_TEXT_CHARS`] characters with [`CUT_MARK`] when it was longer or had more lines.
