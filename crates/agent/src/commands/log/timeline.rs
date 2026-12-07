@@ -5,6 +5,8 @@
 //! task, its team and its round; that line takes no place of the newest lines asked for.
 
 #[cfg(test)]
+mod results_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +15,7 @@ use agent_core::cli::RunUsage;
 use agent_core::history::RunStart;
 use agent_core::ids::{AgentName, RoundId, RunId, TeamId};
 use agent_core::local_time::Zone;
+use agent_core::log::render::event::Detail;
 use agent_core::log::render::{record_line_in, steps::step_line_in};
 use agent_core::log::{LogEntry, LogEvent};
 use agent_core::story::{PromptView, usage_line};
@@ -68,6 +71,8 @@ pub(crate) struct Timeline<'a> {
     zone: Zone,
     /// Whether the prompt of a run is printed whole after the line of its start.
     pub(crate) prompts: PromptView,
+    /// How much of a step its line shows: a command whole up to the limit, or with `--full` everything.
+    pub(crate) detail: Detail,
 }
 
 impl<'a> Timeline<'a> {
@@ -88,6 +93,7 @@ impl<'a> Timeline<'a> {
             usage: BTreeMap::new(),
             zone,
             prompts: PromptView::Preview,
+            detail: Detail::Brief,
         }
     }
 
