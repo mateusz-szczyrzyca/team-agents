@@ -42,7 +42,6 @@ pub struct ReleaseRound<'a> {
 
 /// The reserved release files among `texts` that a round changed: the fragment history, a workspace package version
 /// line of a manifest in `dirs`, or a workspace version in `Cargo.lock`.
-///
 #[must_use]
 pub fn reserved_release_issues(settings: &Release, dirs: &[RepoPath], texts: &[ReleaseText]) -> Vec<Issue> {
     texts
