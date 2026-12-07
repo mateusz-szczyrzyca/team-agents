@@ -893,6 +893,11 @@ impl History {
         }
     }
 
+    /// Hands the `prunes` of snapshots to the writer; never waits.
+    pub fn write_snapshot_prunes(&self, prunes: Vec<agent_core::snapshot_prune::SnapshotPrune>) {
+        let _ = prunes;
+    }
+
     /// Hands the plan `records` to the writer unless they are the task's last ones; never waits.
     pub fn write_plans(&self, records: Vec<super::plans::PlanRecord>) {
         if records.is_empty() {

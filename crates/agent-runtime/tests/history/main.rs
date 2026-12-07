@@ -140,3 +140,4 @@ mod split_refused_solo;
 
 mod merge_queue_event;
 mod snapshot_prunes;
+mod writer_snapshot_prunes;
