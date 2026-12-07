@@ -1728,7 +1728,7 @@ impl Owner {
     async fn begin(
         &mut self,
         task: &TaskId,
-        plan: Plan,
+        mut plan: Plan,
         rounds: Vec<RoundId>,
         (reason, woke): (RunWhy, Option<wakes::WakeNote>),
     ) -> Result<(), OwnerError> {
@@ -1736,7 +1736,7 @@ impl Owner {
         let now = Timestamp::now(&self.parts.clock)?;
         let mut events = Vec::new();
         self.rearm_outside_round_notice(task, &plan.run, &rounds).await?;
-        let seeded = self.seed_worker_plan(task, &rounds).await?;
+        let seeded = self.seed_worker_plan(task, &rounds, &mut plan).await?;
         self.parts
             .state
             .begin_run(
