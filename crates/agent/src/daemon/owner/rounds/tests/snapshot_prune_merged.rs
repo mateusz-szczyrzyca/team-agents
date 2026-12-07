@@ -254,6 +254,63 @@ async fn the_start_removes_the_snapshots_of_a_merged_round_when_every_worktree_i
 }
 
 #[tokio::test]
+async fn a_leftover_directory_without_a_git_is_not_taken_for_a_worktree_at_the_start() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    rig.item_where("1.1", "approved", |phase| matches!(phase, ItemPhase::Approved { .. }))
+        .await;
+    rig.stop().await.unwrap();
+    let task = tasks[0].clone();
+    let round = round_of(&rig, &team);
+    rig.github.merged_by_a_human(1);
+    rig.start().await;
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    rig.stop().await.unwrap();
+
+    // The worktrees of the repository are gone, and a directory that is no worktree is left in its place: the start must
+    // not run git in it, so it logs no failure about the repository.
+    let worktree = rig.worktree(&task);
+    if worktree.exists() {
+        let text = worktree.to_str().unwrap().to_owned();
+        git(&rig.repo, &["worktree", "remove", "--force", &text]);
+    }
+    let leftover = worktree.parent().unwrap().join("task-20261207-000000-lft0");
+    std::fs::create_dir_all(&leftover).unwrap();
+    git(
+        &rig.repo,
+        &["update-ref", &format!("refs/agents/snapshots/{round}/{task}/7"), "HEAD"],
+    );
+
+    rig.start().await;
+    wait_for_numbers(&rig, &round, &task, &[]).await;
+    rig.stop().await.unwrap();
+
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let failures: Vec<_> = logs
+        .iter()
+        .filter(|entry| entry.event() == LogEvent::SnapshotFailed)
+        .filter(|entry| entry.fields().get("repo").is_some_and(|repo| repo == "example"))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "the start logged snapshot failures for the repository: {}",
+        failures.len()
+    );
+}
+
+#[tokio::test]
 async fn the_start_applies_the_retention_to_an_open_round_that_takes_no_snapshot() {
     let mut rig = Rig::new(
         &[
