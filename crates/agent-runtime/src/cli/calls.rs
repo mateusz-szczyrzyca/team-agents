@@ -7,7 +7,10 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
+use std::hash::Hasher;
 
 use agent_core::cli::{ActivityEvent, CallEnd, CallOutcome, CallResult, EmittedCall, UnseenEnd};
 
@@ -30,15 +33,24 @@ pub(crate) enum Closed {
     NeverOpened,
 }
 
-/// The end of a call the stream never showed, as it was told: what identifies a completion the stream repeats.
+/// The end of a call the stream never showed, as it was told: what identifies a completion the stream repeats. The call
+/// and its result are kept as fingerprints, so that the memory of a run of very long commands stays small.
 #[derive(Debug)]
 struct ToldUnseen {
     /// The ID the CLI gave the call.
     id: String,
-    /// The call, as far as its end tells it.
-    call: ActivityEvent,
-    /// How it ended.
-    result: CallResult,
+    /// The [`fingerprint`] of the call, taken from all that the stream recorded of it.
+    call: u64,
+    /// The [`fingerprint`] of how it ended.
+    result: u64,
+}
+
+/// A number that two equal values share and two different values almost never do: the hash of the text `Debug` makes of
+/// `value`. The same process always gives the same number, which is all the memory of told ends needs.
+fn fingerprint(value: &(impl fmt::Debug + ?Sized)) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(format!("{value:?}").as_bytes());
+    hasher.finish()
 }
 
 /// The calls of one run, by the ID the CLI gives them.
@@ -128,22 +140,30 @@ impl Calls {
     }
 
     /// Whether the end of the call named `id`, whose start the stream never showed, was told before: the same ID, the
-    /// same call and the same result. A call that was not told before is remembered, up to [`MAX_CLOSED_CALLS`].
-    pub(crate) fn tell_unseen_once(&mut self, id: Option<&str>, call: &ActivityEvent, result: &CallResult) -> Closed {
+    /// same call and the same result. `call` is everything the stream recorded of the call, not only what its step
+    /// shows: two calls that differ in an argument the step leaves out are two calls. A call that was not told before
+    /// is remembered, up to [`MAX_CLOSED_CALLS`].
+    pub(crate) fn tell_unseen_once(
+        &mut self,
+        id: Option<&str>,
+        call: &(impl fmt::Debug + ?Sized),
+        result: &CallResult,
+    ) -> Closed {
         let Some(id) = id else {
             return Closed::NeverOpened;
         };
+        let (call, result) = (fingerprint(call), fingerprint(result));
         if self
             .told_unseen
             .iter()
-            .any(|told| told.id == id && told.call == *call && told.result == *result)
+            .any(|told| told.id == id && told.call == call && told.result == result)
         {
             return Closed::Repeated;
         }
         self.told_unseen.push_back(ToldUnseen {
             id: id.to_owned(),
-            call: call.clone(),
-            result: result.clone(),
+            call,
+            result,
         });
         while self.told_unseen.len() > MAX_CLOSED_CALLS {
             self.told_unseen.pop_front();

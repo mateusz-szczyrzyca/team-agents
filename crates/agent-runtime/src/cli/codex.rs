@@ -383,7 +383,12 @@ impl CodexParser {
                     Closed::Paired | Closed::Repeated => Vec::new(),
                     Closed::NeverOpened => {
                         let call = mcp_call(server, tool, &arguments);
-                        if self.calls.tell_unseen_once(id.as_deref(), &call, &result) == Closed::Repeated {
+                        // The step shows a summary of the arguments: the whole arguments tell two calls apart.
+                        if self
+                            .calls
+                            .tell_unseen_once(id.as_deref(), &(&call, &arguments), &result)
+                            == Closed::Repeated
+                        {
                             return Vec::new();
                         }
                         self.calls.end_here(0, result);
