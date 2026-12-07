@@ -84,13 +84,69 @@ pub enum ReturnDelivery {
 
 /// Prepares new hand-backs and recovers pending ones; save notices before the record.
 pub fn prepare_returns(
-    _record: &mut WorkerSteps,
-    _returns: &mut WorkerStepReturns,
-    _now: Timestamp,
-    _wait_minutes: u64,
-    _requests: &[TaskRequest],
+    record: &mut WorkerSteps,
+    returns: &mut WorkerStepReturns,
+    now: Timestamp,
+    wait_minutes: u64,
+    requests: &[TaskRequest],
 ) -> bool {
-    false
+    let mut changed = false;
+    for step in record.steps.keys() {
+        if let std::collections::btree_map::Entry::Vacant(entry) = returns.notices.entry(*step)
+            && let Some(notice) = return_notice(record, *step, now, wait_minutes, requests)
+        {
+            entry.insert(notice);
+            changed = true;
+        }
+    }
+    for (step, notice) in &returns.notices {
+        if notice.delivery == ReturnDelivery::Pending {
+            let returned = WorkerStep::HandedBack {
+                at: notice.at,
+                why: notice.why,
+            };
+            if record.steps.get(step) != Some(&returned) {
+                record.steps.insert(*step, returned);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Explains a hand-back while the waiting or request facts are still available.
+fn return_notice(
+    record: &WorkerSteps,
+    step: StepId,
+    now: Timestamp,
+    wait_minutes: u64,
+    requests: &[TaskRequest],
+) -> Option<ReturnNotice> {
+    let why = hand_back(record, step, now, wait_minutes, requests)?;
+    let reason = match why {
+        HandBack::NoWorker => {
+            let WorkerStep::Waiting { last_refusal, .. } = record.steps.get(&step)? else {
+                return None;
+            };
+            format!("no worker was free for {wait_minutes} minutes (last answer: {last_refusal})")
+        }
+        HandBack::TriesFailed => {
+            let request = requests
+                .iter()
+                .filter(|request| request.step == Some(step))
+                .max_by_key(|request| request.id)?;
+            format!(
+                "two workers' results were wrong — read the result messages of request H{}",
+                request.id.0
+            )
+        }
+    };
+    Some(ReturnNotice {
+        at: now,
+        why,
+        reason,
+        delivery: ReturnDelivery::Pending,
+    })
 }
 
 /// Refusals that cannot be retried until the holder edits its plan.
