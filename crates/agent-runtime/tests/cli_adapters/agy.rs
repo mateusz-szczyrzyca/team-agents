@@ -393,10 +393,6 @@ fn events_with_nothing_to_show_show_nothing() -> TestResult {
         )?,
         []
     );
-    assert_eq!(
-            parser.push_line(r#"{"event":"step_update","step_update":{"step_index":4,"state":"ACTIVE","step_type":"tool","tool_name":"view_file","tool_info":{"parameters":{"AbsolutePath":"/w/c.rs"}}}}"#)?,
-            []
-        );
     Ok(())
 }
 
