@@ -654,3 +654,44 @@ async fn waiting_refusal_does_not_adopt_a_later_explicit_delegation() {
     assert_eq!(messages(&daemon), notice);
     assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn owner_look_uses_the_configured_harness_binary_directory() {
+    use agent_runtime::process::Supervisor;
+    use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let (daemon, _dispatcher) = setup(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    let marker = daemon.home.root().join("configured-dispatcher-used");
+    std::fs::write(
+        daemon.home.root().join("agent"),
+        format!("#!/bin/sh\ncase \"$1\" in\n_delegation-check) printf 'configured\\n' > '{}'; printf 'ACCEPTED\\nThe marked step.\\n';;\n_dispatch-helpers) exit 0;;\nesac\n", marker.display()),
+    ).unwrap();
+    owner.parts.engine = RunEngine::new(EngineParts {
+        store: Arc::clone(&owner.parts.store),
+        texts: Arc::clone(&owner.parts.texts),
+        config: Arc::new(owner.parts.settings.config.clone()),
+        secrets: Arc::new(owner.parts.settings.secrets.clone()),
+        supervisor: Supervisor::new(crate::daemon::owner::MAX_RUNS),
+        clock: owner.parts.clock.clone(),
+        local_offset: time::UtcOffset::UTC,
+        timings: RunTimings {
+            poll: Duration::from_millis(20),
+            hang: Duration::from_secs(1),
+            stop_grace: Duration::from_secs(5),
+        },
+        agent_binary_dir: daemon.home.absolute_root().clone(),
+    });
+
+    owner.look_at_worker_steps(&team_id(0)).await.unwrap();
+
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "configured\n");
+    assert!(matches!(
+        record(&daemon).steps.get(&"1.1".parse().unwrap()),
+        Some(WorkerStep::Out { .. })
+    ));
+}
