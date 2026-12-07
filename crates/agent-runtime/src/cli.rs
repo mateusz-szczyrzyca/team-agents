@@ -847,7 +847,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_argument_summary_is_whole_to_twenty_thousand_characters_for_a_bus_call_and_another_tool_and_cut_above() {
+    fn a_long_argument_summary_is_whole_for_a_bus_call_and_another_tool_however_long() {
         let long = json!({ "title": "x".repeat(300) });
         let huge = json!({ "title": "x".repeat(30_000) });
 
@@ -869,10 +869,10 @@ mod tests {
         assert!(!arguments.ends_with('…'));
         assert_eq!(summary.chars().count(), 312);
         assert!(!summary.ends_with('…'));
-        assert_eq!(bus_cut.chars().count(), 20_001);
-        assert!(bus_cut.ends_with('…'));
-        assert_eq!(other_cut.chars().count(), 20_001);
-        assert!(other_cut.ends_with('…'));
+        assert_eq!(bus_cut.chars().count(), 30_012);
+        assert!(!bus_cut.ends_with('…'));
+        assert_eq!(other_cut.chars().count(), 30_012);
+        assert!(!other_cut.ends_with('…'));
     }
 
     #[test]
