@@ -526,3 +526,20 @@ fn automatic_recovery_keeps_tracking_old_records_without_a_claim_sidecar() {
         })
     );
 }
+
+#[test]
+fn automatic_recovery_does_not_adopt_explicit_requests_for_waiting_steps() {
+    let now = time("2026-12-06T14:00:00Z");
+    let requests = [request(1, "1.1", RequestStatus::Queued)];
+    let mut record = WorkerSteps::default();
+    record_waiting(&mut record, step("1.1"), "no_free_worker", now);
+    let before = record.clone();
+
+    assert!(!recover_claimed_assignments(
+        &mut record,
+        &BTreeSet::new(),
+        &requests,
+        now
+    ));
+    assert_eq!(record, before);
+}

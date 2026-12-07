@@ -547,3 +547,110 @@ async fn stopped_teams_do_not_receive_worker_steps() {
     assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
     assert!(!daemon.home.task_dir(&task(2)).join("worker-step-claims.json").exists());
 }
+
+#[tokio::test]
+async fn successful_assignment_retires_submission_claims_including_after_restart() {
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let path = daemon.home.task_dir(&task(2)).join("worker-step-claims.json");
+    assert_eq!(
+        serde_json::from_slice::<std::collections::BTreeSet<agent_core::ids::ItemId>>(&std::fs::read(&path).unwrap())
+            .unwrap(),
+        std::collections::BTreeSet::new()
+    );
+    // Recreate a stop after saving Out, before retiring the claim.
+    std::fs::write(&path, r#"["1.1"]"#).unwrap();
+    drop(owner);
+    drop(sinks);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    assert_eq!(
+        serde_json::from_slice::<std::collections::BTreeSet<agent_core::ids::ItemId>>(&std::fs::read(path).unwrap())
+            .unwrap(),
+        std::collections::BTreeSet::new()
+    );
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn permanent_refusal_retires_the_submission_claim() {
+    let (daemon, dispatcher) = setup(true, 2);
+    std::fs::write(
+        daemon.home.root().join("agent"),
+        "#!/bin/sh\nprintf 'REFUSED missing-files\\nInvalid files\\n'\n",
+    )
+    .unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    let path = daemon.home.task_dir(&task(2)).join("worker-step-claims.json");
+    assert_eq!(
+        serde_json::from_slice::<std::collections::BTreeSet<agent_core::ids::ItemId>>(&std::fs::read(path).unwrap())
+            .unwrap(),
+        std::collections::BTreeSet::new()
+    );
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn waiting_refusal_does_not_adopt_a_later_explicit_delegation() {
+    use agent_runtime::agentbus::{Delegation, StepRequest};
+
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    let busy = daemon.home.root().join("tasks/task-20261111-153101-busy");
+    std::fs::create_dir_all(&busy).unwrap();
+    let fence = busy.join("request-workspace-1.json");
+    std::fs::write(&fence, r#"{"worker":"glm-1","stage":"working"}"#).unwrap();
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let before = record(&daemon);
+    let claims = daemon.home.task_dir(&task(2)).join("worker-step-claims.json");
+    assert_eq!(
+        serde_json::from_slice::<std::collections::BTreeSet<agent_core::ids::ItemId>>(&std::fs::read(claims).unwrap())
+            .unwrap(),
+        std::collections::BTreeSet::new()
+    );
+    std::fs::remove_file(fence).unwrap();
+    let worktree = daemon.home.worktree_dir(&repo(), &task(2));
+    let request = Delegation {
+        team: team_id(0),
+        requester: "claude-2".parse().unwrap(),
+        task: task(2),
+        repo: repo(),
+        branch: "main".parse().unwrap(),
+        worktree: worktree.to_str().unwrap().parse().unwrap(),
+        dispatcher: dispatcher.clone(),
+        request: "Write the first file".to_owned(),
+        context: String::new(),
+        step: Some(StepRequest {
+            plan: worktree.join(".agent/plan.md").to_str().unwrap().parse().unwrap(),
+            step: "1.1".parse().unwrap(),
+            files: "first.txt".to_owned(),
+            check: "exists first.txt".to_owned(),
+            doing: "Write the first file".to_owned(),
+            goal: "Write files".to_owned(),
+            steps: "Write the first file".to_owned(),
+            returns: "Commit first.txt".to_owned(),
+        }),
+    };
+    owner
+        .parts
+        .bus
+        .delegate_with_workers(&request, owner.parts.settings.config.worker_agents())
+        .await
+        .unwrap();
+    let notice = messages(&daemon);
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    assert_eq!(record(&daemon), before);
+    assert_eq!(messages(&daemon), notice);
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+}
