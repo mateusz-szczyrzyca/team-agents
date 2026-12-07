@@ -9,8 +9,8 @@ use agent_core::state::{RunEnd, State, Timestamp};
 use agent_core::status::TaskStatus;
 
 /// A team that holds no investigator of these tests, as the team the request is asked for.
-fn asked_by() -> TeamId {
-    "team-20261111-153601-k3x9".parse().expect("a valid team id")
+fn asked_by() -> std::io::Result<TeamId> {
+    "team-20261111-153601-k3x9".parse().map_err(std::io::Error::other)
 }
 
 fn at(minute: u8) -> std::io::Result<Timestamp> {
@@ -53,7 +53,7 @@ fn an_investigator_whose_quota_resets_in_the_future_is_not_free() -> std::io::Re
         resets_at: Some(at(45)?),
     })?;
     assert_eq!(
-        free_for_request(&state, &config()?, at(44)?, &asked_by()),
+        free_for_request(&state, &config()?, at(44)?, &asked_by()?),
         BTreeSet::new()
     );
     Ok(())
@@ -65,7 +65,7 @@ fn an_investigator_is_free_again_after_its_quota_reset() -> std::io::Result<()> 
         resets_at: Some(at(45)?),
     })?;
     assert_eq!(
-        free_for_request(&state, &config()?, at(45)?, &asked_by()),
+        free_for_request(&state, &config()?, at(45)?, &asked_by()?),
         ["inv-codex".parse().unwrap()].into()
     );
     Ok(())
@@ -76,11 +76,11 @@ fn unknown_quota_reset_and_rate_limit_use_the_configured_pause() -> std::io::Res
     for end in [RunEnd::QuotaExhausted { resets_at: None }, RunEnd::RateLimited] {
         let state = after(end)?;
         assert_eq!(
-            free_for_request(&state, &config()?, at(41)?, &asked_by()),
+            free_for_request(&state, &config()?, at(41)?, &asked_by()?),
             BTreeSet::new()
         );
         assert_eq!(
-            free_for_request(&state, &config()?, at(42)?, &asked_by()),
+            free_for_request(&state, &config()?, at(42)?, &asked_by()?),
             ["inv-codex".parse().unwrap()].into()
         );
     }
