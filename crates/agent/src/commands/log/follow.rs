@@ -14,6 +14,7 @@ use agent_core::cli::ActivityEvent;
 use agent_core::history::RunStart;
 use agent_core::ids::{AgentName, RoundId, RunId};
 use agent_core::local_time::Zone;
+use agent_core::log::render::event::Detail;
 use agent_core::log::{LogEntry, LogEvent};
 use agent_core::story::{PromptView, StepView, usage_line};
 use agent_runtime::history::{LogFilter, LogWindow, Reader, RunRow};
@@ -238,6 +239,11 @@ impl Feed {
                 .insert(id.clone(), start.clone());
         }
         timeline.prompts = self.prompts;
+        timeline.detail = if self.steps == StepView::Whole {
+            Detail::Full
+        } else {
+            Detail::Brief
+        };
         timeline
             .teams
             .extend(teams.into_iter().map(|(team, runs)| Team::new(team, runs)));

@@ -159,7 +159,7 @@ const BOARD_DONE_CHECK_ABOUT: &str =
     "Asked by agentbus board_done: says whether a gate passed at the last commit of the task's worktree";
 
 /// What `agent log` is for, as the help says.
-const LOG_ABOUT: &str = "Reads history directly, with no daemon needed. With --reminders [--days N]: a table of the reminders of the last N days (7 by default), agent by agent. With only --round or --team and optional --prompts, --no-steps, --json: tells the story. With no scope, both scopes, --show log, or any row filter: prints daemon log rows. Row filters are --task, --run, --agent, --level, --event, --since, --until, --grep, -n and -f. With --calls: prints the outside calls of the daemon (git, agentbus, GitHub), taking --task, --run, --since, --until, -n, -f, --utc and --json.";
+const LOG_ABOUT: &str = "Reads history directly, with no daemon needed. With --reminders [--days N]: a table of the reminders of the last N days (7 by default), agent by agent. With only --round or --team and optional --prompts, --no-steps, --full, --json: tells the story. With no scope, both scopes, --show log, or any row filter: prints daemon log rows. Row filters are --task, --run, --agent, --level, --event, --since, --until, --grep, -n and -f. With --calls: prints the outside calls of the daemon (git, agentbus, GitHub), taking --task, --run, --since, --until, -n, -f, --utc and --json.";
 
 /// The name of the command that diagnoses a team, round or task into a directory.
 const DEBUG: &str = "debug";
@@ -382,6 +382,10 @@ struct LogArgs {
     /// Leave the steps of the runs out of the text, also out of the rows of a scope.
     #[arg(long)]
     no_steps: bool,
+    /// Print the steps and their results with no cut at all, the messages of the agent whole too; without it a message
+    /// is its first line and a command is cut only above 2000 characters, with the number left out.
+    #[arg(long, conflicts_with = "no_steps")]
+    full: bool,
     /// Print the records as JSON lines, each exactly once, whole: `--prompts` and `--no-steps` do not change them.
     #[arg(long)]
     json: bool,
@@ -402,7 +406,7 @@ struct LogArgs {
     #[arg(
         long,
         conflicts_with_all = [
-            "round", "team", "show", "grep", "level", "event", "reminders", "agent", "stats", "prompts", "no_steps"
+            "round", "team", "show", "grep", "level", "event", "reminders", "agent", "stats", "prompts", "no_steps", "full"
         ]
     )]
     calls: bool,
@@ -1148,6 +1152,8 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
             },
             steps: if args.no_steps {
                 StepView::LeftOut
+            } else if args.full {
+                StepView::Whole
             } else {
                 StepView::Listed
             },
