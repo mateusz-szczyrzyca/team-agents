@@ -1,6 +1,7 @@
 //! Which snapshots of a round the daemon removes: the older ones of a task beyond the newest `[snapshot] keep`, or all
 //! of them when the round was merged. The decision is pure; the references it names are removed by the runtime.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use crate::ids::TaskId;
@@ -31,6 +32,26 @@ pub enum Retention {
 /// under [`Retention::Nothing`] the round is over and nothing is in use.
 #[must_use]
 pub fn snapshots_to_remove(held: &[HeldSnapshot], retention: Retention, in_use: &[HeldSnapshot]) -> Vec<HeldSnapshot> {
-    let _ = (held, retention, in_use);
-    Vec::new()
+    let mut by_task: BTreeMap<&TaskId, BTreeSet<u32>> = BTreeMap::new();
+    for snapshot in held {
+        by_task.entry(&snapshot.task).or_default().insert(snapshot.number);
+    }
+    let mut removed = Vec::new();
+    for (task, numbers) in by_task {
+        let beyond = match retention {
+            Retention::Nothing => numbers.len(),
+            // A bound that does not fit `usize` is more than any task holds: nothing goes.
+            Retention::Newest(keep) => usize::try_from(keep.get()).map_or(0, |keep| numbers.len().saturating_sub(keep)),
+        };
+        for number in numbers.into_iter().take(beyond) {
+            let snapshot = HeldSnapshot {
+                task: task.clone(),
+                number,
+            };
+            if retention == Retention::Nothing || !in_use.contains(&snapshot) {
+                removed.push(snapshot);
+            }
+        }
+    }
+    removed
 }
