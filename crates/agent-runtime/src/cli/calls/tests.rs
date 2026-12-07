@@ -102,7 +102,7 @@ fn a_call_that_ended_is_told_apart_from_one_never_shown_when_its_end_comes_again
         (first, again, never, without_id),
         (
             Closed::Paired,
-            Closed::AlreadyClosed,
+            Closed::Repeated,
             Closed::NeverOpened,
             Closed::NeverOpened
         )
