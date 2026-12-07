@@ -111,11 +111,20 @@ pub fn recover_assignments(record: &mut WorkerSteps, requests: &[TaskRequest], n
 /// Recovers only requests claimed by the harness or already tracked in its record.
 pub fn recover_claimed_assignments(
     record: &mut WorkerSteps,
-    _claims: &BTreeSet<StepId>,
+    claims: &BTreeSet<StepId>,
     requests: &[TaskRequest],
     now: Timestamp,
 ) -> bool {
-    recover_assignments(record, requests, now)
+    let claimed: Vec<_> = requests
+        .iter()
+        .filter(|request| {
+            request
+                .step
+                .is_some_and(|step| claims.contains(&step) || record.steps.contains_key(&step))
+        })
+        .copied()
+        .collect();
+    recover_assignments(record, &claimed, now)
 }
 
 /// Records a transient refusal, preserving the first waiting time; returns whether the cause changed.

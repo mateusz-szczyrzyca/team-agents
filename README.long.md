@@ -2632,8 +2632,10 @@ Other bus refusals prevent another attempt until the plan text changes. A reques
 recorded as out, leaving its disposition to the holder.
 
 The task's `worker-steps.json` records waiting and accepted assignments; `worker-step-refusals.json` retains the
-plan text and permanent refusals. `worker-step-notices.json` records which accepted requests have been announced
-to the holder. These files are bounded UTF-8 JSON, replaced atomically. Missing files mean empty records, so
+plan text and permanent refusals. Before submitting a request, `worker-step-claims.json` records its step so
+recovery can distinguish automatic submissions from explicit holder delegation. `worker-step-notices.json`
+records which accepted requests have been announced to the holder. These files are bounded UTF-8 JSON,
+replaced atomically. Missing files mean empty records, so
 existing tasks need no migration. Recovery looks up accepted requests by plan step and delivers pending holder
 notices before submitting another one, including after a restart between submission and saving the record.
 

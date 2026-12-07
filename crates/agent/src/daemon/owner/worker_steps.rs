@@ -128,10 +128,12 @@ impl Owner {
         let directory = self.parts.store.home().task_dir(&holder.task);
         let record_path = directory.join("worker-steps.json");
         let mut record: WorkerSteps = load(&record_path, |text| serde_json::from_str(text)).await?;
+        let claims_path = directory.join("worker-step-claims.json");
+        let mut claims: BTreeSet<worker_steps::StepId> = load(&claims_path, |text| serde_json::from_str(text)).await?;
         let requests = self.parts.bus.helper_dump(&holder.task).await?;
         let facts: Vec<_> = requests.iter().map(request_fact).collect();
         let now = Timestamp::now(&self.parts.clock)?;
-        if worker_steps::recover_assignments(&mut record, &facts, now) {
+        if worker_steps::recover_claimed_assignments(&mut record, &claims, &facts, now) {
             save(&record_path, serde_json::to_value(&record)).await?;
         }
         self.notify_worker_assignments(holder, &plan, &record).await?;
@@ -151,6 +153,9 @@ impl Owner {
         let Some(request) = self.worker_step_request(holder, dispatcher, &plan, step).await? else {
             return Ok(());
         };
+        // A crash after bus acceptance must recover this submission without adopting explicit holder requests.
+        claims.insert(id);
+        save(&claims_path, serde_json::to_value(&claims)).await?;
         match self
             .parts
             .bus
