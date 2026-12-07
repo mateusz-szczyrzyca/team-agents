@@ -1,4 +1,4 @@
-PRAGMA user_version = 59;
+PRAGMA user_version = 60;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -389,7 +389,8 @@ CREATE TABLE daemon_logs (
         'task_handed_over', 'task_waits_for_agent', 'worker_request_damaged', 'run_no_tool_retry',
         'commit_reminded', 'commit_followed', 'context_reminded', 'commit_cut', 'worker_request_returned', 'worker_request_requeued', 'worker_wait_returned', 'worker_request_ended', 'task_agent_changed', 'task_wait_for_free_agent', 'worktree_switched', 'worktree_switch_refused', 'publish_off_branch', 'checkpoint_failed', 'investigation_started', 'investigation_answered', 'investigation_requeued', 'investigation_failed', 'merge_conflict_investigated', 'investigation_kind_unknown', 'findings_shown', 'findings_unavailable', 'investigation_undelivered', 'shift_no_free_agent', 'publish_skipped', 'members_traded', 'itemless_work_unpublished', 'plan_unreadable_told', 'split_refused_solo', 'gate_plan_unreadable', 'share_given', 'share_reminded', 'share_returned', 'share_dropped', 'run_outside_round',
         'commit_guard_off', 'commit_guard_bypassed', 'questions_self_answered', 'excluded_not_on_bus', 'plan_check_lock_busy', 'publish_foreign_commits', 'commit_refused_foreign_merge', 'commit_refused_worker_step', 'merge_queue_next',
-        'merge_base_updated', 'merge_base_gate_failed', 'release_commit_made', 'release_conflict_resolved', 'worker_step_given', 'worker_step_waiting', 'worker_step_handed_back'
+        'merge_base_updated', 'merge_base_gate_failed', 'release_commit_made', 'release_conflict_resolved', 'worker_step_given', 'worker_step_waiting', 'worker_step_handed_back',
+        'coordinator_work_unpublished'
     )),
     team TEXT,
     task TEXT,
@@ -412,7 +413,8 @@ CREATE TABLE daemon_logs (
             'history_record_incomplete', 'github_step_waiting', 'snapshot_failed', 'snapshot_large', 'delivery_closed',
             'worker_request_damaged', 'worktree_switch_refused', 'publish_off_branch', 'checkpoint_failed', 'investigation_kind_unknown', 'findings_unavailable', 'investigation_undelivered', 'itemless_work_unpublished', 'plan_unreadable_told', 'split_refused_solo', 'gate_plan_unreadable', 'share_returned',
             'commit_guard_off', 'commit_guard_bypassed', 'questions_self_answered', 'excluded_not_on_bus', 'publish_foreign_commits', 'commit_refused_foreign_merge', 'commit_refused_worker_step',
-            'merge_base_gate_failed'
+            'merge_base_gate_failed',
+            'coordinator_work_unpublished'
         ))
         OR (level = 'info' AND event IN (
             'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed', 'run_started', 'run_ended',

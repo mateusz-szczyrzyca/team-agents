@@ -1971,7 +1971,10 @@ of a feature waits for its predecessor to be done, also under `--no-merge`: appr
 
 In the per-item mode the coordinator integrates nothing: it plans, splits, answers questions, delegates and may read a
 member's branch, but never merges, cherry-picks or copies it, and a `DELIVERED: #N` claim is refused (the refusal says
-"this team publishes each item from its own branch; nothing is delivered through another pull request"). A member
+"this team publishes each item from its own branch; nothing is delivered through another pull request"). A coordinator
+that holds no item skips plan step checks at run end — it has no item to judge the steps against — and when its branch has
+commits ahead of the base, the daemon tells it on the bus and logs `coordinator_work_unpublished` (level `warn`, fields
+`team`, `task`, `ahead`, once per tip). Without commits ahead, nothing is sent. A member
 works only on its item's branch, merges only `origin/<base>` into it, runs `agent gate` on it and ends with
 `STATUS: DONE`; the harness publishes the item, and the fix of its pull request comes back to it. Before pushing a
 per-item branch, the harness checks it against `origin/<base>` and every other active item branch on the same
