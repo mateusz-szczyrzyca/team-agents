@@ -44,12 +44,7 @@ fn the_fixture_is_at_the_version_before_the_results_migration() {
 #[test]
 fn a_history_of_schema_61_is_migrated_keeps_its_steps_and_takes_a_result() {
     let (_dir, path, run) = version_61();
-    let before = Reader::open(&path);
-    assert!(
-        matches!(before, Ok(_)),
-        "the reader tells a history of schema 61 as it is"
-    );
-    let told = before.unwrap().steps(&run).unwrap();
+    let told = Reader::open(&path).unwrap().steps(&run).unwrap();
 
     drop(HistoryDb::open(&path, roomy()).unwrap());
 
