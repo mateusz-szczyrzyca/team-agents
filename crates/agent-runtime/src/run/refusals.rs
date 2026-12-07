@@ -133,7 +133,7 @@ pub(super) async fn record_refused_worker_steps(home: &Home, task: &TaskId, run:
         match serde_json::from_str::<WorkerStepRefusal>(line) {
             Ok(refusal) => tracing::warn!(
                 event = LogEvent::CommitRefusedWorkerStep.as_str(), task = %task, run = %run,
-                step = %refusal.step, request = refusal.request.0, path = %refusal.path,
+                step = %refusal.step, request = %format!("H{}", refusal.request.0), path = %refusal.path,
                 "a commit changing a file of an outstanding worker step was refused"
             ),
             Err(source) => tracing::warn!(event = LogEvent::GitCallFailed.as_str(), task = %task,

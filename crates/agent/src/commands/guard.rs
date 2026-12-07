@@ -561,7 +561,7 @@ async fn worker_refusal_text(home: &Home, refusal: &WorkerStepRefusal) -> Result
         .ok_or(Unjudged::WorkerTextMissing { path })?;
     let values = Variables::new()
         .with("step", refusal.step.to_string())
-        .and_then(|values| values.with("request", refusal.request.0.to_string()))
+        .and_then(|values| values.with("request", format!("H{}", refusal.request.0)))
         .and_then(|values| values.with("path", refusal.path.as_str()))
         .map_err(RefusalTextError::Variable)?;
     Ok(spec.render(&file.text, &values)?)
