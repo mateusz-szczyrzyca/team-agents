@@ -1291,3 +1291,128 @@ fn answer_to_the_task(messages: &str) -> Option<serde_json::Value> {
                     .is_some_and(|text| text.contains("Here is the answer for the new holder"))
         })
 }
+
+/// Puts on the bus a request of `task` (agent `claude-1`) that names `branch` as the requester's branch.
+fn request_naming_branch(rig: &Rig, task: &agent_core::ids::TaskId, branch: &str) {
+    let output = Command::new(super::super::fixture::agentbus_binary())
+        .args(["inv-add", "--dir"])
+        .arg(rig.home.root().join("bus"))
+        .args([
+            "--from-agent",
+            "claude-1",
+            "--from-task",
+            task.as_str(),
+            "--repo",
+            "example",
+            "--branch",
+            branch,
+            "--tasks-dir",
+        ])
+        .arg(rig.home.tasks_dir())
+        .args(["--question", "Where is the bug?", "--kind", ""])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+// Rule: the investigator starts at the branch the requester has out, not at a branch name the bus kept from before a
+// per-item rename; a name that no longer exists does not stop the daemon (live 07.12: the daemon crash-looped).
+#[tokio::test]
+async fn a_request_naming_a_branch_that_is_gone_starts_at_the_requesters_branch() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-lead", "sleep"),
+            normal("claude-1", "sleep"),
+            investigator("inv-r1", "hold"),
+            investigator("inv-r2", "hold"),
+        ],
+        1,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(
+            &["claude-lead", "claude-1"],
+            ONE,
+            MergeMode::NoMerge,
+            Some("claude-lead"),
+        )
+        .await;
+    rig.state_where("the member sleeps", |state| {
+        state
+            .find_task(&tasks[1])
+            .is_some_and(|found| found.member.status() == TaskStatus::Waiting)
+    })
+    .await;
+
+    request_naming_branch(&rig, &tasks[1], "agents/claude-1/renamed-away");
+
+    let inv_task = rig
+        .state_where("investigator task is running", |state| {
+            state.team(&team).is_some_and(|team_st| {
+                team_st
+                    .reviewers()
+                    .iter()
+                    .any(|m| m.role() == Some(Role::Investigator) && m.status() == TaskStatus::Running)
+            })
+        })
+        .await
+        .team(&team)
+        .unwrap()
+        .reviewers()
+        .iter()
+        .find(|m| m.role() == Some(Role::Investigator))
+        .unwrap()
+        .task()
+        .clone();
+    let requester_tip = super::rig::git(&rig.worktree(&tasks[1]), &["rev-parse", "HEAD"]);
+    let inv_tip = super::rig::git(&rig.worktree(&inv_task), &["rev-parse", "HEAD"]);
+    assert_eq!(inv_tip, requester_tip);
+
+    std::fs::write(rig.worktree(&inv_task).join(".fake-continue"), "").unwrap();
+    rig.stop().await.unwrap();
+}
+
+// Rule: when neither the requester's worktree nor the bus names a branch with a commit, that one investigation fails
+// with a reason and the daemon goes on.
+#[tokio::test]
+async fn a_request_whose_branch_cannot_be_resolved_fails_and_the_daemon_goes_on() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-lead", "sleep"),
+            normal("claude-1", "sleep"),
+            investigator("inv-r1", "inv-done:Resolved"),
+            investigator("inv-r2", "inv-done:Resolved"),
+        ],
+        1,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(
+            &["claude-lead", "claude-1"],
+            ONE,
+            MergeMode::NoMerge,
+            Some("claude-lead"),
+        )
+        .await;
+    rig.state_where("the member sleeps", |state| {
+        state
+            .find_task(&tasks[1])
+            .is_some_and(|found| found.member.status() == TaskStatus::Waiting)
+    })
+    .await;
+    super::rig::git(&rig.worktree(&tasks[1]), &["checkout", "--quiet", "--detach"]);
+
+    request_naming_branch(&rig, &tasks[1], "agents/claude-1/renamed-away");
+
+    rig.wait_for("the investigation failed", || {
+        bus_state(&rig)["investigations"]["1"]["status"] == "failed"
+    })
+    .await;
+    assert_eq!(rig.state().team(&team).unwrap().reviewers().len(), 0);
+    // A daemon whose owner failed ends with that error; one that went on stops cleanly.
+    rig.stop().await.unwrap();
+}
