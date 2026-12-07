@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use crate::cli::{ActivityEvent, CallOutcome, CallResult};
@@ -21,6 +22,9 @@ pub enum Detail {
 
 /// The longest a step's text is before it is cut, in characters.
 pub const LINE_LIMIT: usize = 2000;
+
+/// How many characters of the call a result names the brief text shows.
+const LABEL_LIMIT: usize = 80;
 
 /// How many characters of a message the brief text keeps: its first line, cut here.
 const MESSAGE_LIMIT: usize = 120;
@@ -41,7 +45,7 @@ pub fn event_text(event: &ActivityEvent, detail: Detail) -> String {
         ActivityEvent::Error(text) => ("error: ", one_line(text, detail)),
         ActivityEvent::Info(text) => ("info: ", one_line(text, detail)),
         ActivityEvent::Control { action, by } => ("control: ", format!("{action} {}", client(by, detail))),
-        ActivityEvent::Ended { label, result, .. } => ("result: ", result_text(label, result, detail)),
+        ActivityEvent::Ended { call, label, result } => ("result: ", result_text(*call, label, result, detail)),
     };
     format!("{kind}{text}")
 }
@@ -80,8 +84,10 @@ fn client(client: &Client, detail: Detail) -> String {
     }
 }
 
-/// How a call ended: `exit 0`, `ok` or `failed, exit 101: first line of the error`, how long it took, and the call.
-fn result_text(label: &str, result: &CallResult, detail: Detail) -> String {
+/// How a call ended: `exit 0`, `ok` or `failed, exit 101: first line of the error`, how long it took, and the call: the
+/// number of its step and what it was. The label is whole in the history; here it is cut after [`LABEL_LIMIT`]
+/// characters unless the detail is [`Detail::Full`].
+fn result_text(call: NonZeroU32, label: &str, result: &CallResult, detail: Detail) -> String {
     let status = match (result.outcome, result.exit_code) {
         (CallOutcome::Ok, Some(code)) => format!("exit {code}"),
         (CallOutcome::Ok, None) => "ok".to_owned(),
@@ -98,10 +104,22 @@ fn result_text(label: &str, result: &CallResult, detail: Detail) -> String {
         text.push_str(&one_line(failure, detail));
     }
     if !label.is_empty() {
-        text.push_str(" — ");
-        text.push_str(&one_line(label, detail));
+        text.push_str(&format!(" — #{call} "));
+        text.push_str(&call_label(label, detail));
     }
     text
+}
+
+/// The label of a call on one line: whole with [`Detail::Full`], else cut after [`LABEL_LIMIT`] characters with the
+/// number left out.
+fn call_label(label: &str, detail: Detail) -> String {
+    let escaped = label.replace('\r', "\\r").replace('\n', "\\n");
+    let total = escaped.chars().count();
+    if detail == Detail::Full || total <= LABEL_LIMIT {
+        return one_line(&escaped, detail);
+    }
+    let shown: String = escaped.chars().take(LABEL_LIMIT).collect();
+    format!("{shown}… ({} characters left out)", total.saturating_sub(LABEL_LIMIT))
 }
 
 /// A duration as `250ms` below a second and as seconds with one decimal from there.

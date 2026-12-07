@@ -13,9 +13,6 @@ use agent_core::cli::{ActivityEvent, CallEnd};
 /// bounded. A result that comes for a forgotten call is not told.
 const MAX_CALLS: usize = 1024;
 
-/// How many characters of a call its label keeps.
-const LABEL_CHARS: usize = 80;
-
 /// The calls of one run the runtime has recorded, by their position among the steps the parser returned.
 #[derive(Debug, Default)]
 pub(crate) struct CallSteps {
@@ -50,8 +47,8 @@ impl CallSteps {
     }
 }
 
-/// What a result says of its call: the kind and the first [`LABEL_CHARS`] characters of the step on one line, or none for
-/// a step that is not a call. The step itself is whole; the label only tells which call a result belongs to.
+/// What a result says of its call: the kind and the whole step on one line, or none for a step that is not a call. The
+/// label is kept whole so that the history can mask a value anywhere in it and the log cuts it only when it shows it.
 fn call_label(event: &ActivityEvent) -> Option<String> {
     let (kind, text) = match event {
         ActivityEvent::Command(text) => ("command: ", text.clone()),
@@ -64,10 +61,5 @@ fn call_label(event: &ActivityEvent) -> Option<String> {
         | ActivityEvent::Info(_)
         | ActivityEvent::Control { .. } => return None,
     };
-    let text = text.replace('\r', "\\r").replace('\n', "\\n");
-    let mut label: String = text.chars().take(LABEL_CHARS).collect();
-    if label.chars().count() < text.chars().count() {
-        label.push('…');
-    }
-    Some(format!("{kind}{label}"))
+    Some(format!("{kind}{text}"))
 }
