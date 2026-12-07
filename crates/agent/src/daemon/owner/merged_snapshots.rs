@@ -3,18 +3,28 @@
 //! they may be the only copy of uncommitted work.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, RepoName};
 use agent_core::ids::{RoundId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::snapshot_prune::PruneReason;
 use agent_core::state::{Completion, ItemPhase, RoundEnd, Timestamp};
-use agent_runtime::history::log_decision;
 use agent_runtime::snapshot::PruneRule;
 
 use super::Owner;
 use super::snapshots::validate_worktree_path;
+
+/// Which rounds a prune of numbered snapshots is for.
+#[derive(Debug, Clone, Copy)]
+enum RoundsOf {
+    /// Merged rounds: every numbered snapshot of them goes, for the reason given.
+    Merged(PruneReason),
+    /// Open rounds: the newest `keep` of each task stay, whatever was pruned before.
+    Open(NonZeroU32),
+}
 
 impl Owner {
     /// Removes the snapshots of the rounds closed as merged since the last call. A failure is a side effect: it is logged
@@ -24,7 +34,38 @@ impl Owner {
             return;
         }
         let merged = std::mem::take(&mut self.merged_unpruned);
-        self.prune_rounds(merged, PruneReason::RoundMerged).await;
+        self.prune_rounds(merged, RoundsOf::Merged(PruneReason::RoundMerged))
+            .await;
+    }
+
+    /// Applies the retention to the open rounds of the state: at the start of the daemon, so that a removal that failed
+    /// before, and a task that takes no snapshot now, are tried again. The newest `[snapshot] keep` of each task stay.
+    pub(super) async fn prune_open_rounds(&self) {
+        let open: Vec<(TeamId, RoundId)> = self
+            .parts
+            .state
+            .teams()
+            .iter()
+            .flat_map(|team| {
+                team.rounds()
+                    .iter()
+                    .filter(|round| round.is_open())
+                    .map(|round| (team.id().clone(), round.id().clone()))
+            })
+            .collect();
+        if open.is_empty() {
+            return;
+        }
+        let keep = self.parts.settings.config.snapshot().keep_newest();
+        self.prune_rounds(open, RoundsOf::Open(keep)).await;
+    }
+
+    /// The start's pruning: the rounds merged before this version, and the retention of the open rounds, which retries a
+    /// removal that failed before.
+    pub(super) async fn prune_at_start(&mut self) {
+        self.remember_checkouts().await;
+        self.prune_rounds_merged_earlier().await;
+        self.prune_open_rounds().await;
     }
 
     /// Removes the snapshots of every round of the state that was merged: the start's catch-up for rounds that were merged
@@ -59,12 +100,13 @@ impl Owner {
                 ended_merged.chain(item_merged).map(|round| (team.id().clone(), round))
             })
             .collect();
-        self.prune_rounds(merged, PruneReason::MergedEarlier).await;
+        self.prune_rounds(merged, RoundsOf::Merged(PruneReason::MergedEarlier))
+            .await;
     }
 
-    /// Removes the numbered snapshots of `rounds`, each with the team it belongs to, from the repository of its team: one
-    /// look at the references of a repository serves all of its rounds.
-    async fn prune_rounds(&self, rounds: Vec<(TeamId, RoundId)>, reason: PruneReason) {
+    /// Removes the numbered snapshots `scope` names of `rounds`, each with the team it belongs to, from the repository of
+    /// its team: one look at the references of a repository serves all of its rounds.
+    async fn prune_rounds(&self, rounds: Vec<(TeamId, RoundId)>, scope: RoundsOf) {
         let now = match Timestamp::now(&self.parts.clock) {
             Ok(now) => now,
             Err(error) => {
@@ -86,15 +128,22 @@ impl Owner {
             teams.insert(round, team);
         }
         for (repo, (set, teams)) in by_repo {
-            let Some(worktree) = self.worktree_of_repo(&repo).await else {
-                log_decision(
-                    "snapshot_prune",
-                    &format!("repo={repo}"),
-                    "kept: no worktree of the repository is left to run git in",
+            let Some(worktree) = self.checkout_of_repo(&repo).await else {
+                tracing::warn!(
+                    event = LogEvent::SnapshotFailed.as_str(),
+                    repo = %repo,
+                    "the snapshots of the rounds of the repository are kept: no worktree or recorded checkout of it is left"
                 );
                 continue;
             };
-            let removed = self.prune(&worktree, PruneRule::Rounds(&set), reason, now).await;
+            let (rule, reason) = match scope {
+                RoundsOf::Merged(reason) => (PruneRule::Rounds(&set), reason),
+                RoundsOf::Open(keep) => (PruneRule::Open { rounds: &set, keep }, PruneReason::BeyondKeep),
+            };
+            let removed = self.prune(&worktree, rule, reason, now).await;
+            let RoundsOf::Merged(reason) = scope else {
+                continue;
+            };
             for pruned in removed {
                 let Some(team) = teams.get(&pruned.round) else {
                     continue;
@@ -110,6 +159,78 @@ impl Owner {
                     reason = <&str>::from(reason),
                     "the snapshots of a merged round are removed"
                 );
+            }
+        }
+    }
+
+    /// A checkout to run git in for `repo`: a worktree of it that is on disk, else the checkout the daemon recorded for it
+    /// (see `remember_checkout`). None when neither is left.
+    async fn checkout_of_repo(&self, repo: &RepoName) -> Option<AbsolutePath> {
+        if let Some(worktree) = self.worktree_of_repo(repo).await {
+            return Some(worktree);
+        }
+        let file = self.parts.store.home().snapshot_checkout_file(repo);
+        let text = match tokio::fs::read_to_string(&file).await {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::SnapshotFailed.as_str(),
+                    repo = %repo,
+                    error = %error,
+                    file = %file.display(),
+                    "the recorded checkout of the repository cannot be read"
+                );
+                return None;
+            }
+        };
+        let checkout = match AbsolutePath::from_str(text.trim_end()) {
+            Ok(checkout) => checkout,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::SnapshotFailed.as_str(),
+                    repo = %repo,
+                    error = %agent_runtime::process::error_chain(&error),
+                    file = %file.display(),
+                    "the recorded checkout of the repository is not an absolute path"
+                );
+                return None;
+            }
+        };
+        match tokio::fs::try_exists(checkout.as_path()).await {
+            Ok(true) => Some(checkout),
+            // A checkout that is gone holds no snapshot any more to prune from; the caller says so.
+            Ok(false) => None,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::SnapshotFailed.as_str(),
+                    repo = %repo,
+                    error = %error,
+                    directory = %checkout.as_path().display(),
+                    "the recorded checkout of the repository cannot be looked at"
+                );
+                None
+            }
+        }
+    }
+
+    /// Records the checkout of every repository that has a task worktree on disk, so that its merged rounds can still be
+    /// pruned once every worktree is gone. Called at the start and before the merged worktrees are removed.
+    pub(super) async fn remember_checkouts(&self) {
+        let root = self.parts.store.home().worktrees_dir();
+        let mut found = Vec::new();
+        for repo in directory_entries(&root).await {
+            found.extend(directory_entries(&repo).await);
+        }
+        for path in found {
+            match validate_worktree_path(&path) {
+                Ok(worktree) => self.remember_checkout(&worktree).await,
+                Err(cause) => tracing::warn!(
+                    event = LogEvent::SnapshotFailed.as_str(),
+                    directory = %path.display(),
+                    error = %cause,
+                    "a worktree path cannot be used to record its checkout"
+                ),
             }
         }
     }
@@ -169,5 +290,39 @@ impl Owner {
             }
         }
         None
+    }
+}
+
+/// The entries of `dir`, or none when it does not exist. A failure to read it is logged, and the entries read before it are
+/// returned: the caller works with what it has, and the next start lists the directory again.
+async fn directory_entries(dir: &Path) -> Vec<PathBuf> {
+    let mut entries = Vec::new();
+    let mut listing = match tokio::fs::read_dir(dir).await {
+        Ok(listing) => listing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return entries,
+        Err(error) => {
+            tracing::warn!(
+                event = LogEvent::SnapshotFailed.as_str(),
+                error = %error,
+                directory = %dir.display(),
+                "a directory of the worktrees cannot be listed: the checkouts in it are not recorded"
+            );
+            return entries;
+        }
+    };
+    loop {
+        match listing.next_entry().await {
+            Ok(Some(entry)) => entries.push(entry.path()),
+            Ok(None) => return entries,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::SnapshotFailed.as_str(),
+                    error = %error,
+                    directory = %dir.display(),
+                    "a directory of the worktrees cannot be read to the end: the checkouts after the failure are not recorded"
+                );
+                return entries;
+            }
+        }
     }
 }

@@ -196,7 +196,7 @@ pub(super) fn branches_of(team: &Team) -> Result<BTreeSet<BranchName>, Failure> 
 
 /// The checkout that git runs in for a worktree of a repository: the directory above the common git directory, which
 /// the removal of a worktree does not touch; for a bare repository, the common directory itself.
-async fn checkout_of(git: &Git) -> Result<AbsolutePath, Failure> {
+pub(super) async fn checkout_of(git: &Git) -> Result<AbsolutePath, Failure> {
     let common = git
         .common_dir()
         .await

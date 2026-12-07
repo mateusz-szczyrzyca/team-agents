@@ -97,6 +97,7 @@ impl Owner {
         // The checkpoints of the round are taken from its worktrees, before they are removed, and so are its snapshots
         // pruned: git needs a worktree of the repository to run in.
         self.flush_checkpoints().await;
+        self.remember_checkouts().await;
         self.prune_merged_rounds().await;
         let Some(team) = self.parts.state.team(team_id) else {
             return;

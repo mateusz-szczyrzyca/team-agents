@@ -11,12 +11,14 @@ use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::snapshot_prune::{HeldSnapshot, PruneReason, SnapshotPrune};
 use agent_core::state::{RunEnd, RunState, Timestamp};
+use agent_runtime::git::{CommitIdentity, Git};
 use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
 use agent_runtime::snapshot::{PruneRule, PrunedSnapshots, prune_numbered_snapshots, take_snapshot};
 use tracing::Instrument;
 
 use super::Owner;
+use super::removal::checkout_of;
 
 /// One megabyte, in bytes: the unit of `[snapshot] warn_mb`.
 const MEGABYTE: u64 = 1024 * 1024;
@@ -130,6 +132,7 @@ impl Owner {
         reason: PruneReason,
         now: Timestamp,
     ) -> Vec<PrunedSnapshots> {
+        self.remember_checkout(worktree).await;
         let report = prune_numbered_snapshots(worktree, rule).await;
         if let Some(failure) = &report.failure {
             tracing::warn!(
@@ -151,6 +154,41 @@ impl Owner {
             .collect();
         self.history.write_snapshot_prunes(prunes);
         report.removed
+    }
+
+    /// Records the checkout of the repository `worktree` belongs to, in the home, so that its numbered snapshots can still
+    /// be pruned once every worktree of the repository is gone. Only a change of the record is written. A failure is logged
+    /// and the prune goes on: the next prune records it again.
+    pub(super) async fn remember_checkout(&self, worktree: &AbsolutePath) {
+        let Some((repo, _task)) = self.parts.store.home().worktree_of(worktree.as_path()) else {
+            return;
+        };
+        let git = Git::new(
+            worktree.clone(),
+            CommitIdentity::new(CHECKOUT_NAME.to_owned(), CHECKOUT_EMAIL.to_owned(), None),
+        );
+        let checkout = match checkout_of(&git).await {
+            Ok(checkout) => checkout,
+            Err(failure) => {
+                tracing::warn!(
+                    event = LogEvent::SnapshotFailed.as_str(),
+                    repo = %repo,
+                    error = %failure.message,
+                    "the checkout of the repository is not recorded: its snapshots are pruned from a worktree only"
+                );
+                return;
+            }
+        };
+        let file = self.parts.store.home().snapshot_checkout_file(&repo);
+        if let Err(error) = write_checkout(&file, checkout.as_path()).await {
+            tracing::warn!(
+                event = LogEvent::SnapshotFailed.as_str(),
+                repo = %repo,
+                error = %error,
+                file = %file.display(),
+                "the checkout of the repository cannot be recorded: its snapshots stay if its worktrees go"
+            );
+        }
     }
 
     /// Every task in the state whose last run was cut by an unclean crash (`interrupted`) or by a graceful stop
@@ -208,6 +246,30 @@ fn held_snapshot(reference: &str, round: &RoundId, task: &TaskId) -> Option<Held
         task: task.clone(),
         number,
     })
+}
+
+/// The name git is given for the commits of the look at a checkout, which commits nothing.
+const CHECKOUT_NAME: &str = "team-agents";
+
+/// The e-mail address git is given for the look at a checkout, which commits nothing.
+const CHECKOUT_EMAIL: &str = "team-agents@team-agents.invalid";
+
+/// Writes `checkout` into `file` unless the file already says so: a temporary file that is then renamed over it, so that a
+/// reader sees the old text or the new one.
+///
+/// # Errors
+/// [`std::io::Error`] when the directory, the temporary file or the rename fails.
+async fn write_checkout(file: &Path, checkout: &Path) -> std::io::Result<()> {
+    let text = format!("{}\n", checkout.display());
+    if tokio::fs::read_to_string(file).await.is_ok_and(|found| found == text) {
+        return Ok(());
+    }
+    if let Some(parent) = file.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let temporary = PathBuf::from(format!("{}.tmp", file.display()));
+    tokio::fs::write(&temporary, text).await?;
+    tokio::fs::rename(&temporary, file).await
 }
 
 /// Validates `path` as an [`AbsolutePath`], returning the human-readable cause when `path` is not valid UTF-8 or not an

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_core::log::LogEvent;
+use agent_core::protocol::Reply;
 use agent_core::protocol::{Client, Command, ControlRequest, Target};
 use agent_core::snapshot_prune::PruneReason;
 use agent_core::state::{ItemPhase, MergeMode};
@@ -202,4 +203,96 @@ async fn the_start_removes_the_snapshots_of_a_round_merged_before_once_and_says_
         .map(|entry| entry.fields().get("count").cloned())
         .collect();
     assert_eq!(said, vec![Some(serde_json::json!(2))], "{logs:?}");
+}
+
+#[tokio::test]
+async fn the_start_removes_the_snapshots_of_a_merged_round_when_every_worktree_is_gone() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    let state = rig
+        .item_where("1.1", "approved", |phase| matches!(phase, ItemPhase::Approved { .. }))
+        .await;
+    rig.stop().await.unwrap();
+    let task = tasks[0].clone();
+    let round = round_of(&rig, &team);
+    let reviewer = state.team(&team).unwrap().reviewers()[0].task().clone();
+    rig.github.merged_by_a_human(1);
+    rig.start().await;
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    rig.stop().await.unwrap();
+
+    // The merge recorded the checkout of the repository. Now every worktree of it goes: a clean worktree of a merged
+    // round is removed by the daemon, so the start has the record to prune from.
+    for dir in [rig.worktree(&task), rig.worktree(&reviewer)] {
+        if dir.exists() {
+            let text = dir.to_str().unwrap().to_owned();
+            git(&rig.repo, &["worktree", "remove", "--force", &text]);
+        }
+        assert!(!dir.exists(), "{} is still there", dir.display());
+    }
+    for number in ["7", "8"] {
+        let reference = format!("refs/agents/snapshots/{round}/{task}/{number}");
+        git(&rig.repo, &["update-ref", &reference, "HEAD"]);
+    }
+    assert_eq!(kept_numbers(&rig, &round, &task), vec![7, 8]);
+
+    rig.start().await;
+    wait_for_numbers(&rig, &round, &task, &[]).await;
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_start_applies_the_retention_to_an_open_round_that_takes_no_snapshot() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    let task = tasks[0].clone();
+    rig.status_is(&task, TaskStatus::Running).await;
+    // A paused task has no run going, so the stop takes no snapshot, and its round stays open.
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Pause(ControlRequest {
+                target: Target::Team(team.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    rig.status_is(&task, TaskStatus::Paused).await;
+    rig.stop().await.unwrap();
+    let round = round_of(&rig, &team);
+    // Five snapshots left by an earlier run whose removal failed, under the open round.
+    for number in 1..=5 {
+        let reference = format!("refs/agents/snapshots/{round}/{task}/{number}");
+        git(&rig.repo, &["update-ref", &reference, "HEAD"]);
+    }
+
+    rig.start().await;
+    wait_for_numbers(&rig, &round, &task, &[3, 4, 5]).await;
+    rig.stop().await.unwrap();
 }

@@ -1182,7 +1182,7 @@ impl Owner {
         self.hangs.extend(recovery.hangs);
         self.record_recovered_ends(&recovery.interrupted);
         self.snapshot_interrupted(&recovery.interrupted, now).await;
-        self.prune_rounds_merged_earlier().await;
+        self.prune_at_start().await;
         self.checkpoint_daemon_started().await;
         self.load_plan_snapshots().await;
         self.load_human_pauses().await;
