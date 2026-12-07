@@ -1,5 +1,6 @@
 //! Automatic delegation of marked steps in a holder's plan.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use agent_core::config::{Program, RepoName};
@@ -177,7 +178,7 @@ impl Owner {
                         if refused.plan != source {
                             refused = RefusedSteps {
                                 plan: source,
-                                steps: Default::default(),
+                                steps: BTreeSet::new(),
                             };
                         }
                         refused.steps.insert(id);
