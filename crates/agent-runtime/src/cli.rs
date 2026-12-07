@@ -51,11 +51,9 @@ pub mod claude;
 pub mod codex;
 pub mod opencode;
 
-/// The longest part of an agentbus call's arguments that an [`ActivityEvent::BusCall`] keeps, in characters.
-const MAX_BUS_ARGUMENTS_CHARS: usize = 20_000;
-
-/// The longest summary of an [`ActivityEvent::ToolCall`], in characters.
-const MAX_TOOL_SUMMARY_CHARS: usize = 20_000;
+/// The summary of a search that is not cut: the adapter keeps the whole text of a call, so that the redaction sees a
+/// value that crosses any length and the full log can show it; the log cuts the text when it shows it.
+const WHOLE_TEXT: usize = usize::MAX;
 
 /// The longest line of the stream that is kept for the error tail, in characters: a provider's error can carry a
 /// whole response body.
@@ -316,7 +314,7 @@ pub(crate) fn tool_activity(name: &str, input: &Value) -> ActivityEvent {
     if let Some(tool) = bus_tool(name) {
         return ActivityEvent::BusCall {
             tool: tool.to_owned(),
-            arguments: clip(&input.to_string(), MAX_BUS_ARGUMENTS_CHARS),
+            arguments: input.to_string(),
         };
     }
     let runs_commands = COMMAND_TOOLS.contains(&lower.as_str()) || lower.contains("command");
@@ -333,7 +331,7 @@ pub(crate) fn tool_activity(name: &str, input: &Value) -> ActivityEvent {
         globs: first_text(input, &SEARCH_GLOB_KEYS).into_iter().collect(),
         types: first_text(input, &SEARCH_TYPE_KEYS).into_iter().collect(),
     };
-    if let Some(summary) = search_summary(name, &search, clip, MAX_TOOL_SUMMARY_CHARS) {
+    if let Some(summary) = search_summary(name, &search, clip, WHOLE_TEXT) {
         return ActivityEvent::ToolCall {
             name: name.to_owned(),
             summary,
@@ -342,7 +340,7 @@ pub(crate) fn tool_activity(name: &str, input: &Value) -> ActivityEvent {
     let summary = first_text(input, &SUMMARY_KEYS).map_or_else(|| input.to_string(), str::to_owned);
     ActivityEvent::ToolCall {
         name: name.to_owned(),
-        summary: clip(&summary, MAX_TOOL_SUMMARY_CHARS),
+        summary,
     }
 }
 
