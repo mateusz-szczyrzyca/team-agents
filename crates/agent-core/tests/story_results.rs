@@ -109,15 +109,15 @@ mod story_results {
 
         assert!(text.contains("steps (6):\n"), "{text}");
         assert!(
-            text.contains("2. 2026-11-11T19:30:12Z result: exit 0 in 1.5s — command: cargo test\n"),
+            text.contains("2. 2026-11-11T19:30:12Z result: exit 0 in 1.5s — #1 command: cargo test\n"),
             "{text}"
         );
         assert!(
-            text.contains("4. 2026-11-11T19:30:14Z result: failed, exit 101: error: boom — command: cargo build\n"),
+            text.contains("4. 2026-11-11T19:30:14Z result: failed, exit 101: error: boom — #3 command: cargo build\n"),
             "{text}"
         );
         assert!(
-            text.contains("6. 2026-11-11T19:30:16Z result: ok — tool call: Read /w/a.rs\n"),
+            text.contains("6. 2026-11-11T19:30:16Z result: ok — #5 tool call: Read /w/a.rs\n"),
             "{text}"
         );
     }
