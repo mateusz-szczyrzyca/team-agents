@@ -34,11 +34,21 @@ fn version_61() -> (tempfile::TempDir, std::path::PathBuf, RunId) {
 fn the_fixture_is_at_the_version_before_the_results_migration() {
     let (_dir, path, _run) = version_61();
     let raw = Connection::open(&path).unwrap();
+    let user_version =
+        |raw: &Connection| -> u32 { raw.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap() };
+    let results = MIGRATIONS
+        .iter()
+        .find(|migration| migration.sql == include_str!("../../src/history/062-step-results.sql"))
+        .unwrap()
+        .version;
 
-    let version: u32 = raw.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+    assert_eq!(user_version(&raw), 61);
+    drop(raw);
+    drop(HistoryDb::open(&path, roomy()).unwrap());
 
-    let results = MIGRATIONS.last().unwrap().version;
-    assert_eq!(version + 1, results);
+    let migrated = Connection::open(&path).unwrap();
+    assert_eq!(results, 62);
+    assert!(user_version(&migrated) >= results);
 }
 
 #[test]
