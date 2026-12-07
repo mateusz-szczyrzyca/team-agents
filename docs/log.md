@@ -108,7 +108,7 @@ right after the steps that came before it, with the number of the step of its ca
 when it begins and its end when it is recorded. The line tells which call it is:
 
 ```text
-2026-12-07 12:50:03 command: cargo test
+2026-12-07 12:50:03 #1 command: cargo test
 2026-12-07 12:50:09 result: exit 0 in 5.9s — #1 command: cargo test
 2026-12-07 12:50:12 result: failed, exit 101: error: could not compile — #3 command: cargo build
 2026-12-07 12:50:15 result: failed: not found — #5 tool call: Read /w/a.rs
@@ -116,8 +116,8 @@ when it begins and its end when it is recorded. The line tells which call it is:
 ```
 
 What a result says is what the CLI recorded, and no more: a code the CLI did not record is never made up. `#N` is the
-number of the step of the call, so that two calls with the same text are told apart when they end in the other order;
-`--full` puts the same `#N` on the line of the call. The call after it is cut after `80` characters with the number
+number of the step of the call, which every line of a call carries too, so that two calls with the same text are told
+apart when they end in the other order. The call after it is cut after `80` characters with the number
 left out, whole with `--full`. A call of which the log has the beginning and not the end is shown as started and its end
 is printed when it is recorded. When the run is over, each call that never ended has an `info` step, `the call of step N
 never ended`. An end whose call the stream never showed (Codex, Claude Code) is recorded after a step that tells the call
