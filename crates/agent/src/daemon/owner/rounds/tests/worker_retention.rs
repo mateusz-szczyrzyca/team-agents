@@ -65,7 +65,7 @@ async fn worker_retention_drop_requeues_same_agent_with_task_file_correction() {
         "{prompt}"
     );
     assert_eq!(member.plan().unwrap().pending(), None);
-    // The correction remains usable across a daemon restart before the next run consumes it.
+    // The correction reason round-trips through JSON.
     let reason = PlanReason::WorkerStepDropped("1.1".parse().unwrap());
     assert_eq!(
         serde_json::from_str::<PlanReason>(&serde_json::to_string(&reason).unwrap()).unwrap(),
