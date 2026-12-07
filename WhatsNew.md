@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.267.0 — 07.12.2026 — PR #677
+
+### Bug fixes
+- [agent] An investigation asked for by a member whose work moved to its item branch no longer stops the daemon (which then stopped again at every restart): the investigator starts at the branch the member has out, and a request whose branch cannot be found fails alone, with the reason told to the member.
+
 ## agent 0.266.0 · agent-core 0.242.0 — 07.12.2026 — PR #673
 
 ### Bug fixes
