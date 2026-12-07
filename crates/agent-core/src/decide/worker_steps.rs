@@ -108,7 +108,7 @@ pub fn recover_assignments(record: &mut WorkerSteps, requests: &[TaskRequest], n
     changed
 }
 
-/// Recovers only requests claimed by the harness or already tracked in its record.
+/// Recovers only requests claimed by the harness or already tracked as out in its record.
 pub fn recover_claimed_assignments(
     record: &mut WorkerSteps,
     claims: &BTreeSet<StepId>,
@@ -118,9 +118,9 @@ pub fn recover_claimed_assignments(
     let claimed: Vec<_> = requests
         .iter()
         .filter(|request| {
-            request
-                .step
-                .is_some_and(|step| claims.contains(&step) || record.steps.contains_key(&step))
+            request.step.is_some_and(|step| {
+                claims.contains(&step) || matches!(record.steps.get(&step), Some(WorkerStep::Out { .. }))
+            })
         })
         .copied()
         .collect();

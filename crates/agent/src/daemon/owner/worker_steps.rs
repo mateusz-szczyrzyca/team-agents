@@ -152,6 +152,12 @@ impl Owner {
         if worker_steps::recover_claimed_assignments(&mut record, &claims, &facts, now) {
             save(&record_path, serde_json::to_value(&record)).await?;
         }
+        // Out is durable before retiring an interrupted submission's claim.
+        let pending = claims.len();
+        claims.retain(|step| !matches!(record.steps.get(step), Some(WorkerStep::Out { .. })));
+        if claims.len() != pending {
+            save(&claims_path, serde_json::to_value(&claims)).await?;
+        }
         self.notify_worker_assignments(holder, &plan, &record).await?;
         let refused_path = directory.join("worker-step-refusals.json");
         let mut refused: RefusedSteps = load(&refused_path, |text| serde_json::from_str(text)).await?;
@@ -187,12 +193,17 @@ impl Owner {
                     },
                 );
                 save(&record_path, serde_json::to_value(&record)).await?;
+                claims.remove(&id);
+                save(&claims_path, serde_json::to_value(&claims)).await?;
                 self.notify_worker_assignments(holder, &plan, &record).await?;
             }
             Err(error) => {
                 let Some(cause) = error.delegate_refusal() else {
                     return Err(error.into());
                 };
+                // A definite refusal cannot have queued work; transport failures retain the recovery claim.
+                claims.remove(&id);
+                save(&claims_path, serde_json::to_value(&claims)).await?;
                 let cause = match cause {
                     DelegateRefusal::NoFreeWorker => "no_free_worker".to_owned(),
                     DelegateRefusal::UnratedResult => "unrated_result".to_owned(),
