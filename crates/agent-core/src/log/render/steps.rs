@@ -46,9 +46,8 @@ pub fn step_line_with(
         line.push_str(&value(name));
         line.push(' ');
     }
-    if is_call(&step.event) {
-        line.push('#');
-        line.push_str(&step.number.to_string());
+    if let Some(mark) = call_mark(step) {
+        line.push_str(&mark);
         line.push(' ');
     }
     line.push_str(&event_text(&step.event, detail));
@@ -56,9 +55,8 @@ pub fn step_line_with(
 }
 
 /// The mark `#N` that names `step` when it is a command or a tool call, the steps a result can end; none for any other step.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by step_line_with in the next commit"))]
-fn call_mark(_step: &Step) -> Option<String> {
-    None
+fn call_mark(step: &Step) -> Option<String> {
+    is_call(&step.event).then(|| format!("#{}", step.number))
 }
 
 /// Whether `event` is a command or a tool call, the steps a result can end.
