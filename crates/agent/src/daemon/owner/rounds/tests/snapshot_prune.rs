@@ -85,7 +85,11 @@ async fn wait_for_prune_failure(rig: &Rig) {
         {
             return;
         }
-        assert!(Instant::now() < deadline, "the failed prune was not logged: {} entries", logs.len());
+        assert!(
+            Instant::now() < deadline,
+            "the failed prune was not logged: {} entries",
+            logs.len()
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
