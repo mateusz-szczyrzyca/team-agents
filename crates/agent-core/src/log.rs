@@ -332,6 +332,8 @@ pub enum LogEvent {
     /// run of a team that publishes every item from its own branch. `merged` is the commit the merge would have
     /// brought in, `base` the branch that may be merged instead.
     CommitRefusedForeignMerge,
+    /// A holder tried to commit a file of a step currently assigned to a worker.
+    CommitRefusedWorkerStep,
     /// A run of the team wrote the answers of a checks questions file itself; they were not taken and the file was
     /// restored. The fields are `run`, `at` and `evidence`.
     QuestionsSelfAnswered,
@@ -403,6 +405,7 @@ impl LogEvent {
             | Self::CommitGuardOff
             | Self::CommitGuardBypassed
             | Self::CommitRefusedForeignMerge
+            | Self::CommitRefusedWorkerStep
             | Self::QuestionsSelfAnswered
             | Self::ExcludedNotOnBus
             | Self::MergeBaseGateFailed

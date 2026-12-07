@@ -5,12 +5,14 @@
 
 use std::str::FromStr;
 
+use agent_core::decide::commit_guard::WorkerStepRefusal;
 use agent_core::ids::{BranchName, InvalidBranchName, RunId, TaskId};
 use agent_core::log::LogEvent;
 use agent_core::state::{CommitId, InvalidCommitId};
 
 use crate::process::error_chain;
 use crate::store::Home;
+use crate::text_file::read_text_file;
 
 /// Logs one `commit_refused_foreign_merge` for every merge the commit guard of `task`'s `run` refused, from the note
 /// its hook left in the run's directory: `task`, `run`, `merged` and `base` are the fields of each. A run that
@@ -115,4 +117,30 @@ enum NoteLineError {
 mod tests;
 
 /// Records worker-file refusals noted by the run's hook after the process has ended.
-pub(super) async fn record_refused_worker_steps(_home: &Home, _task: &TaskId, _run: &RunId) {}
+pub(super) async fn record_refused_worker_steps(home: &Home, task: &TaskId, run: &RunId) {
+    let path = home.run_dir(task, run).join("commit-refused-worker-step.jsonl");
+    let note = match read_text_file(&path, WORKER_NOTE_BYTES).await {
+        Ok(Some(note)) => note.text,
+        Ok(None) => return,
+        Err(source) => {
+            tracing::warn!(event = LogEvent::GitCallFailed.as_str(), task = %task, run = %run,
+                error = %error_chain(&source), "cannot read the run's worker-file refusal note");
+            return;
+        }
+    };
+    for line in note.lines().filter(|line| !line.is_empty()) {
+        match serde_json::from_str::<WorkerStepRefusal>(line) {
+            Ok(refusal) => tracing::warn!(
+                event = LogEvent::CommitRefusedWorkerStep.as_str(), task = %task, run = %run,
+                step = %refusal.step, request = refusal.request.0, path = %refusal.path,
+                "a commit changing a file of an outstanding worker step was refused"
+            ),
+            Err(source) => tracing::warn!(event = LogEvent::GitCallFailed.as_str(), task = %task,
+                run = %run, error = %error_chain(&source),
+                "a line of the run's worker-file refusal note holds no refusal"),
+        }
+    }
+}
+
+/// Maximum bytes read from a hook's worker-file refusal note.
+const WORKER_NOTE_BYTES: usize = 1 << 20;
