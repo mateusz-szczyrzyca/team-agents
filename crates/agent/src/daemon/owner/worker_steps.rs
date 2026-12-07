@@ -41,9 +41,6 @@ pub(crate) enum WorkerStepsError {
     /// An atomic replacement failed.
     #[error("cannot save worker-step record")]
     Write(#[from] agent_runtime::text_file::ReplaceError),
-    /// The harness executable could not be located.
-    #[error("cannot locate worker-step dispatcher")]
-    Executable(#[from] crate::daemon::ExecutableError),
     /// A path has no UTF-8 representation.
     #[error("worker-step path {0:?} is not UTF-8")]
     Path(PathBuf),
@@ -75,7 +72,7 @@ impl Owner {
         {
             return Ok(());
         }
-        let directory = crate::daemon::resolve_agent_binary_dir().map_err(WorkerStepsError::from)?;
+        let directory = self.parts.engine.agent_binary_dir();
         let dispatcher: Program = path_text(&directory.as_path().join("agent"))?.parse()?;
         self.give_worker_steps(team, &dispatcher).await
     }
