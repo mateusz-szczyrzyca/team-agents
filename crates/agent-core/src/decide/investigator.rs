@@ -136,19 +136,9 @@ pub fn free_for_request_asked_by(
     now: Timestamp,
     asked_by: &crate::ids::TeamId,
 ) -> BTreeSet<InvestigatorName> {
-    let occupied = occupied_investigators(state);
-    let refused = refused_investigators(state, config, now);
-    config
-        .investigators()
-        .keys()
-        .filter(|name| {
-            !occupied.contains(*name)
-                && !refused.contains(name)
-                && !has_paused_task(state, name)
-                && !provider_cooling_down(state, config, name, now)
-                && !crate::decide::assign::holds_unfinished_crew_task_in_other_team(state, name.as_str(), asked_by)
-        })
-        .cloned()
+    free_for_request(state, config, now)
+        .into_iter()
+        .filter(|name| !crate::decide::assign::holds_unfinished_crew_task_in_other_team(state, name.as_str(), asked_by))
         .collect()
 }
 
