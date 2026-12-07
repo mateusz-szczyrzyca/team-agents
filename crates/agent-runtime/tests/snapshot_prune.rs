@@ -319,4 +319,49 @@ mod snapshot_prune {
         assert_eq!(second.removed, vec![pruned(ROUND, TASK, &[2])]);
         assert_eq!(references(&repo), vec![reference(ROUND, TASK, "4")]);
     }
+    #[tokio::test]
+    async fn references_that_only_look_like_numbered_snapshots_are_never_pruned() {
+        let (_tmp, repo) = repository();
+        take(&repo, ROUND, TASK, 4).await;
+        let (round, task) = (round(ROUND), task(TASK));
+        // Spellings that are not the reference a numbered snapshot is kept under: a prune must leave them alone.
+        let foreign = ["01", "+3", "0"];
+        for leaf in foreign {
+            raw(&repo, &["update-ref", &reference(ROUND, TASK, leaf), "HEAD"]);
+        }
+        let rule = PruneRule::Task {
+            round: &round,
+            task: &task,
+            keep: keep(1),
+            in_use: &[],
+        };
+
+        let report = prune_numbered_snapshots(&abs(&repo), rule).await;
+
+        assert!(report.failure.is_none(), "{:?}", report.failure);
+        assert_eq!(report.removed, vec![pruned(ROUND, TASK, &[1, 2, 3])]);
+        let mut expected: Vec<String> = foreign.iter().map(|leaf| reference(ROUND, TASK, leaf)).collect();
+        expected.push(reference(ROUND, TASK, "4"));
+        expected.sort();
+        assert_eq!(references(&repo), expected);
+    }
+
+    #[tokio::test]
+    async fn a_listing_that_fails_removes_nothing_and_says_so() {
+        let tmp = tempfile::tempdir().expect("a temporary directory");
+        let broken = tmp.path().canonicalize().expect("a canonical path").join("broken");
+        std::fs::create_dir(&broken).expect("the directory");
+        // A worktree whose git directory is gone: git cannot list any reference from it.
+        std::fs::write(broken.join(".git"), format!("gitdir: {}\n", broken.join("missing").display()))
+            .expect("a broken git file");
+        let rounds: BTreeSet<RoundId> = [round(ROUND)].into_iter().collect();
+
+        let report = prune_numbered_snapshots(&abs(&broken), PruneRule::Rounds(&rounds)).await;
+
+        assert!(
+            matches!(report.failure, Some(NumberedPruneError::List { .. })),
+            "{report:?}"
+        );
+        assert_eq!(report.removed, Vec::new());
+    }
 }
