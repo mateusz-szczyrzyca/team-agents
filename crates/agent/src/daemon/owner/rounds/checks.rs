@@ -827,25 +827,25 @@ struct Gathered {
 }
 
 /// The owned release inputs gathered before the pure round decision.
-pub(super) struct ReleaseInputs {
+struct ReleaseInputs {
     /// Validated repository settings.
-    pub(super) settings: agent_core::config::Release,
+    settings: agent_core::config::Release,
     /// The directories with a versioned manifest at either end of the round.
-    pub(super) dirs: Vec<RepoPath>,
+    dirs: Vec<RepoPath>,
     /// The files the full release checks judge: the round's, or only the commits before its release commit in force.
-    pub(super) files: Vec<FileChange>,
+    files: Vec<FileChange>,
     /// Changed release files at both ends of `files`.
-    pub(super) texts: Vec<ReleaseText>,
+    texts: Vec<ReleaseText>,
     /// Changed release files between the release commit in force and the tip: only their reserved lines are judged.
-    pub(super) after: Vec<ReleaseText>,
+    after: Vec<ReleaseText>,
 }
 
 /// The release commit in force on the branch of a round, and the commit it was made on.
-pub(super) struct PendingRelease {
+struct PendingRelease {
     /// The release commit the harness made, which the branch still carries.
-    pub(super) release: CommitId,
+    release: CommitId,
     /// The commit the release was made on: its parent, the state the full release checks judge.
-    pub(super) before: CommitId,
+    before: CommitId,
 }
 
 /// The release inputs of a round. With `pending`, the full release checks judge the round up to the commit its release
@@ -854,7 +854,7 @@ pub(super) struct PendingRelease {
 ///
 /// # Errors
 /// [`PublishError::Git`] when a tree, a commit or a file cannot be read.
-pub(super) async fn release_inputs(
+async fn release_inputs(
     git: &Git,
     base: &CommitId,
     tip: &CommitId,
