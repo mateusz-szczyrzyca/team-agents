@@ -236,7 +236,9 @@ the following reasons, each with its own text of the catalog (`prompts/harness/r
 | no requirement | a step that is not given up has no `For:` line, or names a requirement the item does not have | the step IDs of each kind and the requirements the item has |
 
 Seeded worker steps are checked before lost steps, unfinished steps and requirement ties, including at the end of
-the first run, before any earlier plan snapshot exists. Keeping the original number and title preserves the step;
+the first run, before any earlier plan snapshot exists. A run that ends otherwise than `STATUS: DONE` is not judged;
+a step dropped while the holder sleeps is never given to a worker, and is sent back at the run that reports `DONE`.
+Keeping the original number and title preserves the step;
 `[x]` or `[-]` with a reason satisfies it, while `[ ]` and `[>]` remain unfinished under the usual policy. The
 obligation survives daemon restarts. An existing plan that the harness never seeded has no such obligation,
 even when the item's task file declares worker steps. The normal bounce limit and human release still apply.
