@@ -241,9 +241,11 @@ async fn an_added_member_waits_without_a_run_when_no_item_is_ready() {
 // Rule: each refusal of D3 is answered with its line, and the first refusal that applies is the one given.
 #[tokio::test]
 async fn every_refusal_is_answered_with_its_line_in_order() {
+    // `hold` keeps the run, and so the round, open until the last request: with `work` the round could be reviewed,
+    // merged and closed first under load, and the earlier refusal "is closed" was given instead (#648).
     let mut rig = Rig::new(
         &[
-            normal("claude-1", "work"),
+            normal("claude-1", "hold"),
             normal("glm-1", "work"),
             investigator("inv-r1", APPROVE_SCENARIO),
             investigator("inv-r2", APPROVE_SCENARIO),
@@ -253,8 +255,10 @@ async fn every_refusal_is_answered_with_its_line_in_order() {
     )
     .await;
     rig.start().await;
-    rig.run(&["claude-1"], ONE, MergeMode::Autopilot, Some("claude-1"))
+    let (_team, tasks) = rig
+        .run(&["claude-1"], ONE, MergeMode::Autopilot, Some("claude-1"))
         .await;
+    rig.status_is(&tasks[0], TaskStatus::Running).await;
     let round = round_of(&rig.state());
 
     let unknown_round = refusal(
