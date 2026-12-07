@@ -603,7 +603,7 @@ of a run that started before — and counts them.
 ## Versions and migrations
 
 Migration `62` makes `steps` again, with the kind `result` and the columns `call`, `outcome`, `exit_code` and `duration_ms`
-([above](#steps)). The rows keep their numbers and their order; a history of version 60 or older reads as it did, and the
+([above](#steps)). The rows keep their numbers and their order; a history of version 61 or older reads as it did, and the
 reader gives its steps no result.
 
 Migration `61` admits the `plan_seeded` info event and `worker_steps_unread` warning event.
