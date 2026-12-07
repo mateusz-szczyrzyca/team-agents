@@ -9,11 +9,6 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.260.0 · agent-core 0.236.0 — 07.12.2026 — PR #662
-
-### Enhancements
-- [agent] [agent-core] `agent run` checks task-file `Worker steps:` blocks before starting a team and reports malformed steps with their task-list line numbers.
-
 ## agent 0.259.0 · agent-core 0.235.0 · agent-runtime 0.187.0 — 07.12.2026 — PR #657
 
 ### Enhancements
