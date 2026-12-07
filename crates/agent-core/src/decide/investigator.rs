@@ -228,9 +228,10 @@ pub fn investigator_of(member: &crate::state::Member) -> Option<&InvestigatorNam
     }
 }
 
-/// Whether the reviewer `member` has a review to give for an item of `team` that is in review.
+/// Whether the reviewer `member` has a review to give for an item of `team` that is in review, or a second opinion
+/// assigned to it.
 #[must_use]
-fn has_pending_review(team: &crate::state::Team, member: &crate::state::Member) -> bool {
+pub fn has_pending_review(team: &crate::state::Team, member: &crate::state::Member) -> bool {
     if pending_opinion(team, member.task()).is_some() {
         return true;
     }

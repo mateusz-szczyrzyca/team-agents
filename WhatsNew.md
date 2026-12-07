@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.238.0 — 07.12.2026 — PR #663
+
+### Bug fixes
+- [agent-core] An investigator that finished its review in one team and sits idle there is free again for reviews and second opinions of other teams; before, it counted as busy until that team ended, and a second opinion could wait for hours.
+
 ## agent 0.261.0 · agent-core 0.237.0 · agent-runtime 0.188.0 — 07.12.2026 — PR #658
 
 ### Bug fixes
