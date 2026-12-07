@@ -2324,6 +2324,7 @@ have the formats.
 
 Team tasks can queue investigation requests. When an investigator is free, the daemon selects the least recently
 used eligible investigator and creates a new task in the requester's team, detached at the requester's branch tip.
+An investigator that holds unfinished work in another team is not given an investigation.
 Its prompt asks for instructions and exact commands, forbids pushing, opening pull requests or messaging others,
 and ends with `STATUS: DONE` or `STATUS: FAILED`. The daemon saves a completed answer in the request's file,
 marks the request done, and sends the whole answer directly to the requester, waking its task. Investigation

@@ -316,7 +316,7 @@ cli = "claude"
     paused_member.transition(TaskStatus::Paused).unwrap();
     state.add_reviewer(&team_id, paused_member).unwrap();
 
-    let free = free_for_request(&state, &config, at(10));
+    let free = free_for_request(&state, &config, at(10), &crate::state::fixtures::team_id(59));
     assert!(!free.contains(&"inv-a".parse().unwrap()));
     assert!(free.contains(&"inv-b".parse().unwrap()));
 }
@@ -361,7 +361,7 @@ cli = "claude"
     running_member.transition(TaskStatus::Running).unwrap();
     state.add_reviewer(&team_id, running_member).unwrap();
 
-    let free = free_for_request(&state, &config, at(10));
+    let free = free_for_request(&state, &config, at(10), &crate::state::fixtures::team_id(59));
     assert!(
         !free.contains(&"inv-a".parse().unwrap()),
         "inv-a is running and should not be free"
@@ -408,7 +408,7 @@ cli = "claude"
     );
     state.add_reviewer(&team_id, queued_member).unwrap();
 
-    let free = free_for_request(&state, &config, at(10));
+    let free = free_for_request(&state, &config, at(10), &crate::state::fixtures::team_id(59));
     assert!(
         !free.contains(&"inv-a".parse().unwrap()),
         "inv-a is queued and should not be free"
@@ -451,7 +451,7 @@ cli = "claude"
     state.record_refused_until("inv-a".parse().unwrap(), Some(at(30)));
 
     // Before the return time, inv-a is still refused.
-    let before = free_for_request(&state, &config, at(29));
+    let before = free_for_request(&state, &config, at(29), &crate::state::fixtures::team_id(59));
     assert!(
         !before.contains(&"inv-a".parse().unwrap()),
         "inv-a is refused until 30 and should not be free at 29"
@@ -459,7 +459,7 @@ cli = "claude"
     assert!(before.contains(&"inv-b".parse().unwrap()));
 
     // After the return time, inv-a is free again.
-    let after = free_for_request(&state, &config, at(31));
+    let after = free_for_request(&state, &config, at(31), &crate::state::fixtures::team_id(59));
     assert!(after.contains(&"inv-a".parse().unwrap()));
     assert!(after.contains(&"inv-b".parse().unwrap()));
 }
@@ -502,10 +502,92 @@ cli = "claude"
     state.insert_team(team).unwrap();
     state.add_reviewer(&team_id, waiting_inv).unwrap();
 
-    let free = free_for_request(&state, &config, fixtures::at(10));
+    let free = free_for_request(&state, &config, fixtures::at(10), &crate::state::fixtures::team_id(59));
     assert!(
         !free.contains(&"inv-a".parse().unwrap()),
         "inv-a is waiting with a pending review and should not be free"
     );
     assert!(free.contains(&"inv-b".parse().unwrap()));
+}
+
+/// Two investigators, `inv-a` and `inv-b`, for the rules that ask who is free for a request.
+fn two_investigators() -> crate::config::Config {
+    crate::config::Config::from_toml_str(
+        r#"
+[investigators.inv-a]
+cli = "claude"
+
+[investigators.inv-b]
+cli = "claude"
+"#,
+    )
+    .unwrap()
+}
+
+/// A team of `inv-a` as its coordinator (task 21) and a `claude-2` member (task 22), with the open items of
+/// `fixtures::LIST`, so it is not finished. It is held under `team_id`, and the coordinator's task is driven through
+/// `statuses` in the state.
+fn coordinator_team_state(team_id: crate::ids::TeamId, statuses: &[crate::status::TaskStatus]) -> crate::state::State {
+    use crate::state::{Crew, MergeMode, State, TaskListText, Team, TeamMembers, fixtures};
+
+    let crew = Crew::team(TeamMembers {
+        coordinator: fixtures::member(21, fixtures::inv("inv-a")),
+        members: vec![fixtures::member(22, fixtures::normal("claude-2"))],
+        workers: vec![],
+    })
+    .unwrap();
+    let team = Team::new(
+        team_id,
+        "team-agents".parse().unwrap(),
+        fixtures::at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(fixtures::LIST.to_owned()).unwrap(),
+        crew,
+    );
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    let (_, mut coordinator) = state.find_task_mut(&fixtures::task(21)).unwrap();
+    for status in statuses {
+        coordinator.transition(*status).unwrap();
+    }
+    state
+}
+
+#[test]
+fn an_investigator_waiting_as_coordinator_of_another_team_is_not_free_for_a_request() {
+    use crate::state::fixtures;
+    use crate::status::TaskStatus;
+
+    let config = two_investigators();
+    let state = coordinator_team_state(fixtures::team_id(2), &[TaskStatus::Running, TaskStatus::Waiting]);
+
+    let free = free_for_request(&state, &config, fixtures::at(10), &fixtures::team_id(1));
+    assert_eq!(free, ["inv-b".parse().unwrap()].into());
+}
+
+#[test]
+fn an_investigator_is_free_again_once_the_other_team_task_is_done() {
+    use crate::state::fixtures;
+    use crate::status::TaskStatus;
+
+    let config = two_investigators();
+    let state = coordinator_team_state(
+        fixtures::team_id(2),
+        &[TaskStatus::Running, TaskStatus::Waiting, TaskStatus::Done],
+    );
+
+    let free = free_for_request(&state, &config, fixtures::at(10), &fixtures::team_id(1));
+    assert_eq!(free, ["inv-a".parse().unwrap(), "inv-b".parse().unwrap()].into());
+}
+
+#[test]
+fn an_investigator_waiting_in_the_asking_team_stays_free() {
+    use crate::state::fixtures;
+    use crate::status::TaskStatus;
+
+    let config = two_investigators();
+    let state = coordinator_team_state(fixtures::team_id(1), &[TaskStatus::Running, TaskStatus::Waiting]);
+
+    let free = free_for_request(&state, &config, fixtures::at(10), &fixtures::team_id(1));
+    assert_eq!(free, ["inv-a".parse().unwrap(), "inv-b".parse().unwrap()].into());
 }
