@@ -163,4 +163,17 @@ mod worker_steps_process {
             Err(panic) => std::panic::resume_unwind(panic),
         }
     }
+    #[test]
+    fn bad_worker_block_reports_its_problem_only_once() -> Result<()> {
+        let world = World::new()?;
+        let output = world.run("reviewer")?;
+        assert_eq!(output.status.code(), Some(1));
+        let error = String::from_utf8(output.stderr)?;
+        assert_eq!(
+            error.matches("worker step Check: must not be reviewer").count(),
+            1,
+            "{error}"
+        );
+        Ok(())
+    }
 }
