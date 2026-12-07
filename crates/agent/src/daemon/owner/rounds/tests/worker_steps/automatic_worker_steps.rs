@@ -477,3 +477,61 @@ async fn unreadable_or_invalid_sidecars_are_skipped_and_retried_after_repair() {
         }
     }
 }
+
+#[tokio::test]
+async fn inactive_holders_do_not_receive_worker_steps() {
+    use agent_core::status::TaskStatus;
+
+    for status in [
+        TaskStatus::Stopped,
+        TaskStatus::Paused,
+        TaskStatus::Failed,
+        TaskStatus::Done,
+    ] {
+        let (daemon, dispatcher) = setup(true, 2);
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        register(&owner, &daemon).await;
+        let (_, mut holder) = owner.parts.state.find_task_mut(&task(2)).unwrap();
+        holder.transition(TaskStatus::Running).unwrap();
+        holder.transition(status).unwrap();
+
+        owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+        assert_eq!(
+            owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(),
+            0,
+            "{status}"
+        );
+        assert!(
+            !daemon.home.task_dir(&task(2)).join("worker-step-claims.json").exists(),
+            "{status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stopped_teams_do_not_receive_worker_steps() {
+    use agent_core::status::TaskStatus;
+
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    for id in [task(1), task(2)] {
+        owner
+            .parts
+            .state
+            .find_task_mut(&id)
+            .unwrap()
+            .1
+            .transition(TaskStatus::Stopped)
+            .unwrap();
+    }
+    assert!(crate::daemon::owner::round_state::is_stopped(
+        owner.parts.state.team(&team_id(0)).unwrap()
+    ));
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+    assert!(!daemon.home.task_dir(&task(2)).join("worker-step-claims.json").exists());
+}
