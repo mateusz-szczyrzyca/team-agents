@@ -40,24 +40,70 @@ pub struct RefusedSteps {
 /// Selects a step while preserving missing requests and permanent refusals.
 #[must_use]
 pub fn next_assignment(
-    _plan: &Plan,
-    _source: &str,
-    _record: &WorkerSteps,
-    _requests: &[TaskRequest],
-    _refused: &RefusedSteps,
-    _limit: u32,
+    plan: &Plan,
+    source: &str,
+    record: &WorkerSteps,
+    requests: &[TaskRequest],
+    refused: &RefusedSteps,
+    limit: u32,
 ) -> Option<StepId> {
-    None
+    let mut excluded = if refused.plan == source {
+        refused.steps.clone()
+    } else {
+        BTreeSet::new()
+    };
+    for (step, state) in &record.steps {
+        if let WorkerStep::Out { request, .. } = state
+            && !requests.iter().any(|r| r.id == *request)
+        {
+            excluded.insert(*step);
+        }
+    }
+    choose_step(plan, record, requests, limit, &excluded)
 }
 
 /// Recovers bus-accepted steps after an interrupted record write; returns whether the record changed.
-pub fn recover_assignments(_record: &mut WorkerSteps, _requests: &[TaskRequest], _now: Timestamp) -> bool {
-    false
+pub fn recover_assignments(record: &mut WorkerSteps, requests: &[TaskRequest], now: Timestamp) -> bool {
+    let mut changed = false;
+    for request in requests {
+        let Some(step) = request.step else { continue };
+        match record.steps.get(&step) {
+            Some(WorkerStep::HandedBack { .. }) => continue,
+            Some(WorkerStep::Waiting { .. }) if !request.status.unfinished() => continue,
+            Some(WorkerStep::Out { request: saved, .. }) if *saved >= request.id => continue,
+            Some(WorkerStep::Out { .. } | WorkerStep::Waiting { .. }) | None => {}
+        }
+        record.steps.insert(
+            step,
+            WorkerStep::Out {
+                request: request.id,
+                given: now,
+            },
+        );
+        changed = true;
+    }
+    changed
 }
 
 /// Records a transient refusal, preserving the first waiting time; returns whether the cause changed.
-pub fn record_waiting(_record: &mut WorkerSteps, _step: StepId, _cause: &str, _now: Timestamp) -> bool {
-    false
+pub fn record_waiting(record: &mut WorkerSteps, step: StepId, cause: &str, now: Timestamp) -> bool {
+    let since = match record.steps.get(&step) {
+        Some(WorkerStep::Waiting { since, last_refusal }) => {
+            if last_refusal == cause {
+                return false;
+            }
+            *since
+        }
+        Some(WorkerStep::Out { .. } | WorkerStep::HandedBack { .. }) | None => now,
+    };
+    record.steps.insert(
+        step,
+        WorkerStep::Waiting {
+            since,
+            last_refusal: cause.to_owned(),
+        },
+    );
+    true
 }
 
 /// Where a harness-managed worker step is in its life.
@@ -147,6 +193,17 @@ pub struct StepRequestText {
 /// First eligible step in plan order, within the per-task unfinished-out limit.
 #[must_use]
 pub fn next_step(plan: &Plan, record: &WorkerSteps, requests: &[TaskRequest], limit: u32) -> Option<StepId> {
+    choose_step(plan, record, requests, limit, &BTreeSet::new())
+}
+
+/// Applies the plan's eligibility rules after excluding steps owned by durable refusal or recovery state.
+fn choose_step(
+    plan: &Plan,
+    record: &WorkerSteps,
+    requests: &[TaskRequest],
+    limit: u32,
+    excluded: &BTreeSet<StepId>,
+) -> Option<StepId> {
     let out = record
         .steps
         .values()
@@ -161,6 +218,7 @@ pub fn next_step(plan: &Plan, record: &WorkerSteps, requests: &[TaskRequest], li
     plan.steps()
         .find(|step| {
             step.state() == StepState::Todo
+                && !excluded.contains(&step.id())
                 && step.doer() == Doer::Worker
                 && !step.files().is_empty()
                 && step.check().is_some_and(Check::shows_a_result)
@@ -197,15 +255,20 @@ impl RequestStatus {
 /// Builds the request for a step borrowed from `plan`; eligibility is decided by [`next_step`].
 #[must_use]
 pub fn request_for(_plan: &Plan, step: &Step, item_title: &str, worktree: &Path) -> StepRequestText {
+    let instructions = step
+        .note()
+        .lines()
+        .filter(|line| !["By:", "For:", "After:"].iter().any(|prefix| line.starts_with(prefix)))
+        .collect::<Vec<_>>()
+        .join("\n");
     StepRequestText {
         goal: format!("Step {} of item {item_title}: {}", step.id(), step.title()),
         workdir: worktree.to_path_buf(),
-        steps: step
-            .note()
-            .lines()
-            .filter(|line| !["By:", "For:", "After:"].iter().any(|prefix| line.starts_with(prefix)))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        steps: if instructions.trim().is_empty() {
+            step.title().to_owned()
+        } else {
+            instructions
+        },
         returns: "Commit the files of the Files: line; say in one line what you changed".to_owned(),
         files: step.files().to_vec(),
         check: step.check().cloned(),
