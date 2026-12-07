@@ -229,7 +229,8 @@ impl Owner {
             .await
             .map_err(OwnerError::RequestSnapshot)?;
         let worktree = self.worktree_of_task(&team, task).ok_or(OwnerError::RequestOwnership)?;
-        self.note_snapshot(&worktree, &workspace.requester_round, task, snapshot.clone()).await;
+        self.note_snapshot(&worktree, &workspace.requester_round, task, snapshot.clone())
+            .await;
         let updated = recovery::advance(
             &self.parts.store.home().task_dir(&served.requester_task),
             served.request,

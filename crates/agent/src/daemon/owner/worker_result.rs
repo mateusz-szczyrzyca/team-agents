@@ -1213,13 +1213,15 @@ impl Owner {
             .await
         {
             Ok(BringOver::Applied { snapshot, commit }) => {
-                self.note_snapshot(&worktree, &round, &pending.requester_task, snapshot).await;
+                self.note_snapshot(&worktree, &round, &pending.requester_task, snapshot)
+                    .await;
                 Settlement::Brought {
                     commit: commit.to_string(),
                 }
             }
             Ok(BringOver::Conflicted { snapshot, files, .. } | BringOver::InTheWay { snapshot, files, .. }) => {
-                self.note_snapshot(&worktree, &round, &pending.requester_task, snapshot).await;
+                self.note_snapshot(&worktree, &round, &pending.requester_task, snapshot)
+                    .await;
                 Settlement::Conflict {
                     files: files.iter().map(|path| path.as_str().to_owned()).collect(),
                 }
