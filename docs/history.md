@@ -594,6 +594,9 @@ of a run that started before — and counts them.
 
 ## Versions and migrations
 
+Migration `61` admits the `plan_seeded` info event and `worker_steps_unread` warning event.
+It preserves existing log IDs, round links, search entries and cursors.
+
 Migration `58` admits the `worker_step_handed_back` info event. It preserves existing log IDs,
 round links, search entries and cursors, including histories written with schema `57`.
 

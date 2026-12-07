@@ -2,12 +2,18 @@
 
 Every task keeps a plan of its steps in its worktree, at **`.agent/plan.md`**: what the task is for, the stages it is
 done in, and the steps, each with the check that shows it is done. A plan belongs to the task, not to the harness: the
-agent writes and keeps it up to date, and the harness reads the file only, so a task that was interrupted can be
-started again from what the plan says is left. The reader is [`parse_plan`](../crates/agent-core/src/plan.rs); what
+agent keeps it up to date, so an interrupted task can start again from what the plan says is left. The reader is [`parse_plan`](../crates/agent-core/src/plan.rs); what
 the daemon does with the file is in [The daemon and the plan](#the-daemon-and-the-plan).
 
 The plan is not only for code. A team may write a document or make a set of images, and the three examples below show
 one of each.
+
+Before an item's first run, the daemon seeds an absent plan from its task list's `Worker steps:` block.
+It writes the intent `Item <item>: <title>. Add your own stages after stage 1.`, followed by stage
+`1. Worker steps`. Each `W<n>` becomes pending step `1.<n>` with its title, `Files:`, `Check:` and
+`By: worker`; `After:` references become plan step numbers. The holder adds its own stages after stage 1.
+An existing plan is never replaced, and a later run of the same item never recreates a missing plan.
+A malformed block in an already running team is left as text and logged once as `worker_steps_unread`.
 
 ## Format
 
