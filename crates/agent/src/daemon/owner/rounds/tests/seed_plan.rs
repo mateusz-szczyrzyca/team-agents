@@ -454,3 +454,28 @@ async fn next_split_part_keeps_the_items_plan_byte_for_byte() {
     std::fs::write(rig.worktree(task).join(".agent/plan.md"), original).unwrap();
     assert_eq!(observe_seed_resume(&mut rig, task, 2).await.unwrap(), original);
 }
+
+#[tokio::test]
+async fn seeded_first_and_second_item_prompts_extend_the_worker_stage() {
+    let mut rig = rig().await;
+    let list = format!(
+        "{LIST}[ ] 1.2 Second item\n    Worker steps:\n    - W1 Second worker\n      Files: second.md\n      Check: exists second.md\n"
+    );
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], &list, MergeMode::NoMerge, None).await;
+    let task = &tasks[0];
+    rig.status_is(task, TaskStatus::Failed).await;
+    rig.stop().await.unwrap();
+    let first = rig.prompt(task, 1).await;
+    select_seed_item(&rig, task, "1.2").await.unwrap();
+    observe_seed_resume(&mut rig, task, 2).await.unwrap();
+    let second = rig.prompt(task, 2).await;
+    // Check the later item first because it includes the new-item reset instructions.
+    for (prompt, item) in [(second, "1.2"), (first, "1.1")] {
+        assert!(!prompt.contains("Write `.agent/plan.md` anew"), "{prompt}");
+        let notice = format!(
+            "The harness seeded `.agent/plan.md` for item {item}. Keep stage `1. Worker steps` and its step IDs. Add your own stages after stage 1."
+        );
+        assert!(prompt.contains(&notice), "{prompt}");
+    }
+}
