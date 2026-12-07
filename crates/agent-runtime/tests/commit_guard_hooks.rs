@@ -376,4 +376,31 @@ mod commit_guard_hooks {
         }
         assert_eq!(commits(&world.repo), 4);
     }
+
+    #[tokio::test]
+    async fn initializing_and_cloning_under_a_run_are_quiet() {
+        let world = repository();
+        let calls = world.root.join("calls");
+        let agent = stand_in(&world.root, &calls, refusal());
+        let hooks = install_hooks(&handle(&world.repo), &world.root.join("hooks"), &agent)
+            .await
+            .unwrap();
+        assert!(
+            git_in(&world.repo, None, &["commit", "-q", "--allow-empty", "-m", "Seed"])
+                .status
+                .success()
+        );
+
+        let initialized = git_in(&world.root, Some(&hooks), &["init", "-q", "-b", "main", "initialized"]);
+        assert_eq!(initialized.status.code(), Some(0));
+        assert_eq!(String::from_utf8(initialized.stderr).unwrap(), "");
+        let cloned = git_in(
+            &world.root,
+            Some(&hooks),
+            &["clone", "-q", world.repo.to_str().unwrap(), "cloned"],
+        );
+        assert_eq!(cloned.status.code(), Some(0));
+        assert_eq!(String::from_utf8(cloned.stderr).unwrap(), "");
+        assert!(!calls.exists(), "neither operation asks the commit guard");
+    }
 }
