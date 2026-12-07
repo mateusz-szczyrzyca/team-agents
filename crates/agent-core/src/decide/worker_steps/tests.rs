@@ -422,3 +422,16 @@ fn request_for_uses_the_action_when_the_note_contains_only_control_lines() {
         step.title()
     );
 }
+
+#[test]
+fn finished_requests_do_not_reset_the_first_waiting_timestamp_during_recovery() {
+    let first = time("2026-12-06T14:00:00Z");
+    let later = time("2026-12-06T14:01:00Z");
+    for status in [RequestStatus::Done, RequestStatus::Failed, RequestStatus::Unclear] {
+        let mut record = WorkerSteps::default();
+        assert!(record_waiting(&mut record, step("1.1"), "no_free_worker", first));
+        let before = record.clone();
+        assert!(!recover_assignments(&mut record, &[request(1, "1.1", status)], later));
+        assert_eq!(record, before);
+    }
+}
