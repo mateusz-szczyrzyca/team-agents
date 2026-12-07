@@ -225,6 +225,9 @@ fn the_full_line_of_a_call_names_its_step_so_that_its_result_can_be_found_and_th
 
 #[test]
 fn the_brief_line_of_a_call_names_its_step_so_that_two_equal_commands_are_told_apart() {
+    use crate::log::render::event::Detail;
+    use crate::log::render::steps::step_line_with;
+
     let first = step(ActivityEvent::Command("cargo test".to_owned()), 7);
     let second = step(ActivityEvent::Command("cargo test".to_owned()), 8);
 
