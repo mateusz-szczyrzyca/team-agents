@@ -43,10 +43,21 @@ pub struct ReleaseRound<'a> {
 /// The reserved release files among `texts` that a round changed: the fragment history, a workspace package version
 /// line of a manifest in `dirs`, or a workspace version in `Cargo.lock`.
 ///
-/// Stub: returns no issue yet.
 #[must_use]
-pub fn reserved_release_issues(_settings: &Release, _dirs: &[RepoPath], _texts: &[ReleaseText]) -> Vec<Issue> {
-    Vec::new()
+pub fn reserved_release_issues(settings: &Release, dirs: &[RepoPath], texts: &[ReleaseText]) -> Vec<Issue> {
+    texts
+        .iter()
+        .filter(|text| {
+            let manifest = dirs.iter().any(|dir| text.path.as_str() == format!("{dir}/Cargo.toml"));
+            text.path == settings.whatsnew
+                || (manifest && package_version_lines(&text.base) != package_version_lines(&text.head))
+                || (text.path.as_str() == "Cargo.lock"
+                    && workspace_versions(&text.base) != workspace_versions(&text.head))
+        })
+        .map(|text| Issue::ReleaseFileTouched {
+            path: text.path.clone(),
+        })
+        .collect()
 }
 
 /// Checks the fragment and reserved release files when opted in; otherwise applies the legacy version rule.
@@ -71,20 +82,8 @@ pub fn version_or_release_issues(round: &VersionRound<'_>, release: Option<&Rele
         .filter(|v| versions::changes_code(round.rules, round.files, &v.dir))
         .filter_map(|v| v.dir.as_str().rsplit('/').next().map(str::to_owned))
         .collect();
-    let mut issues = Vec::new();
-    for text in release.texts {
-        let manifest = dirs
-            .iter()
-            .any(|v| text.path.as_str() == format!("{}/Cargo.toml", v.dir));
-        let reserved = text.path == release.settings.whatsnew
-            || (manifest && package_version_lines(&text.base) != package_version_lines(&text.head))
-            || (text.path.as_str() == "Cargo.lock" && workspace_versions(&text.base) != workspace_versions(&text.head));
-        if reserved {
-            issues.push(Issue::ReleaseFileTouched {
-                path: text.path.clone(),
-            });
-        }
-    }
+    let dir_paths: Vec<RepoPath> = dirs.iter().map(|v| v.dir.clone()).collect();
+    let mut issues = reserved_release_issues(release.settings, &dir_paths, release.texts);
     let fragment = round
         .files
         .iter()
