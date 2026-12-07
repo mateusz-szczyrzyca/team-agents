@@ -204,7 +204,7 @@ fn the_first_line_of_a_failure_is_cut_at_the_limit_unless_the_detail_is_full() {
     );
     assert_eq!(
         event_text(&event, Detail::Full),
-        format!("result: failed, exit 1: {long} — command: x")
+        format!("result: failed, exit 1: {long} — #3 command: x")
     );
 }
 
