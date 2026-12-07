@@ -883,7 +883,7 @@ made in a scratch index with the repository's filters, hooks and filesystem moni
 and its files are not changed. The commit is kept under `refs/agents/snapshots/<round>/<task>/<n>`, `n` counted from 1,
 and its parent is the head; the history records it ([`history.md`](history.md), `snapshots`). A snapshot above
 `[snapshot] warn_mb` is still taken and logged as `snapshot_large`; a failure is logged as `snapshot_failed` and the daemon
-goes on. Nothing prunes the snapshots yet, and nothing pushes them. `agent status <round>` shows the last snapshot of each task.
+goes on. The numbered snapshots are pruned (`owner/snapshots.rs`, `owner/merged_snapshots.rs`, the decision in `agent-core`'s `snapshot_prune`, the git calls in `agent-runtime`'s `snapshot`): after a new snapshot of a task the older ones beyond `[snapshot] keep` are removed, a merged round loses all of its, and at the start of the daemon the rounds merged before this version are cleared once. A failed removal is a side effect: logged as `snapshot_failed`, tried again later. Nothing pushes them. `agent status <round>` shows the last snapshot of each task, and `agent status <task>` the counts.
 
 ### Request recovery protocol
 
