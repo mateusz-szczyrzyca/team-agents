@@ -430,7 +430,7 @@ cat '{}'
 
         assert_eq!(result.status.code(), Some(0));
         let warning = String::from_utf8(result.stderr).unwrap();
-        assert!(warning.contains("cannot read worker-step plan"), "{warning}");
+        assert!(warning.contains("cannot parse plan"), "{warning}");
         assert!(warning.contains(path.to_str().unwrap()), "{warning}");
     }
 }
