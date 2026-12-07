@@ -1071,25 +1071,8 @@ fn write_jobs(mut store: impl Store, jobs: &Receiver<Job>, shared: &Shared) {
             match job {
                 Job::Call(record) => write_call(&mut store, &record, shared),
                 Job::RetainCalls(before) => retain_calls(&mut store, before, shared),
-                Job::Record(mut record) => {
-                    if locked(&shared.redactor).record(&mut record) {
-                        batch.push(record);
-                    } else {
-                        shared.lose(1);
-                        shared.report(Cause::SecretIdentity, || {
-                            "a record contains a credential in a structured identity".to_owned()
-                        });
-                    }
-                }
-                Job::Log(mut record) => {
-                    if locked(&shared.redactor).log_record(&mut record) {
-                        log_batch.push(record);
-                    } else {
-                        shared.report_log(Cause::SecretIdentity, || {
-                            "a daemon log entry contains a credential in a structured identity".to_owned()
-                        });
-                    }
-                }
+                Job::Record(record) => batch_record(shared, &mut batch, record),
+                Job::Log(record) => batch_log(shared, &mut log_batch, record),
                 Job::PersistLog { mut record, ack } => {
                     write_batch(&mut store, shared, std::mem::take(&mut batch));
                     write_log_batch(&mut store, shared, std::mem::take(&mut log_batch));
@@ -1232,6 +1215,29 @@ fn answer_write(
     }
     if ack.send(result).is_err() {
         tracing::debug!("caller dropped persistence receiver");
+    }
+}
+
+/// Adds `record` to `batch` unless its identity holds a credential: then it is lost and reported.
+fn batch_record(shared: &Shared, batch: &mut Vec<Record>, mut record: Record) {
+    if locked(&shared.redactor).record(&mut record) {
+        batch.push(record);
+    } else {
+        shared.lose(1);
+        shared.report(Cause::SecretIdentity, || {
+            "a record contains a credential in a structured identity".to_owned()
+        });
+    }
+}
+
+/// Adds the daemon log `record` to `batch` unless its identity holds a credential: then it is reported.
+fn batch_log(shared: &Shared, batch: &mut Vec<LogRecord>, mut record: LogRecord) {
+    if locked(&shared.redactor).log_record(&mut record) {
+        batch.push(record);
+    } else {
+        shared.report_log(Cause::SecretIdentity, || {
+            "a daemon log entry contains a credential in a structured identity".to_owned()
+        });
     }
 }
 
