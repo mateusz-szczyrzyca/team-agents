@@ -873,3 +873,90 @@ pub(super) async fn record_worker_step_hand_back_event(
     assert_eq!(matching[0].task(), Some(&task(2)));
     observed.insert(LogEvent::WorkerStepHandedBack);
 }
+
+#[tokio::test]
+async fn automatic_worker_steps_explicit_non_failed_request_survives_waiting_deadline() {
+    use agent_runtime::agentbus::{Delegation, StepRequest};
+
+    for status in [
+        DelegationStatus::Queued,
+        DelegationStatus::Starting,
+        DelegationStatus::Running,
+        DelegationStatus::Done,
+        DelegationStatus::Unclear,
+    ] {
+        let (daemon, dispatcher) = setup(true, 2);
+        let (mut owner, sinks) = daemon.bare_owner().await;
+        register(&owner, &daemon).await;
+        let fence = occupy_hand_back_worker(&daemon);
+        owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+        let before = record(&daemon);
+        std::fs::remove_file(fence).unwrap();
+        let worktree = daemon.home.worktree_dir(&repo(), &task(2));
+        let request = Delegation {
+            team: team_id(0),
+            requester: "claude-2".parse().unwrap(),
+            task: task(2),
+            repo: repo(),
+            branch: "main".parse().unwrap(),
+            worktree: worktree.to_str().unwrap().parse().unwrap(),
+            dispatcher: dispatcher.clone(),
+            request: "Write the first file".to_owned(),
+            context: String::new(),
+            step: Some(StepRequest {
+                plan: worktree.join(".agent/plan.md").to_str().unwrap().parse().unwrap(),
+                step: "1.1".parse().unwrap(),
+                files: "first.txt".to_owned(),
+                check: "exists first.txt".to_owned(),
+                doing: "Write the first file".to_owned(),
+                goal: "Write files".to_owned(),
+                steps: "Write the first file".to_owned(),
+                returns: "Commit first.txt".to_owned(),
+            }),
+        };
+        let id = owner
+            .parts
+            .bus
+            .delegate_with_workers(&request, owner.parts.settings.config.worker_agents())
+            .await
+            .unwrap();
+        owner
+            .parts
+            .bus
+            .helper_set(
+                id,
+                &DelegationUpdate {
+                    status: Some(status),
+                    task: None,
+                    summary: None,
+                },
+            )
+            .await
+            .unwrap();
+        let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+        let notice = messages(&daemon);
+        daemon.clock.advance(time::Duration::minutes(30));
+
+        owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+        assert_eq!(record(&daemon), before, "{status:?}");
+        assert_eq!(messages(&daemon), notice, "{status:?}");
+        assert_eq!(
+            owner.parts.bus.helper_dump(&task(2)).await.unwrap(),
+            requests,
+            "{status:?}"
+        );
+        assert!(!daemon.home.task_dir(&task(2)).join("worker-step-returns.json").exists());
+        drop(owner);
+        drop(sinks);
+        let (mut restarted, _sinks) = daemon.bare_owner().await;
+        restarted.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+        assert_eq!(record(&daemon), before, "{status:?}");
+        assert_eq!(messages(&daemon), notice, "{status:?}");
+        assert_eq!(
+            restarted.parts.bus.helper_dump(&task(2)).await.unwrap(),
+            requests,
+            "{status:?}"
+        );
+    }
+}

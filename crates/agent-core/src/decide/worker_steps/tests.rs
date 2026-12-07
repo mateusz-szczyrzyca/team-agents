@@ -697,3 +697,41 @@ fn hand_back_protocol_retains_old_record_and_new_pending_notice() {
     let encoded = serde_json::to_string(&returns).unwrap();
     assert_eq!(serde_json::from_str::<WorkerStepReturns>(&encoded).unwrap(), returns);
 }
+
+#[test]
+fn hand_back_waiting_deadline_ignores_every_non_failed_latest_request() {
+    let since = time("2026-12-06T14:00:00Z");
+    let now = time("2026-12-06T14:30:00Z");
+    let record = WorkerSteps {
+        steps: [(
+            step("1.1"),
+            WorkerStep::Waiting {
+                since,
+                last_refusal: "no_free_worker".into(),
+            },
+        )]
+        .into(),
+    };
+    for status in [
+        RequestStatus::Queued,
+        RequestStatus::Starting,
+        RequestStatus::Running,
+        RequestStatus::Done,
+        RequestStatus::Unclear,
+    ] {
+        let requests = [
+            request(3, "1.1", status),
+            request(1, "1.1", RequestStatus::Failed),
+            request(9, "1.2", RequestStatus::Failed),
+        ];
+        assert_eq!(hand_back(&record, step("1.1"), now, 30, &requests), None, "{status:?}");
+        let mut current = record.clone();
+        let mut returns = WorkerStepReturns::default();
+        assert!(
+            !prepare_returns(&mut current, &mut returns, now, 30, &requests),
+            "{status:?}"
+        );
+        assert_eq!(current, record, "{status:?}");
+        assert_eq!(returns, WorkerStepReturns::default(), "{status:?}");
+    }
+}
