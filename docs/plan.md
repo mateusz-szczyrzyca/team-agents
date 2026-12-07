@@ -19,6 +19,19 @@ A fix pass or return to an item already run keeps the plan byte for byte, and ne
 a missing plan. An item without a worker block leaves the plan untouched.
 A malformed block in an already running team is left as text and logged once as `worker_steps_unread`.
 
+For example, `W2` with `After: W1` in the [task-list block](task-list.md#the-lines) becomes:
+
+```text
+[ ] 1.2 Add the two keys to the example configuration
+    Files: config/agents.example.toml
+    Check: grep -q steps_per_task config/agents.example.toml
+    By: worker
+    After: 1.1
+```
+
+Keep this generated stage and add the holder's own work in stage 2 or later. To give up a seeded step, keep its
+number and title, mark it `[-]`, and write the reason in its note.
+
 ## Format
 
 ```text
@@ -240,8 +253,10 @@ the first run, before any earlier plan snapshot exists. A run that ends otherwis
 a step dropped while the holder sleeps is never given to a worker, and is sent back at the run that reports `DONE`.
 Keeping the original number and title preserves the step;
 `[x]` or `[-]` with a reason satisfies it, while `[ ]` and `[>]` remain unfinished under the usual policy. The
-obligation survives daemon restarts. An existing plan that the harness never seeded has no such obligation,
-even when the item's task file declares worker steps. The normal bounce limit and human release still apply.
+obligation survives daemon restarts. It ends when the task moves on to another item: a later return to an earlier
+item seeds nothing, and dropped steps of that item are not checked. An existing plan that the harness never seeded
+has no such obligation, even when the item's task file declares worker steps. The normal bounce limit and human
+release still apply.
 
 The "no requirement" send-back is for a task of an item whose first run started under numbered requirements (the marker
 `requirements_tied` of its plan in `state.json`). A task whose first run started before is checked only once a step of its plan has a
