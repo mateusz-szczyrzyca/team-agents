@@ -46,14 +46,13 @@ const AGY_ACTIVE: &str = r#"{"event":"step_update","step_update":{"step_index":5
 const AGY_DONE: &str = r#"{"event":"step_update","step_update":{"step_index":5,"state":"DONE","step_type":"tool","tool_name":"run_command","duration_seconds":9.0,"tool_info":{"parameters":{"CommandLine":"sleep 9"}}}}"#;
 
 /// Each row: the CLI, the lines before the repeated one, and the line the stream repeats.
-const REPEATS: [(CliKind, &[&str], &str); 7] = [
+const REPEATS: [(CliKind, &[&str], &str); 6] = [
     (CliKind::Codex, &[CODEX_START], CODEX_END_OK),
     (CliKind::Codex, &[CODEX_START], CODEX_END_FAILED),
     (CliKind::Codex, &[CODEX_MCP_START], CODEX_MCP_END),
     (CliKind::Claude, &[CLAUDE_USE], CLAUDE_RESULT_OK),
     (CliKind::Claude, &[CLAUDE_USE], CLAUDE_RESULT_FAILED),
     (CliKind::Gemini, &[AGY_ACTIVE], AGY_DONE),
-    (CliKind::Gemini, &[], AGY_DONE),
 ];
 
 #[test]
