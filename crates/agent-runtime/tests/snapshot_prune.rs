@@ -352,8 +352,11 @@ mod snapshot_prune {
         let broken = tmp.path().canonicalize().expect("a canonical path").join("broken");
         std::fs::create_dir(&broken).expect("the directory");
         // A worktree whose git directory is gone: git cannot list any reference from it.
-        std::fs::write(broken.join(".git"), format!("gitdir: {}\n", broken.join("missing").display()))
-            .expect("a broken git file");
+        std::fs::write(
+            broken.join(".git"),
+            format!("gitdir: {}\n", broken.join("missing").display()),
+        )
+        .expect("a broken git file");
         let rounds: BTreeSet<RoundId> = [round(ROUND)].into_iter().collect();
 
         let report = prune_numbered_snapshots(&abs(&broken), PruneRule::Rounds(&rounds)).await;
