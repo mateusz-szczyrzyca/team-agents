@@ -15,13 +15,14 @@ use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, CommitGuard, RepoName};
 use agent_core::decide::commit_guard::{
-    StepRefusal, StepVerdict, Verdict, WorkerStepRefusal, judge_step, judge_worker_steps,
+    StepRefusal, StepVerdict, Verdict, WorkerStepRefusal, judge_live_worker_steps, judge_step, judge_worker_steps,
 };
-use agent_core::decide::worker_steps::WorkerSteps;
+use agent_core::decide::worker_steps::{self, WorkerSteps};
 use agent_core::ids::{BranchName, InvalidId, RunId, TaskId};
 use agent_core::plan::{PLAN_FILE, PlanError, parse_plan};
 use agent_core::prompt::{GuardPrompt, HarnessPrompt, PromptError, Variables};
 use agent_core::state::CommitId;
+use agent_runtime::agentbus::{AgentBus, DelegationStatus};
 use agent_runtime::commit_guard::text::{RefusalTextError, refusal_text, step_refusal_text};
 use agent_runtime::commit_guard::{CommitKind, GuardError, Judged, foreign_merge, judge_staged};
 use agent_runtime::git::{CommitIdentity, Git, GitError, Revision, StagedAgainst};
@@ -427,28 +428,45 @@ async fn note_foreign_merge(
 /// Maximum bytes read from a plan, assignment record or guard text.
 const WORKER_GUARD_BYTES: usize = 1 << 20;
 
-/// Reads the assignment record independently: missing or damaged records disable only this check.
+/// The task and configured bus observed by a holder's worker-file guard.
+struct WorkerGuard<'a> {
+    /// Isolated installation holding the record.
+    home: &'a Home,
+    /// Holder whose requests are queried.
+    task: &'a TaskId,
+    /// Configured bus CLI; no process starts before a path conflict is found.
+    bus: &'a AgentBus,
+}
+
+/// Reads the assignment record; missing or damaged records disable only this check.
+async fn worker_record(home: &Home, task: &TaskId) -> Option<WorkerSteps> {
+    let path = home.task_dir(task).join("worker-steps.json");
+    match read_text_file(&path, WORKER_GUARD_BYTES).await {
+        Ok(Some(file)) => match serde_json::from_str::<WorkerSteps>(&file.text) {
+            Ok(record) => Some(record),
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "cannot judge worker files from the record");
+                None
+            }
+        },
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "cannot read the worker-step record");
+            None
+        }
+    }
+}
+
+/// Reads the index and consults the bus only for a candidate Out-file conflict.
 async fn worker_refusal(
-    home: &Home,
-    task: &TaskId,
+    guard: WorkerGuard<'_>,
     directory: &Path,
     git: &Git,
     kind: CommitKind,
 ) -> Result<Option<WorkerStepRefusal>, Unjudged> {
-    let path = home.task_dir(task).join("worker-steps.json");
-    let record = match read_text_file(&path, WORKER_GUARD_BYTES).await {
-        Ok(Some(file)) => match serde_json::from_str::<WorkerSteps>(&file.text) {
-            Ok(record) => record,
-            Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "cannot judge worker files from the record");
-                return Ok(None);
-            }
-        },
-        Ok(None) => return Ok(None),
-        Err(error) => {
-            tracing::warn!(%error, path = %path.display(), "cannot read the worker-step record");
-            return Ok(None);
-        }
+    let WorkerGuard { home, task, bus } = guard;
+    let Some(record) = worker_record(home, task).await else {
+        return Ok(None);
     };
     let plan_path = directory.join(PLAN_FILE);
     let Some(file) = read_text_file(&plan_path, WORKER_GUARD_BYTES).await? else {
@@ -469,7 +487,34 @@ async fn worker_refusal(
     };
     let staged = git.staged_changes(&against).await.map_err(Unjudged::Staged)?;
     let paths = staged.into_iter().map(|file| file.path).collect::<Vec<_>>();
-    Ok(judge_worker_steps(&plan, Some(&record), &paths))
+    if judge_worker_steps(&plan, Some(&record), &paths).is_none() {
+        return Ok(None);
+    }
+    let requests = match bus.helper_dump(task).await {
+        Ok(requests) => requests,
+        Err(error) => {
+            tracing::warn!(error = %error_chain(&error), %task, "cannot read worker requests for the commit guard");
+            return Ok(None);
+        }
+    };
+    let facts = requests.iter().map(worker_request_fact).collect::<Vec<_>>();
+    Ok(judge_live_worker_steps(&plan, Some(&record), &paths, &facts))
+}
+
+/// Converts bus request states without putting runtime types in the pure decision.
+fn worker_request_fact(request: &agent_runtime::agentbus::TaskRequest) -> worker_steps::TaskRequest {
+    worker_steps::TaskRequest {
+        id: worker_steps::RequestId(request.id.number()),
+        step: request.step,
+        status: match request.status {
+            DelegationStatus::Queued => worker_steps::RequestStatus::Queued,
+            DelegationStatus::Starting => worker_steps::RequestStatus::Starting,
+            DelegationStatus::Running => worker_steps::RequestStatus::Running,
+            DelegationStatus::Done => worker_steps::RequestStatus::Done,
+            DelegationStatus::Failed => worker_steps::RequestStatus::Failed,
+            DelegationStatus::Unclear => worker_steps::RequestStatus::Unclear,
+        },
+    }
 }
 
 /// Renders the catalog's worker-file refusal with the exact staged path.
@@ -563,7 +608,21 @@ async fn judge(
         CommitIdentity::new(READER_NAME.to_owned(), READER_EMAIL.to_owned(), None),
     );
     let step = step_refusal(directory, &message).await?;
-    let worker = worker_refusal(&home, &task, directory, &git, kind).await?;
+    let bus = AgentBus::new(
+        settings.config.binaries().agentbus.clone(),
+        home.absolute_root().clone(),
+    );
+    let worker = worker_refusal(
+        WorkerGuard {
+            home: &home,
+            task: &task,
+            bus: &bus,
+        },
+        directory,
+        &git,
+        kind,
+    )
+    .await?;
     let (frozen, foreign) = if let Some(rules) = repo.checks.as_ref() {
         match judge_staged(&git, rules, &repo.base_branch, subject, kind, environment.publication()).await? {
             Judged::NotAuthored(_) | Judged::Verdict(Verdict::Allowed) => (None, None),
