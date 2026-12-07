@@ -1,0 +1,206 @@
+//! Automatic assignment against a real bus, real repositories and an injected harness CLI.
+
+use std::os::unix::fs::PermissionsExt as _;
+
+use agent_core::config::Program;
+use agent_core::decide::worker_steps::{WorkerStep, WorkerSteps};
+use agent_runtime::agentbus::{BusTier, DelegationStatus, DelegationUpdate, MemberState, NewMember, NewTeam};
+
+use crate::daemon::owner::Owner;
+use crate::daemon::owner::fixture::{Daemon, agentbus_binary, pair_state};
+use crate::fixtures::{repo, task, team_id};
+
+/// A permitted worker step with a machine-verifiable result.
+const PLAN: &str = "Write files.\n\n1. Work\n[ ] 1.1 Write the first file\n    By: worker\n    Files: first.txt\n    Check: exists first.txt\n";
+
+/// Creates the real worktree and a fake dispatcher whose delegation check accepts the plan.
+fn setup(pool: bool, limit: u32) -> (Daemon, Program) {
+    let daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
+    let mut config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    if pool {
+        config = config.replace(
+            "[tiers]\n",
+            "[agents.glm-1]\ncli = \"claude\"\n[tiers]\nworkers = [\"glm-1\"]\n",
+        );
+    }
+    config.push_str(&format!("\n[workers]\nsteps_per_task = {limit}\n"));
+    std::fs::write(daemon.home.config_file(), config).unwrap();
+    let worktree = daemon.home.worktree_dir(&repo(), &task(2));
+    std::fs::create_dir_all(worktree.join(".agent")).unwrap();
+    super::super::rig::git(&worktree, &["init", "-q", "-b", "main"]);
+    super::super::rig::git(&worktree, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+    std::fs::write(worktree.join(".agent/plan.md"), PLAN).unwrap();
+    std::fs::create_dir_all(daemon.home.task_dir(&task(2))).unwrap();
+    let dispatcher = daemon.home.root().join("agent");
+    std::fs::write(&dispatcher, "#!/bin/sh\ncase \"$1\" in\n_delegation-check) printf 'ACCEPTED\\nThe marked step.\\n';;\n_dispatch-helpers) exit 0;;\nesac\n").unwrap();
+    std::fs::set_permissions(&dispatcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (daemon, dispatcher.to_str().unwrap().parse().unwrap())
+}
+
+/// Registers the holder on the real bus; the pool worker is supplied by the configuration.
+async fn register(owner: &Owner, daemon: &Daemon) {
+    owner
+        .parts
+        .bus
+        .team_create(&NewTeam {
+            id: team_id(0),
+            repo: repo(),
+            lead: Some("claude-1".parse().unwrap()),
+            members: [(
+                "claude-2".parse().unwrap(),
+                NewMember {
+                    task: task(2),
+                    branch: "main".parse().unwrap(),
+                    worktree: daemon
+                        .home
+                        .worktree_dir(&repo(), &task(2))
+                        .to_str()
+                        .unwrap()
+                        .parse()
+                        .unwrap(),
+                    tier: BusTier::Normal,
+                    state: MemberState::Active,
+                    provider: None,
+                },
+            )]
+            .into(),
+        })
+        .await
+        .unwrap();
+}
+
+/// Reads the persisted protocol, rather than private daemon state.
+fn record(daemon: &Daemon) -> WorkerSteps {
+    assert!(
+        daemon.home.task_dir(&task(2)).join("worker-steps.json").exists(),
+        "the harness must persist the worker-step record"
+    );
+    serde_json::from_slice(&std::fs::read(daemon.home.task_dir(&task(2)).join("worker-steps.json")).unwrap()).unwrap()
+}
+
+/// All bus messages, retained for assertions on the holder's notice.
+fn messages(daemon: &Daemon) -> String {
+    std::fs::read_to_string(daemon.home.root().join("bus/messages.jsonl")).unwrap()
+}
+
+#[tokio::test]
+async fn member_gets_one_request_record_and_holder_notice() {
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].step, Some("1.1".parse().unwrap()));
+    assert!(
+        matches!(record(&daemon).steps.get(&"1.1".parse().unwrap()), Some(WorkerStep::Out { request, .. }) if request.0 == requests[0].id.number())
+    );
+    let notice = messages(&daemon);
+    assert!(
+        notice.contains("The harness gave step 1.1 of your plan to a worker (request H1)"),
+        "{notice}"
+    );
+    assert!(notice.contains("first.txt"), "{notice}");
+}
+
+#[tokio::test]
+async fn two_allowed_steps_are_given_one_per_look() {
+    let (daemon, dispatcher) = setup(true, 2);
+    let path = daemon.home.worktree_dir(&repo(), &task(2)).join(".agent/plan.md");
+    std::fs::write(
+        path,
+        format!(
+            "{PLAN}[ ] 1.2 Write the second file\n    By: worker\n    Files: second.txt\n    Check: exists second.txt\n"
+        ),
+    )
+    .unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(requests.len(), 1);
+    owner
+        .parts
+        .bus
+        .helper_set(
+            requests[0].id,
+            &DelegationUpdate {
+                status: Some(DelegationStatus::Unclear),
+                task: None,
+                summary: Some("The holder must decide".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(
+        requests.iter().map(|r| r.step).collect::<Vec<_>>(),
+        vec![Some("1.1".parse().unwrap()), Some("1.2".parse().unwrap())]
+    );
+}
+
+#[tokio::test]
+async fn zero_limit_does_not_read_or_submit_worker_steps() {
+    let (daemon, dispatcher) = setup(true, 0);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+    assert!(!daemon.home.task_dir(&task(2)).join("worker-steps.json").exists());
+}
+
+#[tokio::test]
+async fn missing_worker_tier_does_not_submit_steps() {
+    let (daemon, dispatcher) = setup(false, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+    assert!(!daemon.home.task_dir(&task(2)).join("worker-steps.json").exists());
+}
+
+#[tokio::test]
+async fn no_free_worker_retains_first_waiting_time_without_a_request() {
+    let (daemon, dispatcher) = setup(true, 2);
+    // A task directory is the pool's admission fence for a worker occupied by another request.
+    let busy = daemon.home.root().join("tasks/task-20261111-153101-busy");
+    std::fs::create_dir_all(&busy).unwrap();
+    std::fs::write(
+        busy.join("request-workspace-1.json"),
+        r#"{"worker":"glm-1","stage":"working"}"#,
+    )
+    .unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+    let first = record(&daemon);
+    assert!(
+        matches!(first.steps.get(&"1.1".parse().unwrap()), Some(WorkerStep::Waiting { last_refusal, .. }) if last_refusal == "no_free_worker")
+    );
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(record(&daemon), first);
+}
+
+#[tokio::test]
+async fn restart_after_bus_acceptance_recovers_out_without_a_second_request() {
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+    std::fs::remove_file(daemon.home.task_dir(&task(2)).join("worker-steps.json")).unwrap();
+    drop(owner);
+    drop(sinks);
+    let (mut restarted, _sinks) = daemon.bare_owner().await;
+    restarted.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(restarted.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+    assert!(matches!(
+        record(&daemon).steps.get(&"1.1".parse().unwrap()),
+        Some(WorkerStep::Out { .. })
+    ));
+}

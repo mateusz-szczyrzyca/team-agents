@@ -15,6 +15,9 @@ use agent_runtime::agentbus::{AgentBus, DelegationStatus, DelegationUpdate};
 use super::fake_github::SLUG;
 use super::rig::{ONE, Rig, investigator, normal};
 
+#[path = "worker_steps/automatic_worker_steps.rs"]
+mod automatic_worker_steps;
+
 /// A reviewer that approves at once.
 const APPROVING: &str = "verify:VERDICT: APPROVE\\nSUMMARY: fine";
 

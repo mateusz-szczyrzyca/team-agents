@@ -80,6 +80,7 @@ mod tier_questions;
 mod unasked;
 mod wakes;
 mod worker_result;
+mod worker_steps;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
