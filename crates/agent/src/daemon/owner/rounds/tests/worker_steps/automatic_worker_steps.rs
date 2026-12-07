@@ -193,6 +193,12 @@ async fn restart_after_bus_acceptance_recovers_out_without_a_second_request() {
     register(&owner, &daemon).await;
     owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
     assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+    // Recreate a crash after bus acceptance, before the Out record and submission claim are settled.
+    std::fs::write(
+        daemon.home.task_dir(&task(2)).join("worker-step-claims.json"),
+        r#"["1.1"]"#,
+    )
+    .unwrap();
     std::fs::remove_file(daemon.home.task_dir(&task(2)).join("worker-steps.json")).unwrap();
     drop(owner);
     drop(sinks);
@@ -322,6 +328,12 @@ async fn recovery_delivers_a_missing_holder_notice_before_another_assignment() {
     let (mut owner, sinks) = daemon.bare_owner().await;
     register(&owner, &daemon).await;
     owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    // Recreate a crash after bus acceptance, before the Out record and submission claim are settled.
+    std::fs::write(
+        daemon.home.task_dir(&task(2)).join("worker-step-claims.json"),
+        r#"["1.1"]"#,
+    )
+    .unwrap();
     for name in ["worker-steps.json", "worker-step-notices.json"] {
         let path = daemon.home.task_dir(&task(2)).join(name);
         if path.exists() {
