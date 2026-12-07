@@ -13,8 +13,8 @@ It writes the intent `Item <item>: <title>. Add your own stages after stage 1.`,
 `1. Worker steps`. Each `W<n>` becomes pending step `1.<n>` with its title, `Files:`, `Check:` and
 `By: worker`; `After:` references become plan step numbers. The holder adds its own stages after stage 1.
 On the task's first item scope, an existing plan is preserved, including when earlier runs had no assigned item. On the first run for another item, the daemon
-atomically replaces the earlier item's plan. Each part of a split counts as a separate item scope.
-A fix pass or return to an item and part already run keeps the plan byte for byte, and never recreates
+atomically replaces the earlier item's plan. Later parts of the same split item write nothing.
+A fix pass or return to an item already run keeps the plan byte for byte, and never recreates
 a missing plan. An item without a worker block leaves the plan untouched.
 A malformed block in an already running team is left as text and logged once as `worker_steps_unread`.
 

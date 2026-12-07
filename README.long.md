@@ -865,8 +865,8 @@ its first CLI run. Stage `1. Worker steps` contains the declared titles, files a
 and dependencies translated from `W1` to `1.1`. The holder adds its own stages after stage 1.
 The task's first item scope preserves an existing plan, even after runs without an assigned item.
 The first run for another item replaces the earlier
-item's plan atomically; each part of a split has its own scope. Fix passes and returns to an item and
-part already run keep the plan byte for byte, even after another item, and never recreate a missing
+item's plan atomically. Later parts of the same split item, fix passes and returns to an item
+already run keep the plan byte for byte, even after another item, and never recreate a missing
 plan. An item without a worker block leaves the plan untouched.
 Creation is logged as `plan_seeded` with the task, item and step count. A malformed block in a team
 already held by the daemon stays as text, logs `worker_steps_unread` once for that item's first run,

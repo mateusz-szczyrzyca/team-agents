@@ -2,7 +2,6 @@
 
 use std::path::PathBuf;
 
-use agent_core::decide::plan::another_item;
 use agent_core::ids::{InvalidItemId, RoundId, TaskId};
 use agent_core::log::LogEvent;
 use agent_core::plan::{PLAN_FILE, seed_plan};
@@ -45,14 +44,17 @@ impl Owner {
             .state
             .find_task(task)
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
-        // An item and split part are visited only once, even when a fix returns after another item.
+        // An item is seeded only once; later split parts and returns keep its own plan.
         let before = found
             .member
             .runs()
             .iter()
             .flat_map(|run| found.team.scopes_of(run.rounds()))
             .collect::<Vec<_>>();
-        let replace_previous = another_item(&before, &found.team.scopes_of(rounds));
+        let now = found.team.scopes_of(rounds);
+        let replace_previous = !before.is_empty()
+            && !now.is_empty()
+            && !before.iter().any(|old| now.iter().any(|scope| old.item == scope.item));
         if !before.is_empty() && !replace_previous {
             return Ok(Vec::new());
         }
