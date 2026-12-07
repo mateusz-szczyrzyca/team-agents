@@ -8,7 +8,7 @@ use agent_core::ids::{RoundId, TaskId};
 use agent_core::snapshot_prune::{PruneReason, SnapshotPrune};
 use agent_core::state::CommitId;
 use agent_runtime::history::schema::MIGRATIONS;
-use agent_runtime::history::{HistoryDb, Reader, Store};
+use agent_runtime::history::{HistoryDb, Reader, Store, WriteError};
 use rusqlite::Connection;
 
 use super::support::{at, database, roomy};
@@ -37,8 +37,12 @@ fn prune(round_text: &str, task: &str, numbers: &[u32], reason: PruneReason, sec
 }
 
 fn snapshot(task: &str, number: u32) -> Record {
+    snapshot_in(ROUND, task, number)
+}
+
+fn snapshot_in(round_text: &str, task: &str, number: u32) -> Record {
     Record::Snapshot(Box::new(SnapshotRecord {
-        round: round(ROUND),
+        round: round(round_text),
         task: TaskId::from_str(task).expect("a task ID"),
         number,
         at: at(1_700_000_000 + i64::from(number), 0),
@@ -46,6 +50,20 @@ fn snapshot(task: &str, number: u32) -> Record {
         head: CommitId::from_str(&"d".repeat(40)).expect("a commit ID"),
         bytes: 1024,
     }))
+}
+
+/// Writes the snapshot rows the `prunes` are of: a prune marks snapshots the history has.
+fn seed(db: &mut HistoryDb, prunes: &[SnapshotPrune]) {
+    let rows: Vec<Record> = prunes
+        .iter()
+        .flat_map(|prune| {
+            prune
+                .numbers
+                .iter()
+                .map(|number| snapshot_in(prune.round.as_str(), prune.task.as_str(), *number))
+        })
+        .collect();
+    db.write(&rows).expect("the snapshots are written");
 }
 
 #[test]
@@ -56,6 +74,7 @@ fn prunes_are_read_back_by_round_oldest_first_with_their_numbers_and_reason() {
         prune(OTHER_ROUND, FIRST_TASK, &[4, 5], PruneReason::RoundMerged, 20),
         prune(ROUND, FIRST_TASK, &[1, 2, 7], PruneReason::RoundMerged, 10),
     ];
+    seed(&mut db, &written);
     db.write_snapshot_prunes(&written).expect("the prunes are written");
     drop(db);
 
@@ -75,6 +94,7 @@ fn every_reason_is_kept_as_it_was_written() {
         prune(ROUND, FIRST_TASK, &[2], PruneReason::RoundMerged, 2),
         prune(ROUND, FIRST_TASK, &[3], PruneReason::MergedEarlier, 3),
     ];
+    seed(&mut db, &written);
     db.write_snapshot_prunes(&written).expect("the prunes are written");
     drop(db);
 
@@ -169,4 +189,40 @@ fn a_history_of_schema_62_is_migrated_keeps_its_snapshots_and_takes_a_prune() {
             .expect("the prunes are read"),
         vec![written]
     );
+}
+
+#[test]
+fn a_prune_of_a_snapshot_the_history_has_no_row_of_is_refused_and_marks_nothing() {
+    let (_dir, path, mut db) = database();
+    db.write(&[snapshot(FIRST_TASK, 1)]).expect("a snapshot");
+    let refused = [prune(ROUND, FIRST_TASK, &[1, 2], PruneReason::BeyondKeep, 1)];
+
+    let result = db.write_snapshot_prunes(&refused);
+
+    assert!(matches!(result, Err(WriteError::Rule { .. })), "{result:?}");
+    drop(db);
+    let read = Reader::open(&path)
+        .expect("the history opens")
+        .snapshot_prunes_of_round(&round(ROUND))
+        .expect("the prunes are read");
+    assert_eq!(read, Vec::new());
+}
+
+#[test]
+fn a_snapshot_pruned_twice_keeps_its_first_mark() {
+    let (_dir, path, mut db) = database();
+    let first = prune(ROUND, FIRST_TASK, &[1], PruneReason::BeyondKeep, 1);
+    seed(&mut db, std::slice::from_ref(&first));
+    db.write_snapshot_prunes(std::slice::from_ref(&first))
+        .expect("the first prune");
+    let again = prune(ROUND, FIRST_TASK, &[1], PruneReason::RoundMerged, 2);
+
+    db.write_snapshot_prunes(&[again]).expect("the second prune");
+
+    drop(db);
+    let read = Reader::open(&path)
+        .expect("the history opens")
+        .snapshot_prunes_of_round(&round(ROUND))
+        .expect("the prunes are read");
+    assert_eq!(read, vec![first]);
 }
