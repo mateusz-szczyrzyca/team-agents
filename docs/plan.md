@@ -253,8 +253,10 @@ the first run, before any earlier plan snapshot exists. A run that ends otherwis
 a step dropped while the holder sleeps is never given to a worker, and is sent back at the run that reports `DONE`.
 Keeping the original number and title preserves the step;
 `[x]` or `[-]` with a reason satisfies it, while `[ ]` and `[>]` remain unfinished under the usual policy. The
-obligation survives daemon restarts. An existing plan that the harness never seeded has no such obligation,
-even when the item's task file declares worker steps. The normal bounce limit and human release still apply.
+obligation survives daemon restarts. It ends when the task moves on to another item: a later return to an earlier
+item seeds nothing, and dropped steps of that item are not checked. An existing plan that the harness never seeded
+has no such obligation, even when the item's task file declares worker steps. The normal bounce limit and human
+release still apply.
 
 The "no requirement" send-back is for a task of an item whose first run started under numbered requirements (the marker
 `requirements_tied` of its plan in `state.json`). A task whose first run started before is checked only once a step of its plan has a
