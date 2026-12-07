@@ -748,6 +748,13 @@ pub enum PlanError {
 }
 
 impl PlanError {
+    /// The parser's reason and offending line for a correction prompt or checkpoint message.
+    /// `text` is the plan text that produced this error; the ordinary error display stays unchanged.
+    #[must_use]
+    pub fn diagnostic(&self, _text: &str) -> String {
+        self.to_string()
+    }
+
     /// The number of the line the fault is on; `None` for [`Empty`](Self::Empty), [`TooLarge`](Self::TooLarge) and
     /// [`TooLargeWrittenBack`](Self::TooLargeWrittenBack), which are faults of the whole text.
     #[must_use]
@@ -1274,3 +1281,7 @@ pub fn seed_plan(item: ItemId, title: &str, specs: &[crate::task_list::WorkerSte
 #[cfg(test)]
 #[path = "plan/seed/tests.rs"]
 mod seed_tests;
+
+#[cfg(test)]
+#[path = "plan/diagnostic_tests.rs"]
+mod diagnostic_tests;
