@@ -144,18 +144,18 @@ fn a_message_is_its_first_line_cut_at_120_characters_unless_the_detail_is_full()
 fn a_result_tells_the_exit_code_of_a_command_also_zero_and_how_long_it_took() {
     let call = "command: cargo test";
     let cases = [
-        (well(Some(0), None), "result: exit 0 — command: cargo test"),
+        (well(Some(0), None), "result: exit 0 — #3 command: cargo test"),
         (
             well(Some(0), Some(Duration::from_millis(3200))),
-            "result: exit 0 in 3.2s — command: cargo test",
+            "result: exit 0 in 3.2s — #3 command: cargo test",
         ),
         (
             badly(Some(101), None, Some("error: boom")),
-            "result: failed, exit 101: error: boom — command: cargo test",
+            "result: failed, exit 101: error: boom — #3 command: cargo test",
         ),
         (
             badly(Some(2), Some(Duration::from_millis(1500)), None),
-            "result: failed, exit 2 in 1.5s — command: cargo test",
+            "result: failed, exit 2 in 1.5s — #3 command: cargo test",
         ),
     ];
 
@@ -168,16 +168,16 @@ fn a_result_tells_the_exit_code_of_a_command_also_zero_and_how_long_it_took() {
 fn a_result_of_a_cli_that_records_no_code_says_ok_or_failed_and_never_a_code() {
     let call = "tool call: Read /w/a.rs";
     let cases = [
-        (well(None, None), "result: ok — tool call: Read /w/a.rs"),
+        (well(None, None), "result: ok — #3 tool call: Read /w/a.rs"),
         (
             well(None, Some(Duration::from_millis(250))),
-            "result: ok in 250ms — tool call: Read /w/a.rs",
+            "result: ok in 250ms — #3 tool call: Read /w/a.rs",
         ),
         (
             badly(None, None, Some("not found")),
-            "result: failed: not found — tool call: Read /w/a.rs",
+            "result: failed: not found — #3 tool call: Read /w/a.rs",
         ),
-        (badly(None, None, None), "result: failed — tool call: Read /w/a.rs"),
+        (badly(None, None, None), "result: failed — #3 tool call: Read /w/a.rs"),
     ];
 
     for (result, text) in cases {
@@ -198,7 +198,7 @@ fn the_first_line_of_a_failure_is_cut_at_the_limit_unless_the_detail_is_full() {
     assert_eq!(
         brief(&event),
         format!(
-            "result: failed, exit 1: {}… (5 characters left out) — command: x",
+            "result: failed, exit 1: {}… (5 characters left out) — #3 command: x",
             "e".repeat(LINE_LIMIT)
         )
     );
