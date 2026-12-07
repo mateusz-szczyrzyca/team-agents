@@ -161,3 +161,59 @@ fn refuses_zero_overflow_leading_zero_and_signed_step_numbers() {
         );
     }
 }
+
+/// The item labels have the same meaning with either supported worker-step indentation.
+fn assert_block_ends_at_item_label(label: &str) {
+    for indent in ["    ", "      "] {
+        let task = list(&format!(
+            "    Worker steps:\n{indent}- W1 First\n{indent}  Files: a\n{indent}  Check: true\n    {label}\n    - accepted\n"
+        ));
+        assert_eq!(
+            task.worker_steps("1.1".parse().unwrap()),
+            Ok(vec![WorkerStepSpec {
+                number: number(1),
+                title: "First".to_owned(),
+                files: "a".to_owned(),
+                check: "true".to_owned(),
+                after: vec![],
+            }]),
+            "label {label:?}, step indentation {indent:?}"
+        );
+    }
+}
+
+#[test]
+fn expected_result_label_ends_worker_blocks_in_both_indentation_layouts() {
+    assert_block_ends_at_item_label("Expected result:");
+}
+
+#[test]
+fn checks_label_ends_worker_blocks_in_both_indentation_layouts() {
+    assert_block_ends_at_item_label("Checks:");
+}
+
+#[test]
+fn share_label_ends_worker_blocks_in_both_indentation_layouts() {
+    assert_block_ends_at_item_label("Share: a short note");
+}
+
+#[test]
+fn unrecognized_and_nested_item_labels_remain_worker_block_faults() {
+    for (tail, problem) in [
+        ("    Notes: prose", WorkerStepsProblem::NotNumbered),
+        ("    Expected result: inline", WorkerStepsProblem::NotNumbered),
+        ("      Checks:", WorkerStepsProblem::UnknownLine),
+    ] {
+        let task = list(&format!(
+            "    Worker steps:\n    - W1 First\n      Files: a\n      Check: true\n{tail}\n    - accepted\n"
+        ));
+        assert_eq!(
+            task.worker_steps("1.1".parse().unwrap()),
+            Err(WorkerStepsError {
+                line: NonZeroUsize::new(9).unwrap(),
+                problem,
+            }),
+            "{tail}"
+        );
+    }
+}
