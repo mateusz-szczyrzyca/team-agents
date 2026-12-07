@@ -59,7 +59,7 @@ impl Owner {
             .collect();
 
         loop {
-            let free = agent_core::decide::investigator::free_for_request_asked_by(
+            let free = agent_core::decide::investigator::free_for_request(
                 &self.parts.state,
                 &self.parts.settings.config,
                 now,
