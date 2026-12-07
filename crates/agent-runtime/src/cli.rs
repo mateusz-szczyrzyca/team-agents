@@ -849,19 +849,32 @@ mod tests {
     }
 
     #[test]
-    fn a_long_argument_summary_is_cut_for_a_bus_call_at_200_and_for_another_tool_at_160() {
+    fn a_long_argument_summary_is_whole_to_twenty_thousand_characters_for_a_bus_call_and_another_tool_and_cut_above() {
         let long = json!({ "title": "x".repeat(300) });
+        let huge = json!({ "title": "x".repeat(30_000) });
 
         let bus = tool_activity("mcp__agentbus__board_add", &long);
         let other = tool_activity("Task", &long);
+        let bus_huge = tool_activity("mcp__agentbus__board_add", &huge);
+        let other_huge = tool_activity("Task", &huge);
 
-        let (ActivityEvent::BusCall { arguments, .. }, ActivityEvent::ToolCall { summary, .. }) = (bus, other) else {
+        let (
+            ActivityEvent::BusCall { arguments, .. },
+            ActivityEvent::ToolCall { summary, .. },
+            ActivityEvent::BusCall { arguments: bus_cut, .. },
+            ActivityEvent::ToolCall { summary: other_cut, .. },
+        ) = (bus, other, bus_huge, other_huge)
+        else {
             panic!("wrong kinds");
         };
-        assert_eq!(arguments.chars().count(), 201);
-        assert!(arguments.ends_with('…'));
-        assert_eq!(summary.chars().count(), 161);
-        assert!(summary.ends_with('…'));
+        assert_eq!(arguments.chars().count(), 312);
+        assert!(!arguments.ends_with('…'));
+        assert_eq!(summary.chars().count(), 312);
+        assert!(!summary.ends_with('…'));
+        assert_eq!(bus_cut.chars().count(), 20_001);
+        assert!(bus_cut.ends_with('…'));
+        assert_eq!(other_cut.chars().count(), 20_001);
+        assert!(other_cut.ends_with('…'));
     }
 
     #[test]
