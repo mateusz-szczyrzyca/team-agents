@@ -144,3 +144,15 @@ fn invalid_fields_and_dependencies_report_their_physical_lines() {
         );
     }
 }
+
+#[test]
+fn examples_after_a_real_block_do_not_add_worker_steps() {
+    let body = "    Worker steps:\n    - W1 Real\n      Files: a\n      Check: true\n";
+    for suffix in [
+        "    Expected result:\n    Worker steps:\n    - W2 Example\n      Files: b\n",
+        "    Checks:\n    Worker steps:\n    - W2 Example\n      Files: b\n",
+        "    Share: notes\n      Worker steps:\n      - W2 Example\n        Files: b\n",
+    ] {
+        assert_eq!(parse(&format!("{body}{suffix}")), parse(body), "{suffix}");
+    }
+}
