@@ -703,7 +703,7 @@ pub struct Snapshot {
 const DEFAULT_SNAPSHOT_WARN_MB: u64 = 200;
 
 /// Default number of snapshots of a task kept in a round.
-const DEFAULT_SNAPSHOT_KEEP: u32 = 0;
+const DEFAULT_SNAPSHOT_KEEP: u32 = 3;
 
 impl Default for Snapshot {
     /// The default warning size: 200 megabytes.
@@ -1446,6 +1446,7 @@ impl RawConfig {
         } = self;
         check_plan(&plan)?;
         commit_reminder.check()?;
+        check_snapshot(&snapshot)?;
         let worker_settings = check_workers(worker_settings)?;
         replacement::check(replacement.agents(), &agents, &investigators)?;
         check_list(Tier::Normal, &normal, &agents)?;
@@ -1521,6 +1522,14 @@ fn check_agent_keys(
             investigator.output,
         )?;
         check_capabilities(ContextKey::Investigator, name.as_str(), &investigator.capabilities)?;
+    }
+    Ok(())
+}
+
+/// Checks that `[snapshot] keep` keeps at least one snapshot: a briefing is built from the newest one.
+fn check_snapshot(snapshot: &Snapshot) -> Result<(), ConfigError> {
+    if snapshot.keep == 0 {
+        return Err(ConfigError::SnapshotKeepZero);
     }
     Ok(())
 }
