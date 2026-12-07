@@ -48,6 +48,15 @@ pub struct SnapshotPrune {
     pub reason: PruneReason,
 }
 
+/// How many snapshots of a task the history knows: those whose reference stays and those a prune removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SnapshotCounts {
+    /// The snapshots no prune has removed.
+    pub kept: u32,
+    /// The snapshots a prune has removed; their rows stay in the history.
+    pub pruned: u32,
+}
+
 /// How much of a round's snapshots stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Retention {

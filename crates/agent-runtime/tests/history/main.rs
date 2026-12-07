@@ -23,6 +23,8 @@ mod schema;
 #[cfg(test)]
 mod sessions;
 #[cfg(test)]
+mod snapshot_counts;
+#[cfg(test)]
 mod snapshots;
 #[cfg(test)]
 mod states;

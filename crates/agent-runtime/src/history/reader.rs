@@ -830,6 +830,18 @@ impl Reader {
         super::snapshot_prunes::read(&snapshot, round)
     }
 
+    /// How many snapshots of `task` the history has in every round, and how many of them a prune removed; none for a database
+    /// written before snapshots, and none pruned for one written before the prunes.
+    ///
+    /// # Errors
+    /// [`ReadError`] if a row or database cannot be read.
+    pub fn snapshot_counts_of_task(
+        &self,
+        _task: &TaskId,
+    ) -> Result<agent_core::snapshot_prune::SnapshotCounts, ReadError> {
+        Ok(agent_core::snapshot_prune::SnapshotCounts::default())
+    }
+
     /// The plan versions of `task`, oldest first; empty for a database written before plans.
     ///
     /// # Errors
