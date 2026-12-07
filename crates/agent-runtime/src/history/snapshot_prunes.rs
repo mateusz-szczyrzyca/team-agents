@@ -22,7 +22,7 @@ fn sql(source: rusqlite::Error) -> WriteError {
 /// Marks in `tx` the snapshots `prunes` name as removed. A snapshot that is marked already keeps its first mark.
 ///
 /// # Errors
-/// [`WriteError`]: a prune with no number, a snapshot the history has no row of, or a refusal of the database.
+/// [`WriteError`]: a prune with no number, or a refusal of the database.
 pub(super) fn insert(tx: &Transaction<'_>, prunes: &[SnapshotPrune]) -> Result<(), WriteError> {
     for prune in prunes {
         if prune.numbers.is_empty() {
@@ -40,11 +40,10 @@ pub(super) fn insert(tx: &Transaction<'_>, prunes: &[SnapshotPrune]) -> Result<(
                     |row| row.get(0),
                 )
                 .map_err(sql)?;
+            // A reference the history has no row of (a worker's recovery writes its snapshots without a record) has no
+            // row to mark: the reference is gone all the same, and the other numbers of the prune are still marked.
             if known == 0 {
-                return Err(WriteError::Rule {
-                    record: RecordKind::Snapshot,
-                    rule: "a prune is kept for snapshots the history has",
-                });
+                continue;
             }
             tx.execute(
                 "UPDATE snapshots SET pruned_at = ?4, prune_reason = ?5 \
