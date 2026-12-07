@@ -127,6 +127,9 @@ pub struct Member {
     /// When the harness closed this member as taken over by its lead; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     released_to_lead: Option<Timestamp>,
+    /// The commit hash at which the coordinator was last told of unpublished work; `None` until it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    coordinator_notified_tip: Option<String>,
 }
 
 /// Preserve the old serialized shape when no work has accrued.
@@ -199,6 +202,9 @@ struct MemberWire {
     /// See [`Member`]; absent on states written before released-to-lead tracking.
     #[serde(default)]
     released_to_lead: Option<Timestamp>,
+    /// See [`Member`]; absent on states written before coordinator-notified-tip tracking.
+    #[serde(default)]
+    coordinator_notified_tip: Option<String>,
 }
 
 /// Serializes a member's [`PlanKeeping`] while storing its `judging` marker in `plan_judging` on the enclosing
@@ -248,6 +254,17 @@ impl CheckedMut<'_, Member> {
     /// See [`Member::release_to_lead`].
     pub fn release_to_lead(&mut self, at: Timestamp) {
         self.value.release_to_lead(at);
+    }
+
+    /// See [`Member::set_coordinator_notified_tip`].
+    pub fn set_coordinator_notified_tip(&mut self, tip: Option<String>) {
+        self.value.set_coordinator_notified_tip(tip);
+    }
+
+    /// See [`Member::coordinator_notified_tip`].
+    #[must_use]
+    pub fn coordinator_notified_tip(&self) -> Option<&str> {
+        self.value.coordinator_notified_tip()
     }
 
     /// See [`Member::renew`].
@@ -540,6 +557,7 @@ impl Member {
             holder_after_run: None,
             role: None,
             released_to_lead: None,
+            coordinator_notified_tip: None,
         }
     }
 
@@ -572,6 +590,7 @@ impl Member {
             holder_after_run: None,
             role: None,
             released_to_lead: None,
+            coordinator_notified_tip: None,
         }
     }
 
@@ -596,6 +615,7 @@ impl Member {
             holder_after_run: None,
             role: None,
             released_to_lead: None,
+            coordinator_notified_tip: None,
         }
     }
 
@@ -649,6 +669,17 @@ impl Member {
     #[must_use]
     pub const fn released_to_lead(&self) -> bool {
         self.released_to_lead.is_some()
+    }
+
+    /// The commit hash at which the coordinator was last told of unpublished work; `None` when it has not been told.
+    #[must_use]
+    pub fn coordinator_notified_tip(&self) -> Option<&str> {
+        self.coordinator_notified_tip.as_deref()
+    }
+
+    /// Records the commit hash at which the coordinator was told of unpublished work.
+    pub fn set_coordinator_notified_tip(&mut self, tip: Option<String>) {
+        self.coordinator_notified_tip = tip;
     }
 
     /// Whether the team is still owed notice of this task's busy hand-over.
@@ -1309,6 +1340,9 @@ mod tests {
         /// See [`Member`].
         #[serde(default)]
         running_check: Option<RunningPlanCheck>,
+        /// See [`Member`].
+        #[serde(default)]
+        coordinator_notified_tip: Option<String>,
     }
 
     impl TryFrom<MemberWire> for Member {
@@ -1333,6 +1367,7 @@ mod tests {
                 holder_after_run: None,
                 role: None,
                 released_to_lead: None,
+                coordinator_notified_tip: wire.coordinator_notified_tip,
             };
             member.sync_plan_judging();
             check_member(&member)?;
