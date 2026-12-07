@@ -224,15 +224,24 @@ plan keeps its previous status format.
 
 **Sent back.** A run of a role named in [`[plan] roles`](configuration.md#plan) (default: solo, member, coordinator)
 that ends `STATUS: DONE` goes back to the same agent, in the same session, when its plan says it is not done. There are
-four reasons, in this order, each with its own text of the catalog (`prompts/harness/run/plan-*.md`):
+the following reasons, each with its own text of the catalog (`prompts/harness/run/plan-*.md`):
 
 | Reason | When | The agent is told |
 |---|---|---|
 | missing | there is no `.agent/plan.md` | to write it, with every step marked as it is |
 | unreadable | it does not parse | the error with its line, as the table of [Errors](#errors) gives it |
+| worker step dropped | a step actually seeded from the task file no longer has its original number and title | "Step 1.2 came from the task file: keep it, or give it up with `[-]` and the reason" |
 | lost step | a step that any version kept from an earlier run had is gone, or its ID names another step than in the newest of them — so the same plan handed in again after a send-back for a lost step goes back again | the step IDs, and that a step is given up, never deleted |
 | unfinished | a step is to do (`[ ]`) or in hand (`[>]`) | the step IDs, and to finish them or give them up with a reason |
 | no requirement | a step that is not given up has no `For:` line, or names a requirement the item does not have | the step IDs of each kind and the requirements the item has |
+
+Seeded worker steps are checked before lost steps, unfinished steps and requirement ties, including at the end of
+the first run, before any earlier plan snapshot exists. A run that ends otherwise than `STATUS: DONE` is not judged;
+a step dropped while the holder sleeps is never given to a worker, and is sent back at the run that reports `DONE`.
+Keeping the original number and title preserves the step;
+`[x]` or `[-]` with a reason satisfies it, while `[ ]` and `[>]` remain unfinished under the usual policy. The
+obligation survives daemon restarts. An existing plan that the harness never seeded has no such obligation,
+even when the item's task file declares worker steps. The normal bounce limit and human release still apply.
 
 The "no requirement" send-back is for a task of an item whose first run started under numbered requirements (the marker
 `requirements_tied` of its plan in `state.json`). A task whose first run started before is checked only once a step of its plan has a
