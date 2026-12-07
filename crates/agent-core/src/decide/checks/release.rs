@@ -97,6 +97,14 @@ pub fn version_or_release_issues(round: &VersionRound<'_>, release: Option<&Rele
         }
         return issues;
     }
+    if changed.is_empty() {
+        // No merge can release a branch that changes no versioned crate's code (the release commit has no crate to
+        // raise), so the fragment is removed whatever it says, even when it does not parse.
+        issues.push(Issue::ReleaseFragmentWithoutCode {
+            fragment: release.settings.fragment.clone(),
+        });
+        return issues;
+    }
     if let Some(text) = text {
         match crate::fragment::parse_fragment(&text.head, &release.settings.tags) {
             Err(crate::fragment::FragmentError::Invalid { line, reason }) => {

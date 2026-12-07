@@ -41,6 +41,8 @@ pub enum ChecksPrompt {
     IssueReleaseFragmentInvalid,
     /// Release tags differ from the changed crates.
     IssueReleaseFragmentTags,
+    /// A release fragment where no versioned crate's code changed: it is to be removed.
+    IssueReleaseFragmentWithoutCode,
     /// A harness-owned release file was edited.
     IssueReleaseFileTouched,
     /// The reason: added lines skip a test.
@@ -116,6 +118,7 @@ impl ChecksPrompt {
         Self::IssueReleaseFragmentMissing,
         Self::IssueReleaseFragmentInvalid,
         Self::IssueReleaseFragmentTags,
+        Self::IssueReleaseFragmentWithoutCode,
         Self::IssueReleaseFileTouched,
         Self::IssueSkipsTest,
         Self::IssueSuppressesLint,
@@ -194,6 +197,11 @@ impl ChecksPrompt {
                 "harness/checks/issue-release-fragment-tags.md",
                 Audience::Model,
                 &["fragment", "missing", "extra"],
+            ),
+            Self::IssueReleaseFragmentWithoutCode => (
+                "harness/checks/issue-release-fragment-without-code.md",
+                Audience::Model,
+                &["fragment"],
             ),
             Self::IssueReleaseFileTouched => (
                 "harness/checks/issue-release-file-touched.md",
@@ -332,6 +340,7 @@ impl ChecksPrompt {
             | Self::IssueReleaseFragmentMissing
             | Self::IssueReleaseFragmentInvalid
             | Self::IssueReleaseFragmentTags
+            | Self::IssueReleaseFragmentWithoutCode
             | Self::IssueReleaseFileTouched
             | Self::IssueSkipsTest
             | Self::IssueSuppressesLint

@@ -111,11 +111,8 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
                 .with("extra", tag_list(extra))?,
         ),
         Issue::ReleaseFragmentWithoutCode { fragment } => (
-            ChecksPrompt::IssueReleaseFragmentTags,
-            Variables::new()
-                .with("fragment", fragment.as_str())?
-                .with("missing", String::new())?
-                .with("extra", String::new())?,
+            ChecksPrompt::IssueReleaseFragmentWithoutCode,
+            Variables::new().with("fragment", fragment.as_str())?,
         ),
         Issue::ReleaseFileTouched { path } => (
             ChecksPrompt::IssueReleaseFileTouched,
