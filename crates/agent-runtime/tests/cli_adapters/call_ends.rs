@@ -405,3 +405,32 @@ fn a_tool_call_keeps_its_arguments_whole_up_to_a_large_limit_so_that_the_full_lo
     );
     Ok(())
 }
+
+#[test]
+fn a_tool_call_is_not_cut_by_the_adapter_so_that_redaction_sees_the_whole_text_and_the_full_log_shows_it() -> TestResult
+{
+    let huge = "y".repeat(30_000);
+    let claude = format!(
+        r#"{{"type":"assistant","message":{{"id":"m1","content":[{{"type":"tool_use","id":"toolu_1","name":"Custom","input":{{"zzz":"{huge}"}}}}]}}}}"#
+    );
+    let bus = format!(
+        r#"{{"type":"assistant","message":{{"id":"m2","content":[{{"type":"tool_use","id":"toolu_2","name":"mcp__agentbus__board_add","input":{{"zzz":"{huge}"}}}}]}}}}"#
+    );
+
+    let shown = feed(CliKind::Claude, &[&claude, &bus])?;
+
+    assert_eq!(
+        shown.events,
+        vec![
+            ActivityEvent::ToolCall {
+                name: "Custom".to_owned(),
+                summary: format!(r#"{{"zzz":"{huge}"}}"#),
+            },
+            ActivityEvent::BusCall {
+                tool: "board_add".to_owned(),
+                arguments: format!(r#"{{"zzz":"{huge}"}}"#),
+            },
+        ]
+    );
+    Ok(())
+}
