@@ -222,3 +222,15 @@ fn the_full_line_of_a_call_names_its_step_so_that_its_result_can_be_found_and_th
         assert_eq!(full_line, full);
     }
 }
+
+#[test]
+fn the_brief_line_of_a_call_names_its_step_so_that_two_equal_commands_are_told_apart() {
+    let first = step(ActivityEvent::Command("cargo test".to_owned()), 7);
+    let second = step(ActivityEvent::Command("cargo test".to_owned()), 8);
+
+    let first_line = step_line_with(&first, None, &[], &Zone::Utc, Detail::Brief);
+    let second_line = step_line_with(&second, None, &[], &Zone::Utc, Detail::Brief);
+
+    assert_eq!(first_line, format!("{AT} #7 command: cargo test"));
+    assert_eq!(second_line, format!("{AT} #8 command: cargo test"));
+}
