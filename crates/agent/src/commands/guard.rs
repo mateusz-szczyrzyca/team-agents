@@ -194,8 +194,14 @@ enum Unjudged {
         source: io::Error,
     },
     /// The plan of the task is not a plan.
-    #[error(transparent)]
-    PlanText(#[from] PlanError),
+    #[error("cannot parse plan {path:?}")]
+    PlanText {
+        /// The plan that could not be parsed.
+        path: std::path::PathBuf,
+        /// The parser failure, retained for diagnostics.
+        #[source]
+        source: PlanError,
+    },
     /// The texts of the harness cannot be loaded.
     #[error(transparent)]
     Texts(#[from] HarnessPromptsError),
@@ -209,14 +215,32 @@ enum Unjudged {
     #[error("cannot read worker requests for the commit guard")]
     WorkerRequests(#[source] AgentBusError),
     /// The worker refusal text cannot be read.
-    #[error("cannot read worker-step guard text")]
-    WorkerText(#[from] TextFileError),
+    #[error("cannot read worker-step guard text {path:?}")]
+    WorkerText {
+        /// The refusal prompt that could not be read.
+        path: std::path::PathBuf,
+        /// The file read failure, retained for diagnostics.
+        #[source]
+        source: TextFileError,
+    },
+    /// The bounded worker plan read failed.
+    #[error("cannot read worker-step plan {path:?}")]
+    WorkerPlanFile {
+        /// The plan that could not be read.
+        path: std::path::PathBuf,
+        /// The file read failure, retained for diagnostics.
+        #[source]
+        source: TextFileError,
+    },
     /// The worker refusal template cannot be rendered.
     #[error("cannot render worker-step guard text")]
     WorkerRender(#[from] PromptError),
     /// The worker refusal file is missing.
-    #[error("worker-step guard text is missing")]
-    WorkerTextMissing,
+    #[error("worker-step guard text {path:?} is missing")]
+    WorkerTextMissing {
+        /// The refusal prompt that is absent.
+        path: std::path::PathBuf,
+    },
     /// The text of the refusal cannot be made.
     #[error(transparent)]
     Refusal(#[from] RefusalTextError),
@@ -261,7 +285,7 @@ async fn step_refusal(directory: &Path, message: &str) -> Result<Option<StepRefu
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(Unjudged::PlanFile { path, source }),
     };
-    let plan = parse_plan(&text)?;
+    let plan = parse_plan(&text).map_err(|source| Unjudged::PlanText { path, source })?;
     if !plan.ties_requirements() {
         return Ok(None);
     }
@@ -472,10 +496,20 @@ async fn worker_refusal(
         return Ok(None);
     };
     let plan_path = directory.join(PLAN_FILE);
-    let Some(file) = read_text_file(&plan_path, WORKER_GUARD_BYTES).await? else {
+    let Some(file) =
+        read_text_file(&plan_path, WORKER_GUARD_BYTES)
+            .await
+            .map_err(|source| Unjudged::WorkerPlanFile {
+                path: plan_path,
+                source,
+            })?
+    else {
         return Ok(None);
     };
-    let plan = parse_plan(&file.text)?;
+    let plan = parse_plan(&file.text).map_err(|source| Unjudged::PlanText {
+        path: directory.join(PLAN_FILE),
+        source,
+    })?;
     let head = git.rev_parse(&Revision::Head).await.map_err(Unjudged::Staged)?;
     let parent = match kind {
         CommitKind::New => Some(head),
@@ -517,9 +551,14 @@ fn worker_request_fact(request: &agent_runtime::agentbus::TaskRequest) -> worker
 /// Renders the catalog's worker-file refusal with the exact staged path.
 async fn worker_refusal_text(home: &Home, refusal: &WorkerStepRefusal) -> Result<String, Unjudged> {
     let spec = GuardPrompt::WorkerStepOut.spec();
-    let file = read_text_file(&home.prompts_dir().join(spec.path()), WORKER_GUARD_BYTES)
-        .await?
-        .ok_or(Unjudged::WorkerTextMissing)?;
+    let path = home.prompts_dir().join(spec.path());
+    let file = read_text_file(&path, WORKER_GUARD_BYTES)
+        .await
+        .map_err(|source| Unjudged::WorkerText {
+            path: path.clone(),
+            source,
+        })?
+        .ok_or(Unjudged::WorkerTextMissing { path })?;
     let values = Variables::new()
         .with("step", refusal.step.to_string())
         .and_then(|values| values.with("request", refusal.request.0.to_string()))
