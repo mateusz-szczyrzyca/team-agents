@@ -599,6 +599,37 @@ async fn note_worker_refusal(
         .map_err(|source| RefusalNoteError::Append { path, source })
 }
 
+/// Loads and renders worker protection as one independently fallible check.
+async fn checked_worker_refusal(
+    guard: WorkerGuard<'_>,
+    directory: &Path,
+    git: &Git,
+    kind: CommitKind,
+) -> Result<Option<(WorkerStepRefusal, String)>, Unjudged> {
+    let home = guard.home;
+    let Some(refusal) = worker_refusal(guard, directory, git, kind).await? else {
+        return Ok(None);
+    };
+    let text = worker_refusal_text(home, &refusal).await?;
+    Ok(Some((refusal, text)))
+}
+
+/// Opens the read-only Git handle used by the independent commit checks.
+fn guard_git(directory: &Path) -> Result<Git, Unjudged> {
+    let invalid = |source| Unjudged::Directory {
+        path: directory.to_path_buf(),
+        source,
+    };
+    let text = directory.to_str().ok_or_else(|| Unjudged::DirectoryNotText {
+        path: directory.to_path_buf(),
+    })?;
+    // Nothing is committed through this handle: it only reads, and a handle has an identity.
+    Ok(Git::new(
+        AbsolutePath::from_str(text).map_err(invalid)?,
+        CommitIdentity::new(READER_NAME.to_owned(), READER_EMAIL.to_owned(), None),
+    ))
+}
+
 /// The result of independent commit checks, including a worker-only failure.
 #[derive(Debug)]
 enum Judgment {
@@ -638,24 +669,13 @@ async fn judge(environment: &Environment, message_file: &Path, run_dir: Option<&
     } else {
         CommitKind::New
     };
-    let invalid = |source| Unjudged::Directory {
-        path: directory.to_path_buf(),
-        source,
-    };
-    let text = directory.to_str().ok_or_else(|| Unjudged::DirectoryNotText {
-        path: directory.to_path_buf(),
-    })?;
-    // Nothing is committed through this handle: it only reads, and a handle has an identity.
-    let git = Git::new(
-        AbsolutePath::from_str(text).map_err(invalid)?,
-        CommitIdentity::new(READER_NAME.to_owned(), READER_EMAIL.to_owned(), None),
-    );
+    let git = guard_git(directory)?;
     let step = step_refusal(directory, &message).await?;
     let bus = AgentBus::new(
         settings.config.binaries().agentbus.clone(),
         home.absolute_root().clone(),
     );
-    let worker_result = worker_refusal(
+    let worker_result = checked_worker_refusal(
         WorkerGuard {
             home: &home,
             task: &task,
@@ -668,11 +688,7 @@ async fn judge(environment: &Environment, message_file: &Path, run_dir: Option<&
     .await;
     // Worker I/O cannot cancel a refusal from another independent check.
     let (worker, worker_warning) = match worker_result {
-        Ok(Some(refusal)) => match worker_refusal_text(&home, &refusal).await {
-            Ok(text) => (Some((refusal, text)), None),
-            Err(error) => (None, Some(worker_warning(&error))),
-        },
-        Ok(None) => (None, None),
+        Ok(worker) => (worker, None),
         Err(error) => (None, Some(worker_warning(&error))),
     };
     let (frozen, foreign) = if let Some(rules) = repo.checks.as_ref() {
