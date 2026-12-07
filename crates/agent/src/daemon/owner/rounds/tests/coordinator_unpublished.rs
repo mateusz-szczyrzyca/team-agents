@@ -322,7 +322,10 @@ fn remove_idle_team_fast(rig: &Rig) {
     let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
     std::fs::write(
         rig.home.config_file(),
-        config.replace("[plan]\nbounces = 3\n", "[plan]\nbounces = 3\n[limits]\nidle_team_minutes = 1\n"),
+        config.replace(
+            "[plan]\nbounces = 3\n",
+            "[plan]\nbounces = 3\n[limits]\nidle_team_minutes = 1\n",
+        ),
     )
     .unwrap();
 }
@@ -355,7 +358,7 @@ async fn coordinator_without_item_is_not_judged_by_a_failing_check() {
     remove_idle_team_fast(&rig);
     rig.start().await;
 
-    let (team, tasks) = rig
+    let (_team, tasks) = rig
         .run(
             &["inv-lead", "claude-1"],
             ONE,
@@ -368,11 +371,12 @@ async fn coordinator_without_item_is_not_judged_by_a_failing_check() {
         .await;
     rig.stop().await.unwrap();
 
-    let checks = rig.home.root().join("tasks").join(tasks[0].as_str()).join("checks");
+    // The removal of the team deletes tasks/<task>/, checks/ included: the history is what outlives it.
+    let history = agent_runtime::history::Reader::open(&rig.home.history_file()).unwrap();
+    let judgements = history.step_judgements(&tasks[0]).unwrap();
     assert!(
-        !checks.exists(),
-        "no check may be recorded for an itemless coordinator: {}",
-        checks.display()
+        judgements.is_empty(),
+        "no step of an itemless coordinator may be judged: {judgements:#?}"
     );
 }
 
@@ -396,7 +400,12 @@ async fn coordinator_holding_an_item_has_its_failing_step_judged() {
     rig.start().await;
 
     let (_team, tasks) = rig
-        .run(&["claude-1"], ONE, agent_core::state::MergeMode::NoMerge, Some("claude-1"))
+        .run(
+            &["claude-1"],
+            ONE,
+            agent_core::state::MergeMode::NoMerge,
+            Some("claude-1"),
+        )
         .await;
     // The judgement of the failing step follows the run's end: wait until it sent the holder back or started a new run.
     let state = rig
