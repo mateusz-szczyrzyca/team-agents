@@ -63,7 +63,25 @@ mod guard_worker_step {
             let home_path = root.join("home");
             std::fs::create_dir_all(&home_path).unwrap();
             let home = Home::new(&home_path.to_str().unwrap().parse().unwrap());
-            std::fs::write(home.config_file(), "[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n").unwrap();
+            let bus = home.root().join("guard-agentbus");
+            let requests = home.root().join("guard-requests.json");
+            std::fs::write(&requests, r#"[{"id":42,"step":"1.1","status":"running"}]"#).unwrap();
+            std::fs::write(
+                &bus,
+                format!(
+                    r#"#!/bin/sh
+set -eu
+[ "$1" = helper-dump ] || exit 23
+printf '%s\n' "$5" >> '{}/guard-bus-calls'
+cat '{}'
+"#,
+                    home.root().display(),
+                    requests.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(home.config_file(), format!("[binaries]\nagentbus = \"{}\"\n[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n", bus.display())).unwrap();
             std::os::unix::fs::symlink(
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
                 home.prompts_dir(),

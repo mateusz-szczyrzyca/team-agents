@@ -1,6 +1,7 @@
 //! A real hook refusal is transferred from a run's note into the daemon history.
 
 use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -44,6 +45,27 @@ fn field<'a>(entry: &'a LogEntry, name: &str) -> &'a str {
 /// prompt catalog of the repository, from which the guard renders its refusal texts.
 fn configure(rig: &Rig) {
     let text = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    let original = text.lines().find_map(|line| line.strip_prefix("agentbus = ")).unwrap();
+    let bus = rig.home.root().join("guard-agentbus");
+    std::fs::write(
+        &bus,
+        format!(
+            r#"#!/bin/sh
+set -eu
+if [ "$1" = helper-dump ]; then
+    printf '%s\n' '[{{"id":42,"step":"1.1","status":"running"}}]'
+else
+    exec {original} "$@"
+fi
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let text = text.replace(
+        &format!("agentbus = {original}"),
+        &format!("agentbus = \"{}\"", bus.display()),
+    );
     let publication = text.replace("[repos.example]\n", "[repos.example]\npublication = \"per-item\"\n");
     assert_ne!(publication, text, "the repository of the rig is not configured");
     let configured = format!("{publication}[repos.example.checks]\ntest_paths = [\"tests/\"]\n");
