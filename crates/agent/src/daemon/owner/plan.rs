@@ -831,8 +831,7 @@ impl Owner {
             self.tell_coordinator_of_unpublished_work(task, located).await;
             return Ok(PlanStep::Done(settled, PlanHeld::No));
         }
-        self.plan_step_for_regular_task(task, located, end, settled)
-            .await
+        self.plan_step_for_regular_task(task, located, end, settled).await
     }
 
     /// Processes the plan step at end of run for a regular task (not an itemless per-item coordinator): reads the plan
@@ -954,9 +953,7 @@ impl Owner {
         // Extract the info we need from the state before mutable calls.
         let (repo, team_id, branch, items_text, agent_name) = match self.parts.state.find_task(task) {
             Some(found) => {
-                let Ok(branch) =
-                    task_branch(&found.member.bus_agent().agent_name(), found.member.task())
-                else {
+                let Ok(branch) = task_branch(&found.member.bus_agent().agent_name(), found.member.task()) else {
                     return;
                 };
                 let items_text = found
@@ -1002,14 +999,17 @@ impl Owner {
                 .and_then(|v| v.with("ahead", ahead.to_string()))
                 .and_then(|v| v.with("items", items_text));
             match values {
-                Ok(values) => match self.parts.team_texts.render(TeamPrompt::CoordinatorWorkUnpublished, &values) {
+                Ok(values) => match self
+                    .parts
+                    .team_texts
+                    .render(TeamPrompt::CoordinatorWorkUnpublished, &values)
+                {
                     Ok(text) => {
                         let recipient = Recipient::Task {
                             agent: agent_name.clone(),
                             task: task.clone(),
                         };
-                        let result =
-                            self.send_from_harness(&recipient, &Outgoing::Chat { text }).await;
+                        let result = self.send_from_harness(&recipient, &Outgoing::Chat { text }).await;
                         if let Err(error) = &result {
                             tracing::warn!(
                                 event = LogEvent::NotificationFailed.as_str(),
@@ -1091,10 +1091,7 @@ impl Owner {
             }
         };
         let branch_rev = Revision::Branch(branch.clone());
-        let ahead = match git
-            .commits_ahead(&Revision::Branch(base), &branch_rev)
-            .await
-        {
+        let ahead = match git.commits_ahead(&Revision::Branch(base), &branch_rev).await {
             Ok(0) => return None,
             Ok(count) => count,
             Err(error) => {
