@@ -1,5 +1,6 @@
 //! Worker steps declared by the author of a task-list item.
 
+use std::collections::{HashMap, HashSet};
 use std::num::{NonZeroU16, NonZeroUsize};
 
 use super::TaskList;
@@ -70,12 +71,216 @@ impl TaskList {
     ///
     /// # Errors
     /// Returns [`WorkerStepsError`] for malformed blocks, naming the physical line of the whole task list.
-    pub fn worker_steps(&self, _id: ItemId) -> Result<Vec<WorkerStepSpec>, WorkerStepsError> {
-        Err(WorkerStepsError {
-            line: NonZeroUsize::MIN,
-            problem: WorkerStepsProblem::NoTitle,
+    pub fn worker_steps(&self, id: ItemId) -> Result<Vec<WorkerStepSpec>, WorkerStepsError> {
+        let Some(lines) = self.worker_step_lines.get(&id) else {
+            return Ok(Vec::new());
+        };
+        read_steps(lines)
+    }
+}
+
+/// Keeps physical lines only for items that declare a block; trailing blanks do not affect list equality.
+pub(super) fn source_lines(body: &[(NonZeroUsize, &str)]) -> Option<Vec<(NonZeroUsize, String)>> {
+    if !body.iter().any(|(_, text)| text.trim() == "Worker steps:") {
+        return None;
+    }
+    let end = body.iter().rposition(|(_, text)| !text.trim().is_empty())?;
+    Some(
+        body.iter()
+            .take(end.saturating_add(1))
+            .map(|(line, text)| (*line, (*text).to_owned()))
+            .collect(),
+    )
+}
+
+/// A step while its required fields and dependency source line are being collected.
+struct OpenStep {
+    /// The physical line of the step heading, used for missing-field errors.
+    line: NonZeroUsize,
+    /// The step number and text; its fields are filled only when supplied.
+    spec: WorkerStepSpec,
+    /// The physical line of `After:`, when supplied.
+    after_line: Option<NonZeroUsize>,
+    /// Whether `Files:` was already supplied, including an empty field.
+    files_seen: bool,
+    /// Whether `Check:` was already supplied, including an empty field.
+    check_seen: bool,
+}
+
+impl OpenStep {
+    /// Reads a numbered step heading at the block's step indentation.
+    fn new(line: NonZeroUsize, text: &str) -> Result<Self, WorkerStepsError> {
+        let heading = text
+            .strip_prefix("- ")
+            .ok_or_else(|| fault(line, WorkerStepsProblem::NotNumbered))?
+            .trim();
+        let (token, title) = heading
+            .split_once(char::is_whitespace)
+            .map_or((heading, ""), |(token, title)| (token, title.trim()));
+        let number = worker_number(token).ok_or_else(|| fault(line, WorkerStepsProblem::NotNumbered))?;
+        if title.is_empty() {
+            return Err(fault(line, WorkerStepsProblem::NoTitle));
+        }
+        Ok(Self {
+            line,
+            spec: WorkerStepSpec {
+                number,
+                title: title.to_owned(),
+                files: String::new(),
+                check: String::new(),
+                after: Vec::new(),
+            },
+            after_line: None,
+            files_seen: false,
+            check_seen: false,
         })
     }
+
+    /// Records a field once and refuses prose within a worker step.
+    fn field(&mut self, line: NonZeroUsize, text: &str) -> Result<(), WorkerStepsError> {
+        if let Some(files) = text.strip_prefix("Files:") {
+            if self.files_seen {
+                return Err(fault(line, WorkerStepsProblem::UnknownLine));
+            }
+            self.files_seen = true;
+            files.trim().clone_into(&mut self.spec.files);
+            if self.spec.files.is_empty() {
+                return Err(fault(line, WorkerStepsProblem::NoFiles));
+            }
+        } else if let Some(check) = text.strip_prefix("Check:") {
+            if self.check_seen {
+                return Err(fault(line, WorkerStepsProblem::UnknownLine));
+            }
+            self.check_seen = true;
+            check.trim().clone_into(&mut self.spec.check);
+            if self.spec.check.is_empty() {
+                return Err(fault(line, WorkerStepsProblem::NoCheck));
+            }
+            if self.spec.check == "reviewer" {
+                return Err(fault(line, WorkerStepsProblem::ReviewerCheck));
+            }
+        } else if let Some(after) = text.strip_prefix("After:") {
+            if self.after_line.is_some() {
+                return Err(fault(line, WorkerStepsProblem::UnknownLine));
+            }
+            self.after_line = Some(line);
+            self.spec.after = after
+                .split(',')
+                .map(|token| worker_number(token.trim()).ok_or_else(|| fault(line, WorkerStepsProblem::UnknownLine)))
+                .collect::<Result<_, _>>()?;
+        } else {
+            return Err(fault(line, WorkerStepsProblem::UnknownLine));
+        }
+        Ok(())
+    }
+
+    /// Checks required fields before the step is added to the block.
+    fn finish(self) -> Result<Self, WorkerStepsError> {
+        if !self.files_seen {
+            return Err(fault(self.line, WorkerStepsProblem::NoFiles));
+        }
+        if !self.check_seen {
+            return Err(fault(self.line, WorkerStepsProblem::NoCheck));
+        }
+        Ok(self)
+    }
+}
+
+/// Parses the bounded numeric token directly, with no lossy conversion or discarded parse error.
+fn worker_number(token: &str) -> Option<NonZeroU16> {
+    let digits = token.strip_prefix('W')?;
+    if digits.is_empty() || digits.starts_with('0') {
+        return None;
+    }
+    let value = digits.bytes().try_fold(0_u16, |number, digit| {
+        if !digit.is_ascii_digit() {
+            return None;
+        }
+        number.checked_mul(10)?.checked_add(u16::from(digit.checked_sub(b'0')?))
+    })?;
+    NonZeroU16::new(value)
+}
+
+/// Creates the public error at the physical source line.
+fn fault(line: NonZeroUsize, problem: WorkerStepsProblem) -> WorkerStepsError {
+    WorkerStepsError { line, problem }
+}
+
+/// Reads one block, stopping before a less-indented line and retaining source lines for dependencies.
+fn read_steps(lines: &[(NonZeroUsize, String)]) -> Result<Vec<WorkerStepSpec>, WorkerStepsError> {
+    let mut lines = lines.iter().peekable();
+    let mut steps = Vec::new();
+    let mut seen = HashSet::new();
+    let mut block_seen = false;
+    while let Some((line, text)) = lines.next() {
+        if text.trim() != "Worker steps:" {
+            continue;
+        }
+        if block_seen {
+            return Err(fault(*line, WorkerStepsProblem::UnknownLine));
+        }
+        block_seen = true;
+        while lines.peek().is_some_and(|(_, text)| text.trim().is_empty()) {
+            lines.next();
+        }
+        let Some((_, first)) = lines.peek() else {
+            return Err(fault(*line, WorkerStepsProblem::NotNumbered));
+        };
+        let indent = super::indentation(first);
+        let mut open: Option<OpenStep> = None;
+        while let Some((line, text)) = lines.peek() {
+            if !text.trim().is_empty() && super::indentation(text) < indent {
+                break;
+            }
+            let line = *line;
+            let text = text.as_str();
+            lines.next();
+            if text.trim().is_empty() {
+                continue;
+            }
+            if super::indentation(text) == indent {
+                if let Some(step) = open.take() {
+                    steps.push(step.finish()?);
+                }
+                let step = OpenStep::new(line, text.trim())?;
+                if !seen.insert(step.spec.number) {
+                    return Err(fault(line, WorkerStepsProblem::NumberTwice));
+                }
+                open = Some(step);
+            } else {
+                open.as_mut()
+                    .ok_or_else(|| fault(line, WorkerStepsProblem::UnknownLine))?
+                    .field(line, text.trim())?;
+            }
+        }
+        if let Some(step) = open {
+            steps.push(step.finish()?);
+        }
+    }
+    check_dependencies(&steps)?;
+    Ok(steps.into_iter().map(|step| step.spec).collect())
+}
+
+/// Resolves dependency names after all steps are known so unknown and later names stay distinct.
+fn check_dependencies(steps: &[OpenStep]) -> Result<(), WorkerStepsError> {
+    let positions: HashMap<_, _> = steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| (step.spec.number, index))
+        .collect();
+    for (index, step) in steps.iter().enumerate() {
+        if let Some(line) = step.after_line {
+            for number in &step.spec.after {
+                let position = positions
+                    .get(number)
+                    .ok_or_else(|| fault(line, WorkerStepsProblem::AfterUnknown(*number)))?;
+                if *position >= index || *number >= step.spec.number {
+                    return Err(fault(line, WorkerStepsProblem::AfterLater(*number)));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
