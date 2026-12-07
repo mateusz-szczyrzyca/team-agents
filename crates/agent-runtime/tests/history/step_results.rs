@@ -213,3 +213,31 @@ fn a_restart_between_a_call_and_its_result_loses_neither_and_repeats_neither() {
         .count();
     assert_eq!(results, 1);
 }
+
+#[test]
+fn a_row_of_another_kind_with_a_result_column_is_refused_when_read() {
+    let (_dir, path, run) = legacy();
+    drop(HistoryDb::open(&path, roomy()).unwrap());
+    let raw = Connection::open(&path).unwrap();
+    // The constraints of the table refuse such a row; a file that was edited by hand does not.
+    raw.execute_batch("PRAGMA ignore_check_constraints = ON;").unwrap();
+    for (n, column, value) in [
+        (2, "call", "1"),
+        (3, "outcome", "'ok'"),
+        (4, "exit_code", "0"),
+        (5, "duration_ms", "5"),
+    ] {
+        raw.execute(
+            &format!(
+                "INSERT INTO steps (run, n, at, kind, text, cut, {column}) \
+                 VALUES ('run-20261126-100000-r1r1', {n}, '2026-04-13T09:00:01Z', 'command', 'ls', '', {value})"
+            ),
+            [],
+        )
+        .unwrap();
+    }
+
+    let read = Reader::open(&path).unwrap().steps(&run);
+
+    assert!(read.is_err(), "{read:?}");
+}
