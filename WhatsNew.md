@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.266.0 · agent-core 0.242.0 — 07.12.2026 — PR #673
+
+### Bug fixes
+- [agent] [agent-core] A branch that changes only documents, prompts or tools but carries a release fragment is now told to remove the fragment, instead of being sent back again and again to correct its tags, which no edit could do; before, allowing it would have stopped its merge.
+
 ## agent 0.265.0 · agent-core 0.241.0 · agent-runtime 0.190.0 · agent-web 0.137.0 — 07.12.2026 — PR #668
 
 ### New features

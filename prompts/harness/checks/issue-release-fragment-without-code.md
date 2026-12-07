@@ -1,0 +1,1 @@
+This branch changes the code of no versioned crate, so it has no release: remove `{{fragment}}` (`git rm {{fragment}}`) and commit. The harness merges it without raising a version or writing the release history.
