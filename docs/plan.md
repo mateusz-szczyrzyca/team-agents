@@ -2,12 +2,22 @@
 
 Every task keeps a plan of its steps in its worktree, at **`.agent/plan.md`**: what the task is for, the stages it is
 done in, and the steps, each with the check that shows it is done. A plan belongs to the task, not to the harness: the
-agent writes and keeps it up to date, and the harness reads the file only, so a task that was interrupted can be
-started again from what the plan says is left. The reader is [`parse_plan`](../crates/agent-core/src/plan.rs); what
+agent keeps it up to date, so an interrupted task can start again from what the plan says is left. The reader is [`parse_plan`](../crates/agent-core/src/plan.rs); what
 the daemon does with the file is in [The daemon and the plan](#the-daemon-and-the-plan).
 
 The plan is not only for code. A team may write a document or make a set of images, and the three examples below show
 one of each.
+
+Before an item's first run, the daemon seeds a plan from its task list's `Worker steps:` block.
+It writes the intent `Item <item>: <title>. Add your own stages after stage 1.`, followed by stage
+`1. Worker steps`. Each `W<n>` becomes pending step `1.<n>` with its title, `Files:`, `Check:` and
+`By: worker`; `After:` references become plan step numbers. The holder adds its own stages after stage 1. A run given this seeded plan is told to keep
+stage `1. Worker steps` and its step IDs, then add its own stages.
+On the task's first item scope, an existing plan is preserved, including when earlier runs had no assigned item. On the first run for another item, the daemon
+atomically replaces the earlier item's plan. Later parts of the same split item write nothing.
+A fix pass or return to an item already run keeps the plan byte for byte, and never recreates
+a missing plan. An item without a worker block leaves the plan untouched.
+A malformed block in an already running team is left as text and logged once as `worker_steps_unread`.
 
 ## Format
 
@@ -167,7 +177,8 @@ error. An unchanged plan makes no new record.
 member, or the next part of a split item — is a first plan: the daemon does not compare it with the versions of the
 item before, so a step that item had and this one does not is not a lost step, and the send-backs already spent and a
 "go on" the human gave in the item before start again from zero. The versions of the item before stay in the history.
-The run is told so in its prompt. A run that goes on with the same item keeps the count: a fix pass, a send-back, a run
+The run is told so in its prompt. When the harness seeded worker steps, it instead tells the run to keep
+stage 1 and extend that plan. A run that goes on with the same item keeps the count: a fix pass, a send-back, a run
 after an answer, a new session, a take-over and a restart of the daemon. A coordinator, whose runs list all the rounds it
 has open, is never taken to start another item while its rounds only grow. A step is also not reported as renamed when
 an earlier version of the same item gave its ID that title: restoring the title a send-back asked to change is no rename.

@@ -425,6 +425,13 @@ impl CheckedMut<'_, Member> {
         self.value.take_unread_plan_answers()
     }
 
+    /// Records task-authored steps written before this run.
+    pub fn record_seeded_steps(&mut self, steps: Vec<super::plan::SeededStep>) {
+        if let Some(plan) = &mut self.value.plan {
+            plan.record_seeded_steps(steps);
+        }
+    }
+
     /// See [`Member::release_plan`].
     pub fn release_plan(&mut self) {
         self.value.release_plan();

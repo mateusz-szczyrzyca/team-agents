@@ -860,6 +860,19 @@ resumed session is told once, a new one anew; the reminder is kept in memory, so
 
 A solo agent, a member and a coordinator keep the plan of their task in `.agent/plan.md` of
 their worktree: its stages and steps, each marked to do, in hand, done or given up ([`docs/plan.md`](docs/plan.md)).
+When an item has a `Worker steps:` block in its task list, the daemon seeds a plan before
+its first CLI run. Stage `1. Worker steps` contains the declared titles, files and checks, `By: worker`,
+and dependencies translated from `W1` to `1.1`. The holder adds its own stages after stage 1. A run given this seeded plan is told to keep
+stage `1. Worker steps` and its step IDs, then add its own stages.
+The task's first item scope preserves an existing plan, even after runs without an assigned item.
+The first run for another item replaces the earlier
+item's plan atomically. Later parts of the same split item, fix passes and returns to an item
+already run keep the plan byte for byte, even after another item, and never recreate a missing
+plan. An item without a worker block leaves the plan untouched.
+Creation is logged as `plan_seeded` with the task, item and step count. A malformed block in a team
+already held by the daemon stays as text, logs `worker_steps_unread` once for that item's first run,
+and does not stop the team. `agent run` validates new lists before starting them.
+
 The daemon reads the file at the end of every run and keeps each new version in the history. A run of a role in
 `[plan] roles` that ends `STATUS: DONE` while its plan is missing, does not parse, has a step still to do or in hand,
 lost a step of its last version, or has a done step whose check failed (`mismatch`, sent back with the step, its check,
@@ -867,7 +880,7 @@ the reason and up to 40 trailing lines of output) goes back to the same agent wi
 times per item (default 3; `0` only records); after that you are asked once, in the task's questions file, whether to go
 on as it is or send it back once more. A step whose check matches `[plan] check_refuse` stays `declared`, and the task's
 next run is told once in its prompt that the gate is never a step's check. Tasks created before plans were checked are never
-sent back. The plan belongs to the item: a task's first run for another item (the next item of a member, the next part of a split) is judged as a first plan, with the send-backs and the "go on" of the item before closed, and is told in its prompt that its plan starts anew ([`docs/plan.md`](docs/plan.md)). A step counts as renamed only when no earlier version gave its ID that title. The plan is kept out of git and out of the pull request: a plan an agent commits by mistake is taken out of
+sent back. The plan belongs to the item: a task's first run for another item (the next item of a member, the next part of a split) is judged as a first plan, with the send-backs and the "go on" of the item before closed, and is told in its prompt that its plan starts anew ([`docs/plan.md`](docs/plan.md)). When the harness seeded worker steps, the prompt instead tells the run to keep stage 1 and extend that plan. A step counts as renamed only when no earlier version gave its ID that title. The plan is kept out of git and out of the pull request: a plan an agent commits by mistake is taken out of
 its branch by a commit "Keep the plan out of the delivery". See [configuration](docs/configuration.md#plan).
 
 An agent whose plan does not read (a member, a coordinator or a solo task) is not left to learn it when it says DONE: the checkpoint that finds the
