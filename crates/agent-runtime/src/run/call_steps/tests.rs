@@ -75,7 +75,7 @@ fn an_end_of_a_step_that_is_not_a_call_or_was_lost_or_is_unknown_is_not_told() {
 }
 
 #[test]
-fn a_long_call_is_labelled_by_its_first_characters_and_a_call_ends_once() {
+fn a_long_call_is_labelled_whole_so_that_the_history_masks_it_and_the_log_cuts_it_and_a_call_ends_once() {
     let mut calls = CallSteps::default();
     calls.returned(&command(&"x".repeat(500)), Some(number(1)));
 
@@ -85,7 +85,7 @@ fn a_long_call_is_labelled_by_its_first_characters_and_a_call_ends_once() {
         told,
         Some(ActivityEvent::Ended {
             call: number(1),
-            label: format!("command: {}…", "x".repeat(80)),
+            label: format!("command: {}", "x".repeat(500)),
             result: well(),
         })
     );
