@@ -204,6 +204,11 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::WorkerWaitReturned, "worker_wait_returned", LogLevel::Info),
         (LogEvent::WorkerStepGiven, "worker_step_given", LogLevel::Info),
         (LogEvent::WorkerStepWaiting, "worker_step_waiting", LogLevel::Info),
+        (
+            LogEvent::WorkerStepHandedBack,
+            "worker_step_handed_back",
+            LogLevel::Info,
+        ),
         (LogEvent::WorkerRequestEnded, "worker_request_ended", LogLevel::Info),
         (LogEvent::WorktreeSwitched, "worktree_switched", LogLevel::Info),
         (

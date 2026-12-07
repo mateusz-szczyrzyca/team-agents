@@ -594,6 +594,9 @@ of a run that started before — and counts them.
 
 ## Versions and migrations
 
+Migration `58` admits the `worker_step_handed_back` info event. It preserves existing log IDs,
+round links, search entries and cursors, including histories written with schema `57`.
+
 Migration `33` admits the `investigator` run role and preserves existing runs, related records,
 log IDs, round links, search entries and cursors.
 
