@@ -109,6 +109,16 @@ enum Kept {
 /// The subject of the commit that takes a plan committed by mistake out of a task's branch.
 const OUT_OF_DELIVERY: &str = "Keep the plan out of the delivery";
 
+
+/// Whether the steps of a run's plan are judged at its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepJudging {
+    /// The done steps are judged, and a failing one starts a fix run.
+    Judge,
+    /// The plan is kept but no step is judged: a per-item coordinator that holds no item has no item to check against.
+    Skip,
+}
+
 impl Owner {
     /// Takes the plan of `task` out of its branch when its agent committed it, keeping the file in the worktree: the plan
     /// is the task's working file, never part of what it delivers. Only the roles whose branch is delivered (solo,
@@ -833,16 +843,18 @@ impl Owner {
     ) -> Result<PlanStep, OwnerError> {
         // A per-item coordinator that holds no item skips plan step checks: it has no item to check against.
         // When its branch has commits ahead of the base, it is told on the bus and the event is logged.
-        if self.parts.state.find_task(task).is_some_and(|found| {
+        let itemless = self.parts.state.find_task(task).is_some_and(|found| {
             found.team.publication() == PublicationMode::PerItem
                 && located.role == Role::Coordinator
                 && assigned_item(found.team, found.member.agent()).is_none()
-        }) {
-            self.keep_itemless_coordinator_plan(task, located).await?;
+        });
+        let judging = if itemless {
             self.tell_coordinator_of_unpublished_work(task).await;
-            return Ok(PlanStep::Done(settled, PlanHeld::No));
-        }
-        self.plan_step_for_regular_task(task, located, end, settled).await
+            StepJudging::Skip
+        } else {
+            StepJudging::Judge
+        };
+        self.plan_step_for_regular_task(task, located, end, settled, judging).await
     }
 
     /// Processes the plan step at end of run for a regular task (not an itemless per-item coordinator): reads the plan
@@ -856,6 +868,7 @@ impl Owner {
         located: &Located,
         end: &RunEnd,
         settled: Settled,
+        judging: StepJudging,
     ) -> Result<PlanStep, OwnerError> {
         let worktree = match self.worktree_of(task, located) {
             Ok(worktree) => worktree,
@@ -900,7 +913,7 @@ impl Owner {
             self.keep_plan(task, located, run.clone(), &found)?;
         }
         let mut failed = None;
-        if let PlanRead::Parsed(_) = &found.read {
+        if let (StepJudging::Judge, PlanRead::Parsed(_)) = (judging, &found.read) {
             let judged = self
                 .judge_steps_at_end(
                     task,
@@ -957,32 +970,6 @@ impl Owner {
         Ok(PlanStep::Done(settled, held))
     }
 
-    /// Keeps the plan of a per-item coordinator that holds no item in the history, as [`Owner::keep_plan`] does for a
-    /// regular task, but judges nothing: the steps belong to its members' items, which its worktree does not hold.
-    ///
-    /// # Errors
-    /// [`OwnerError`] when the plan record cannot be made (the clock failed).
-    async fn keep_itemless_coordinator_plan(&mut self, task: &TaskId, located: &Located) -> Result<(), OwnerError> {
-        let worktree = match self.worktree_of(task, located) {
-            Ok(worktree) => worktree,
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
-                    task = %task,
-                    error = %error_chain(&error),
-                    "the plan of the coordinator cannot be kept in the history"
-                );
-                return Ok(());
-            }
-        };
-        let found = read_plan(&worktree.as_path().join(PLAN_FILE)).await;
-        let run = self
-            .parts
-            .state
-            .find_task(task)
-            .and_then(|found| found.member.current_run().map(|run| run.id().clone()));
-        self.keep_plan(task, located, run, &found)
-    }
 
     /// Tells a per-item coordinator that holds no item of its commits that reach no pull request. The notice is sent
     /// once per tip: when the coordinator was already told of this tip, nothing is sent or logged. The tip is stored and
