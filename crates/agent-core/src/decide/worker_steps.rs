@@ -50,6 +50,110 @@ pub fn pending_notices(record: &WorkerSteps, notices: &WorkerStepNotices) -> Vec
     pending
 }
 
+/// Durable holder notices for steps returned by the harness; absent on older tasks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerStepReturns {
+    /// Reasons retained before the corresponding hand-back record is saved.
+    pub notices: BTreeMap<StepId, ReturnNotice>,
+}
+
+/// The reason and delivery state of one permanent hand-back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReturnNotice {
+    /// Original decision time, preserved during recovery.
+    pub at: Timestamp,
+    /// Why the worker path ended.
+    pub why: HandBack,
+    /// Explanation inserted into the holder's catalog prompt.
+    pub reason: String,
+    /// Whether the holder has received the notice.
+    pub delivery: ReturnDelivery,
+}
+
+/// Delivery state retained across daemon restarts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReturnDelivery {
+    /// The notice still needs to reach the holder.
+    Pending,
+    /// The bus accepted the notice.
+    Sent,
+}
+
+/// Prepares new hand-backs for current todo steps and recovers pending ones.
+///
+/// Returns whether either record changed; if so, save notices before the step record.
+#[must_use]
+pub fn prepare_returns(
+    plan: &Plan,
+    record: &mut WorkerSteps,
+    returns: &mut WorkerStepReturns,
+    now: Timestamp,
+    wait_minutes: u64,
+    requests: &[TaskRequest],
+) -> bool {
+    let mut changed = false;
+    for step in record.steps.keys() {
+        if plan.step(step).is_some_and(|step| step.state() == StepState::Todo)
+            && let std::collections::btree_map::Entry::Vacant(entry) = returns.notices.entry(*step)
+            && let Some(notice) = return_notice(record, *step, now, wait_minutes, requests)
+        {
+            entry.insert(notice);
+            changed = true;
+        }
+    }
+    for (step, notice) in &returns.notices {
+        if notice.delivery == ReturnDelivery::Pending {
+            let returned = WorkerStep::HandedBack {
+                at: notice.at,
+                why: notice.why,
+            };
+            if record.steps.get(step) != Some(&returned) {
+                record.steps.insert(*step, returned);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Explains a hand-back while the waiting or request facts are still available.
+fn return_notice(
+    record: &WorkerSteps,
+    step: StepId,
+    now: Timestamp,
+    wait_minutes: u64,
+    requests: &[TaskRequest],
+) -> Option<ReturnNotice> {
+    let why = hand_back(record, step, now, wait_minutes, requests)?;
+    let reason = match why {
+        HandBack::NoWorker => {
+            let WorkerStep::Waiting { last_refusal, .. } = record.steps.get(&step)? else {
+                return None;
+            };
+            format!("no worker was free for {wait_minutes} minutes (last answer: {last_refusal})")
+        }
+        HandBack::TriesFailed => {
+            let request = requests
+                .iter()
+                .filter(|request| request.step == Some(step))
+                .max_by_key(|request| request.id)?;
+            format!(
+                "two workers' results were wrong — read the result messages of request H{}",
+                request.id.0
+            )
+        }
+    };
+    Some(ReturnNotice {
+        at: now,
+        why,
+        reason,
+        delivery: ReturnDelivery::Pending,
+    })
+}
+
 /// Refusals that cannot be retried until the holder edits its plan.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -331,13 +435,15 @@ pub fn hand_back(
     if matches!(state, WorkerStep::HandedBack { .. }) {
         return None;
     }
-    if requests
-        .iter()
-        .filter(|r| r.step == Some(step))
-        .max_by_key(|r| r.id)
-        .is_some_and(|r| r.status == RequestStatus::Failed)
-    {
-        return Some(HandBack::TriesFailed);
+    if let Some(request) = requests.iter().filter(|r| r.step == Some(step)).max_by_key(|r| r.id) {
+        return match request.status {
+            RequestStatus::Failed => Some(HandBack::TriesFailed),
+            RequestStatus::Queued
+            | RequestStatus::Starting
+            | RequestStatus::Running
+            | RequestStatus::Done
+            | RequestStatus::Unclear => None,
+        };
     }
     match state {
         WorkerStep::Waiting { since, .. } if wait_minutes > 0 => {

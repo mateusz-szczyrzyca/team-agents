@@ -1792,7 +1792,9 @@ shows a complete release table. An existing team keeps the publication mode it w
   Use the tags of the crates changed by your PR; a line about several crates lists each tag in the configured order.
 - **Checks in the PR round.** Before review, the harness checks that the fragment is present and valid whenever
   versioned crates change, that the tags used in the fragment match the crates changed by the PR, and that the PR does
-  not modify the version lines of `Cargo.toml` / `Cargo.lock` or the configured `whatsnew` file.
+  not modify the version lines of `Cargo.toml` / `Cargo.lock` or the configured `whatsnew` file. When the branch still
+  carries the harness's own release commit (after a failed merge gate), these checks leave that commit out and judge
+  only the changes before it in full; the commits after it may not touch the reserved release files.
 - **Release at merge time.** Right before the merge gate, the harness raises the versions of the changed crates by
   `0.1.0` from the base branch's current versions, updates `Cargo.lock`, writes the `WhatsNew` entry with the real pull
   request number, removes the fragment file, and commits `Release <crates and versions> for #<pr>` with the holder's identity, without running a commit hook.
@@ -2624,8 +2626,8 @@ A plan can also name dependencies in its note: `After: 1.2, 2.1` lists existing 
 the harness may give the marked step to a worker. The parser refuses empty, invalid, unknown, self-referential or
 repeated `After:` lines, and writes valid lines back unchanged. The `[workers]` setting `steps_per_task`
 (default `2`, `0` disables automatic assignment) limits
-concurrent steps per holder's task. `step_wait_minutes` (default `30`, `0` never) is reserved for the
-waiting deadline implemented in the next item. Explicit `delegate` requests continue to work as before.
+concurrent steps per holder's task. `step_wait_minutes` (default `30`, `0` disables the waiting deadline)
+controls how long a step waits for a free worker. Explicit `delegate` requests continue to work as before.
 See [the configuration reference](docs/configuration.md).
 
 **Automatic worker selection** gives at most one step per task per daemon look to the configured `[tiers] workers`
@@ -2637,15 +2639,30 @@ No free worker or an unrated earlier result leaves the step waiting; the first w
 Other bus refusals prevent another attempt until the plan text changes. A request missing from the bus remains
 recorded as out, leaving its disposition to the holder.
 
-The task's `worker-steps.json` records waiting and accepted assignments; `worker-step-refusals.json` retains the
+At the waiting deadline, or when the request fails after its last worker try, the harness returns the step
+to its holder in the same look, with the reason and the request number for failed results. The holder does
+the work itself. A returned step is never assigned automatically again for that task, including after a
+daemon restart. A zero waiting deadline still returns requests whose worker tries failed.
+A new return requires the step to remain `[ ]` in the current plan: completed, given-up, in-hand and
+removed steps receive no new hand-back notice. A latest queued, starting, running, done or unclear request,
+including an explicit holder delegation, suppresses the waiting deadline without being adopted as an
+automatic assignment. Already-saved pending return notices still recover their original decision.
+
+The task's `worker-steps.json` records waiting, accepted and returned assignments; `worker-step-refusals.json` retains the
 plan text and permanent refusals. Before submitting a request, `worker-step-claims.json` records its step so
 recovery can distinguish automatic submissions from explicit holder delegation. The claim is removed after
 saving an accepted assignment or receiving a definite refusal; an uncertain bus result retains it for recovery.
 A waiting record alone never adopts an explicit holder request. `worker-step-notices.json`
-records which accepted requests have been announced to the holder. These files are bounded UTF-8 JSON,
+records which accepted requests have been announced to the holder. `worker-step-returns.json` saves each
+return's time, cause, full reason and pending or sent notice status before changing the step record; a pending
+notice recovers the original decision if saving was interrupted. These files are bounded UTF-8 JSON,
 replaced atomically. Missing files mean empty records, so
 existing tasks need no migration. Recovery looks up accepted requests by plan step and delivers pending holder
 notices before submitting another one, including after a restart between submission and saving the record.
+Return notices are marked sent after the bus accepts them. An interruption between bus acceptance and
+saving the notice status can repeat the notice; the step remains returned and is never assigned again.
+History migration 58 admits `worker_step_handed_back` while retaining old rows and search entries.
+Older daemons refuse this newer history schema; restore a pre-upgrade history backup before downgrading.
 
 **The requests are seen.** `agent status <task>` (and `--task`) shows the requests for workers of each task under its
 plan, as the bus has them (`agentbus helper-dump --task <task>`, JSON):

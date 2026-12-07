@@ -241,7 +241,7 @@ impl Owner {
         }
         let commits = git.commits_after(&reviewed, &tip).await?;
         let releases = self
-            .release_commits(publisher, pr, &git, &reviewed, &tip)
+            .release_commits(publisher, pr.number, &git, &reviewed, &tip)
             .await?
             .into_iter()
             .map(|(commit, _)| commit)

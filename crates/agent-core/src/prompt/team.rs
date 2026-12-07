@@ -156,6 +156,8 @@ pub enum TeamPrompt {
     WorkerWaitReturned,
     /// Tells a holder which plan step the harness gave to a worker.
     WorkerStepGiven,
+    /// Tells a holder why a marked step is permanently theirs again.
+    WorkerStepBack,
     /// The coordinator is told that an observed unmerged close returned an item to its member.
     DeliveryClosed,
     /// The bus tells the team who holds an item now after a busy agent's waiting task was handed over.
@@ -257,6 +259,7 @@ impl TeamPrompt {
         Self::WorkerInterruptedReturned,
         Self::WorkerWaitReturned,
         Self::WorkerStepGiven,
+        Self::WorkerStepBack,
         Self::NoticeTeamDone,
         Self::SoloBecameTeam,
         Self::ShareGiven,
@@ -484,6 +487,9 @@ impl TeamPrompt {
                 Audience::Model,
                 &["request_id", "worker", "step", "causes"],
             ),
+            Self::WorkerStepBack => {
+                PromptSpec::new("harness/team/worker-step-back.md", Audience::Model, &["step", "why"])
+            }
             Self::WorkerStepGiven => PromptSpec::new(
                 "harness/team/worker-step-given.md",
                 Audience::Model,

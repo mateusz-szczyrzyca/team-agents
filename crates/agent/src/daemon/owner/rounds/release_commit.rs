@@ -14,7 +14,7 @@ use agent_core::ids::{Clock, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::release_plan::{ReleaseCrate, ReleaseInput, is_owned_file, plan_release};
 use agent_core::repo_path::RepoPath;
-use agent_core::state::{CommitId, PullRequest};
+use agent_core::state::{CommitId, PrNumber, PullRequest};
 use agent_runtime::git::{CommitIdentity, Git, GitError, Revision};
 use agent_runtime::process::error_chain;
 use agent_runtime::text_file::{read_text_file, replace_text_file};
@@ -169,7 +169,7 @@ impl Owner {
     pub(super) async fn release_commits(
         &self,
         publisher: &Lead,
-        pr: &PullRequest,
+        pr: PrNumber,
         git: &Git,
         base: &CommitId,
         tip: &CommitId,
@@ -190,7 +190,7 @@ impl Owner {
                 continue;
             };
             let (ReleaseCommit::Release { pr: number } | ReleaseCommit::Revert { pr: number }) = kind;
-            if number != pr.number {
+            if number != pr {
                 continue;
             }
             let metadata = git.read_commit_metadata(&commit.commit).await?;
@@ -225,7 +225,7 @@ impl Owner {
             return Ok(None);
         };
         let release = repo.release.as_ref().ok_or(PublishError::Lost)?;
-        let commits = self.release_commits(publisher, pr, git, base, tip).await?;
+        let commits = self.release_commits(publisher, pr.number, git, base, tip).await?;
         Ok(Some(ReleaseFacts {
             fragment_in_head: git.tracks(&Revision::Commit(tip.clone()), &release.fragment).await?,
             pending_release: pending_release(&commits).cloned(),

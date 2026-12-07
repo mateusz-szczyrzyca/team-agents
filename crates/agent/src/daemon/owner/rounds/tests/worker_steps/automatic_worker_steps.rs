@@ -695,3 +695,327 @@ async fn owner_look_uses_the_configured_harness_binary_directory() {
         Some(WorkerStep::Out { .. })
     ));
 }
+
+/// Occupies the only pool worker without launching a real agent CLI.
+fn occupy_hand_back_worker(daemon: &Daemon) -> std::path::PathBuf {
+    let busy = daemon.home.root().join("tasks/task-20261111-153101-busy");
+    std::fs::create_dir_all(&busy).unwrap();
+    let fence = busy.join("request-workspace-1.json");
+    std::fs::write(&fence, r#"{"worker":"glm-1","stage":"working"}"#).unwrap();
+    fence
+}
+
+#[tokio::test]
+async fn automatic_worker_steps_waiting_deadline_returns_once_across_restart() {
+    use agent_core::decide::worker_steps::HandBack;
+
+    let (daemon, dispatcher) = setup(true, 2);
+    let fence = occupy_hand_back_worker(&daemon);
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    daemon.clock.advance(time::Duration::minutes(29));
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert!(matches!(
+        record(&daemon).steps.get(&"1.1".parse().unwrap()),
+        Some(WorkerStep::Waiting { .. })
+    ));
+    let before = messages(&daemon);
+    daemon.clock.advance(time::Duration::minutes(1));
+    // A worker becoming free at the deadline must not take the returned step.
+    std::fs::remove_file(fence).unwrap();
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    assert!(matches!(
+        record(&daemon).steps.get(&"1.1".parse().unwrap()),
+        Some(WorkerStep::HandedBack {
+            why: HandBack::NoWorker,
+            ..
+        })
+    ));
+    let notice = messages(&daemon);
+    assert_eq!(notice.lines().count(), before.lines().count() + 1);
+    assert!(notice.contains("Step 1.1 of your plan is yours again: no worker was free for 30 minutes (last answer: no_free_worker). Do it yourself; the harness will not give it to a worker again."), "{notice}");
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+    drop(owner);
+    drop(sinks);
+    let (mut restarted, _sinks) = daemon.bare_owner().await;
+    restarted.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(messages(&daemon), notice);
+    assert_eq!(restarted.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+    assert!(matches!(
+        record(&daemon).steps.get(&"1.1".parse().unwrap()),
+        Some(WorkerStep::HandedBack {
+            why: HandBack::NoWorker,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn automatic_worker_steps_failed_last_try_returns_with_request_reason() {
+    use agent_core::decide::worker_steps::HandBack;
+
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    owner
+        .parts
+        .bus
+        .helper_set(
+            requests[0].id,
+            &DelegationUpdate {
+                status: Some(DelegationStatus::Failed),
+                task: None,
+                summary: Some("Both worker results were wrong".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+    let before = messages(&daemon);
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    assert!(matches!(
+        record(&daemon).steps.get(&"1.1".parse().unwrap()),
+        Some(WorkerStep::HandedBack {
+            why: HandBack::TriesFailed,
+            ..
+        })
+    ));
+    let notice = messages(&daemon);
+    assert_eq!(notice.lines().count(), before.lines().count() + 1);
+    assert!(notice.contains("Step 1.1 of your plan is yours again: two workers' results were wrong — read the result messages of request H1. Do it yourself; the harness will not give it to a worker again."), "{notice}");
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(messages(&daemon), notice);
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn automatic_worker_steps_zero_wait_keeps_waiting_and_allows_later_assignment() {
+    let (daemon, dispatcher) = setup(true, 2);
+    let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    std::fs::write(daemon.home.config_file(), format!("{config}step_wait_minutes = 0\n")).unwrap();
+    let fence = occupy_hand_back_worker(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let first = record(&daemon);
+    let before = messages(&daemon);
+    daemon.clock.advance(time::Duration::days(365));
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    assert_eq!(record(&daemon), first);
+    assert_eq!(messages(&daemon), before);
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+    std::fs::remove_file(fence).unwrap();
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert!(matches!(
+        record(&daemon).steps.get(&"1.1".parse().unwrap()),
+        Some(WorkerStep::Out { .. })
+    ));
+}
+
+/// Provokes the hand-back event through a real owner look for the exhaustive log test.
+pub(super) async fn record_worker_step_hand_back_event(
+    observed: &mut std::collections::BTreeSet<agent_core::log::LogEvent>,
+) {
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
+    use std::sync::Arc;
+    use tracing::instrument::WithSubscriber as _;
+    use tracing_subscriber::prelude::*;
+
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    let path = daemon.home.root().join("hand-back-event.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    async {
+        let fence = occupy_hand_back_worker(&daemon);
+        owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+        daemon.clock.advance(time::Duration::minutes(30));
+        std::fs::remove_file(fence).unwrap();
+        owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+        owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    }
+    .with_subscriber(dispatch)
+    .await;
+    started.writer.close().unwrap();
+    let rows = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let matching: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::WorkerStepHandedBack)
+        .collect();
+    assert_eq!(matching.len(), 1, "{rows:?}");
+    assert_eq!(matching[0].level(), LogLevel::Info);
+    assert_eq!(matching[0].task(), Some(&task(2)));
+    observed.insert(LogEvent::WorkerStepHandedBack);
+}
+
+#[tokio::test]
+async fn automatic_worker_steps_explicit_non_failed_request_survives_waiting_deadline() {
+    use agent_runtime::agentbus::{Delegation, StepRequest};
+
+    for status in [
+        DelegationStatus::Queued,
+        DelegationStatus::Starting,
+        DelegationStatus::Running,
+        DelegationStatus::Done,
+        DelegationStatus::Unclear,
+    ] {
+        let (daemon, dispatcher) = setup(true, 2);
+        let (mut owner, sinks) = daemon.bare_owner().await;
+        register(&owner, &daemon).await;
+        let fence = occupy_hand_back_worker(&daemon);
+        owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+        let before = record(&daemon);
+        std::fs::remove_file(fence).unwrap();
+        let worktree = daemon.home.worktree_dir(&repo(), &task(2));
+        let request = Delegation {
+            team: team_id(0),
+            requester: "claude-2".parse().unwrap(),
+            task: task(2),
+            repo: repo(),
+            branch: "main".parse().unwrap(),
+            worktree: worktree.to_str().unwrap().parse().unwrap(),
+            dispatcher: dispatcher.clone(),
+            request: "Write the first file".to_owned(),
+            context: String::new(),
+            step: Some(StepRequest {
+                plan: worktree.join(".agent/plan.md").to_str().unwrap().parse().unwrap(),
+                step: "1.1".parse().unwrap(),
+                files: "first.txt".to_owned(),
+                check: "exists first.txt".to_owned(),
+                doing: "Write the first file".to_owned(),
+                goal: "Write files".to_owned(),
+                steps: "Write the first file".to_owned(),
+                returns: "Commit first.txt".to_owned(),
+            }),
+        };
+        let id = owner
+            .parts
+            .bus
+            .delegate_with_workers(&request, owner.parts.settings.config.worker_agents())
+            .await
+            .unwrap();
+        owner
+            .parts
+            .bus
+            .helper_set(
+                id,
+                &DelegationUpdate {
+                    status: Some(status),
+                    task: None,
+                    summary: None,
+                },
+            )
+            .await
+            .unwrap();
+        let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+        let notice = messages(&daemon);
+        daemon.clock.advance(time::Duration::minutes(30));
+
+        owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+        assert_eq!(record(&daemon), before, "{status:?}");
+        assert_eq!(messages(&daemon), notice, "{status:?}");
+        assert_eq!(
+            owner.parts.bus.helper_dump(&task(2)).await.unwrap(),
+            requests,
+            "{status:?}"
+        );
+        assert!(!daemon.home.task_dir(&task(2)).join("worker-step-returns.json").exists());
+        drop(owner);
+        drop(sinks);
+        let (mut restarted, _sinks) = daemon.bare_owner().await;
+        restarted.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+        assert_eq!(record(&daemon), before, "{status:?}");
+        assert_eq!(messages(&daemon), notice, "{status:?}");
+        assert_eq!(
+            restarted.parts.bus.helper_dump(&task(2)).await.unwrap(),
+            requests,
+            "{status:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn automatic_worker_steps_do_not_return_steps_no_longer_todo_in_the_plan() {
+    for changed_plan in [
+        PLAN.replace("[ ]", "[x]"),
+        PLAN.replace("[ ]", "[-]"),
+        PLAN.replace("[ ]", "[>]"),
+        "Write files.\n\n1. Work\n[x] 1.2 A different completed step\n".to_owned(),
+    ] {
+        for failed_request in [false, true] {
+            let (daemon, dispatcher) = setup(true, 2);
+            let (mut owner, sinks) = daemon.bare_owner().await;
+            register(&owner, &daemon).await;
+            if !failed_request {
+                occupy_hand_back_worker(&daemon);
+            }
+            owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+            if failed_request {
+                let request = owner.parts.bus.helper_dump(&task(2)).await.unwrap()[0].id;
+                owner
+                    .parts
+                    .bus
+                    .helper_set(
+                        request,
+                        &DelegationUpdate {
+                            status: Some(DelegationStatus::Failed),
+                            task: None,
+                            summary: Some("Both worker results were wrong".to_owned()),
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            let before = record(&daemon);
+            let notices = messages(&daemon);
+            let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+            std::fs::write(
+                daemon.home.worktree_dir(&repo(), &task(2)).join(".agent/plan.md"),
+                &changed_plan,
+            )
+            .unwrap();
+            daemon.clock.advance(time::Duration::minutes(30));
+
+            owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+            assert_eq!(record(&daemon), before, "{changed_plan} failed={failed_request}");
+            assert_eq!(messages(&daemon), notices, "{changed_plan} failed={failed_request}");
+            assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap(), requests);
+            assert!(!daemon.home.task_dir(&task(2)).join("worker-step-returns.json").exists());
+            drop(owner);
+            drop(sinks);
+            let (mut restarted, _sinks) = daemon.bare_owner().await;
+            restarted.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+            assert_eq!(record(&daemon), before, "{changed_plan} failed={failed_request}");
+            assert_eq!(messages(&daemon), notices, "{changed_plan} failed={failed_request}");
+            assert_eq!(restarted.parts.bus.helper_dump(&task(2)).await.unwrap(), requests);
+        }
+    }
+}
