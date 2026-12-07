@@ -85,9 +85,10 @@ pub(super) async fn record_coordinator_work_unpublished(observed: &mut BTreeSet<
         .await;
 
     let coordinator = state.find_task(&tasks[0]).unwrap();
+    rig.stop().await.unwrap();
+    // The bus and the history are read after the daemon has stopped: its writes are not all visible before that.
     let bus_for_lead = bus_messages_to(&rig, "inv-lead");
     let logs = log_entries(&rig, LogEvent::CoordinatorWorkUnpublished);
-    rig.stop().await.unwrap();
 
     // The coordinator has no plan send-back: plan checks were skipped.
     let keeping = coordinator.member.plan();
@@ -185,9 +186,10 @@ async fn coordinator_without_item_and_no_commits_ahead_gets_no_message() {
         .await;
 
     let coordinator = state.find_task(&tasks[0]).unwrap();
+    rig.stop().await.unwrap();
+    // The bus and the history are read after the daemon has stopped: its writes are not all visible before that.
     let bus_for_lead = bus_messages_to(&rig, "inv-lead");
     let logs = log_entries(&rig, LogEvent::CoordinatorWorkUnpublished);
-    rig.stop().await.unwrap();
 
     // The coordinator has no plan send-back: plan checks were skipped.
     let keeping = coordinator.member.plan();
@@ -229,8 +231,9 @@ async fn coordinator_with_item_has_plan_steps_judged_normally() {
         true,
     )
     .await;
-    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
-    // With a single agent in integration mode, the solo coordinator holds the item.
+    // A per-item team: the solo coordinator holds the item, so its plan steps are judged as before.
+    let mut config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    writeln!(config, "publication = \"per-item\"").unwrap();
     std::fs::write(rig.home.config_file(), config).unwrap();
     let scripts_dir = rig.home.root().join("fake-scripts");
     std::fs::create_dir_all(&scripts_dir).unwrap();
