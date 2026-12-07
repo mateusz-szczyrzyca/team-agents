@@ -9,7 +9,7 @@
 use crate::config::Checks;
 use crate::decide::checks::{Change, CommitFacts, FileChange, Lines, RED_PREFIX, TEST_FIX_PREFIX};
 use crate::ids::ItemId;
-use crate::plan::{Plan, Step};
+use crate::plan::{Plan, Step, StepState};
 use crate::repo_path::RepoPath;
 use crate::state::CommitId;
 
@@ -119,6 +119,82 @@ pub fn judge_commit(rules: &Checks, frozen: &[FrozenTest], commit: &PendingCommi
     } else {
         Verdict::Refused(vec![Refusal::TestFixTouchesOtherFiles { others }])
     }
+}
+
+/// A staged file owned by a worker's outstanding plan step.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorkerStepRefusal {
+    /// Step whose Files line names the staged path.
+    pub step: ItemId,
+    /// Accepted request still holding the step.
+    pub request: crate::decide::worker_steps::RequestId,
+    /// Exact repository path shared by the step and the index.
+    pub path: RepoPath,
+}
+
+/// Finds a candidate Out-file conflict before consulting live bus requests.
+#[must_use]
+pub fn judge_worker_steps(
+    plan: &Plan,
+    record: Option<&crate::decide::worker_steps::WorkerSteps>,
+    staged: &[RepoPath],
+) -> Option<WorkerStepRefusal> {
+    let record = record?;
+    for step in plan.steps() {
+        match step.state() {
+            StepState::Todo | StepState::InHand => {}
+            StepState::Done | StepState::GivenUp => continue,
+        }
+        if let Some(crate::decide::worker_steps::WorkerStep::Out { request, .. }) = record.steps.get(&step.id())
+            && let Some(path) = staged.iter().find(|path| step.files().contains(path))
+        {
+            return Some(WorkerStepRefusal {
+                step: step.id(),
+                request: *request,
+                path: path.clone(),
+            });
+        }
+    }
+    None
+}
+
+/// Refuses a matching Out file only while a request for its step is unfinished.
+#[must_use]
+pub fn judge_live_worker_steps(
+    plan: &Plan,
+    record: Option<&crate::decide::worker_steps::WorkerSteps>,
+    staged: &[RepoPath],
+    requests: &[crate::decide::worker_steps::TaskRequest],
+) -> Option<WorkerStepRefusal> {
+    use crate::decide::worker_steps::{RequestStatus, WorkerStep};
+
+    let record = record?;
+    for step in plan.steps() {
+        match step.state() {
+            StepState::Todo | StepState::InHand => {}
+            StepState::Done | StepState::GivenUp => continue,
+        }
+        if !matches!(record.steps.get(&step.id()), Some(WorkerStep::Out { .. })) {
+            continue;
+        }
+        let active = requests.iter().find(|request| {
+            request.step == Some(step.id())
+                && match request.status {
+                    RequestStatus::Queued | RequestStatus::Starting | RequestStatus::Running => true,
+                    RequestStatus::Done | RequestStatus::Failed | RequestStatus::Unclear => false,
+                }
+        });
+        if let Some(request) = active
+            && let Some(path) = staged.iter().find(|path| step.files().contains(path))
+        {
+            return Some(WorkerStepRefusal {
+                step: step.id(),
+                request: request.id,
+                path: path.clone(),
+            });
+        }
+    }
+    None
 }
 
 /// Why a commit of a task whose plan ties its steps to requirements is refused for its `Step:` trailer.

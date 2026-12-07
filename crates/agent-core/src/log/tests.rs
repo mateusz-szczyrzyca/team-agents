@@ -276,6 +276,11 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
             LogLevel::Warn,
         ),
         (
+            LogEvent::CommitRefusedWorkerStep,
+            "commit_refused_worker_step",
+            LogLevel::Warn,
+        ),
+        (
             LogEvent::QuestionsSelfAnswered,
             "questions_self_answered",
             LogLevel::Warn,

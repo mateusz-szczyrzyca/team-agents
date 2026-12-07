@@ -2658,7 +2658,27 @@ existing tasks need no migration. Recovery looks up accepted requests by plan st
 notices before submitting another one, including after a restart between submission and saving the record.
 Return notices are marked sent after the bus accepts them. An interruption between bus acceptance and
 saving the notice status can repeat the notice; the step remains returned and is never assigned again.
-History migration 58 admits `worker_step_handed_back` while retaining old rows and search entries.
+
+While an open step is out with a worker, the holder's commit guard refuses staged paths equal to its `Files:`
+entries. Steps marked done (`[x]`) or given up (`[-]`) do not protect files or trigger a bus query.
+An amend checks the complete replacement commit, including changes already in `HEAD`.
+For a matching path, the hook reads that task's requests with `agentbus helper-dump`. Only a queued,
+starting or running request for the same step protects its files; a retry can have a different request number.
+The refusal names the step, current request (for example `H42`) and path; wait for its result or for the step
+to return before changing that file. A done, unclear, failed or absent request releases the files even if the record still says
+`Out`. Waiting and returned steps do not reserve files. The daemon can still bring the worker's commit onto
+the holder's branch; after its request finishes, the holder can commit corrections on those files.
+A missing, damaged or unreadable `worker-steps.json` skips worker-file protection. A worker check that cannot
+read the bus, plan or index, or cannot load its refusal prompt, warns and skips only worker-file protection;
+other checks, including frozen tests, foreign merges and `Step:` trailers, still apply. Plan and prompt errors
+name the failing file. No bus query is made without a staged path matching an open `Out` step.
+The hook appends refusals as JSON lines in the run's `commit-refused-worker-step.jsonl`; after the run ends,
+the daemon logs `commit_refused_worker_step` at warn level with `task`, `run`, `step`, `request` (for example
+`H42`) and `path`.
+Unreadable or malformed refusal notes produce `git_call_failed` warnings.
+
+History migration 59 admits `commit_refused_worker_step`, preserving earlier rows, round links, search entries
+and cursors. Migration 58 admitted `worker_step_handed_back`.
 Older daemons refuse this newer history schema; restore a pre-upgrade history backup before downgrading.
 
 **The requests are seen.** `agent status <task>` (and `--task`) shows the requests for workers of each task under its
