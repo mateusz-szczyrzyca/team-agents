@@ -1835,7 +1835,10 @@ mod tests {
         told.set_coordinator_notified_tip(Some(tip.clone()));
         let value = serde_json::to_value(&told).unwrap();
 
-        assert_eq!(value["coordinator_notified_tip"], json!("0123456789abcdef0123456789abcdef01234567"));
+        assert_eq!(
+            value["coordinator_notified_tip"],
+            json!("0123456789abcdef0123456789abcdef01234567")
+        );
         let back: Member = serde_json::from_value(value).unwrap();
         assert_eq!(back.coordinator_notified_tip(), Some(&tip));
     }
