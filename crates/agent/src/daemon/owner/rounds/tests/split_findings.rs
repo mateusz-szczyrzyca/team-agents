@@ -422,3 +422,123 @@ async fn a_second_answer_of_a_fix_pass_whose_first_answer_was_taken_is_not_read(
         Some(ExplanationStatus::Pending)
     );
 }
+
+/// The shared findings with a completed lead run on either side of the verdict boundary.
+fn fixing_with_run_from(message: &str, started: &str) -> State {
+    let mut state = repaired();
+    let at: Timestamp = "2026-11-19T17:40:00Z".parse().unwrap();
+    {
+        let mut team = state.team_mut(&team()).unwrap();
+        let ledger = team.item("1.1".parse().unwrap()).unwrap().findings().unwrap().clone();
+        for item in ["1.1", "2.1"] {
+            let id = item.parse().unwrap();
+            let mut progress = team.item_mut(id).unwrap();
+            for task in [interrupted(), refused()] {
+                progress
+                    .submit_review(&task, ReviewVerdict::RequestChanges, at)
+                    .unwrap();
+            }
+            let ItemPhase::InReview { pr, .. } = progress.phase().clone() else {
+                panic!("item {item} of the evidence is in review")
+            };
+            progress
+                .advance(ItemPhase::Fixing {
+                    assignee: "lead-ada".parse().unwrap(),
+                    branch: pr.branch.clone(),
+                    pr,
+                })
+                .unwrap();
+            let findings = progress.findings_mut().unwrap();
+            *findings = ledger.clone();
+            findings.verification_mut().unwrap().lead_message = Some(message.to_owned());
+        }
+    }
+    {
+        let (_, mut member) = state.find_task_mut(&lead()).unwrap();
+        member.transition(TaskStatus::Queued).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+    }
+    state
+        .team_mut(&team())
+        .unwrap()
+        .begin_run(
+            &lead(),
+            NewRun {
+                id: "run-20261119-170500-pre1".parse().unwrap(),
+                at: started.parse().unwrap(),
+                session: None,
+                rounds: vec![round()],
+            },
+        )
+        .unwrap();
+    {
+        let (_, mut member) = state.find_task_mut(&lead()).unwrap();
+        member
+            .end_run(
+                "2026-11-19T17:55:00Z".parse().unwrap(),
+                RunEnd::Reported {
+                    outcome: RunOutcome::Done,
+                },
+            )
+            .unwrap();
+        member.transition(TaskStatus::Waiting).unwrap();
+    }
+    state
+}
+
+#[tokio::test]
+async fn a_fix_response_of_a_run_that_started_before_the_verdict_is_not_read() {
+    let state = fixing_with_run_from(EXPLAINED_20, "2026-11-19T17:05:00Z");
+    let before = state
+        .team(&team())
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap()
+        .findings()
+        .unwrap()
+        .disputes()
+        .unwrap()
+        .clone();
+    let daemon = home_with_token(&state);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let pulls = pulls_of(&owner).await;
+    let mut owner = owner.with_pulls(pulls.clone());
+
+    owner
+        .check_fix_responses(&pulls, &team(), &mut Look::default())
+        .unwrap();
+
+    let after = owner
+        .parts
+        .state
+        .team(&team())
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap()
+        .findings()
+        .unwrap()
+        .disputes()
+        .unwrap()
+        .clone();
+    assert_eq!(after, before, "the pre-verdict run's message was judged");
+    assert_ne!(
+        explanation_of(&owner.parts.state, "1.1", 20),
+        Some(ExplanationStatus::Pending)
+    );
+}
+
+#[tokio::test]
+async fn a_fix_response_of_a_run_that_started_after_the_verdict_is_read() {
+    let state = fixing_with_run_from(EXPLAINED_20, "2026-11-19T17:45:00Z");
+    let daemon = home_with_token(&state);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let pulls = pulls_of(&owner).await;
+    let mut owner = owner.with_pulls(pulls.clone());
+    owner
+        .check_fix_responses(&pulls, &team(), &mut Look::default())
+        .unwrap();
+    assert_eq!(
+        explanation_of(&owner.parts.state, "1.1", 20),
+        Some(ExplanationStatus::Pending)
+    );
+}
