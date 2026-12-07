@@ -207,3 +207,35 @@ fn the_first_line_of_a_failure_is_cut_at_the_limit_unless_the_detail_is_full() {
         format!("result: failed, exit 1: {long} — command: x")
     );
 }
+
+/// The end of the call at step `call`, labelled `label`.
+fn ended_call(call: u32, label: &str) -> ActivityEvent {
+    ActivityEvent::Ended {
+        call: std::num::NonZeroU32::new(call).expect("a step number"),
+        label: label.to_owned(),
+        result: well(Some(0), None),
+    }
+}
+
+#[test]
+fn a_result_names_the_step_of_its_call_so_that_equal_labels_are_told_apart() {
+    let first = brief(&ended_call(4, "command: cargo test"));
+    let second = brief(&ended_call(9, "command: cargo test"));
+
+    assert_eq!(first, "result: exit 0 — #4 command: cargo test");
+    assert_eq!(second, "result: exit 0 — #9 command: cargo test");
+}
+
+#[test]
+fn a_long_label_is_cut_to_the_call_it_names_in_the_brief_text_and_whole_with_the_full_detail() {
+    let command = format!("command: {}", "x".repeat(3000));
+
+    let short = brief(&ended_call(2, &command));
+    let whole = event_text(&ended_call(2, &command), Detail::Full);
+
+    assert_eq!(
+        short,
+        format!("result: exit 0 — #2 command: {}… (2929 characters left out)", "x".repeat(71))
+    );
+    assert_eq!(whole, format!("result: exit 0 — #2 {command}"));
+}
