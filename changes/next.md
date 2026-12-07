@@ -1,2 +1,2 @@
 ### Bug fixes
-- [agent] A per-item coordinator that holds no item skips plan step checks at run end (fixes #641): it has no item to judge the steps against. When its branch has commits ahead of the base, the daemon tells it on the bus with the count and the items of the team, and logs `coordinator_work_unpublished` (level `warn`, fields `team`, `task`, `ahead`). The message is sent once per tip; a branch with no commits ahead is not worth a message.
+- [agent] [agent-core] [agent-runtime] A per-item coordinator that holds no item is no longer sent to fix plan steps of its members' items; it is told when its own commits would reach no pull request.
