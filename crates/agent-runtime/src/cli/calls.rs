@@ -25,7 +25,7 @@ pub(crate) enum Closed {
     /// The call was open: its end is told for it.
     Paired,
     /// The call had already ended: the end is a repeat and nothing is told.
-    AlreadyClosed,
+    Repeated,
     /// The stream never showed the call, or it was forgotten: the caller tells the call with its end.
     NeverOpened,
 }
@@ -89,7 +89,7 @@ impl Calls {
                 self.remember_closed(id);
                 Closed::Paired
             }
-            None if self.closed.contains(id) => Closed::AlreadyClosed,
+            None if self.closed.contains(id) => Closed::Repeated,
             None => Closed::NeverOpened,
         }
     }

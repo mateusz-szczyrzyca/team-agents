@@ -495,7 +495,7 @@ impl ClaudeParser {
                     match self.calls.close(tool_use_id.as_deref(), result.clone()) {
                         Closed::Paired => {}
                         // A result the stream repeats: its first one told it all.
-                        Closed::AlreadyClosed => continue,
+                        Closed::Repeated => continue,
                         Closed::NeverOpened => {
                             if let Some(id) = &tool_use_id {
                                 // The stream did not show the call: the runtime records a step that says so with its end.

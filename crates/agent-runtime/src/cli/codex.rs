@@ -340,7 +340,7 @@ impl CodexParser {
                 match self.calls.close(id.as_deref(), result.clone()) {
                     Closed::Paired => {}
                     // A completion the stream repeats: its first one told it all.
-                    Closed::AlreadyClosed => return events,
+                    Closed::Repeated => return events,
                     Closed::NeverOpened => {
                         // The stream did not show the start of this command: the runtime records it with its end.
                         self.calls.end_unseen(ActivityEvent::Command(command.clone()), result);
@@ -375,7 +375,7 @@ impl CodexParser {
                     .or_else(|| status.filter(|status| status != "completed"));
                 let result = result_of(failure.as_deref());
                 match self.calls.close(id.as_deref(), result.clone()) {
-                    Closed::Paired | Closed::AlreadyClosed => Vec::new(),
+                    Closed::Paired | Closed::Repeated => Vec::new(),
                     Closed::NeverOpened => {
                         self.calls.end_here(0, result);
                         vec![mcp_call(server, tool, &arguments)]
