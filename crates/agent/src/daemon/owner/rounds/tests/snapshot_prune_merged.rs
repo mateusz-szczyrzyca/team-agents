@@ -296,3 +296,56 @@ async fn the_start_applies_the_retention_to_an_open_round_that_takes_no_snapshot
     wait_for_numbers(&rig, &round, &task, &[3, 4, 5]).await;
     rig.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_removal_that_failed_is_tried_again_at_the_next_start_without_a_new_snapshot() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    let task = tasks[0].clone();
+    rig.status_is(&task, TaskStatus::Running).await;
+    // A paused task has no run going, so no start takes a snapshot of it: only the retention at the start can remove.
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Pause(ControlRequest {
+                target: Target::Team(team.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    rig.status_is(&task, TaskStatus::Paused).await;
+    rig.stop().await.unwrap();
+    let round = round_of(&rig, &team);
+    for number in 1..=5 {
+        let reference = format!("refs/agents/snapshots/{round}/{task}/{number}");
+        git(&rig.repo, &["update-ref", &reference, "HEAD"]);
+    }
+    // A lock file of the reference makes its removal fail, as a removal that failed before did.
+    let lock = rig
+        .repo
+        .join(format!(".git/refs/agents/snapshots/{round}/{task}/1.lock"));
+    std::fs::write(&lock, "").unwrap();
+
+    rig.start().await;
+    wait_for_numbers(&rig, &round, &task, &[1, 3, 4, 5]).await;
+    rig.stop().await.unwrap();
+
+    std::fs::remove_file(&lock).unwrap();
+    rig.start().await;
+    wait_for_numbers(&rig, &round, &task, &[3, 4, 5]).await;
+    rig.stop().await.unwrap();
+}
