@@ -433,13 +433,15 @@ pub fn hand_back(
     if matches!(state, WorkerStep::HandedBack { .. }) {
         return None;
     }
-    if requests
-        .iter()
-        .filter(|r| r.step == Some(step))
-        .max_by_key(|r| r.id)
-        .is_some_and(|r| r.status == RequestStatus::Failed)
-    {
-        return Some(HandBack::TriesFailed);
+    if let Some(request) = requests.iter().filter(|r| r.step == Some(step)).max_by_key(|r| r.id) {
+        return match request.status {
+            RequestStatus::Failed => Some(HandBack::TriesFailed),
+            RequestStatus::Queued
+            | RequestStatus::Starting
+            | RequestStatus::Running
+            | RequestStatus::Done
+            | RequestStatus::Unclear => None,
+        };
     }
     match state {
         WorkerStep::Waiting { since, .. } if wait_minutes > 0 => {
