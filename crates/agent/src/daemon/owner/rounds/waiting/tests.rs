@@ -40,7 +40,7 @@ async fn an_unowned_idle_round_is_logged_as_an_error_once() {
 }
 
 use agent_core::ids::{RoundId, TaskId, TeamId};
-use agent_core::state::{Completion, ItemPhase, NewRun, RunEnd, State};
+use agent_core::state::{Completion, ItemPhase, NewRun, PrNumber, RunEnd, State};
 use agent_core::status::{RunOutcome, TaskStatus};
 use tokio_util::sync::CancellationToken;
 
@@ -1539,6 +1539,172 @@ async fn a_member_released_to_lead_or_given_to_lead_does_not_hold_its_round_whil
     assert_eq!(waiting, Some(Waiting::Resume));
     assert!(
         line.as_deref().is_some_and(|text| text.contains(task(2).as_str())),
+        "{line:?}"
+    );
+}
+
+/// The round of item 1.1 of a per-item team, whose holder is task 2 and whose lead (task 1) has ended a run
+/// in it with `end` and waits.
+fn per_item_idle_round(phase: ItemPhase, end: RunEnd) -> (State, TeamId, RoundId) {
+    use crate::fixtures::{investigator, member, normal, repo, worker};
+    use agent_core::state::{Crew, MergeMode, Team, TeamMembers};
+
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, investigator("inv-opus")),
+        members: vec![member(2, normal("claude-1"))],
+        workers: vec![member(3, worker("glm-1"))],
+    })
+    .unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        agent_core::state::TaskListText::new(crate::fixtures::LIST.to_owned()).unwrap(),
+        crew,
+    );
+    team.record_publication(agent_core::config::PublicationMode::PerItem);
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+        .add_reviewer(&team_id(0), member(4, investigator("inv-codex")))
+        .unwrap();
+
+    let team = team_id(0);
+    let round: RoundId = "round-20261119-090000-wait".parse().unwrap();
+    {
+        let mut team_state = state.team_mut(&team).unwrap();
+        let item = "1.1".parse().unwrap();
+        team_state.open_round(round.clone(), Some(item), at(10)).unwrap();
+        team_state
+            .advance_item(
+                item,
+                ItemPhase::InProgress {
+                    assignee: "claude-1".parse().unwrap(),
+                    branch: "agents/claude-1/task-2-1.1".parse().unwrap(),
+                },
+            )
+            .unwrap();
+        if !matches!(phase, ItemPhase::InProgress { .. }) {
+            // Step through intermediate phases for multi-hop transitions.
+            if matches!(phase, ItemPhase::Approved { .. }) {
+                let branch: agent_core::ids::BranchName =
+                    format!("agents/claude-1/{}-1.1", task(2).as_str()).parse().unwrap();
+                team_state
+                    .advance_item(
+                        item,
+                        ItemPhase::InReview {
+                            pr: agent_core::state::PullRequest {
+                                number: PrNumber::new(std::num::NonZeroU32::new(1).unwrap()),
+                                branch,
+                                opened_at: at(15),
+                            },
+                            reviews: vec![agent_core::state::Review {
+                                reviewer: "inv-codex".parse().unwrap(),
+                                task: task(4),
+                                requested_at: at(16),
+                                outcome: agent_core::state::ReviewOutcome::Submitted {
+                                    verdict: agent_core::status::ReviewVerdict::Approve,
+                                    at: at(17),
+                                },
+                            }],
+                        },
+                    )
+                    .unwrap();
+            }
+            team_state.advance_item(item, phase).unwrap();
+        }
+        team_state
+            .begin_run(
+                &task(1),
+                NewRun {
+                    id: run(1),
+                    at: at(20),
+                    session: None,
+                    rounds: vec![round.clone()],
+                },
+            )
+            .unwrap();
+        let (_, mut member) = team_state.find_mut(&task(1)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.end_run(at(30), end).unwrap();
+        member.transition(TaskStatus::Done).unwrap();
+    }
+    (state, team, round)
+}
+
+/// A per-item team whose lead has a running harness gate: `round_obligation` is still Gate.
+#[tokio::test]
+async fn a_gate_of_the_harness_for_the_lead_is_still_waited_for_in_a_per_item_team() {
+    let (state, team, round) = per_item_idle_round(in_progress(), LEAD_DONE);
+
+    let found = obligation_after(
+        &state,
+        |owner, _lead, _round| {
+            let (_, answer) = tokio::sync::oneshot::channel();
+            owner.watch.own_gates.insert(
+                task(1),
+                OwnGate::Running {
+                    tip: "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+                    retry: false,
+                    answer,
+                },
+            );
+        },
+        &round,
+        &team,
+    )
+    .await;
+
+    assert_eq!(found, Some(Obligation::Gate));
+}
+
+/// A per-item team whose item holder has a running harness gate: `round_obligation` is Gate.
+/// The status line does not say "waits for an answer of the human".
+#[tokio::test]
+async fn a_gate_of_the_harness_for_the_item_holder_is_waited_for_in_a_per_item_team() {
+    let approved_branch: agent_core::ids::BranchName =
+        format!("agents/claude-1/{}-1.1", task(2).as_str()).parse().unwrap();
+    let approved = ItemPhase::Approved {
+        pr: agent_core::state::PullRequest {
+            number: PrNumber::new(std::num::NonZeroU32::new(1).unwrap()),
+            branch: approved_branch,
+            opened_at: at(15),
+        },
+        reviews: vec![agent_core::state::Review {
+            reviewer: "inv-codex".parse().unwrap(),
+            task: task(4),
+            requested_at: at(16),
+            outcome: agent_core::state::ReviewOutcome::Submitted {
+                verdict: agent_core::status::ReviewVerdict::Approve,
+                at: at(17),
+            },
+        }],
+    };
+    let (state, team, round) = per_item_idle_round(approved, LEAD_DONE);
+
+    let daemon = home_with_token(&state);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.set_pulls(pulls_of(&owner).await.expect("the fixture home has a GitHub token"));
+    let (_, answer) = tokio::sync::oneshot::channel();
+    owner.watch.own_gates.insert(
+        task(2),
+        OwnGate::Running {
+            tip: "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+            retry: false,
+            answer,
+        },
+    );
+    let found_team = owner.parts.state.team(&team).unwrap();
+    let found_round = found_team.round(&round).unwrap();
+    let obligation = owner.round_obligation(found_team, found_round);
+    assert_eq!(obligation, Some(Obligation::Gate));
+
+    let line = owner.wait_line(found_team, found_round);
+    assert!(
+        !line
+            .as_deref()
+            .is_some_and(|text| text.starts_with("an answer of the human")),
         "{line:?}"
     );
 }
