@@ -285,3 +285,171 @@ async fn coordinator_with_item_has_plan_steps_judged_normally() {
         "expected no coordinator_work_unpublished log row for a coordinator with an item"
     );
 }
+
+/// The first run of a coordinator: a plan whose one step checks `exists missing.txt`, which fails in its worktree, and
+/// one commit on its branch.
+const FAILING_PLAN_COMMIT: &str = "set -eu\n\
+     mkdir -p .agent\n\
+     printf 'Do one.\\n\\n1. Work\\n[x] 1.1 Write it\\n    For: R1\\n    Check: exists missing.txt\\n' > .agent/plan.md\n\
+     echo coord > coord.txt\n\
+     git add coord.txt\n\
+     export GIT_AUTHOR_NAME=Fake GIT_AUTHOR_EMAIL=fake@example.com GIT_COMMITTER_NAME=Fake GIT_COMMITTER_EMAIL=fake@example.com\n\
+     git -c commit.gpgsign=false commit -q -m 'Coordinator work'\n";
+
+/// A run that changes nothing: the branch keeps the tip of the run before it.
+const NOTHING: &str = "set -eu\n";
+
+/// Writes the stand-in CLI script `name` of `rig` with `body`.
+fn write_script(rig: &Rig, name: &str, body: &str) {
+    let dir = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{name}.sh")), body).unwrap();
+}
+
+/// Makes the team of `rig` a per-item team.
+fn make_per_item(rig: &Rig) {
+    let mut config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    writeln!(config, "publication = \"per-item\"").unwrap();
+    std::fs::write(rig.home.config_file(), config).unwrap();
+}
+
+// Rule: a per-item coordinator that holds no item is not judged: its failing plan check starts no fix run and runs no
+// command or inline check, so nothing is recorded under tasks/<task>/checks/.
+#[tokio::test]
+async fn coordinator_without_item_is_not_judged_by_a_failing_check() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "script:coord-fail"),
+            normal("claude-1", "sleep"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        true,
+    )
+    .await;
+    make_per_item(&rig);
+    write_script(&rig, "coord-fail", FAILING_PLAN_COMMIT);
+    rig.start().await;
+
+    let (_team, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            ONE,
+            agent_core::state::MergeMode::NoMerge,
+            Some("inv-lead"),
+        )
+        .await;
+    let state = rig
+        .state_where("the coordinator's first run to end", |state| {
+            state
+                .find_task(&tasks[0])
+                .is_some_and(|found| found.member.runs().len() == 1 && found.member.current_run().is_none())
+        })
+        .await;
+    let coordinator = state.find_task(&tasks[0]).unwrap();
+    rig.stop().await.unwrap();
+
+    let keeping = coordinator.member.plan();
+    assert!(
+        keeping.is_none_or(|p| p.sent_back() == 0),
+        "the coordinator must not be sent back for its failing check: {keeping:?}"
+    );
+    assert_eq!(
+        coordinator.member.runs().len(),
+        1,
+        "the coordinator must not get a fix run from its failing check"
+    );
+    let checks = rig.home.root().join("tasks").join(tasks[0].as_str()).join("checks");
+    assert!(
+        !checks.exists(),
+        "no check may be recorded for an itemless coordinator: {}",
+        checks.display()
+    );
+}
+
+// Rule: a per-item coordinator that holds its item has its failing plan check judged: it is sent back to fix it.
+#[tokio::test]
+async fn coordinator_holding_an_item_has_its_failing_step_judged() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "script:coord-fail,script:nothing"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        true,
+    )
+    .await;
+    make_per_item(&rig);
+    write_script(&rig, "coord-fail", FAILING_PLAN_COMMIT);
+    write_script(&rig, "nothing", NOTHING);
+    rig.start().await;
+
+    let (_team, tasks) = rig
+        .run(&["claude-1"], ONE, agent_core::state::MergeMode::NoMerge, Some("claude-1"))
+        .await;
+    // The judgement of the failing step follows the run's end: wait until it sent the holder back or started a new run.
+    let state = rig
+        .state_where("the holder's failing step is judged", |state| {
+            state.find_task(&tasks[0]).is_some_and(|found| {
+                found.member.plan().is_some_and(|p| p.sent_back() >= 1) || found.member.runs().len() >= 2
+            })
+        })
+        .await;
+    rig.stop().await.unwrap();
+
+    let holder = state.find_task(&tasks[0]).unwrap();
+    assert!(
+        holder.member.plan().is_some_and(|p| p.sent_back() >= 1) || holder.member.runs().len() >= 2,
+        "the holder of an item must be judged: runs {}, plan {:?}, state {:?}",
+        holder.member.runs().len(),
+        holder.member.plan(),
+        holder.member.current_run().is_none()
+    );
+}
+
+// Rule: a second run end at the same tip of the coordinator's branch tells it nothing more and logs nothing more.
+#[tokio::test]
+async fn second_run_end_at_the_same_tip_is_not_told_again() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "script:coord-commit,script:nothing"),
+            normal("claude-1", "sleep"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        true,
+    )
+    .await;
+    make_per_item(&rig);
+    write_script(&rig, "coord-commit", FAILING_PLAN_COMMIT);
+    write_script(&rig, "nothing", NOTHING);
+    rig.start().await;
+
+    let (_team, tasks) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            ONE,
+            agent_core::state::MergeMode::NoMerge,
+            Some("inv-lead"),
+        )
+        .await;
+    rig.state_where("the coordinator's second run to end", |state| {
+        state
+            .find_task(&tasks[0])
+            .is_some_and(|found| found.member.runs().len() == 2 && found.member.current_run().is_none())
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    let bus_for_lead = bus_messages_to(&rig, "inv-lead");
+    let logs = log_entries(&rig, LogEvent::CoordinatorWorkUnpublished);
+    let notices = bus_for_lead
+        .iter()
+        .filter(|text| text.contains("reach no pull request"))
+        .count();
+    assert_eq!(notices, 1, "the same tip is told once, saw {bus_for_lead:#?}");
+    assert_eq!(logs.len(), 1, "the same tip is logged once, saw {logs:#?}");
+}
