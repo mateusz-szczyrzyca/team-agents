@@ -34,10 +34,10 @@ Dashboard does not support any authorization yet. Now it's supposed to work with
 
 What's in the roadmap:
 - docker support and much simpler installation
-- web dashboard (authorization later)
+- web dashboard authorization (currently for tailscale)
 - live terminal interfaces like ncurses, etc
 - better security hardening (landlock, dockerize some stuff)
-- multi instances support (spreading agents across many machines) within tailscale
+- multi instances support (spreading agents across many machines) within tailscale network
 - macOS support
 
 ![team-agent's web interface](img/ta3.png)
