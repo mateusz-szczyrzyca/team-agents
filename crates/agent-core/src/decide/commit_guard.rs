@@ -141,14 +141,14 @@ pub fn judge_worker_steps(
 ) -> Option<WorkerStepRefusal> {
     let record = record?;
     for step in plan.steps() {
-        if let Some(crate::decide::worker_steps::WorkerStep::Out { request, .. }) = record.steps.get(&step.id()) {
-            if let Some(path) = staged.iter().find(|path| step.files().contains(path)) {
-                return Some(WorkerStepRefusal {
-                    step: step.id(),
-                    request: *request,
-                    path: path.clone(),
-                });
-            }
+        if let Some(crate::decide::worker_steps::WorkerStep::Out { request, .. }) = record.steps.get(&step.id())
+            && let Some(path) = staged.iter().find(|path| step.files().contains(path))
+        {
+            return Some(WorkerStepRefusal {
+                step: step.id(),
+                request: *request,
+                path: path.clone(),
+            });
         }
     }
     None
