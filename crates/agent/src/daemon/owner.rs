@@ -212,6 +212,9 @@ struct RunTaskFailed(#[source] JoinError);
 /// Why the owner stopped with an error: something it cannot go on without.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OwnerError {
+    /// A marked plan step cannot be read, submitted or retained.
+    #[error("cannot process automatic worker steps")]
+    WorkerSteps(#[from] worker_steps::WorkerStepsError),
     /// The durable outside-round notification claim could not be read or retained.
     #[error("cannot retain outside-round notice claim")]
     OutsideRoundNotice(#[from] agent_runtime::outside_round_notice::NoticeError),
