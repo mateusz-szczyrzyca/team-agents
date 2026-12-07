@@ -2644,6 +2644,14 @@ the requester's uncommitted work changed. Mark a plan step `By: worker` with its
 yourself only for look-ups or a step you did not mark. For an explicit request, a refusal or failure means the
 requester does the step itself; for an automatic assignment, wait for the result or hand-back notice.
 
+The task file's author can put a `Worker steps:` block inside an item's indented description, before its
+`Expected result:` and `Checks:` parts. Each `- W<n> Title` has `Files:` and a machine `Check:`, with optional
+`After:` references to earlier worker steps of that item. `agent run` refuses malformed blocks with a line number
+and reason. The harness writes valid steps into stage `1. Worker steps` before the item's first run, marks them
+`By: worker`, and translates `W<n>` to `1.<n>`. The holder adds its own stages after stage 1. A run reporting
+`STATUS: DONE` that drops a seeded number or title is sent back to keep it or give it up with `[-]` and a reason.
+See [the block format](docs/task-list.md#the-lines) and [plan seeding](docs/plan.md).
+
 A plan can also name dependencies in its note: `After: 1.2, 2.1` lists existing steps that must be `[x]` before
 the harness may give the marked step to a worker. The parser refuses empty, invalid, unknown, self-referential or
 repeated `After:` lines, and writes valid lines back unchanged. The `[workers]` setting `steps_per_task`

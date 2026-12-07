@@ -19,6 +19,19 @@ A fix pass or return to an item already run keeps the plan byte for byte, and ne
 a missing plan. An item without a worker block leaves the plan untouched.
 A malformed block in an already running team is left as text and logged once as `worker_steps_unread`.
 
+For example, `W2` with `After: W1` in the [task-list block](task-list.md#the-lines) becomes:
+
+```text
+[ ] 1.2 Add the two keys to the example configuration
+    Files: config/agents.example.toml
+    Check: grep -q steps_per_task config/agents.example.toml
+    By: worker
+    After: 1.1
+```
+
+Keep this generated stage and add the holder's own work in stage 2 or later. To give up a seeded step, keep its
+number and title, mark it `[-]`, and write the reason in its note.
+
 ## Format
 
 ```text
