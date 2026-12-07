@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use agent_core::cli::{ActivityEvent, CallEnd, CallOutcome, CallResult, EmittedCall};
+use agent_core::cli::{ActivityEvent, CallEnd, CallOutcome, CallResult, EmittedCall, UnseenEnd};
 use agent_core::kinds::CliKind;
 use agent_runtime::cli::adapter_for;
 
@@ -274,12 +274,30 @@ fn unfinished(kind: CliKind, lines: &[&str]) -> TestResult<Vec<EmittedCall>> {
     Ok(parser.unfinished())
 }
 
-#[test]
-fn codex_shows_a_command_whose_start_it_never_showed_with_its_end() -> TestResult {
-    let shown = feed(CliKind::Codex, &[CODEX_END_9_UNKNOWN])?;
+/// The ends of calls never shown that `lines` of a stream of `kind` told, with the steps the lines returned.
+fn unseen(kind: CliKind, lines: &[&str]) -> TestResult<(Vec<ActivityEvent>, Vec<UnseenEnd>)> {
+    let mut parser = adapter_for(kind).parser();
+    let mut events = Vec::new();
+    let mut ends = Vec::new();
+    for line in lines {
+        events.extend(parser.push_line(line)?);
+        ends.extend(parser.take_unseen_ends());
+    }
+    Ok((events, ends))
+}
 
-    assert_eq!(shown.events, vec![ActivityEvent::Command("ls".to_owned())]);
-    assert_eq!(shown.ends, vec![ok(0, Some(0), None)]);
+#[test]
+fn codex_tells_a_command_whose_start_it_never_showed_with_its_end_and_returns_no_step_for_it() -> TestResult {
+    let (events, ends) = unseen(CliKind::Codex, &[CODEX_END_9_UNKNOWN])?;
+
+    assert_eq!(events, Vec::new());
+    assert_eq!(
+        ends,
+        vec![UnseenEnd {
+            call: ActivityEvent::Command("ls".to_owned()),
+            result: ok(0, Some(0), None).result,
+        }]
+    );
     Ok(())
 }
 
@@ -314,17 +332,20 @@ fn codex_shows_an_mcp_call_when_it_starts_and_ends_that_step_when_it_completes()
 }
 
 #[test]
-fn claude_shows_a_result_whose_call_it_never_showed_with_its_end() -> TestResult {
-    let shown = feed(CliKind::Claude, &[CLAUDE_RESULT_UNKNOWN])?;
+fn claude_tells_a_result_whose_call_it_never_showed_with_its_end_and_returns_no_step_for_it() -> TestResult {
+    let (events, ends) = unseen(CliKind::Claude, &[CLAUDE_RESULT_UNKNOWN])?;
 
+    assert_eq!(events, Vec::new());
     assert_eq!(
-        shown.events,
-        vec![ActivityEvent::ToolCall {
-            name: "tool".to_owned(),
-            summary: "call toolu_9, whose start the stream did not show".to_owned()
+        ends,
+        vec![UnseenEnd {
+            call: ActivityEvent::ToolCall {
+                name: "tool".to_owned(),
+                summary: "call toolu_9, whose start the stream did not show".to_owned()
+            },
+            result: ok(0, None, None).result,
         }]
     );
-    assert_eq!(shown.ends, vec![ok(0, None, None)]);
     Ok(())
 }
 
