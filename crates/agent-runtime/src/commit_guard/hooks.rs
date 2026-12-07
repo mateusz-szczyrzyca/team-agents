@@ -118,8 +118,23 @@ enum Disposition {
 }
 
 /// Decides the fail-open policy independently of process execution.
-fn disposition(_status: u8) -> Disposition {
-    Disposition::Allow
+fn disposition(status: u8) -> Disposition {
+    match status {
+        REFUSED => Disposition::Refuse,
+        124 | 137 => Disposition::Late,
+        _ => Disposition::Allow,
+    }
+}
+
+/// Renders the policy into the shell that actually handles each exceptional status.
+fn guard_case(status: u8) -> String {
+    match disposition(status) {
+        Disposition::Refuse => format!("{status}) exit {REFUSED} ;;"),
+        Disposition::Late => {
+            format!("{status}) printf '%s\\n' 'team-agents: commit guard timed out; allowing commit' >&2 ;;")
+        }
+        Disposition::Allow => String::new(),
+    }
 }
 
 /// The text of the hook `name`: it runs the repository's own hook of that name, and `commit-msg` asks `agent` first, for
@@ -129,11 +144,13 @@ fn hook_text(
     agent: &Path,
     common_dir: &Path,
     original: &Path,
-    _limit: Duration,
+    limit: Duration,
 ) -> Result<String, HooksError> {
     let (common_dir, original) = (quoted(common_dir)?, quoted(original)?);
     let guard = if name == COMMIT_MSG {
         let agent = quoted(agent)?;
+        let seconds = limit.as_secs_f64();
+        let cases = [REFUSED, 124, 137].map(guard_case).join("\n");
         // Only the refusal of the guard (its status) stops the commit: a program that is missing or fails in another way
         // is a fault of the harness, and the checks before the review look at the commit again. The line goes into the
         // run's record either way, so a commit nobody could judge is seen afterwards: a record that cannot be written
@@ -148,12 +165,12 @@ fn hook_text(
              elif [ ! -x \"$agent\" ]; then\n\
              \tline='skipped no-agent'\n\
              else\n\
-             \t\"$agent\" guard-commit --run-dir \"$(dirname \"$0\")/..\" \"$1\"\n\
+             \ttimeout --kill-after=1s {seconds}s \"$agent\" guard-commit --run-dir \"$(dirname \"$0\")/..\" \"$1\"\n\
              \tcode=$?\n\
              \tline=\"guard $code\"\n\
              fi\n\
              printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/../{CALLS_FILE}\" 2>/dev/null || :\n\
-             if [ \"$code\" -eq {REFUSED} ]; then exit {REFUSED}; fi\n"
+             case \"$code\" in\n{cases}\nesac\n"
         )
     } else {
         String::new()
