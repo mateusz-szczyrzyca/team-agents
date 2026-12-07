@@ -1247,10 +1247,15 @@ mod requirement_tests;
 pub fn seed_plan(item: ItemId, title: &str, specs: &[crate::task_list::WorkerStepSpec]) -> String {
     let mut text = format!("Item {item}: {title}. Add your own stages after stage 1.\n\n1. Worker steps\n");
     for spec in specs {
-        text.push_str(&format!(
-            "[ ] 1.{} {}\n    Files: {}\n    Check: {}\n    By: worker\n",
-            spec.number, spec.title, spec.files, spec.check
-        ));
+        text.push_str("[ ] 1.");
+        text.push_str(&spec.number.to_string());
+        text.push(' ');
+        text.push_str(&spec.title);
+        text.push_str("\n    Files: ");
+        text.push_str(&spec.files);
+        text.push_str("\n    Check: ");
+        text.push_str(&spec.check);
+        text.push_str("\n    By: worker\n");
         if !spec.after.is_empty() {
             let after = spec
                 .after
@@ -1258,7 +1263,9 @@ pub fn seed_plan(item: ItemId, title: &str, specs: &[crate::task_list::WorkerSte
                 .map(|number| format!("1.{number}"))
                 .collect::<Vec<_>>()
                 .join(", ");
-            text.push_str(&format!("    After: {after}\n"));
+            text.push_str("    After: ");
+            text.push_str(&after);
+            text.push('\n');
         }
     }
     text
