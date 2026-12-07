@@ -101,17 +101,29 @@ pub(super) fn source_lines(body: &[(NonZeroUsize, &str)]) -> Option<Vec<(NonZero
 }
 
 /// A step while its required fields and dependency source line are being collected.
+#[derive(Debug)]
 struct OpenStep {
     /// The physical line of the step heading, used for missing-field errors.
     line: NonZeroUsize,
-    /// The step number and text; its fields are filled only when supplied.
+    /// The valid number read from the heading.
+    number: NonZeroU16,
+    /// The nonempty title read from the heading.
+    title: String,
+    /// The nonempty files field, once supplied.
+    files: Option<String>,
+    /// The nonempty machine check, once supplied.
+    check: Option<String>,
+    /// Dependencies together with the physical line that declares them.
+    after: Option<(NonZeroUsize, Vec<NonZeroU16>)>,
+}
+
+/// A complete step with the source position needed to resolve its dependencies.
+#[derive(Debug)]
+struct FinishedStep {
+    /// The specification with every required field present.
     spec: WorkerStepSpec,
-    /// The physical line of `After:`, when supplied.
+    /// The physical line of its optional dependency declaration.
     after_line: Option<NonZeroUsize>,
-    /// Whether `Files:` was already supplied, including an empty field.
-    files_seen: bool,
-    /// Whether `Check:` was already supplied, including an empty field.
-    check_seen: bool,
 }
 
 impl OpenStep {
@@ -130,51 +142,44 @@ impl OpenStep {
         }
         Ok(Self {
             line,
-            spec: WorkerStepSpec {
-                number,
-                title: title.to_owned(),
-                files: String::new(),
-                check: String::new(),
-                after: Vec::new(),
-            },
-            after_line: None,
-            files_seen: false,
-            check_seen: false,
+            number,
+            title: title.to_owned(),
+            files: None,
+            check: None,
+            after: None,
         })
     }
 
     /// Records a field once and refuses prose within a worker step.
     fn field(&mut self, line: NonZeroUsize, text: &str) -> Result<(), WorkerStepsError> {
         if let Some(files) = text.strip_prefix("Files:") {
-            if self.files_seen {
+            if self.files.is_some() {
                 return Err(fault(line, WorkerStepsProblem::UnknownLine));
             }
-            self.files_seen = true;
-            files.trim().clone_into(&mut self.spec.files);
-            if self.spec.files.is_empty() {
+            if files.trim().is_empty() {
                 return Err(fault(line, WorkerStepsProblem::NoFiles));
             }
+            self.files = Some(files.trim().to_owned());
         } else if let Some(check) = text.strip_prefix("Check:") {
-            if self.check_seen {
+            if self.check.is_some() {
                 return Err(fault(line, WorkerStepsProblem::UnknownLine));
             }
-            self.check_seen = true;
-            check.trim().clone_into(&mut self.spec.check);
-            if self.spec.check.is_empty() {
+            if check.trim().is_empty() {
                 return Err(fault(line, WorkerStepsProblem::NoCheck));
             }
-            if self.spec.check == "reviewer" {
+            if check.trim() == "reviewer" {
                 return Err(fault(line, WorkerStepsProblem::ReviewerCheck));
             }
+            self.check = Some(check.trim().to_owned());
         } else if let Some(after) = text.strip_prefix("After:") {
-            if self.after_line.is_some() {
+            if self.after.is_some() {
                 return Err(fault(line, WorkerStepsProblem::UnknownLine));
             }
-            self.after_line = Some(line);
-            self.spec.after = after
+            let numbers = after
                 .split(',')
                 .map(|token| worker_number(token.trim()).ok_or_else(|| fault(line, WorkerStepsProblem::UnknownLine)))
                 .collect::<Result<_, _>>()?;
+            self.after = Some((line, numbers));
         } else {
             return Err(fault(line, WorkerStepsProblem::UnknownLine));
         }
@@ -182,14 +187,27 @@ impl OpenStep {
     }
 
     /// Checks required fields before the step is added to the block.
-    fn finish(self) -> Result<Self, WorkerStepsError> {
-        if !self.files_seen {
-            return Err(fault(self.line, WorkerStepsProblem::NoFiles));
-        }
-        if !self.check_seen {
-            return Err(fault(self.line, WorkerStepsProblem::NoCheck));
-        }
-        Ok(self)
+    fn finish(self) -> Result<FinishedStep, WorkerStepsError> {
+        let files = self
+            .files
+            .ok_or_else(|| fault(self.line, WorkerStepsProblem::NoFiles))?;
+        let check = self
+            .check
+            .ok_or_else(|| fault(self.line, WorkerStepsProblem::NoCheck))?;
+        let (after_line, after) = match self.after {
+            Some((line, numbers)) => (Some(line), numbers),
+            None => (None, Vec::new()),
+        };
+        Ok(FinishedStep {
+            spec: WorkerStepSpec {
+                number: self.number,
+                title: self.title,
+                files,
+                check,
+                after,
+            },
+            after_line,
+        })
     }
 }
 
@@ -263,7 +281,7 @@ fn read_steps(lines: &[(NonZeroUsize, String)]) -> Result<Vec<WorkerStepSpec>, W
                     steps.push(step.finish()?);
                 }
                 let step = OpenStep::new(line, text.trim())?;
-                if !seen.insert(step.spec.number) {
+                if !seen.insert(step.number) {
                     return Err(fault(line, WorkerStepsProblem::NumberTwice));
                 }
                 open = Some(step);
@@ -285,7 +303,7 @@ fn read_steps(lines: &[(NonZeroUsize, String)]) -> Result<Vec<WorkerStepSpec>, W
 }
 
 /// Resolves dependency names after all steps are known so unknown and later names stay distinct.
-fn check_dependencies(steps: &[OpenStep]) -> Result<(), WorkerStepsError> {
+fn check_dependencies(steps: &[FinishedStep]) -> Result<(), WorkerStepsError> {
     let positions: HashMap<_, _> = steps
         .iter()
         .enumerate()
