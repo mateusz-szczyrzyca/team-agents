@@ -369,4 +369,20 @@ cat '{}'
             assert!(!trial.home.root().join("guard-bus-calls").exists());
         }
     }
+    #[test]
+    fn worker_step_unreadable_bus_warns_before_allowing_commit() {
+        let trial = Trial::new();
+        trial.record(OUT);
+        std::fs::write(trial.home.root().join("guard-requests.json"), "broken").unwrap();
+        trial.stage();
+
+        let result = git_output(&trial.holder, &["commit", "-q", "-m", "Change file\n\nStep: 1.1"]);
+
+        assert_eq!(result.status.code(), Some(0));
+        let warning = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            warning.contains("cannot read worker requests for the commit guard"),
+            "{warning}"
+        );
+    }
 }
