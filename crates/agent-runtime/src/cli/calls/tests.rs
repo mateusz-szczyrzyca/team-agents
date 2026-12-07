@@ -128,30 +128,54 @@ fn the_ids_of_ended_calls_are_remembered_up_to_a_bound_and_the_oldest_forgotten_
 }
 
 #[test]
-fn an_end_of_a_call_never_shown_is_a_repeat_only_with_the_same_id_and_result() {
+fn an_end_of_a_call_never_shown_is_a_repeat_only_with_the_same_id_call_and_result() {
     let mut calls = Calls::default();
     let ok = result_of(None);
     let failed = result_of(Some("denied"));
+    let test = ActivityEvent::Command("cargo test".to_owned());
+    let build = ActivityEvent::Command("cargo build".to_owned());
 
-    let first = calls.close(Some("t"), ok.clone());
-    let same_again = calls.close(Some("t"), ok);
-    let other_result = calls.close(Some("t"), failed);
+    let first = calls.tell_unseen_once(Some("t"), &test, &ok);
+    let same_again = calls.tell_unseen_once(Some("t"), &test, &ok);
+    let other_result = calls.tell_unseen_once(Some("t"), &test, &failed);
+    let other_call = calls.tell_unseen_once(Some("t"), &build, &ok);
+    let first_after_others = calls.tell_unseen_once(Some("t"), &test, &ok);
+    let without_id = calls.tell_unseen_once(None, &test, &ok);
+    let never_shown = calls.close(Some("t"), ok);
 
     assert_eq!(
-        (first, same_again, other_result),
-        (Closed::NeverOpened, Closed::Repeated, Closed::NeverOpened)
+        (
+            first,
+            same_again,
+            other_result,
+            other_call,
+            first_after_others,
+            without_id,
+            never_shown
+        ),
+        (
+            Closed::NeverOpened,
+            Closed::Repeated,
+            Closed::NeverOpened,
+            Closed::NeverOpened,
+            Closed::Repeated,
+            Closed::NeverOpened,
+            Closed::NeverOpened
+        )
     );
 }
 
 #[test]
 fn the_ends_told_for_calls_never_shown_are_remembered_up_to_a_bound_and_the_oldest_forgotten_first() {
     let mut calls = Calls::default();
+    let call = ActivityEvent::Command("cargo test".to_owned());
+    let ok = result_of(None);
     for number in 0..=MAX_CLOSED_CALLS {
-        calls.close(Some(&format!("call-{number}")), result_of(None));
+        calls.tell_unseen_once(Some(&format!("call-{number}")), &call, &ok);
     }
 
-    let oldest = calls.close(Some("call-0"), result_of(None));
-    let newest = calls.close(Some(&format!("call-{MAX_CLOSED_CALLS}")), result_of(None));
+    let oldest = calls.tell_unseen_once(Some("call-0"), &call, &ok);
+    let newest = calls.tell_unseen_once(Some(&format!("call-{MAX_CLOSED_CALLS}")), &call, &ok);
 
     assert_eq!((oldest, newest), (Closed::NeverOpened, Closed::Repeated));
 }
