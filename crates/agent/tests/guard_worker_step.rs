@@ -188,7 +188,7 @@ cat '{}'
             String::from_utf8(result.stderr).unwrap()
         );
         assert!(
-            told.contains("Step 1.1 is with a worker (request 42): first.txt is its file."),
+            told.contains("Step 1.1 is with a worker (request H42): first.txt is its file."),
             "{told}"
         );
         assert_eq!(git(&trial.holder, &["rev-parse", "HEAD"]), before);
@@ -351,7 +351,7 @@ cat '{}'
             assert!(
                 String::from_utf8(result.stderr)
                     .unwrap()
-                    .contains("Step 1.1 is with a worker (request 43): first.txt is its file.")
+                    .contains("Step 1.1 is with a worker (request H43): first.txt is its file.")
             );
         }
     }

@@ -122,7 +122,7 @@ async fn worker_step_refusal_note_logs_context_and_reports_damaged_notes() {
         ("task", TASK),
         ("run", RUN),
         ("step", "1.1"),
-        ("request", "42"),
+        ("request", "H42"),
         ("path", "src/café.rs"),
     ] {
         assert_eq!(events[0].fields.get(field).map(String::as_str), Some(value));

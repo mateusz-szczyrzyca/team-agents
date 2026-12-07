@@ -231,7 +231,7 @@ pub(super) async fn record_worker_step_refused(observed: &mut BTreeSet<LogEvent>
     assert_eq!(refused.level(), LogLevel::Warn);
     assert_eq!(field(refused, "step"), "1.1");
     assert_eq!(field(refused, "path"), "first.txt");
-    assert_eq!(refused.fields().get("request"), Some(&serde_json::json!(42)));
+    assert_eq!(refused.fields().get("request"), Some(&serde_json::json!("H42")));
     assert!(refused.task().is_some());
     assert!(refused.run().is_some());
     observed.insert(LogEvent::CommitRefusedWorkerStep);
