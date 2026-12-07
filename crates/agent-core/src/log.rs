@@ -171,6 +171,9 @@ pub enum LogEvent {
     PlanUnreadableTold,
     /// A team on a list without items closed with commits on its lead's branch: nothing publishes them, so the human is told.
     ItemlessWorkUnpublished,
+    /// A per-item coordinator that holds no item has unpublished commits on its branch: nothing publishes them, so it is
+    /// told on the bus with the count of its commits and the items of its team.
+    CoordinatorWorkUnpublished,
     /// A team was removed, with its preserved bundle and released bytes.
     TeamRemoved,
     /// A round is opened or closed.
@@ -395,6 +398,7 @@ impl LogEvent {
             | Self::SplitRefusedSolo
             | Self::PlanUnreadableTold
             | Self::ItemlessWorkUnpublished
+            | Self::CoordinatorWorkUnpublished
             | Self::CheckpointFailed
             | Self::FindingsUnavailable
             | Self::HistoryRecordIncomplete
