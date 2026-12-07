@@ -186,9 +186,9 @@ mod tests {
 
         let expected = [
             "2026-11-21 12:50:03 command: cargo test\n",
-            "2026-11-21 12:50:04 result: exit 0 in 1.5s — command: cargo test\n",
-            "2026-11-21 12:50:06 result: failed, exit 101 in 1.5s: error: boom — command: cargo build\n",
-            "2026-11-21 12:50:08 result: failed in 1.5s: not found — tool call: Read /w/a.rs\n",
+            "2026-11-21 12:50:04 result: exit 0 in 1.5s — #1 command: cargo test\n",
+            "2026-11-21 12:50:06 result: failed, exit 101 in 1.5s: error: boom — #3 command: cargo build\n",
+            "2026-11-21 12:50:08 result: failed in 1.5s: not found — #5 tool call: Read /w/a.rs\n",
             "2026-11-21 12:50:09 command: sleep 1000\n",
         ];
         for line in expected {
@@ -205,15 +205,15 @@ mod tests {
         let found = text(dir.path(), &["--round", "round-20261121-132909-q1w2"]);
 
         assert!(
-            found.contains("result: exit 0 in 1.5s — command: cargo test\n"),
+            found.contains("result: exit 0 in 1.5s — #1 command: cargo test\n"),
             "{found}"
         );
         assert!(
-            found.contains("result: failed, exit 101 in 1.5s: error: boom — command: cargo build\n"),
+            found.contains("result: failed, exit 101 in 1.5s: error: boom — #3 command: cargo build\n"),
             "{found}"
         );
         assert!(
-            found.contains("result: failed in 1.5s: not found — tool call: Read /w/a.rs\n"),
+            found.contains("result: failed in 1.5s: not found — #5 tool call: Read /w/a.rs\n"),
             "{found}"
         );
     }

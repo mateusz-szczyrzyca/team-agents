@@ -119,7 +119,7 @@ fn the_result_of_a_call_follows_it_with_its_exit_code() {
         "{lines:?}"
     );
     assert!(
-        lines[2].ends_with("2026-11-21T12:50:07Z result: exit 0 in 2.1s — command: cargo test"),
+        lines[2].ends_with("2026-11-21T12:50:07Z result: exit 0 in 2.1s — #1 command: cargo test"),
         "{lines:?}"
     );
 }
