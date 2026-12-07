@@ -414,4 +414,23 @@ cat '{}'
             assert!(warning.contains(path.to_str().unwrap()), "{warning}");
         }
     }
+    #[test]
+    fn worker_step_plan_read_error_names_the_plan() {
+        let trial = Trial::new();
+        trial.record(OUT);
+        let path = trial.holder.join(".agent/plan.md");
+        let mut plan = std::fs::read_to_string(&path).unwrap();
+        plan.push_str("    ");
+        plan.push_str(&"x".repeat(1_048_576));
+        plan.push('\n');
+        std::fs::write(&path, plan).unwrap();
+        trial.stage();
+
+        let result = git_output(&trial.holder, &["commit", "-q", "-m", "Change file\n\nStep: 1.1"]);
+
+        assert_eq!(result.status.code(), Some(0));
+        let warning = String::from_utf8(result.stderr).unwrap();
+        assert!(warning.contains("cannot read worker-step plan"), "{warning}");
+        assert!(warning.contains(path.to_str().unwrap()), "{warning}");
+    }
 }
