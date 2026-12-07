@@ -28,7 +28,6 @@ pub struct WorkerStepsError {
     /// The physical line of the whole task list, counted from 1.
     pub line: NonZeroUsize,
     /// The fault found at that line.
-    #[source]
     pub problem: WorkerStepsProblem,
 }
 
@@ -81,7 +80,15 @@ impl TaskList {
 
 /// Keeps physical lines only for items that declare a block; trailing blanks do not affect list equality.
 pub(super) fn source_lines(body: &[(NonZeroUsize, &str)]) -> Option<Vec<(NonZeroUsize, String)>> {
-    if !body.iter().any(|(_, text)| text.trim() == "Worker steps:") {
+    let base = body
+        .iter()
+        .find(|(_, text)| !text.trim().is_empty())
+        .map_or(0, |(_, text)| super::indentation(text));
+    if !body
+        .iter()
+        .take_while(|(_, text)| super::label_of(text, base).is_none())
+        .any(|(_, text)| super::indentation(text) == base && text.trim() == "Worker steps:")
+    {
         return None;
     }
     let end = body.iter().rposition(|(_, text)| !text.trim().is_empty())?;
@@ -217,7 +224,10 @@ fn read_steps(lines: &[(NonZeroUsize, String)]) -> Result<Vec<WorkerStepSpec>, W
     let mut seen = HashSet::new();
     let mut block_seen = false;
     while let Some((line, text)) = lines.next() {
-        if text.trim() != "Worker steps:" {
+        if super::label_of(text, base).is_some() {
+            break;
+        }
+        if super::indentation(text) != base || text.trim() != "Worker steps:" {
             continue;
         }
         if block_seen {
@@ -227,10 +237,13 @@ fn read_steps(lines: &[(NonZeroUsize, String)]) -> Result<Vec<WorkerStepSpec>, W
         while lines.peek().is_some_and(|(_, text)| text.trim().is_empty()) {
             lines.next();
         }
-        let Some((_, first)) = lines.peek() else {
+        let Some((first_line, first)) = lines.peek() else {
             return Err(fault(*line, WorkerStepsProblem::NotNumbered));
         };
         let indent = super::indentation(first);
+        if indent < base {
+            return Err(fault(*first_line, WorkerStepsProblem::NotNumbered));
+        }
         let mut open: Option<OpenStep> = None;
         while let Some((line, text)) = lines.peek() {
             if (!text.trim().is_empty() && super::indentation(text) < indent)
@@ -262,6 +275,9 @@ fn read_steps(lines: &[(NonZeroUsize, String)]) -> Result<Vec<WorkerStepSpec>, W
         }
         if let Some(step) = open {
             steps.push(step.finish()?);
+        }
+        if steps.is_empty() {
+            return Err(fault(*line, WorkerStepsProblem::NotNumbered));
         }
     }
     check_dependencies(&steps)?;
