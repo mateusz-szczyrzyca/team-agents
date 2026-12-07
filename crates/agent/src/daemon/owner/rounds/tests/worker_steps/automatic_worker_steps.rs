@@ -23,7 +23,7 @@ fn setup(pool: bool, limit: u32) -> (Daemon, Program) {
             "[agents.glm-1]\ncli = \"claude\"\n[tiers]\nworkers = [\"glm-1\"]\n",
         );
     }
-    config.push_str(&format!("\n[workers]\nsteps_per_task = {limit}\n"));
+    config = format!("{config}\n[workers]\nsteps_per_task = {limit}\n");
     std::fs::write(daemon.home.config_file(), config).unwrap();
     let worktree = daemon.home.worktree_dir(&repo(), &task(2));
     std::fs::create_dir_all(worktree.join(".agent")).unwrap();
