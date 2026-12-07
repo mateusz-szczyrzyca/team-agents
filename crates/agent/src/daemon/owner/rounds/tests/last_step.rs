@@ -402,14 +402,16 @@ const LEAD_TEXT: &str = "WORK OF A MEMBER THAT IS GONE";
 /// The heading of the briefing that follows that message.
 const LEAD_BRIEFING: &str = "## What the member's runs left";
 
-/// A team of `inv-lead` (running `lead`) and the member claude-1, which goes bad in both its sessions and is taken over
-/// by claude-3, which goes bad too; started and waiting for the human's answer about the member's task.
+/// A team of the normal lead `lead-0` (running `lead`) and the investigator member claude-1 on an item of the investigator
+/// tier; the member goes bad in both its sessions and is taken over by the investigator claude-3, which goes bad too.
+/// The lead's tier is below the item's, so it cannot take the work past the cap (#630): started and waiting for the
+/// human's answer about the member's task.
 async fn member_replacement_gone_bad(lead: &'static str) -> (Rig, Vec<TaskId>) {
     let mut rig = Rig::new(
         &[
-            investigator("inv-lead", lead),
-            normal("claude-1", BAD_IN_BOTH_SESSIONS),
-            normal("claude-3", "nostatus"),
+            normal("lead-0", lead),
+            investigator("claude-1", BAD_IN_BOTH_SESSIONS),
+            investigator("claude-3", "nostatus"),
             investigator("inv-r1", APPROVE),
             investigator("inv-r2", APPROVE),
         ],
@@ -419,8 +421,12 @@ async fn member_replacement_gone_bad(lead: &'static str) -> (Rig, Vec<TaskId>) {
     .await;
     configure(&rig, "[replacement]\nagents = [\"claude-3\"]\n");
     rig.start().await;
+    let item = ONE.replace(
+        "    Do the first thing in the repository.",
+        "    Do the first thing in the repository.\nTier: investigator",
+    );
     let (_, tasks) = rig
-        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .run(&["lead-0", "claude-1"], &item, MergeMode::Autopilot, Some("lead-0"))
         .await;
     rig.status_is(&tasks[1], TaskStatus::Questions).await;
     (rig, tasks)
@@ -859,6 +865,10 @@ async fn a_taken_over_member_whose_new_holder_goes_bad_too_goes_to_its_lead_unas
 
     assert!(questions(&rig, &tasks[1], 1).is_none(), "the human is not asked");
     let member = state.find_task(&tasks[1]).unwrap().member;
-    assert_eq!(member.agent().name(), "claude-3", "the agent that took it over held it last");
+    assert_eq!(
+        member.agent().name(),
+        "claude-3",
+        "the agent that took it over held it last"
+    );
     assert_eq!(member.past_holders().len(), 1, "one takeover in the round");
 }
