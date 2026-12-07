@@ -492,17 +492,22 @@ impl ClaudeParser {
                 } => {
                     let answer = (is_error == Some(true)).then(|| answer_text(&content));
                     let result = result_of(answer.as_deref());
-                    if self.calls.close(tool_use_id.as_deref(), result.clone()) == Closed::NeverOpened
-                        && let Some(id) = &tool_use_id
-                    {
-                        // The stream did not show the call: the runtime records a step that says so with its end.
-                        self.calls.end_unseen(
-                            ActivityEvent::ToolCall {
-                                name: "tool".to_owned(),
-                                summary: format!("call {id}, whose start the stream did not show"),
-                            },
-                            result,
-                        );
+                    match self.calls.close(tool_use_id.as_deref(), result.clone()) {
+                        Closed::Paired => {}
+                        // A result the stream repeats: its first one told it all.
+                        Closed::AlreadyClosed => continue,
+                        Closed::NeverOpened => {
+                            if let Some(id) = &tool_use_id {
+                                // The stream did not show the call: the runtime records a step that says so with its end.
+                                self.calls.end_unseen(
+                                    ActivityEvent::ToolCall {
+                                        name: "tool".to_owned(),
+                                        summary: format!("call {id}, whose start the stream did not show"),
+                                    },
+                                    result,
+                                );
+                            }
+                        }
                     }
                     if let Some(answer) = answer {
                         events.push(ActivityEvent::Error(answer));

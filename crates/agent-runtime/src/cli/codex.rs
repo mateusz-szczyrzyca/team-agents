@@ -337,9 +337,14 @@ impl CodexParser {
             } => {
                 let result = command_result(exit_code, status.as_deref(), aggregated_output.as_deref());
                 let mut events = Vec::new();
-                if self.calls.close(id.as_deref(), result.clone()) == Closed::NeverOpened {
-                    // The stream did not show the start of this command: the runtime records it with its end.
-                    self.calls.end_unseen(ActivityEvent::Command(command.clone()), result);
+                match self.calls.close(id.as_deref(), result.clone()) {
+                    Closed::Paired => {}
+                    // A completion the stream repeats: its first one told it all.
+                    Closed::AlreadyClosed => return events,
+                    Closed::NeverOpened => {
+                        // The stream did not show the start of this command: the runtime records it with its end.
+                        self.calls.end_unseen(ActivityEvent::Command(command.clone()), result);
+                    }
                 }
                 if let Some(code) = exit_code.filter(|code| *code != 0) {
                     events.push(ActivityEvent::Error(format!("exit {code}: {command}")));
@@ -369,11 +374,13 @@ impl CodexParser {
                     .map(|error| error.message)
                     .or_else(|| status.filter(|status| status != "completed"));
                 let result = result_of(failure.as_deref());
-                if self.calls.close(id.as_deref(), result.clone()) == Closed::Paired {
-                    return Vec::new();
+                match self.calls.close(id.as_deref(), result.clone()) {
+                    Closed::Paired | Closed::AlreadyClosed => Vec::new(),
+                    Closed::NeverOpened => {
+                        self.calls.end_here(0, result);
+                        vec![mcp_call(server, tool, &arguments)]
+                    }
                 }
-                self.calls.end_here(0, result);
-                vec![mcp_call(server, tool, &arguments)]
             }
             Item::WebSearch { query } => {
                 self.calls.end_here(0, result_of(None));

@@ -7,7 +7,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use agent_core::cli::{ActivityEvent, CallEnd, CallOutcome, CallResult, EmittedCall, UnseenEnd};
 
@@ -15,12 +15,18 @@ use agent_core::cli::{ActivityEvent, CallEnd, CallOutcome, CallResult, EmittedCa
 /// closes its calls cannot grow the parser's memory without bound; a result that comes for a forgotten call is not told.
 const MAX_OPEN_CALLS: usize = 256;
 
+/// The most IDs of calls that ended that are remembered, so that a completion the stream repeats is told apart from the
+/// end of a call it never showed. Past it the oldest are forgotten: a repeat that late is told as an end of its own.
+const MAX_CLOSED_CALLS: usize = 1024;
+
 /// What became of the call an end names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Closed {
     /// The call was open: its end is told for it.
     Paired,
-    /// The stream never showed the call, or it was forgotten: nothing is told.
+    /// The call had already ended: the end is a repeat and nothing is told.
+    AlreadyClosed,
+    /// The stream never showed the call, or it was forgotten: the caller tells the call with its end.
     NeverOpened,
 }
 
@@ -31,6 +37,10 @@ pub(crate) struct Calls {
     returned: u64,
     /// The calls shown that have not ended, by the CLI's ID, with their positions.
     open: BTreeMap<String, EmittedCall>,
+    /// The IDs of the calls that ended, oldest first, at most [`MAX_CLOSED_CALLS`].
+    closed_order: VecDeque<String>,
+    /// The same IDs as `closed_order`, for the lookup.
+    closed: BTreeSet<String>,
     /// The ends found in the line read last.
     ends: Vec<CallEnd>,
     /// The ends of calls the stream never showed, found in the line read last.
@@ -70,12 +80,36 @@ impl Calls {
     /// Notes that the call named `id` ended with `result`. A call that was never opened has no step to end: the caller
     /// shows its call with the end (see [`Closed::NeverOpened`]).
     pub(crate) fn close(&mut self, id: Option<&str>, result: CallResult) -> Closed {
-        match id.and_then(|id| self.open.remove(id)) {
+        let Some(id) = id else {
+            return Closed::NeverOpened;
+        };
+        match self.open.remove(id) {
             Some(call) => {
                 self.ends.push(CallEnd { call, result });
+                self.remember_closed(id);
                 Closed::Paired
             }
+            None if self.closed.contains(id) => Closed::AlreadyClosed,
             None => Closed::NeverOpened,
+        }
+    }
+
+    /// Whether the call named `id` ended before.
+    pub(crate) fn was_closed(&self, id: &str) -> bool {
+        self.closed.contains(id)
+    }
+
+    /// Notes that the call named `id` ended, so that a repeat of its end is known for one. The oldest ID is forgotten
+    /// past [`MAX_CLOSED_CALLS`].
+    pub(crate) fn remember_closed(&mut self, id: &str) {
+        if !self.closed.insert(id.to_owned()) {
+            return;
+        }
+        self.closed_order.push_back(id.to_owned());
+        while self.closed_order.len() > MAX_CLOSED_CALLS
+            && let Some(oldest) = self.closed_order.pop_front()
+        {
+            self.closed.remove(&oldest);
         }
     }
 

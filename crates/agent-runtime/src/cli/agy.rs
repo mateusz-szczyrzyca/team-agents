@@ -335,6 +335,11 @@ impl AgyParser {
         let Some(info) = info else {
             return Vec::new();
         };
+        if self.calls.was_closed(id) {
+            // A completion the stream repeats for a call it showed running: its first one told it all. A step index
+            // that only ever comes as DONE is not remembered: the stream may number unrelated steps alike.
+            return Vec::new();
+        }
         let shown = self.calls.is_open(id);
         let mut events = Vec::new();
         if !shown {
