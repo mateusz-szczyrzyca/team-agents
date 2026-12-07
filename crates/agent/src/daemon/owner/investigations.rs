@@ -320,10 +320,7 @@ impl Owner {
             git.fetch(&branch).await.map_err(OwnerError::InvestigationGit)?;
             Revision::RemoteBranch(branch)
         } else {
-            match self.requester_branch(repo, req).await {
-                Ok(branch) => Revision::Branch(branch),
-                Err(reason) => return self.refuse_investigation(req, &reason).await.map(|()| None),
-            }
+            Revision::Branch(self.requester_branch(repo, req).await)
         };
         match git.rev_parse(&revision).await {
             Ok(head) => Ok(Some(head)),
@@ -335,26 +332,22 @@ impl Owner {
     }
 
     /// The branch the requester's worktree has out. It follows a per-item rename, which the branch the bus registered
-    /// for the requester does not (#675); that registered branch is the answer when the requester is not in the state
-    /// or its worktree has a detached HEAD.
-    ///
-    /// # Errors
-    /// The reason to fail the investigation with, when the requester's worktree cannot be read.
-    async fn requester_branch(&self, repo: &RepoName, req: &Investigation) -> Result<BranchName, String> {
+    /// for the requester does not (#675). The registered branch is the answer whenever the worktree's branch cannot be
+    /// read (the requester is not in the state, has no worktree or a detached HEAD): that is what the daemon used
+    /// before, and when it names no commit either, `investigation_head` fails the request with git's reason.
+    async fn requester_branch(&self, repo: &RepoName, req: &Investigation) -> BranchName {
         let Ok(requester) = self.locate(&req.from_task) else {
-            return Ok(req.branch.clone());
+            return req.branch.clone();
         };
-        let agent: AgentName = requester
-            .agent
-            .parse()
-            .map_err(|source| format!("the requester's agent name cannot be read: {source}"))?;
-        let git = self
-            .worktree_git(repo, &req.from_task, &agent)
-            .map_err(|source| format!("the requester's worktree cannot be opened: {source}"))?;
+        let Ok(agent) = requester.agent.parse::<AgentName>() else {
+            return req.branch.clone();
+        };
+        let Ok(git) = self.worktree_git(repo, &req.from_task, &agent) else {
+            return req.branch.clone();
+        };
         match git.current_branch().await {
-            Ok(Some(branch)) => Ok(branch),
-            Ok(None) => Ok(req.branch.clone()),
-            Err(source) => Err(format!("the requester's branch cannot be read: {source}")),
+            Ok(Some(branch)) => branch,
+            Ok(None) | Err(_) => req.branch.clone(),
         }
     }
 
