@@ -16,7 +16,7 @@ use agent_core::history::RunStart;
 use agent_core::ids::{AgentName, RoundId, RunId, TeamId};
 use agent_core::local_time::Zone;
 use agent_core::log::render::event::Detail;
-use agent_core::log::render::{record_line_in, steps::step_line_in};
+use agent_core::log::render::{record_line_in, steps::step_line_with};
 use agent_core::log::{LogEntry, LogEvent};
 use agent_core::story::{PromptView, usage_line};
 
@@ -218,7 +218,7 @@ impl<'a> Timeline<'a> {
             Kind::Step(step) => match self.steps.get(step) {
                 Some(timed) => format!(
                     "{}\n",
-                    step_line_in(&timed.step, Some(&timed.run), &self.followed, &self.zone)
+                    step_line_with(&timed.step, Some(&timed.run), &self.followed, &self.zone, self.detail)
                 ),
                 None => String::new(),
             },
