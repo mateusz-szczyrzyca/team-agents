@@ -82,12 +82,12 @@ pub enum ReturnDelivery {
     Sent,
 }
 
-/// Prepares new hand-backs and recovers pending ones.
+/// Prepares new hand-backs for current todo steps and recovers pending ones.
 ///
 /// Returns whether either record changed; if so, save notices before the step record.
 #[must_use]
 pub fn prepare_returns(
-    _plan: &Plan,
+    plan: &Plan,
     record: &mut WorkerSteps,
     returns: &mut WorkerStepReturns,
     now: Timestamp,
@@ -96,7 +96,8 @@ pub fn prepare_returns(
 ) -> bool {
     let mut changed = false;
     for step in record.steps.keys() {
-        if let std::collections::btree_map::Entry::Vacant(entry) = returns.notices.entry(*step)
+        if plan.step(step).is_some_and(|step| step.state() == StepState::Todo)
+            && let std::collections::btree_map::Entry::Vacant(entry) = returns.notices.entry(*step)
             && let Some(notice) = return_notice(record, *step, now, wait_minutes, requests)
         {
             entry.insert(notice);
