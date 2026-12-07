@@ -433,6 +433,7 @@ async fn worker_refusal(
     task: &TaskId,
     directory: &Path,
     git: &Git,
+    kind: CommitKind,
 ) -> Result<Option<WorkerStepRefusal>, Unjudged> {
     let path = home.task_dir(task).join("worker-steps.json");
     let record = match read_text_file(&path, WORKER_GUARD_BYTES).await {
@@ -455,10 +456,18 @@ async fn worker_refusal(
     };
     let plan = parse_plan(&file.text)?;
     let head = git.rev_parse(&Revision::Head).await.map_err(Unjudged::Staged)?;
-    let staged = git
-        .staged_changes(&StagedAgainst::Commit(head))
-        .await
-        .map_err(Unjudged::Staged)?;
+    let parent = match kind {
+        CommitKind::New => Some(head),
+        CommitKind::Amend => git
+            .resolve_commit(&format!("{head}^"))
+            .await
+            .map_err(Unjudged::Staged)?,
+    };
+    let against = match parent {
+        Some(parent) => StagedAgainst::Commit(parent),
+        None => StagedAgainst::EmptyTree,
+    };
+    let staged = git.staged_changes(&against).await.map_err(Unjudged::Staged)?;
     let paths = staged.into_iter().map(|file| file.path).collect::<Vec<_>>();
     Ok(judge_worker_steps(&plan, Some(&record), &paths))
 }
@@ -554,7 +563,7 @@ async fn judge(
         CommitIdentity::new(READER_NAME.to_owned(), READER_EMAIL.to_owned(), None),
     );
     let step = step_refusal(directory, &message).await?;
-    let worker = worker_refusal(&home, &task, directory, &git).await?;
+    let worker = worker_refusal(&home, &task, directory, &git, kind).await?;
     let (frozen, foreign) = if let Some(rules) = repo.checks.as_ref() {
         match judge_staged(&git, rules, &repo.base_branch, subject, kind, environment.publication()).await? {
             Judged::NotAuthored(_) | Judged::Verdict(Verdict::Allowed) => (None, None),
