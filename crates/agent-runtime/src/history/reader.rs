@@ -39,7 +39,7 @@ use super::error::{ReadError, ValueProblem};
 use super::judgements::JudgementRecord;
 use super::migrate::{latest, version_of};
 use super::plans::PlanRecord;
-use super::schema::{DAEMON_LOGS_VERSION, MIGRATIONS, SNAPSHOTS_VERSION};
+use super::schema::{DAEMON_LOGS_VERSION, MIGRATIONS, SNAPSHOT_PRUNES_VERSION, SNAPSHOTS_VERSION};
 use super::usage::{has_table, read_count};
 
 /// How long a reader waits for the lock of a database that is being checkpointed.
@@ -822,8 +822,12 @@ impl Reader {
     /// # Errors
     /// [`ReadError`] if a row or database cannot be read.
     pub fn snapshot_prunes_of_round(&self, round: &RoundId) -> Result<Vec<SnapshotPrune>, ReadError> {
-        let _ = round;
-        Ok(Vec::new())
+        let table = "snapshots";
+        let snapshot = self.snapshot(table)?;
+        if version_of(&snapshot).map_err(query(table))? < SNAPSHOT_PRUNES_VERSION {
+            return Ok(Vec::new());
+        }
+        super::snapshot_prunes::read(&snapshot, round)
     }
 
     /// The plan versions of `task`, oldest first; empty for a database written before plans.

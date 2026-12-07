@@ -259,6 +259,17 @@ impl Store for HistoryDb {
             .map_err(|source| WriteError::Transaction { source })
     }
 
+    fn write_snapshot_prunes(&mut self, prunes: &[SnapshotPrune]) -> Result<(), WriteError> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|source| WriteError::Transaction { source })?;
+        super::snapshot_prunes::insert(&transaction, prunes)?;
+        transaction
+            .commit()
+            .map_err(|source| WriteError::Transaction { source })
+    }
+
     fn write_judgements(&mut self, records: &[JudgementRecord]) -> Result<(), WriteError> {
         let transaction = self
             .connection

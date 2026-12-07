@@ -1,4 +1,4 @@
-PRAGMA user_version = 62;
+PRAGMA user_version = 63;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -162,7 +162,9 @@ CREATE TABLE snapshots (
     at TEXT NOT NULL,
     commit_id TEXT NOT NULL,
     head TEXT NOT NULL,
-    bytes INTEGER NOT NULL CHECK (bytes >= 0),
+    bytes INTEGER NOT NULL CHECK (bytes >= 0), pruned_at TEXT, prune_reason TEXT CHECK (
+    prune_reason IS NULL OR prune_reason IN ('beyond_keep', 'round_merged', 'merged_earlier')
+),
     PRIMARY KEY (round, task, n)
 ) STRICT;
 

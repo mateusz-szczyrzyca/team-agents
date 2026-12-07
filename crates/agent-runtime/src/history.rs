@@ -20,6 +20,7 @@ mod reader;
 mod redact;
 mod retention;
 pub mod schema;
+mod snapshot_prunes;
 mod usage;
 mod write;
 
