@@ -896,6 +896,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::SplitRefusedSolo,
             LogEvent::PlanUnreadableTold,
             LogEvent::ItemlessWorkUnpublished,
+            LogEvent::CoordinatorWorkUnpublished,
             LogEvent::RoundChanged,
             LogEvent::ItemPhaseChanged,
             LogEvent::TaskStatusChanged,
@@ -1545,6 +1546,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     crate::daemon::owner::plan::tests::record_plan_check_lock_busy(&mut observed).await;
     record_gate_plan_unreadable(&mut observed).await;
     super::itemless_work_tests::record_itemless_work_unpublished(&mut observed).await;
+    super::coordinator_unpublished_tests::record_coordinator_work_unpublished(&mut observed).await;
     crate::daemon::owner::shift::bus_tests::record_members_traded(&mut observed).await;
     super::removal_tests::record_team_removed(&mut observed).await;
     super::serena_reminder_tests::record_serena_reminded(&mut observed).await;
