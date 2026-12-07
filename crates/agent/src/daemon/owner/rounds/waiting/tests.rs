@@ -40,7 +40,7 @@ async fn an_unowned_idle_round_is_logged_as_an_error_once() {
 }
 
 use agent_core::ids::{RoundId, TaskId, TeamId};
-use agent_core::state::{Completion, ItemPhase, NewRun, RunEnd, State};
+use agent_core::state::{Completion, ItemPhase, NewRun, PrNumber, RunEnd, State};
 use agent_core::status::{RunOutcome, TaskStatus};
 use tokio_util::sync::CancellationToken;
 
@@ -1586,6 +1586,32 @@ fn per_item_idle_round(phase: ItemPhase, end: RunEnd) -> (State, TeamId, RoundId
             )
             .unwrap();
         if !matches!(phase, ItemPhase::InProgress { .. }) {
+            // Step through intermediate phases for multi-hop transitions.
+            if matches!(phase, ItemPhase::Approved { .. }) {
+                let branch: agent_core::ids::BranchName =
+                    format!("agents/claude-1/{}-1.1", task(2).as_str()).parse().unwrap();
+                team_state
+                    .advance_item(
+                        item,
+                        ItemPhase::InReview {
+                            pr: agent_core::state::PullRequest {
+                                number: PrNumber::new(std::num::NonZeroU32::new(1).unwrap()),
+                                branch,
+                                opened_at: at(15),
+                            },
+                            reviews: vec![agent_core::state::Review {
+                                reviewer: "inv-codex".parse().unwrap(),
+                                task: task(4),
+                                requested_at: at(16),
+                                outcome: agent_core::state::ReviewOutcome::Submitted {
+                                    verdict: agent_core::status::ReviewVerdict::Approve,
+                                    at: at(17),
+                                },
+                            }],
+                        },
+                    )
+                    .unwrap();
+            }
             team_state.advance_item(item, phase).unwrap();
         }
         team_state
@@ -1634,27 +1660,51 @@ async fn a_gate_of_the_harness_for_the_lead_is_still_waited_for_in_a_per_item_te
 }
 
 /// A per-item team whose item holder has a running harness gate: `round_obligation` is Gate.
+/// The status line does not say "waits for an answer of the human".
 #[tokio::test]
 async fn a_gate_of_the_harness_for_the_item_holder_is_waited_for_in_a_per_item_team() {
-    let (state, team, round) = per_item_idle_round(in_progress(), LEAD_DONE);
-
-    let found = obligation_after(
-        &state,
-        |owner, _lead, _round| {
-            let (_, answer) = tokio::sync::oneshot::channel();
-            owner.watch.own_gates.insert(
-                task(2),
-                OwnGate::Running {
-                    tip: "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
-                    retry: false,
-                    answer,
-                },
-            );
+    let approved_branch: agent_core::ids::BranchName =
+        format!("agents/claude-1/{}-1.1", task(2).as_str()).parse().unwrap();
+    let approved = ItemPhase::Approved {
+        pr: agent_core::state::PullRequest {
+            number: PrNumber::new(std::num::NonZeroU32::new(1).unwrap()),
+            branch: approved_branch,
+            opened_at: at(15),
         },
-        &round,
-        &team,
-    )
-    .await;
+        reviews: vec![agent_core::state::Review {
+            reviewer: "inv-codex".parse().unwrap(),
+            task: task(4),
+            requested_at: at(16),
+            outcome: agent_core::state::ReviewOutcome::Submitted {
+                verdict: agent_core::status::ReviewVerdict::Approve,
+                at: at(17),
+            },
+        }],
+    };
+    let (state, team, round) = per_item_idle_round(approved, LEAD_DONE);
 
-    assert_eq!(found, Some(Obligation::Gate));
+    let daemon = home_with_token(&state);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.set_pulls(pulls_of(&owner).await.expect("the fixture home has a GitHub token"));
+    let (_, answer) = tokio::sync::oneshot::channel();
+    owner.watch.own_gates.insert(
+        task(2),
+        OwnGate::Running {
+            tip: "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+            retry: false,
+            answer,
+        },
+    );
+    let found_team = owner.parts.state.team(&team).unwrap();
+    let found_round = found_team.round(&round).unwrap();
+    let obligation = owner.round_obligation(found_team, found_round);
+    assert_eq!(obligation, Some(Obligation::Gate));
+
+    let line = owner.wait_line(found_team, found_round);
+    assert!(
+        !line
+            .as_deref()
+            .is_some_and(|text| text.starts_with("an answer of the human")),
+        "{line:?}"
+    );
 }
