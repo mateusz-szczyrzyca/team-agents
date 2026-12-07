@@ -22,7 +22,7 @@ use agent_core::ids::{BranchName, InvalidId, RunId, TaskId};
 use agent_core::plan::{PLAN_FILE, PlanError, parse_plan};
 use agent_core::prompt::{GuardPrompt, HarnessPrompt, PromptError, Variables};
 use agent_core::state::CommitId;
-use agent_runtime::agentbus::{AgentBus, DelegationStatus};
+use agent_runtime::agentbus::{AgentBus, AgentBusError, DelegationStatus};
 use agent_runtime::commit_guard::text::{RefusalTextError, refusal_text, step_refusal_text};
 use agent_runtime::commit_guard::{CommitKind, GuardError, Judged, foreign_merge, judge_staged};
 use agent_runtime::git::{CommitIdentity, Git, GitError, Revision, StagedAgainst};
@@ -205,6 +205,9 @@ enum Unjudged {
     /// The staged paths cannot be read.
     #[error("cannot read staged paths for the worker-step guard")]
     Staged(#[source] GitError),
+    /// The current requests cannot be read; the guard reports this and fails open.
+    #[error("cannot read worker requests for the commit guard")]
+    WorkerRequests(#[source] AgentBusError),
     /// The worker refusal text cannot be read.
     #[error("cannot read worker-step guard text")]
     WorkerText(#[from] TextFileError),
@@ -490,13 +493,7 @@ async fn worker_refusal(
     if judge_worker_steps(&plan, Some(&record), &paths).is_none() {
         return Ok(None);
     }
-    let requests = match bus.helper_dump(task).await {
-        Ok(requests) => requests,
-        Err(error) => {
-            tracing::warn!(error = %error_chain(&error), %task, "cannot read worker requests for the commit guard");
-            return Ok(None);
-        }
-    };
+    let requests = bus.helper_dump(task).await.map_err(Unjudged::WorkerRequests)?;
     let facts = requests.iter().map(worker_request_fact).collect::<Vec<_>>();
     Ok(judge_live_worker_steps(&plan, Some(&record), &paths, &facts))
 }
