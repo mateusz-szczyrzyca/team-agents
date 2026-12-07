@@ -158,7 +158,8 @@ impl Owner {
             save(&claims_path, serde_json::to_value(&claims)).await?;
         }
         self.notify_worker_assignments(holder, &plan, &record).await?;
-        self.return_worker_steps(holder, &mut record, &facts, now).await?;
+        self.return_worker_steps(holder, &plan, &mut record, &facts, now)
+            .await?;
         let refused_path = directory.join("worker-step-refusals.json");
         let mut refused: RefusedSteps = load(&refused_path, |text| serde_json::from_str(text)).await?;
         let Some(id) = worker_steps::next_assignment(
@@ -232,6 +233,7 @@ impl Owner {
     async fn return_worker_steps(
         &mut self,
         holder: &Holder,
+        plan: &Plan,
         record: &mut WorkerSteps,
         requests: &[worker_steps::TaskRequest],
         now: Timestamp,
@@ -240,6 +242,7 @@ impl Owner {
         let path = directory.join("worker-step-returns.json");
         let mut returns: WorkerStepReturns = load(&path, |text| serde_json::from_str(text)).await?;
         if worker_steps::prepare_returns(
+            plan,
             record,
             &mut returns,
             now,

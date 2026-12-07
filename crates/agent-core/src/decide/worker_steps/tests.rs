@@ -735,3 +735,109 @@ fn hand_back_waiting_deadline_ignores_every_non_failed_latest_request() {
         assert_eq!(returns, WorkerStepReturns::default(), "{status:?}");
     }
 }
+
+/// Supplies the open plan used by the frozen pre-plan-input regression cases.
+fn prepare_returns(
+    record: &mut WorkerSteps,
+    returns: &mut WorkerStepReturns,
+    now: Timestamp,
+    wait_minutes: u64,
+    requests: &[TaskRequest],
+) -> bool {
+    let plan = plan_with(&format!("{}{}", eligible("1.1"), eligible("1.2")));
+    super::prepare_returns(&plan, record, returns, now, wait_minutes, requests)
+}
+
+#[test]
+fn hand_back_only_prepares_new_notices_for_current_todo_steps() {
+    let since = time("2026-12-06T14:00:00Z");
+    let now = time("2026-12-06T14:30:00Z");
+    let failed = request(1, "1.1", RequestStatus::Failed);
+    for body in [
+        eligible("1.1").replace("[ ]", "[x]"),
+        eligible("1.1").replace("[ ]", "[-]"),
+        eligible("1.1").replace("[ ]", "[>]"),
+        eligible("1.2").replace("[ ]", "[x]"),
+    ] {
+        let plan = plan_with(&body);
+        for (state, requests) in [
+            (
+                WorkerStep::Waiting {
+                    since,
+                    last_refusal: "no_free_worker".into(),
+                },
+                Vec::new(),
+            ),
+            (
+                WorkerStep::Out {
+                    given: since,
+                    request: failed.id,
+                },
+                vec![failed],
+            ),
+        ] {
+            let mut record = WorkerSteps {
+                steps: [(step("1.1"), state)].into(),
+            };
+            let original = record.clone();
+            let mut returns = WorkerStepReturns::default();
+
+            assert!(
+                !super::prepare_returns(&plan, &mut record, &mut returns, now, 30, &requests),
+                "{body}"
+            );
+
+            assert_eq!(record, original, "{body}");
+            assert_eq!(returns, WorkerStepReturns::default(), "{body}");
+        }
+    }
+}
+
+#[test]
+fn hand_back_replays_committed_pending_decisions_after_the_plan_changes() {
+    let since = time("2026-12-06T14:00:00Z");
+    let at = time("2026-12-06T14:30:00Z");
+    let mut record = WorkerSteps {
+        steps: [(
+            step("1.1"),
+            WorkerStep::Waiting {
+                since,
+                last_refusal: "no_free_worker".into(),
+            },
+        )]
+        .into(),
+    };
+    let notice = ReturnNotice {
+        at,
+        why: HandBack::NoWorker,
+        reason: "no worker was free for 30 minutes (last answer: no_free_worker)".into(),
+        delivery: ReturnDelivery::Pending,
+    };
+    let mut returns = WorkerStepReturns {
+        notices: [(step("1.1"), notice)].into(),
+    };
+    let committed = returns.clone();
+    let plan = plan_with("[x] 1.2 A different completed step\n");
+
+    assert!(super::prepare_returns(
+        &plan,
+        &mut record,
+        &mut returns,
+        time("2026-12-06T15:00:00Z"),
+        0,
+        &[]
+    ));
+
+    assert_eq!(
+        record.steps,
+        [(
+            step("1.1"),
+            WorkerStep::HandedBack {
+                at,
+                why: HandBack::NoWorker
+            }
+        )]
+        .into()
+    );
+    assert_eq!(returns, committed);
+}

@@ -960,3 +960,62 @@ async fn automatic_worker_steps_explicit_non_failed_request_survives_waiting_dea
         );
     }
 }
+
+#[tokio::test]
+async fn automatic_worker_steps_do_not_return_steps_no_longer_todo_in_the_plan() {
+    for changed_plan in [
+        PLAN.replace("[ ]", "[x]"),
+        PLAN.replace("[ ]", "[-]"),
+        PLAN.replace("[ ]", "[>]"),
+        "Write files.\n\n1. Work\n[x] 1.2 A different completed step\n".to_owned(),
+    ] {
+        for failed_request in [false, true] {
+            let (daemon, dispatcher) = setup(true, 2);
+            let (mut owner, sinks) = daemon.bare_owner().await;
+            register(&owner, &daemon).await;
+            if !failed_request {
+                occupy_hand_back_worker(&daemon);
+            }
+            owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+            if failed_request {
+                let request = owner.parts.bus.helper_dump(&task(2)).await.unwrap()[0].id;
+                owner
+                    .parts
+                    .bus
+                    .helper_set(
+                        request,
+                        &DelegationUpdate {
+                            status: Some(DelegationStatus::Failed),
+                            task: None,
+                            summary: Some("Both worker results were wrong".to_owned()),
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            let before = record(&daemon);
+            let notices = messages(&daemon);
+            let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+            std::fs::write(
+                daemon.home.worktree_dir(&repo(), &task(2)).join(".agent/plan.md"),
+                &changed_plan,
+            )
+            .unwrap();
+            daemon.clock.advance(time::Duration::minutes(30));
+
+            owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+            assert_eq!(record(&daemon), before, "{changed_plan} failed={failed_request}");
+            assert_eq!(messages(&daemon), notices, "{changed_plan} failed={failed_request}");
+            assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap(), requests);
+            assert!(!daemon.home.task_dir(&task(2)).join("worker-step-returns.json").exists());
+            drop(owner);
+            drop(sinks);
+            let (mut restarted, _sinks) = daemon.bare_owner().await;
+            restarted.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+            assert_eq!(record(&daemon), before, "{changed_plan} failed={failed_request}");
+            assert_eq!(messages(&daemon), notices, "{changed_plan} failed={failed_request}");
+            assert_eq!(restarted.parts.bus.helper_dump(&task(2)).await.unwrap(), requests);
+        }
+    }
+}

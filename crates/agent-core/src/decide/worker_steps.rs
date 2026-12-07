@@ -87,6 +87,7 @@ pub enum ReturnDelivery {
 /// Returns whether either record changed; if so, save notices before the step record.
 #[must_use]
 pub fn prepare_returns(
+    _plan: &Plan,
     record: &mut WorkerSteps,
     returns: &mut WorkerStepReturns,
     now: Timestamp,
