@@ -388,3 +388,92 @@ async fn explicit_delegation_is_not_adopted_or_announced_by_automatic_recovery()
     assert_eq!(messages(&daemon), before);
     assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn transient_bus_failure_is_retried_on_the_next_look() {
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    let healthy_bus = owner.parts.bus.clone();
+    owner.parts.bus = agent_runtime::agentbus::AgentBus::new(
+        daemon
+            .home
+            .root()
+            .join("temporarily-unavailable-bus")
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap(),
+        daemon.home.absolute_root().clone(),
+    );
+
+    let result = owner.give_worker_steps(&team_id(0), &dispatcher).await;
+
+    assert!(
+        matches!(result, Ok(())),
+        "a holder's bus failure must not end the owner look: {result:?}"
+    );
+    owner.parts.bus = healthy_bus;
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn unreadable_plan_is_skipped_and_retried_after_repair() {
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    let path = daemon.home.worktree_dir(&repo(), &task(2)).join(".agent/plan.md");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+
+    let result = owner.give_worker_steps(&team_id(0), &dispatcher).await;
+
+    assert!(
+        matches!(result, Ok(())),
+        "an unreadable plan must not end the owner look: {result:?}"
+    );
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(path, PLAN).unwrap();
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn unreadable_or_invalid_sidecars_are_skipped_and_retried_after_repair() {
+    for name in [
+        "worker-steps.json",
+        "worker-step-claims.json",
+        "worker-step-refusals.json",
+        "worker-step-notices.json",
+    ] {
+        for invalid_json in [false, true] {
+            let (daemon, dispatcher) = setup(true, 2);
+            let (mut owner, _sinks) = daemon.bare_owner().await;
+            register(&owner, &daemon).await;
+            let path = daemon.home.task_dir(&task(2)).join(name);
+            if invalid_json {
+                std::fs::write(&path, "{").unwrap();
+            } else {
+                std::fs::create_dir(&path).unwrap();
+            }
+
+            let result = owner.give_worker_steps(&team_id(0), &dispatcher).await;
+
+            assert!(
+                matches!(result, Ok(())),
+                "{name} must not end the owner look: {result:?}"
+            );
+            assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+            if invalid_json {
+                std::fs::remove_file(&path).unwrap();
+            } else {
+                std::fs::remove_dir(&path).unwrap();
+            }
+            owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+            assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+        }
+    }
+}
