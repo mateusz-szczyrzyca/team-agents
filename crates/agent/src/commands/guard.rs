@@ -599,23 +599,30 @@ async fn note_worker_refusal(
         .map_err(|source| RefusalNoteError::Append { path, source })
 }
 
+/// The result of independent commit checks, including a worker-only failure.
+#[derive(Debug)]
+enum Judgment {
+    /// No check refuses or needs a warning.
+    Allowed,
+    /// The worker check failed open while all other checks allowed the commit.
+    Warning(String),
+    /// At least one check refused; the text also includes any worker warning.
+    Refused(String),
+}
+
 /// The text that tells why the commit may not be made, or nothing when it may.
-async fn judge(
-    environment: &Environment,
-    message_file: &Path,
-    run_dir: Option<&Path>,
-) -> Result<Option<String>, Unjudged> {
+async fn judge(environment: &Environment, message_file: &Path, run_dir: Option<&Path>) -> Result<Judgment, Unjudged> {
     let home = environment.home()?;
     let directory = environment.directory()?;
     let Some((repository, task)) = worktree_in(&home, directory).await else {
-        return Ok(None);
+        return Ok(Judgment::Allowed);
     };
     let settings = Settings::load(&home).await?;
     let Some(repo) = settings.config.repo(&repository) else {
         return Err(Unjudged::Repository { repository });
     };
     if repo.commit_guard != CommitGuard::Enabled {
-        return Ok(None);
+        return Ok(Judgment::Allowed);
     }
     let message = tokio::fs::read_to_string(message_file)
         .await
@@ -624,7 +631,7 @@ async fn judge(
             source,
         })?;
     let Some(subject) = subject_of(&message) else {
-        return Ok(None);
+        return Ok(Judgment::Allowed);
     };
     let kind = if amend_requested().await {
         CommitKind::Amend
@@ -648,7 +655,7 @@ async fn judge(
         settings.config.binaries().agentbus.clone(),
         home.absolute_root().clone(),
     );
-    let worker = worker_refusal(
+    let worker_result = worker_refusal(
         WorkerGuard {
             home: &home,
             task: &task,
@@ -658,7 +665,16 @@ async fn judge(
         &git,
         kind,
     )
-    .await?;
+    .await;
+    // Worker I/O cannot cancel a refusal from another independent check.
+    let (worker, worker_warning) = match worker_result {
+        Ok(Some(refusal)) => match worker_refusal_text(&home, &refusal).await {
+            Ok(text) => (Some((refusal, text)), None),
+            Err(error) => (None, Some(worker_warning(&error))),
+        },
+        Ok(None) => (None, None),
+        Err(error) => (None, Some(worker_warning(&error))),
+    };
     let (frozen, foreign) = if let Some(rules) = repo.checks.as_ref() {
         match judge_staged(&git, rules, &repo.base_branch, subject, kind, environment.publication()).await? {
             Judged::NotAuthored(_) | Judged::Verdict(Verdict::Allowed) => (None, None),
@@ -673,10 +689,16 @@ async fn judge(
         )
     };
     if step.is_none() && worker.is_none() && frozen.is_none() && foreign.is_none() {
-        return Ok(None);
+        return Ok(match worker_warning {
+            Some(warning) => Judgment::Warning(warning),
+            None => Judgment::Allowed,
+        });
     }
     let texts = HarnessPrompts::load(&home.prompts_dir(), settings.config.language()).await?;
     let mut told = Vec::new();
+    if let Some(warning) = worker_warning {
+        told.push(warning);
+    }
     if let Some(merged) = foreign.as_ref() {
         told.push(foreign_merge_text(&texts, merged, &repo.base_branch)?);
         if let Err(error) = note_foreign_merge(&home, &task, run_dir, merged, &repo.base_branch).await {
@@ -684,8 +706,8 @@ async fn judge(
             told.push(unnoted_merge_text(&texts, &error)?);
         }
     }
-    if let Some(refusal) = worker {
-        told.push(worker_refusal_text(&home, &refusal).await?);
+    if let Some((refusal, text)) = worker {
+        told.push(text);
         if let Err(error) = note_worker_refusal(&home, &task, run_dir, &refusal).await {
             // Refusal still protects the file; tell the holder why its log note is missing.
             told.push(unnoted_merge_text(&texts, &error)?);
@@ -697,7 +719,15 @@ async fn judge(
     if let Some(refusal) = step {
         told.push(step_refusal_text(&texts, &refusal)?);
     }
-    Ok(Some(told.join("\n")))
+    Ok(Judgment::Refused(told.join("\n")))
+}
+
+/// Reports the worker-only failure while retaining the other checks' decisions.
+fn worker_warning(error: &Unjudged) -> String {
+    format!(
+        "agent guard-commit: worker files were not judged ({}); other commit checks still apply",
+        error_chain(error)
+    )
 }
 
 /// Asks whether the commit whose message is in `message_file` may be made, in the directory of `environment`.
@@ -714,8 +744,9 @@ pub(crate) async fn guard_commit(
     out: &mut impl Write,
 ) -> Result<(), GuardCommitError> {
     match judge(environment, message_file, run_dir).await {
-        Ok(None) => Ok(()),
-        Ok(Some(text)) => {
+        Ok(Judgment::Allowed) => Ok(()),
+        Ok(Judgment::Warning(text)) => writeln!(out, "{text}").map_err(GuardCommitError::Output),
+        Ok(Judgment::Refused(text)) => {
             writeln!(out, "{text}").map_err(GuardCommitError::Output)?;
             Err(GuardCommitError::Refused)
         }
