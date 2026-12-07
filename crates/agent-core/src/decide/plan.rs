@@ -49,14 +49,22 @@ impl PlanRead {
     /// What the reader says of a text that is not a plan, with the line of the fault when it names one.
     #[must_use]
     pub fn unreadable(error: &PlanError) -> Self {
+        Self::unreadable_with_detail(error, error.to_string())
+    }
+
+    /// What a correction prompt says of a parse error in `text`, quoting the line and explaining its cause.
+    #[must_use]
+    pub fn unreadable_in(error: &PlanError, text: &str) -> Self {
+        Self::unreadable_with_detail(error, error.diagnostic(text))
+    }
+
+    /// Keeps the ordinary error and correction diagnostic on the same line-number conversion.
+    fn unreadable_with_detail(error: &PlanError, detail: String) -> Self {
         let line = error
             .line()
             .and_then(|line| u32::try_from(line.get()).ok())
             .and_then(NonZeroU32::new);
-        Self::Unreadable {
-            line,
-            detail: error.to_string(),
-        }
+        Self::Unreadable { line, detail }
     }
 
     /// The plan, when the text is one.
