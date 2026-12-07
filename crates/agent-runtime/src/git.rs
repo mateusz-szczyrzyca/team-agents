@@ -50,7 +50,7 @@ pub use range::{
     StagedAgainst,
 };
 pub use release::{CommitSubject, RevertOutcome};
-pub use snapshot::{CheckpointSnapshot, Snapshot, SnapshotOrigin};
+pub use snapshot::{CheckpointSnapshot, ListedSnapshot, Snapshot, SnapshotOrigin};
 
 /// How long a local git command may run before its group is killed.
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(120);
