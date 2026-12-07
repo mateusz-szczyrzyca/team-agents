@@ -208,6 +208,8 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::CommitCut, "commit_cut", LogLevel::Info),
         (LogEvent::WorkerWaitReturned, "worker_wait_returned", LogLevel::Info),
         (LogEvent::WorkerStepGiven, "worker_step_given", LogLevel::Info),
+        (LogEvent::PlanSeeded, "plan_seeded", LogLevel::Info),
+        (LogEvent::WorkerStepsUnread, "worker_steps_unread", LogLevel::Warn),
         (LogEvent::WorkerStepWaiting, "worker_step_waiting", LogLevel::Info),
         (
             LogEvent::WorkerStepHandedBack,
