@@ -51,6 +51,7 @@ pub(crate) enum WorkerStepsError {
 }
 
 /// The immutable request context of one plan holder.
+#[derive(Debug)]
 struct Holder {
     /// Team on whose bus the request is made.
     team: TeamId,
