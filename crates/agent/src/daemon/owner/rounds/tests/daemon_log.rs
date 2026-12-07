@@ -865,6 +865,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::CommitGuardOff,
             LogEvent::CommitGuardBypassed,
             LogEvent::CommitRefusedForeignMerge,
+            LogEvent::CommitRefusedWorkerStep,
             LogEvent::ExcludedNotOnBus,
             LogEvent::QuestionsSelfAnswered,
         ] {
@@ -1569,6 +1570,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     crate::daemon::owner::outside_round::tests::record_run_outside_round(&mut observed).await;
     super::commit_guard_event_tests::record_commit_guard_events(&mut observed).await;
     super::foreign_merge_event_tests::record_foreign_merge_refused(&mut observed).await;
+    worker_guard_event_tests::record_worker_step_refused(&mut observed).await;
     record_excluded_not_on_bus(&mut observed).await;
     super::self_answer_tests::record_questions_self_answered(&mut observed).await;
 
@@ -1892,3 +1894,6 @@ async fn record_gate_plan_unreadable(observed: &mut BTreeSet<LogEvent>) {
     assert!(!daemon.home.gate_record_file(&task(1)).exists());
     observed.insert(LogEvent::GatePlanUnreadable);
 }
+
+#[path = "worker_guard_events.rs"]
+mod worker_guard_event_tests;
