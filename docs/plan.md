@@ -64,10 +64,10 @@ stage here, and what it calls an item is a step. A plan has no `Coordinator:` or
   valid — a step whose being done nobody can show by a machine or by a path is written without it.
 - **The note** — every other line of the step's text. A `[-]` step needs a note that is not blank: its reason. A note
   that is only a `Files:` line or a `Check:` line is no reason, and is refused as none.
-- **`By: worker`** — a line of the note that marks the step for a worker: its holder gives it to a worker with
-  `delegate` (one result, named files, a check a machine runs) instead of doing it. Only the exact line
-  `By: worker` is the mark; any other line that starts with `By:` is a note like any other, and a plan without the
-  line is done by its holder, step by step, as before. The mark stays in the note, so the plan writes it back.
+- **`By: worker`** — a line of the note that asks the harness to give the step to a worker automatically. Name
+  its `Files:`, a `Check:` a machine runs and, when needed, `After:` dependencies. Only the exact line
+  `By: worker` is the mark; any other line that starts with `By:` is an ordinary note. The mark stays in the note
+  and is written back. Use `delegate` yourself only for look-ups or a step you did not mark.
 - **`For:`** — at most one line of the text: `For:` and then the requirements of the task's item that the step serves,
   separated by commas (`For: R1, K2`). The harness numbers them when it gives the item to an agent: the top-level
   bullets of the item's `Expected result:` are `R1`, `R2`, ... and the lines of its `Checks:` keep their `K1`, `K2`, ...
@@ -79,6 +79,14 @@ stage here, and what it calls an item is a step. A plan has no `Coordinator:` or
   Every named step must be `[x]` before the harness may give this step to a worker; without this line there is no
   dependency to wait for. An empty list, an invalid or unknown ID, the step's own ID, or a second `After:` line is
   refused with its line number. A valid line stays in the note and is written back unchanged.
+
+The harness gives out only `[ ]` worker steps with `Files:` and a machine check, after every `After:` dependency
+is `[x]`. It skips steps with an outstanding bus request or a previous hand-back, gives out at most one per task
+per look and respects `[workers] steps_per_task`. It tells the holder when a worker takes a step; leave that
+step's files alone while the request is queued, starting or running. The commit guard refuses commits touching
+those files. When no worker takes the step before the waiting deadline, or its worker tries fail, the harness
+tells the holder to finish it and never gives it out automatically again. See
+[Requests to workers](../README.long.md#requests-to-workers) for records, recovery and settings.
 
 Two words of a `Check:` line are not commands, and how a command is told from them:
 

@@ -20,15 +20,17 @@ the round's time runs out while you do.
 
 Give a worker what is simple, so that your own tokens go to what needs you:
 - Give it a step of your plan that has one result, named files and a check a machine runs (a command or
-  `exists PATH`); the reading and listing of many files; a mechanical edit by a rule you state. Mark such a step
-  `By: worker` in your plan.
-- Ask with `delegate`, naming the step (`for`), its `files`, its `check` and what to `do`: the worker sees the step in
-  full and nothing else.
+  `exists PATH`); the reading and listing of many files; a mechanical edit by a rule you state.
+- Mark a step `By: worker` with its `Files:` and a `Check:` a machine runs, and `After:` the steps it needs done
+  first; the harness gives it to a worker itself and tells you. Use `delegate` yourself only for look-ups or a step
+  you did not mark. For a plan step, name the step (`for`), its `files`, its `check` and what to `do`: the worker sees
+  the step in full and nothing else.
 - Never give a worker a decision, a design, a step whose check is `reviewer`, or anything that needs your uncommitted
   work changed.
 - A worker commits the files of its request, and only its commit reaches you: never ask it to leave its edits uncommitted.
-- When a request is refused, comes back failed or with a question, or no worker is free, do the step yourself; do not
-  ask again in other words.
+- Leave a step's files alone while it is out with a worker; its result comes as a message. When the harness hands
+  the step back, do it yourself. For your own `delegate` request, if it is refused, comes back failed or with a
+  question, or no worker is free, do the step yourself; do not ask again in other words.
 
 A test is frozen once its `RED:` commit exists: every change to a test after it — also formatting, a refactor, a removed debug line — is a `TEST-FIX:` commit of its own, test files only. The commit hook of your runs refuses any other commit that takes lines out of such a test, and says how to make the right one.
 
