@@ -1774,6 +1774,16 @@ struct StepResultColumns {
     duration_ms: Option<i64>,
 }
 
+impl StepResultColumns {
+    /// Refuses a row whose kind has no result and that holds a column of one.
+    fn refuse_for(&self, here: &Row_) -> Result<(), ReadError> {
+        here.absent("call", self.call.as_ref())?;
+        here.absent("outcome", self.outcome.as_ref())?;
+        here.absent("exit_code", self.exit_code.as_ref())?;
+        here.absent("duration_ms", self.duration_ms.as_ref())
+    }
+}
+
 fn decode_result(
     here: &Row_,
     label: String,
@@ -1864,6 +1874,9 @@ fn decode_event(here: &Row_, kind: StepKind, columns: StepColumns) -> Result<Act
         cut: _,
         result,
     } = columns;
+    if !matches!(kind, StepKind::Result) {
+        result.refuse_for(here)?;
+    }
     let event = match kind {
         StepKind::Message | StepKind::Command | StepKind::Error | StepKind::Info => {
             let own = here.needed("text", text.as_deref())?.to_owned();
