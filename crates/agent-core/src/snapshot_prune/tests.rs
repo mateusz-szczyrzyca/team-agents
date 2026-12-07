@@ -30,6 +30,13 @@ struct Case {
 }
 
 fn cases() -> Vec<Case> {
+    let mut all = bound_cases();
+    all.extend(in_use_and_merged_cases());
+    all
+}
+
+/// The rows about the bound: fewer, exactly, more, one, tasks apart.
+fn bound_cases() -> Vec<Case> {
     vec![
         Case {
             name: "fewer than the bound: nothing goes",
@@ -87,6 +94,12 @@ fn cases() -> Vec<Case> {
             in_use: vec![],
             removed: [held('a', &[1, 2, 3]), held('b', &[5, 6])].concat(),
         },
+    ]
+}
+
+/// The rows about a snapshot in use, a merged round and the odd inputs.
+fn in_use_and_merged_cases() -> Vec<Case> {
+    vec![
         Case {
             name: "a snapshot of a briefing not yet told stays although it is old",
             held: held('a', &[1, 2, 3, 4, 5]),
