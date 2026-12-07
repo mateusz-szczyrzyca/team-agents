@@ -133,3 +133,24 @@ fn a_history_that_cannot_be_read_is_said_in_the_line() {
 
     assert!(line.starts_with("snapshots: cannot be read ("), "{line:?}");
 }
+
+#[test]
+fn a_last_snapshot_the_history_marks_as_pruned_is_shown_so_by_the_round_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = Home::new(&AbsolutePath::from_str(root.to_str().unwrap()).unwrap());
+    let mut db = HistoryDb::open(&home.history_file(), MaxTextBytes::default()).unwrap();
+    db.write(&[
+        Record::Snapshot(Box::new(snapshot(1, 3_605, 10))),
+        Record::Snapshot(Box::new(snapshot(2, 3_665, 20))),
+    ])
+    .unwrap();
+    db.write_snapshot_prunes(&[prune(&[2], PruneReason::BeyondKeep)]).unwrap();
+    drop(db);
+    let round = RoundId::from_str(ROUND).unwrap();
+
+    assert_eq!(
+        snapshots_of(&home, &round, Zone::Fixed(UtcOffset::UTC)),
+        "  snapshot task-20261120-100000-aaaa number 2 at 1970-01-01 01:01:05, 20 bytes, pruned (beyond_keep)\n"
+    );
+}
