@@ -51,12 +51,26 @@ mod history_keywords {
             (ActivityEvent::Error("e".to_owned()), StepKind::Error, "error"),
             (ActivityEvent::Info("i".to_owned()), StepKind::Info, "info"),
             (control, StepKind::Control, "control"),
+            (
+                ActivityEvent::Ended {
+                    call: std::num::NonZeroU32::MIN,
+                    label: String::new(),
+                    result: agent_core::cli::CallResult {
+                        outcome: agent_core::cli::CallOutcome::Ok,
+                        exit_code: Some(0),
+                        duration: None,
+                        failure: None,
+                    },
+                },
+                StepKind::Result,
+                "result",
+            ),
         ] {
             assert_eq!(StepKind::of(&event), kind, "{event:?}");
             assert_eq!(kind.to_string(), text);
             assert_eq!(StepKind::from_str(text).unwrap(), kind);
         }
-        assert_eq!(StepKind::VARIANTS.len(), 8);
+        assert_eq!(StepKind::VARIANTS.len(), 9);
     }
 
     #[test]
