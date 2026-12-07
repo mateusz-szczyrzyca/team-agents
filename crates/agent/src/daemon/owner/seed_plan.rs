@@ -53,7 +53,7 @@ impl Owner {
             .flat_map(|run| found.team.scopes_of(run.rounds()))
             .collect::<Vec<_>>();
         let replace_previous = another_item(&before, &found.team.scopes_of(rounds));
-        if !found.member.runs().is_empty() && !replace_previous {
+        if !before.is_empty() && !replace_previous {
             return Ok(Vec::new());
         }
         let Some(item) = start::assigned_item(found.team, found.member.agent()) else {

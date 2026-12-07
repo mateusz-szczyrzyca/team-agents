@@ -863,7 +863,8 @@ their worktree: its stages and steps, each marked to do, in hand, done or given 
 When an item has a `Worker steps:` block in its task list, the daemon seeds a plan before
 its first CLI run. Stage `1. Worker steps` contains the declared titles, files and checks, `By: worker`,
 and dependencies translated from `W1` to `1.1`. The holder adds its own stages after stage 1.
-The task's first run preserves an existing plan. The first run for another item replaces the earlier
+The task's first item scope preserves an existing plan, even after runs without an assigned item.
+The first run for another item replaces the earlier
 item's plan atomically; each part of a split has its own scope. Fix passes and returns to an item and
 part already run keep the plan byte for byte, even after another item, and never recreate a missing
 plan. An item without a worker block leaves the plan untouched.

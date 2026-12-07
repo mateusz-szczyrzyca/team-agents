@@ -12,7 +12,7 @@ Before an item's first run, the daemon seeds a plan from its task list's `Worker
 It writes the intent `Item <item>: <title>. Add your own stages after stage 1.`, followed by stage
 `1. Worker steps`. Each `W<n>` becomes pending step `1.<n>` with its title, `Files:`, `Check:` and
 `By: worker`; `After:` references become plan step numbers. The holder adds its own stages after stage 1.
-On the task's first run, an existing plan is preserved. On the first run for another item, the daemon
+On the task's first item scope, an existing plan is preserved, including when earlier runs had no assigned item. On the first run for another item, the daemon
 atomically replaces the earlier item's plan. Each part of a split counts as a separate item scope.
 A fix pass or return to an item and part already run keeps the plan byte for byte, and never recreates
 a missing plan. An item without a worker block leaves the plan untouched.
