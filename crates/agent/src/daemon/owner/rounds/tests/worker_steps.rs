@@ -384,3 +384,8 @@ async fn a_bus_that_does_not_read_a_returned_request_at_the_first_try_delays_the
         "the human is told that the harness tries again: {told:?}"
     );
 }
+
+/// Exercises automatic worker-step causes for the exhaustive daemon log catalog.
+pub(super) async fn record_worker_step_events(observed: &mut std::collections::BTreeSet<agent_core::log::LogEvent>) {
+    automatic_worker_steps::record_worker_step_events(observed).await;
+}
