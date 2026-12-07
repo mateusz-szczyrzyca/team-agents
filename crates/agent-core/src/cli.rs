@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -258,6 +259,43 @@ pub enum ActivityEvent {
     },
 }
 
+/// How a call of the agent ended, as far as its CLI says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallOutcome {
+    /// The call ended and the CLI does not call it failed.
+    Ok,
+    /// The call failed: a command with a non-zero exit code, a tool call the CLI marks as an error.
+    Failed,
+}
+
+/// What a CLI recorded of the end of one call. A field the CLI does not record is `None`, never a made-up value: only
+/// Codex records the exit code of a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallResult {
+    /// Whether the call failed.
+    pub outcome: CallOutcome,
+    /// The exit code of a command, when the CLI records it.
+    pub exit_code: Option<i64>,
+    /// How long the call took, when the CLI records it.
+    pub duration: Option<Duration>,
+    /// The first line of the error or output of a failed call, when the CLI gives one.
+    pub failure: Option<String>,
+}
+
+/// A call as a parser counts it: the position of its step among the steps the parser has returned from
+/// [`OutputParser::push_line`], from 0. The runtime turns it into the number of the step it recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct EmittedCall(pub u64);
+
+/// The end of a call a parser has shown, to be recorded as the result of its step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallEnd {
+    /// The call that ended.
+    pub call: EmittedCall,
+    /// How it ended.
+    pub result: CallResult,
+}
+
 /// Why a line of the CLI's output cannot be read.
 #[derive(Debug, thiserror::Error)]
 pub enum OutputCause {
@@ -415,6 +453,13 @@ pub trait OutputParser: Send {
     /// # Errors
     /// [`OutputError`] for a line that is not what the CLI writes; the parser stays usable.
     fn push_line(&mut self, line: &str) -> Result<Vec<ActivityEvent>, OutputError>;
+
+    /// The calls that ended in the line [`OutputParser::push_line`] read last, each once. Their calls were returned by
+    /// that line or an earlier one; an end whose call the stream never showed is not told. Parsers of CLIs that record
+    /// no end return none.
+    fn take_ends(&mut self) -> Vec<CallEnd> {
+        Vec::new()
+    }
 
     /// What the stream has shown of the run's size and cost so far; read it before [`OutputParser::finish`] consumes
     /// the parser. Parsers that read no usage return the default, which tells nothing.
