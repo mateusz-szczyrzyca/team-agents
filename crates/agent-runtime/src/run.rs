@@ -927,6 +927,7 @@ impl RunEngine {
             second_look::record_bypassed(&self.parts, job, &from).await;
         }
         refusals::record_refused_merges(self.parts.store.home(), &job.task, &job.run).await;
+        refusals::record_refused_worker_steps(self.parts.store.home(), &job.task, &job.run).await;
         self.record_usage(job, usage);
         if let Some(exit) = exit {
             self.record_exit(job, *exit);

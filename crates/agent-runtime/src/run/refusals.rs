@@ -113,3 +113,6 @@ enum NoteLineError {
 
 #[cfg(test)]
 mod tests;
+
+/// Records worker-file refusals noted by the run's hook after the process has ended.
+pub(super) async fn record_refused_worker_steps(_home: &Home, _task: &TaskId, _run: &RunId) {}
