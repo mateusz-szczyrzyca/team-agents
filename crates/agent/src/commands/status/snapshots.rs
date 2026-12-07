@@ -19,8 +19,8 @@ pub(crate) fn snapshot_lines(snapshots: &[SnapshotRecord], zone: Zone) -> String
     snapshot_lines_with_prunes(snapshots, &[], zone)
 }
 
-/// [`snapshot_lines`], where the last snapshot of a task that a prune removed says so and why. `prunes` are the prunes of
-/// the round, as the history keeps them; when several prunes name the snapshot, the newest one's reason is shown.
+/// The lines of the snapshots, where the last snapshot of a task that a prune removed says so and why. `prunes` are the
+/// prunes of the round, as the history keeps them; when several prunes name the snapshot, the newest one's reason is shown.
 pub(crate) fn snapshot_lines_with_prunes(snapshots: &[SnapshotRecord], prunes: &[SnapshotPrune], zone: Zone) -> String {
     let mut lines = Vec::new();
     for (index, snapshot) in snapshots.iter().enumerate() {
