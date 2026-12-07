@@ -206,8 +206,12 @@ fn fault(line: NonZeroUsize, problem: WorkerStepsProblem) -> WorkerStepsError {
     WorkerStepsError { line, problem }
 }
 
-/// Reads one block, stopping before a less-indented line and retaining source lines for dependencies.
+/// Reads one block, stopping before less-indented text or an item label and keeping dependency source lines.
 fn read_steps(lines: &[(NonZeroUsize, String)]) -> Result<Vec<WorkerStepSpec>, WorkerStepsError> {
+    let base = lines
+        .iter()
+        .find(|(_, text)| !text.trim().is_empty())
+        .map_or(0, |(_, text)| super::indentation(text));
     let mut lines = lines.iter().peekable();
     let mut steps = Vec::new();
     let mut seen = HashSet::new();
@@ -229,7 +233,10 @@ fn read_steps(lines: &[(NonZeroUsize, String)]) -> Result<Vec<WorkerStepSpec>, W
         let indent = super::indentation(first);
         let mut open: Option<OpenStep> = None;
         while let Some((line, text)) = lines.peek() {
-            if !text.trim().is_empty() && super::indentation(text) < indent {
+            if (!text.trim().is_empty() && super::indentation(text) < indent)
+                || super::label_of(text, base).is_some()
+                || (super::indentation(text) == base && text.trim().starts_with(super::SHARE_PREFIX))
+            {
                 break;
             }
             let line = *line;
