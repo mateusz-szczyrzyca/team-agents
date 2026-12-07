@@ -55,6 +55,12 @@ pub fn step_line_with(
     line
 }
 
+/// The mark `#N` that names `step` when it is a command or a tool call, the steps a result can end; none for any other step.
+#[cfg_attr(not(test), expect(dead_code, reason = "used by step_line_with in the next commit"))]
+fn call_mark(_step: &Step) -> Option<String> {
+    None
+}
+
 /// Whether `event` is a command or a tool call, the steps a result can end.
 fn is_call(event: &ActivityEvent) -> bool {
     match event {

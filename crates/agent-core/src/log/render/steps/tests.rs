@@ -252,3 +252,63 @@ fn the_brief_line_of_a_call_names_its_step_so_that_two_equal_commands_are_told_a
     assert_eq!(first_line, format!("{AT} #7 command: cargo test"));
     assert_eq!(second_line, format!("{AT} #8 command: cargo test"));
 }
+
+#[test]
+fn only_a_command_or_a_tool_call_carries_the_mark_of_its_step() {
+    use crate::cli::{CallOutcome, CallResult};
+    use crate::log::render::steps::call_mark;
+
+    let number = NonZeroU32::new(12).expect("a step number starts at one");
+    let cases = [
+        (ActivityEvent::Command("cargo test".to_owned()), Some("#12")),
+        (
+            ActivityEvent::FileEdit {
+                path: "src/lib.rs".to_owned(),
+            },
+            Some("#12"),
+        ),
+        (
+            ActivityEvent::BusCall {
+                tool: "send_message".to_owned(),
+                arguments: "to=all".to_owned(),
+            },
+            Some("#12"),
+        ),
+        (
+            ActivityEvent::ToolCall {
+                name: "read_file".to_owned(),
+                summary: "src/lib.rs".to_owned(),
+            },
+            Some("#12"),
+        ),
+        (ActivityEvent::Text("hello".to_owned()), None),
+        (
+            ActivityEvent::Ended {
+                call: number,
+                label: "cargo test".to_owned(),
+                result: CallResult {
+                    outcome: CallOutcome::Ok,
+                    exit_code: Some(0),
+                    duration: None,
+                    failure: None,
+                },
+            },
+            None,
+        ),
+        (ActivityEvent::Error("no such crate".to_owned()), None),
+        (ActivityEvent::Info("model m".to_owned()), None),
+        (
+            ActivityEvent::Control {
+                action: ControlAction::Pause,
+                by: Client::Cli,
+            },
+            None,
+        ),
+    ];
+
+    for (event, expected) in cases {
+        let mark = call_mark(&step(event.clone(), 12));
+
+        assert_eq!(mark.as_deref(), expected, "{event:?}");
+    }
+}
