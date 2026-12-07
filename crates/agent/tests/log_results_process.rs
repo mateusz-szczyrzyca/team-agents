@@ -198,6 +198,34 @@ mod tests {
     }
 
     #[test]
+    fn grep_finds_a_result_by_its_exit_code_or_its_word() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        history(dir.path(), CliKind::Codex, events());
+
+        let code = text(
+            dir.path(),
+            &["--task", "task-20261121-132909-0001", "--grep", "exit 101"],
+        );
+        let failed = text(dir.path(), &["--task", "task-20261121-132909-0001", "--grep", "failed"]);
+
+        assert!(code.contains("result: failed, exit 101 in 1.5s: error: boom"), "{code}");
+        assert!(failed.contains("result: failed in 1.5s: not found"), "{failed}");
+        assert!(!code.contains("exit 0"), "{code}");
+    }
+
+    #[test]
+    fn reminders_alone_refuses_full() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        history(dir.path(), CliKind::Codex, events());
+
+        let alone = log(dir.path(), &["--reminders"]);
+        let with_full = log(dir.path(), &["--reminders", "--full"]);
+
+        assert_eq!(alone.status.code(), Some(0));
+        assert_eq!(with_full.status.code(), Some(1));
+    }
+
+    #[test]
     fn a_round_tells_the_same_results() {
         let dir = tempfile::tempdir().expect("a temporary directory");
         history(dir.path(), CliKind::Claude, events());
