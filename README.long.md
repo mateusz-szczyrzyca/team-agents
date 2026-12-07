@@ -2627,13 +2627,17 @@ See [the configuration reference](docs/configuration.md).
 **Automatic worker selection** gives at most one step per task per daemon look to the configured `[tiers] workers`
 pool. The harness selects an unchecked `By: worker` step with files, a machine check and completed dependencies,
 then tells its holder which files are reserved for the worker. A missing worker tier disables this selection.
+Stopped teams and holders that are stopped, paused, failed or done receive no new automatic assignments.
+A bus, git or protocol-file failure is logged for that holder and retried on a later look; other holders continue.
 No free worker or an unrated earlier result leaves the step waiting; the first waiting time is retained.
 Other bus refusals prevent another attempt until the plan text changes. A request missing from the bus remains
 recorded as out, leaving its disposition to the holder.
 
 The task's `worker-steps.json` records waiting and accepted assignments; `worker-step-refusals.json` retains the
 plan text and permanent refusals. Before submitting a request, `worker-step-claims.json` records its step so
-recovery can distinguish automatic submissions from explicit holder delegation. `worker-step-notices.json`
+recovery can distinguish automatic submissions from explicit holder delegation. The claim is removed after
+saving an accepted assignment or receiving a definite refusal; an uncertain bus result retains it for recovery.
+A waiting record alone never adopts an explicit holder request. `worker-step-notices.json`
 records which accepted requests have been announced to the holder. These files are bounded UTF-8 JSON,
 replaced atomically. Missing files mean empty records, so
 existing tasks need no migration. Recovery looks up accepted requests by plan step and delivers pending holder
