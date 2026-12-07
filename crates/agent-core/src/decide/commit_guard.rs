@@ -132,7 +132,7 @@ pub struct WorkerStepRefusal {
     pub path: RepoPath,
 }
 
-/// The first staged path belonging to an Out step, or no refusal without a record.
+/// Finds a candidate Out-file conflict before consulting live bus requests.
 #[must_use]
 pub fn judge_worker_steps(
     plan: &Plan,
@@ -160,9 +160,33 @@ pub fn judge_live_worker_steps(
     plan: &Plan,
     record: Option<&crate::decide::worker_steps::WorkerSteps>,
     staged: &[RepoPath],
-    _requests: &[crate::decide::worker_steps::TaskRequest],
+    requests: &[crate::decide::worker_steps::TaskRequest],
 ) -> Option<WorkerStepRefusal> {
-    judge_worker_steps(plan, record, staged)
+    use crate::decide::worker_steps::{RequestStatus, WorkerStep};
+
+    let record = record?;
+    for step in plan.steps() {
+        if !matches!(record.steps.get(&step.id()), Some(WorkerStep::Out { .. })) {
+            continue;
+        }
+        let active = requests.iter().find(|request| {
+            request.step == Some(step.id())
+                && match request.status {
+                    RequestStatus::Queued | RequestStatus::Starting | RequestStatus::Running => true,
+                    RequestStatus::Done | RequestStatus::Failed | RequestStatus::Unclear => false,
+                }
+        });
+        if let Some(request) = active
+            && let Some(path) = staged.iter().find(|path| step.files().contains(path))
+        {
+            return Some(WorkerStepRefusal {
+                step: step.id(),
+                request: request.id,
+                path: path.clone(),
+            });
+        }
+    }
+    None
 }
 
 /// Why a commit of a task whose plan ties its steps to requirements is refused for its `Step:` trailer.
