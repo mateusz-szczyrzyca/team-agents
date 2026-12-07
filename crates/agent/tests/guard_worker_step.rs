@@ -258,4 +258,115 @@ cat '{}'
         trial.stage();
         git(&trial.holder, &["commit", "-q", "-m", "Change file\n\nStep: 1.1"]);
     }
+    #[tokio::test]
+    async fn worker_step_finished_result_allows_holder_correction_after_bring_over() {
+        let trial = Trial::new();
+        trial.record(OUT);
+        let worker = trial.repo.parent().unwrap().join("finished-worker");
+        git(
+            &trial.repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "finished-worker",
+                worker.to_str().unwrap(),
+                "main",
+            ],
+        );
+        std::fs::write(worker.join("first.txt"), "worker result\n").unwrap();
+        git(&worker, &["add", "first.txt"]);
+        git(&worker, &["commit", "-q", "-m", "Worker result"]);
+        let commit = git(&worker, &["rev-parse", "HEAD"]).parse().unwrap();
+        let handle = Git::new(
+            trial.holder.to_str().unwrap().parse().unwrap(),
+            CommitIdentity::new("Fixture".into(), "fixture@example.com".into(), None),
+        );
+        let result = handle
+            .bring_over(&commit, &"round-20261207-060001-e5f6".parse().unwrap(), &trial.task)
+            .await
+            .unwrap();
+        assert!(matches!(result, BringOver::Applied { .. }), "{result:?}");
+        std::fs::write(
+            trial.home.root().join("guard-requests.json"),
+            r#"[{"id":42,"step":"1.1","status":"done"}]"#,
+        )
+        .unwrap();
+
+        trial.stage();
+        git(&trial.holder, &["commit", "-q", "-m", "Correct result\n\nStep: 1.1"]);
+
+        assert_eq!(
+            std::fs::read_to_string(trial.holder.join("first.txt")).unwrap(),
+            "holder\n"
+        );
+        let record: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(trial.home.task_dir(&trial.task).join("worker-steps.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["steps"]["1.1"]["state"], "out");
+        assert_eq!(
+            std::fs::read_to_string(trial.home.root().join("guard-bus-calls")).unwrap(),
+            format!("{}\n", trial.task)
+        );
+    }
+
+    #[test]
+    fn worker_step_finished_missing_or_unreadable_bus_request_allows_commit() {
+        for facts in [
+            "[]",
+            r#"[{"id":42,"step":"1.1","status":"done"}]"#,
+            r#"[{"id":42,"step":"1.1","status":"unclear"}]"#,
+            r#"[{"id":42,"step":"1.1","status":"failed"}]"#,
+            r#"[{"id":42,"step":"1.2","status":"running"}]"#,
+            "broken",
+        ] {
+            let trial = Trial::new();
+            trial.record(OUT);
+            std::fs::write(trial.home.root().join("guard-requests.json"), facts).unwrap();
+            trial.stage();
+            git(&trial.holder, &["commit", "-q", "-m", "Change file\n\nStep: 1.1"]);
+        }
+        let trial = Trial::new();
+        trial.record(OUT);
+        std::fs::remove_file(trial.home.root().join("guard-requests.json")).unwrap();
+        trial.stage();
+        git(&trial.holder, &["commit", "-q", "-m", "Change file\n\nStep: 1.1"]);
+    }
+
+    #[test]
+    fn worker_step_active_retry_is_protected_by_step_and_names_current_request() {
+        for status in ["queued", "starting", "running"] {
+            let trial = Trial::new();
+            trial.record(OUT);
+            std::fs::write(
+                trial.home.root().join("guard-requests.json"),
+                format!(r#"[{{"id":43,"step":"1.1","status":"{status}"}}]"#),
+            )
+            .unwrap();
+            trial.stage();
+            let result = git_output(&trial.holder, &["commit", "-m", "Change file\n\nStep: 1.1"]);
+            assert_eq!(result.status.code(), Some(1));
+            assert!(
+                String::from_utf8(result.stderr)
+                    .unwrap()
+                    .contains("Step 1.1 is with a worker (request 43): first.txt is its file.")
+            );
+        }
+    }
+
+    #[test]
+    fn worker_step_bus_is_not_read_without_a_staged_out_file() {
+        for has_record in [false, true] {
+            let trial = Trial::new();
+            if has_record {
+                trial.record(OUT);
+            }
+            std::fs::write(trial.holder.join("other.txt"), "other\n").unwrap();
+            git(&trial.holder, &["add", "other.txt"]);
+            git(&trial.holder, &["commit", "-q", "-m", "Change other file\n\nStep: 1.1"]);
+            assert!(!trial.home.root().join("guard-bus-calls").exists());
+        }
+    }
 }
