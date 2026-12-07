@@ -121,6 +121,27 @@ pub fn judge_commit(rules: &Checks, frozen: &[FrozenTest], commit: &PendingCommi
     }
 }
 
+/// A staged file owned by a worker's outstanding plan step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerStepRefusal {
+    /// Step whose Files line names the staged path.
+    pub step: ItemId,
+    /// Accepted request still holding the step.
+    pub request: crate::decide::worker_steps::RequestId,
+    /// Exact repository path shared by the step and the index.
+    pub path: RepoPath,
+}
+
+/// The first staged path belonging to an Out step, or no refusal without a record.
+#[must_use]
+pub fn judge_worker_steps(
+    _plan: &Plan,
+    _record: Option<&crate::decide::worker_steps::WorkerSteps>,
+    _staged: &[RepoPath],
+) -> Option<WorkerStepRefusal> {
+    None
+}
+
 /// Why a commit of a task whose plan ties its steps to requirements is refused for its `Step:` trailer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepRefusal {

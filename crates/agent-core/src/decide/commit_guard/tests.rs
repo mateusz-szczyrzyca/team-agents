@@ -465,3 +465,61 @@ fn the_step_of_a_message_is_the_last_step_trailer_that_reads() {
         );
     }
 }
+
+/// Only exact Files entries of Out steps exclude the holder from committing.
+#[test]
+fn worker_step_out_refuses_exact_staged_files_only() {
+    use crate::decide::worker_steps::{HandBack, RequestId, WorkerStep, WorkerSteps};
+    use crate::state::Timestamp;
+    use std::collections::BTreeMap;
+    use std::num::NonZeroU64;
+
+    let plan = crate::plan::parse_plan(
+        "Protect worker files.\n\n1. Work\n[ ] 1.1 Change café\n    Files: src/café.rs, src/other.rs\n",
+    )
+    .unwrap();
+    let step = "1.1".parse().unwrap();
+    let request = RequestId(NonZeroU64::new(42).unwrap());
+    let at = "2026-12-07T05:00:00Z".parse::<Timestamp>().unwrap();
+    let out = WorkerSteps {
+        steps: BTreeMap::from([(step, WorkerStep::Out { request, given: at })]),
+    };
+    for name in ["src/café.rs", "src/other.rs"] {
+        assert_eq!(
+            judge_worker_steps(&plan, Some(&out), &[path(name)]),
+            Some(WorkerStepRefusal {
+                step,
+                request,
+                path: path(name),
+            })
+        );
+    }
+    for staged in [
+        vec![],
+        vec![path("src/café.rs.bak")],
+        vec![path("src/café.rs/child")],
+        vec![path("src/unrelated.rs")],
+    ] {
+        assert_eq!(judge_worker_steps(&plan, Some(&out), &staged), None);
+    }
+    assert_eq!(judge_worker_steps(&plan, None, &[path("src/café.rs")]), None);
+    assert_eq!(
+        judge_worker_steps(&plan, Some(&WorkerSteps::default()), &[path("src/café.rs")]),
+        None
+    );
+    for state in [
+        WorkerStep::Waiting {
+            since: at,
+            last_refusal: "no_free_worker".into(),
+        },
+        WorkerStep::HandedBack {
+            at,
+            why: HandBack::NoWorker,
+        },
+    ] {
+        let record = WorkerSteps {
+            steps: BTreeMap::from([(step, state)]),
+        };
+        assert_eq!(judge_worker_steps(&plan, Some(&record), &[path("src/café.rs")]), None);
+    }
+}
