@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::config::AbsolutePath;
-use agent_core::history::Record;
+use agent_core::history::{Record, SnapshotRecord};
 use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::snapshot_prune::{HeldSnapshot, PruneReason, SnapshotPrune};
 use agent_core::state::{RunEnd, RunState, Timestamp};
-use agent_runtime::git::{CommitIdentity, Git};
+use agent_runtime::git::{CommitIdentity, Git, Snapshot as GitSnapshot};
 use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
 use agent_runtime::snapshot::{PruneRule, PrunedSnapshots, prune_numbered_snapshots, take_snapshot};
@@ -96,6 +96,36 @@ impl Owner {
                 }
             }
         }
+    }
+
+    /// Records a snapshot that a producer took with `Git::snapshot` itself, not through [`take_snapshot`]: a bringing over
+    /// or a worker's recovery. Then the task's older ones beyond `[snapshot] keep` are removed, as after any snapshot. A
+    /// clock that gives no time is logged and nothing is recorded or removed: the next snapshot of the task tries again.
+    pub(super) async fn note_snapshot(&self, worktree: &AbsolutePath, round: &RoundId, task: &TaskId, snapshot: GitSnapshot) {
+        let now = match Timestamp::now(&self.parts.clock) {
+            Ok(now) => now,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::SnapshotFailed.as_str(),
+                    task = %task,
+                    round = %round,
+                    error = %error,
+                    "a snapshot taken for a request cannot be recorded: the clock gives no time"
+                );
+                return;
+            }
+        };
+        let record = SnapshotRecord {
+            round: round.clone(),
+            task: task.clone(),
+            number: snapshot.number,
+            at: now,
+            commit: snapshot.commit,
+            head: snapshot.head,
+            bytes: snapshot.bytes,
+        };
+        self.history.record(Record::Snapshot(Box::new(record)));
+        self.prune_after_snapshot(worktree, round, task, now).await;
     }
 
     /// Removes the snapshots of `task` in `round` beyond the newest `[snapshot] keep`, once a new one is taken and recorded.
