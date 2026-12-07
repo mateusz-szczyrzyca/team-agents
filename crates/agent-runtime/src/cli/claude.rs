@@ -16,8 +16,8 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use agent_core::cli::{
-    ActivityEvent, BuildRunError, CliAdapter, OutputError, OutputParser, RunMode, RunOutput, RunRequest, RunSpec,
-    RunUsage, StreamOutcome,
+    ActivityEvent, BuildRunError, CallEnd, CliAdapter, OutputError, OutputParser, RunMode, RunOutput, RunRequest,
+    RunSpec, RunUsage, StreamOutcome,
 };
 use agent_core::config::Limits;
 use agent_core::kinds::CliKind;
@@ -25,6 +25,7 @@ use agent_core::limit_reading::{LimitReading, LimitWindow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::calls::{Calls, result_of};
 use super::{
     CallUsage, Progress, UsageTally, json_file, mcp_file, path_text, path_under, read_event, refused, serena_excludes,
     servers, text_event, tool_activity,
@@ -186,6 +187,7 @@ impl CliAdapter for ClaudeAdapter {
             usage: UsageTally::default(),
             total_cost_usd: None,
             windows: BTreeMap::new(),
+            calls: Calls::default(),
         })
     }
 }
@@ -361,6 +363,9 @@ enum Block {
     },
     /// A call of a tool.
     ToolUse {
+        /// The ID with which the call's result names it.
+        #[serde(default)]
+        id: Option<String>,
         /// The tool.
         name: String,
         /// Its input.
@@ -369,6 +374,9 @@ enum Block {
     },
     /// The answer of a tool.
     ToolResult {
+        /// The ID of the call the result is for.
+        #[serde(default)]
+        tool_use_id: Option<String>,
         /// Whether the call failed; absent or null for a call that did not.
         #[serde(default)]
         is_error: Option<bool>,
@@ -425,7 +433,7 @@ impl Finish {
 }
 
 /// The blocks of a turn's `content`; a bare text, such as the prompt, has none.
-fn blocks(line: &str, content: Value) -> Result<Vec<Block>, OutputError> {
+fn parse_blocks(line: &str, content: Value) -> Result<Vec<Block>, OutputError> {
     match content {
         Value::Array(_) => serde_json::from_value(content).map_err(|source| refused(line, source)),
         _ => Ok(Vec::new()),
@@ -462,29 +470,40 @@ struct ClaudeParser {
     total_cost_usd: Option<f64>,
     /// The newest reading of each window the stream has told.
     windows: BTreeMap<LimitWindow, LimitReading>,
+    /// The calls of the run that have not ended.
+    calls: Calls,
 }
 
 impl ClaudeParser {
-    /// The steps a block shows.
-    fn block(block: Block) -> Option<ActivityEvent> {
-        match block {
-            Block::Text { text } => text_event(&text),
-            Block::ToolUse { name, input } => Some(tool_activity(&name, &input)),
-            Block::ToolResult {
-                is_error: Some(true),
-                content,
-            } => Some(ActivityEvent::Error(answer_text(&content))),
-            Block::ToolResult { .. } | Block::Other => None,
+    /// The steps the blocks of a turn show; the result of a call is also told as the end of its call.
+    fn blocks(&mut self, blocks: Vec<Block>) -> Vec<ActivityEvent> {
+        let mut events = Vec::new();
+        for block in blocks {
+            match block {
+                Block::Text { text } => events.extend(text_event(&text)),
+                Block::ToolUse { id, name, input } => {
+                    self.calls.open(id.as_deref(), events.len());
+                    events.push(tool_activity(&name, &input));
+                }
+                Block::ToolResult {
+                    tool_use_id,
+                    is_error,
+                    content,
+                } => {
+                    let answer = (is_error == Some(true)).then(|| answer_text(&content));
+                    if let Some(answer) = &answer {
+                        events.push(ActivityEvent::Error(answer.clone()));
+                    }
+                    self.calls.close(tool_use_id.as_deref(), result_of(answer.as_deref()));
+                }
+                Block::Other => {}
+            }
         }
-    }
-}
-
-impl OutputParser for ClaudeParser {
-    fn session(&self) -> Option<&agent_core::cli::SessionId> {
-        self.progress.session_id.as_ref()
+        events
     }
 
-    fn push_line(&mut self, line: &str) -> Result<Vec<ActivityEvent>, OutputError> {
+    /// The steps one line shows.
+    fn read_line(&mut self, line: &str) -> Result<Vec<ActivityEvent>, OutputError> {
         let Some(event) = read_event::<Event>(line)? else {
             return Ok(Vec::new());
         };
@@ -509,15 +528,9 @@ impl OutputParser for ClaudeParser {
                     .unwrap_or_else(|| format!("{ANONYMOUS_CALL}{}", self.usage.calls()));
                 self.usage
                     .record(id, message.usage.map_or_else(CallUsage::default, ClaudeUsage::call));
-                Ok(blocks(line, message.content)?
-                    .into_iter()
-                    .filter_map(Self::block)
-                    .collect())
+                Ok(self.blocks(parse_blocks(line, message.content)?))
             }
-            Event::User(Turn { message }) => Ok(blocks(line, message.content)?
-                .into_iter()
-                .filter_map(Self::block)
-                .collect()),
+            Event::User(Turn { message }) => Ok(self.blocks(parse_blocks(line, message.content)?)),
             Event::Result(finish) => {
                 // An empty ID names no session; refusing it would lose the outcome below.
                 if let Some(id) = finish.session_id.as_deref().filter(|id| !id.is_empty()) {
@@ -565,6 +578,22 @@ impl OutputParser for ClaudeParser {
             }
             Event::System(_) | Event::Other => Ok(Vec::new()),
         }
+    }
+}
+
+impl OutputParser for ClaudeParser {
+    fn session(&self) -> Option<&agent_core::cli::SessionId> {
+        self.progress.session_id.as_ref()
+    }
+
+    fn push_line(&mut self, line: &str) -> Result<Vec<ActivityEvent>, OutputError> {
+        let events = self.read_line(line)?;
+        self.calls.line_read(events.len());
+        Ok(events)
+    }
+
+    fn take_ends(&mut self) -> Vec<CallEnd> {
+        self.calls.take()
     }
 
     fn usage(&self) -> RunUsage {

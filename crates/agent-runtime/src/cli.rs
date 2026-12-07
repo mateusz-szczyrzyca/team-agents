@@ -46,6 +46,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub mod agy;
+pub(crate) mod calls;
 pub mod claude;
 pub mod codex;
 pub mod opencode;

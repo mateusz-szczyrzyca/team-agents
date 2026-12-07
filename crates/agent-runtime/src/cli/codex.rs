@@ -13,13 +13,14 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use agent_core::cli::{
-    ActivityEvent, BuildRunError, CliAdapter, McpServerKind, OutputError, OutputParser, RunMode, RunOutput, RunRequest,
-    RunSpec, RunUsage, StreamOutcome,
+    ActivityEvent, BuildRunError, CallEnd, CallOutcome, CallResult, CliAdapter, McpServerKind, OutputError,
+    OutputParser, RunMode, RunOutput, RunRequest, RunSpec, RunUsage, StreamOutcome,
 };
 use agent_core::kinds::CliKind;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::calls::{Calls, first_line, result_of};
 use super::{
     CallUsage, Progress, Server, UsageTally, path_text, read_event, serena_excludes, servers, text_event, tool_activity,
 };
@@ -122,6 +123,7 @@ impl CliAdapter for CodexAdapter {
         Box::new(CodexParser {
             progress: Progress::new(),
             last_message: None,
+            calls: Calls::default(),
             usage: UsageTally::default(),
             turns: 0,
         })
@@ -191,10 +193,16 @@ enum Item {
     },
     /// A shell command.
     CommandExecution {
+        /// The ID with which the item's completion names it.
+        id: Option<String>,
         /// The command line.
         command: String,
         /// Its exit code once it ran.
         exit_code: Option<i64>,
+        /// What it printed, once it ran.
+        aggregated_output: Option<String>,
+        /// How it went: `completed`, `failed`, `declined`, ...
+        status: Option<String>,
     },
     /// Changes to files.
     FileChange {
@@ -204,6 +212,10 @@ enum Item {
     },
     /// A call of an MCP tool.
     McpToolCall {
+        /// How the call went: `completed` or `failed`.
+        status: Option<String>,
+        /// Why it failed.
+        error: Option<Failure>,
         /// The server of the tool.
         server: Option<String>,
         /// The tool.
@@ -253,13 +265,29 @@ struct CodexParser {
     turns: u64,
     /// The latest message of the agent; it is the final message once the turn completes.
     last_message: Option<String>,
+    /// The commands that started and have not ended.
+    calls: Calls,
+}
+
+/// How a command ended, from what Codex records of it: its exit code, and the first line of its output when it failed.
+fn command_result(exit_code: Option<i64>, status: Option<&str>, output: Option<&str>) -> CallResult {
+    let failed = exit_code.map_or_else(|| status.is_some_and(|status| status != "completed"), |code| code != 0);
+    CallResult {
+        outcome: if failed { CallOutcome::Failed } else { CallOutcome::Ok },
+        exit_code,
+        duration: None,
+        failure: output.filter(|_| failed).and_then(first_line),
+    }
 }
 
 impl CodexParser {
     /// The steps an item that just started shows.
-    fn started(item: Item) -> Vec<ActivityEvent> {
+    fn started(&mut self, item: Item) -> Vec<ActivityEvent> {
         match item {
-            Item::CommandExecution { command, .. } => vec![ActivityEvent::Command(command)],
+            Item::CommandExecution { id, command, .. } => {
+                self.calls.open(id.as_deref(), 0);
+                vec![ActivityEvent::Command(command)]
+            }
             // The other items show their step when they complete.
             Item::AgentMessage { .. }
             | Item::FileChange { .. }
@@ -279,18 +307,36 @@ impl CodexParser {
                 event.into_iter().collect()
             }
             Item::CommandExecution {
+                id,
                 command,
-                exit_code: Some(code),
-            } if code != 0 => vec![ActivityEvent::Error(format!("exit {code}: {command}"))],
+                exit_code,
+                aggregated_output,
+                status,
+            } => {
+                self.calls.close(
+                    id.as_deref(),
+                    command_result(exit_code, status.as_deref(), aggregated_output.as_deref()),
+                );
+                match exit_code {
+                    Some(code) if code != 0 => vec![ActivityEvent::Error(format!("exit {code}: {command}"))],
+                    Some(_) | None => Vec::new(),
+                }
+            }
             Item::FileChange { changes } => changes
                 .into_iter()
                 .map(|change| ActivityEvent::FileEdit { path: change.path })
                 .collect(),
             Item::McpToolCall {
+                status,
+                error,
                 server,
                 tool,
                 arguments,
             } => {
+                let failure = error
+                    .map(|error| error.message)
+                    .or_else(|| status.filter(|status| status != "completed"));
+                self.calls.end_here(0, result_of(failure.as_deref()));
                 let name = match server {
                     Some(server) => format!("{server}.{tool}"),
                     None => tool,
@@ -302,7 +348,7 @@ impl CodexParser {
                 summary: query,
             }],
             Item::Error { message } => vec![ActivityEvent::Error(message)],
-            Item::CommandExecution { .. } | Item::Other => Vec::new(),
+            Item::Other => Vec::new(),
         }
     }
 
@@ -314,12 +360,9 @@ impl CodexParser {
     }
 }
 
-impl OutputParser for CodexParser {
-    fn session(&self) -> Option<&agent_core::cli::SessionId> {
-        self.progress.session_id.as_ref()
-    }
-
-    fn push_line(&mut self, line: &str) -> Result<Vec<ActivityEvent>, OutputError> {
+impl CodexParser {
+    /// The steps one line shows.
+    fn read_line(&mut self, line: &str) -> Result<Vec<ActivityEvent>, OutputError> {
         let Some(event) = read_event::<Event>(line)? else {
             return Ok(Vec::new());
         };
@@ -328,7 +371,7 @@ impl OutputParser for CodexParser {
                 self.progress.note_session(line, &thread_id)?;
                 vec![ActivityEvent::Info(format!("session started {thread_id}"))]
             }
-            Event::ItemStarted { item } => Self::started(item),
+            Event::ItemStarted { item } => self.started(item),
             Event::ItemCompleted { item } => self.completed(item),
             Event::TurnCompleted { usage } => {
                 let written = usage.and_then(|usage| usage.output_tokens);
@@ -352,6 +395,22 @@ impl OutputParser for CodexParser {
             Event::Error { message } => self.failure(message, line),
             Event::Other => Vec::new(),
         })
+    }
+}
+
+impl OutputParser for CodexParser {
+    fn session(&self) -> Option<&agent_core::cli::SessionId> {
+        self.progress.session_id.as_ref()
+    }
+
+    fn push_line(&mut self, line: &str) -> Result<Vec<ActivityEvent>, OutputError> {
+        let events = self.read_line(line)?;
+        self.calls.line_read(events.len());
+        Ok(events)
+    }
+
+    fn take_ends(&mut self) -> Vec<CallEnd> {
+        self.calls.take()
     }
 
     fn usage(&self) -> RunUsage {

@@ -11,15 +11,17 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 use agent_core::cli::{
-    ActivityEvent, BuildRunError, CliAdapter, OutputCause, OutputError, OutputParser, RunMode, RunOutput, RunRequest,
-    RunSpec, RunUsage, StreamOutcome,
+    ActivityEvent, BuildRunError, CallEnd, CallOutcome, CallResult, CliAdapter, OutputCause, OutputError, OutputParser,
+    RunMode, RunOutput, RunRequest, RunSpec, RunUsage, StreamOutcome,
 };
 use agent_core::kinds::CliKind;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::calls::{Calls, first_line};
 use super::{
     CallUsage, Progress, UsageTally, mcp_file, path_under, read_event, serena_excludes, servers, text_event,
     tool_activity,
@@ -95,6 +97,7 @@ impl CliAdapter for AgyAdapter {
         Box::new(AgyParser {
             progress: Progress::new(),
             pieces: BTreeMap::new(),
+            calls: Calls::default(),
             usage: UsageTally::default(),
         })
     }
@@ -144,6 +147,8 @@ struct Step {
     tool_info: Option<ToolInfo>,
     /// What the step used; the stream shows it on a step that is done.
     usage: Option<StepUsage>,
+    /// How long the step took, in seconds, once it is done.
+    duration_seconds: Option<f64>,
 }
 
 /// The usage of a step as Antigravity reports it. Each part is optional: a part that is absent is not told.
@@ -257,6 +262,8 @@ struct AgyParser {
     usage: UsageTally,
     /// The pieces of the responses that are not done, by step.
     pieces: BTreeMap<u64, String>,
+    /// The calls of the run: each is shown when it is done, so each is paired in the line that shows it.
+    calls: Calls,
 }
 
 impl AgyParser {
@@ -283,13 +290,13 @@ impl AgyParser {
                 self.pieces.remove(&step.index);
                 text_event(&finished).into_iter().collect()
             }
-            Some(StepType::Tool) if done => Self::tool(step.tool_name.as_deref(), step.tool_info),
+            Some(StepType::Tool) if done => self.tool(step.tool_name.as_deref(), step.tool_info, step.duration_seconds),
             Some(StepType::Tool | StepType::Other) | None => Vec::new(),
         })
     }
 
-    /// The steps a finished tool step shows: the call and, if it failed, the error.
-    fn tool(name: Option<&str>, info: Option<ToolInfo>) -> Vec<ActivityEvent> {
+    /// The steps a finished tool step shows: the call and, if it failed, the error; its end is told with it.
+    fn tool(&mut self, name: Option<&str>, info: Option<ToolInfo>, seconds: Option<f64>) -> Vec<ActivityEvent> {
         let Some(info) = info else {
             return Vec::new();
         };
@@ -300,13 +307,24 @@ impl AgyParser {
             tool_activity(name, &info.parameters)
         };
         let mut events = vec![call];
+        // A duration that is negative, not a number or too large for a `Duration` is not one the CLI recorded.
+        let duration = seconds.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
+        let mut result = CallResult {
+            outcome: CallOutcome::Ok,
+            exit_code: None,
+            duration,
+            failure: None,
+        };
         if let Some(error) = info.error {
             let message = error
                 .message
                 .or(error.kind)
                 .unwrap_or_else(|| "a tool call failed".to_owned());
+            result.outcome = CallOutcome::Failed;
+            result.failure = first_line(&message);
             events.push(ActivityEvent::Error(message));
         }
+        self.calls.end_here(0, result);
         events
     }
 
@@ -335,12 +353,9 @@ impl AgyParser {
     }
 }
 
-impl OutputParser for AgyParser {
-    fn session(&self) -> Option<&agent_core::cli::SessionId> {
-        self.progress.session_id.as_ref()
-    }
-
-    fn push_line(&mut self, line: &str) -> Result<Vec<ActivityEvent>, OutputError> {
+impl AgyParser {
+    /// The steps one line shows.
+    fn read_line(&mut self, line: &str) -> Result<Vec<ActivityEvent>, OutputError> {
         let Some(event) = read_event::<Event>(line)? else {
             return Ok(Vec::new());
         };
@@ -356,6 +371,22 @@ impl OutputParser for AgyParser {
             Event::Finished { result } => self.finished(line, result),
             Event::Other => Ok(Vec::new()),
         }
+    }
+}
+
+impl OutputParser for AgyParser {
+    fn session(&self) -> Option<&agent_core::cli::SessionId> {
+        self.progress.session_id.as_ref()
+    }
+
+    fn push_line(&mut self, line: &str) -> Result<Vec<ActivityEvent>, OutputError> {
+        let events = self.read_line(line)?;
+        self.calls.line_read(events.len());
+        Ok(events)
+    }
+
+    fn take_ends(&mut self) -> Vec<CallEnd> {
+        self.calls.take()
     }
 
     fn usage(&self) -> RunUsage {
