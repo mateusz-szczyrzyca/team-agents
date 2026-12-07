@@ -1422,3 +1422,7 @@ mod per_item_release;
 #[cfg(test)]
 #[path = "rounds/tests/seed_plan.rs"]
 mod seed_plan_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/coordinator_unpublished.rs"]
+mod coordinator_unpublished_tests;

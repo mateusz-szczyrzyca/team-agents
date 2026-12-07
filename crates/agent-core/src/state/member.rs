@@ -12,7 +12,7 @@ use super::plan::{PlanKeeping, PlanReason, RunningPlanCheck};
 use super::question::{AnswerBeforeQuestion, AnsweredVia, Question};
 use super::renewal;
 use super::run::{Run, RunEnd, RunError, RunState};
-use super::values::{SessionId, Timestamp};
+use super::values::{CommitId, SessionId, Timestamp};
 use crate::decide::ladder;
 use crate::ids::{AgentName, InvestigatorName, ItemId, RoundId, RunId, TaskId};
 use crate::kinds::Tier;
@@ -127,6 +127,9 @@ pub struct Member {
     /// When the harness closed this member as taken over by its lead; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     released_to_lead: Option<Timestamp>,
+    /// The commit hash at which the coordinator was last told of unpublished work; `None` until it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    coordinator_notified_tip: Option<CommitId>,
 }
 
 /// Preserve the old serialized shape when no work has accrued.
@@ -199,6 +202,9 @@ struct MemberWire {
     /// See [`Member`]; absent on states written before released-to-lead tracking.
     #[serde(default)]
     released_to_lead: Option<Timestamp>,
+    /// See [`Member`]; absent on states written before coordinator-notified-tip tracking.
+    #[serde(default)]
+    coordinator_notified_tip: Option<CommitId>,
 }
 
 /// Serializes a member's [`PlanKeeping`] while storing its `judging` marker in `plan_judging` on the enclosing
@@ -248,6 +254,17 @@ impl CheckedMut<'_, Member> {
     /// See [`Member::release_to_lead`].
     pub fn release_to_lead(&mut self, at: Timestamp) {
         self.value.release_to_lead(at);
+    }
+
+    /// See [`Member::set_coordinator_notified_tip`].
+    pub fn set_coordinator_notified_tip(&mut self, tip: Option<CommitId>) {
+        self.value.set_coordinator_notified_tip(tip);
+    }
+
+    /// See [`Member::coordinator_notified_tip`].
+    #[must_use]
+    pub fn coordinator_notified_tip(&self) -> Option<&CommitId> {
+        self.value.coordinator_notified_tip()
     }
 
     /// See [`Member::renew`].
@@ -547,6 +564,7 @@ impl Member {
             holder_after_run: None,
             role: None,
             released_to_lead: None,
+            coordinator_notified_tip: None,
         }
     }
 
@@ -579,6 +597,7 @@ impl Member {
             holder_after_run: None,
             role: None,
             released_to_lead: None,
+            coordinator_notified_tip: None,
         }
     }
 
@@ -603,6 +622,7 @@ impl Member {
             holder_after_run: None,
             role: None,
             released_to_lead: None,
+            coordinator_notified_tip: None,
         }
     }
 
@@ -656,6 +676,17 @@ impl Member {
     #[must_use]
     pub const fn released_to_lead(&self) -> bool {
         self.released_to_lead.is_some()
+    }
+
+    /// The commit hash at which the coordinator was last told of unpublished work; `None` when it has not been told.
+    #[must_use]
+    pub fn coordinator_notified_tip(&self) -> Option<&CommitId> {
+        self.coordinator_notified_tip.as_ref()
+    }
+
+    /// Records the commit at which the coordinator was told of unpublished work; `None` forgets it.
+    pub fn set_coordinator_notified_tip(&mut self, tip: Option<CommitId>) {
+        self.coordinator_notified_tip = tip;
     }
 
     /// Whether the team is still owed notice of this task's busy hand-over.
@@ -1340,6 +1371,7 @@ mod tests {
                 holder_after_run: None,
                 role: None,
                 released_to_lead: None,
+                coordinator_notified_tip: None,
             };
             member.sync_plan_judging();
             check_member(&member)?;
@@ -1797,6 +1829,25 @@ mod tests {
         let member: Member = serde_json::from_value(wire).unwrap();
 
         assert_eq!(member.plan(), None);
+    }
+
+    #[test]
+    fn a_member_written_before_the_notified_tip_loads_without_it_and_writes_a_tip_back() {
+        let wire = json!({"task": "task-20261111-153001-k3x9", "agent": {"tier": "normal", "name": "codex-1"}, "status": "queued"});
+        let member: Member = serde_json::from_value(wire).unwrap();
+        assert_eq!(member.coordinator_notified_tip(), None);
+
+        let tip: CommitId = "0123456789abcdef0123456789abcdef01234567".parse().unwrap();
+        let mut told = member.clone();
+        told.set_coordinator_notified_tip(Some(tip.clone()));
+        let value = serde_json::to_value(&told).unwrap();
+
+        assert_eq!(
+            value["coordinator_notified_tip"],
+            json!("0123456789abcdef0123456789abcdef01234567")
+        );
+        let back: Member = serde_json::from_value(value).unwrap();
+        assert_eq!(back.coordinator_notified_tip(), Some(&tip));
     }
 
     #[test]

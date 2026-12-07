@@ -180,6 +180,9 @@ pub enum TeamPrompt {
     ShareAnswer,
     /// The message to a member whose answer of a share has no file, or an empty one: it is asked to write the file.
     ShareNoFile,
+    /// The message to a per-item coordinator that holds no item and has unpublished commits on its branch: its commits
+    /// reach no pull request, and it must hold an item or hand the commits to the item's holder.
+    CoordinatorWorkUnpublished,
 }
 
 impl TeamPrompt {
@@ -266,6 +269,7 @@ impl TeamPrompt {
         Self::ShareReturnedMember,
         Self::ShareAnswer,
         Self::ShareNoFile,
+        Self::CoordinatorWorkUnpublished,
     ];
 
     /// Where the text is, who reads it and which variables it uses.
@@ -529,6 +533,11 @@ impl TeamPrompt {
                 &["share", "member", "path", "answer"],
             ),
             Self::ShareNoFile => PromptSpec::new("harness/team/share-no-file.md", Audience::Model, &["share", "file"]),
+            Self::CoordinatorWorkUnpublished => PromptSpec::new(
+                "harness/team/coordinator-work-unpublished.md",
+                Audience::Model,
+                &["task", "team", "ahead", "items"],
+            ),
         }
     }
 }
