@@ -104,7 +104,9 @@ fn result_text(call: NonZeroU32, label: &str, result: &CallResult, detail: Detai
         text.push_str(&one_line(failure, detail));
     }
     if !label.is_empty() {
-        text.push_str(&format!(" — #{call} "));
+        text.push_str(" — #");
+        text.push_str(&call.to_string());
+        text.push(' ');
         text.push_str(&call_label(label, detail));
     }
     text

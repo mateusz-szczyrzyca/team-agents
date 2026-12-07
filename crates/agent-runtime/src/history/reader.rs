@@ -1861,6 +1861,38 @@ fn read_step_columns(row: &Row<'_>) -> Result<StepColumns, ReadError> {
     })
 }
 
+/// The call of a tool a step row stores: a call of the bus when `kind` says so. `others` are the columns such a step must
+/// not have, in the order text, path, action, client, login.
+fn decode_tool_call(
+    here: &Row_,
+    kind: StepKind,
+    tool: Option<&str>,
+    detail: Option<&str>,
+    others: [&Option<String>; 5],
+) -> Result<ActivityEvent, ReadError> {
+    let [text, path, action, client, login] = others;
+    all_absent(
+        here,
+        &[
+            ("text", text),
+            ("path", path),
+            ("action", action),
+            ("client", client),
+            ("login", login),
+        ],
+    )?;
+    let name = here.needed("tool", tool)?.to_owned();
+    let detail = here.needed("detail", detail)?.to_owned();
+    if matches!(kind, StepKind::BusCall) {
+        Ok(ActivityEvent::BusCall {
+            tool: name,
+            arguments: detail,
+        })
+    } else {
+        Ok(ActivityEvent::ToolCall { name, summary: detail })
+    }
+}
+
 /// The event a step row stores, from the columns its kind has; a column it must not have is an error.
 fn decode_event(here: &Row_, kind: StepKind, columns: StepColumns) -> Result<ActivityEvent, ReadError> {
     let StepColumns {
@@ -1871,8 +1903,8 @@ fn decode_event(here: &Row_, kind: StepKind, columns: StepColumns) -> Result<Act
         action,
         client,
         login,
-        cut: _,
         result,
+        ..
     } = columns;
     if !matches!(kind, StepKind::Result) {
         result.refuse_for(here)?;
@@ -1919,28 +1951,13 @@ fn decode_event(here: &Row_, kind: StepKind, columns: StepColumns) -> Result<Act
                 path: here.needed("path", path.as_deref())?.to_owned(),
             }
         }
-        StepKind::BusCall | StepKind::ToolCall => {
-            all_absent(
-                here,
-                &[
-                    ("text", &text),
-                    ("path", &path),
-                    ("action", &action),
-                    ("client", &client),
-                    ("login", &login),
-                ],
-            )?;
-            let name = here.needed("tool", tool.as_deref())?.to_owned();
-            let detail = here.needed("detail", detail.as_deref())?.to_owned();
-            if matches!(kind, StepKind::BusCall) {
-                ActivityEvent::BusCall {
-                    tool: name,
-                    arguments: detail,
-                }
-            } else {
-                ActivityEvent::ToolCall { name, summary: detail }
-            }
-        }
+        StepKind::BusCall | StepKind::ToolCall => decode_tool_call(
+            here,
+            kind,
+            tool.as_deref(),
+            detail.as_deref(),
+            [&text, &path, &action, &client, &login],
+        )?,
         StepKind::Control => {
             all_absent(
                 here,

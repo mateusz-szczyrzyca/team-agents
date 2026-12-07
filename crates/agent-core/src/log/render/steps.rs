@@ -47,7 +47,9 @@ pub fn step_line_with(
         line.push(' ');
     }
     if detail == Detail::Full && is_call(&step.event) {
-        line.push_str(&format!("#{} ", step.number));
+        line.push('#');
+        line.push_str(&step.number.to_string());
+        line.push(' ');
     }
     line.push_str(&event_text(&step.event, detail));
     line
