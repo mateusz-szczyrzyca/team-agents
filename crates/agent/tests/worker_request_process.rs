@@ -1257,6 +1257,77 @@ Integrate the guide.
     }
 
     #[test]
+    fn a_failed_bring_over_after_its_snapshot_leaves_the_task_no_more_snapshots_than_keep_allows() {
+        let (mut world, member, worker) = world_with_a_served_request();
+        world.start();
+        let mut round = None;
+        eventually("the round of the requester to be in the state", || {
+            let state = std::fs::read_to_string(world.home.join("state.json")).unwrap_or_default();
+            round = state
+                .split('"')
+                .find(|text| text.starts_with("round-"))
+                .map(str::to_owned);
+            round.is_some()
+        });
+        world.stop();
+        let round = round.unwrap();
+        for number in 2..=4 {
+            git(
+                &world.worktree(&member),
+                &[
+                    "update-ref",
+                    &format!("refs/agents/snapshots/{round}/{member}/{number}"),
+                    "HEAD",
+                ],
+            );
+        }
+        world.worker_ended_and_daemon_down(
+            &member,
+            &worker,
+            serde_json::json!({"stage": "ended"}),
+            &counting_request(),
+        );
+        let config = std::fs::read_to_string(world.home.join("agents.toml")).unwrap();
+        std::fs::write(
+            world.home.join("agents.toml"),
+            format!("{config}\n[snapshot]\nkeep = 1\n"),
+        )
+        .unwrap();
+        // A lock on the requester's branch lets the snapshot be taken and refuses the write of the merge.
+        let branch = world.git_output(&member, &["symbolic-ref", "HEAD"]);
+        let common = world.git_output(&member, &["rev-parse", "--git-common-dir"]);
+        std::fs::write(world.worktree(&member).join(common).join(format!("{branch}.lock")), b"").unwrap();
+
+        world.start();
+
+        let numbered = || -> Vec<String> {
+            world
+                .git_output(
+                    &member,
+                    &["for-each-ref", "--format=%(refname)", "refs/agents/snapshots/"],
+                )
+                .lines()
+                .filter(|reference| {
+                    reference.starts_with(&format!("refs/agents/snapshots/{round}/{member}/"))
+                        && reference
+                            .rsplit('/')
+                            .next()
+                            .is_some_and(|leaf| leaf.parse::<u32>().is_ok())
+                })
+                .map(str::to_owned)
+                .collect()
+        };
+        // The start keeps the newest one; the bringing over takes number 5, which must leave one again.
+        let taken = format!("refs/agents/snapshots/{round}/{member}/5");
+        eventually("the bringing over to take snapshot 5", || numbered().contains(&taken));
+        eventually("the numbered snapshots of the requester to be cut down to keep", || {
+            numbered().len() == 1
+        });
+        assert_eq!(world.brought_over(&member), 0, "the merge was refused by the lock");
+        assert_eq!(numbered().len(), 1, "the numbered snapshots: {:?}", numbered());
+    }
+
+    #[test]
     fn a_second_request_of_a_worker_does_not_bring_over_the_rejected_result_of_its_first() {
         let mut world = World::new(&[
             ("inv-opus", "investigator", "sleep"),
