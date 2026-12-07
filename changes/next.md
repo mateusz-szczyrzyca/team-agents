@@ -5,6 +5,8 @@
 
 ### Enhancements
 - [agent] A snapshot that cannot be removed is logged as `snapshot_failed` and tried again at the next snapshot of the task or the next start of the daemon; it never fails a run, a merge or the start of the daemon.
+- [agent] At every start of the daemon the open rounds are trimmed to `[snapshot] keep` too, so a removal that failed is tried again without a new snapshot. A repository whose worktrees were all removed before this version keeps the snapshots of its merged rounds: the start logs `snapshot_failed` for it.
+- [agent] The snapshots that a bringing over of a worker's result or a worker's recovery takes are pruned like the others, after they are taken.
 
 ### Configuration
 - [agent-core] new: `[snapshot] keep` (default `3`) — how many of the newest snapshots of a task stay in a round; the older ones are removed. `0` is refused when the configuration is read, because a briefing is built from the newest snapshot.

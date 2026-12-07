@@ -634,7 +634,10 @@ that task in the round stay; when a round is merged, every snapshot of the round
 (abandoned, stopped, its team failed) keeps all of them, since they may hold the only copy of uncommitted work. Git frees
 the objects of a removed snapshot in its own time. A removal that fails is logged as `snapshot_failed`, changes nothing
 else and is tried again at the next snapshot of the task or at the next start of the daemon. At the start of the daemon,
-the snapshots of rounds that were merged before this version are removed once, and the log says how many.
+the snapshots of rounds that were merged before this version are removed once, and the log says how many. At every start
+the open rounds are trimmed to `keep` too, so a removal that failed is tried again without a new snapshot. A repository
+with no worktree left and no recorded checkout (`snapshot-checkouts/<repo>` under `AGENTS_HOME`, see
+[`architecture.md`](architecture.md)) keeps the snapshots of its merged rounds, and the start logs `snapshot_failed` for it.
 
 | Key | Default | Meaning |
 |---|---|---|
