@@ -125,13 +125,19 @@ fn parse_numbered(name: &str) -> Option<ListedSnapshot> {
     let (SnapshotKind::Briefing, number) = SnapshotKind::parse_leaf(leaf)?.ok()? else {
         return None;
     };
-    Some(ListedSnapshot {
+    // Numbers start at one, and only the canonical spelling is a snapshot of the harness: `01` or `+3` name a reference
+    // that is not the one `ListedSnapshot::reference` rebuilds, so pruning must never act on them.
+    if number == 0 {
+        return None;
+    }
+    let listed = ListedSnapshot {
         round: round.parse().ok()?,
         snapshot: HeldSnapshot {
             task: task.parse().ok()?,
             number,
         },
-    })
+    };
+    (listed.reference().strip_prefix(SNAPSHOT_REFS)?.strip_prefix('/') == Some(name)).then_some(listed)
 }
 
 /// What [`Git::write_snapshot`] leaves.
