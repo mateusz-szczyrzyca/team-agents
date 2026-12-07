@@ -135,10 +135,22 @@ pub struct WorkerStepRefusal {
 /// The first staged path belonging to an Out step, or no refusal without a record.
 #[must_use]
 pub fn judge_worker_steps(
-    _plan: &Plan,
-    _record: Option<&crate::decide::worker_steps::WorkerSteps>,
-    _staged: &[RepoPath],
+    plan: &Plan,
+    record: Option<&crate::decide::worker_steps::WorkerSteps>,
+    staged: &[RepoPath],
 ) -> Option<WorkerStepRefusal> {
+    let record = record?;
+    for step in plan.steps() {
+        if let Some(crate::decide::worker_steps::WorkerStep::Out { request, .. }) = record.steps.get(&step.id()) {
+            if let Some(path) = staged.iter().find(|path| step.files().contains(path)) {
+                return Some(WorkerStepRefusal {
+                    step: step.id(),
+                    request: *request,
+                    path: path.clone(),
+                });
+            }
+        }
+    }
     None
 }
 
