@@ -635,7 +635,9 @@ impl Git {
         round: &RoundId,
         task: &TaskId,
     ) -> Result<BringOver, GitError> {
-        self.bring_over_from(Some(base), commit, round, task).await
+        self.bring_over_from(Some(base), commit, round, task)
+            .await
+            .map_err(|failure| failure.source)
     }
 
     /// [`Git::bring_over_since`], but a failure after the snapshot was taken returns that snapshot with the error.
@@ -649,9 +651,7 @@ impl Git {
         round: &RoundId,
         task: &TaskId,
     ) -> Result<BringOver, BringOverFailure> {
-        self.bring_over_from(Some(base), commit, round, task)
-            .await
-            .map_err(|source| BringOverFailure { snapshot: None, source })
+        self.bring_over_from(Some(base), commit, round, task).await
     }
 
     /// Brings `commit` to the requester's branch after a snapshot of the requester's worktree: the snapshot is taken
@@ -664,7 +664,9 @@ impl Git {
     /// the merge was made. Files of the merge that the requester changed or has untracked are an answer, not an error:
     /// [`BringOver::InTheWay`]. Whatever the outcome, an error leaves the worktree and the branch as they were.
     pub async fn bring_over(&self, commit: &CommitId, round: &RoundId, task: &TaskId) -> Result<BringOver, GitError> {
-        self.bring_over_from(None, commit, round, task).await
+        self.bring_over_from(None, commit, round, task)
+            .await
+            .map_err(|failure| failure.source)
     }
 
     /// [`Git::bring_over`] and [`Git::bring_over_since`]: what is merged is what `commit` changed since `since`, or since
@@ -675,7 +677,7 @@ impl Git {
         commit: &CommitId,
         round: &RoundId,
         task: &TaskId,
-    ) -> Result<BringOver, GitError> {
+    ) -> Result<BringOver, BringOverFailure> {
         // The snapshot lists every file of the worktree: a big repository needs more bytes than a command may print.
         let snapshot = self
             .clone()
@@ -684,23 +686,43 @@ impl Git {
                 ..self.limits
             })
             .snapshot(round, task)
-            .await?;
+            .await
+            .map_err(|source| BringOverFailure { snapshot: None, source })?;
+        match self.merge_after_snapshot(&snapshot, since, commit, round, task).await {
+            Ok(outcome) => Ok(outcome),
+            Err(source) => Err(BringOverFailure {
+                snapshot: Some(snapshot),
+                source,
+            }),
+        }
+    }
+
+    /// The merge of [`Git::bring_over_from`] once the snapshot `snapshot` of the requester's worktree is taken: the
+    /// outcome carries a copy of it.
+    async fn merge_after_snapshot(
+        &self,
+        snapshot: &Snapshot,
+        since: Option<&CommitId>,
+        commit: &CommitId,
+        round: &RoundId,
+        task: &TaskId,
+    ) -> Result<BringOver, GitError> {
         match self
             .merge_since_into_scratch(&snapshot.head, since, commit, round, task)
             .await?
         {
             Merged::Conflicts(files) => Ok(BringOver::Conflicted {
-                snapshot,
+                snapshot: snapshot.clone(),
                 worker: commit.clone(),
                 files,
             }),
             Merged::Clean(applied) => match self.write_merged(&snapshot.head, &applied).await? {
                 Written::Done => Ok(BringOver::Applied {
-                    snapshot,
+                    snapshot: snapshot.clone(),
                     commit: applied,
                 }),
                 Written::InTheWay { files } => Ok(BringOver::InTheWay {
-                    snapshot,
+                    snapshot: snapshot.clone(),
                     worker: commit.clone(),
                     files,
                 }),
