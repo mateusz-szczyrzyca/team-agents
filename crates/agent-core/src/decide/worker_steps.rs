@@ -37,8 +37,17 @@ pub struct WorkerStepNotices {
 
 /// Accepted assignments whose holder notice still needs delivery.
 #[must_use]
-pub fn pending_notices(_record: &WorkerSteps, _notices: &WorkerStepNotices) -> Vec<(StepId, RequestId)> {
-    Vec::new()
+pub fn pending_notices(record: &WorkerSteps, notices: &WorkerStepNotices) -> Vec<(StepId, RequestId)> {
+    let mut pending = Vec::new();
+    for (step, state) in &record.steps {
+        match state {
+            WorkerStep::Out { request, .. } if notices.requests.get(step) != Some(request) => {
+                pending.push((*step, *request));
+            }
+            WorkerStep::Out { .. } | WorkerStep::Waiting { .. } | WorkerStep::HandedBack { .. } => {}
+        }
+    }
+    pending
 }
 
 /// Refusals that cannot be retried until the holder edits its plan.
