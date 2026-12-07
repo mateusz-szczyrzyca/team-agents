@@ -5,3 +5,4 @@
 ### Enhancements
 - [agent] [agent-core] A command in `agent log`, in the story of a round and in `agent debug` is printed whole on one line, its line breaks shown as `\n`; it is cut only above 2000 characters, and the line says how many were left out.
 - [agent] [agent-core] [agent-runtime] `agent log --round … --json` carries a result as fields: `call`, `outcome`, `exit_code` (empty when the CLI records none), `duration_ms` and `failure`. A history written before this version reads as it did, without results.
+- [agent-web] The web views of what a run does now count the end of a call as a step of its own (`result`) instead of failing to know it.
