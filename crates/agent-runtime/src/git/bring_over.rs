@@ -650,7 +650,7 @@ impl Git {
         commit: &CommitId,
         round: &RoundId,
         task: &TaskId,
-    ) -> Result<BringOver, BringOverFailure> {
+    ) -> Result<BringOver, Box<BringOverFailure>> {
         self.bring_over_from(Some(base), commit, round, task).await
     }
 
@@ -677,7 +677,7 @@ impl Git {
         commit: &CommitId,
         round: &RoundId,
         task: &TaskId,
-    ) -> Result<BringOver, BringOverFailure> {
+    ) -> Result<BringOver, Box<BringOverFailure>> {
         // The snapshot lists every file of the worktree: a big repository needs more bytes than a command may print.
         let snapshot = self
             .clone()
@@ -687,13 +687,13 @@ impl Git {
             })
             .snapshot(round, task)
             .await
-            .map_err(|source| BringOverFailure { snapshot: None, source })?;
+            .map_err(|source| Box::new(BringOverFailure { snapshot: None, source }))?;
         match self.merge_after_snapshot(&snapshot, since, commit, round, task).await {
             Ok(outcome) => Ok(outcome),
-            Err(source) => Err(BringOverFailure {
+            Err(source) => Err(Box::new(BringOverFailure {
                 snapshot: Some(snapshot),
                 source,
-            }),
+            })),
         }
     }
 
