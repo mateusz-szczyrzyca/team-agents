@@ -288,4 +288,71 @@ mod tests {
         );
         assert!(!whole.contains("characters left out"));
     }
+
+    #[test]
+    fn a_masked_value_inside_a_long_command_is_masked_with_the_flag_and_without_it() {
+        use agent_core::config::Secrets;
+        use agent_runtime::history::{History, Setup, TracingReporter};
+        use std::num::NonZeroUsize;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let secret = "sk-0123456789abcdefghij";
+        let command = format!("curl {}{secret}{}", "a".repeat(2000), "b".repeat(1000));
+        let secrets = Secrets::parse(&format!("github_token = '{secret}'"), 0o600).expect("secrets parse");
+        let db = HistoryDb::open(&dir.path().join("history.db"), MaxTextBytes::default()).expect("a history opens");
+        let started = History::start_with_secrets(
+            db,
+            Setup {
+                reporter: Arc::new(TracingReporter),
+                capacity: NonZeroUsize::new(64).expect("a literal is not zero"),
+            },
+            secrets,
+        )
+        .expect("the history starts");
+        started.history.record(Record::Team(Box::new(TeamStart {
+            team: team(),
+            at: at(0),
+            repo: "example".to_owned(),
+            base_branch: "main".parse().expect("a literal branch is valid"),
+            merge: agent_core::state::MergeMode::NoMerge,
+            task_list: String::new(),
+            plan: Vec::new(),
+        })));
+        started.history.record(Record::Run(Box::new(RunStart {
+            run: run_id(),
+            team: team(),
+            task: "task-20261121-132909-0001".parse().expect("a literal id is valid"),
+            at: at(1),
+            agent: AgentIdentity {
+                name: "dev-1".to_owned(),
+                tier: Tier::Normal,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: Role::Solo,
+            rounds: Vec::new(),
+            why: RunWhy::FirstRun,
+            prompt: String::new(),
+            worktree: "/home/example/worktrees/example/task"
+                .parse()
+                .expect("a literal path is valid"),
+            branch: "agents/example/task".parse().expect("a literal branch is valid"),
+            session: None,
+        })));
+        started.history.record(step(1, ActivityEvent::Command(command.clone())));
+        started.writer.close().expect("the writer closes");
+
+        let cut = text(dir.path(), &["--task", "task-20261121-132909-0001"]);
+        let whole = text(dir.path(), &["--task", "task-20261121-132909-0001", "--full"]);
+
+        assert!(!cut.contains(secret) && !whole.contains(secret), "{cut}\n{whole}");
+        assert!(!cut.contains("sk-0123456"), "{cut}");
+        assert!(!whole.contains("sk-0123456"), "{whole}");
+        assert!(cut.contains("characters left out)"), "{cut}");
+        assert!(
+            whole.contains(&format!("command: {}", command.replace(secret, "[REDACTED]"))),
+            "the masked command is not whole"
+        );
+    }
 }
