@@ -1,6 +1,6 @@
 //! Pure decisions for giving a holder's marked plan steps to workers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
@@ -25,6 +25,39 @@ pub struct RequestId(pub NonZeroU64);
 pub struct WorkerSteps {
     /// State of each step the harness has considered giving to a worker.
     pub steps: BTreeMap<StepId, WorkerStep>,
+}
+
+/// Refusals that cannot be retried until the holder edits its plan.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefusedSteps {
+    /// Exact plan text at the last permanent refusal.
+    pub plan: String,
+    /// Steps refused under that plan version.
+    pub steps: BTreeSet<StepId>,
+}
+
+/// Selects a step while preserving missing requests and permanent refusals.
+#[must_use]
+pub fn next_assignment(
+    _plan: &Plan,
+    _source: &str,
+    _record: &WorkerSteps,
+    _requests: &[TaskRequest],
+    _refused: &RefusedSteps,
+    _limit: u32,
+) -> Option<StepId> {
+    None
+}
+
+/// Recovers bus-accepted steps after an interrupted record write; returns whether the record changed.
+pub fn recover_assignments(_record: &mut WorkerSteps, _requests: &[TaskRequest], _now: Timestamp) -> bool {
+    false
+}
+
+/// Records a transient refusal, preserving the first waiting time; returns whether the cause changed.
+pub fn record_waiting(_record: &mut WorkerSteps, _step: StepId, _cause: &str, _now: Timestamp) -> bool {
+    false
 }
 
 /// Where a harness-managed worker step is in its life.

@@ -1,6 +1,87 @@
 use super::*;
 use crate::plan::parse_plan;
 
+#[test]
+fn automatic_assignment_skips_refused_and_missing_out_requests() {
+    let plan = plan_with(&format!("{}{}{}", eligible("1.1"), eligible("1.2"), eligible("1.3")));
+    let source = plan.to_text();
+    let now = time("2026-12-06T14:00:00Z");
+    let record = WorkerSteps {
+        steps: [(
+            step("1.1"),
+            WorkerStep::Out {
+                request: request(1, "1.1", RequestStatus::Running).id,
+                given: now,
+            },
+        )]
+        .into(),
+    };
+    let refused = RefusedSteps {
+        plan: source.clone(),
+        steps: [step("1.2")].into(),
+    };
+    assert_eq!(
+        next_assignment(&plan, &source, &record, &[], &refused, 2),
+        Some(step("1.3"))
+    );
+    assert_eq!(
+        next_assignment(&plan, "changed", &record, &[], &refused, 2),
+        Some(step("1.2"))
+    );
+}
+
+#[test]
+fn automatic_assignment_recovers_bus_request_without_overwriting_hand_back() {
+    let now = time("2026-12-06T14:00:00Z");
+    let mut record = WorkerSteps {
+        steps: [(
+            step("1.2"),
+            WorkerStep::HandedBack {
+                at: now,
+                why: HandBack::NoWorker,
+            },
+        )]
+        .into(),
+    };
+    let requests = [
+        request(1, "1.1", RequestStatus::Queued),
+        request(2, "1.2", RequestStatus::Done),
+    ];
+    assert!(recover_assignments(&mut record, &requests, now));
+    assert_eq!(
+        record.steps.get(&step("1.1")),
+        Some(&WorkerStep::Out {
+            request: requests[0].id,
+            given: now
+        })
+    );
+    assert_eq!(
+        record.steps.get(&step("1.2")),
+        Some(&WorkerStep::HandedBack {
+            at: now,
+            why: HandBack::NoWorker
+        })
+    );
+    assert!(!recover_assignments(&mut record, &requests, now));
+}
+
+#[test]
+fn automatic_assignment_waits_once_per_cause_and_keeps_first_timestamp() {
+    let first = time("2026-12-06T14:00:00Z");
+    let later = time("2026-12-06T14:01:00Z");
+    let mut record = WorkerSteps::default();
+    assert!(record_waiting(&mut record, step("1.1"), "no_free_worker", first));
+    assert!(!record_waiting(&mut record, step("1.1"), "no_free_worker", later));
+    assert!(record_waiting(&mut record, step("1.1"), "unrated_result", later));
+    assert_eq!(
+        record.steps.get(&step("1.1")),
+        Some(&WorkerStep::Waiting {
+            since: first,
+            last_refusal: "unrated_result".to_owned()
+        })
+    );
+}
+
 fn step(raw: &str) -> StepId {
     raw.parse().unwrap()
 }
