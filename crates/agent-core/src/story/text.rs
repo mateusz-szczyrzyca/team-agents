@@ -18,13 +18,11 @@ use crate::history::{
 use crate::ids::{AgentName, InvestigatorName, RoundId, RunId, TaskId, TeamId};
 use crate::kinds::Role;
 use crate::local_time::Zone;
+use crate::log::render::event::{Detail, event_text};
 use crate::protocol::{Client, ControlAction, Target};
 use crate::state::{AnsweredVia, CommitId, PrNumber, RunEnd, Timestamp};
 
 use super::{PREVIEW_LINES, PromptView, RunExit, RunFacts, Selection, StepView, StoryOptions, usage_line};
-
-/// How many characters of a step's text its line shows.
-const STEP_SUMMARY_CHARS: usize = 160;
 
 /// How many characters of an ID of a commit a story shows.
 const SHORT_COMMIT_CHARS: usize = 7;
@@ -756,6 +754,11 @@ fn steps(page: &mut Page, block: &RunBlock<'_>, options: StoryOptions) {
                 return;
             }
             page.line(4, &format!("steps ({}):", block.steps.len()));
+            let detail = if options.steps == StepView::Whole {
+                Detail::Full
+            } else {
+                Detail::Brief
+            };
             let mut listed: Vec<&(&SequencedRecord, &Step)> = block.steps.iter().collect();
             listed.sort_by_key(|(_, step)| step.number);
             for (stored, s) in listed {
@@ -765,32 +768,27 @@ fn steps(page: &mut Page, block: &RunBlock<'_>, options: StoryOptions) {
                 } else {
                     format!(" (cut: {})", cut.join(", "))
                 };
-                let (n, at, text) = (s.number, s.at, step_text(&s.event));
+                let (n, at, text) = (s.number, s.at, step_text(&s.event, detail));
                 page.line(6, &format!("{n}. {} {text}{note}", page.zone.stamp(at)));
             }
         }
     }
 }
 
-/// A step as `kind: what`, on one line.
-fn step_text(event: &ActivityEvent) -> String {
-    let (kind, text) = match event {
-        ActivityEvent::Text(text) => ("message", text.clone()),
-        ActivityEvent::Command(text) => ("command", text.clone()),
-        ActivityEvent::FileEdit { path } => ("file edit", path.clone()),
-        ActivityEvent::BusCall { tool, arguments } => ("bus call", format!("{tool} {arguments}")),
-        ActivityEvent::ToolCall { name, summary } => ("tool call", format!("{name} {summary}")),
-        ActivityEvent::Error(text) => ("error", text.clone()),
-        ActivityEvent::Info(text) => ("info", text.clone()),
-        ActivityEvent::Control { action, by } => ("control", format!("{action} {}", client(by))),
-        ActivityEvent::Ended { .. } => ("result", String::new()),
-    };
-    let first = text.lines().next().unwrap_or_default();
-    let mut shown: String = first.chars().take(STEP_SUMMARY_CHARS).collect();
-    if first.chars().count() > STEP_SUMMARY_CHARS || text.lines().count() > 1 {
-        shown.push('…');
+/// A step as `kind: what`, on one line as the log shows it; a message is `message:` and its text, whole when `detail` says so.
+fn step_text(event: &ActivityEvent, detail: Detail) -> String {
+    let text = event_text(event, detail);
+    match event {
+        ActivityEvent::Text(_) => format!("message: {text}"),
+        ActivityEvent::Command(_)
+        | ActivityEvent::FileEdit { .. }
+        | ActivityEvent::BusCall { .. }
+        | ActivityEvent::ToolCall { .. }
+        | ActivityEvent::Ended { .. }
+        | ActivityEvent::Error(_)
+        | ActivityEvent::Info(_)
+        | ActivityEvent::Control { .. } => text,
     }
-    format!("{kind}: {shown}")
 }
 
 /// Who used a control, in words.
