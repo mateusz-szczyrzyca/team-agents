@@ -91,7 +91,7 @@ async fn coordinator_without_item_and_commits_ahead_is_told_of_unpublished_work(
     // The coordinator has no plan send-back: plan checks were skipped.
     let keeping = coordinator.member.plan();
     assert!(
-        keeping.map_or(true, |p| p.sent_back() == 0),
+        keeping.is_none_or(|p| p.sent_back() == 0),
         "the coordinator must not be sent back for plan checks: {keeping:?}"
     );
     // No new run was started: exactly one run.
@@ -123,12 +123,15 @@ async fn coordinator_without_item_and_commits_ahead_is_told_of_unpublished_work(
     );
     let log_entry = &logs[0];
     assert_eq!(log_entry.level(), agent_core::log::LogLevel::Warn);
-    let fields = log_entry.fields();
-    assert_eq!(fields.get("team").and_then(|v| v.as_str()), Some(team.as_str()));
-    assert_eq!(fields.get("task").and_then(|v| v.as_str()), Some(tasks[0].as_str()));
+    assert_eq!(log_entry.team(), Some(&team));
+    assert_eq!(log_entry.task(), Some(&tasks[0]));
     assert!(
-        fields.get("ahead").is_some_and(|v| v.as_str().unwrap_or_default() == "1"),
-        "ahead field must be 1: {fields:#?}"
+        log_entry
+            .fields()
+            .get("ahead")
+            .is_some_and(|v| v.as_str() == Some("1")),
+        "ahead field must be 1: {:#?}",
+        log_entry.fields()
     );
 }
 
@@ -185,7 +188,7 @@ async fn coordinator_without_item_and_no_commits_ahead_gets_no_message() {
     // The coordinator has no plan send-back: plan checks were skipped.
     let keeping = coordinator.member.plan();
     assert!(
-        keeping.map_or(true, |p| p.sent_back() == 0),
+        keeping.is_none_or(|p| p.sent_back() == 0),
         "the coordinator must not be sent back for plan checks: {keeping:?}"
     );
     // No running plan check.
@@ -205,8 +208,8 @@ async fn coordinator_without_item_and_no_commits_ahead_gets_no_message() {
         "expected no coordinator_work_unpublished log row, saw {logs:#?}"
     );
 
-    // The team name is not read but is declared for the assert above.
-    let _ = team;
+    // The team is used implicitly through the state lookups above.
+    let _ = &team;
 }
 
 // Rule: a per-item coordinator that holds an item has its plan steps judged normally.
@@ -253,7 +256,7 @@ async fn coordinator_with_item_has_plan_steps_judged_normally() {
     let state = rig
         .state_where("the member's item is in progress and the run ended", |state| {
             state.find_task(&tasks[0]).is_some_and(|found| {
-                found.member.runs().len() >= 1 && found.member.current_run().is_none()
+                !found.member.runs().is_empty() && found.member.current_run().is_none()
             })
         })
         .await;
