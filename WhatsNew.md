@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.258.0 · agent-core 0.234.0 — 07.12.2026 — PR #655
+
+### Bug fixes
+- [agent] [agent-core] After a failed merge gate the checks before the review no longer ask the team to undo the harness's own release commit.
+
 ## agent 0.257.0 · agent-core 0.233.0 · agent-runtime 0.186.0 — 07.12.2026 — PR #656
 
 ### Bug fixes

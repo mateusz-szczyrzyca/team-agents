@@ -13,13 +13,16 @@ use std::collections::BTreeMap;
 
 use agent_core::config::RepoName;
 use agent_core::decide::checks::commits::{self, CommitFinding, Said, Settled};
-use agent_core::decide::checks::release::{ReleaseRound, ReleaseText, VersionRound, version_or_release_issues};
+use agent_core::decide::checks::release::{
+    ReleaseRound, ReleaseText, VersionRound, reserved_release_issues, version_or_release_issues,
+};
 use agent_core::decide::checks::versions;
 use agent_core::decide::checks::{
     DirVersions, FileChange, Issue, Judge, RoundFacts, Subject, TargetVersion, UnchangedLine, allowance_holds,
     assess_pushed, markers,
 };
 use agent_core::decide::disclosure::{test_fix_section, with_section};
+use agent_core::decide::release_commits::pending_release;
 use agent_core::decide::round::{AskReason, Checking, ChecksPolicy, ChecksStep, CommitsLeft};
 use agent_core::history::{CheckOutcome, HistoryEvent};
 use agent_core::ids::{BranchName, ItemId, TaskId, TeamId};
@@ -542,16 +545,22 @@ impl Owner {
             .team
             .publication();
         let settings = release::policy(repo.release.as_ref(), publication);
+        let pending = self
+            .pending_release_of(lead, reviewing.pr, git, &merge_base, tip)
+            .await?;
         let (candidates, release) = match settings {
             Some(settings) => {
-                let (dirs, texts) = release::inputs(git, &merge_base, tip, settings, &facts.files, &versioned).await?;
-                (
-                    dirs,
-                    Some(ReleaseInputs {
-                        settings: settings.clone(),
-                        texts,
-                    }),
+                let (dirs, inputs) = release_inputs(
+                    git,
+                    &merge_base,
+                    tip,
+                    settings,
+                    &facts.files,
+                    &versioned,
+                    pending.as_ref(),
                 )
+                .await?;
+                (dirs, Some(inputs))
             }
             None => (versions::version_candidates(&versioned, &facts.files), None),
         };
@@ -566,6 +575,35 @@ impl Owner {
             release,
             target,
         })
+    }
+
+    /// The release commit in force on the branch of a round and the commit it was made on; `None` when the branch has no
+    /// release commit or its last one was reverted.
+    ///
+    /// # Errors
+    /// [`PublishError::Git`] when commits cannot be read; [`PublishError::Lost`] when the release commit is not listed in
+    /// `base..tip` any more, although it was found there a moment ago.
+    async fn pending_release_of(
+        &self,
+        lead: &Lead,
+        pr: PrNumber,
+        git: &Git,
+        base: &CommitId,
+        tip: &CommitId,
+    ) -> Result<Option<PendingRelease>, PublishError> {
+        let commits = self.release_commits(lead, pr, git, base, tip).await?;
+        let Some(release) = pending_release(&commits).cloned() else {
+            return Ok(None);
+        };
+        // Oldest first: the commit listed before the release commit is its parent, since a release commit has one parent.
+        let mut before = base.clone();
+        for commit in git.subjects_between(base, tip).await? {
+            if commit.commit == release {
+                return Ok(Some(PendingRelease { release, before }));
+            }
+            before = commit.commit;
+        }
+        Err(PublishError::Lost)
     }
 
     /// Takes back the allowances for files that the round changed after the human allowed them: the checks ask about them
@@ -792,8 +830,62 @@ struct Gathered {
 struct ReleaseInputs {
     /// Validated repository settings.
     settings: agent_core::config::Release,
-    /// Changed release files at both ends of the diff.
+    /// The directories with a versioned manifest at either end of the round.
+    dirs: Vec<RepoPath>,
+    /// The files the full release checks judge: the round's, or only the commits before its release commit in force.
+    files: Vec<FileChange>,
+    /// Changed release files at both ends of `files`.
     texts: Vec<ReleaseText>,
+    /// Changed release files between the release commit in force and the tip: only their reserved lines are judged.
+    after: Vec<ReleaseText>,
+}
+
+/// The release commit in force on the branch of a round, and the commit it was made on.
+struct PendingRelease {
+    /// The release commit the harness made, which the branch still carries.
+    release: CommitId,
+    /// The commit the release was made on: its parent, the state the full release checks judge.
+    before: CommitId,
+}
+
+/// The release inputs of a round. With `pending`, the full release checks judge the round up to the commit its release
+/// commit was made on, and only the reserved release files are judged from that release commit to the tip; the
+/// directories with a versioned manifest come from the whole round.
+///
+/// # Errors
+/// [`PublishError::Git`] when a tree, a commit or a file cannot be read.
+async fn release_inputs(
+    git: &Git,
+    base: &CommitId,
+    tip: &CommitId,
+    settings: &agent_core::config::Release,
+    files: &[FileChange],
+    versioned: &PathPatterns,
+    pending: Option<&PendingRelease>,
+) -> Result<(Vec<RepoPath>, ReleaseInputs), PublishError> {
+    let (dirs, texts) = release::inputs(git, base, tip, settings, files, versioned).await?;
+    let Some(pending) = pending else {
+        let inputs = ReleaseInputs {
+            settings: settings.clone(),
+            dirs: dirs.clone(),
+            files: files.to_vec(),
+            texts,
+            after: Vec::new(),
+        };
+        return Ok((dirs, inputs));
+    };
+    let before_files = git.range_changes(base, &pending.before).await?;
+    let (_, before_texts) = release::inputs(git, base, &pending.before, settings, &before_files, versioned).await?;
+    let after_files = git.range_changes(&pending.release, tip).await?;
+    let (_, after) = release::inputs(git, &pending.release, tip, settings, &after_files, versioned).await?;
+    let inputs = ReleaseInputs {
+        settings: settings.clone(),
+        dirs: dirs.clone(),
+        files: before_files,
+        texts: before_texts,
+        after,
+    };
+    Ok((dirs, inputs))
 }
 
 /// What the checks find in a round, told apart by whom they wait for.
@@ -838,16 +930,25 @@ fn judge(
         settings: &inputs.settings,
         texts: &inputs.texts,
     });
+    let files = gathered
+        .release
+        .as_ref()
+        .map_or(&gathered.facts.files, |inputs| &inputs.files);
     found.rest.extend(version_or_release_issues(
         &VersionRound {
             versioned: &gathered.versioned,
             rules,
-            files: &gathered.facts.files,
+            files,
             versions: &gathered.versions,
             target: &gathered.target,
         },
         release.as_ref(),
     ));
+    if let Some(inputs) = &gathered.release {
+        found
+            .rest
+            .extend(reserved_release_issues(&inputs.settings, &inputs.dirs, &inputs.after));
+    }
     let human_only = record.human_only_of(items);
     let allowed_for_all: Vec<Subject> = record
         .allowed_of(items)
