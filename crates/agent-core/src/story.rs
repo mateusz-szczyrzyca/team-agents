@@ -41,8 +41,11 @@ pub enum PromptView {
 /// Whether a story lists the steps of the runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepView {
-    /// Every step, numbered, with its kind and time.
+    /// Every step, numbered, with its kind and time; a message is its first line, a command is cut only above a large
+    /// limit.
     Listed,
+    /// Every step as `Listed` does, and nothing cut: the whole message, the whole command.
+    Whole,
     /// Only how many there were.
     LeftOut,
 }

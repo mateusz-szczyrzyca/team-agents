@@ -750,7 +750,7 @@ fn short(commit: &CommitId) -> String {
 fn steps(page: &mut Page, block: &RunBlock<'_>, options: StoryOptions) {
     match options.steps {
         StepView::LeftOut => page.line(4, &format!("steps: {} (left out)", block.steps.len())),
-        StepView::Listed => {
+        StepView::Listed | StepView::Whole => {
             if block.steps.is_empty() {
                 page.line(4, "steps: none");
                 return;
