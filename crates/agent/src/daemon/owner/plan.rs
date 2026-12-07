@@ -857,8 +857,10 @@ impl Owner {
             .await
     }
 
-    /// Processes the plan step at end of run for a regular task (not an itemless per-item coordinator): reads the plan
-    /// from the worktree, keeps it, judges its steps, runs command checks, and decides whether to send the task back.
+    /// Processes the plan step at end of run for every task: reads the plan from the worktree, keeps it, and decides
+    /// whether to send the task back. `judging` says whether its done steps are judged (inline and command checks, a
+    /// fix run on failure): [`StepJudging::Judge`] for every task, [`StepJudging::Skip`] for an itemless per-item
+    /// coordinator, which keeps its plan but has no item to check its steps against.
     ///
     /// # Errors
     /// [`OwnerError`] when the task is gone or has no questions number left.
