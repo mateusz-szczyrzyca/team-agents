@@ -1,6 +1,7 @@
 //! A per-item coordinator that holds no item skips plan step checks at the end of its run; when its branch has commits
 //! ahead of the base, the daemon tells it on the bus and logs the event.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use agent_core::log::{LogEntry, LogEvent};
@@ -34,8 +35,8 @@ fn log_entries(rig: &Rig, event: LogEvent) -> Vec<LogEntry> {
 
 // Rule: a per-item coordinator that holds no item skips plan step checks; when its branch has commits ahead of the
 // base, the daemon posts a bus message and logs coordinator_work_unpublished.
-#[tokio::test]
-async fn coordinator_without_item_and_commits_ahead_is_told_of_unpublished_work() {
+/// Runs the commits-ahead scenario, checks it, and records the event in `observed` for the log-coverage tests.
+pub(super) async fn record_coordinator_work_unpublished(observed: &mut BTreeSet<LogEvent>) {
     let mut rig = Rig::new(
         &[
             investigator("inv-lead", "script:coord-commit"),
@@ -130,6 +131,12 @@ async fn coordinator_without_item_and_commits_ahead_is_told_of_unpublished_work(
         "ahead field must be 1: {:#?}",
         log_entry.fields()
     );
+    observed.insert(LogEvent::CoordinatorWorkUnpublished);
+}
+
+#[tokio::test]
+async fn coordinator_without_item_and_commits_ahead_is_told_of_unpublished_work() {
+    record_coordinator_work_unpublished(&mut BTreeSet::new()).await;
 }
 
 // Rule: a per-item coordinator without an item whose branch has no commits ahead of the base gets no bus message
