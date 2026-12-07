@@ -197,3 +197,25 @@ fn step_line_in_writes_the_time_of_the_step_in_the_zone_given() {
     );
     assert_eq!(line, "2026-11-21 07:50:32 command: cargo test");
 }
+
+#[test]
+fn the_full_line_of_a_call_names_its_step_so_that_its_result_can_be_found_and_the_brief_line_does_not() {
+    use crate::log::render::event::Detail;
+    use crate::log::render::steps::step_line_with;
+
+    let cases = [
+        (ActivityEvent::Command("cargo test".to_owned()), "command: cargo test"),
+        (ActivityEvent::Text("hello".to_owned()), "hello"),
+    ];
+    let numbered = [("2026-11-21T12:50:32Z #7 command: cargo test"), ("2026-11-21T12:50:32Z hello")];
+
+    for ((event, brief), full) in cases.into_iter().zip(numbered) {
+        let step = step(event, 7);
+
+        let brief_line = step_line_with(&step, None, &[], &Zone::Utc, Detail::Brief);
+        let full_line = step_line_with(&step, None, &[], &Zone::Utc, Detail::Full);
+
+        assert_eq!(brief_line, format!("{AT} {brief}"));
+        assert_eq!(full_line, full);
+    }
+}
