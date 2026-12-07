@@ -412,3 +412,13 @@ fn next_step_allows_failed_requests_until_hand_back_returns_the_step() {
         Some(step("1.1"))
     );
 }
+
+#[test]
+fn request_for_uses_the_action_when_the_note_contains_only_control_lines() {
+    let plan = plan_with(&eligible("1.1"));
+    let step = plan.step(&step("1.1")).unwrap();
+    assert_eq!(
+        request_for(&plan, step, "Write files", Path::new("/tmp/worktree")).steps,
+        step.title()
+    );
+}
