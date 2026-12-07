@@ -142,6 +142,20 @@ mod guard_worker_step {
     /// Persisted automatic assignment still outstanding for the holder.
     const OUT: &str = r#"{"state":"out","request":42,"given":"2026-12-07T06:00:00Z"}"#;
 
+    #[test]
+    fn worker_step_amend_is_judged_against_the_replaced_commits_parent() {
+        let trial = Trial::new();
+        trial.stage();
+        git(&trial.holder, &["commit", "-m", "Change file\n\nStep: 1.1"]);
+        let before = git(&trial.holder, &["rev-parse", "HEAD"]);
+        trial.record(OUT);
+
+        let result = git_output(&trial.holder, &["commit", "--amend", "-m", "Amend file\n\nStep: 1.1"]);
+
+        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(git(&trial.holder, &["rev-parse", "HEAD"]), before);
+    }
+
     #[tokio::test]
     async fn worker_step_holder_commit_is_refused_but_daemon_bring_over_is_allowed() {
         let trial = Trial::new();
