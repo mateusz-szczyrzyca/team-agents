@@ -30,6 +30,17 @@ pub(crate) enum Closed {
     NeverOpened,
 }
 
+/// The end of a call the stream never showed, as it was told: what identifies a completion the stream repeats.
+#[derive(Debug)]
+struct ToldUnseen {
+    /// The ID the CLI gave the call.
+    id: String,
+    /// The call, as far as its end tells it.
+    call: ActivityEvent,
+    /// How it ended.
+    result: CallResult,
+}
+
 /// The calls of one run, by the ID the CLI gives them.
 #[derive(Debug, Default)]
 pub(crate) struct Calls {
@@ -41,11 +52,9 @@ pub(crate) struct Calls {
     closed_order: VecDeque<String>,
     /// The same IDs as `closed_order`, for the lookup.
     closed: BTreeSet<String>,
-    /// The ends told for calls the stream never showed, by the CLI's ID: the same ID with the same result again is a
-    /// repeat. At most [`MAX_CLOSED_CALLS`]; a stream may number unrelated calls alike, so a different result is not.
-    told_unseen: BTreeMap<String, CallResult>,
-    /// The IDs of `told_unseen`, oldest first.
-    told_unseen_order: VecDeque<String>,
+    /// The ends told for calls the stream never showed, oldest first, at most [`MAX_CLOSED_CALLS`]. A stream may number
+    /// unrelated calls alike, so a repeat is the same ID, the same call and the same result, whatever was told between.
+    told_unseen: VecDeque<ToldUnseen>,
     /// The ends found in the line read last.
     ends: Vec<CallEnd>,
     /// The ends of calls the stream never showed, found in the line read last.
@@ -83,7 +92,7 @@ impl Calls {
     }
 
     /// Notes that the call named `id` ended with `result`. A call that was never opened has no step to end: the caller
-    /// shows its call with the end (see [`Closed::NeverOpened`]).
+    /// shows its call with the end (see [`Closed::NeverOpened`] and [`Calls::tell_unseen_once`]).
     pub(crate) fn close(&mut self, id: Option<&str>, result: CallResult) -> Closed {
         let Some(id) = id else {
             return Closed::NeverOpened;
@@ -95,11 +104,7 @@ impl Calls {
                 Closed::Paired
             }
             None if self.closed.contains(id) => Closed::Repeated,
-            None if self.told_unseen.get(id) == Some(&result) => Closed::Repeated,
-            None => {
-                self.remember_unseen(id, result);
-                Closed::NeverOpened
-            }
+            None => Closed::NeverOpened,
         }
     }
 
@@ -122,28 +127,27 @@ impl Calls {
         }
     }
 
-    /// Notes that the end of the call named `id`, whose start the stream never showed, was told with `result`. The
-    /// oldest is forgotten past [`MAX_CLOSED_CALLS`].
-    fn remember_unseen(&mut self, id: &str, result: CallResult) {
-        if self.told_unseen.insert(id.to_owned(), result).is_none() {
-            self.told_unseen_order.push_back(id.to_owned());
-        }
-        while self.told_unseen_order.len() > MAX_CLOSED_CALLS
-            && let Some(oldest) = self.told_unseen_order.pop_front()
-        {
-            self.told_unseen.remove(&oldest);
-        }
-    }
-
     /// Whether the end of the call named `id`, whose start the stream never showed, was told before: the same ID, the
     /// same call and the same result. A call that was not told before is remembered, up to [`MAX_CLOSED_CALLS`].
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in by the commit that follows"))]
-    pub(crate) fn tell_unseen_once(
-        &mut self,
-        _id: Option<&str>,
-        _call: &ActivityEvent,
-        _result: &CallResult,
-    ) -> Closed {
+    pub(crate) fn tell_unseen_once(&mut self, id: Option<&str>, call: &ActivityEvent, result: &CallResult) -> Closed {
+        let Some(id) = id else {
+            return Closed::NeverOpened;
+        };
+        if self
+            .told_unseen
+            .iter()
+            .any(|told| told.id == id && told.call == *call && told.result == *result)
+        {
+            return Closed::Repeated;
+        }
+        self.told_unseen.push_back(ToldUnseen {
+            id: id.to_owned(),
+            call: call.clone(),
+            result: result.clone(),
+        });
+        while self.told_unseen.len() > MAX_CLOSED_CALLS {
+            self.told_unseen.pop_front();
+        }
         Closed::NeverOpened
     }
 

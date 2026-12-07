@@ -499,13 +499,15 @@ impl ClaudeParser {
                         Closed::NeverOpened => {
                             if let Some(id) = &tool_use_id {
                                 // The stream did not show the call: the runtime records a step that says so with its end.
-                                self.calls.end_unseen(
-                                    ActivityEvent::ToolCall {
-                                        name: "tool".to_owned(),
-                                        summary: format!("call {id}, whose start the stream did not show"),
-                                    },
-                                    result,
-                                );
+                                let call = ActivityEvent::ToolCall {
+                                    name: "tool".to_owned(),
+                                    summary: format!("call {id}, whose start the stream did not show"),
+                                };
+                                // A result the stream repeats, after others or not: its first one told it all.
+                                if self.calls.tell_unseen_once(Some(id), &call, &result) == Closed::Repeated {
+                                    continue;
+                                }
+                                self.calls.end_unseen(call, result);
                             }
                         }
                     }

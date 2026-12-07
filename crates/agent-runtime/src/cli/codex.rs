@@ -343,7 +343,12 @@ impl CodexParser {
                     Closed::Repeated => return events,
                     Closed::NeverOpened => {
                         // The stream did not show the start of this command: the runtime records it with its end.
-                        self.calls.end_unseen(ActivityEvent::Command(command.clone()), result);
+                        let call = ActivityEvent::Command(command.clone());
+                        // A completion the stream repeats, after others or not: its first one told it all.
+                        if self.calls.tell_unseen_once(id.as_deref(), &call, &result) == Closed::Repeated {
+                            return events;
+                        }
+                        self.calls.end_unseen(call, result);
                     }
                 }
                 if let Some(code) = exit_code.filter(|code| *code != 0) {
@@ -377,8 +382,12 @@ impl CodexParser {
                 match self.calls.close(id.as_deref(), result.clone()) {
                     Closed::Paired | Closed::Repeated => Vec::new(),
                     Closed::NeverOpened => {
+                        let call = mcp_call(server, tool, &arguments);
+                        if self.calls.tell_unseen_once(id.as_deref(), &call, &result) == Closed::Repeated {
+                            return Vec::new();
+                        }
                         self.calls.end_here(0, result);
-                        vec![mcp_call(server, tool, &arguments)]
+                        vec![call]
                     }
                 }
             }
