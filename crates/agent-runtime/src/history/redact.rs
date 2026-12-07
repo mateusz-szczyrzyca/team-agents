@@ -236,6 +236,12 @@ impl Redactor {
                 *name = self.text(name);
                 *summary = self.text(summary);
             }
+            ActivityEvent::Ended { label, result, .. } => {
+                *label = self.text(label);
+                if let Some(failure) = &mut result.failure {
+                    *failure = self.text(failure);
+                }
+            }
             ActivityEvent::Control {
                 by: Client::Dashboard { login },
                 ..

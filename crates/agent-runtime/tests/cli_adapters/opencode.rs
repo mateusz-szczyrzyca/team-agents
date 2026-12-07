@@ -438,7 +438,7 @@ fn shell_calls_are_commands_and_code_calls_are_tool_calls_and_the_last_text_is_t
                 || summary.starts_with(r#"{"code":"const r = await tools.agentbus.send_message("#),
             "{summary}"
         );
-        assert!(summary.chars().count() <= 161, "{summary}");
+        assert!(summary.ends_with('}'), "the summary is whole: {summary}");
     }
     assert!(
         matches!(&replay.events[6], ActivityEvent::Text(text) if text.starts_with("STATUS: DONE\nResult: `make gate`"))

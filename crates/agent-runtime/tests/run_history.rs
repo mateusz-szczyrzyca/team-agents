@@ -375,6 +375,45 @@ mod run_history {
 
     // Rule: what the run committed and what it left in the tree are recorded from git.
     #[tokio::test]
+    async fn the_end_of_every_call_is_a_step_with_its_call_and_a_call_that_never_ended_is_told_when_the_run_is_over() {
+        let rig = rig(Tree::Repository, Kind::Database).await;
+
+        rig.run("calls", "Do the item.").await;
+
+        let steps = rig.reader().steps(&rig.run).unwrap();
+        let seen: Vec<(u32, String)> = steps
+            .iter()
+            .map(|step| {
+                (
+                    step.value.number.get(),
+                    agent_core::log::render::event::event_text(
+                        &step.value.event,
+                        agent_core::log::render::event::Detail::Brief,
+                    ),
+                )
+            })
+            .collect();
+        let expected: Vec<(u32, String)> = [
+            "info: session started, model fake-model",
+            "command: echo hi",
+            "tool call: Read /w/a.rs",
+            "error: denied\\nby policy",
+            "result: failed: denied — #3 tool call: Read /w/a.rs",
+            "result: ok — #2 command: echo hi",
+            "command: sleep 9",
+            "tool call: tool call toolu_9, whose start the stream did not show",
+            "result: ok — #8 tool call: tool call toolu_9, whose start the stream did not show",
+            "info: result: success",
+            "info: the call of step 7 never ended",
+        ]
+        .into_iter()
+        .zip(1u32..)
+        .map(|(text, number)| (number, text.to_owned()))
+        .collect();
+        assert_eq!(seen, expected);
+    }
+
+    #[tokio::test]
     async fn the_changes_of_a_run_are_its_commits_its_files_and_what_it_left_uncommitted() {
         let rig = rig(Tree::Repository, Kind::Database).await;
         let before = rig.head();

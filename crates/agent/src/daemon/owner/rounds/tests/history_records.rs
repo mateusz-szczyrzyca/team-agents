@@ -465,7 +465,23 @@ async fn the_steps_of_a_run_are_what_its_cli_printed_in_order() {
                 }
             ),
             (7, ActivityEvent::Error("boom".to_owned())),
-            (8, ActivityEvent::Info("result: success".to_owned())),
+            (
+                8,
+                ActivityEvent::Ended {
+                    call: std::num::NonZeroU32::new(3).unwrap(),
+                    label: "command: cargo test".to_owned(),
+                    result: agent_core::cli::CallResult {
+                        outcome: agent_core::cli::CallOutcome::Failed,
+                        exit_code: None,
+                        duration: None,
+                        failure: Some("boom".to_owned()),
+                    },
+                }
+            ),
+            (9, ActivityEvent::Info("result: success".to_owned())),
+            (10, ActivityEvent::Info("the call of step 4 never ended".to_owned())),
+            (11, ActivityEvent::Info("the call of step 5 never ended".to_owned())),
+            (12, ActivityEvent::Info("the call of step 6 never ended".to_owned())),
         ]
     );
 }

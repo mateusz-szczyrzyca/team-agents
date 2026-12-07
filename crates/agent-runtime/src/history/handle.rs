@@ -794,11 +794,12 @@ impl History {
         })));
     }
 
-    /// Records a step of `run`, numbering it after the steps of the run recorded before.
-    pub fn step(&self, run: &RunId, at: Timestamp, event: ActivityEvent) {
+    /// Records a step of `run`, numbering it after the steps of the run recorded before, and returns its number; none
+    /// when the step is lost, so that nothing can be paired with it.
+    pub fn step(&self, run: &RunId, at: Timestamp, event: ActivityEvent) -> Option<NonZeroU32> {
         if self.queue.is_none() {
             self.lose_without_writer();
-            return;
+            return None;
         }
         let numbered = {
             let mut steps = locked(&self.shared.steps);
@@ -808,7 +809,7 @@ impl History {
         let Some(number) = numbered.and_then(NonZeroU32::new) else {
             // Four billion steps of one run: the number cannot be kept, so the step is not either.
             self.shared.lose(1);
-            return;
+            return None;
         };
         self.record(Record::Step(Box::new(Step {
             run: run.clone(),
@@ -816,6 +817,7 @@ impl History {
             at,
             event,
         })));
+        Some(number)
     }
 
     /// Records a changed session immediately, even when its notification has no activity event.

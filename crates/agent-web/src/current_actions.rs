@@ -6,7 +6,7 @@ mod tests;
 use std::cmp::Reverse;
 use std::path::Path;
 
-use agent_core::cli::ActivityEvent;
+use agent_core::cli::{ActivityEvent, CallOutcome};
 use agent_core::history::{RunStart, StepKind};
 use agent_core::ids::TeamId;
 use agent_core::local_time::Zone;
@@ -173,6 +173,9 @@ pub(crate) fn read_rows(path: &Path, teams: &[TeamId]) -> Result<Vec<ActionRow>,
 fn last_action(found: &LastToolCall) -> LastAction {
     let result = match found.next.as_ref().map(|step| &step.value.event) {
         Some(ActivityEvent::Error(error)) => format!("error: {}", cut(error)),
+        Some(ActivityEvent::Ended { result, .. }) if result.outcome == CallOutcome::Failed => {
+            format!("error: {}", cut(result.failure.as_deref().unwrap_or("failed")))
+        }
         Some(_) => "no error".to_owned(),
         None => "pending".to_owned(),
     };
@@ -191,9 +194,11 @@ fn tool_call_text(event: &ActivityEvent) -> LastKind {
         ActivityEvent::ToolCall { name, summary } => {
             LastKind::Other(format!("tool call: {}", cut(&format!("{name} {summary}"))))
         }
-        ActivityEvent::Text(_) | ActivityEvent::Error(_) | ActivityEvent::Info(_) | ActivityEvent::Control { .. } => {
-            LastKind::Other(StepKind::of(event).to_string())
-        }
+        ActivityEvent::Text(_)
+        | ActivityEvent::Error(_)
+        | ActivityEvent::Info(_)
+        | ActivityEvent::Ended { .. }
+        | ActivityEvent::Control { .. } => LastKind::Other(StepKind::of(event).to_string()),
     }
 }
 

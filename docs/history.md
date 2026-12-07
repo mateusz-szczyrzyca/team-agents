@@ -262,10 +262,18 @@ Every step of a run, in order. Key `(run, n)`, `WITHOUT ROWID`. A step has the c
 | `path` | TEXT | `file_edit`: the file, as the CLI names it |
 | `tool`, `detail` | TEXT | `bus_call`, `tool_call`: the tool and, in `detail`, the arguments of a bus call or what another tool is asked to do |
 | `action`, `client`, `login` | TEXT | `control`: what the human did (`stop`, `pause`, `unpause`, `resume`, `say`, `renew`), through which client (`cli` or `dashboard`) and, for the dashboard, the Tailscale login |
+| `text` (of a `result`) | TEXT | `result`: the call, shortened to a line, so that the result tells which call it is |
+| `detail` (of a `result`) | TEXT | `result`: the first line of the error or output of a failed call, when the CLI gave one |
+| `call` | INTEGER ≥ 1 | `result`: the number `n` of the step that shows the call |
+| `outcome` | TEXT | `result`: `ok` or `failed` |
+| `exit_code` | INTEGER | `result`: the exit code of a command, only when the CLI recorded one (Codex does; the others do not, and the column stays empty) |
+| `duration_ms` | INTEGER ≥ 0 | `result`: how long the call took in milliseconds, only when the CLI recorded it |
 | `cut` | TEXT | the fields that were cut |
 
-`kind`: `message`, `command`, `file_edit`, `bus_call`, `tool_call`, `error`, `info` (the model and the end of the run) and
-`control`. A control used while a run goes (a stop, a pause, a `say`) is a step of that run; one used on a task that has no
+`kind`: `message`, `command`, `file_edit`, `bus_call`, `tool_call`, `error`, `info` (the model and the end of the run),
+`control` and `result` (how a command or a tool call ended: a step of its own, with the next number of the run when the CLI
+records the end, so a call that is still going has no result yet and one that never ends never gets one; a history
+written before version 62 has none and its steps read as they did). A control used while a run goes (a stop, a pause, a `say`) is a step of that run; one used on a task that has no
 run going (a resume, an unpause) is in the activity log of the task, not in a run.
 
 ### `run_ends`
@@ -593,6 +601,10 @@ A history that starts after its team (a deleted `history.db`) loses the records 
 of a run that started before — and counts them.
 
 ## Versions and migrations
+
+Migration `62` makes `steps` again, with the kind `result` and the columns `call`, `outcome`, `exit_code` and `duration_ms`
+([above](#steps)). The rows keep their numbers and their order; a history of version 61 or older reads as it did, and the
+reader gives its steps no result.
 
 Migration `61` admits the `plan_seeded` info event and `worker_steps_unread` warning event.
 It preserves existing log IDs, round links, search entries and cursors.

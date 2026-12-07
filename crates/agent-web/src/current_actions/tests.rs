@@ -508,3 +508,53 @@ async fn an_unreadable_history_shows_its_reason_without_the_path_of_the_file() -
     );
     Ok(())
 }
+
+#[test]
+fn a_result_right_after_the_last_call_tells_whether_the_call_failed() -> Result<(), Box<dyn Error>> {
+    use agent_core::cli::{CallOutcome, CallResult};
+
+    let cases = [
+        (CallOutcome::Ok, None, "no error"),
+        (CallOutcome::Failed, Some("denied"), "error: denied"),
+        (CallOutcome::Failed, None, "error: failed"),
+    ];
+    for (outcome, failure, expected) in cases {
+        let dir = tempfile::tempdir()?;
+        let run = "run-20261111-193000-000c";
+        let ended = ActivityEvent::Ended {
+            call: NonZeroU32::MIN,
+            label: "tool call: Read /w/a.rs".to_owned(),
+            result: CallResult {
+                outcome,
+                exit_code: None,
+                duration: None,
+                failure: failure.map(str::to_owned),
+            },
+        };
+        history(
+            dir.path(),
+            &[
+                Record::Run(Box::new(start(run, "2026-11-11T19:30:00Z")?)),
+                step(
+                    run,
+                    1,
+                    "2026-11-11T19:30:10Z",
+                    ActivityEvent::ToolCall {
+                        name: "Read".to_owned(),
+                        summary: "/w/a.rs".to_owned(),
+                    },
+                )?,
+                step(run, 2, "2026-11-11T19:30:20Z", ended)?,
+            ],
+        )?;
+
+        let rows = read_rows(&dir.path().join("history.db"), &[team()?])?;
+
+        let result = rows
+            .first()
+            .and_then(|row| row.last.as_ref())
+            .map(|last| last.result.clone());
+        assert_eq!(result, Some(expected.to_owned()));
+    }
+    Ok(())
+}

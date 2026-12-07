@@ -46,15 +46,14 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub mod agy;
+pub(crate) mod calls;
 pub mod claude;
 pub mod codex;
 pub mod opencode;
 
-/// The longest part of an agentbus call's arguments that an [`ActivityEvent::BusCall`] keeps, in characters.
-const MAX_BUS_ARGUMENTS_CHARS: usize = 200;
-
-/// The longest summary of an [`ActivityEvent::ToolCall`], in characters.
-const MAX_TOOL_SUMMARY_CHARS: usize = 160;
+/// The summary of a search that is not cut: the adapter keeps the whole text of a call, so that the redaction sees a
+/// value that crosses any length and the full log can show it; the log cuts the text when it shows it.
+const WHOLE_TEXT: usize = usize::MAX;
 
 /// The longest line of the stream that is kept for the error tail, in characters: a provider's error can carry a
 /// whole response body.
@@ -315,7 +314,7 @@ pub(crate) fn tool_activity(name: &str, input: &Value) -> ActivityEvent {
     if let Some(tool) = bus_tool(name) {
         return ActivityEvent::BusCall {
             tool: tool.to_owned(),
-            arguments: clip(&input.to_string(), MAX_BUS_ARGUMENTS_CHARS),
+            arguments: input.to_string(),
         };
     }
     let runs_commands = COMMAND_TOOLS.contains(&lower.as_str()) || lower.contains("command");
@@ -332,7 +331,7 @@ pub(crate) fn tool_activity(name: &str, input: &Value) -> ActivityEvent {
         globs: first_text(input, &SEARCH_GLOB_KEYS).into_iter().collect(),
         types: first_text(input, &SEARCH_TYPE_KEYS).into_iter().collect(),
     };
-    if let Some(summary) = search_summary(name, &search, clip, MAX_TOOL_SUMMARY_CHARS) {
+    if let Some(summary) = search_summary(name, &search, clip, WHOLE_TEXT) {
         return ActivityEvent::ToolCall {
             name: name.to_owned(),
             summary,
@@ -341,7 +340,7 @@ pub(crate) fn tool_activity(name: &str, input: &Value) -> ActivityEvent {
     let summary = first_text(input, &SUMMARY_KEYS).map_or_else(|| input.to_string(), str::to_owned);
     ActivityEvent::ToolCall {
         name: name.to_owned(),
-        summary: clip(&summary, MAX_TOOL_SUMMARY_CHARS),
+        summary,
     }
 }
 
@@ -848,19 +847,32 @@ mod tests {
     }
 
     #[test]
-    fn a_long_argument_summary_is_cut_for_a_bus_call_at_200_and_for_another_tool_at_160() {
+    fn a_long_argument_summary_is_whole_for_a_bus_call_and_another_tool_however_long() {
         let long = json!({ "title": "x".repeat(300) });
+        let huge = json!({ "title": "x".repeat(30_000) });
 
         let bus = tool_activity("mcp__agentbus__board_add", &long);
         let other = tool_activity("Task", &long);
+        let bus_huge = tool_activity("mcp__agentbus__board_add", &huge);
+        let other_huge = tool_activity("Task", &huge);
 
-        let (ActivityEvent::BusCall { arguments, .. }, ActivityEvent::ToolCall { summary, .. }) = (bus, other) else {
+        let (
+            ActivityEvent::BusCall { arguments, .. },
+            ActivityEvent::ToolCall { summary, .. },
+            ActivityEvent::BusCall { arguments: bus_cut, .. },
+            ActivityEvent::ToolCall { summary: other_cut, .. },
+        ) = (bus, other, bus_huge, other_huge)
+        else {
             panic!("wrong kinds");
         };
-        assert_eq!(arguments.chars().count(), 201);
-        assert!(arguments.ends_with('…'));
-        assert_eq!(summary.chars().count(), 161);
-        assert!(summary.ends_with('…'));
+        assert_eq!(arguments.chars().count(), 312);
+        assert!(!arguments.ends_with('…'));
+        assert_eq!(summary.chars().count(), 312);
+        assert!(!summary.ends_with('…'));
+        assert_eq!(bus_cut.chars().count(), 30_012);
+        assert!(!bus_cut.ends_with('…'));
+        assert_eq!(other_cut.chars().count(), 30_012);
+        assert!(!other_cut.ends_with('…'));
     }
 
     #[test]

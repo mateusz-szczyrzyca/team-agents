@@ -62,7 +62,7 @@ fn agent(name: &str) -> AgentName {
 
 #[test]
 fn step_line_names_its_agent_beside_another_and_tells_each_kind_of_step_for_each_cli() {
-    let cut = format!("{}…", "y".repeat(120));
+    let whole = "y".repeat(300);
     let multibyte = format!("{}…", "ż".repeat(120));
     let rows: Vec<(&str, ActivityEvent, String)> = vec![
         (
@@ -78,7 +78,7 @@ fn step_line_names_its_agent_beside_another_and_tells_each_kind_of_step_for_each
         (
             "codex-1",
             ActivityEvent::Command("y".repeat(300)),
-            format!("codex-1 command: {cut}"),
+            format!("codex-1 command: {whole}"),
         ),
         (
             "agy-1",
@@ -137,7 +137,19 @@ fn step_line_names_its_agent_beside_another_and_tells_each_kind_of_step_for_each
                 Some(&run),
                 &[agent(who), agent("codex-1")],
             );
-            assert_eq!(line, format!("{AT} {rest}"), "{cli:?} {event:?}");
+            let is_call = matches!(
+                event,
+                ActivityEvent::Command(_)
+                    | ActivityEvent::FileEdit { .. }
+                    | ActivityEvent::ToolCall { .. }
+                    | ActivityEvent::BusCall { .. }
+            );
+            let expected = if is_call {
+                rest.replacen(&format!("{who} "), &format!("{who} #{number} "), 1)
+            } else {
+                rest.clone()
+            };
+            assert_eq!(line, format!("{AT} {expected}"), "{cli:?} {event:?}");
         }
     }
 }
@@ -158,13 +170,13 @@ fn the_end_of_a_call_is_told_as_each_cli_records_it_with_one_agent_and_with_two(
             "inv-claude-sonnet",
             CliKind::Claude,
             ActivityEvent::Error("Exit code 1\nfatal: not a git repository".to_owned()),
-            "error: Exit code 1…",
+            "error: Exit code 1\\nfatal: not a git repository",
         ),
         (
             "opencode-1",
             CliKind::Opencode,
             ActivityEvent::Error("Invalid arguments for tool \"shell\":\n- command: Missing key".to_owned()),
-            "error: Invalid arguments for tool \"shell\":…",
+            "error: Invalid arguments for tool \"shell\":\\n- command: Missing key",
         ),
         (
             "gemini-1",
@@ -195,5 +207,108 @@ fn step_line_in_writes_the_time_of_the_step_in_the_zone_given() {
         &[],
         &zone,
     );
-    assert_eq!(line, "2026-11-21 07:50:32 command: cargo test");
+    assert_eq!(line, "2026-11-21 07:50:32 #1 command: cargo test");
+}
+
+#[test]
+fn the_line_of_a_call_names_its_step_in_both_details_so_that_its_result_can_be_found() {
+    use crate::log::render::event::Detail;
+    use crate::log::render::steps::step_line_with;
+
+    let cases = [
+        (
+            ActivityEvent::Command("cargo test".to_owned()),
+            "#7 command: cargo test",
+        ),
+        (ActivityEvent::Text("hello".to_owned()), "hello"),
+    ];
+    let numbered = [
+        ("2026-11-21T12:50:32Z #7 command: cargo test"),
+        ("2026-11-21T12:50:32Z hello"),
+    ];
+
+    for ((event, brief), full) in cases.into_iter().zip(numbered) {
+        let step = step(event, 7);
+
+        let brief_line = step_line_with(&step, None, &[], &Zone::Utc, Detail::Brief);
+        let full_line = step_line_with(&step, None, &[], &Zone::Utc, Detail::Full);
+
+        assert_eq!(brief_line, format!("{AT} {brief}"));
+        assert_eq!(full_line, full);
+    }
+}
+
+#[test]
+fn the_brief_line_of_a_call_names_its_step_so_that_two_equal_commands_are_told_apart() {
+    use crate::log::render::event::Detail;
+    use crate::log::render::steps::step_line_with;
+
+    let first = step(ActivityEvent::Command("cargo test".to_owned()), 7);
+    let second = step(ActivityEvent::Command("cargo test".to_owned()), 8);
+
+    let first_line = step_line_with(&first, None, &[], &Zone::Utc, Detail::Brief);
+    let second_line = step_line_with(&second, None, &[], &Zone::Utc, Detail::Brief);
+
+    assert_eq!(first_line, format!("{AT} #7 command: cargo test"));
+    assert_eq!(second_line, format!("{AT} #8 command: cargo test"));
+}
+
+#[test]
+fn only_a_command_or_a_tool_call_carries_the_mark_of_its_step() {
+    use crate::cli::{CallOutcome, CallResult};
+    use crate::log::render::steps::call_mark;
+
+    let number = NonZeroU32::new(12).expect("a step number starts at one");
+    let cases = [
+        (ActivityEvent::Command("cargo test".to_owned()), Some("#12")),
+        (
+            ActivityEvent::FileEdit {
+                path: "src/lib.rs".to_owned(),
+            },
+            Some("#12"),
+        ),
+        (
+            ActivityEvent::BusCall {
+                tool: "send_message".to_owned(),
+                arguments: "to=all".to_owned(),
+            },
+            Some("#12"),
+        ),
+        (
+            ActivityEvent::ToolCall {
+                name: "read_file".to_owned(),
+                summary: "src/lib.rs".to_owned(),
+            },
+            Some("#12"),
+        ),
+        (ActivityEvent::Text("hello".to_owned()), None),
+        (
+            ActivityEvent::Ended {
+                call: number,
+                label: "cargo test".to_owned(),
+                result: CallResult {
+                    outcome: CallOutcome::Ok,
+                    exit_code: Some(0),
+                    duration: None,
+                    failure: None,
+                },
+            },
+            None,
+        ),
+        (ActivityEvent::Error("no such crate".to_owned()), None),
+        (ActivityEvent::Info("model m".to_owned()), None),
+        (
+            ActivityEvent::Control {
+                action: ControlAction::Pause,
+                by: Client::Cli,
+            },
+            None,
+        ),
+    ];
+
+    for (event, expected) in cases {
+        let mark = call_mark(&step(event.clone(), 12));
+
+        assert_eq!(mark.as_deref(), expected, "{event:?}");
+    }
 }

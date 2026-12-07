@@ -159,6 +159,15 @@ fn step_json(step: &Step) -> Value {
         ActivityEvent::Control { action, by } => {
             json!({"kind": kind, "action": action.to_string(), "by": client_json(by)})
         }
+        ActivityEvent::Ended { call, label, result } => json!({
+            "kind": kind,
+            "call": call.get(),
+            "label": label,
+            "outcome": result.outcome.as_str(),
+            "exit_code": result.exit_code,
+            "duration_ms": result.duration.map(|duration| duration.as_millis()),
+            "failure": result.failure,
+        }),
     };
     json!({"run": step.run.as_str(), "number": step.number.get(), "at": step.at.to_string(), "event": event})
 }

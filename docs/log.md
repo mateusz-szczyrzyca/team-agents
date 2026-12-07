@@ -15,6 +15,7 @@ agent log --round round-20261114-164520-ab12        # one round, from its item t
 agent log --team  team-20261114-164000-cd34         # the stories of the team's rounds, in order
 agent log --round <id> --prompts                    # every prompt whole, not its first lines
 agent log --round <id> --no-steps                   # without the steps of the runs
+agent log --task <id> --full                        # steps and results with no cut at all
 agent log --round <id> --json                       # the records as JSON lines
 agent log --json                                   # the newest daemon log rows as JSON lines
 agent log --round <id> --show log                   # only this round's daemon log rows
@@ -22,8 +23,8 @@ agent log --team <id> --level warn -n 20            # this team's newest 20 warn
 agent log --reminders --days 7                      # the reminders of the harness, agent by agent
 ```
 
-A lone `--round` or `--team`, with only `--prompts`, `--no-steps` or `--json`, prints the existing story.
-`--prompts` and `--no-steps` change its text only. No scope, both scopes together, `--show log`, or any row filter
+A lone `--round` or `--team`, with only `--prompts`, `--no-steps`, `--full` or `--json`, prints the existing story.
+`--prompts`, `--no-steps` and `--full` change its text only. No scope, both scopes together, `--show log`, or any row filter
 selects daemon log rows instead. Row filters are `--task`, `--run`, `--agent`, `--level`, `--event`, `--since`,
 `--until`, `--grep`, `-n` and `-f`. Tests of the round and team
 filters use explicit `--show log` so they compare the same kind of rows.
@@ -89,13 +90,50 @@ events print their fields as `key=value` after the message. A value over `120` c
 
 A scope that names a run, a task or an agent (`--run`, `--task`, `--agent`) prints, with its rows, the steps of the runs it
 covers: the messages of the agent (the first line of each), its commands, tool calls and edits, and the results the CLI
-recorded, one line each and cut like the rows. They are the steps the story of a round numbers, read from the same history,
+recorded, one line each. A command is printed whole on one line, its line breaks shown as `\n`; only above `2000`
+characters it is cut, and the line ends with `… (N characters left out)`. A message of the agent is its first line, cut
+after `120` characters; `--full` prints every step, result and message with no cut at all (it cannot be given with
+`--no-steps`). They are the steps the story of a round numbers, read from the same history,
 so a value the history masks is masked here. The rows and the steps are one text of the newest `-n` lines (`100` unless
 given), in the order of their times; a run is told once before its first line, with its agent, task, team and round, and a
 line names its agent when the scope covers more than one agent. `--agent` covers every run of that agent, in every team.
 `--no-steps` leaves the steps out. `--round` and `--team` with `-f` cover the runs of the round or of the team. The steps obey
 the filters of the rows that can apply to them: `--since` and `--until` by the time of the step, `--grep` by a case-insensitive
 search of the phrase in what the step says; `--level` and `--event` name only the daemon's rows, so with either no step is printed.
+
+#### How a call ended
+
+The CLI records the end of a call apart from the call. The harness keeps it as a step of its own, of the kind `result`,
+right after the steps that came before it, with the number of the step of its call, so that a follow prints the call
+when it begins and its end when it is recorded. The line tells which call it is:
+
+```text
+2026-12-07 12:50:03 #1 command: cargo test
+2026-12-07 12:50:09 result: exit 0 in 5.9s — #1 command: cargo test
+2026-12-07 12:50:12 result: failed, exit 101: error: could not compile — #3 command: cargo build
+2026-12-07 12:50:15 result: failed: not found — #5 tool call: Read /w/a.rs
+2026-12-07 12:50:16 result: ok in 250ms — #7 tool call: Read /w/b.rs
+```
+
+What a result says is what the CLI recorded, and no more: a code the CLI did not record is never made up. `#N` is the
+number of the step of the call, which every line of a call carries too, so that two calls with the same text are told
+apart when they end in the other order. The call after it is cut after `80` characters with the number
+left out, whole with `--full`. A call of which the log has the beginning and not the end is shown as started and its end
+is printed when it is recorded. When the run is over, each call that never ended has an `info` step, `the call of step N
+never ended`. An end whose call the stream never showed (Codex, Claude Code) is recorded after a step that tells the call
+as far as the end does. `--grep` looks in the whole line of a result, its exit code and word included.
+
+| CLI | Exit code of a command | Failed or not | How long | First line of the error |
+|---|---|---|---|---|
+| Claude Code | no | yes (`is_error` of the `tool_result`) | no | yes |
+| Codex | yes, also `0` | yes (a code other than `0`, or none recorded and a `status` other than `completed`) | no | yes, of the output of a failed command |
+| OpenCode | no | yes (the `status` of the call) | yes, when the call records its start and end | yes |
+| Antigravity | no | yes (the state of the step) | yes (`duration_seconds`) | yes |
+
+With `--json` the result carries these as fields: `kind` `result`, `call` (the number of the step of the call), `label`,
+`outcome` (`ok` or `failed`), `exit_code` (`null` when the CLI records none), `duration_ms` and `failure`. The history
+keeps them as columns of the step ([history.md](history.md)); a history written before them has no result and reads as it
+did.
 
 `-f` with such a scope prints the newest lines, then, as they are recorded, the new rows and the new steps of the runs of
 the scope, each once: a row by its ID, a step by its number in its run. A run that starts later is followed from its first

@@ -246,10 +246,10 @@ mod tests {
                 .line()
                 .contains(" run run-20261121-132909-0001 started by claude-1")
         );
-        assert_eq!(follower.line(), "2026-11-21 13:50:01 command: cargo build");
+        assert_eq!(follower.line(), "2026-11-21 13:50:01 #1 command: cargo build");
         db.write(&[step(2, 3, ActivityEvent::Command("cargo test".to_owned()))])
             .expect("the step is written");
-        assert_eq!(follower.line(), "2026-11-21 13:50:03 command: cargo test");
+        assert_eq!(follower.line(), "2026-11-21 13:50:03 #2 command: cargo test");
         db.write(&[step(
             3,
             4,
@@ -272,7 +272,7 @@ mod tests {
                 .line()
                 .contains(" run run-20261121-132909-0001 started by claude-1")
         );
-        assert_eq!(follower.line(), "2026-11-21 13:50:01 command: cargo build");
+        assert_eq!(follower.line(), "2026-11-21 13:50:01 #1 command: cargo build");
         db.write_logs(&[run_row(LogEvent::RunEnded, 5)])
             .expect("the end is written");
         let end = follower.line();
@@ -304,7 +304,7 @@ mod tests {
                 .line()
                 .contains(" run run-20261121-132909-0002 started by claude-1")
         );
-        assert_eq!(follower.line(), "2026-11-21 13:50:10 command: git status");
+        assert_eq!(follower.line(), "2026-11-21 13:50:10 #1 command: git status");
         follower.stop();
     }
 
@@ -347,12 +347,12 @@ mod tests {
                 .line()
                 .contains(" run run-20261121-132909-0001 started by claude-1")
         );
-        assert_eq!(follower.line(), "2026-11-21 13:50:01 command: cargo build");
+        assert_eq!(follower.line(), "2026-11-21 13:50:01 #1 command: cargo build");
         drop(db);
         let mut db = HistoryDb::open(&path, MaxTextBytes::default()).expect("the history reopens");
         db.write(&[step(2, 3, ActivityEvent::Command("cargo test".to_owned()))])
             .expect("the step is written");
-        assert_eq!(follower.line(), "2026-11-21 13:50:03 command: cargo test");
+        assert_eq!(follower.line(), "2026-11-21 13:50:03 #2 command: cargo test");
         follower.stop();
     }
 
@@ -387,11 +387,11 @@ mod tests {
         follower.stop();
 
         assert!(
-            found.contains(&"2026-11-21 13:50:01 claude-1 command: cargo build".to_owned()),
+            found.contains(&"2026-11-21 13:50:01 claude-1 #1 command: cargo build".to_owned()),
             "{found:?}"
         );
         assert!(
-            found.contains(&"2026-11-21 13:50:02 codex-1 command: cargo clippy".to_owned()),
+            found.contains(&"2026-11-21 13:50:02 codex-1 #1 command: cargo clippy".to_owned()),
             "{found:?}"
         );
     }
@@ -417,5 +417,66 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_follow_prints_a_command_and_then_its_exit_code_when_the_result_is_recorded_and_a_failed_one_with_its_line() {
+        use agent_core::cli::{CallOutcome, CallResult};
+
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("history.db");
+        let mut db = history(&path);
+        let follower = Follower::start(dir.path(), &["--task", "task-20261121-132909-0001", "-n", "1"]);
+        assert!(
+            follower
+                .line()
+                .contains(" run run-20261121-132909-0001 started by claude-1")
+        );
+        assert_eq!(follower.line(), "2026-11-21 13:50:01 #1 command: cargo build");
+
+        db.write(&[step(
+            2,
+            3,
+            ActivityEvent::Ended {
+                call: NonZeroU32::new(1).expect("a literal is not zero"),
+                label: "command: cargo build".to_owned(),
+                result: CallResult {
+                    outcome: CallOutcome::Ok,
+                    exit_code: Some(0),
+                    duration: None,
+                    failure: None,
+                },
+            },
+        )])
+        .expect("the result is written");
+        assert_eq!(
+            follower.line(),
+            "2026-11-21 13:50:03 result: exit 0 — #1 command: cargo build"
+        );
+
+        db.write(&[
+            step(3, 4, ActivityEvent::Command("cargo test".to_owned())),
+            step(
+                4,
+                5,
+                ActivityEvent::Ended {
+                    call: NonZeroU32::new(3).expect("a literal is not zero"),
+                    label: "command: cargo test".to_owned(),
+                    result: CallResult {
+                        outcome: CallOutcome::Failed,
+                        exit_code: Some(101),
+                        duration: None,
+                        failure: Some("error: boom".to_owned()),
+                    },
+                },
+            ),
+        ])
+        .expect("the steps are written");
+        assert_eq!(follower.line(), "2026-11-21 13:50:04 #3 command: cargo test");
+        assert_eq!(
+            follower.line(),
+            "2026-11-21 13:50:05 result: failed, exit 101: error: boom — #3 command: cargo test"
+        );
+        follower.stop();
     }
 }

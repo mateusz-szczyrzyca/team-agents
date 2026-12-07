@@ -3,11 +3,11 @@
 #[cfg(test)]
 mod tests;
 
+use super::event::{Detail, event_text};
 use crate::cli::ActivityEvent;
 use crate::history::{RunStart, Step};
 use crate::ids::AgentName;
 use crate::local_time::Zone;
-use crate::protocol::Client;
 
 /// Longest text a step's line shows, in characters; a longer one is cut and ends with [`CUT_MARK`].
 const MAX_TEXT_CHARS: usize = 120;
@@ -15,8 +15,8 @@ const MAX_TEXT_CHARS: usize = 120;
 /// The mark that ends a text the line cut.
 const CUT_MARK: &str = "…";
 
-/// The line of `step` that `agent log` prints as text: the time, the step as `kind: what` in its first line, cut,
-/// and the name of its agent when more than one is followed. `run` names the step's agent and task when the history
+/// The line of `step` that `agent log` prints as text: the time, the step as `kind: what` on one line, cut only above
+/// a large limit, and the name of its agent when more than one is followed. `run` names the step's agent and task when the history
 /// knows its start.
 #[must_use]
 pub fn step_line(step: &Step, run: Option<&RunStart>, followed: &[AgentName]) -> String {
@@ -26,6 +26,18 @@ pub fn step_line(step: &Step, run: Option<&RunStart>, followed: &[AgentName]) ->
 /// The line of `step` as [`step_line`] writes it, with its time in `zone`.
 #[must_use]
 pub fn step_line_in(step: &Step, run: Option<&RunStart>, followed: &[AgentName], zone: &Zone) -> String {
+    step_line_with(step, run, followed, zone, Detail::Brief)
+}
+
+/// The line of `step` as [`step_line_in`] writes it, with as much of the step as `detail` says.
+#[must_use]
+pub fn step_line_with(
+    step: &Step,
+    run: Option<&RunStart>,
+    followed: &[AgentName],
+    zone: &Zone,
+    detail: Detail,
+) -> String {
     let mut line = zone.stamp(step.at);
     line.push(' ');
     if followed.len() > 1
@@ -34,30 +46,31 @@ pub fn step_line_in(step: &Step, run: Option<&RunStart>, followed: &[AgentName],
         line.push_str(&value(name));
         line.push(' ');
     }
-    line.push_str(&text(&step.event));
+    if let Some(mark) = call_mark(step) {
+        line.push_str(&mark);
+        line.push(' ');
+    }
+    line.push_str(&event_text(&step.event, detail));
     line
 }
 
-/// A step as `kind: what`; a message is its text alone, since that is what its kind means here.
-fn text(event: &ActivityEvent) -> String {
-    let (kind, text) = match event {
-        ActivityEvent::Text(text) => ("", text.clone()),
-        ActivityEvent::Command(text) => ("command: ", text.clone()),
-        ActivityEvent::FileEdit { path } => ("file edit: ", path.clone()),
-        ActivityEvent::BusCall { tool, arguments } => ("bus call: ", format!("{tool} {arguments}")),
-        ActivityEvent::ToolCall { name, summary } => ("tool call: ", format!("{name} {summary}")),
-        ActivityEvent::Error(text) => ("error: ", text.clone()),
-        ActivityEvent::Info(text) => ("info: ", text.clone()),
-        ActivityEvent::Control { action, by } => ("control: ", format!("{action} {}", client(by.clone()))),
-    };
-    format!("{kind}{}", value(&text))
+/// The mark `#N` that names `step` when it is a command or a tool call, the steps a result can end; none for any other step.
+fn call_mark(step: &Step) -> Option<String> {
+    is_call(&step.event).then(|| format!("#{}", step.number))
 }
 
-/// Who used a control, in words.
-fn client(client: Client) -> String {
-    match client {
-        Client::Cli => "from the terminal".to_owned(),
-        Client::Dashboard { login } => format!("through the dashboard as {}", value(login.as_str())),
+/// Whether `event` is a command or a tool call, the steps a result can end.
+fn is_call(event: &ActivityEvent) -> bool {
+    match event {
+        ActivityEvent::Command(_)
+        | ActivityEvent::FileEdit { .. }
+        | ActivityEvent::BusCall { .. }
+        | ActivityEvent::ToolCall { .. } => true,
+        ActivityEvent::Text(_)
+        | ActivityEvent::Ended { .. }
+        | ActivityEvent::Error(_)
+        | ActivityEvent::Info(_)
+        | ActivityEvent::Control { .. } => false,
     }
 }
 

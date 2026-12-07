@@ -7,6 +7,7 @@
 //! touches no state: what the end means for the task is the daemon's decision.
 
 pub mod activity;
+mod call_steps;
 pub mod compose;
 pub mod context;
 mod hold;
@@ -681,6 +682,7 @@ impl RunEngine {
             after: remind_after(&job, &self.parts.config),
             cli: job.cli,
             steps: 0,
+            calls: call_steps::CallSteps::default(),
             progress: Progress::Nothing,
             used_tool: false,
             unreadable: Unreadable::default(),
@@ -688,6 +690,7 @@ impl RunEngine {
         };
         let stopped_by = self.supervise(&job, process, &mut follow, cancel, hold).await?;
         follow.drain().await?;
+        follow.report_unfinished()?;
         let readings = match self.rollout_lookup(&job, &launch.process.env, &*follow.parser)? {
             Some(lookup) => read_rollout(&job, lookup).await,
             None => follow.parser.readings(),
@@ -1127,6 +1130,8 @@ struct Follow<'a> {
     cli: CliKind,
     /// The number of the step being fed: the steps of the run before it, then this one.
     steps: u32,
+    /// The steps the parser returned and the ones recorded for them, to record the end of a call as a result.
+    calls: call_steps::CallSteps,
     /// Whether an event that is more than the start or an error was seen.
     progress: Progress,
     /// Whether a step that calls a tool was recorded in this run.
@@ -1218,6 +1223,24 @@ impl Follow<'_> {
         Ok(())
     }
 
+    /// Records that each call the stream showed and never ended did not end, as a step that names the step of the call.
+    /// The run's end says it so that a reader of the log does not take the call for one still running.
+    fn report_unfinished(&mut self) -> Result<(), RunError> {
+        for call in self.parser.unfinished() {
+            let Some(number) = self.calls.number_of(call) else {
+                continue;
+            };
+            let at = Timestamp::now(&self.engine.parts.clock)?;
+            self.steps = self.steps.saturating_add(1);
+            self.engine.history.step(
+                self.run,
+                at,
+                ActivityEvent::Info(format!("the call of step {number} never ended")),
+            );
+        }
+        Ok(())
+    }
+
     /// Gives `lines` to the parser and logs the events.
     async fn feed(&mut self, lines: &[String]) -> Result<(), RunError> {
         for line in lines {
@@ -1250,10 +1273,31 @@ impl Follow<'_> {
                 self.steps = self.steps.saturating_add(1);
                 let due = self.note_reminder(&event);
                 let step_number = self.steps;
-                self.engine.history.step(self.run, at, event);
+                let recorded = self.engine.history.step(self.run, at, event.clone());
+                self.calls.returned(&event, recorded);
                 if let Some(searches) = due {
                     self.log_reminder(step_number, searches);
                 }
+            }
+            for end in self.parser.take_ends() {
+                let Some(result) = self.calls.ended(&end) else {
+                    continue;
+                };
+                let at = Timestamp::now(&self.engine.parts.clock)?;
+                self.steps = self.steps.saturating_add(1);
+                self.engine.history.step(self.run, at, result);
+            }
+            for unseen in self.parser.take_unseen_ends() {
+                let at = Timestamp::now(&self.engine.parts.clock)?;
+                self.steps = self.steps.saturating_add(1);
+                let Some(number) = self.engine.history.step(self.run, at, unseen.call.clone()) else {
+                    continue;
+                };
+                let Some(result) = call_steps::CallSteps::ended_unseen(&unseen.call, number, unseen.result) else {
+                    continue;
+                };
+                self.steps = self.steps.saturating_add(1);
+                self.engine.history.step(self.run, at, result);
             }
         }
         if !lines.is_empty() {

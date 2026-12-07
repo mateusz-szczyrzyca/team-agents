@@ -108,6 +108,7 @@ pub fn code_search(event: &ActivityEvent) -> Option<CodeSearch> {
         | ActivityEvent::Text(_)
         | ActivityEvent::Error(_)
         | ActivityEvent::Info(_)
+        | ActivityEvent::Ended { .. }
         | ActivityEvent::Control { .. } => Vec::new(),
     };
     let paths: Vec<String> = names.into_iter().collect::<BTreeSet<_>>().into_iter().collect();

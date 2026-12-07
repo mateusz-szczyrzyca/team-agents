@@ -15,16 +15,18 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 use agent_core::cli::{
-    ActivityEvent, BuildRunError, CliAdapter, OutputError, OutputParser, RunMode, RunOutput, RunRequest, RunSpec,
-    RunUsage, StreamOutcome,
+    ActivityEvent, BuildRunError, CallEnd, CallOutcome, CallResult, CliAdapter, EmittedCall, OutputError, OutputParser,
+    RunMode, RunOutput, RunRequest, RunSpec, RunUsage, StreamOutcome,
 };
 use agent_core::config::{EnvName, ModelName};
 use agent_core::kinds::CliKind;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::calls::{Calls, first_line};
 use super::{
     CallUsage, Progress, Server, UsageTally, clip, json_file, path_under, read_event, serena_excludes, servers,
     text_event, tool_activity,
@@ -284,6 +286,7 @@ impl CliAdapter for OpencodeAdapter {
     fn parser(&self) -> Box<dyn OutputParser> {
         Box::new(OpencodeParser {
             ends_on_text: false,
+            calls: Calls::default(),
             progress: Progress::new(),
             usage: UsageTally::default(),
         })
@@ -360,6 +363,27 @@ struct ToolState {
     input: Value,
     /// Why the call failed.
     error: Option<String>,
+    /// When the call started and ended.
+    time: Option<ToolTime>,
+}
+
+/// When a tool call started and ended, in milliseconds since the epoch.
+#[derive(Debug, Deserialize)]
+struct ToolTime {
+    /// When it started.
+    start: Option<u64>,
+    /// When it ended.
+    end: Option<u64>,
+}
+
+impl ToolTime {
+    /// How long the call took; none when the stream does not tell both times or they run backwards.
+    fn duration(&self) -> Option<Duration> {
+        self.end
+            .zip(self.start)
+            .and_then(|(end, start)| end.checked_sub(start))
+            .map(Duration::from_millis)
+    }
 }
 
 /// How a tool call went.
@@ -368,6 +392,8 @@ struct ToolState {
 enum ToolStatus {
     /// It failed.
     Error,
+    /// It ended well.
+    Completed,
     /// Any other state.
     #[serde(other)]
     Other,
@@ -459,29 +485,50 @@ struct OpencodeParser {
     /// Whether the latest step of the stream is a text of the agent: no tool call, finished step or new step has
     /// followed it.
     ends_on_text: bool,
+    /// The calls of the run: each is told with its step, so each is paired in the line that shows it.
+    calls: Calls,
 }
 
 impl OpencodeParser {
-    /// The steps a tool call shows.
-    fn tool(part: ToolPart) -> Vec<ActivityEvent> {
+    /// The steps a tool call shows; opencode shows a call when it has ended, so its end is told with it.
+    fn tool(&mut self, part: ToolPart) -> Vec<ActivityEvent> {
         let Some(state) = part.state else {
             return vec![tool_activity(&part.tool, &Value::Null)];
         };
         let mut events = vec![tool_activity(&part.tool, &state.input)];
-        if matches!(state.status, Some(ToolStatus::Error)) {
-            let message = state.error.unwrap_or_else(|| "a tool call failed".to_owned());
-            events.push(ActivityEvent::Error(message));
+        let duration = state.time.as_ref().and_then(ToolTime::duration);
+        match state.status {
+            Some(ToolStatus::Error) => {
+                let message = state.error.unwrap_or_else(|| "a tool call failed".to_owned());
+                self.calls.end_here(
+                    0,
+                    CallResult {
+                        outcome: CallOutcome::Failed,
+                        exit_code: None,
+                        duration,
+                        failure: first_line(&message),
+                    },
+                );
+                events.push(ActivityEvent::Error(message));
+            }
+            Some(ToolStatus::Completed) => self.calls.end_here(
+                0,
+                CallResult {
+                    outcome: CallOutcome::Ok,
+                    exit_code: None,
+                    duration,
+                    failure: None,
+                },
+            ),
+            Some(ToolStatus::Other) | None => {}
         }
         events
     }
 }
 
-impl OutputParser for OpencodeParser {
-    fn session(&self) -> Option<&agent_core::cli::SessionId> {
-        self.progress.session_id.as_ref()
-    }
-
-    fn push_line(&mut self, line: &str) -> Result<Vec<ActivityEvent>, OutputError> {
+impl OpencodeParser {
+    /// The steps one line shows.
+    fn read_line(&mut self, line: &str) -> Result<Vec<ActivityEvent>, OutputError> {
         let Some(Line { session_id, event }) = read_event::<Line>(line)? else {
             return Ok(Vec::new());
         };
@@ -501,7 +548,7 @@ impl OutputParser for OpencodeParser {
             }
             Event::ToolUse { part } => {
                 self.ends_on_text = false;
-                Self::tool(part)
+                self.tool(part)
             }
             Event::StepStart => {
                 self.ends_on_text = false;
@@ -529,6 +576,26 @@ impl OutputParser for OpencodeParser {
             }
             Event::Other => Vec::new(),
         })
+    }
+}
+
+impl OutputParser for OpencodeParser {
+    fn session(&self) -> Option<&agent_core::cli::SessionId> {
+        self.progress.session_id.as_ref()
+    }
+
+    fn push_line(&mut self, line: &str) -> Result<Vec<ActivityEvent>, OutputError> {
+        let events = self.read_line(line)?;
+        self.calls.line_read(events.len());
+        Ok(events)
+    }
+
+    fn take_ends(&mut self) -> Vec<CallEnd> {
+        self.calls.take()
+    }
+
+    fn unfinished(&self) -> Vec<EmittedCall> {
+        self.calls.unfinished()
     }
 
     fn finish(self: Box<Self>, stderr: &str, tail_lines: NonZeroU32) -> RunOutput {
