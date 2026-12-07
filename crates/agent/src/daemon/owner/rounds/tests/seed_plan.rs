@@ -32,6 +32,12 @@ async fn rig() -> Rig {
     .await;
     std::fs::create_dir_all(rig.home.root().join("fake-scripts")).unwrap();
     std::fs::write(rig.home.root().join("fake-scripts/observe.sh"), OBSERVE).unwrap();
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(
+        rig.home.config_file(),
+        format!("{config}\n[replacement]\nnew_sessions = 0\nmode = \"off\"\n"),
+    )
+    .unwrap();
     rig
 }
 
