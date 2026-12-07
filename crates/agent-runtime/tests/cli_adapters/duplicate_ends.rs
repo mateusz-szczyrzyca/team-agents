@@ -70,3 +70,31 @@ fn a_completion_the_stream_repeats_tells_nothing_the_second_time() -> TestResult
     }
     Ok(())
 }
+
+/// Each row: the CLI and a completion whose start the stream never showed.
+const UNSEEN_REPEATS: [(CliKind, &str); 4] = [
+    (CliKind::Codex, CODEX_END_OK),
+    (CliKind::Codex, CODEX_END_FAILED),
+    (CliKind::Codex, CODEX_MCP_END),
+    (CliKind::Claude, CLAUDE_RESULT_OK),
+];
+
+#[test]
+fn a_completion_of_a_call_never_shown_is_told_once_when_the_stream_repeats_it() -> TestResult {
+    for (kind, line) in UNSEEN_REPEATS {
+        let once = tell(kind, &[line])?;
+        let twice = tell(kind, &[line, line])?;
+
+        assert_eq!(twice, once, "{kind:?}: {line}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_failed_completion_of_a_call_never_shown_is_told_once_when_the_stream_repeats_it() -> TestResult {
+    let once = tell(CliKind::Claude, &[CLAUDE_RESULT_FAILED])?;
+    let twice = tell(CliKind::Claude, &[CLAUDE_RESULT_FAILED, CLAUDE_RESULT_FAILED])?;
+
+    assert_eq!(twice, once);
+    Ok(())
+}
