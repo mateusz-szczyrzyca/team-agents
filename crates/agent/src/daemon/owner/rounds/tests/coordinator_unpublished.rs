@@ -77,9 +77,9 @@ async fn coordinator_without_item_and_commits_ahead_is_told_of_unpublished_work(
     // Wait for the coordinator's run to end (it does script:coord-commit which ends DONE).
     let state = rig
         .state_where("the coordinator's first run to end", |state| {
-            state.find_task(&tasks[0]).is_some_and(|found| {
-                found.member.runs().len() == 1 && found.member.current_run().is_none()
-            })
+            state
+                .find_task(&tasks[0])
+                .is_some_and(|found| found.member.runs().len() == 1 && found.member.current_run().is_none())
         })
         .await;
 
@@ -126,10 +126,7 @@ async fn coordinator_without_item_and_commits_ahead_is_told_of_unpublished_work(
     assert_eq!(log_entry.team(), Some(&team));
     assert_eq!(log_entry.task(), Some(&tasks[0]));
     assert!(
-        log_entry
-            .fields()
-            .get("ahead")
-            .is_some_and(|v| v.as_str() == Some("1")),
+        log_entry.fields().get("ahead").is_some_and(|v| v.as_str() == Some("1")),
         "ahead field must be 1: {:#?}",
         log_entry.fields()
     );
@@ -174,9 +171,9 @@ async fn coordinator_without_item_and_no_commits_ahead_gets_no_message() {
     // Wait for the coordinator's run to end (plan-done ends DONE).
     let state = rig
         .state_where("the coordinator's first run to end", |state| {
-            state.find_task(&tasks[0]).is_some_and(|found| {
-                found.member.runs().len() == 1 && found.member.current_run().is_none()
-            })
+            state
+                .find_task(&tasks[0])
+                .is_some_and(|found| found.member.runs().len() == 1 && found.member.current_run().is_none())
         })
         .await;
 
@@ -255,9 +252,9 @@ async fn coordinator_with_item_has_plan_steps_judged_normally() {
     // Wait for the run to end and for the item to progress.
     let state = rig
         .state_where("the member's item is in progress and the run ended", |state| {
-            state.find_task(&tasks[0]).is_some_and(|found| {
-                !found.member.runs().is_empty() && found.member.current_run().is_none()
-            })
+            state
+                .find_task(&tasks[0])
+                .is_some_and(|found| !found.member.runs().is_empty() && found.member.current_run().is_none())
         })
         .await;
 
