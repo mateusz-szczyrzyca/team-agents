@@ -362,7 +362,8 @@ fn doomed_by(rule: PruneRule<'_>, listed: Vec<ListedSnapshot>) -> Vec<ListedSnap
                 let tasks: BTreeSet<TaskId> = held.iter().map(|snapshot| snapshot.task.clone()).collect();
                 let mut beyond = Vec::new();
                 for task in tasks {
-                    let of_task: Vec<HeldSnapshot> = held.iter().filter(|snapshot| snapshot.task == task).cloned().collect();
+                    let of_task: Vec<HeldSnapshot> =
+                        held.iter().filter(|snapshot| snapshot.task == task).cloned().collect();
                     beyond.extend(snapshots_to_remove(&of_task, Retention::Newest(keep), &[]));
                 }
                 beyond
