@@ -2712,6 +2712,11 @@ notice recovers the original decision if saving was interrupted. These files are
 replaced atomically. Missing files mean empty records, so
 existing tasks need no migration. Recovery looks up accepted requests by plan step and delivers pending holder
 notices before submitting another one, including after a restart between submission and saving the record.
+These records belong to one item's plan: when a run starts on another item than the task's last run with a round
+(the next item, or a return to an earlier one), the harness removes them, because every item's plan numbers its steps
+anew. If the plan left in the worktree is the old item's, its text and steps are kept in `worker-step-refusals.json`,
+so its steps are not given to a worker again until the holder rewrites the plan or the new item's steps replace it.
+A fix pass, a resume or another split part of the same item keeps the records.
 Return notices are marked sent after the bus accepts them. An interruption between bus acceptance and
 saving the notice status can repeat the notice; the step remains returned and is never assigned again.
 

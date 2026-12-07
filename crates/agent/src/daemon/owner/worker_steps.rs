@@ -7,7 +7,7 @@ use agent_core::config::{Program, RepoName};
 use agent_core::decide::worker_steps::{
     self, RefusedSteps, ReturnDelivery, WorkerStep, WorkerStepNotices, WorkerStepReturns, WorkerSteps,
 };
-use agent_core::ids::{AgentName, TaskId, TeamId};
+use agent_core::ids::{AgentName, RoundId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::plan::{Plan, Step, parse_plan};
@@ -43,6 +43,22 @@ pub(crate) enum WorkerStepsError {
     /// An atomic replacement failed.
     #[error("cannot save worker-step record")]
     Write(#[from] agent_runtime::text_file::ReplaceError),
+    /// The task's directory for its records cannot be created.
+    #[error("cannot create worker-step directory {path:?}")]
+    Directory {
+        /// The task's directory.
+        path: PathBuf,
+        /// The filesystem failure.
+        source: std::io::Error,
+    },
+    /// A record of another item's plan cannot be removed.
+    #[error("cannot remove worker-step record {path:?}")]
+    Remove {
+        /// The record being removed.
+        path: PathBuf,
+        /// The filesystem failure.
+        source: std::io::Error,
+    },
     /// A path has no UTF-8 representation.
     #[error("worker-step path {0:?} is not UTF-8")]
     Path(PathBuf),
@@ -67,6 +83,74 @@ struct Holder {
 }
 
 impl Owner {
+    /// Forgets the worker-step records of another item's plan before a run of `rounds` starts.
+    ///
+    /// The records are keyed by step numbers that every item's plan reuses: kept, they would hand a new item's step
+    /// back at once or never give it to a worker. They belong to the item of the task's last run with a round. The
+    /// plan in the worktree is still that item's until the holder rewrites it or seeding replaces it, so its text is
+    /// pinned as refused: its steps are not given out again while it stands unchanged.
+    ///
+    /// # Errors
+    /// Returns [`OwnerError`] if the task disappeared or the plan or the refusal record cannot be read or written.
+    pub(super) async fn forget_worker_steps_of_another_item(
+        &self,
+        task: &TaskId,
+        rounds: &[RoundId],
+    ) -> Result<(), OwnerError> {
+        let found = self
+            .parts
+            .state
+            .find_task(task)
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        let now = found.team.scopes_of(rounds);
+        let Some(last) = found
+            .member
+            .runs()
+            .iter()
+            .rev()
+            .map(|run| found.team.scopes_of(run.rounds()))
+            .find(|scopes| !scopes.is_empty())
+        else {
+            return Ok(());
+        };
+        if now.is_empty() || last.iter().any(|old| now.iter().any(|scope| old.item == scope.item)) {
+            return Ok(());
+        }
+        let directory = self.parts.store.home().task_dir(task);
+        let worktree = self.parts.store.home().worktree_dir(found.team.repo(), task);
+        // The pin is durable before the records go: a crash in between leaves the old plan refused, not re-given.
+        let refusals = directory.join("worker-step-refusals.json");
+        let pinned = read(&worktree.join(".agent/plan.md")).await?.and_then(|source| {
+            parse_plan(&source).ok().map(|plan| RefusedSteps {
+                steps: plan.steps().map(Step::id).collect(),
+                plan: source,
+            })
+        });
+        match pinned {
+            Some(refused) => {
+                // A task that never kept a record may have no directory yet.
+                tokio::fs::create_dir_all(&directory)
+                    .await
+                    .map_err(|source| WorkerStepsError::Directory {
+                        path: directory.clone(),
+                        source,
+                    })?;
+                save(&refusals, serde_json::to_value(&refused)).await?;
+            }
+            None => remove_record(refusals).await?,
+        }
+        // The claims go first: a claim left without its record would adopt the old plan's request again.
+        for name in [
+            "worker-step-claims.json",
+            "worker-steps.json",
+            "worker-step-notices.json",
+            "worker-step-returns.json",
+        ] {
+            remove_record(directory.join(name)).await?;
+        }
+        Ok(())
+    }
+
     /// Runs automatic assignment from the normal owner look.
     pub(super) async fn look_at_worker_steps(&mut self, team: &TeamId) -> Result<(), OwnerError> {
         if self.parts.settings.config.workers().steps_per_task() == 0
@@ -385,6 +469,15 @@ fn request_fact(request: &agent_runtime::agentbus::TaskRequest) -> worker_steps:
 /// Converts a filesystem path at the validated configuration boundary.
 fn path_text(path: &Path) -> Result<&str, WorkerStepsError> {
     path.to_str().ok_or_else(|| WorkerStepsError::Path(path.to_path_buf()))
+}
+
+/// Removes a worker-step record; a record that is already gone is what removal wants.
+async fn remove_record(path: PathBuf) -> Result<(), WorkerStepsError> {
+    match tokio::fs::remove_file(&path).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(WorkerStepsError::Remove { path, source }),
+    }
 }
 
 /// Reads bounded UTF-8 protocol text, treating an absent file as an empty record.
