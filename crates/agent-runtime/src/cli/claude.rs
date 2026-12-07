@@ -16,8 +16,8 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use agent_core::cli::{
-    ActivityEvent, BuildRunError, CallEnd, CliAdapter, OutputError, OutputParser, RunMode, RunOutput, RunRequest,
-    RunSpec, RunUsage, StreamOutcome,
+    ActivityEvent, BuildRunError, CallEnd, CliAdapter, EmittedCall, OutputError, OutputParser, RunMode, RunOutput,
+    RunRequest, RunSpec, RunUsage, StreamOutcome, UnseenEnd,
 };
 use agent_core::config::Limits;
 use agent_core::kinds::CliKind;
@@ -25,7 +25,7 @@ use agent_core::limit_reading::{LimitReading, LimitWindow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::calls::{Calls, result_of};
+use super::calls::{Calls, Closed, result_of};
 use super::{
     CallUsage, Progress, UsageTally, json_file, mcp_file, path_text, path_under, read_event, refused, serena_excludes,
     servers, text_event, tool_activity,
@@ -491,10 +491,22 @@ impl ClaudeParser {
                     content,
                 } => {
                     let answer = (is_error == Some(true)).then(|| answer_text(&content));
-                    if let Some(answer) = &answer {
-                        events.push(ActivityEvent::Error(answer.clone()));
+                    let result = result_of(answer.as_deref());
+                    if self.calls.close(tool_use_id.as_deref(), result.clone()) == Closed::NeverOpened
+                        && let Some(id) = &tool_use_id
+                    {
+                        // The stream did not show the call: the runtime records a step that says so with its end.
+                        self.calls.end_unseen(
+                            ActivityEvent::ToolCall {
+                                name: "tool".to_owned(),
+                                summary: format!("call {id}, whose start the stream did not show"),
+                            },
+                            result,
+                        );
                     }
-                    self.calls.close(tool_use_id.as_deref(), result_of(answer.as_deref()));
+                    if let Some(answer) = answer {
+                        events.push(ActivityEvent::Error(answer));
+                    }
                 }
                 Block::Other => {}
             }
@@ -594,6 +606,14 @@ impl OutputParser for ClaudeParser {
 
     fn take_ends(&mut self) -> Vec<CallEnd> {
         self.calls.take()
+    }
+
+    fn take_unseen_ends(&mut self) -> Vec<UnseenEnd> {
+        self.calls.take_unseen()
+    }
+
+    fn unfinished(&self) -> Vec<EmittedCall> {
+        self.calls.unfinished()
     }
 
     fn usage(&self) -> RunUsage {

@@ -303,6 +303,16 @@ pub struct CallResult {
     pub failure: Option<String>,
 }
 
+/// The end of a call whose start the stream never showed, with the call as far as the end tells it. The runtime records
+/// the call as a step of its own, then its result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnseenEnd {
+    /// The call the end tells of.
+    pub call: ActivityEvent,
+    /// How it ended.
+    pub result: CallResult,
+}
+
 /// A call as a parser counts it: the position of its step among the steps the parser has returned from
 /// [`OutputParser::push_line`], from 0. The runtime turns it into the number of the step it recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -479,6 +489,12 @@ pub trait OutputParser: Send {
     /// that line or an earlier one; an end whose call the stream never showed is not told. Parsers of CLIs that record
     /// no end return none.
     fn take_ends(&mut self) -> Vec<CallEnd> {
+        Vec::new()
+    }
+
+    /// The ends, in the line [`OutputParser::push_line`] read last, of calls the stream never showed. Parsers of CLIs
+    /// that record no end return none.
+    fn take_unseen_ends(&mut self) -> Vec<UnseenEnd> {
         Vec::new()
     }
 

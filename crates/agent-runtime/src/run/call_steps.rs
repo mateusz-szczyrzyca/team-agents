@@ -7,7 +7,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-use agent_core::cli::{ActivityEvent, CallEnd};
+use agent_core::cli::{ActivityEvent, CallEnd, CallResult, EmittedCall};
 
 /// The most calls kept at once; a stream that never ends its calls has its oldest forgotten, so that its memory is
 /// bounded. A result that comes for a forgotten call is not told.
@@ -34,6 +34,20 @@ impl CallSteps {
         if self.shown.len() > MAX_CALLS {
             self.shown.pop_first();
         }
+    }
+
+    /// The number of the step recorded for the call at position `call` of the parser's steps, when it is still open here.
+    pub(crate) fn number_of(&self, call: EmittedCall) -> Option<NonZeroU32> {
+        self.shown.get(&call.0).map(|(number, _)| *number)
+    }
+
+    /// The result step of a call the stream never showed: `call` is recorded as step `number`, and `result` is its end.
+    pub(crate) fn ended_unseen(call: &ActivityEvent, number: NonZeroU32, result: CallResult) -> Option<ActivityEvent> {
+        Some(ActivityEvent::Ended {
+            call: number,
+            label: call_label(call)?,
+            result,
+        })
     }
 
     /// The result step of `end`, when the step of its call is known. A call ends once.

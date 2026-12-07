@@ -13,14 +13,14 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use agent_core::cli::{
-    ActivityEvent, BuildRunError, CallEnd, CallOutcome, CallResult, CliAdapter, McpServerKind, OutputError,
-    OutputParser, RunMode, RunOutput, RunRequest, RunSpec, RunUsage, StreamOutcome,
+    ActivityEvent, BuildRunError, CallEnd, CallOutcome, CallResult, CliAdapter, EmittedCall, McpServerKind,
+    OutputError, OutputParser, RunMode, RunOutput, RunRequest, RunSpec, RunUsage, StreamOutcome, UnseenEnd,
 };
 use agent_core::kinds::CliKind;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::calls::{Calls, first_line, result_of};
+use super::calls::{Calls, Closed, first_line, result_of};
 use super::{
     CallUsage, Progress, Server, UsageTally, path_text, read_event, serena_excludes, servers, text_event, tool_activity,
 };
@@ -209,9 +209,13 @@ enum Item {
         /// The files.
         #[serde(default)]
         changes: Vec<Change>,
+        /// How it went: `completed` or `failed`.
+        status: Option<String>,
     },
     /// A call of an MCP tool.
     McpToolCall {
+        /// The ID with which the item's completion names it.
+        id: Option<String>,
         /// How the call went: `completed` or `failed`.
         status: Option<String>,
         /// Why it failed.
@@ -280,6 +284,15 @@ fn command_result(exit_code: Option<i64>, status: Option<&str>, output: Option<&
     }
 }
 
+/// The step of a call of the tool `tool` of the MCP server `server`.
+fn mcp_call(server: Option<String>, tool: String, arguments: &Value) -> ActivityEvent {
+    let name = match server {
+        Some(server) => format!("{server}.{tool}"),
+        None => tool,
+    };
+    tool_activity(&name, arguments)
+}
+
 impl CodexParser {
     /// The steps an item that just started shows.
     fn started(&mut self, item: Item) -> Vec<ActivityEvent> {
@@ -288,10 +301,19 @@ impl CodexParser {
                 self.calls.open(id.as_deref(), 0);
                 vec![ActivityEvent::Command(command)]
             }
+            Item::McpToolCall {
+                id,
+                server,
+                tool,
+                arguments,
+                ..
+            } => {
+                self.calls.open(id.as_deref(), 0);
+                vec![mcp_call(server, tool, &arguments)]
+            }
             // The other items show their step when they complete.
             Item::AgentMessage { .. }
             | Item::FileChange { .. }
-            | Item::McpToolCall { .. }
             | Item::WebSearch { .. }
             | Item::Error { .. }
             | Item::Other => Vec::new(),
@@ -313,20 +335,30 @@ impl CodexParser {
                 aggregated_output,
                 status,
             } => {
-                self.calls.close(
-                    id.as_deref(),
-                    command_result(exit_code, status.as_deref(), aggregated_output.as_deref()),
-                );
-                match exit_code {
-                    Some(code) if code != 0 => vec![ActivityEvent::Error(format!("exit {code}: {command}"))],
-                    Some(_) | None => Vec::new(),
+                let result = command_result(exit_code, status.as_deref(), aggregated_output.as_deref());
+                let mut events = Vec::new();
+                if self.calls.close(id.as_deref(), result.clone()) == Closed::NeverOpened {
+                    // The stream did not show the start of this command: the runtime records it with its end.
+                    self.calls.end_unseen(ActivityEvent::Command(command.clone()), result);
                 }
+                if let Some(code) = exit_code.filter(|code| *code != 0) {
+                    events.push(ActivityEvent::Error(format!("exit {code}: {command}")));
+                }
+                events
             }
-            Item::FileChange { changes } => changes
-                .into_iter()
-                .map(|change| ActivityEvent::FileEdit { path: change.path })
-                .collect(),
+            Item::FileChange { changes, status } => {
+                let failure = status.filter(|status| status != "completed");
+                changes
+                    .into_iter()
+                    .enumerate()
+                    .map(|(position, change)| {
+                        self.calls.end_here(position, result_of(failure.as_deref()));
+                        ActivityEvent::FileEdit { path: change.path }
+                    })
+                    .collect()
+            }
             Item::McpToolCall {
+                id,
                 status,
                 error,
                 server,
@@ -336,17 +368,20 @@ impl CodexParser {
                 let failure = error
                     .map(|error| error.message)
                     .or_else(|| status.filter(|status| status != "completed"));
-                self.calls.end_here(0, result_of(failure.as_deref()));
-                let name = match server {
-                    Some(server) => format!("{server}.{tool}"),
-                    None => tool,
-                };
-                vec![tool_activity(&name, &arguments)]
+                let result = result_of(failure.as_deref());
+                if self.calls.close(id.as_deref(), result.clone()) == Closed::Paired {
+                    return Vec::new();
+                }
+                self.calls.end_here(0, result);
+                vec![mcp_call(server, tool, &arguments)]
             }
-            Item::WebSearch { query } => vec![ActivityEvent::ToolCall {
-                name: "web_search".to_owned(),
-                summary: query,
-            }],
+            Item::WebSearch { query } => {
+                self.calls.end_here(0, result_of(None));
+                vec![ActivityEvent::ToolCall {
+                    name: "web_search".to_owned(),
+                    summary: query,
+                }]
+            }
             Item::Error { message } => vec![ActivityEvent::Error(message)],
             Item::Other => Vec::new(),
         }
@@ -411,6 +446,14 @@ impl OutputParser for CodexParser {
 
     fn take_ends(&mut self) -> Vec<CallEnd> {
         self.calls.take()
+    }
+
+    fn take_unseen_ends(&mut self) -> Vec<UnseenEnd> {
+        self.calls.take_unseen()
+    }
+
+    fn unfinished(&self) -> Vec<EmittedCall> {
+        self.calls.unfinished()
     }
 
     fn usage(&self) -> RunUsage {

@@ -9,11 +9,20 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use agent_core::cli::{CallEnd, CallOutcome, CallResult, EmittedCall};
+use agent_core::cli::{ActivityEvent, CallEnd, CallOutcome, CallResult, EmittedCall, UnseenEnd};
 
 /// The most calls that are open at once. A stream that opens more has its oldest calls forgotten, so that one that never
 /// closes its calls cannot grow the parser's memory without bound; a result that comes for a forgotten call is not told.
 const MAX_OPEN_CALLS: usize = 256;
+
+/// What became of the call an end names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Closed {
+    /// The call was open: its end is told for it.
+    Paired,
+    /// The stream never showed the call, or it was forgotten: nothing is told.
+    NeverOpened,
+}
 
 /// The calls of one run, by the ID the CLI gives them.
 #[derive(Debug, Default)]
@@ -24,6 +33,8 @@ pub(crate) struct Calls {
     open: BTreeMap<String, EmittedCall>,
     /// The ends found in the line read last.
     ends: Vec<CallEnd>,
+    /// The ends of calls the stream never showed, found in the line read last.
+    unseen: Vec<UnseenEnd>,
 }
 
 impl Calls {
@@ -56,11 +67,28 @@ impl Calls {
         self.open.insert(id.to_owned(), self.at(position));
     }
 
-    /// Notes that the call named `id` ended with `result`; a call that was never opened has no end to tell.
-    pub(crate) fn close(&mut self, id: Option<&str>, result: CallResult) {
-        if let Some(call) = id.and_then(|id| self.open.remove(id)) {
-            self.ends.push(CallEnd { call, result });
+    /// Notes that the call named `id` ended with `result`. A call that was never opened has no step to end: the caller
+    /// shows its call with the end (see [`Closed::NeverOpened`]).
+    pub(crate) fn close(&mut self, id: Option<&str>, result: CallResult) -> Closed {
+        match id.and_then(|id| self.open.remove(id)) {
+            Some(call) => {
+                self.ends.push(CallEnd { call, result });
+                Closed::Paired
+            }
+            None => Closed::NeverOpened,
         }
+    }
+
+    /// Whether the call named `id` was shown and has not ended.
+    pub(crate) fn is_open(&self, id: &str) -> bool {
+        self.open.contains_key(id)
+    }
+
+    /// The calls shown that have not ended, oldest first.
+    pub(crate) fn unfinished(&self) -> Vec<EmittedCall> {
+        let mut calls: Vec<EmittedCall> = self.open.values().copied().collect();
+        calls.sort();
+        calls
     }
 
     /// Notes that the step at `position` of the line being read ended in the same line.
@@ -74,6 +102,16 @@ impl Calls {
     /// Notes that the line read last returned `steps` steps.
     pub(crate) fn line_read(&mut self, steps: usize) {
         self.returned = self.returned.saturating_add(u64::try_from(steps).unwrap_or(u64::MAX));
+    }
+
+    /// Notes that `call`, whose start the stream never showed, ended with `result`.
+    pub(crate) fn end_unseen(&mut self, call: ActivityEvent, result: CallResult) {
+        self.unseen.push(UnseenEnd { call, result });
+    }
+
+    /// The ends of calls never shown, of the line read last, once.
+    pub(crate) fn take_unseen(&mut self) -> Vec<UnseenEnd> {
+        std::mem::take(&mut self.unseen)
     }
 
     /// The ends of the line read last, once.

@@ -18,8 +18,8 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use agent_core::cli::{
-    ActivityEvent, BuildRunError, CallEnd, CallOutcome, CallResult, CliAdapter, OutputError, OutputParser, RunMode,
-    RunOutput, RunRequest, RunSpec, RunUsage, StreamOutcome,
+    ActivityEvent, BuildRunError, CallEnd, CallOutcome, CallResult, CliAdapter, EmittedCall, OutputError, OutputParser,
+    RunMode, RunOutput, RunRequest, RunSpec, RunUsage, StreamOutcome,
 };
 use agent_core::config::{EnvName, ModelName};
 use agent_core::kinds::CliKind;
@@ -592,6 +592,10 @@ impl OutputParser for OpencodeParser {
 
     fn take_ends(&mut self) -> Vec<CallEnd> {
         self.calls.take()
+    }
+
+    fn unfinished(&self) -> Vec<EmittedCall> {
+        self.calls.unfinished()
     }
 
     fn finish(self: Box<Self>, stderr: &str, tail_lines: NonZeroU32) -> RunOutput {

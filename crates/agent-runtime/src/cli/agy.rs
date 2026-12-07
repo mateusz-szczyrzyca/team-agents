@@ -14,8 +14,8 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use agent_core::cli::{
-    ActivityEvent, BuildRunError, CallEnd, CallOutcome, CallResult, CliAdapter, OutputCause, OutputError, OutputParser,
-    RunMode, RunOutput, RunRequest, RunSpec, RunUsage, StreamOutcome,
+    ActivityEvent, BuildRunError, CallEnd, CallOutcome, CallResult, CliAdapter, EmittedCall, OutputCause, OutputError,
+    OutputParser, RunMode, RunOutput, RunRequest, RunSpec, RunUsage, StreamOutcome,
 };
 use agent_core::kinds::CliKind;
 use serde::Deserialize;
@@ -290,23 +290,56 @@ impl AgyParser {
                 self.pieces.remove(&step.index);
                 text_event(&finished).into_iter().collect()
             }
-            Some(StepType::Tool) if done => self.tool(step.tool_name.as_deref(), step.tool_info, step.duration_seconds),
-            Some(StepType::Tool | StepType::Other) | None => Vec::new(),
+            Some(StepType::Tool) if done => self.tool(
+                &step.index.to_string(),
+                step.tool_name.as_deref(),
+                step.tool_info,
+                step.duration_seconds,
+            ),
+            Some(StepType::Tool) => self.started(&step.index.to_string(), step.tool_name.as_deref(), step.tool_info),
+            Some(StepType::Other) | None => Vec::new(),
         })
     }
 
-    /// The steps a finished tool step shows: the call and, if it failed, the error; its end is told with it.
-    fn tool(&mut self, name: Option<&str>, info: Option<ToolInfo>, seconds: Option<f64>) -> Vec<ActivityEvent> {
-        let Some(info) = info else {
-            return Vec::new();
-        };
+    /// The step of the call of the tool `name` with `info`.
+    fn call(name: Option<&str>, info: &ToolInfo) -> ActivityEvent {
         let name = name.unwrap_or_default();
-        let call = if name == MCP_TOOL {
+        if name == MCP_TOOL {
             mcp_call(&info.parameters)
         } else {
             tool_activity(name, &info.parameters)
+        }
+    }
+
+    /// The step an active tool step shows, once: the call, as soon as the stream says it runs.
+    fn started(&mut self, id: &str, name: Option<&str>, info: Option<ToolInfo>) -> Vec<ActivityEvent> {
+        let Some(info) = info else {
+            return Vec::new();
         };
-        let mut events = vec![call];
+        if self.calls.is_open(id) {
+            return Vec::new();
+        }
+        self.calls.open(Some(id), 0);
+        vec![Self::call(name, &info)]
+    }
+
+    /// The steps a finished tool step shows: the call, unless it was shown when it started, and, if it failed, the
+    /// error; its end is told with it.
+    fn tool(
+        &mut self,
+        id: &str,
+        name: Option<&str>,
+        info: Option<ToolInfo>,
+        seconds: Option<f64>,
+    ) -> Vec<ActivityEvent> {
+        let Some(info) = info else {
+            return Vec::new();
+        };
+        let shown = self.calls.is_open(id);
+        let mut events = Vec::new();
+        if !shown {
+            events.push(Self::call(name, &info));
+        }
         // A duration that is negative, not a number or too large for a `Duration` is not one the CLI recorded.
         let duration = seconds.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
         let mut result = CallResult {
@@ -324,7 +357,11 @@ impl AgyParser {
             result.failure = first_line(&message);
             events.push(ActivityEvent::Error(message));
         }
-        self.calls.end_here(0, result);
+        if shown {
+            self.calls.close(Some(id), result);
+        } else {
+            self.calls.end_here(0, result);
+        }
         events
     }
 
@@ -387,6 +424,10 @@ impl OutputParser for AgyParser {
 
     fn take_ends(&mut self) -> Vec<CallEnd> {
         self.calls.take()
+    }
+
+    fn unfinished(&self) -> Vec<EmittedCall> {
+        self.calls.unfinished()
     }
 
     fn usage(&self) -> RunUsage {
