@@ -22,6 +22,6 @@ fn guard_catalog_matches_directory_and_renders_every_text() {
             .iter()
             .fold(Variables::new(), |values, name| values.with(name, "value").unwrap());
         let text = std::fs::read_to_string(root.join(spec.path())).unwrap();
-        assert!(!spec.render(&text, &values).unwrap().trim().is_empty());
+        assert_ne!(spec.render(&text, &values).unwrap().trim(), "");
     }
 }
