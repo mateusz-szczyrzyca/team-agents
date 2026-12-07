@@ -291,7 +291,7 @@ fn worker_step_dropped(read: &PlanRead, keeping: &PlanKeeping) -> Option<PlanRea
     keeping
         .seeded_steps()
         .iter()
-        .find(|seed| !plan.step(&seed.id).is_some_and(|step| step.title() == seed.title))
+        .find(|seed| plan.step(&seed.id).is_none_or(|step| step.title() != seed.title))
         .map(|seed| PlanReason::WorkerStepDropped(seed.id))
 }
 

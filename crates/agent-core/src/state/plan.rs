@@ -402,6 +402,10 @@ mod worker_step_id {
     }
 
     /// Serializes the identity as an object, propagating the serializer's error.
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's with serializer passes the field by reference"
+    )]
     pub(super) fn serialize<S: Serializer>(step: &ItemId, serializer: S) -> Result<S::Ok, S::Error> {
         Wire { step: *step }.serialize(serializer)
     }
