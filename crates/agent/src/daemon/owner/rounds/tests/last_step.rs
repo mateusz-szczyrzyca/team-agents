@@ -826,3 +826,39 @@ async fn refusal_solo_member_and_lead_retry_then_finish_the_item_on_another_prov
         );
     }
 }
+
+// Rule: a member taken over once in its round whose new holder goes bad too is given to its lead, with the briefing of
+// what the member's runs left; its task stops and the human is not asked (#630).
+#[tokio::test]
+async fn a_taken_over_member_whose_new_holder_goes_bad_too_goes_to_its_lead_unasked() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep"),
+            normal("claude-1", BAD_IN_BOTH_SESSIONS),
+            normal("claude-3", "nostatus"),
+            investigator("inv-r1", APPROVE),
+            investigator("inv-r2", APPROVE),
+        ],
+        5,
+        true,
+    )
+    .await;
+    configure(&rig, "[replacement]\nagents = [\"claude-3\"]\n");
+    rig.start().await;
+    let (_, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+
+    rig.wait_for("the lead's text on the bus", || {
+        let bus = bus_texts(&rig);
+        bus.contains(LEAD_TEXT) && bus.contains(LEAD_BRIEFING)
+    })
+    .await;
+    let state = rig.status_is(&tasks[1], TaskStatus::Stopped).await;
+    rig.stop().await.unwrap();
+
+    assert!(questions(&rig, &tasks[1], 1).is_none(), "the human is not asked");
+    let member = state.find_task(&tasks[1]).unwrap().member;
+    assert_eq!(member.agent().name(), "claude-3", "the agent that took it over held it last");
+    assert_eq!(member.past_holders().len(), 1, "one takeover in the round");
+}
