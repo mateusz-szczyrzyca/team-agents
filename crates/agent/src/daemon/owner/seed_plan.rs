@@ -1,17 +1,98 @@
-//! Writing the task author's worker steps before an item's first CLI run.
+//! Writing task-authored worker steps before an item's first CLI starts.
 
-use agent_core::ids::{RoundId, TaskId};
+use std::path::PathBuf;
+
+use agent_core::ids::{InvalidItemId, RoundId, TaskId};
+use agent_core::log::LogEvent;
+use agent_core::plan::{PLAN_FILE, seed_plan};
 use agent_core::state::SeededStep;
+use agent_runtime::text_file::{ReplaceError, create_new_text_file};
 
-use super::{Owner, OwnerError};
+use super::{Owner, OwnerError, start};
+
+/// Why the initial worker plan could not be written.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SeedPlanError {
+    /// A filesystem operation failed while preparing the plan directory.
+    #[error("cannot prepare worker plan at {path:?}")]
+    Directory {
+        /// The plan directory.
+        path: PathBuf,
+        /// The filesystem failure.
+        source: std::io::Error,
+    },
+    /// The complete text could not be installed without replacing an existing plan.
+    #[error(transparent)]
+    Write(#[from] ReplaceError),
+    /// A worker number could not be represented as a plan step ID.
+    #[error("cannot number worker plan step")]
+    Number(#[from] InvalidItemId),
+}
 
 impl Owner {
     /// Seeds an absent plan for a new item, returning the identities actually written.
     pub(super) async fn seed_worker_plan(
         &self,
-        _task: &TaskId,
-        _rounds: &[RoundId],
+        task: &TaskId,
+        rounds: &[RoundId],
     ) -> Result<Vec<SeededStep>, OwnerError> {
-        Ok(Vec::new())
+        let found = self
+            .parts
+            .state
+            .find_task(task)
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        if !found.member.runs().is_empty() && !found.team.starts_another_item(task, rounds) {
+            return Ok(Vec::new());
+        }
+        let Some(item) = start::assigned_item(found.team, found.member.agent()) else {
+            return Ok(Vec::new());
+        };
+        let specs = match found.team.task_list().list().worker_steps(item.id) {
+            Ok(specs) => specs,
+            Err(error) => {
+                // Old teams retain their original text: a malformed block must not prevent their runs.
+                tracing::warn!(event = LogEvent::WorkerStepsUnread.as_str(), team = %found.team.id(), task = %task,
+                    item = %item.id, error = %error, "task-authored worker steps were left as text");
+                return Ok(Vec::new());
+            }
+        };
+        if specs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let steps = specs
+            .iter()
+            .map(|spec| {
+                Ok(SeededStep {
+                    id: format!("1.{}", spec.number).parse().map_err(SeedPlanError::Number)?,
+                    title: spec.title.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, SeedPlanError>>()?;
+        let path = self
+            .parts
+            .store
+            .home()
+            .worktree_dir(found.team.repo(), task)
+            .join(PLAN_FILE);
+        let directory = path
+            .parent()
+            .ok_or_else(|| SeedPlanError::Write(ReplaceError::NoDirectory { path: path.clone() }))?;
+        tokio::fs::create_dir_all(directory)
+            .await
+            .map_err(|source| SeedPlanError::Directory {
+                path: directory.to_owned(),
+                source,
+            })?;
+        match create_new_text_file(&path, &seed_plan(item.id, &item.title, &specs), 0o644).await {
+            Ok(()) => {}
+            Err(ReplaceError::Write { source, .. }) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+                // The holder's plan always wins, including one created while this run was prepared.
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(SeedPlanError::Write(error).into()),
+        }
+        tracing::info!(event = LogEvent::PlanSeeded.as_str(), team = %found.team.id(), task = %task,
+            item = %item.id, steps = steps.len(), "task-authored worker steps seeded the initial plan");
+        Ok(steps)
     }
 }

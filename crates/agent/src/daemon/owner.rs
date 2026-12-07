@@ -213,6 +213,9 @@ struct RunTaskFailed(#[source] JoinError);
 /// Why the owner stopped with an error: something it cannot go on without.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OwnerError {
+    /// The first run could not create its task-authored worker plan.
+    #[error("cannot seed worker plan")]
+    SeedPlan(#[from] seed_plan::SeedPlanError),
     /// A marked plan step cannot be read, submitted or retained.
     #[error("cannot process automatic worker steps")]
     WorkerSteps(#[from] worker_steps::WorkerStepsError),
@@ -1749,7 +1752,12 @@ impl Owner {
                 task: task.clone(),
                 source,
             })?;
-        if let Some((_, mut member)) = self.parts.state.find_task_mut(task) {
+        if !seeded.is_empty() {
+            let (_, mut member) = self
+                .parts
+                .state
+                .find_task_mut(task)
+                .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
             member.record_seeded_steps(seeded);
         }
         // A member that is started again for items its lead returned makes those returns rejections.

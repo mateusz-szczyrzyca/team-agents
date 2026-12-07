@@ -259,6 +259,10 @@ pub enum LogEvent {
     WorkerWaitReturned,
     /// The harness queued a marked plan step on behalf of its holder.
     WorkerStepGiven,
+    /// Task-authored worker steps were written into an absent initial plan.
+    PlanSeeded,
+    /// An old task list has a malformed worker block; the daemon left it as text.
+    WorkerStepsUnread,
     /// A marked plan step could not be queued, with the bus refusal cause.
     WorkerStepWaiting,
     /// A marked step returned permanently to its holder after waiting or failed tries.
@@ -413,6 +417,7 @@ impl LogEvent {
             | Self::QuestionsSelfAnswered
             | Self::ExcludedNotOnBus
             | Self::MergeBaseGateFailed
+            | Self::WorkerStepsUnread
             | Self::ShareReturned => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
@@ -449,6 +454,7 @@ impl LogEvent {
             | Self::CommitFollowed
             | Self::WorkerRequestReturned
             | Self::WorkerRequestRequeued
+            | Self::PlanSeeded
             | Self::WorkerStepGiven
             | Self::WorkerStepWaiting
             | Self::WorkerStepHandedBack
