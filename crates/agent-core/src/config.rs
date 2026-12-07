@@ -29,6 +29,8 @@ mod replacement_limit_tests;
 mod replacement_tests;
 mod restart;
 mod session;
+#[cfg(test)]
+mod snapshot_keep_tests;
 pub use restart::{Restart, RestartSession};
 pub use session::{ContextKey, DEFAULT_MAX_CONTEXT, Session, context_bound};
 use session::{check_context, check_output};
@@ -249,6 +251,9 @@ pub enum ConfigError {
         /// The role that is listed twice.
         role: Role,
     },
+    /// `[snapshot] keep` is 0.
+    #[error("[snapshot] keep is 0: a briefing is built from the newest snapshot of a task, so at least one is kept")]
+    SnapshotKeepZero,
     /// `[workers] tries` asks for no try at all.
     #[error("[workers] tries is 0: a request for a worker needs at least one try")]
     WorkersTriesZero,
@@ -690,16 +695,22 @@ impl Default for Disk {
 pub struct Snapshot {
     /// Size in megabytes above which a snapshot is still taken, and logged with a warning that says its size.
     pub warn_mb: u64,
+    /// How many numbered snapshots of a task the daemon keeps in a round; the older ones are removed. Never 0.
+    pub keep: u32,
 }
 
 /// Default size in megabytes above which a snapshot is logged with a warning.
 const DEFAULT_SNAPSHOT_WARN_MB: u64 = 200;
+
+/// Default number of snapshots of a task kept in a round.
+const DEFAULT_SNAPSHOT_KEEP: u32 = 0;
 
 impl Default for Snapshot {
     /// The default warning size: 200 megabytes.
     fn default() -> Self {
         Self {
             warn_mb: DEFAULT_SNAPSHOT_WARN_MB,
+            keep: DEFAULT_SNAPSHOT_KEEP,
         }
     }
 }
