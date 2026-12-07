@@ -1808,32 +1808,67 @@ fn decode_result(
     })
 }
 
-fn decode_step(run: &RunId, row: &Row<'_>) -> Result<Stored<Step>, ReadError> {
+/// The columns of a step row after its number, time and kind.
+struct StepColumns {
+    /// The text of a message, command, error, info or the label of a result.
+    text: Option<String>,
+    /// The file of a file edit.
+    path: Option<String>,
+    /// The tool of a bus or tool call.
+    tool: Option<String>,
+    /// The arguments or summary of a call, or the failure of a result.
+    detail: Option<String>,
+    /// What a control did.
+    action: Option<String>,
+    /// Who used a control.
+    client: Option<String>,
+    /// The login of a dashboard control.
+    login: Option<String>,
+    /// How the stored text was cut.
+    cut: String,
+    /// The columns only a result has.
+    result: StepResultColumns,
+}
+
+/// The columns of a step row, as [`step_columns`] selects them.
+fn read_step_columns(row: &Row<'_>) -> Result<StepColumns, ReadError> {
     let table = query("steps");
-    let number: i64 = row.get(0).map_err(&table)?;
-    let here = Row_::of("steps", format!("{run} {number}"));
-    let at: String = row.get(1).map_err(&table)?;
-    let kind: String = row.get(2).map_err(&table)?;
-    let text: Option<String> = row.get(3).map_err(&table)?;
-    let path: Option<String> = row.get(4).map_err(&table)?;
-    let tool: Option<String> = row.get(5).map_err(&table)?;
-    let detail: Option<String> = row.get(6).map_err(&table)?;
-    let action: Option<String> = row.get(7).map_err(&table)?;
-    let client: Option<String> = row.get(8).map_err(&table)?;
-    let login: Option<String> = row.get(9).map_err(&table)?;
-    let cut: String = row.get(10).map_err(&table)?;
-    let result = StepResultColumns {
-        call: row.get(11).map_err(&table)?,
-        outcome: row.get(12).map_err(&table)?,
-        exit_code: row.get(13).map_err(&table)?,
-        duration_ms: row.get(14).map_err(&table)?,
-    };
-    let kind = here.value("kind", StepKind::from_str(&kind))?;
+    Ok(StepColumns {
+        text: row.get(3).map_err(&table)?,
+        path: row.get(4).map_err(&table)?,
+        tool: row.get(5).map_err(&table)?,
+        detail: row.get(6).map_err(&table)?,
+        action: row.get(7).map_err(&table)?,
+        client: row.get(8).map_err(&table)?,
+        login: row.get(9).map_err(&table)?,
+        cut: row.get(10).map_err(&table)?,
+        result: StepResultColumns {
+            call: row.get(11).map_err(&table)?,
+            outcome: row.get(12).map_err(&table)?,
+            exit_code: row.get(13).map_err(&table)?,
+            duration_ms: row.get(14).map_err(&table)?,
+        },
+    })
+}
+
+/// The event a step row stores, from the columns its kind has; a column it must not have is an error.
+fn decode_event(here: &Row_, kind: StepKind, columns: StepColumns) -> Result<ActivityEvent, ReadError> {
+    let StepColumns {
+        text,
+        path,
+        tool,
+        detail,
+        action,
+        client,
+        login,
+        cut: _,
+        result,
+    } = columns;
     let event = match kind {
         StepKind::Message | StepKind::Command | StepKind::Error | StepKind::Info => {
             let own = here.needed("text", text.as_deref())?.to_owned();
             all_absent(
-                &here,
+                here,
                 &[
                     ("path", &path),
                     ("tool", &tool),
@@ -1857,7 +1892,7 @@ fn decode_step(run: &RunId, row: &Row<'_>) -> Result<Stored<Step>, ReadError> {
         }
         StepKind::FileEdit => {
             all_absent(
-                &here,
+                here,
                 &[
                     ("text", &text),
                     ("tool", &tool),
@@ -1873,7 +1908,7 @@ fn decode_step(run: &RunId, row: &Row<'_>) -> Result<Stored<Step>, ReadError> {
         }
         StepKind::BusCall | StepKind::ToolCall => {
             all_absent(
-                &here,
+                here,
                 &[
                     ("text", &text),
                     ("path", &path),
@@ -1895,14 +1930,14 @@ fn decode_step(run: &RunId, row: &Row<'_>) -> Result<Stored<Step>, ReadError> {
         }
         StepKind::Control => {
             all_absent(
-                &here,
+                here,
                 &[("text", &text), ("path", &path), ("tool", &tool), ("detail", &detail)],
             )?;
-            decode_control(&here, action.as_deref(), client.as_deref(), login.as_deref())?
+            decode_control(here, action.as_deref(), client.as_deref(), login.as_deref())?
         }
         StepKind::Result => {
             all_absent(
-                &here,
+                here,
                 &[
                     ("path", &path),
                     ("tool", &tool),
@@ -1912,9 +1947,22 @@ fn decode_step(run: &RunId, row: &Row<'_>) -> Result<Stored<Step>, ReadError> {
                 ],
             )?;
             let label = here.needed("text", text.as_deref())?.to_owned();
-            decode_result(&here, label, detail, &result)?
+            decode_result(here, label, detail, &result)?
         }
     };
+    Ok(event)
+}
+
+fn decode_step(run: &RunId, row: &Row<'_>) -> Result<Stored<Step>, ReadError> {
+    let table = query("steps");
+    let number: i64 = row.get(0).map_err(&table)?;
+    let here = Row_::of("steps", format!("{run} {number}"));
+    let at: String = row.get(1).map_err(&table)?;
+    let kind: String = row.get(2).map_err(&table)?;
+    let columns = read_step_columns(row)?;
+    let cut = columns.cut.clone();
+    let kind = here.value("kind", StepKind::from_str(&kind))?;
+    let event = decode_event(&here, kind, columns)?;
     let number = here.value("n", u32::try_from(number))?;
     Ok(Stored {
         value: Step {

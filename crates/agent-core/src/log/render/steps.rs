@@ -3,11 +3,10 @@
 #[cfg(test)]
 mod tests;
 
-use crate::cli::ActivityEvent;
+use super::event::{Detail, event_text};
 use crate::history::{RunStart, Step};
 use crate::ids::AgentName;
 use crate::local_time::Zone;
-use crate::protocol::Client;
 
 /// Longest text a step's line shows, in characters; a longer one is cut and ends with [`CUT_MARK`].
 const MAX_TEXT_CHARS: usize = 120;
@@ -26,6 +25,18 @@ pub fn step_line(step: &Step, run: Option<&RunStart>, followed: &[AgentName]) ->
 /// The line of `step` as [`step_line`] writes it, with its time in `zone`.
 #[must_use]
 pub fn step_line_in(step: &Step, run: Option<&RunStart>, followed: &[AgentName], zone: &Zone) -> String {
+    step_line_with(step, run, followed, zone, Detail::Brief)
+}
+
+/// The line of `step` as [`step_line_in`] writes it, with as much of the step as `detail` says.
+#[must_use]
+pub fn step_line_with(
+    step: &Step,
+    run: Option<&RunStart>,
+    followed: &[AgentName],
+    zone: &Zone,
+    detail: Detail,
+) -> String {
     let mut line = zone.stamp(step.at);
     line.push(' ');
     if followed.len() > 1
@@ -34,32 +45,8 @@ pub fn step_line_in(step: &Step, run: Option<&RunStart>, followed: &[AgentName],
         line.push_str(&value(name));
         line.push(' ');
     }
-    line.push_str(&text(&step.event));
+    line.push_str(&event_text(&step.event, detail));
     line
-}
-
-/// A step as `kind: what`; a message is its text alone, since that is what its kind means here.
-fn text(event: &ActivityEvent) -> String {
-    let (kind, text) = match event {
-        ActivityEvent::Text(text) => ("", text.clone()),
-        ActivityEvent::Command(text) => ("command: ", text.clone()),
-        ActivityEvent::FileEdit { path } => ("file edit: ", path.clone()),
-        ActivityEvent::BusCall { tool, arguments } => ("bus call: ", format!("{tool} {arguments}")),
-        ActivityEvent::ToolCall { name, summary } => ("tool call: ", format!("{name} {summary}")),
-        ActivityEvent::Error(text) => ("error: ", text.clone()),
-        ActivityEvent::Info(text) => ("info: ", text.clone()),
-        ActivityEvent::Control { action, by } => ("control: ", format!("{action} {}", client(by.clone()))),
-        ActivityEvent::Ended { .. } => ("result: ", String::new()),
-    };
-    format!("{kind}{}", value(&text))
-}
-
-/// Who used a control, in words.
-fn client(client: Client) -> String {
-    match client {
-        Client::Cli => "from the terminal".to_owned(),
-        Client::Dashboard { login } => format!("through the dashboard as {}", value(login.as_str())),
-    }
 }
 
 /// `text` on one line, cut after [`MAX_TEXT_CHARS`] characters with [`CUT_MARK`] when it was longer or had more lines.

@@ -371,7 +371,8 @@ fn insert_step(tx: &Transaction<'_>, step: &Step, limit: MaxTextBytes) -> Result
         .and_then(|(_, ended)| ended.duration)
         .map(|duration| i64::try_from(duration.as_millis()))
         .transpose()
-        .map_err(|_| WriteError::Rule {
+        // The conversion error says nothing but that the number is too large: the rule names it.
+        .map_err(|_too_large| WriteError::Rule {
             record: RecordKind::Step,
             rule: "a duration of a call fits in milliseconds of 64 bits",
         })?;
