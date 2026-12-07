@@ -819,3 +819,57 @@ async fn automatic_worker_steps_zero_wait_keeps_waiting_and_allows_later_assignm
         Some(WorkerStep::Out { .. })
     ));
 }
+
+/// Provokes the hand-back event through a real owner look for the exhaustive log test.
+pub(super) async fn record_worker_step_hand_back_event(
+    observed: &mut std::collections::BTreeSet<agent_core::log::LogEvent>,
+) {
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
+    use std::sync::Arc;
+    use tracing::instrument::WithSubscriber as _;
+    use tracing_subscriber::prelude::*;
+
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    let path = daemon.home.root().join("hand-back-event.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    async {
+        let fence = occupy_hand_back_worker(&daemon);
+        owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+        daemon.clock.advance(time::Duration::minutes(30));
+        std::fs::remove_file(fence).unwrap();
+        owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+        owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    }
+    .with_subscriber(dispatch)
+    .await;
+    started.writer.close().unwrap();
+    let rows = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let matching: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::WorkerStepHandedBack)
+        .collect();
+    assert_eq!(matching.len(), 1, "{rows:?}");
+    assert_eq!(matching[0].level(), LogLevel::Info);
+    assert_eq!(matching[0].task(), Some(&task(2)));
+    observed.insert(LogEvent::WorkerStepHandedBack);
+}

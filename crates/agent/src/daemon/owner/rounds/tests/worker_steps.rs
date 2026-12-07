@@ -389,3 +389,10 @@ async fn a_bus_that_does_not_read_a_returned_request_at_the_first_try_delays_the
 pub(super) async fn record_worker_step_events(observed: &mut std::collections::BTreeSet<agent_core::log::LogEvent>) {
     automatic_worker_steps::record_worker_step_events(observed).await;
 }
+
+/// Runs the production hand-back path for exhaustive log coverage.
+pub(super) async fn record_worker_step_hand_back_event(
+    observed: &mut std::collections::BTreeSet<agent_core::log::LogEvent>,
+) {
+    automatic_worker_steps::record_worker_step_hand_back_event(observed).await;
+}
