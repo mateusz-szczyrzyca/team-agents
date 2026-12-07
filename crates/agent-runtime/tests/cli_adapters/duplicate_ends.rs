@@ -173,3 +173,21 @@ fn an_mcp_completion_repeated_after_a_different_one_never_shown_is_told_once() -
     assert_eq!(told, vec![(1, 1, 0), (1, 1, 0), (0, 0, 0)]);
     Ok(())
 }
+
+/// A Codex completion of the MCP call `read_file` with `arguments`, under the ID `item_3`, never shown started.
+fn codex_read_file_end(arguments: &str) -> String {
+    format!(
+        r#"{{"type":"item.completed","item":{{"id":"item_3","type":"mcp_tool_call","server":"serena","tool":"read_file","arguments":{arguments},"status":"completed"}}}}"#
+    )
+}
+
+#[test]
+fn two_mcp_calls_never_shown_that_differ_only_in_an_argument_the_step_does_not_show_are_both_told() -> TestResult {
+    let shallow = codex_read_file_end(r#"{"path":"a.rs","depth":1}"#);
+    let deep = codex_read_file_end(r#"{"path":"a.rs","depth":2}"#);
+
+    let told = counts(CliKind::Codex, &[&shallow, &deep, &shallow])?;
+
+    assert_eq!(told, vec![(1, 1, 0), (1, 1, 0), (0, 0, 0)]);
+    Ok(())
+}
