@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.262.0 — 07.12.2026 — PR #669
+
+### Bug fixes
+- [agent] A team member whose replacement also goes bad in the same round now hands its work to the team's lead, as a first takeover does, instead of failing and asking you; a solo task, a coordinator, or a member whose lead cannot take the work still asks you.
+
+### Configuration
+- [agent] changed: `[replacement] replacements` (default `1`) — still counts the takeovers in a task's round; past it, a member's work now goes to its lead (modes `auto` and `lead`) instead of failing, and only other tasks fail and ask you.
+
 ## agent-core 0.238.0 — 07.12.2026 — PR #663
 
 ### Bug fixes

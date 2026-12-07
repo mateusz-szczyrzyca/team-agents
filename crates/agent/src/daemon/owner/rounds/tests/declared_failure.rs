@@ -440,15 +440,24 @@ async fn the_lead_commits_the_failed_members_file_in_its_worktree_and_finishes_w
     assert!(!asked, "the lead did not ask the human for leave");
 }
 
-// Rule: with `[replacement] mode = "auto"` and no rung left — the new session and the replacement both failed too — the
-// human is told exactly once, at the last rung, and the notice says that the ladder is out of rungs and how to go on.
+/// [`ONE`] with its item of the investigator tier: a normal lead cannot take its work past the cap (#630).
+fn investigator_item() -> String {
+    ONE.replace(
+        "    Do the first thing in the repository.",
+        "    Do the first thing in the repository.\nTier: investigator",
+    )
+}
+
+// Rule: with `[replacement] mode = "auto"` and no rung left — the new session and the replacement both failed too, and
+// the lead's tier is below the item's — the human is told exactly once, at the last rung, and the notice says that the
+// ladder is out of rungs and how to go on.
 #[tokio::test]
 async fn the_human_is_told_once_when_the_automatic_ladder_has_no_rung_left() {
     let mut rig = Rig::new(
         &[
-            investigator("inv-lead", "sleep"),
-            normal("claude-1", "fail-tool"),
-            normal("claude-2", "fail-tool"),
+            normal("lead-0", "sleep"),
+            investigator("claude-1", "fail-tool"),
+            investigator("claude-2", "fail-tool"),
             investigator("inv-r1", APPROVE),
             investigator("inv-r2", APPROVE),
         ],
@@ -459,7 +468,12 @@ async fn the_human_is_told_once_when_the_automatic_ladder_has_no_rung_left() {
     configure(&rig, "[replacement]\nagents = [\"claude-2\"]\n");
     rig.start().await;
     let (_, tasks) = rig
-        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .run(
+            &["lead-0", "claude-1"],
+            &investigator_item(),
+            MergeMode::Autopilot,
+            Some("lead-0"),
+        )
         .await;
 
     let notice = rig.notification_with("ended with STATUS: FAILED").await;
@@ -741,14 +755,15 @@ async fn a_team_state_of_the_old_format_with_a_failed_member_stays_failed_until_
 }
 
 // Rule: the last rung survives a restart of the daemon: the human was told once, and a daemon that starts again with the
-// task still failed and every rung used neither tells again nor starts a run for it.
+// task still failed and every rung used neither tells again nor starts a run for it (a lead whose tier is below the
+// item's, which cannot take the work past the cap).
 #[tokio::test]
 async fn a_restart_after_the_last_rung_tells_nobody_again_and_starts_nothing() {
     let mut rig = Rig::new(
         &[
-            investigator("inv-lead", "sleep"),
-            normal("claude-1", "fail-tool"),
-            normal("claude-2", "fail-tool"),
+            normal("lead-0", "sleep"),
+            investigator("claude-1", "fail-tool"),
+            investigator("claude-2", "fail-tool"),
             investigator("inv-r1", APPROVE),
             investigator("inv-r2", APPROVE),
         ],
@@ -759,7 +774,12 @@ async fn a_restart_after_the_last_rung_tells_nobody_again_and_starts_nothing() {
     configure(&rig, "[replacement]\nagents = [\"claude-2\"]\n");
     rig.start().await;
     let (_, tasks) = rig
-        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .run(
+            &["lead-0", "claude-1"],
+            &investigator_item(),
+            MergeMode::Autopilot,
+            Some("lead-0"),
+        )
         .await;
     rig.notification_with("ended with STATUS: FAILED").await;
     let before = rig.status_is(&tasks[1], TaskStatus::Failed).await;

@@ -778,7 +778,7 @@ times (default `1`); when the retries are used up, or a quota's reset is later t
 The daemon hands a solo task or team member's task to the first free agent of another provider from `[replacement]
 agents`, then `[tiers] normal`. A lead goes to a free investigator. Candidates already in the team, at their run
 limit, or refused by their provider are skipped. The task keeps its worktree, branch and history, and the new agent receives a briefing. A team task moves to
-the new agent's name on the bus before its next run. Each takeover counts against `[replacement] replacements`. The count is over the round the task works for now: a member taken over on an earlier item keeps its replacement on a later one. A member past the cap in its round fails as before and the human is asked; routing it to its lead is not done yet.
+the new agent's name on the bus before its next run. Each takeover counts against `[replacement] replacements`. The count is over the round the task works for now: a member taken over on an earlier item keeps its replacement on a later one. A member past the cap in its round goes to its lead when the lead can take the work (it waits while the lead's account is paused); a solo task, a coordinator, or a member whose lead cannot take it fails as before and the human is asked.
 One notification and a
 `task_agent_changed` history log record name the old agent, its provider and return time, and the new agent.
 When none is free, the task stays paused and records `task_wait_for_free_agent` once. It starts when a suitable agent
@@ -973,7 +973,7 @@ unfinished work is assigned again, the latest abandoned round of each active ite
 and original opening time. A completed delivery, merged or approved round, older round, or pending or done item
 is not reopened. Reopening emits `round_opened` again and logs `round_changed` with `change = "reopened"`. A resume reopens only the rounds of the items its tasks work on and of the items in review or approved, which no task holds; a reopening it cannot apply is logged as `round_changed` with `change = "reopen_failed"` at `warn`, and the resume is still answered as applied.
 
-**A round that goes on too long.** The takeovers that count against `[replacement] replacements` are those of the round the task works for; a member past the cap in its round fails as before and the human is asked. A solo agent, a member or a coordinator that works on an item for more than
+**A round that goes on too long.** The takeovers that count against `[replacement] replacements` are those of the round the task works for; a member past the cap in its round goes to its lead, and only a task with nobody left fails and asks the human. A solo agent, a member or a coordinator that works on an item for more than
 `[limits] round_minutes` (off by default; the example configuration gives `120`) without its pull request in review is stopped by the daemon, and the task is
 handed over as above at once, without a new session of the same agent first: to the first fitting agent of `[replacement]
 agents`, which is briefed in a new session on the same worktree and branch; to the team's lead; or, with nobody to take it
