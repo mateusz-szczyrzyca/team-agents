@@ -145,7 +145,8 @@ fn a_last_snapshot_the_history_marks_as_pruned_is_shown_so_by_the_round_status()
         Record::Snapshot(Box::new(snapshot(2, 3_665, 20))),
     ])
     .unwrap();
-    db.write_snapshot_prunes(&[prune(&[2], PruneReason::BeyondKeep)]).unwrap();
+    db.write_snapshot_prunes(&[prune(&[2], PruneReason::BeyondKeep)])
+        .unwrap();
     drop(db);
     let round = RoundId::from_str(ROUND).unwrap();
 
