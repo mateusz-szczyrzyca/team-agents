@@ -85,6 +85,58 @@ async fn logged(note: Option<&str>) -> Vec<Logged> {
     recorder.events.lock().unwrap().clone()
 }
 
+/// Worker-file notes use the same end-of-run logging boundary as foreign merges.
+async fn logged_worker_step(note: Option<&str>, unreadable: bool) -> Vec<Logged> {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = Home::new(&tmp.path().to_str().unwrap().parse().unwrap());
+    let task: TaskId = TASK.parse().unwrap();
+    let run: RunId = RUN.parse().unwrap();
+    let path = home.run_dir(&task, &run).join("commit-refused-worker-step.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    if let Some(note) = note {
+        std::fs::write(&path, note).unwrap();
+    }
+    if unreadable {
+        std::fs::create_dir(&path).unwrap();
+    }
+    let recorder = Recorder::default();
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(recorder.clone()));
+    tracing::instrument::WithSubscriber::with_subscriber(
+        super::record_refused_worker_steps(&home, &task, &run),
+        dispatch,
+    )
+    .await;
+    recorder.events.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn worker_step_refusal_note_logs_context_and_reports_damaged_notes() {
+    let events = logged_worker_step(
+        Some("{\"step\":\"1.1\",\"request\":42,\"path\":\"src/café.rs\"}\n"),
+        false,
+    )
+    .await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event(), "commit_refused_worker_step");
+    for (field, value) in [
+        ("task", TASK),
+        ("run", RUN),
+        ("step", "1.1"),
+        ("request", "H42"),
+        ("path", "src/café.rs"),
+    ] {
+        assert_eq!(events[0].fields.get(field).map(String::as_str), Some(value));
+    }
+    assert_eq!(logged_worker_step(None, false).await.len(), 0);
+    for events in [
+        logged_worker_step(Some("broken\n"), false).await,
+        logged_worker_step(None, true).await,
+    ] {
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event(), "git_call_failed");
+    }
+}
+
 /// One refusal, one event of its own with everything the reader of the log needs: which run refused, which commit it
 /// would have merged in, and which base may be merged instead.
 #[tokio::test]

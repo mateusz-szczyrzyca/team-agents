@@ -1206,6 +1206,9 @@ mod answer_reason_tests;
 #[cfg(test)]
 #[path = "rounds/tests/disk.rs"]
 mod disk_tests;
+#[cfg(test)]
+#[path = "rounds/tests/rig_free_space.rs"]
+mod rig_free_space_tests;
 
 #[cfg(test)]
 #[path = "rounds/tests/split_findings.rs"]
