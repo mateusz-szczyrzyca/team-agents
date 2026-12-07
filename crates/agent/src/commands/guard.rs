@@ -14,18 +14,22 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, CommitGuard, RepoName};
-use agent_core::decide::commit_guard::{StepRefusal, StepVerdict, Verdict, judge_step};
+use agent_core::decide::commit_guard::{
+    StepRefusal, StepVerdict, Verdict, WorkerStepRefusal, judge_step, judge_worker_steps,
+};
+use agent_core::decide::worker_steps::WorkerSteps;
 use agent_core::ids::{BranchName, InvalidId, RunId, TaskId};
 use agent_core::plan::{PLAN_FILE, PlanError, parse_plan};
-use agent_core::prompt::{HarnessPrompt, Variables};
+use agent_core::prompt::{GuardPrompt, HarnessPrompt, PromptError, Variables};
 use agent_core::state::CommitId;
 use agent_runtime::commit_guard::text::{RefusalTextError, refusal_text, step_refusal_text};
 use agent_runtime::commit_guard::{CommitKind, GuardError, Judged, foreign_merge, judge_staged};
-use agent_runtime::git::{CommitIdentity, Git};
+use agent_runtime::git::{CommitIdentity, Git, GitError, Revision, StagedAgainst};
 use agent_runtime::harness_prompts::{HarnessPrompts, HarnessPromptsError};
 use agent_runtime::process::error_chain;
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
+use agent_runtime::text_file::{TextFileError, read_text_file};
 use tokio::io::AsyncWriteExt;
 
 use super::gate::worktree_in;
@@ -197,6 +201,18 @@ enum Unjudged {
     /// Git or the checkout cannot be read.
     #[error(transparent)]
     Guard(#[from] GuardError),
+    /// The staged paths cannot be read.
+    #[error("cannot read staged paths for the worker-step guard")]
+    Staged(#[source] GitError),
+    /// The worker refusal text cannot be read.
+    #[error("cannot read worker-step guard text")]
+    WorkerText(#[from] TextFileError),
+    /// The worker refusal template cannot be rendered.
+    #[error("cannot render worker-step guard text")]
+    WorkerRender(#[from] PromptError),
+    /// The worker refusal file is missing.
+    #[error("worker-step guard text is missing")]
+    WorkerTextMissing,
     /// The text of the refusal cannot be made.
     #[error(transparent)]
     Refusal(#[from] RefusalTextError),
@@ -289,6 +305,9 @@ fn unnoted_merge_text(texts: &HarnessPrompts, error: &RefusalNoteError) -> Resul
 /// Why the refusal of a foreign merge could not be left in the run directory of the run that made it.
 #[derive(Debug, thiserror::Error)]
 enum RefusalNoteError {
+    /// A worker-file refusal could not be encoded for its log note.
+    #[error("cannot encode worker-step refusal")]
+    Json(#[source] serde_json::Error),
     /// The directory does not resolve to a run directory of this home's `task`: no such run, or no run of the task.
     #[error("{path:?} is no run directory of {task}")]
     NotRunDirectory {
@@ -405,6 +424,91 @@ async fn note_foreign_merge(
         .map_err(|source| RefusalNoteError::Append { path, source })
 }
 
+/// Maximum bytes read from a plan, assignment record or guard text.
+const WORKER_GUARD_BYTES: usize = 1 << 20;
+
+/// Reads the assignment record independently: missing or damaged records disable only this check.
+async fn worker_refusal(
+    home: &Home,
+    task: &TaskId,
+    directory: &Path,
+    git: &Git,
+) -> Result<Option<WorkerStepRefusal>, Unjudged> {
+    let path = home.task_dir(task).join("worker-steps.json");
+    let record = match read_text_file(&path, WORKER_GUARD_BYTES).await {
+        Ok(Some(file)) => match serde_json::from_str::<WorkerSteps>(&file.text) {
+            Ok(record) => record,
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "cannot judge worker files from the record");
+                return Ok(None);
+            }
+        },
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "cannot read the worker-step record");
+            return Ok(None);
+        }
+    };
+    let plan_path = directory.join(PLAN_FILE);
+    let Some(file) = read_text_file(&plan_path, WORKER_GUARD_BYTES).await? else {
+        return Ok(None);
+    };
+    let plan = parse_plan(&file.text)?;
+    let head = git.rev_parse(&Revision::Head).await.map_err(Unjudged::Staged)?;
+    let staged = git
+        .staged_changes(&StagedAgainst::Commit(head))
+        .await
+        .map_err(Unjudged::Staged)?;
+    let paths = staged.into_iter().map(|file| file.path).collect::<Vec<_>>();
+    Ok(judge_worker_steps(&plan, Some(&record), &paths))
+}
+
+/// Renders the catalog's worker-file refusal with the exact staged path.
+async fn worker_refusal_text(home: &Home, refusal: &WorkerStepRefusal) -> Result<String, Unjudged> {
+    let spec = GuardPrompt::WorkerStepOut.spec();
+    let file = read_text_file(&home.prompts_dir().join(spec.path()), WORKER_GUARD_BYTES)
+        .await?
+        .ok_or(Unjudged::WorkerTextMissing)?;
+    let values = Variables::new()
+        .with("step", refusal.step.to_string())
+        .and_then(|values| values.with("request", refusal.request.0.to_string()))
+        .and_then(|values| values.with("path", refusal.path.as_str()))
+        .map_err(RefusalTextError::Variable)?;
+    Ok(spec.render(&file.text, &values)?)
+}
+
+/// Appends a JSON refusal note for the run engine to log after the hook exits.
+async fn note_worker_refusal(
+    home: &Home,
+    task: &TaskId,
+    run_dir: Option<&Path>,
+    refusal: &WorkerStepRefusal,
+) -> Result<(), RefusalNoteError> {
+    let Some(run_dir) = run_dir else {
+        return Ok(());
+    };
+    let run = run_of(home, task, run_dir).await?;
+    let path = home.run_dir(task, &run).join("commit-refused-worker-step.jsonl");
+    let mut line = serde_json::to_vec(refusal).map_err(RefusalNoteError::Json)?;
+    line.push(b'\n');
+    let mut note = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .await
+        .map_err(|source| RefusalNoteError::Append {
+            path: path.clone(),
+            source,
+        })?;
+    note.write_all(&line).await.map_err(|source| RefusalNoteError::Append {
+        path: path.clone(),
+        source,
+    })?;
+    note.flush()
+        .await
+        .map_err(|source| RefusalNoteError::Append { path, source })
+}
+
 /// The text that tells why the commit may not be made, or nothing when it may.
 async fn judge(
     environment: &Environment,
@@ -450,6 +554,7 @@ async fn judge(
         CommitIdentity::new(READER_NAME.to_owned(), READER_EMAIL.to_owned(), None),
     );
     let step = step_refusal(directory, &message).await?;
+    let worker = worker_refusal(&home, &task, directory, &git).await?;
     let (frozen, foreign) = if let Some(rules) = repo.checks.as_ref() {
         match judge_staged(&git, rules, &repo.base_branch, subject, kind, environment.publication()).await? {
             Judged::NotAuthored(_) | Judged::Verdict(Verdict::Allowed) => (None, None),
@@ -463,7 +568,7 @@ async fn judge(
             foreign_merge(&git, &repo.base_branch, environment.publication()).await?,
         )
     };
-    if step.is_none() && frozen.is_none() && foreign.is_none() {
+    if step.is_none() && worker.is_none() && frozen.is_none() && foreign.is_none() {
         return Ok(None);
     }
     let texts = HarnessPrompts::load(&home.prompts_dir(), settings.config.language()).await?;
@@ -472,6 +577,13 @@ async fn judge(
         told.push(foreign_merge_text(&texts, merged, &repo.base_branch)?);
         if let Err(error) = note_foreign_merge(&home, &task, run_dir, merged, &repo.base_branch).await {
             // The refusal stands; only the run's log goes without it, so the agent is told in the same text.
+            told.push(unnoted_merge_text(&texts, &error)?);
+        }
+    }
+    if let Some(refusal) = worker {
+        told.push(worker_refusal_text(&home, &refusal).await?);
+        if let Err(error) = note_worker_refusal(&home, &task, run_dir, &refusal).await {
+            // Refusal still protects the file; tell the holder why its log note is missing.
             told.push(unnoted_merge_text(&texts, &error)?);
         }
     }

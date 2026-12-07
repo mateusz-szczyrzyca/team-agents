@@ -122,7 +122,7 @@ pub fn judge_commit(rules: &Checks, frozen: &[FrozenTest], commit: &PendingCommi
 }
 
 /// A staged file owned by a worker's outstanding plan step.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorkerStepRefusal {
     /// Step whose Files line names the staged path.
     pub step: ItemId,
