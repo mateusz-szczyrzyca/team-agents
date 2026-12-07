@@ -1,7 +1,8 @@
 //! The refusals of foreign merges a run's commit guard left as a note: the hook process that refuses a merge has no
 //! log subscriber of its own (the daemon installs the only one), so it writes one `<merged> <base>` line per refusal
 //! into the run's directory, and the daemon reads them back when the run's process is gone and logs them as
-//! `commit_refused_foreign_merge`.
+//! `commit_refused_foreign_merge`. Worker-file refusals follow the same boundary using JSON lines in
+//! `commit-refused-worker-step.jsonl`, recorded as `commit_refused_worker_step`.
 
 use std::str::FromStr;
 
