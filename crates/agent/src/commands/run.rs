@@ -15,7 +15,7 @@ use agent_core::protocol::{
     AgentList, AgentListError, Client, Command, Reply, RunRequest, SharedAgent, ShowRequest, Target,
 };
 use agent_core::state::{ItemPhase, MergeMode, Round, TaskListText, Team};
-use agent_core::task_list::{MAX_TASK_LIST_BYTES, SuspectLine, TaskListError, suspect_item_lines};
+use agent_core::task_list::{MAX_TASK_LIST_BYTES, SuspectLine, TaskListError, WorkerStepsError, suspect_item_lines};
 use agent_runtime::git::{CommitIdentity, Git, GitError};
 use agent_runtime::store::Home;
 use agent_runtime::text_file::{TextFileError, read_text_file};
@@ -120,6 +120,9 @@ pub(crate) enum RunError {
     /// The task is not a task list.
     #[error("the task is not a valid task list")]
     List(#[from] TaskListError),
+    /// A task-file worker block cannot be read.
+    #[error(transparent)]
+    WorkerSteps(#[from] WorkerStepsError),
     /// The task list has lines that look like items but are read as text.
     #[error(
         "the task list has lines that look like items but are not items:\n{rows}\nAn item is `[ ] N.M Title` at column 0 under a feature `N. Title`. Write it so, or indent the line to keep it as text.",
@@ -454,6 +457,9 @@ pub(crate) async fn prepare(directory: &Path, input: RunInput) -> Result<RunRequ
     let suspect = suspect_item_lines(task_list.text());
     if !suspect.is_empty() {
         return Err(RunError::SuspectItems(suspect));
+    }
+    for item in task_list.list().items() {
+        task_list.list().worker_steps(item.id)?;
     }
     let (checkout, repo) = repository(directory).await?;
     Ok(RunRequest {

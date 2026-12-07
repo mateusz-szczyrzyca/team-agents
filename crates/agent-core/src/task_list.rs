@@ -30,6 +30,9 @@ use crate::kinds::{Tier, UnknownKeyword};
 use crate::task_title::{MAX_SHORT_DESC_CHARS, derived_short_desc};
 
 pub mod requirements;
+mod worker_steps;
+
+pub use worker_steps::{WorkerStepSpec, WorkerStepsError, WorkerStepsProblem};
 
 /// Largest task list accepted, in bytes: a bound on untrusted input, far above any real list.
 pub const MAX_TASK_LIST_BYTES: usize = 1 << 20;
@@ -146,6 +149,8 @@ pub struct TaskList {
     tiers: HashMap<ItemId, Tier>,
     /// The texts of an item's `Share:` lines, in the order written; an item without shares has no entry.
     shares: HashMap<ItemId, Vec<String>>,
+    /// Physical item-body lines for worker blocks, retained without validating old lists.
+    worker_step_lines: HashMap<ItemId, Vec<(NonZeroUsize, String)>>,
 }
 
 /// An item part that a label starts: `Expected result:` or `Checks:`.
@@ -934,6 +939,8 @@ struct Parser<'a> {
     tiers: HashMap<ItemId, Tier>,
     /// The texts of the items' `Share:` lines, filled when an item closes; an item without shares has no entry.
     shares: HashMap<ItemId, Vec<String>>,
+    /// Physical item-body lines for worker blocks, copied when an item closes.
+    worker_step_lines: HashMap<ItemId, Vec<(NonZeroUsize, String)>>,
     /// The lines of the features' headings, by number, to refuse a repeated number.
     feature_lines: HashMap<NonZeroU16, NonZeroUsize>,
     /// The lines of the item lines, by number, to refuse a repeated number.
@@ -1163,6 +1170,9 @@ impl<'a> Parser<'a> {
             return Ok(());
         };
         let shares = share_texts(&body);
+        if let Some(lines) = worker_steps::source_lines(&body) {
+            self.worker_step_lines.insert(line.id, lines);
+        }
         let ItemText {
             description,
             expected_result,
@@ -1199,6 +1209,7 @@ impl<'a> Parser<'a> {
             features: self.features,
             tiers: self.tiers,
             shares: self.shares,
+            worker_step_lines: self.worker_step_lines,
         })
     }
 }
