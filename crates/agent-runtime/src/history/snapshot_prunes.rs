@@ -4,7 +4,7 @@
 use std::str::FromStr;
 
 use agent_core::ids::{RoundId, TaskId};
-use agent_core::snapshot_prune::{PruneReason, SnapshotPrune};
+use agent_core::snapshot_prune::{PruneReason, SnapshotCounts, SnapshotPrune};
 use rusqlite::{Transaction, params};
 
 use super::codec::{parse_time, time_text};
@@ -108,4 +108,33 @@ pub(super) fn read(snapshot: &Transaction<'_>, round: &RoundId) -> Result<Vec<Sn
         }
     }
     Ok(prunes)
+}
+
+/// The counts of the snapshots of `task` in every round. A history written before the prunes has no column that marks a
+/// pruned snapshot: all of them are kept (`marked` is false).
+///
+/// # Errors
+/// [`ReadError`] when a row or the database cannot be read, or a count does not fit.
+pub(super) fn counts_of_task(
+    snapshot: &Transaction<'_>,
+    task: &TaskId,
+    marked: bool,
+) -> Result<SnapshotCounts, ReadError> {
+    let table = "snapshots";
+    let query = |source| ReadError::Query { table, source };
+    let sql = if marked {
+        "SELECT count(*), coalesce(sum(pruned_at IS NOT NULL), 0) FROM snapshots WHERE task = ?1"
+    } else {
+        "SELECT count(*), 0 FROM snapshots WHERE task = ?1"
+    };
+    let (all, pruned): (i64, i64) = snapshot
+        .query_row(sql, params![task.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(query)?;
+    let here = Row_::of(table, task.to_string());
+    let all = here.value("count", u32::try_from(all))?;
+    let pruned = here.value("pruned", u32::try_from(pruned))?;
+    Ok(SnapshotCounts {
+        kept: all.saturating_sub(pruned),
+        pruned,
+    })
 }

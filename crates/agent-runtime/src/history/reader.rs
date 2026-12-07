@@ -837,9 +837,15 @@ impl Reader {
     /// [`ReadError`] if a row or database cannot be read.
     pub fn snapshot_counts_of_task(
         &self,
-        _task: &TaskId,
+        task: &TaskId,
     ) -> Result<agent_core::snapshot_prune::SnapshotCounts, ReadError> {
-        Ok(agent_core::snapshot_prune::SnapshotCounts::default())
+        let table = "snapshots";
+        let snapshot = self.snapshot(table)?;
+        let version = version_of(&snapshot).map_err(query(table))?;
+        if version < SNAPSHOTS_VERSION {
+            return Ok(agent_core::snapshot_prune::SnapshotCounts::default());
+        }
+        super::snapshot_prunes::counts_of_task(&snapshot, task, version >= SNAPSHOT_PRUNES_VERSION)
     }
 
     /// The plan versions of `task`, oldest first; empty for a database written before plans.
