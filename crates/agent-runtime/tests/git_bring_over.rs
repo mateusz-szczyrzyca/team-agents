@@ -867,7 +867,7 @@ mod git_bring_over {
         // A lock on the requester's branch lets the snapshot be taken and refuses the write of the merge.
         std::fs::write(repo.join(".git").join("refs").join("heads").join("main.lock"), b"").expect("the lock");
 
-        let failure: BringOverFailure = handle(&repo)
+        let failure: Box<BringOverFailure> = handle(&repo)
             .bring_over_since_with_snapshot(&base, &worker, &round(), &task())
             .await
             .expect_err("the branch is locked");
