@@ -860,10 +860,13 @@ resumed session is told once, a new one anew; the reminder is kept in memory, so
 
 A solo agent, a member and a coordinator keep the plan of their task in `.agent/plan.md` of
 their worktree: its stages and steps, each marked to do, in hand, done or given up ([`docs/plan.md`](docs/plan.md)).
-When an item has a `Worker steps:` block in its task list, the daemon seeds an absent plan before
+When an item has a `Worker steps:` block in its task list, the daemon seeds a plan before
 its first CLI run. Stage `1. Worker steps` contains the declared titles, files and checks, `By: worker`,
 and dependencies translated from `W1` to `1.1`. The holder adds its own stages after stage 1.
-An existing plan stays byte for byte; subsequent runs never recreate a missing plan for the same item.
+The task's first run preserves an existing plan. The first run for another item replaces the earlier
+item's plan atomically; each part of a split has its own scope. Fix passes and returns to an item and
+part already run keep the plan byte for byte, even after another item, and never recreate a missing
+plan. An item without a worker block leaves the plan untouched.
 Creation is logged as `plan_seeded` with the task, item and step count. A malformed block in a team
 already held by the daemon stays as text, logs `worker_steps_unread` once for that item's first run,
 and does not stop the team. `agent run` validates new lists before starting them.

@@ -8,11 +8,14 @@ the daemon does with the file is in [The daemon and the plan](#the-daemon-and-th
 The plan is not only for code. A team may write a document or make a set of images, and the three examples below show
 one of each.
 
-Before an item's first run, the daemon seeds an absent plan from its task list's `Worker steps:` block.
+Before an item's first run, the daemon seeds a plan from its task list's `Worker steps:` block.
 It writes the intent `Item <item>: <title>. Add your own stages after stage 1.`, followed by stage
 `1. Worker steps`. Each `W<n>` becomes pending step `1.<n>` with its title, `Files:`, `Check:` and
 `By: worker`; `After:` references become plan step numbers. The holder adds its own stages after stage 1.
-An existing plan is never replaced, and a later run of the same item never recreates a missing plan.
+On the task's first run, an existing plan is preserved. On the first run for another item, the daemon
+atomically replaces the earlier item's plan. Each part of a split counts as a separate item scope.
+A fix pass or return to an item and part already run keeps the plan byte for byte, and never recreates
+a missing plan. An item without a worker block leaves the plan untouched.
 A malformed block in an already running team is left as text and logged once as `worker_steps_unread`.
 
 ## Format

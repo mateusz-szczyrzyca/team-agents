@@ -2,11 +2,12 @@
 
 use std::path::PathBuf;
 
+use agent_core::decide::plan::another_item;
 use agent_core::ids::{InvalidItemId, RoundId, TaskId};
 use agent_core::log::LogEvent;
 use agent_core::plan::{PLAN_FILE, seed_plan};
 use agent_core::state::SeededStep;
-use agent_runtime::text_file::{ReplaceError, create_new_text_file};
+use agent_runtime::text_file::{ReplaceError, create_new_text_file, replace_text_file};
 
 use super::{Owner, OwnerError, start};
 
@@ -21,7 +22,7 @@ pub(crate) enum SeedPlanError {
         /// The filesystem failure.
         source: std::io::Error,
     },
-    /// The complete text could not be installed without replacing an existing plan.
+    /// The complete text could not be installed atomically.
     #[error(transparent)]
     Write(#[from] ReplaceError),
     /// A worker number could not be represented as a plan step ID.
@@ -30,7 +31,10 @@ pub(crate) enum SeedPlanError {
 }
 
 impl Owner {
-    /// Seeds an absent plan for a new item, returning the identities actually written.
+    /// Seeds a new item scope, replacing an earlier item plan and returning the identities written.
+    ///
+    /// # Errors
+    /// Returns [`OwnerError`] if the task disappeared or the numbered plan cannot be prepared or written.
     pub(super) async fn seed_worker_plan(
         &self,
         task: &TaskId,
@@ -41,7 +45,15 @@ impl Owner {
             .state
             .find_task(task)
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
-        if !found.member.runs().is_empty() && !found.team.starts_another_item(task, rounds) {
+        // An item and split part are visited only once, even when a fix returns after another item.
+        let before = found
+            .member
+            .runs()
+            .iter()
+            .flat_map(|run| found.team.scopes_of(run.rounds()))
+            .collect::<Vec<_>>();
+        let replace_previous = another_item(&before, &found.team.scopes_of(rounds));
+        if !found.member.runs().is_empty() && !replace_previous {
             return Ok(Vec::new());
         }
         let Some(item) = start::assigned_item(found.team, found.member.agent()) else {
@@ -83,10 +95,18 @@ impl Owner {
                 path: directory.to_owned(),
                 source,
             })?;
-        match create_new_text_file(&path, &seed_plan(item.id, &item.title, &specs), 0o644).await {
+        let text = seed_plan(item.id, &item.title, &specs);
+        let written = if replace_previous {
+            replace_text_file(&path, &text, 0o644).await
+        } else {
+            create_new_text_file(&path, &text, 0o644).await
+        };
+        match written {
             Ok(()) => {}
-            Err(ReplaceError::Write { source, .. }) if source.kind() == std::io::ErrorKind::AlreadyExists => {
-                // The holder's plan always wins, including one created while this run was prepared.
+            Err(ReplaceError::Write { source, .. })
+                if !replace_previous && source.kind() == std::io::ErrorKind::AlreadyExists =>
+            {
+                // The task's first run preserves a plan created by its holder, including during preparation.
                 return Ok(Vec::new());
             }
             Err(error) => return Err(SeedPlanError::Write(error).into()),
