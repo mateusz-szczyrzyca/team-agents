@@ -40,7 +40,7 @@ async fn a_request_waits_while_its_investigator_coordinates_another_team_and_is_
 
     // inv-r1 coordinates a third team and waits there.
     let (_, other_tasks) = rig
-        .run(&["inv-r1", "claude-b"], ONE, MergeMode::NoMerge, Some("inv-r1"))
+        .run(&["inv-r1", "claude-b"], "Explain the layout.\n", MergeMode::NoMerge, Some("inv-r1"))
         .await;
     rig.status_is(&other_tasks[0], TaskStatus::Waiting).await;
 
