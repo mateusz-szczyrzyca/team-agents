@@ -482,6 +482,12 @@ pub trait OutputParser: Send {
         Vec::new()
     }
 
+    /// The calls the stream has shown and not seen end, oldest first; read it when the stream is over to tell the calls
+    /// that never ended. Parsers of CLIs that record no end return none.
+    fn unfinished(&self) -> Vec<EmittedCall> {
+        Vec::new()
+    }
+
     /// What the stream has shown of the run's size and cost so far; read it before [`OutputParser::finish`] consumes
     /// the parser. Parsers that read no usage return the default, which tells nothing.
     fn usage(&self) -> RunUsage {

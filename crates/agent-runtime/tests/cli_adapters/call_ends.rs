@@ -256,3 +256,103 @@ fn antigravity_tells_no_end_for_a_step_that_is_still_active() -> TestResult {
     assert_eq!(shown.ends, Vec::new());
     Ok(())
 }
+
+const CODEX_MCP_START: &str = r#"{"type":"item.started","item":{"id":"item_3","type":"mcp_tool_call","server":"serena","tool":"find_symbol","arguments":{"name_path":"x"},"status":"in_progress"}}"#;
+const CODEX_FILE_OK: &str = r#"{"type":"item.completed","item":{"id":"item_4","type":"file_change","changes":[{"path":"/w/a.rs","kind":"update"},{"path":"/w/b.rs","kind":"add"}],"status":"completed"}}"#;
+const CODEX_FILE_FAILED: &str = r#"{"type":"item.completed","item":{"id":"item_4","type":"file_change","changes":[{"path":"/w/a.rs","kind":"update"}],"status":"failed"}}"#;
+const CODEX_WEB_SEARCH: &str =
+    r#"{"type":"item.completed","item":{"id":"item_5","type":"web_search","query":"rust lifetimes"}}"#;
+const AGY_TOOL_ACTIVE_5: &str = r#"{"event":"step_update","step_update":{"step_index":5,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"sleep 9"}}}}"#;
+const AGY_TOOL_DONE_5: &str = r#"{"event":"step_update","step_update":{"step_index":5,"state":"DONE","step_type":"tool","tool_name":"run_command","duration_seconds":9.0,"tool_info":{"parameters":{"CommandLine":"sleep 9"}}}}"#;
+
+/// The parser of `kind` after `lines`: the calls it has shown and not seen end.
+fn unfinished(kind: CliKind, lines: &[&str]) -> TestResult<Vec<EmittedCall>> {
+    let mut parser = adapter_for(kind).parser();
+    for line in lines {
+        parser.push_line(line)?;
+    }
+    Ok(parser.unfinished())
+}
+
+#[test]
+fn codex_shows_a_command_whose_start_it_never_showed_with_its_end() -> TestResult {
+    let shown = feed(CliKind::Codex, &[CODEX_END_9_UNKNOWN])?;
+
+    assert_eq!(shown.events, vec![ActivityEvent::Command("ls".to_owned())]);
+    assert_eq!(shown.ends, vec![ok(0, Some(0), None)]);
+    Ok(())
+}
+
+#[test]
+fn codex_ends_every_file_change_and_web_search_it_completes() -> TestResult {
+    let files = feed(CliKind::Codex, &[CODEX_FILE_OK])?;
+    let refused = feed(CliKind::Codex, &[CODEX_FILE_FAILED])?;
+    let search = feed(CliKind::Codex, &[CODEX_WEB_SEARCH])?;
+
+    assert_eq!(files.events.len(), 2);
+    assert_eq!(files.ends, vec![ok(0, None, None), ok(1, None, None)]);
+    assert_eq!(refused.ends, vec![failed(0, None, None, "failed")]);
+    assert_eq!(
+        search.events,
+        vec![ActivityEvent::ToolCall {
+            name: "web_search".to_owned(),
+            summary: "rust lifetimes".to_owned()
+        }]
+    );
+    assert_eq!(search.ends, vec![ok(0, None, None)]);
+    Ok(())
+}
+
+#[test]
+fn codex_shows_an_mcp_call_when_it_starts_and_ends_that_step_when_it_completes() -> TestResult {
+    let started = feed(CliKind::Codex, &[CODEX_MCP_START])?;
+    let ended = feed(CliKind::Codex, &[CODEX_MCP_START, CODEX_MCP_OK])?;
+
+    assert_eq!((started.events.len(), started.ends), (1, Vec::new()));
+    assert_eq!((ended.events.len(), ended.ends), (1, vec![ok(0, None, None)]));
+    Ok(())
+}
+
+#[test]
+fn claude_shows_a_result_whose_call_it_never_showed_with_its_end() -> TestResult {
+    let shown = feed(CliKind::Claude, &[CLAUDE_RESULT_UNKNOWN])?;
+
+    assert_eq!(
+        shown.events,
+        vec![ActivityEvent::ToolCall {
+            name: "tool".to_owned(),
+            summary: "call toolu_9, whose start the stream did not show".to_owned()
+        }]
+    );
+    assert_eq!(shown.ends, vec![ok(0, None, None)]);
+    Ok(())
+}
+
+#[test]
+fn antigravity_shows_an_active_tool_once_and_ends_that_step_when_it_is_done() -> TestResult {
+    let active = feed(CliKind::Gemini, &[AGY_TOOL_ACTIVE_5, AGY_TOOL_ACTIVE_5])?;
+    let done = feed(CliKind::Gemini, &[AGY_TOOL_ACTIVE_5, AGY_TOOL_DONE_5])?;
+
+    assert_eq!((active.events.len(), active.ends), (1, Vec::new()));
+    assert_eq!(
+        (done.events.len(), done.ends),
+        (1, vec![ok(0, None, Some(Duration::from_secs(9)))])
+    );
+    Ok(())
+}
+
+#[test]
+fn a_parser_tells_the_calls_still_open_when_the_stream_is_over() -> TestResult {
+    assert_eq!(
+        unfinished(CliKind::Codex, &[CODEX_START_1, CODEX_START_2])?,
+        vec![EmittedCall(0), EmittedCall(1)]
+    );
+    assert_eq!(
+        unfinished(CliKind::Codex, &[CODEX_START_1, CODEX_START_2, CODEX_END_1_OK])?,
+        vec![EmittedCall(1)]
+    );
+    assert_eq!(unfinished(CliKind::Claude, &[CLAUDE_USE_1])?, vec![EmittedCall(0)]);
+    assert_eq!(unfinished(CliKind::Gemini, &[AGY_TOOL_ACTIVE_5])?, vec![EmittedCall(0)]);
+    assert_eq!(unfinished(CliKind::Opencode, &[OPENCODE_OK])?, Vec::new());
+    Ok(())
+}
