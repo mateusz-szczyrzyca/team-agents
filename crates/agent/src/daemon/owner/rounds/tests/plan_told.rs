@@ -351,3 +351,33 @@ async fn a_text_that_was_told_is_told_again_after_a_plan_that_reads() {
     std::fs::write(signals.join("finish"), "").unwrap();
     rig.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn checkpoint_message_quotes_the_refused_path_and_its_rule() {
+    let mut rig = team_rig().await;
+    let signals = plan_script(&rig);
+    rig.start().await;
+    let (team, _) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+    step(&rig, &team, &signals, 1).await;
+    std::fs::write(signals.join("finish"), "").unwrap();
+    rig.stop().await.unwrap();
+
+    let messages = told(&rig);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    for detail in [
+        "line 6: invalid path in Check: exists",
+        r#"invalid repository path \"/tmp/x\""#,
+        "relative to the root",
+        r#"the line reads \"    Check: exists /tmp/x\""#,
+    ] {
+        assert!(messages[0].contains(detail), "missing {detail:?} in {}", messages[0]);
+    }
+    let logged = records(&rig, LogEvent::PlanUnreadableTold);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(
+        serde_json::Value::Object(logged[0].fields().clone().into_iter().collect()),
+        serde_json::json!({"error": "line 6: invalid path in Check: exists"})
+    );
+}

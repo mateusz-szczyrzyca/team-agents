@@ -1043,6 +1043,7 @@ fn the_issues_come_in_the_order_of_the_rules() {
             Issue::ReleaseFragmentMissing { .. }
             | Issue::ReleaseFragmentInvalid { .. }
             | Issue::ReleaseFragmentTags { .. }
+            | Issue::ReleaseFragmentWithoutCode { .. }
             | Issue::ReleaseFileTouched { .. } => "release",
         })
         .collect();

@@ -2162,7 +2162,7 @@ async fn read_plan(path: &Path) -> Found {
                     text: Some(file.text),
                 };
             }
-            Err(error) => PlanRead::unreadable(&error),
+            Err(error) => PlanRead::unreadable_in(&error, &file.text),
         },
         Err(TextFileError::TooLarge { limit }) => PlanRead::unreadable(&PlanError::TooLarge {
             len: limit.saturating_add(1),

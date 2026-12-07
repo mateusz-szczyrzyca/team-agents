@@ -110,6 +110,10 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
                 .with("missing", tag_list(missing))?
                 .with("extra", tag_list(extra))?,
         ),
+        Issue::ReleaseFragmentWithoutCode { fragment } => (
+            ChecksPrompt::IssueReleaseFragmentWithoutCode,
+            Variables::new().with("fragment", fragment.as_str())?,
+        ),
         Issue::ReleaseFileTouched { path } => (
             ChecksPrompt::IssueReleaseFileTouched,
             Variables::new().with("path", path.as_str())?,

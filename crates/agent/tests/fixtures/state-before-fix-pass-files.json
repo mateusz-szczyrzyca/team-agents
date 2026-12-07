@@ -1,0 +1,292 @@
+{
+  "schema_version": 14,
+  "teams": [
+    {
+      "activities": [
+        {
+          "asked_at": "2026-12-07T19:13:25Z",
+          "investigator": "inv-r1",
+          "outcome": {
+            "at": "2026-12-07T19:14:44Z",
+            "end": {
+              "kind": "reported"
+            },
+            "status": "finished"
+          },
+          "request": {
+            "kind": "first_review"
+          },
+          "rounds": [
+            "{{round}}"
+          ],
+          "task": "{{reviewer1}}"
+        },
+        {
+          "asked_at": "2026-12-07T19:13:25Z",
+          "investigator": "inv-r2",
+          "outcome": {
+            "at": "2026-12-07T19:15:26Z",
+            "end": {
+              "kind": "reported"
+            },
+            "status": "finished"
+          },
+          "request": {
+            "kind": "first_review"
+          },
+          "rounds": [
+            "{{round}}"
+          ],
+          "task": "{{reviewer2}}"
+        }
+      ],
+      "created_at": "2026-12-07T19:11:23Z",
+      "crew": {
+        "kind": "solo",
+        "member": {
+          "agent": {
+            "name": "claude-1",
+            "tier": "normal"
+          },
+          "plan": {
+            "granted": 0,
+            "sent_back": 0,
+            "stage": "open"
+          },
+          "questions": [],
+          "runs": [
+            {
+              "id": "run-20261207-191143-yynr",
+              "rounds": [
+                "{{round}}"
+              ],
+              "session": "{{lead_session}}",
+              "started_at": "2026-12-07T19:11:44Z",
+              "state": {
+                "at": "2026-12-07T19:13:11Z",
+                "end": {
+                  "kind": "reported",
+                  "outcome": "DONE"
+                },
+                "status": "ended"
+              }
+            },
+            {
+              "id": "run-20261207-191550-4ez2",
+              "rounds": [
+                "{{round}}"
+              ],
+              "session": "{{lead_session}}",
+              "started_at": "2026-12-07T19:15:51Z",
+              "state": {
+                "at": "2026-12-07T19:16:50Z",
+                "end": {
+                  "kind": "reported",
+                  "outcome": "DONE"
+                },
+                "status": "ended"
+              }
+            }
+          ],
+          "status": "queued",
+          "task": "{{lead}}"
+        }
+      },
+      "id": "{{team}}",
+      "items": [
+        {
+          "findings": {
+            "comment": 1,
+            "disputes": {
+              "accepted_heads": {},
+              "answered_pass": 0,
+              "bounces": 1,
+              "changed_findings": [],
+              "checked_run": "run-20261207-191550-4ez2",
+              "correction": "# CORRECT YOUR FIX RESPONSE\n\nLine 2 is wrong or missing. For FINDING 99, use one answer for each supplied blocking number.\nKeep one answer for every open blocking finding before STATUS. Keep the same fix pass and branch.\nReturn the complete corrected final message. If you cannot answer, ask the human; do not claim DONE.\n\nFINDING 99: unknown number: use an open finding number of this pull request\n\nRefused source line (empty when an answer is missing):\n```text\nFINDING 99: FIXED\n```\n\nOpen findings you must answer and the allowed forms:\nFINDING 1: FIXED or EXPLAINED — why\nFINDING 3: FIXED or EXPLAINED — why\n\n\nAfter FIXED or RESOLVED, optionally add ` — reason`, ` - reason`, or `: reason`.\n\n1. [MAJOR] TDD-2 src/lib.rs:7 — café regression missing → add it\n   CHECK: read src/lib.rs:7\n\n3. [MAJOR] TDD-2 src/lib.rs:7 — café regression missing → add it\n   CHECK: read src/lib.rs:7",
+              "explanations": {},
+              "raised": []
+            },
+            "entries": [
+              {
+                "finding": {
+                  "check": "read src/lib.rs:7",
+                  "place": "src/lib.rs:7",
+                  "rule": "TDD-2",
+                  "severity": "MAJOR",
+                  "text": "café regression missing → add it"
+                },
+                "number": 1,
+                "pass": 1,
+                "reporter": "inv-r1",
+                "status": "open"
+              },
+              {
+                "finding": {
+                  "check": "read src/lib.rs:8",
+                  "place": "src/lib.rs:8",
+                  "rule": "DOC-1",
+                  "severity": "MINOR",
+                  "text": "wording → clarify it"
+                },
+                "number": 2,
+                "pass": 1,
+                "reporter": "inv-r1",
+                "status": "open"
+              },
+              {
+                "finding": {
+                  "check": "read src/lib.rs:7",
+                  "place": "src/lib.rs:7",
+                  "rule": "TDD-2",
+                  "severity": "MAJOR",
+                  "text": "café regression missing → add it"
+                },
+                "number": 3,
+                "pass": 1,
+                "reporter": "inv-r2",
+                "status": "open"
+              },
+              {
+                "finding": {
+                  "check": "read src/lib.rs:8",
+                  "place": "src/lib.rs:8",
+                  "rule": "DOC-1",
+                  "severity": "MINOR",
+                  "text": "wording → clarify it"
+                },
+                "number": 4,
+                "pass": 1,
+                "reporter": "inv-r2",
+                "status": "open"
+              }
+            ],
+            "pending": {},
+            "review_count": 2,
+            "verification": {
+              "extra_fix_passes": 0,
+              "lead_message": "Finished the item.\nFINDING 99: FIXED\nSTATUS: DONE",
+              "reviewed_head": "{{reviewed_head}}"
+            }
+          },
+          "fix_passes": [
+            {
+              "requested_by": [
+                {
+                  "outcome": {
+                    "at": "2026-12-07T19:14:44Z",
+                    "status": "submitted",
+                    "verdict": "REQUEST_CHANGES"
+                  },
+                  "requested_at": "2026-12-07T19:13:25Z",
+                  "reviewer": "inv-r1",
+                  "task": "{{reviewer1}}"
+                },
+                {
+                  "outcome": {
+                    "at": "2026-12-07T19:15:26Z",
+                    "status": "submitted",
+                    "verdict": "REQUEST_CHANGES"
+                  },
+                  "requested_at": "2026-12-07T19:13:25Z",
+                  "reviewer": "inv-r2",
+                  "task": "{{reviewer2}}"
+                }
+              ]
+            }
+          ],
+          "id": "1.1",
+          "phase": {
+            "assignee": "claude-1",
+            "branch": "agents/claude-1/{{lead}}-1.1",
+            "phase": "fixing",
+            "pr": {
+              "branch": "agents/claude-1/{{lead}}-1.1",
+              "number": 1,
+              "opened_at": "2026-12-07T19:13:21Z"
+            }
+          }
+        }
+      ],
+      "merge": "autopilot",
+      "repo": "example",
+      "reviewers": [
+        {
+          "agent": {
+            "name": "inv-r1",
+            "tier": "investigator"
+          },
+          "plan": {
+            "granted": 0,
+            "sent_back": 0,
+            "stage": "open"
+          },
+          "questions": [],
+          "runs": [
+            {
+              "id": "run-20261207-191341-dogt",
+              "rounds": [
+                "{{round}}"
+              ],
+              "session": "{{reviewer1_session}}",
+              "started_at": "2026-12-07T19:13:42Z",
+              "state": {
+                "at": "2026-12-07T19:14:39Z",
+                "end": {
+                  "kind": "reported",
+                  "outcome": "DONE"
+                },
+                "status": "ended"
+              }
+            }
+          ],
+          "status": "waiting",
+          "task": "{{reviewer1}}"
+        },
+        {
+          "agent": {
+            "name": "inv-r2",
+            "tier": "investigator"
+          },
+          "plan": {
+            "granted": 0,
+            "sent_back": 0,
+            "stage": "open"
+          },
+          "questions": [],
+          "runs": [
+            {
+              "id": "run-20261207-191349-8nxw",
+              "rounds": [
+                "{{round}}"
+              ],
+              "session": "{{reviewer2_session}}",
+              "started_at": "2026-12-07T19:13:50Z",
+              "state": {
+                "at": "2026-12-07T19:15:21Z",
+                "end": {
+                  "kind": "reported",
+                  "outcome": "DONE"
+                },
+                "status": "ended"
+              }
+            }
+          ],
+          "status": "waiting",
+          "task": "{{reviewer2}}"
+        }
+      ],
+      "rounds": [
+        {
+          "id": "{{round}}",
+          "item": "1.1",
+          "opened_at": "2026-12-07T19:11:23Z",
+          "state": {
+            "status": "open"
+          }
+        }
+      ],
+      "task_list": "Build the thing.\n\n1. First\n[ ] 1.1 The first item\n    Do the first thing in the repository.\n    Expected result:\n    - the first thing works\n    Checks:\n    - run the first thing\n"
+    }
+  ]
+}

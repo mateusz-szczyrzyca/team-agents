@@ -223,7 +223,12 @@ impl Owner {
         let to = self.recipient_of(task)?;
         let from = "agentbus".parse()?;
         let mut sent = Sent::Delivered;
-        if let Err(error) = self.parts.bus.send(&from, &to, &Outgoing::Chat { text }).await {
+        if let Err(error) = self
+            .parts
+            .bus
+            .send(&from, &to, &Outgoing::Chat { text: text.clone() })
+            .await
+        {
             tracing::warn!(event = LogEvent::BusDown.as_str(), %task, error = %agent_runtime::process::error_chain(&error),
                 "cannot tell the author of a refused split why");
             sent = Sent::Failed;
@@ -235,7 +240,14 @@ impl Owner {
             Ending::Other
         };
         Ok(match wake_after(sent, ending) {
-            Wake::Queue => Some(Settled::Status(TaskStatus::Queued)),
+            // The bus could not tell it why: the run it is queued for is told instead.
+            Wake::Queue => {
+                self.reasons.insert(
+                    task.clone(),
+                    crate::daemon::team::Why::Asleep(text.trim_end().to_owned()),
+                );
+                Some(Settled::Status(TaskStatus::Queued))
+            }
             Wake::KeepStatus => None,
         })
     }

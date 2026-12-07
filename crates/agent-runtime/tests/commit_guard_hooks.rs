@@ -376,4 +376,63 @@ mod commit_guard_hooks {
         }
         assert_eq!(commits(&world.repo), 4);
     }
+
+    #[tokio::test]
+    async fn initializing_and_cloning_under_a_run_are_quiet() {
+        let world = repository();
+        let calls = world.root.join("calls");
+        let agent = stand_in(&world.root, &calls, refusal());
+        let hooks = install_hooks(&handle(&world.repo), &world.root.join("hooks"), &agent)
+            .await
+            .unwrap();
+        assert!(
+            git_in(&world.repo, None, &["commit", "-q", "--allow-empty", "-m", "Seed"])
+                .status
+                .success()
+        );
+
+        let initialized = git_in(&world.root, Some(&hooks), &["init", "-q", "-b", "main", "initialized"]);
+        assert_eq!(initialized.status.code(), Some(0));
+        assert_eq!(String::from_utf8(initialized.stderr).unwrap(), "");
+        let cloned = git_in(
+            &world.root,
+            Some(&hooks),
+            &["clone", "-q", world.repo.to_str().unwrap(), "cloned"],
+        );
+        assert_eq!(cloned.status.code(), Some(0));
+        assert_eq!(String::from_utf8(cloned.stderr).unwrap(), "");
+        assert!(!calls.exists(), "neither operation asks the commit guard");
+    }
+
+    #[tokio::test]
+    async fn a_hook_discovers_the_repository_with_one_git_call() {
+        let world = repository();
+        let agent = stand_in(&world.root, &world.root.join("guard-calls"), 0);
+        let hooks = install_hooks(&handle(&world.repo), &world.root.join("hooks"), &agent)
+            .await
+            .unwrap();
+        let bin = world.root.join("bin");
+        let calls = world.root.join("git-calls");
+        executable(
+            &bin.join("git"),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOOK_TEST_CALLS\"\nPATH=\"$HOOK_TEST_PATH\" exec git \"$@\"\n",
+        );
+        let path = std::env::var_os("PATH").unwrap();
+        let mut paths = vec![bin];
+        paths.extend(std::env::split_paths(&path));
+        let wrapped_path = std::env::join_paths(paths).unwrap();
+        for name in ["reference-transaction", "commit-msg"] {
+            std::fs::write(&calls, "").unwrap();
+            let output = Command::new(hooks.join(name))
+                .arg(world.root.join("message"))
+                .current_dir(&world.repo)
+                .env("PATH", &wrapped_path)
+                .env("HOOK_TEST_PATH", &path)
+                .env("HOOK_TEST_CALLS", &calls)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(0), "{name}");
+            assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1, "{name}");
+        }
+    }
 }

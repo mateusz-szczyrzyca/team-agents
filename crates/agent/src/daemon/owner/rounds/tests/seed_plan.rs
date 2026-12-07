@@ -479,3 +479,96 @@ async fn seeded_first_and_second_item_prompts_extend_the_worker_stage() {
         assert!(prompt.contains(&notice), "{prompt}");
     }
 }
+
+/// The worker-step records the owner keeps per task, keyed by step numbers that every item's plan reuses.
+const WORKER_RECORDS: [&str; 4] = [
+    "worker-steps.json",
+    "worker-step-claims.json",
+    "worker-step-notices.json",
+    "worker-step-returns.json",
+];
+
+/// Leaves records of the previous plan's step 1.1 as a task of the live installation had them (#679).
+fn write_worker_records(rig: &Rig, task: &agent_core::ids::TaskId) {
+    let directory = rig.home.task_dir(task);
+    std::fs::write(
+        directory.join("worker-steps.json"),
+        r#"{"steps":{"1.1":{"state":"handed_back","at":"2026-12-07T05:18:55Z","why":"no_worker"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(directory.join("worker-step-claims.json"), "[]").unwrap();
+    std::fs::write(directory.join("worker-step-notices.json"), "{}").unwrap();
+    std::fs::write(
+        directory.join("worker-step-returns.json"),
+        r#"{"notices":{"1.1":{"at":"2026-12-07T05:18:55Z","delivery":"sent","reason":"no worker was free for 30 minutes (last answer: unrated_result)","why":"no_worker"}}}"#,
+    )
+    .unwrap();
+}
+
+/// Names the worker-step records still present in the task's directory.
+fn worker_records_left(rig: &Rig, task: &agent_core::ids::TaskId) -> Vec<&'static str> {
+    let directory = rig.home.task_dir(task);
+    WORKER_RECORDS
+        .into_iter()
+        .filter(|name| directory.join(name).exists())
+        .collect()
+}
+
+/// Reads the refusal record that pins a plan text.
+fn worker_refusals(rig: &Rig, task: &agent_core::ids::TaskId) -> agent_core::decide::worker_steps::RefusedSteps {
+    let text = std::fs::read_to_string(rig.home.task_dir(task).join("worker-step-refusals.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+#[tokio::test]
+async fn next_item_starts_without_the_previous_items_worker_step_records() {
+    let mut rig = rig().await;
+    let list = format!("{LIST}[ ] 1.2 Second item\n    No worker block.\n");
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], &list, MergeMode::NoMerge, None).await;
+    let task = &tasks[0];
+    rig.status_is(task, TaskStatus::Failed).await;
+    rig.stop().await.unwrap();
+    write_worker_records(&rig, task);
+    select_seed_item(&rig, task, "1.2").await.unwrap();
+    // Item 1.2 has no worker block, so the holder still sees the previous item's plan when its run starts.
+    assert_eq!(observe_seed_resume(&mut rig, task, 2).await.unwrap(), SEEDED);
+    assert_eq!(worker_records_left(&rig, task), Vec::<&str>::new());
+    let refused = worker_refusals(&rig, task);
+    assert_eq!(refused.plan, SEEDED);
+    assert_eq!(
+        refused.steps.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        vec!["1.1", "1.2"]
+    );
+}
+
+#[tokio::test]
+async fn returning_to_an_earlier_item_forgets_the_later_items_worker_step_records() {
+    let mut rig = rig().await;
+    let list = format!("{LIST}[ ] 1.2 Second item\n    No worker block.\n");
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], &list, MergeMode::NoMerge, None).await;
+    let task = &tasks[0];
+    rig.status_is(task, TaskStatus::Failed).await;
+    rig.stop().await.unwrap();
+    select_seed_item(&rig, task, "1.2").await.unwrap();
+    observe_seed_resume(&mut rig, task, 2).await.unwrap();
+    write_worker_records(&rig, task);
+    select_seed_item(&rig, task, "1.1").await.unwrap();
+    observe_seed_resume(&mut rig, task, 3).await.unwrap();
+    assert_eq!(worker_records_left(&rig, task), Vec::<&str>::new());
+}
+
+#[tokio::test]
+async fn another_run_of_the_same_item_keeps_its_worker_step_records() {
+    let mut rig = rig().await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], LIST, MergeMode::NoMerge, None).await;
+    let task = &tasks[0];
+    rig.status_is(task, TaskStatus::Failed).await;
+    rig.stop().await.unwrap();
+    write_worker_records(&rig, task);
+    observe_seed_resume(&mut rig, task, 2).await.unwrap();
+    assert_eq!(worker_records_left(&rig, task), WORKER_RECORDS.to_vec());
+    assert!(!rig.home.task_dir(task).join("worker-step-refusals.json").exists());
+}

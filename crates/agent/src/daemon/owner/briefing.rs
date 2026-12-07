@@ -1303,6 +1303,8 @@ pub(super) enum PlanFileError {
     Parse {
         /// A digest of the text of the file, to tell this text from another one that does not read either.
         digest: PlanTextDigest,
+        /// The parser's cause chain and quoted line for the checkpoint message.
+        diagnostic: String,
         /// Where the parser stopped and why.
         #[source]
         source: agent_core::plan::PlanError,
@@ -1320,6 +1322,7 @@ pub(super) async fn try_read_plan(worktree: &AbsolutePath) -> Result<Option<Plan
     read.map(|file| {
         parse_plan(&file.text).map_err(|source| PlanFileError::Parse {
             digest: PlanTextDigest::of(&file.text),
+            diagnostic: source.diagnostic(&file.text),
             source,
         })
     })

@@ -347,7 +347,7 @@ agent run <agent> "task"              a solo task on the repository the current 
 agent run <agents...> -f tasks.md     a team: one agent is a task of its own, more are a team
           [--coordinator NAME] [--short-desc TEXT] [--no-merge] [--allow-unpushed-base]
 agent status [--running] [--task]     the teams, their rounds, their tasks and a count of their tasks;
-                                      --running: teams with open rounds or running tasks, with the workers that served them;
+                                      --running: teams with open rounds or tasks running or waiting for human answers, with their workers;
                                       --task: every task with its plan, the parts of a split and the shares of each item
 agent status <team|task|round>        one team, task or round; a task ends with the context of its last run
 agent status --accounts               the paused accounts and the rate-limit readings
@@ -892,7 +892,10 @@ its branch by a commit "Keep the plan out of the delivery". See [configuration](
 
 An agent whose plan does not read (a member, a coordinator or a solo task) is not left to learn it when it says DONE: the checkpoint that finds the
 file unreadable (for instance a `Check: exists /abs/path`, which must be a path from the repository's root) puts the
-parser's message, with its line, on the bus for that agent, once for each text of the plan. The same text is not told
+parser's message, with its line, on the bus for that agent, once for each text of the plan. Both this message and an
+end-of-run correction prompt explain the parser's rule and quote the offending line when it names one. For example, `Files: docs/`
+names `"docs/"` and explains that the path must name a file, not a directory. Validation rules are unchanged; these
+diagnostics add no prohibition of globs. The `agent gate` refusal keeps its existing text. The same text is not told
 again; a text that changes and still does not read is told again; a text that reads clears the record, so a later fault is
 told anew. The record is kept in the daemon's memory only, so the first unreadable checkpoint after a restart tells once
 more. Each message is logged as `plan_unreadable_told` (fields `task`, `error`). A solo task is told the same way, in a
@@ -1121,7 +1124,8 @@ Decisions appear in history as `split_decision` and, at debug log level, as `dec
 has no open working round yet (it is pending, or between rounds: a split takes over the round that works on the item) —
 is answered, not dropped: it is recorded in the log and in the history as a correction with its reason, the coordinator is
 sent a text of the catalog on the bus that says what was refused, why and what to do instead (deliver the part of its round;
-what does not fit is described for a task of its own), and it is woken for it, with no question to you. A saved proposal
+what does not fit is described for a task of its own), and it is woken for it, with no question to you. If the bus cannot deliver the explanation to a
+sleeping coordinator, the daemon logs `bus_down` and includes the explanation in its next run's prompt instead. A saved proposal
 that can no longer be activated when the daemon decides it (also one saved by an earlier version, decided again at a
 start) is dropped and logged (`request_refused`); the daemon goes on, and the coordinator runs again. The status the run ended with is acted on as before, and a coordinator that repeats the
 line is told as many times as a proposal is corrected (`[split] corrections`, and at least once); after that only its own status counts. The count survives a restart of the daemon. Every refusal is in the log (`request_refused`) and the history. A solo task cannot split: its `SPLIT: <item>` has no bus team to be answered on, so the daemon logs `split_refused_solo` (fields `task`, `item`) and notifies you once for each task and item, also across a restart of the daemon (the history holds the record, which the daemon reads back); the run's end is handled as before, and the proposal file stays in its worktree. To split the item, run the list as a team. Only `SPLIT:` and an
@@ -1312,7 +1316,7 @@ How the human answers the agents and steers a task or a team, through the daemon
 | `agent say <task\|team> words…` | a message to the agent or the team, which reads it at its next look at the bus; a word to a task reaches the agent's session in that task's team only. A waiting task is woken for it, a solo task too |
 | `agent status` | the short view: every team with its rounds, a line for each of its tasks with what it does, and a count of all its tasks, by what they do (`tasks: 1 running, 1 waiting, 1 with questions; questions number 1 wait for answers (claude-1, task-…)`). The tasks listed are the team's coordinator, members, workers and reviewers (a solo task too), whatever their status; a reviewer whose review is over is listed with when it finished. The plans of the tasks and the parts of a split are not listed; a question that waits for the human is named with its number. When workers are configured, a `pool:` section shows each worker, whom it serves (team or task, step) or that it is free |
 | `agent status --task` | as `agent status`, with the lines of all the tasks, their plans, the parts of a split and the shares of each item, as `agent status` printed them before 0.58.0. Refused with a team, a task or a round, which already show their tasks, and with `--investigators`. Under the parts, one line per share of the team, in the order the shares were opened: `    share 1.1#2  given to claude-haiku 14:10 (reminded)`. The states are `waiting since 14:00`, `given to <member> 14:10`, with `(reminded)` once the member has had its reminder, `answered by <member> 14:40`, `returned 15:10 (not answered)` (or `(no free member)`, `(member gone)`) when the share went back to the holder, and `dropped 15:00` when its item left the phases in which a share is given out. The share IDs are described under [Shares of an item](#shares-of-an-item). The shares come in protocol 11 status replies: a client that negotiated protocol 10 or less gets the status without them, and a daemon older than this version gives none, so the lines are then absent |
-| `agent status --running` | teams with an open round or a running task, with open rounds only; a team without one says `no open round` and lists its running tasks. A running task outside every open round ends with `, outside an open round`. The short view as `agent status`; the parts of an item whose every part merged are left out, its work being over. Under each team, before its count of tasks, a line for every request of its tasks that a worker took, in the columns of the tasks' lines: `  task-20261125-075745-w8vj  worker       glm-1  step 6.1  accepted, 2026-11-25 08:57–08:59` — the worker's task (`agent log --task` takes it; its runs are in `tasks/<task>/runs/`; `no task yet` before the request was given one), the role `worker`, the worker and the step in the column of the agents (a worker with its step wider than every agent widens that column for the whole list), what became of the result (`accepted`, `accepted after correction`, `rejected`, `not rated yet`, `working`, `queued`, `failed`, `unclear, asked back`), then when the worker's runs started and ended (`since …` while it works, `not started` before). Its `pool:` section names only the busy workers of teams not listed; a free worker is not shown. `agent status`, `swap`, `renew`, `stop`, `pause`, `say` and `resume` given a worker's task while its request is served refuse with "<task> is a worker's task (request H1 of <member>): see `agent status --running`" (exit code as for a task that does not exist) |
+| `agent status --running` | teams with an open round or a task running or waiting for human answers, with open rounds only; a team without one says `no open round` and lists those tasks. A running task outside every open round ends with `, outside an open round`. The short view as `agent status`; the parts of an item whose every part merged are left out, its work being over. Under each team, before its count of tasks, a line for every request of its tasks that a worker took, in the columns of the tasks' lines: `  task-20261125-075745-w8vj  worker       glm-1  step 6.1  accepted, 2026-11-25 08:57–08:59` — the worker's task (`agent log --task` takes it; its runs are in `tasks/<task>/runs/`; `no task yet` before the request was given one), the role `worker`, the worker and the step in the column of the agents (a worker with its step wider than every agent widens that column for the whole list), what became of the result (`accepted`, `accepted after correction`, `rejected`, `not rated yet`, `working`, `queued`, `failed`, `unclear, asked back`), then when the worker's runs started and ended (`since …` while it works, `not started` before). Its `pool:` section names only the busy workers of teams not listed; a free worker is not shown. `agent status`, `swap`, `renew`, `stop`, `pause`, `say` and `resume` given a worker's task while its request is served refuse with "<task> is a worker's task (request H1 of <member>): see `agent status --running`" (exit code as for a task that does not exist) |
 | `agent status --running --task` | as `agent status --running`, with all the tasks, their plans and the parts |
 | `agent status <team>`, `<task>`, `<round>` | the team or task with its tasks, or the round as before |
 | `agent status --investigators` | what each configured investigator is doing: its last two activities in the teams that are not closed (no versions line) |
@@ -1553,8 +1557,8 @@ team-20261111-153000-t5m8  team-agents  autopilot  1 pending, 1 in progress, 0 i
   tasks: 2 running, 1 waiting, 1 with questions, 2 done; questions number 2 wait for answers (claude-1, task-20261111-153002-k3x9)
 ```
 
-`agent status --running` keeps a team with an open round or any running task. A team without an open round shows
-`no open round`, only its running tasks, then its task count:
+`agent status --running` keeps a team with an open round or any task running or waiting for human answers. A team
+without an open round shows `no open round`, its running tasks and tasks with questions, then its task count:
 
 ```text
 team-20261125-011514-bb2p  team-agents  autopilot  0 pending, 1 in progress, 0 in review, 0 approved, 0 done  "Repair the parser"
@@ -1816,7 +1820,9 @@ shows a complete release table. An existing team keeps the publication mode it w
   Use the tags of the crates changed by your PR; a line about several crates lists each tag in the configured order.
 - **Checks in the PR round.** Before review, the harness checks that the fragment is present and valid whenever
   versioned crates change, that the tags used in the fragment match the crates changed by the PR, and that the PR does
-  not modify the version lines of `Cargo.toml` / `Cargo.lock` or the configured `whatsnew` file. When the branch still
+  not modify the version lines of `Cargo.toml` / `Cargo.lock` or the configured `whatsnew` file. A branch that changes
+  the code of no versioned crate (only documents, prompts or tools) has no release: if it carries a fragment, the round
+  is sent back with "remove the fragment", and the merge then makes no release commit. When the branch still
   carries the harness's own release commit (after a failed merge gate), these checks leave that commit out and judge
   only the changes before it in full; the commits after it may not touch the reserved release files.
 - **Release at merge time.** Right before the merge gate, the harness raises the versions of the changed crates by
@@ -2257,7 +2263,12 @@ another item's commits is still not published. An amend is judged against the pa
 worktree of a repository with `commit_guard = false`, a commit other than such a merge in a repository with no
 `[repos.NAME.checks]` table, a directory that is no task's
 worktree and a home that cannot be read are not judged (the last one says so). Only the guard's refusal, which has a status of its own
-(86), stops a commit; any other status of `agent` lets it through. An amend is recognised from the command line of `git`
+(86), stops a commit; any other status of `agent` lets it through. The guard has five seconds to answer; on timeout the
+hook allows the commit and writes `team-agents: commit guard timed out; allowing commit` to stderr. A guard that ignores
+termination is killed after one further second. The call record keeps the timeout status (`guard 124`, or `guard 137`
+after forced termination), and the checks before review still judge the commit. Each hook discovers the repository and
+its original hook in one git call. When the repository cannot yet be identified, as during `git init` or `git clone`,
+the hook quietly allows the transaction. An amend is recognised from the command line of `git`
 (`--amend` and its abbreviations, a value of `-m` is not an option); an alias that hides `--amend` in its definition is
 judged as a new commit. `git commit --no-verify`, `git -c core.hooksPath= commit` and a commit in a cleaned environment skip
 the hook. **The second look at the end of a run.** When a run's process is gone, every commit it made (the commits after the one
@@ -2352,7 +2363,10 @@ changes and what you must do (**Action:**); [`docs/state.md`](docs/state.md) and
 have the formats.
 
 Team tasks can queue investigation requests. When an investigator is free, the daemon selects the least recently
-used eligible investigator and creates a new task in the requester's team, detached at the requester's branch tip.
+used eligible investigator and creates a new task in the requester's team, detached at the tip of the branch the
+requester's worktree has out (its item branch in the per-item mode; the branch the requester registered on the bus when
+its worktree has a detached HEAD). When no commit can be resolved, only that investigation fails, the requester is told
+why, and the daemon goes on.
 An investigator that holds unfinished work in another team is not given an investigation.
 Its prompt asks for instructions and exact commands, forbids pushing, opening pull requests or messaging others,
 and ends with `STATUS: DONE` or `STATUS: FAILED`. The daemon saves a completed answer in the request's file,
@@ -2698,6 +2712,11 @@ notice recovers the original decision if saving was interrupted. These files are
 replaced atomically. Missing files mean empty records, so
 existing tasks need no migration. Recovery looks up accepted requests by plan step and delivers pending holder
 notices before submitting another one, including after a restart between submission and saving the record.
+These records belong to one item's plan: when a run starts on another item than the task's last run with a round
+(the next item, or a return to an earlier one), the harness removes them, because every item's plan numbers its steps
+anew. If the plan left in the worktree is the old item's, its text and steps are kept in `worker-step-refusals.json`,
+so its steps are not given to a worker again until the holder rewrites the plan or the new item's steps replace it.
+A fix pass, a resume or another split part of the same item keeps the records.
 Return notices are marked sent after the bus accepts them. An interruption between bus acceptance and
 saving the notice status can repeat the notice; the step remains returned and is never assigned again.
 

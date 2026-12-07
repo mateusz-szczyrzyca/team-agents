@@ -260,6 +260,11 @@ pub enum Issue {
         /// Tags present without corresponding code changes.
         extra: Vec<String>,
     },
+    /// A release fragment on a branch that changes the code of no versioned crate: no merge can release it.
+    ReleaseFragmentWithoutCode {
+        /// The fragment to remove.
+        fragment: RepoPath,
+    },
     /// The round edited a release file owned by the harness.
     ReleaseFileTouched {
         /// The release history or file containing a workspace package version.
@@ -374,6 +379,8 @@ pub enum IssueKind {
     ReleaseFragmentInvalid,
     /// The fragment names the wrong changed crates.
     ReleaseFragmentTags,
+    /// A fragment where no crate's code changed.
+    ReleaseFragmentWithoutCode,
     /// A harness-owned release file was changed.
     ReleaseFileTouched,
 }
@@ -397,6 +404,7 @@ impl Issue {
             | Self::ReleaseFragmentMissing { .. }
             | Self::ReleaseFragmentInvalid { .. }
             | Self::ReleaseFragmentTags { .. }
+            | Self::ReleaseFragmentWithoutCode { .. }
             | Self::ReleaseFileTouched { .. } => return None,
         };
         allowances.iter().find(|allowance| allowance.matches(path))
@@ -417,6 +425,7 @@ impl Issue {
             Self::ReleaseFragmentMissing { .. } => IssueKind::ReleaseFragmentMissing,
             Self::ReleaseFragmentInvalid { .. } => IssueKind::ReleaseFragmentInvalid,
             Self::ReleaseFragmentTags { .. } => IssueKind::ReleaseFragmentTags,
+            Self::ReleaseFragmentWithoutCode { .. } => IssueKind::ReleaseFragmentWithoutCode,
             Self::ReleaseFileTouched { .. } => IssueKind::ReleaseFileTouched,
         }
     }
@@ -435,6 +444,7 @@ impl Issue {
             | Self::ReleaseFragmentMissing { .. }
             | Self::ReleaseFragmentInvalid { .. }
             | Self::ReleaseFragmentTags { .. }
+            | Self::ReleaseFragmentWithoutCode { .. }
             | Self::ReleaseFileTouched { .. } => Judge::Team,
         }
     }
@@ -451,7 +461,8 @@ impl Issue {
             Self::VersionNotRaised { dir, .. } | Self::VersionRaisedWithoutChange { dir } => Subject::Path(dir.clone()),
             Self::ReleaseFragmentMissing { fragment, .. }
             | Self::ReleaseFragmentInvalid { fragment, .. }
-            | Self::ReleaseFragmentTags { fragment, .. } => Subject::Path(fragment.clone()),
+            | Self::ReleaseFragmentTags { fragment, .. }
+            | Self::ReleaseFragmentWithoutCode { fragment } => Subject::Path(fragment.clone()),
             Self::NoTests => Subject::NoTests,
             Self::CodeBeforeRed { .. } => Subject::CodeBeforeRed,
         }

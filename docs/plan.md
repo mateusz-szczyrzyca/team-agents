@@ -183,7 +183,10 @@ its title says, and a title it takes on is reported on its own. `Plan::compare` 
 **Read and kept.** At the end of every run of a task — whatever its role and however the run ended — the daemon reads
 `.agent/plan.md` of the task's worktree and keeps what it found in the history ([`history.md`](history.md)): a version
 of the plan, as written, when it differs from the task's last one; a missing file; a file that does not parse, with the
-error. An unchanged plan makes no new record.
+error. An unchanged plan makes no new record. Correction prompts and checkpoint messages explain the existing rule
+and, for a fault on one line, include its number and quote that line. A trailing slash, such as `Files: docs/`, names the
+path and explains that it must name a file, not a directory. The gate refusal text and the accepted path syntax,
+including globs, are unchanged.
 
 **The plan belongs to the item.** A task that works through several items one after the other keeps one
 `.agent/plan.md`, but the plan is judged within one item. The first run of a task for another item — the next item of a

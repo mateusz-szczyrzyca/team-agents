@@ -91,13 +91,20 @@ enum TellError {
 impl Owner {
     /// Tells the agent of `task` on the bus that its plan does not read, unless it was told about this very text
     /// (`digest`). A solo task is told as a member is, bound to the task. `error` is the parser's message with its
-    /// line. A message that cannot be sent is logged as `checkpoint_failed` and tried again at the next checkpoint, as
+    /// line for the stable log field; `diagnostic` also explains the cause and quotes the line for the bus message.
+    /// A message that cannot be sent is logged as `checkpoint_failed` and tried again at the next checkpoint, as
     /// the text is not noted as told.
-    pub(super) async fn tell_plan_unreadable(&mut self, task: &TaskId, digest: PlanTextDigest, error: &str) {
+    pub(super) async fn tell_plan_unreadable(
+        &mut self,
+        task: &TaskId,
+        digest: PlanTextDigest,
+        error: &str,
+        diagnostic: &str,
+    ) {
         if self.checkpoints.plan_told.is_told(task, digest) {
             return;
         }
-        if let Err(cause) = self.put_plan_unreadable(task, error).await {
+        if let Err(cause) = self.put_plan_unreadable(task, diagnostic).await {
             tracing::warn!(
                 event = LogEvent::CheckpointFailed.as_str(),
                 task = %task,
