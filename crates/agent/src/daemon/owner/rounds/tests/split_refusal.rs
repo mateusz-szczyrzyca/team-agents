@@ -288,3 +288,75 @@ async fn with_no_corrections_the_author_of_a_refused_line_is_told_once() {
     assert_eq!(told, 1, "{}", messages(&rig));
     assert_eq!(runs, 3);
 }
+
+/// Makes only the daemon's first send fail, preserving the real bus for team creation and later runs.
+fn refuse_first_send(rig: &Rig) {
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    let real = crate::daemon::owner::fixture::agentbus_binary().display().to_string();
+    let flaky = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/flaky-agentbus.sh");
+    assert!(config.contains(&format!("agentbus = \"{real}\"")), "{config}");
+    std::fs::write(
+        rig.home.config_file(),
+        config.replace(
+            &format!("agentbus = \"{real}\""),
+            &format!("agentbus = \"{}\"", flaky.display()),
+        ),
+    )
+    .unwrap();
+    std::fs::write(rig.home.root().join("real-agentbus"), &real).unwrap();
+    std::fs::write(rig.home.root().join("flaky-bus-refuse-once"), "send").unwrap();
+}
+
+#[tokio::test]
+async fn a_refused_split_whose_bus_send_fails_is_recorded_and_explained_in_the_next_prompt() {
+    use agent_core::history::{HistoryEvent, SplitDecision};
+    use agent_core::log::LogEvent;
+    let mut rig = team_with("split-line:9.9@SLEEPING,sleep").await;
+    refuse_first_send(&rig);
+    rig.start().await;
+    let (id, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, None)
+        .await;
+    let prompt = rig.prompt(&tasks[0], 2).await;
+    rig.stop().await.unwrap();
+
+    assert!(!rig.home.root().join("flaky-bus-refuse-once").exists());
+    assert!(!messages(&rig).contains("Your SPLIT: line was not taken"));
+    let reader = Reader::open(&rig.home.history_file()).unwrap();
+    let logs = reader.daemon_logs().unwrap();
+    let refusal = logs.iter().find(|row| row.event() == LogEvent::RequestRefused).unwrap();
+    assert_eq!(refusal.fields().get("item"), Some(&serde_json::json!("9.9")));
+    assert_eq!(refusal.fields().get("refused"), Some(&serde_json::json!(1)));
+    assert_eq!(refusal.fields().get("told"), Some(&serde_json::json!(true)));
+    let reason = refusal.fields().get("reason").unwrap().as_str().unwrap();
+    let bus = logs.iter().find(|row| row.event() == LogEvent::BusDown).unwrap();
+    assert_eq!(bus.task(), Some(&tasks[0]));
+    assert_eq!(
+        bus.fields().get("error"),
+        Some(&serde_json::json!(
+            "agentbus send failed with status 3 (NotFound): not found"
+        ))
+    );
+    let events: Vec<_> = reader
+        .team_records(&id)
+        .unwrap()
+        .into_iter()
+        .filter_map(|row| match row.record {
+            Record::Event(event) if matches!(event.event, HistoryEvent::SplitDecision { .. }) => Some(event.event),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        events,
+        vec![HistoryEvent::SplitDecision {
+            task: tasks[0].clone(),
+            item: "9.9".parse().unwrap(),
+            decision: SplitDecision::Corrected,
+            corrections: 1,
+            question: None,
+            reason: reason.to_owned(),
+        }]
+    );
+    assert!(prompt.contains("Your SPLIT: line was not taken"), "{prompt}");
+    assert!(prompt.contains(reason), "{prompt}");
+}
