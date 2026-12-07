@@ -74,6 +74,22 @@ async fn wait_for_numbers(rig: &Rig, round: &RoundId, task: &TaskId, expected: &
     }
 }
 
+/// Waits until the daemon has logged a snapshot failure about a prune: only then has git met the lock, and the lock may go.
+async fn wait_for_prune_failure(rig: &Rig) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+        if logs
+            .iter()
+            .any(|entry| entry.event() == LogEvent::SnapshotFailed && entry.message().contains("prune"))
+        {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the failed prune was not logged: {} entries", logs.len());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// The round the team opened.
 fn round_of(rig: &Rig, team: &agent_core::ids::TeamId) -> RoundId {
     let reader = Reader::open(&rig.home.history_file()).unwrap();
@@ -149,6 +165,7 @@ async fn a_reference_that_cannot_be_removed_is_logged_the_run_goes_on_and_the_ne
 
     cut_run(&mut rig, &task, 2).await;
     wait_for_numbers(&rig, &round, &task, &[1, 2]).await;
+    wait_for_prune_failure(&rig).await;
     std::fs::remove_file(&lock).unwrap();
     cut_run(&mut rig, &task, 3).await;
     wait_for_numbers(&rig, &round, &task, &[3]).await;
