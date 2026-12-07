@@ -4,8 +4,14 @@ use std::collections::BTreeSet;
 
 use agent_core::config::Config;
 use agent_core::decide::investigator::free_for_request;
+use agent_core::ids::TeamId;
 use agent_core::state::{RunEnd, State, Timestamp};
 use agent_core::status::TaskStatus;
+
+/// A team that holds no investigator of these tests, as the team the request is asked for.
+fn asked_by() -> TeamId {
+    "team-20261111-153601-k3x9".parse().expect("a valid team id")
+}
 
 fn at(minute: u8) -> std::io::Result<Timestamp> {
     format!("2026-11-11T15:{minute:02}:00Z")
@@ -46,7 +52,10 @@ fn an_investigator_whose_quota_resets_in_the_future_is_not_free() -> std::io::Re
     let state = after(RunEnd::QuotaExhausted {
         resets_at: Some(at(45)?),
     })?;
-    assert_eq!(free_for_request(&state, &config()?, at(44)?), BTreeSet::new());
+    assert_eq!(
+        free_for_request(&state, &config()?, at(44)?, &asked_by()),
+        BTreeSet::new()
+    );
     Ok(())
 }
 
@@ -56,7 +65,7 @@ fn an_investigator_is_free_again_after_its_quota_reset() -> std::io::Result<()> 
         resets_at: Some(at(45)?),
     })?;
     assert_eq!(
-        free_for_request(&state, &config()?, at(45)?),
+        free_for_request(&state, &config()?, at(45)?, &asked_by()),
         ["inv-codex".parse().unwrap()].into()
     );
     Ok(())
@@ -66,9 +75,12 @@ fn an_investigator_is_free_again_after_its_quota_reset() -> std::io::Result<()> 
 fn unknown_quota_reset_and_rate_limit_use_the_configured_pause() -> std::io::Result<()> {
     for end in [RunEnd::QuotaExhausted { resets_at: None }, RunEnd::RateLimited] {
         let state = after(end)?;
-        assert_eq!(free_for_request(&state, &config()?, at(41)?), BTreeSet::new());
         assert_eq!(
-            free_for_request(&state, &config()?, at(42)?),
+            free_for_request(&state, &config()?, at(41)?, &asked_by()),
+            BTreeSet::new()
+        );
+        assert_eq!(
+            free_for_request(&state, &config()?, at(42)?, &asked_by()),
             ["inv-codex".parse().unwrap()].into()
         );
     }
