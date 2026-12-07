@@ -84,6 +84,12 @@ pub enum PlanReason {
         /// The steps, in the order of the version before.
         steps: Vec<ItemId>,
     },
+    /// A task-authored worker step actually seeded by the harness is missing or renamed.
+    WorkerStepDropped(
+        /// The number assigned to the task-authored step in the seeded plan.
+        #[serde(with = "worker_step_id")]
+        ItemId,
+    ),
     /// A step check failed or timed out.
     Mismatch {
         /// The step ID.
@@ -380,3 +386,28 @@ mod tests;
 #[cfg(test)]
 #[path = "plan/seed/tests.rs"]
 mod seed_tests;
+
+/// Keeps a dropped step as an object under the internally tagged reason enum.
+mod worker_step_id {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::ids::ItemId;
+
+    /// The persisted identity of a dropped task-authored step.
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Wire {
+        /// The number used in the seeded plan.
+        step: ItemId,
+    }
+
+    /// Serializes the identity as an object, propagating the serializer's error.
+    pub(super) fn serialize<S: Serializer>(step: &ItemId, serializer: S) -> Result<S::Ok, S::Error> {
+        Wire { step: *step }.serialize(serializer)
+    }
+
+    /// Reads the identity object, rejecting missing, invalid or unknown fields.
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ItemId, D::Error> {
+        Wire::deserialize(deserializer).map(|wire| wire.step)
+    }
+}

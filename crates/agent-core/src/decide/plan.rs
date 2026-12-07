@@ -25,6 +25,10 @@ mod tests;
 #[cfg(test)]
 mod requirement_tests;
 
+#[cfg(test)]
+#[path = "plan/worker/tests.rs"]
+mod worker_tests;
+
 /// What the daemon read at the end of the run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanRead {

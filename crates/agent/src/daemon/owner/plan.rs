@@ -2240,6 +2240,7 @@ pub(super) fn correction(texts: &HarnessPrompts, reason: &PlanReason) -> Result<
     let steps =
         |steps: &[agent_core::ids::ItemId]| steps.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
     let text = match reason {
+        PlanReason::WorkerStepDropped(_) => String::new(),
         PlanReason::Missing => texts.render(HarnessPrompt::PlanMissing, &Variables::new())?,
         PlanReason::Unreadable { detail, .. } => texts.render(
             HarnessPrompt::PlanUnreadable,
