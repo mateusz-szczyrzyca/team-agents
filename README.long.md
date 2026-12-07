@@ -1792,7 +1792,9 @@ shows a complete release table. An existing team keeps the publication mode it w
   Use the tags of the crates changed by your PR; a line about several crates lists each tag in the configured order.
 - **Checks in the PR round.** Before review, the harness checks that the fragment is present and valid whenever
   versioned crates change, that the tags used in the fragment match the crates changed by the PR, and that the PR does
-  not modify the version lines of `Cargo.toml` / `Cargo.lock` or the configured `whatsnew` file.
+  not modify the version lines of `Cargo.toml` / `Cargo.lock` or the configured `whatsnew` file. When the branch still
+  carries the harness's own release commit (after a failed merge gate), these checks leave that commit out and judge
+  only the changes before it in full; the commits after it may not touch the reserved release files.
 - **Release at merge time.** Right before the merge gate, the harness raises the versions of the changed crates by
   `0.1.0` from the base branch's current versions, updates `Cargo.lock`, writes the `WhatsNew` entry with the real pull
   request number, removes the fragment file, and commits `Release <crates and versions> for #<pr>` with the holder's identity, without running a commit hook.
