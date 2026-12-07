@@ -751,8 +751,27 @@ impl PlanError {
     /// The parser's reason and offending line for a correction prompt or checkpoint message.
     /// `text` is the plan text that produced this error; the ordinary error display stays unchanged.
     #[must_use]
-    pub fn diagnostic(&self, _text: &str) -> String {
-        self.to_string()
+    pub fn diagnostic(&self, text: &str) -> String {
+        let mut detail = self.to_string();
+        let mut cause = std::error::Error::source(self);
+        while let Some(error) = cause {
+            detail = format!("{detail}: {error}");
+            cause = error.source();
+        }
+        if let Some(line) = self
+            .line()
+            .and_then(|line| text.lines().nth(line.get().saturating_sub(1)))
+        {
+            detail = format!("{detail} — the line reads {line:?}");
+        }
+        if matches!(
+            self,
+            Self::BadFile { problem, .. } | Self::BadCheck { problem, .. }
+                if problem.rule == crate::repo_path::PathRule::EmptySegment && problem.value.ends_with('/')
+        ) {
+            detail.push_str("; a path names one file of the repository, not a directory");
+        }
+        detail
     }
 
     /// The number of the line the fault is on; `None` for [`Empty`](Self::Empty), [`TooLarge`](Self::TooLarge) and
