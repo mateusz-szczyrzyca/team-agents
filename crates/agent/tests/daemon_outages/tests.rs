@@ -217,3 +217,42 @@ async fn daemon_outages_future_heartbeat_does_not_record_an_interval() {
     assert_eq!(rig.state().outages(), &[]);
     assert!(rig.home.read_alive().await.unwrap() < future);
 }
+
+/// Records startup downtime through its production cause for exhaustive event coverage.
+pub(super) async fn record_daemon_outage(observed: &mut std::collections::BTreeSet<LogEvent>) {
+    let mut rig = Rig::new(&[], 5, false).await;
+    rig.pin_turn_limit_clock();
+    let now = Timestamp::now(&rig.history_test_clock()).unwrap();
+    let from = Timestamp::from_utc(now.as_utc() - time::Duration::minutes(70)).unwrap();
+    rig.home.write_alive(from).await.unwrap();
+    rig.start_with_log_layer(HistoryLayer::deferred(
+        LogLevel::Info,
+        rig.history_test_clock(),
+        agent_core::config::Secrets::default(),
+    ))
+    .await;
+    owner_served_request(&rig).await;
+    rig.stop().await.unwrap();
+
+    let rows = logs(&rig);
+    let outages: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::DaemonOutageRecorded)
+        .collect();
+    assert_eq!(outages.len(), 1);
+    let row = outages[0];
+    assert_eq!(row.level(), LogLevel::Info);
+    assert_eq!(row.team(), None);
+    assert_eq!(row.rounds(), &[]);
+    assert_eq!(row.task(), None);
+    assert_eq!(row.run(), None);
+    let outage = rig.state().outages()[0];
+    assert_eq!(outage.from, from);
+    assert_eq!(row.fields().get("from"), Some(&serde_json::json!(outage.from)));
+    assert_eq!(row.fields().get("to"), Some(&serde_json::json!(outage.to)));
+    assert_eq!(
+        row.fields().get("minutes"),
+        Some(&serde_json::json!((outage.to.as_utc() - from.as_utc()).whole_minutes()))
+    );
+    observed.insert(row.event());
+}
