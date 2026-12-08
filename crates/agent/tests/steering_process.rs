@@ -250,7 +250,11 @@ mod steering_process {
 
         let stopped = run(&home, &["stop", TASK]);
         assert!(stopped.status.success(), "{stopped:?}");
-        assert!(task_line(&home).ends_with("  stopped"), "{}", status(&home));
+        assert!(
+            task_line(&home).ends_with("  stopped (by the human)"),
+            "{}",
+            status(&home)
+        );
 
         let again = run(&home, &["stop", TASK]);
         assert_eq!(again.status.code(), Some(1));
