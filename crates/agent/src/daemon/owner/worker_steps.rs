@@ -290,6 +290,12 @@ impl Owner {
                 claims.remove(&id);
                 save(&claims_path, serde_json::to_value(&claims)).await?;
                 let cause = match cause {
+                    DelegateRefusal::StepOut => {
+                        // The holder asked for this step itself since the look: its request has the step, and the
+                        // next look sees that request and gives the step to no one (#704).
+                        tracing::info!(event = LogEvent::WorkerStepWaiting.as_str(), task = %holder.task, step = %id, cause = "step_out", "the step is out to the holder's own request");
+                        return Ok(());
+                    }
                     DelegateRefusal::NoFreeWorker => "no_free_worker".to_owned(),
                     DelegateRefusal::UnratedResult => "unrated_result".to_owned(),
                     DelegateRefusal::Other(cause) => {

@@ -226,6 +226,8 @@ pub enum DelegateRefusal {
     NoFreeWorker,
     /// Earlier results of this task need feedback first.
     UnratedResult,
+    /// The step is out already to an unfinished request of the same task (#704).
+    StepOut,
     /// Another refusal, with the bus's diagnostic preserved.
     Other(String),
 }
