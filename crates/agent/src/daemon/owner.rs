@@ -4304,7 +4304,7 @@ impl Owner {
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })
     }
 
-    /// Records `cause` on `task` when given and moves it to `status`.
+    /// Records `cause` on `task` (clearing any prior cause when `None`) and moves it to `status`.
     pub(super) fn move_maybe_idle(
         &mut self,
         task: &TaskId,
@@ -4313,10 +4313,8 @@ impl Owner {
         cause: Option<agent_core::state::IdleCause>,
         events: &mut Vec<EventKind>,
     ) -> Result<(), OwnerError> {
-        match cause {
-            Some(cause) => self.move_idle(task, team, status, cause, events),
-            None => self.move_to(task, team, status, events),
-        }
+        self.member_mut(task)?.1.set_idle(cause);
+        self.move_to(task, team, status, events)
     }
 
     /// Records `cause` on `task` and moves it to `status`, logging `cause` on `task_status_changed`.
