@@ -932,3 +932,242 @@ async fn a_release_that_fails_after_writing_restores_the_tree_and_asks_the_human
     drop(stepped.owner);
     crate::daemon::history::close(stepped.writer).await;
 }
+
+/// A failed gate record for `tip` on a clean tree.
+fn failed_gate_record(tree: &Path, tip: &agent_core::state::CommitId) -> agent_core::state::GateRecord {
+    agent_core::state::GateRecord {
+        tree: agent_core::state::GateTree::Clean,
+        result: agent_core::state::GateResult {
+            head: tip.clone(),
+            finished_at: "2026-12-08T10:00:00Z".parse().unwrap(),
+            outcome: agent_core::state::GateOutcome::Failed {
+                exit_code: std::num::NonZeroI32::new(1).unwrap(),
+            },
+            log: agent_core::config::AbsolutePath::from_str(tree.join("gate.log").to_str().unwrap()).unwrap(),
+        },
+    }
+}
+
+/// The holder merges `origin/main` over a pending release, resolving `WhatsNew.md` with `whatsnew`.
+fn holder_merges_main_resolving_whatsnew(tree: &Path, whatsnew: &str) {
+    super::rig::git(tree, &["fetch", "origin"]);
+    let output = std::process::Command::new("git")
+        .args(["merge", "--no-ff", "--no-commit", "origin/main"])
+        .current_dir(tree)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Fake")
+        .env("GIT_AUTHOR_EMAIL", "fake@example.com")
+        .env("GIT_COMMITTER_NAME", "Fake")
+        .env("GIT_COMMITTER_EMAIL", "fake@example.com")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && said.contains("CONFLICT"),
+        "the merge must conflict on WhatsNew.md: {said}"
+    );
+    std::fs::write(tree.join("WhatsNew.md"), whatsnew).unwrap();
+    super::rig::git(tree, &["add", "WhatsNew.md"]);
+    super::rig::git(
+        tree,
+        &[
+            "-c",
+            "user.name=Fake",
+            "-c",
+            "user.email=fake@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "Merge main over release",
+        ],
+    );
+}
+
+#[tokio::test]
+async fn a_failed_merge_gate_reverts_the_release_before_the_holder_gets_the_branch() {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    merge_look(&mut stepped.owner, &team).await;
+    let release = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    let release_id = agent_core::state::CommitId::try_from(release.clone()).unwrap();
+    assert!(!tree.join("changes/next.md").exists());
+
+    let record = failed_gate_record(&tree, &release_id);
+    stepped
+        .owner
+        .parts
+        .store
+        .save_gate_record(&publisher.task, &record)
+        .await
+        .unwrap();
+
+    merge_look(&mut stepped.owner, &team).await;
+
+    let head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        super::rig::git(&tree, &["log", "-1", "--format=%s"]),
+        format!("Revert the release for #{}", pr.number)
+    );
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD^1"]), release);
+    assert!(tree.join("changes/next.md").exists());
+    assert_eq!(super::rig::git(&rig.origin, &["rev-parse", pr.branch.as_str()]), head);
+    let team_state = stepped.owner.parts.state.team(&team).unwrap();
+    let fixing: Vec<_> = team_state
+        .items()
+        .iter()
+        .filter(|item| matches!(item.phase(), ItemPhase::Fixing { .. }))
+        .collect();
+    assert_eq!(fixing.len(), 1);
+    assert_eq!(fixing[0].base_gate_fix_passes().len(), 1);
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
+#[tokio::test]
+async fn a_release_the_holder_merged_a_moved_base_over_is_released_again() {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    merge_look(&mut stepped.owner, &team).await;
+
+    for path in ["crates/agent/Cargo.toml", "Cargo.lock"] {
+        let text = std::fs::read_to_string(rig.repo.join(path))
+            .unwrap()
+            .replace("0.10.0", "0.11.0");
+        std::fs::write(rig.repo.join(path), text).unwrap();
+    }
+    let main_whatsnew = "# Changes\n\n## agent 0.11.0 — base — PR #999\n\n### Enhancements\n- [agent] Another release.\n\n## agent 0.10.0 — old\n\n### Enhancements\n- [agent] Old change.\n";
+    std::fs::write(rig.repo.join("WhatsNew.md"), main_whatsnew).unwrap();
+    super::rig::git(&rig.repo, &["add", "."]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Release another change"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+
+    holder_merges_main_resolving_whatsnew(&tree, main_whatsnew);
+    let merged = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+
+    merge_look(&mut stepped.owner, &team).await;
+    assert!(still_approved(&stepped.owner, &team));
+    // Reverting the stale release conflicts on WhatsNew.md because the holder's merge took main's notes:
+    // the harness refuses to ship the stale release and asks the human instead of starting MergeBase.
+    assert!(asks_the_human(&stepped.owner, &team));
+    assert_eq!(super::rig::git(&tree, &["rev-parse", "HEAD"]), merged);
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
+#[tokio::test]
+async fn a_stale_release_under_a_clean_base_merge_is_reverted_and_released_again() {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    merge_look(&mut stepped.owner, &team).await;
+    let old_release = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+
+    std::fs::write(rig.repo.join("README.md"), "Updated on main\n").unwrap();
+    super::rig::git(&rig.repo, &["add", "README.md"]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Move main"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+    let new_base = super::rig::git(&rig.repo, &["rev-parse", "HEAD"]);
+
+    super::rig::git(&tree, &["fetch", "origin"]);
+    super::rig::git(
+        &tree,
+        &[
+            "-c",
+            "user.name=Fake",
+            "-c",
+            "user.email=fake@example.com",
+            "merge",
+            "--no-ff",
+            "-m",
+            "Merge moved main over release",
+            "origin/main",
+        ],
+    );
+
+    merge_look(&mut stepped.owner, &team).await;
+    assert_eq!(
+        super::rig::git(&tree, &["log", "-1", "--format=%s"]),
+        format!("Revert the release for #{}", pr.number)
+    );
+    assert!(tree.join("changes/next.md").exists());
+
+    gate_and_merge(&mut stepped, &rig, &team).await;
+    let new_release = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    assert_ne!(new_release, old_release);
+    assert_eq!(
+        super::rig::git(&tree, &["log", "-1", "--format=%s"]),
+        format!("Release agent 0.11.0 for #{}", pr.number)
+    );
+    let ancestor = std::process::Command::new("git")
+        .args(["merge-base", "--is-ancestor", &new_base, &new_release])
+        .current_dir(&tree)
+        .status()
+        .unwrap();
+    assert!(ancestor.success(), "the new release must sit on the new base");
+    let notes = std::fs::read_to_string(tree.join("WhatsNew.md")).unwrap();
+    assert_eq!(notes.matches(&format!("PR #{}", pr.number)).count(), 1);
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
+
+/// Bus messages sent by the harness to `recipient`, oldest first.
+fn harness_messages_to(rig: &Rig, recipient: &str) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(rig.home.root().join("bus/messages.jsonl")) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|message| message["from"] == "agentbus" && message["to"] == recipient)
+        .map(|message| message["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_conflicting_release_revert_messages_the_holder_with_pr_and_release() {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    merge_look(&mut stepped.owner, &team).await;
+    let release = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+
+    for path in ["crates/agent/Cargo.toml", "Cargo.lock"] {
+        let text = std::fs::read_to_string(rig.repo.join(path))
+            .unwrap()
+            .replace("0.10.0", "0.11.0");
+        std::fs::write(rig.repo.join(path), text).unwrap();
+    }
+    let main_whatsnew = "# Changes\n\n## agent 0.11.0 — base — PR #999\n\n### Enhancements\n- [agent] Another release.\n\n## agent 0.10.0 — old\n\n### Enhancements\n- [agent] Old change.\n";
+    std::fs::write(rig.repo.join("WhatsNew.md"), main_whatsnew).unwrap();
+    super::rig::git(&rig.repo, &["add", "."]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Release another change"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+
+    holder_merges_main_resolving_whatsnew(&tree, main_whatsnew);
+
+    merge_look(&mut stepped.owner, &team).await;
+
+    assert!(asks_the_human(&stepped.owner, &team));
+    let messages = harness_messages_to(&rig, publisher.agent.as_str());
+    let pr_tag = format!("#{}", pr.number);
+    assert!(
+        messages
+            .iter()
+            .any(|text| text.contains(&pr_tag) && text.contains(&release)),
+        "expected a harness message to {} naming {pr_tag} and {release}; got {messages:?}",
+        publisher.agent
+    );
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
