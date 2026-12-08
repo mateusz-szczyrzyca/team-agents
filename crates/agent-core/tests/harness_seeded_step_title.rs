@@ -29,7 +29,10 @@ mod harness_seeded_step_title {
     fn the_seeding_notice_says_to_keep_the_titles_word_for_word() {
         let text = rendered(HarnessPrompt::PlanSeeded, "item_id", "3.1");
 
-        assert!(text.contains("Keep the title of every step of stage 1 word for word"), "{text}");
+        assert!(
+            text.contains("Keep the title of every step of stage 1 word for word"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -37,6 +40,9 @@ mod harness_seeded_step_title {
         let text = rendered(HarnessPrompt::PlanWorkerStepDropped, "step", "1.1");
 
         assert!(text.contains("Step 1.1 came from the task file"), "{text}");
-        assert!(text.contains("its title word for word as the harness seeded it"), "{text}");
+        assert!(
+            text.contains("its title word for word as the harness seeded it"),
+            "{text}"
+        );
     }
 }
