@@ -1,1 +1,1 @@
-The harness seeded `.agent/plan.md` for item {{item_id}}. Keep stage `1. Worker steps` and its step IDs. Add your own stages after stage 1.
+The harness seeded `.agent/plan.md` for item {{item_id}}. Keep stage `1. Worker steps` and its step IDs. Add your own stages after stage 1. Keep the title of every step of stage 1 word for word: notes go on a line of their own under the step, never into its title.
