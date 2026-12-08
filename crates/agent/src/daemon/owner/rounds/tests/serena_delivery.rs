@@ -481,3 +481,145 @@ async fn the_reminder_of_a_reviewers_run_is_put_on_the_bus_for_its_task() {
         "expected no bus_down or daemon_task_failed rows: {bad:?}"
     );
 }
+
+#[tokio::test]
+async fn a_refused_reminder_is_logged_once_and_leaves_the_backlog() {
+    use std::sync::Arc;
+
+    use agent_core::config::Secrets;
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::history::{HistoryLayer, Reader};
+    use agent_runtime::run::serena::DueReminder;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    use crate::daemon::owner::fixture::{Daemon, agentbus_binary, pair_state};
+    use crate::fixtures::task;
+
+    // `pair_state()` has `task(2)` in `team_id(0)`, which is not opened on `agentbus`: sending to its team member
+    // recipient is refused by the real bus with `NotFound`, matching the live failure.
+    let daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let run: RunId = "run-20261208-000001-aa11".parse().unwrap();
+    std::fs::create_dir_all(daemon.home.run_dir(&task(2), &run)).unwrap();
+
+    let path = daemon.home.history_file();
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+
+    let due = DueReminder {
+        task: task(2),
+        run: run.clone(),
+        cli: CliKind::Claude,
+        searches: SEARCHES,
+    };
+    async {
+        owner.reminders.offer(due.clone());
+        owner.deliver_waiting_reminders().await;
+        owner.deliver_waiting_reminders().await;
+        owner.reminders.offer(due.clone());
+        owner.deliver_waiting_reminders().await;
+    }
+    .with_subscriber(dispatch)
+    .await;
+
+    assert!(
+        owner.reminders.take().is_empty(),
+        "a refused reminder must leave the backlog and not be retried"
+    );
+    started.writer.close().unwrap();
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let refused: Vec<_> = logs
+        .iter()
+        .filter(|row| row.event() == LogEvent::SerenaReminderRefused)
+        .collect();
+    assert_eq!(refused.len(), 1, "expected exactly one refusal row: {logs:?}");
+    assert_eq!(refused[0].level(), LogLevel::Warn);
+    assert_eq!(refused[0].task(), Some(&task(2)));
+    assert_eq!(refused[0].run(), Some(&run));
+    assert!(
+        refused[0].fields()["error"].as_str().unwrap().contains("NotFound"),
+        "expected NotFound in error field: {:?}",
+        refused[0].fields()
+    );
+    assert!(
+        logs.iter()
+            .all(|row| !matches!(row.event(), LogEvent::BusDown | LogEvent::DaemonTaskFailed)),
+        "a refused reminder must not log bus_down or daemon_task_failed: {logs:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_bus_outage_logs_bus_down_and_keeps_the_reminder_in_the_backlog() {
+    use std::sync::Arc;
+
+    use agent_core::config::Secrets;
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::history::{HistoryLayer, Reader};
+    use agent_runtime::run::serena::DueReminder;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    use crate::daemon::owner::fixture::{Daemon, pair_state};
+    use crate::fixtures::task;
+
+    let daemon = Daemon::new(&pair_state(), Some(Path::new("false")));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let run: RunId = "run-20261208-000002-bb22".parse().unwrap();
+    std::fs::create_dir_all(daemon.home.run_dir(&task(2), &run)).unwrap();
+
+    let path = daemon.home.history_file();
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+
+    let due = DueReminder {
+        task: task(2),
+        run: run.clone(),
+        cli: CliKind::Claude,
+        searches: SEARCHES,
+    };
+    async {
+        owner.reminders.offer(due);
+        owner.deliver_waiting_reminders().await;
+    }
+    .with_subscriber(dispatch)
+    .await;
+
+    let remaining = owner.reminders.take();
+    assert_eq!(remaining.len(), 1, "an outage must keep the reminder in the backlog");
+    assert_eq!(remaining[0].failures, 1);
+    started.writer.close().unwrap();
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let down: Vec<_> = logs.iter().filter(|row| row.event() == LogEvent::BusDown).collect();
+    assert_eq!(down.len(), 1, "expected one bus_down row: {logs:?}");
+    assert!(
+        logs.iter().all(|row| row.event() != LogEvent::SerenaReminderRefused),
+        "an outage must not log serena_reminder_refused: {logs:?}"
+    );
+}
