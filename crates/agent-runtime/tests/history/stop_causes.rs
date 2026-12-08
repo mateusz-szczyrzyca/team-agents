@@ -158,3 +158,47 @@ fn a_written_stop_cause_round_trips_in_run_team_round_and_json_readers() {
         assert_eq!(reader.team_records(&world.team.team).unwrap(), records);
     }
 }
+
+#[test]
+fn retention_removes_the_stop_cause_with_its_expired_run() {
+    use agent_core::history::{EventRecord, HistoryEvent, Record};
+    use agent_core::state::{RoundEnd, StopCause};
+    use agent_runtime::history::{Retention, Store};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let world = super::support::complete(510);
+    let mut db = HistoryDb::open(&path, roomy()).unwrap();
+    db.write(&world.records()).unwrap();
+    db.write(&[Record::RunStopCause {
+        run: world.runs[0].start.run.clone(),
+        cause: StopCause::CommitCut,
+    }])
+    .unwrap();
+    for round in &world.rounds {
+        db.write(&[Record::Event(Box::new(EventRecord {
+            at: super::support::at(2000, 0),
+            team: world.team.team.clone(),
+            rounds: vec![round.round.clone()],
+            event: HistoryEvent::RoundClosed {
+                round: round.round.clone(),
+                end: RoundEnd::Merged,
+            },
+        }))])
+        .unwrap();
+    }
+    let retained = db.retain(&Retention {
+        closed_before: Some(super::support::at(2000, 1)),
+        logs_before: None,
+        home: dir.path().to_path_buf(),
+    });
+    assert!(matches!(retained, Ok(())), "{retained:?}");
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let count: i64 = raw
+        .query_row("SELECT count(*) FROM run_stop_causes", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(
+        Reader::open(&path).unwrap().run(&world.runs[0].start.run).unwrap(),
+        None
+    );
+}
