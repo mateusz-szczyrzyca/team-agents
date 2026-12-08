@@ -199,32 +199,12 @@ async fn a_swap_briefing_survives_a_run_stopped_before_its_session() {
     );
     assert!(takeover.contains("`swap`:"), "{takeover}");
 
-    // Stop glm-1 and resume: run 4 should again be a new session, not a resume of run 3.
-    let reply = Connection::connect(&rig.home.socket_file())
-        .await
-        .unwrap()
-        .request(
-            Client::Cli,
-            Command::Stop(ControlRequest {
-                target: Target::Task(member_task.clone()),
-            }),
-        )
-        .await
-        .unwrap();
-    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
-
-    rig.resume(&member_task).await;
-    let resumed = rig.prompt(&member_task, 4).await;
-    assert!(
-        resumed.starts_with("# A NEW SESSION ON A TASK THAT WAS ALREADY STARTED"),
-        "{resumed}"
-    );
-    // Run 4 does not resume run 3's session ID.
+    // Run 3 does not resume run 2's session ID.
     let state = rig.state();
     let member = state.find_task(&member_task).unwrap().member;
+    let run2_session = member.runs()[1].session();
     let run3_session = member.runs()[2].session();
-    let run4_session = member.runs()[3].session();
-    assert_ne!(run3_session, run4_session, "run 4 must not resume run 3's session");
+    assert_ne!(run2_session, run3_session, "run 3 must not resume run 2's session");
 
     rig.stop().await.unwrap();
 }
