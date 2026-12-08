@@ -229,3 +229,88 @@ async fn silent_reviewer_rule_preserves_the_session_after_a_daemon_cut() {
     assert!(member.renewals().is_none());
     assert!(rig.notifications().iter().all(|text| !text.contains("gave no verdict")));
 }
+
+#[tokio::test]
+async fn silent_reviewer_ended_by_a_signal_retries_in_a_fresh_session() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-signal", "script:signal,hold"),
+            investigator("inv-other", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    let scripts = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    // The script is a child of the fake CLI: terminate that CLI, never the daemon.
+    std::fs::write(scripts.join("signal.sh"), "kill -TERM \"$PPID\"\n").unwrap();
+    rig.start().await;
+    let (team, _) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let state = rig
+        .state_where("the signal-ended reviewer is assigned", |state| {
+            state
+                .team(&team)
+                .unwrap()
+                .reviewers()
+                .iter()
+                .any(|member| member.agent().name() == "inv-signal" && !member.runs().is_empty())
+        })
+        .await;
+    let task = state
+        .team(&team)
+        .unwrap()
+        .reviewers()
+        .iter()
+        .find(|member| member.agent().name() == "inv-signal")
+        .unwrap()
+        .task()
+        .clone();
+    retry_or_notice(&rig, &task).await;
+    rig.prompt(&task, 2).await;
+    let state = rig.state();
+    let runs = state.find_task(&task).unwrap().member.runs();
+    assert!(matches!(
+        runs[0].state(),
+        RunState::Ended {
+            end: RunEnd::NoStatus { exit_code: None },
+            ..
+        }
+    ));
+    assert!(runs[0].session().is_some());
+    assert!(runs[1].session().is_some());
+    assert_ne!(runs[0].session(), runs[1].session());
+    assert!(rig.notifications().iter().all(|text| !text.contains("gave no verdict")));
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn silent_reviewer_stopped_after_no_status_is_not_retried() {
+    let (mut rig, task) = reviewing("hold").await;
+    rig.prompt(&task, 1).await;
+    rig.stop().await.unwrap();
+    // Start from persisted stopped work after a silent end, with only one recorded run.
+    let mut state = rig.state();
+    assert!(matches!(
+        state.find_task(&task).unwrap().member.runs()[0].state(),
+        RunState::Ended {
+            end: RunEnd::NoStatus { .. },
+            ..
+        }
+    ));
+    state
+        .find_task_mut(&task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Stopped)
+        .unwrap();
+    std::fs::write(rig.home.state_file(), state.to_json().unwrap()).unwrap();
+    rig.start().await;
+    rig.notification_with("gave no verdict on pull request 1").await;
+    rig.stop().await.unwrap();
+    let state = rig.state();
+    let member = state.find_task(&task).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.runs().len(), 1);
+}
