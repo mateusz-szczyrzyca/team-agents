@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.271.0 — 08.12.2026 — PR #681
+
+### Bug fixes
+- [agent] Questions you answered while the agent's run still went no longer send you a "waiting for answers" notification when the run ends.
+
 ## agent 0.270.0 · agent-core 0.244.0 · agent-runtime 0.192.0 — 07.12.2026 — PR #678
 
 ### New features

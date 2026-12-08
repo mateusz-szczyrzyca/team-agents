@@ -75,7 +75,7 @@ impl Owner {
                     .mark_tier_questions();
                 (TaskStatus::Questions, notice)
             }
-            Asked::Unusable(notice) => (TaskStatus::Failed, notice),
+            Asked::Unusable(notice) => (TaskStatus::Failed, Some(notice)),
         };
         // The harness performs this turn itself: use the legal task transitions without starting a CLI.
         if self.member_mut(&task)?.1.status() == TaskStatus::Waiting {
@@ -83,7 +83,7 @@ impl Owner {
         }
         self.move_to(&task, team_id, TaskStatus::Running, &mut events)?;
         self.move_to(&task, team_id, status, &mut events)?;
-        self.commit(&task, &located, now, events, Some(notice)).await
+        self.commit(&task, &located, now, events, notice).await
     }
 
     /// Renders the blocked parts and their minimum tiers from the current snapshot.

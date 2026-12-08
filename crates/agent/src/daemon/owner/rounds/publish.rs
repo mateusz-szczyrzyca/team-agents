@@ -2844,7 +2844,8 @@ impl Owner {
                 OwnerError::Question { task, source } => OwnerError::from(PublishQuestionError::State { task, source }),
                 other => other,
             })? {
-            super::super::Asked::Recorded(notice) | super::super::Asked::Unusable(notice) => notice,
+            super::super::Asked::Recorded(notice) => notice,
+            super::super::Asked::Unusable(notice) => Some(notice),
         };
         let item_ids = item_ids_of(publication);
         self.each_item(site.team, &item_ids, |item| {
@@ -2853,8 +2854,7 @@ impl Owner {
         })?;
         self.move_to(&site.lead.task, site.team, TaskStatus::Questions, &mut events)?;
         self.watch_task(&site.lead.task);
-        self.commit(&site.lead.task, &located, now, events, Some(notice))
-            .await?;
+        self.commit(&site.lead.task, &located, now, events, notice).await?;
         self.adopt_saved_file(crate::daemon::questions::watch::Saved {
             task: site.lead.task.clone(),
             number,
