@@ -25,7 +25,16 @@ impl StopCause {
     /// The stable snake_case name stored in daemon logs.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
-        ""
+        match self {
+            Self::Human => "human",
+            Self::CommitCut => "commit_cut",
+            Self::RoundOverdue => "round_overdue",
+            Self::LeadShift => "lead_shift",
+            Self::Swap => "swap",
+            Self::OutsideRound => "outside_round",
+            Self::SilentOpinion => "silent_opinion",
+            Self::Investigation => "investigation",
+        }
     }
 }
 
