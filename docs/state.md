@@ -188,6 +188,8 @@ omitted on save; schema version 15 is unchanged. The pre-change fixture
 checks compatibility. Older binaries reject this field: finish deliveries with the newer daemon before downgrading,
 and remove the empty field from a saved backup if present.
 
+The optional top-level `outages` list holds the newest 50 intervals in which the daemon was not running, oldest first, each `{"from": <time>, "to": <time>}` (RFC 3339): `from` is the last time the daemon wrote `daemon.alive`, `to` is its next start; the round clock (`[limits] round_minutes`) leaves them out like a wait for the human; an empty list is omitted, so a state without outages is written byte for byte as before; an older daemon refuses a state that has it, keep a backup before a downgrade
+
 The optional top-level `human_messages_cursor` number is the byte after the last complete line of the bus's message log that the daemon read for the messages addressed to `human`. A state without it (written before the key existed, or a new installation) has no cursor: the first look sets it to the length of the log, so messages written before are not notified. The daemon writes it after it has notified the messages it read; a message whose notification could not be written keeps the cursor before it, so the next look sends it, and a log shorter than the cursor (cut or replaced) moves the saved cursor back to its length.
 
 The optional top-level `lasting_stops` list (added in agent-core 0.210.0, schema version unchanged) holds the IDs of the

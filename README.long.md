@@ -73,6 +73,10 @@ builds the prompt from `prompts/`, starts the agent's CLI with an MCP configurat
 records what the CLI does and acts on the `STATUS:` line of the agent's final message: done, questions for the
 human, failed, sleeping.
 
+Files in `AGENTS_HOME` include:
+
+- `daemon.alive` — the time the daemon was last seen running, rewritten every minute.
+
 With `[limits] lead_shift_minutes` enabled, a team's coordinator task passes between its agents in turns.
 The outgoing coordinator takes the incoming agent's member task; each task keeps its worktree, branch and
 checkpoint, and both agents continue in new sessions. See lead rotation below for eligibility and timing.
@@ -996,6 +1000,11 @@ The time the task waits for your answer to its questions is left out of the cloc
 stopped for it.
 Time between a task reporting DONE and its next run is also left out, including its wait for the lead to publish.
 Overlapping question and DONE waits count only once.
+Time in which the daemon was not running is left out of the clock as well: from the last minute it was seen alive, which it
+writes to the `daemon.alive` file of `AGENTS_HOME` (rewritten every minute) to its next start. The daemon records such a time
+at its start as the log event `daemon_outage_recorded` (`info`) with `from`, `to` and `minutes`.
+This adds an optional `outages` list to the state and migrates the history to schema 64. Keep a backup of the state
+and history before downgrading: an older daemon refuses the new field or history version.
 A round in review, approved or being fixed after a review
 is never stopped by this limit, nor a worker or a reviewer. The cut counts as no retry, turn or rejection. Each cut is the
 debug decision `round_overdue` in the history, and its hand-over the log event `task_handed_over` with

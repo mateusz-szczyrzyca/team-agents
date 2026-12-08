@@ -974,6 +974,7 @@ fn emit_the_names_of_the_daemon_causes(daemon: &Daemon) {
         LogEvent::NotificationFailed,
         LogEvent::HistoryRecordIncomplete,
         LogEvent::DaemonStarted,
+        LogEvent::DaemonOutageRecorded,
         LogEvent::DaemonStopRequested,
         LogEvent::DaemonStopped,
         LogEvent::RequestDelegated,
@@ -1578,6 +1579,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     worker_guard_event_tests::record_worker_step_refused(&mut observed).await;
     record_excluded_not_on_bus(&mut observed).await;
     super::self_answer_tests::record_questions_self_answered(&mut observed).await;
+    super::daemon_outages::record_daemon_outage(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(

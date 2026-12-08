@@ -272,6 +272,18 @@ pub struct State {
     /// before the first look, which sets it to the length of the log so that older messages are not sent. A state
     /// written before it loads without this field.
     human_messages_cursor: Option<u64>,
+    /// Intervals when the daemon was not running, oldest first.
+    outages: Vec<Outage>,
+}
+
+/// An interval in which the daemon was not running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Outage {
+    /// Last heartbeat written before the daemon stopped.
+    pub from: Timestamp,
+    /// Next start of the daemon.
+    pub to: Timestamp,
 }
 
 /// How a [`State`] is written as JSON: `queued` is omitted whenever it matches the natural team-creation order.
@@ -332,6 +344,9 @@ struct StateOut<'a> {
     /// See [`State`]; omitted before the first look at the bus log for the messages to the human.
     #[serde(skip_serializing_if = "Option::is_none")]
     human_messages_cursor: Option<u64>,
+    /// See [`State`]; omitted when no outage is recorded.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    outages: &'a Vec<Outage>,
 }
 
 impl Serialize for State {
@@ -362,6 +377,7 @@ impl Serialize for State {
             pending_team_replaces: &self.pending_team_replaces,
             pending_investigation_deliveries: &self.pending_investigation_deliveries,
             human_messages_cursor: self.human_messages_cursor,
+            outages: &self.outages,
         }
         .serialize(serializer)
     }
@@ -387,6 +403,7 @@ impl PartialEq for State {
             && self.pending_team_replaces == other.pending_team_replaces
             && self.pending_investigation_deliveries == other.pending_investigation_deliveries
             && self.human_messages_cursor == other.human_messages_cursor
+            && self.outages == other.outages
             && self.effective_queued() == other.effective_queued()
     }
 }
@@ -450,6 +467,9 @@ struct StateWire {
     /// Optional in a state written before the cursor of the messages for the human; a missing cursor is none.
     #[serde(default)]
     human_messages_cursor: Option<u64>,
+    /// Optional in state written before daemon outages were recorded.
+    #[serde(default)]
+    outages: Vec<Outage>,
 }
 
 /// Only the schema version of a state file, read before the rest.
@@ -857,7 +877,26 @@ impl State {
             pending_team_replaces: BTreeSet::new(),
             pending_investigation_deliveries: BTreeSet::new(),
             human_messages_cursor: None,
+            outages: Vec::new(),
         }
+    }
+
+    /// Recorded daemon outages, oldest first, keeping at most the newest 50.
+    #[must_use]
+    pub fn outages(&self) -> &[Outage] {
+        &self.outages
+    }
+
+    /// Records a positive interval, keeping only the newest 50 outages.
+    pub fn record_outage(&mut self, outage: Outage) {
+        /// Maximum number of daemon outages retained in the state.
+        const RETAINED_OUTAGES: usize = 50;
+        if outage.to <= outage.from {
+            return;
+        }
+        self.outages.push(outage);
+        let excess = self.outages.len().saturating_sub(RETAINED_OUTAGES);
+        self.outages.drain(..excess);
     }
 
     /// Retains investigator assignments and terminal outcomes before a daemon transition is saved.
@@ -1687,6 +1726,7 @@ impl TryFrom<StateWire> for State {
             pending_team_replaces: wire.pending_team_replaces,
             pending_investigation_deliveries: wire.pending_investigation_deliveries,
             human_messages_cursor: wire.human_messages_cursor,
+            outages: wire.outages,
         };
         state.sync_queued();
         Ok(state)
