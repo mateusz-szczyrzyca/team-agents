@@ -547,6 +547,20 @@ fn a_blank_other_call_shows_an_empty_text() {
 }
 
 #[test]
+fn an_other_call_shows_its_text_in_the_cell() {
+    let team = team(MergeMode::NoMerge, TaskStatus::Running);
+    let doing = Doing {
+        at: at("2026-11-30T12:02:00Z"),
+        what: What::Other("reading the plan".to_owned()),
+    };
+    let html = render(&[facts(&team)], &[row(Some(doing))], Zone::Utc, None).into_string();
+    assert!(
+        html.contains("<span data-doing>reading the plan</span>"),
+        "{html}"
+    );
+}
+
+#[test]
 fn a_command_of_exactly_50_characters_is_shown_whole_and_51_is_cut() {
     let team = team(MergeMode::NoMerge, TaskStatus::Running);
     let fifty = "y".repeat(50);
