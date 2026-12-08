@@ -118,11 +118,11 @@ fn row(doing: Option<Doing>) -> RunningRow {
 }
 
 /// A command of `text` made at the fixture time.
-fn command(text: String) -> Option<Doing> {
-    Some(Doing {
+fn command(text: String) -> Doing {
+    Doing {
         at: at("2026-11-30T12:02:00Z"),
         what: What::Command(text),
-    })
+    }
 }
 
 #[test]
@@ -220,11 +220,11 @@ fn every_member_is_a_task_row_with_role_agent_and_status() {
 fn a_running_task_shows_its_command_cut_to_50_characters() {
     let team = team(MergeMode::NoMerge, TaskStatus::Running);
     let whole = "c".repeat(49);
-    let html = render(&[facts(&team)], &[row(command(whole.clone()))], Zone::Utc, None).into_string();
+    let html = render(&[facts(&team)], &[row(Some(command(whole.clone())))], Zone::Utc, None).into_string();
     assert!(html.contains(&format!("<code class=\"command\">{whole}</code>")));
 
     let long = "x".repeat(80);
-    let html = render(&[facts(&team)], &[row(command(long.clone()))], Zone::Utc, None).into_string();
+    let html = render(&[facts(&team)], &[row(Some(command(long.clone())))], Zone::Utc, None).into_string();
     let cut = format!("{}…", "x".repeat(49));
     assert!(html.contains(&format!("<code class=\"command\">{cut}</code>")));
     assert!(html.contains(&format!("title=\"{long}\"")));
