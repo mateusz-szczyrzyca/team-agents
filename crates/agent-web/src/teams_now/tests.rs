@@ -576,7 +576,14 @@ fn a_command_of_exactly_50_characters_is_shown_whole_and_51_is_cut() {
 
 /// A member of `task` for `agent` whose run `run` started at `started` and ended at `ended`, if it did; the member
 /// then has `status`.
-fn member_with_run(task: &str, agent: &str, run: &str, started: &str, ended: Option<&str>, status: TaskStatus) -> Member {
+fn member_with_run(
+    task: &str,
+    agent: &str,
+    run: &str,
+    started: &str,
+    ended: Option<&str>,
+    status: TaskStatus,
+) -> Member {
     let mut member = Member::new(
         task.parse().expect("task id"),
         Participant::Normal(agent.parse().expect("agent name")),
@@ -645,7 +652,7 @@ fn tasks_are_listed_running_first_then_by_the_end_of_their_last_run() {
         "task-20261130-120000-cccc",
         "task-20261130-120000-dddd",
     ];
-    let tasks = &html[html.find("class=\"team-tasks\"").expect("task table shown")..];
+    let tasks = html.split_once("class=\"team-tasks\"").expect("task table shown").1;
     let positions: Vec<usize> = order
         .iter()
         .map(|task| tasks.find(&format!("href=\"/task/{task}\"")).expect("task row shown"))

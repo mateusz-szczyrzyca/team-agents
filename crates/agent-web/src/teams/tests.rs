@@ -669,11 +669,14 @@ fn people_are_listed_running_first_then_by_the_end_of_their_last_run() {
         ),
     ]);
     let body = team_body(&state, &id, Zone::Utc).expect("team shown");
-    let crew = &body[body.find("id=\"crew\"").expect("crew table shown")..];
+    let crew = body.split_once("id=\"crew\"").expect("crew table shown").1;
     let order = ["codex-2", "codex-1", "codex-3", "codex-4"];
     let positions: Vec<usize> = order
         .iter()
-        .map(|agent| crew.find(&format!("data-member=\"{agent}\"")).expect("person row shown"))
+        .map(|agent| {
+            crew.find(&format!("data-member=\"{agent}\""))
+                .expect("person row shown")
+        })
         .collect();
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{body}");
 }

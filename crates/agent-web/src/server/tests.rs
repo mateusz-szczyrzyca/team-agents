@@ -1563,7 +1563,7 @@ async fn each_role_and_each_state_has_its_colour_in_both_schemes() {
     let (status, _, css) = get("/static/app.css").await;
     assert_eq!(status, StatusCode::OK);
     let dark_at = css.find("@media (prefers-color-scheme: dark)").expect("a dark scheme");
-    let (light, dark) = (&css[..dark_at], &css[dark_at..]);
+    let (light, dark) = css.split_at(dark_at);
     let roles = [
         ("coordinator", "#7e22ce", "#d8b4fe"),
         ("member", "#0f766e", "#5eead4"),
@@ -1584,12 +1584,12 @@ async fn each_role_and_each_state_has_its_colour_in_both_schemes() {
             assert!(body.contains("font-weight: 600"), "{needle}: {body}");
         }
     }
-    let states = [
+    let word_colours = [
         ("waiting", "--state-waiting", "#c2410c", "#fb923c"),
         ("questions", "--state-question", "#a16207", "#facc15"),
         ("paused", "--state-paused", "#5d6b82", "#9aa7bd"),
     ];
-    for (word, property, light_colour, dark_colour) in states {
+    for (word, property, light_colour, dark_colour) in word_colours {
         assert_eq!(declared(light, property), Some(light_colour), "{property} in light");
         assert_eq!(declared(dark, property), Some(dark_colour), "{property} in dark");
         let body = rule_with(&css, &format!("data-state-word=\"{word}\"")).unwrap_or_default();
@@ -1597,5 +1597,8 @@ async fn each_role_and_each_state_has_its_colour_in_both_schemes() {
     }
     let asking = rule_with(&css, "data-state-word=\"asking\"").unwrap_or_default();
     assert!(asking.contains("var(--state-question)"), "{asking}");
-    assert!(!css.contains("--state-asking"), "the asking colour is replaced by the question colour");
+    assert!(
+        !css.contains("--state-asking"),
+        "the asking colour is replaced by the question colour"
+    );
 }

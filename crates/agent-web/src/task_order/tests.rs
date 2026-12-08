@@ -29,7 +29,11 @@ fn listed<'a>(tasks: &[(&'a str, TaskStatus, Vec<RunTimes>)]) -> Vec<&'a str> {
 fn a_running_task_comes_before_a_task_that_ended_and_one_that_never_ran() {
     let tasks = [
         ("a", TaskStatus::Queued, Vec::new()),
-        ("b", TaskStatus::Done, vec![run("2026-12-08T10:00:00Z", Some("2026-12-08T11:00:00Z"))]),
+        (
+            "b",
+            TaskStatus::Done,
+            vec![run("2026-12-08T10:00:00Z", Some("2026-12-08T11:00:00Z"))],
+        ),
         ("c", TaskStatus::Running, vec![run("2026-12-08T09:00:00Z", None)]),
     ];
     assert_eq!(listed(&tasks), ["c", "b", "a"]);
@@ -38,7 +42,11 @@ fn a_running_task_comes_before_a_task_that_ended_and_one_that_never_ran() {
 #[test]
 fn a_waiting_task_is_not_running_so_it_is_ordered_by_its_last_end() {
     let tasks = [
-        ("a", TaskStatus::Waiting, vec![run("2026-12-08T09:00:00Z", Some("2026-12-08T10:00:00Z"))]),
+        (
+            "a",
+            TaskStatus::Waiting,
+            vec![run("2026-12-08T09:00:00Z", Some("2026-12-08T10:00:00Z"))],
+        ),
         ("b", TaskStatus::Running, vec![run("2026-12-08T08:00:00Z", None)]),
     ];
     assert_eq!(listed(&tasks), ["b", "a"]);
@@ -72,8 +80,16 @@ fn a_running_task_is_keyed_by_the_start_of_its_newest_run() {
 #[test]
 fn two_ended_tasks_are_newest_end_first() {
     let tasks = [
-        ("a", TaskStatus::Done, vec![run("2026-12-08T09:00:00Z", Some("2026-12-08T10:00:00Z"))]),
-        ("b", TaskStatus::Failed, vec![run("2026-12-08T08:00:00Z", Some("2026-12-08T12:00:00Z"))]),
+        (
+            "a",
+            TaskStatus::Done,
+            vec![run("2026-12-08T09:00:00Z", Some("2026-12-08T10:00:00Z"))],
+        ),
+        (
+            "b",
+            TaskStatus::Failed,
+            vec![run("2026-12-08T08:00:00Z", Some("2026-12-08T12:00:00Z"))],
+        ),
     ];
     assert_eq!(listed(&tasks), ["b", "a"]);
 }
@@ -89,7 +105,11 @@ fn an_ended_task_is_keyed_by_the_end_of_its_newest_ended_run() {
                 run("2026-12-08T10:00:00Z", Some("2026-12-08T11:00:00Z")),
             ],
         ),
-        ("b", TaskStatus::Done, vec![run("2026-12-08T08:00:00Z", Some("2026-12-08T12:00:00Z"))]),
+        (
+            "b",
+            TaskStatus::Done,
+            vec![run("2026-12-08T08:00:00Z", Some("2026-12-08T12:00:00Z"))],
+        ),
     ];
     assert_eq!(listed(&tasks), ["a", "b"]);
 }
@@ -127,7 +147,11 @@ fn a_running_task_with_no_run_known_is_last_among_the_running() {
 fn a_task_with_only_an_unended_run_that_is_not_running_is_not_ordered_by_an_end() {
     let tasks = [
         ("a", TaskStatus::Waiting, vec![run("2026-12-08T09:00:00Z", None)]),
-        ("b", TaskStatus::Done, vec![run("2026-12-08T08:00:00Z", Some("2026-12-08T08:30:00Z"))]),
+        (
+            "b",
+            TaskStatus::Done,
+            vec![run("2026-12-08T08:00:00Z", Some("2026-12-08T08:30:00Z"))],
+        ),
     ];
     assert_eq!(listed(&tasks), ["b", "a"]);
 }
