@@ -677,7 +677,7 @@ impl MemberSummary {
             returned: None,
             waits_for: None,
             failed_reason: failed_reason_of(member),
-            idle: None,
+            idle: member.idle(),
         }
     }
 }

@@ -195,6 +195,7 @@ fn encode_split<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     strip_plan_fields(&mut value);
     strip_executor_fields(&mut value);
     strip_shares_fields(&mut value);
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(SPLIT_PROTOCOL_VERSION);
     }
@@ -208,6 +209,7 @@ fn encode_plan<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     strip_no_tool_metadata(&mut value);
     strip_executor_fields(&mut value);
     strip_shares_fields(&mut value);
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(PLAN_PROTOCOL_VERSION);
     }
@@ -221,6 +223,7 @@ fn encode_executor<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     strip_no_tool_metadata(&mut value);
     strip_versions_fields(&mut value);
     strip_shares_fields(&mut value);
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(EXECUTOR_PROTOCOL_VERSION);
     }
@@ -234,6 +237,7 @@ fn encode_versions<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     strip_no_tool_metadata(&mut value);
     strip_failed_reason_fields(&mut value);
     strip_shares_fields(&mut value);
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(VERSIONS_PROTOCOL_VERSION);
     }
@@ -245,6 +249,7 @@ fn encode_failed_reason<T: Serialize>(message: &T) -> Result<String, EncodeError
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
     strip_outside_round_reply(&mut value);
     strip_shares_fields(&mut value);
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(FAILED_REASON_PROTOCOL_VERSION);
     }
@@ -257,6 +262,7 @@ fn encode_swap<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
     strip_outside_round_reply(&mut value);
     strip_shares_fields(&mut value);
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(SWAP_PROTOCOL_VERSION);
     }
@@ -267,6 +273,7 @@ fn encode_swap<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 fn encode_shares<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
     strip_outside_round_reply(&mut value);
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(SHARES_PROTOCOL_VERSION);
     }
@@ -276,6 +283,7 @@ fn encode_shares<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 /// Serializes protocol twelve without projecting the richer resume reply.
 fn encode_resume<T: Serialize>(message: &T) -> Result<String, EncodeError> {
     let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
+    strip_idle_fields(&mut value);
     if let Some(protocol) = value.get_mut("protocol") {
         *protocol = serde_json::Value::from(RESUME_PROTOCOL_VERSION);
     }
@@ -284,7 +292,11 @@ fn encode_resume<T: Serialize>(message: &T) -> Result<String, EncodeError> {
 
 /// Serializes protocol thirteen, carrying [`crate::state::IdleCause`] on member summaries.
 fn encode_idle_cause<T: Serialize>(message: &T) -> Result<String, EncodeError> {
-    encode_resume(message)
+    let mut value = serde_json::to_value(message).map_err(|source| EncodeError { source })?;
+    if let Some(protocol) = value.get_mut("protocol") {
+        *protocol = serde_json::Value::from(IDLE_CAUSE_PROTOCOL_VERSION);
+    }
+    encode(&value)
 }
 
 /// Projects only the resume result for strict clients that predate protocol twelve.
@@ -393,6 +405,16 @@ fn decode_negotiated<T: DeserializeOwned>(line: &str, max: usize) -> Result<(T, 
                 .map(|message| (message, ReplyFormat::Resume))
                 .map_err(|source| ProtocolError::Malformed { source })
         }
+        version if version == u64::from(IDLE_CAUSE_PROTOCOL_VERSION) => {
+            let mut value: serde_json::Value =
+                serde_json::from_str(line).map_err(|source| ProtocolError::Malformed { source })?;
+            if let Some(protocol) = value.get_mut("protocol") {
+                *protocol = serde_json::Value::from(PROTOCOL_VERSION);
+            }
+            serde_json::from_value(value)
+                .map(|message| (message, ReplyFormat::IdleCause))
+                .map_err(|source| ProtocolError::Malformed { source })
+        }
         found => Err(UnsupportedVersion { found }.into()),
     }
 }
@@ -414,6 +436,7 @@ fn strip_split_fields(value: &mut serde_json::Value) -> bool {
                 "task_plans",
                 "failed_reason",
                 "shares",
+                "idle",
             ] {
                 changed |= object.remove(key).is_some();
             }
@@ -544,6 +567,27 @@ fn strip_failed_reason_fields(value: &mut serde_json::Value) {
         serde_json::Value::Array(values) => {
             for nested in values {
                 strip_failed_reason_fields(nested);
+            }
+        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
+    }
+}
+
+/// Removes the `idle` cause of protocol thirteen from replies to older clients.
+fn strip_idle_fields(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            object.remove("idle");
+            for nested in object.values_mut() {
+                strip_idle_fields(nested);
+            }
+        }
+        serde_json::Value::Array(values) => {
+            for nested in values {
+                strip_idle_fields(nested);
             }
         }
         serde_json::Value::Null
