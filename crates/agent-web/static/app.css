@@ -10,9 +10,11 @@
     --level-debug: #5d6b82;
     --state-running: #15803d;
     --state-failed: #b91c1c;
-    --state-asking: #c2410c;
+    --state-waiting: #c2410c;
+    --state-question: #a16207;
     --state-done: #1d4ed8;
-    --state-paused: #a16207;
+    --state-paused: #5d6b82;
+    --role-coordinator: #7e22ce; --role-member: #0f766e; --role-worker: #57534e; --role-reviewer: #be185d; --role-investigator: #4338ca;
     --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
     --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
     --menu-width: 16rem;
@@ -136,7 +138,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
     td:last-child { border-bottom: 0; }
 }
 @media (prefers-color-scheme: dark) {
-    :root { --background: #101723; --surface: #192334; --text: #e7edf5; --border: #435069; --accent: #94beff; --level-error: #ff8a80; --level-warn: #ffc857; --level-debug: #9aa7bd; --state-running: #4ade80; --state-failed: #f87171; --state-asking: #fb923c; --state-done: #60a5fa; --state-paused: #facc15;
+    :root { --background: #101723; --surface: #192334; --text: #e7edf5; --border: #435069; --accent: #94beff; --level-error: #ff8a80; --level-warn: #ffc857; --level-debug: #9aa7bd; --state-running: #4ade80; --state-failed: #f87171; --state-waiting: #fb923c; --state-question: #facc15; --state-done: #60a5fa; --state-paused: #9aa7bd; --role-coordinator: #d8b4fe; --role-member: #5eead4; --role-worker: #d6d3d1; --role-reviewer: #f9a8d4; --role-investigator: #a5b4fc;
         --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
         --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
     }
@@ -267,11 +269,21 @@ code.command {
 .state[data-state-word="stopped"],
 .state[data-state-word="failed"] { color: var(--state-failed); }
 .state[data-state-word="questions"],
-.state[data-state-word="asking"] { color: var(--state-asking); }
+.state[data-state-word="asking"] { color: var(--state-question); }
 .state[data-state-word="done"] { color: var(--state-done); }
 .state[data-state-word="paused"] { color: var(--state-paused); }
-.state[data-state-word="queued"],
-.state[data-state-word="waiting"] { color: var(--text); }
+.state[data-state-word="waiting"] { color: var(--state-waiting); }
+.state[data-state-word="queued"] { color: var(--text); }
+.team-tasks tr[data-role="coordinator"] > td:nth-child(2),
+tr[data-role="coordinator"] > td[data-label="Role"] { color: var(--role-coordinator); font-weight: 600; }
+.team-tasks tr[data-role="member"] > td:nth-child(2),
+tr[data-role="member"] > td[data-label="Role"] { color: var(--role-member); font-weight: 600; }
+.team-tasks tr[data-role="worker"] > td:nth-child(2),
+tr[data-role="worker"] > td[data-label="Role"] { color: var(--role-worker); font-weight: 600; }
+.team-tasks tr[data-role="reviewer"] > td:nth-child(2),
+tr[data-role="reviewer"] > td[data-label="Role"] { color: var(--role-reviewer); font-weight: 600; }
+.team-tasks tr[data-role="investigator"] > td:nth-child(2),
+tr[data-role="investigator"] > td[data-label="Role"] { color: var(--role-investigator); font-weight: 600; }
 
 /* The five gauges at the top of the start page: one row of 160px gauges, two per row on a narrow screen. */
 #gauges { display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: 1rem; }
