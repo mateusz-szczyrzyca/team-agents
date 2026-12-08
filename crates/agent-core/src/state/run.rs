@@ -271,7 +271,7 @@ impl Run {
     /// Forgets the session the daemon named before the CLI: a run stopped before its CLI started a session keeps no
     /// session behind.
     pub(super) fn forget_session(&mut self) {
-        // Stub: does nothing, so the session stays — wrong, to make the test fail.
+        self.session = None;
     }
 
     /// Records whether the run called a tool step.
