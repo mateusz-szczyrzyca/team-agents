@@ -1,4 +1,4 @@
-//! A reviewer that cannot work: another free investigator takes its review, and when none is free the human is told.
+//! Replaces unavailable reviewers, retries one silent run when none is free, and reports unresolved reviews.
 
 use agent_core::decide::limit::{Decision, decide};
 use agent_core::decide::pool::provider_of;
@@ -9,7 +9,8 @@ use agent_core::history::HistoryEvent;
 use agent_core::ids::{InvestigatorName, ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{Variables, VariablesError};
-use agent_core::state::{ItemPhase, Member, PullRequest, ReviewOutcome, Run, RunState, Timestamp};
+use agent_core::protocol::{Client, Reply, Target};
+use agent_core::state::{ItemPhase, Member, PullRequest, ReviewOutcome, Run, RunEnd, RunState, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
@@ -20,9 +21,11 @@ use super::super::{Owner, OwnerError};
 use super::asleep::saved_notice_where;
 use super::reviewers::Prepared;
 use super::{Announcement, AutopilotNotice, Lead, PublishError, Pulls};
+use crate::daemon::control::Steer;
 use crate::daemon::merge::count;
 use crate::daemon::review::{free_reviewers, investigator_of, select_reviewers};
 use crate::daemon::settle::limit_of;
+use crate::daemon::team::Why;
 use agent_core::decide::investigator::refused_investigators;
 
 /// A review that does not come: its reviewer cannot work.
@@ -182,7 +185,7 @@ impl Owner {
     }
 
     /// Gives every review of the team `team_id` whose reviewer cannot work to another free investigator; when none is
-    /// free the human is told, once for a review.
+    /// free one silent run is retried before the human is told, once for a review.
     pub(super) async fn replace_reviewers(
         &mut self,
         pulls: &Pulls,
@@ -206,6 +209,19 @@ impl Owner {
                     look.changed = true;
                 }
                 Ok(None) => {
+                    if self.retry_silent_reviewer(&gone).await? {
+                        for round in &rounds {
+                            self.watch.waits.remove(round);
+                        }
+                        tracing::info!(
+                            event = LogEvent::ReviewsRequested.as_str(),
+                            team = %team_id,
+                            task = %gone.task,
+                            "a reviewer ended without a status and no investigator is free: it runs once more"
+                        );
+                        look.changed = true;
+                        continue;
+                    }
                     for round in rounds {
                         self.watch
                             .waits
@@ -226,6 +242,56 @@ impl Owner {
             }
         }
         Ok(())
+    }
+
+    /// Retries one silent failure through the normal resume checks; persisted runs bound retries across restarts.
+    async fn retry_silent_reviewer(&mut self, gone: &Gone) -> Result<bool, OwnerError> {
+        if gone.refused.is_some() || gone.status != TaskStatus::Failed {
+            return Ok(false);
+        }
+        let found = self
+            .parts
+            .state
+            .find_task(&gone.task)
+            .ok_or_else(|| OwnerError::LostTask {
+                task: gone.task.clone(),
+            })?;
+        let Some((last, previous)) = found.member.runs().split_last() else {
+            return Ok(false);
+        };
+        if !matches!(
+            last.state(),
+            RunState::Ended {
+                end: RunEnd::NoStatus { .. },
+                ..
+            }
+        ) || matches!(
+            previous.last().map(Run::state),
+            Some(RunState::Ended {
+                end: RunEnd::NoStatus { .. },
+                ..
+            })
+        ) {
+            return Ok(false);
+        }
+        let reply = self
+            .control_request(&Client::Cli, Steer::Resume, &Target::Task(gone.task.clone()))
+            .await?;
+        let Ok(Reply::Applied { tasks }) = &reply else {
+            tracing::warn!(
+                event = LogEvent::ReviewsRequested.as_str(),
+                task = %gone.task,
+                ?reply,
+                "the silent reviewer could not be resumed"
+            );
+            return Ok(false);
+        };
+        let resumed = tasks.contains(&gone.task);
+        if resumed {
+            // A new review request is distinct from recovery of a daemon-interrupted run, even after a signal exit.
+            self.reasons.insert(gone.task.clone(), Why::Review);
+        }
+        Ok(resumed)
     }
 
     /// What the refusal rule answers for the last run of the reviewer `member`, counted as the daemon counted it when the

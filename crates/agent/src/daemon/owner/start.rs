@@ -412,10 +412,23 @@ pub(super) async fn plan(
     let working_dir = absolute(&working)?;
     let number = next_number(member).ok_or(StartProblem::NumbersExhausted)?;
     let questions_file = ctx.home.questions_file(task, number);
-    let session = member
-        .last_session()
-        .map(|session| SessionId::from_str(session.as_str()))
-        .transpose()?;
+    // A deliberate review retry gets a fresh session even when a signal left no exit code. Ordinary daemon-cut
+    // recovery keeps its restart session, and neither case records a ladder renewal.
+    let session = if role == Role::Reviewer
+        && matches!(
+            member.runs().last().map(Run::state),
+            Some(RunState::Ended {
+                end: RunEnd::NoStatus { exit_code },
+                ..
+            }) if exit_code.is_some() || ctx.why == Some(&Why::Review)
+        ) {
+        None
+    } else {
+        member
+            .last_session()
+            .map(|session| SessionId::from_str(session.as_str()))
+            .transpose()?
+    };
     // A session above its agent's bound is replaced: its next run is a whole new session, whatever the run before ended as.
     let kind = if replaced_by_bound(member) {
         PromptKind::First
