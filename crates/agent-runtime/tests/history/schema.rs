@@ -70,6 +70,7 @@ fn the_pinned_file_is_the_version_of_the_last_migration_and_every_table_of_it_is
             "run_exits",
             "run_rounds",
             "run_sessions",
+            "run_stop_causes",
             "run_usage",
             "runs",
             "snapshots",
