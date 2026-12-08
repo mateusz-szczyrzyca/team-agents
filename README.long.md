@@ -996,6 +996,8 @@ The time the task waits for your answer to its questions is left out of the cloc
 stopped for it.
 Time between a task reporting DONE and its next run is also left out, including its wait for the lead to publish.
 Overlapping question and DONE waits count only once.
+Time in which the daemon was not running is left out of the clock as well: from the last minute it was seen alive, which it
+writes to the `daemon.alive` file of `AGENTS_HOME` (rewritten every minute) to its next start.
 A round in review, approved or being fixed after a review
 is never stopped by this limit, nor a worker or a reviewer. The cut counts as no retry, turn or rejection. Each cut is the
 debug decision `round_overdue` in the history, and its hand-over the log event `task_handed_over` with
