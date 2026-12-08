@@ -216,14 +216,7 @@ impl Connection {
 
     /// Requests status replies carrying idle causes (protocol 13), falling back to earlier supported formats.
     pub(crate) async fn request_status(&mut self, client: Client, command: Command) -> Result<Reply, ClientError> {
-        let (mut format, mut probe_reply) = self.negotiate_versions(&client).await?;
-        if format == ReplyFormat::FailedReason
-            && probe_reply.is_some()
-            && let Some(reply) = self.upgrade_to_shares(&client).await?
-        {
-            format = ReplyFormat::Shares;
-            probe_reply = Some(reply);
-        }
+        let (mut format, mut probe_reply) = self.negotiate_through_shares(&client).await?;
         if format == ReplyFormat::Shares
             && probe_reply.is_some()
             && let Some(reply) = self.upgrade_to_idle_cause(&client).await?
@@ -231,30 +224,39 @@ impl Connection {
             format = ReplyFormat::IdleCause;
             probe_reply = Some(reply);
         }
-        if matches!(
-            &command,
-            Command::Status(agent_core::protocol::StatusRequest { target: None })
-        ) && let Some(reply) = probe_reply
-        {
-            return Ok(reply);
-        }
-        self.converse_format(client, command, Some(REQUEST_TIMEOUT), format)
-            .await
+        self.finish_status_request(client, command, format, probe_reply).await
     }
 
-    /// Requests status replies carrying the daemon's crate versions, falling back to earlier supported formats.
+    /// Requests status replies up to protocol 11; delegates to the shared production negotiation for legacy tests.
     #[cfg(test)]
     pub(crate) async fn request_versions(&mut self, client: Client, command: Command) -> Result<Reply, ClientError> {
-        let (mut format, mut probe_reply) = self.negotiate_versions(&client).await?;
+        let (format, probe_reply) = self.negotiate_through_shares(&client).await?;
+        self.finish_status_request(client, command, format, probe_reply).await
+    }
+
+    /// Negotiates status formats through protocol 11 (`Shares`), falling back to earlier supported formats.
+    async fn negotiate_through_shares(&mut self, client: &Client) -> Result<(ReplyFormat, Option<Reply>), ClientError> {
+        let (mut format, mut probe_reply) = self.negotiate_versions(client).await?;
         // A daemon that answered the protocol-eight probe in this call may also speak protocol eleven: only a fresh
         // answer is upgraded, so a cached format is not probed again.
         if format == ReplyFormat::FailedReason
             && probe_reply.is_some()
-            && let Some(reply) = self.upgrade_to_shares(&client).await?
+            && let Some(reply) = self.upgrade_to_shares(client).await?
         {
             format = ReplyFormat::Shares;
             probe_reply = Some(reply);
         }
+        Ok((format, probe_reply))
+    }
+
+    /// Returns the cached probe reply for an untargeted status command, or sends `command` in `format`.
+    async fn finish_status_request(
+        &mut self,
+        client: Client,
+        command: Command,
+        format: ReplyFormat,
+        probe_reply: Option<Reply>,
+    ) -> Result<Reply, ClientError> {
         if matches!(
             &command,
             Command::Status(agent_core::protocol::StatusRequest { target: None })

@@ -962,12 +962,12 @@ async fn teams(
     query: VersionsQuery,
 ) -> Result<Listing, StatusError> {
     let command = Command::Status(StatusRequest { target });
-    let reply = match query {
-        VersionsQuery::Include => connection.request_status(Client::Cli, command).await?,
-        VersionsQuery::Omit => connection.request(Client::Cli, command).await?,
-    };
+    // Negotiate idle-capable status replies regardless of whether the version header will be shown.
+    let reply = connection.request_status(Client::Cli, command).await?;
     // Read before any other request: the next answer replaces the versions of this one.
-    let daemon = connection.daemon_versions().cloned();
+    let daemon = (query == VersionsQuery::Include)
+        .then(|| connection.daemon_versions().cloned())
+        .flatten();
     match reply {
         Reply::Teams { teams } => Ok(Listing {
             teams,
