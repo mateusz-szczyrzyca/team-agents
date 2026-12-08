@@ -115,7 +115,7 @@ use agent_core::protocol::{
 };
 use agent_core::state::{
     BeginRunError, CloseRoundError, CommitId, InvalidTimestamp, NewRun, Outage, Participant, PlanReason, Question,
-    QuestionError, RunEnd, RunError, SessionId, State, StateOpenRoundError, Team, Timestamp,
+    QuestionError, RunEnd, RunError, SessionId, State, StateOpenRoundError, StopCause, Team, Timestamp,
 };
 use agent_core::status::{InvalidTransition, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{AgentBus, AgentBusError, InvTransition, MemberState, Outgoing, Recipient};
@@ -731,6 +731,8 @@ pub(super) struct Owner {
     cancels: HashMap<TaskId, CancellationToken>,
     /// The tasks whose run the human has stopped, and how: the end of the run decides their status.
     halts: HashMap<TaskId, Halt>,
+    /// Requested stop causes for current runs, removed when each run ends.
+    stop_causes: HashMap<TaskId, StopCause>,
     /// When each paused task is queued again.
     wakes: HashMap<TaskId, Timestamp>,
     /// The tasks the human paused with `agent pause`, with when, `None` when the clock could not be read: a task in it is
@@ -973,6 +975,7 @@ impl Owner {
             account_waits: HashSet::new(),
             cancels: HashMap::new(),
             halts: HashMap::new(),
+            stop_causes: HashMap::new(),
             wakes: HashMap::new(),
             human_pauses: HashMap::new(),
             hangs: HashMap::new(),
@@ -1675,6 +1678,7 @@ impl Owner {
         let why = self.reasons.remove(&task);
         let explicitly_resumed = self.explicit_resumes.remove(&task);
         // An order of a cut that did not end its run in the daemon's own stop is not for this run.
+        self.stop_causes.remove(&task);
         self.commit_cuts.remove(&task);
         self.overdue_cuts.remove(&task);
         self.waits_told.retain(|(lead, _)| lead != &task);
@@ -4309,6 +4313,8 @@ impl Owner {
                 self.parts.state.record_limit_refusals(task.clone(), 0);
             }
         }
+        let stopped_by = self.stop_causes.remove(task).unwrap_or(StopCause::Human);
+        let cause = matches!(&end, RunEnd::Stopped).then_some(stopped_by.as_str());
         let rounds_field = rounds.iter().map(RoundId::as_str).collect::<Vec<_>>().join(",");
         let span = tracing::error_span!(
             "run",
@@ -4324,6 +4330,7 @@ impl Owner {
                 task = %task,
                 run = %run,
                 end = ?end,
+                cause,
                 "run ended"
             );
         }

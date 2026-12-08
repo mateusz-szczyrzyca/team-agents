@@ -14,7 +14,7 @@ use agent_core::log::LogEvent;
 use agent_core::protocol::{
     Client, ControlAction, ControlRequest, EventKind, Failure, FailureKind, Reply, SayRequest, Target,
 };
-use agent_core::state::{RunEnd, Timestamp};
+use agent_core::state::{RunEnd, StopCause, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{Outgoing, Recipient};
 use agent_runtime::outside_round_notice as notice;
@@ -84,6 +84,7 @@ impl Owner {
                         by: client.clone(),
                     };
                     self.record_control_step(task, now, &event);
+                    self.stop_causes.insert(task.clone(), StopCause::Human);
                     self.halt(task, halt);
                     halted.push(task.clone());
                     reached.push(task.clone());
@@ -319,6 +320,7 @@ impl Owner {
         // A halt whose run was gone already is not left for the next run of the task.
         for task in halted {
             self.halts.remove(task);
+            self.stop_causes.remove(task);
         }
         Ok(())
     }

@@ -10,7 +10,7 @@ use agent_core::ids::{InvestigatorName, ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{Variables, VariablesError};
 use agent_core::protocol::{Client, Reply, Target};
-use agent_core::state::{ItemPhase, Member, PullRequest, ReviewOutcome, Run, RunEnd, RunState, Timestamp};
+use agent_core::state::{ItemPhase, Member, PullRequest, ReviewOutcome, Run, RunEnd, RunState, StopCause, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
@@ -111,6 +111,7 @@ impl Owner {
             }
             if let Some(cancel) = self.cancels.get(&task) {
                 self.halts.insert(task.clone(), crate::daemon::control::Halt::Stop);
+                self.stop_causes.insert(task.clone(), StopCause::SilentOpinion);
                 cancel.cancel();
             }
             self.retry_opinion(pulls, team, &task, OpinionFailure::Silent).await?;

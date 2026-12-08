@@ -22,7 +22,7 @@ pub enum StopCause {
 }
 
 impl StopCause {
-    /// The stable snake_case name stored in daemon logs.
+    /// The stable `snake_case` name stored in daemon logs.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

@@ -10,7 +10,7 @@ use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{HarnessPrompt, Variables, VariablesError};
-use agent_core::state::{Round, Run, RunEnd, RunState, ShareState, Team, Timestamp};
+use agent_core::state::{Round, Run, RunEnd, RunState, ShareState, StopCause, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::outside_round_notice::{self as notice, Record};
 use agent_runtime::process::error_chain;
@@ -293,6 +293,7 @@ impl Owner {
         match decide(Steer::Stop, status) {
             Step::Move(next) => self.move_task(task, team, Steer::Stop, next, &mut events)?,
             Step::Halt(halt) => {
+                self.stop_causes.insert(task.clone(), StopCause::OutsideRound);
                 self.halt(task, halt);
                 halted.push(task.clone());
             }
