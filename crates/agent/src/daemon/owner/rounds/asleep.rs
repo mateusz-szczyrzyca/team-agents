@@ -154,8 +154,8 @@ fn line_in(role: Role, member: &Member, zone: agent_core::local_time::Zone) -> S
 }
 
 impl Found {
-    /// The team as [`asleep_step`] reads it: `quiet_for` is how long no task of the crew has run, `may_sleep` how long it
-    /// may, and `woken` how often its lead was woken for it.
+    /// The team as [`asleep_step`] reads it: `quiet_for` is how long no task of the team (every task included in
+    /// `quiet_since`) has run, `may_sleep` how long it may, and `woken` how often its lead was woken for it.
     pub(super) fn team(
         &self,
         lead_done: bool,
