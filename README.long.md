@@ -1859,6 +1859,8 @@ shows a complete release table. An existing team keeps the publication mode it w
   Other changes after approval still require review. The log history migrates automatically to schema version 56
   and preserves existing entries; the release setting adds no persisted task-state fields.
 
+A release commit holds only while it is made on the branch's current base; when the merge gate fails, the harness reverts it before it gives the branch back, and a release left from an earlier base is reverted and made again.
+
 A lead whose gate keeps failing is sent back at most three times before the human is told and the lead is held.
 The count survives a restart of the daemon. The hold also survives a restart.
 `agent say <task>` ends the hold and wakes the lead; its send-backs start again from zero.

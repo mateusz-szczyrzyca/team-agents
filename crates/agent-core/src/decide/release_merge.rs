@@ -36,5 +36,24 @@ pub fn before_merge_release(facts: &BeforeMerge, release: &ReleaseFacts) -> Merg
     }
 }
 
+/// The next step for an approved per-item pull request in a repository with a release table, accounting for whether a
+/// pending release commit was made on the branch's current base.
+///
+/// When the branch already holds the current base and carries a pending release made on an earlier base
+/// (`!release_on_base`), the harness waits while the holder works or the tree is dirty and otherwise reverts the stale
+/// release (`RevertRelease`). In every other case this matches [`before_merge_release`].
+#[must_use]
+pub fn before_merge_current_release(facts: &BeforeMerge, release: &ReleaseFacts, release_on_base: bool) -> MergeStep {
+    if facts.holds_base && release.pending_release.is_some() && !release_on_base {
+        let may_write = facts.holder != TaskStatus::Running && facts.tree_clean;
+        return if may_write {
+            MergeStep::RevertRelease
+        } else {
+            MergeStep::WaitHolder
+        };
+    }
+    before_merge_release(facts, release)
+}
+
 #[cfg(test)]
 mod tests;
