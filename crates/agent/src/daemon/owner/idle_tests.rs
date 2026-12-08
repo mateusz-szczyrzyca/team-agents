@@ -211,7 +211,7 @@ fn idle_cause_for_finish_pause_halt_on_stopped_keeps_lead_takeover_cause() {
         TaskStatus::Stopped,
         Some(Halt::Pause),
         None,
-        true,
+        super::FinishStopKind::Hung,
         &RunEnd::Hung,
         Role::Member,
     );
@@ -221,7 +221,7 @@ fn idle_cause_for_finish_pause_halt_on_stopped_keeps_lead_takeover_cause() {
         TaskStatus::Stopped,
         Some(Halt::Pause),
         None,
-        false,
+        super::FinishStopKind::Other,
         &RunEnd::Reported {
             outcome: RunOutcome::Failed,
         },
@@ -233,7 +233,7 @@ fn idle_cause_for_finish_pause_halt_on_stopped_keeps_lead_takeover_cause() {
         TaskStatus::Stopped,
         Some(Halt::Stop),
         None,
-        true,
+        super::FinishStopKind::Hung,
         &RunEnd::Hung,
         Role::Member,
     );
