@@ -214,6 +214,11 @@ impl Connection {
         self.converse(client, command, None).await
     }
 
+    /// Requests status replies carrying idle causes (protocol 13), falling back to earlier supported formats.
+    pub(crate) async fn request_status(&mut self, client: Client, command: Command) -> Result<Reply, ClientError> {
+        self.request_versions(client, command).await
+    }
+
     /// Requests status replies carrying the daemon's crate versions, falling back to earlier supported formats.
     pub(crate) async fn request_versions(&mut self, client: Client, command: Command) -> Result<Reply, ClientError> {
         let (mut format, mut probe_reply) = self.negotiate_versions(&client).await?;

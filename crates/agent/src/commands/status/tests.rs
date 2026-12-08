@@ -2407,3 +2407,62 @@ async fn running_visibility_lists_questioning_tasks_without_an_open_round() {
         assert_eq!(text.lines().last(), Some(count.as_str()));
     }
 }
+
+#[test]
+fn member_summary_with_idle_prints_cause_in_parentheses_and_none_keeps_bare_status() {
+    use agent_core::state::{IdleCause, StopCause};
+
+    let mut teams = sample();
+    teams[0].members[0].status = TaskStatus::Stopped;
+    teams[0].members[0].idle = Some(IdleCause::Stopped(StopCause::OutsideRound));
+    teams[0].members[1].status = TaskStatus::Stopped;
+    teams[0].members[1].idle = None;
+
+    let text = render_active(&teams, &|_| None);
+    let first = text
+        .lines()
+        .find(|line| line.starts_with(&format!("  {}  ", task(1))))
+        .expect("first member line");
+    let second = text
+        .lines()
+        .find(|line| line.starts_with(&format!("  {}  ", task(2))))
+        .expect("second member line");
+
+    assert!(
+        first.ends_with("  stopped (by the harness: outside an open round)"),
+        "{first}"
+    );
+    assert!(second.ends_with("  stopped"), "{second}");
+}
+
+#[test]
+fn reviewer_activity_stopped_uses_idle_cause_when_set() {
+    use agent_core::state::{ActivityEnd, ActivityOutcome, ActivityRequest, IdleCause, StopCause};
+
+    let mut teams = sample();
+    teams[0].activities = vec![review_activity(
+        "inv-codex",
+        4,
+        20,
+        &ActivityRequest::FirstReview,
+        &ActivityOutcome::Finished {
+            at: at(30),
+            end: ActivityEnd::Stopped,
+        },
+    )];
+    let reviewer = teams[0]
+        .members
+        .iter_mut()
+        .find(|member| member.task == task(4))
+        .expect("reviewer member");
+    reviewer.status = TaskStatus::Stopped;
+    reviewer.idle = Some(IdleCause::Stopped(StopCause::OutsideRound));
+
+    let text = render_active(&teams, &|_| None);
+    let line = text
+        .lines()
+        .find(|line| line.starts_with(&format!("  {}  reviewer", task(4))))
+        .expect("reviewer line");
+    assert!(line.contains("reason: by the harness: outside an open round"), "{line}");
+    assert!(!line.contains("the human stopped it"), "{line}");
+}
