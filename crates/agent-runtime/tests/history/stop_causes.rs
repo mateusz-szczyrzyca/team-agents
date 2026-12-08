@@ -202,3 +202,53 @@ fn retention_removes_the_stop_cause_with_its_expired_run() {
         None
     );
 }
+
+#[test]
+fn a_stop_cause_written_before_the_end_uses_the_end_time_in_the_ledger() {
+    use agent_core::history::{Record, RunEndRecord};
+    use agent_core::state::StopCause;
+    use agent_runtime::history::Store;
+    let (_dir, path, mut db) = super::support::database();
+    let mut world = super::support::complete(511);
+    let start = world.runs[0].start.clone();
+    let end = RunEndRecord {
+        run: start.run.clone(),
+        at: super::support::at(2000, 0),
+        end: RunEnd::Stopped,
+        final_message: None,
+    };
+    assert!(end.at > start.at);
+    world.runs.clear();
+    db.write(&world.records()).unwrap();
+    db.write(&[Record::Run(Box::new(start.clone()))]).unwrap();
+    let cause = Record::RunStopCause {
+        run: start.run,
+        cause: StopCause::CommitCut,
+    };
+    db.write(std::slice::from_ref(&cause)).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let before = reader.team_records(&world.team.team).unwrap();
+    assert_eq!(before.last().unwrap().at, start.at);
+    db.write(&[Record::RunEnd(Box::new(end.clone()))]).unwrap();
+
+    let records = reader.team_records(&world.team.team);
+    assert!(
+        matches!(&records, Ok(rows) if rows.iter().any(|row| row.record == cause)),
+        "{records:?}"
+    );
+    let records = records.unwrap();
+    let stored = records.iter().find(|stored| stored.record == cause).unwrap();
+    assert_eq!(stored.at, end.at);
+    assert_eq!(stored.sequence, before.last().unwrap().sequence);
+    assert_eq!(stored.rounds, start.rounds);
+    for round in &start.rounds {
+        assert_eq!(
+            reader
+                .round_records(round)
+                .unwrap()
+                .iter()
+                .find(|row| row.record == cause),
+            Some(stored)
+        );
+    }
+}
