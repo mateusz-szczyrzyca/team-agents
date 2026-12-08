@@ -366,7 +366,14 @@ fn record_of(
             check_envelope(here, envelope, (value.at, &start.value.team, &start.value.rounds))?;
             Ok((Record::Launch(Box::new(value)), cut))
         }
-        RecordKind::RunStopCause => Err(missing(here)),
+        RecordKind::RunStopCause => {
+            let run = run_id()?;
+            let start = cached_run(snapshot, here, &run, &mut caches.runs)?;
+            let cause = super::read_stop_cause(snapshot, &run)?.ok_or_else(|| missing(here))?;
+            let at = read_end(snapshot, &run)?.map_or(start.value.at, |end| end.value.at);
+            check_envelope(here, envelope, (at, &start.value.team, &start.value.rounds))?;
+            Ok((Record::RunStopCause { run, cause }, Cut::default()))
+        }
         RecordKind::RunEnd => {
             let run = run_id()?;
             let start = cached_run(snapshot, here, &run, &mut caches.runs)?;
