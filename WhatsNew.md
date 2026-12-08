@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.273.0 · agent-core 0.246.0 — 08.12.2026 — PR #683
+
+### Bug fixes
+- [agent] [agent-core] A questions file in the wrong format no longer fails the task: the agent is sent back to rewrite it, and you are told only when it keeps failing.
+
 ## agent 0.272.0 · agent-core 0.245.0 · agent-runtime 0.193.0 — 08.12.2026 — PR #682
 
 ### Bug fixes
