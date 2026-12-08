@@ -128,17 +128,42 @@ async fn a_swap_briefing_survives_a_run_stopped_before_its_session() {
     let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let member_task = tasks[0].clone();
 
-    // Run 1: hold-unnamed — void, no session printed.
+    // Run 1: hold-unnamed — void, no session printed. Stop it to go through interrupted,
+    // so that forget_unnamed_session clears the daemon-named session (#345).
     rig.wait_for("the first void run started", || rig.runs(&member_task) >= 1)
         .await;
-    std::fs::write(rig.worktree(&member_task).join(".fake-continue"), "").unwrap();
-    rig.status_is(&member_task, TaskStatus::Waiting).await;
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Stop(ControlRequest {
+                target: Target::Task(member_task.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    rig.status_is(&member_task, TaskStatus::Stopped).await;
 
-    // Run 2: hold-unnamed — also void.
+    // Run 2: hold-unnamed — also void. Wait for its prompt, then stop like run 1.
+    rig.resume(&member_task).await;
     rig.wait_for("the second void run started", || rig.runs(&member_task) >= 2)
         .await;
-    std::fs::write(rig.worktree(&member_task).join(".fake-continue"), "").unwrap();
-    rig.status_is(&member_task, TaskStatus::Waiting).await;
+    rig.prompt(&member_task, 2).await;
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Stop(ControlRequest {
+                target: Target::Task(member_task.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    rig.status_is(&member_task, TaskStatus::Stopped).await;
 
     // Swap to glm-1: the renewal should still be awaited because the first two runs were void.
     let reply = ask(

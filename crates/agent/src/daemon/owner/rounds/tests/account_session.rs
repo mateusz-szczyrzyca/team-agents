@@ -151,6 +151,10 @@ async fn account_changed_between_runs_starts_from_briefing_across_a_daemon_resta
         worktree.join("staged.txt").exists()
     })
     .await;
+    // Let the output parser read the init line the CLI printed before its cut script, so that the
+    // cut run's session is not forgotten (#345).
+    rig.prompt(&tasks[0], 1).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     rig.stop().await.unwrap();
     give_the_account(&rig);
     rig.start().await;
@@ -232,6 +236,9 @@ async fn account_changed_between_runs_starts_a_reviewer_from_briefing() {
         .unwrap()
         .task()
         .clone();
+    // Let the output parser read the init line before stopping, so the reviewer's session is not lost (#345).
+    rig.prompt(&reviewer, 1).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
     rig.stop().await.unwrap();
     give_the_reviewers_an_account(&rig);
@@ -338,6 +345,8 @@ async fn account_changed_between_runs_starts_an_investigator_with_the_reason() {
     let name = member.agent().name().to_owned();
     let task = member.task().clone();
     rig.prompt(&task, 1).await;
+    // Let the output parser read the init line before stopping, so the session is not lost (#345).
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
     rig.stop().await.unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
@@ -413,6 +422,8 @@ async fn account_changed_between_runs_gives_an_investigator_its_saved_plan() {
         format!("Look at the account.\n\n1. Look\n[>] 1.1 {INVESTIGATOR_PLAN_MARKER}\n    Check: reviewer\n"),
     )
     .unwrap();
+    // Let the output parser read the init line before stopping, so the session is not lost (#345).
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
     rig.stop().await.unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
