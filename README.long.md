@@ -1670,7 +1670,7 @@ and stays untouched). Likewise, a lead woken to put the checks question has it p
 `SLEEPING`, so any answers saved during the run are adopted too. Answering `a)` to a plan question settles the `DONE` the asked run reported directly — no new run starts, except for a coordinator. An answer such as `ok — a) go on as it is` or `OK, a` counts as option `a)` too, while `ok — b)` still sends the run back once more. A task that waits for answers is not stopped, paused or resumed: answer it first. Every
 control is written to the activity log of each task it reached, with who did it, and `agent status` shows the new status.
 Before the harness writes its own question, any different file that already has its number is renamed to
-`questions-<n>.set-aside-<k>.md` in the task's directory; nothing in it is read again.
+`questions-<n>.set-aside-<k>.md` in the task's directory; nothing in it is read again. A questions file the daemon cannot read is sent back to the agent with the reason, as often as `[plan] bounces` allows (counted together with the plan's send-backs); only then does the task fail and you are told.
 
 Only the human answers any question the harness asks (checks before a review, plan, tiers, split, last step, or publication). When the answers of such a file are found marked
 `**ANSWERED**` and a recorded step of a run of the team — an edit, a shell command or a tool call that names the file — wrote
