@@ -1573,8 +1573,14 @@ existing chat message kind, so this change introduces no additional bus downgrad
 Every list of `agent status` starts with the versions of the four crates (`agent 0.58.0 · agent-core 0.58.0 · agent-runtime 0.58.0 · agent-web 0.58.0`). The daemon tells its versions with the answer to a status request; when they differ from the command's, a second line says the daemon's versions and that they differ, and a daemon that tells none is shown as `daemon: version unknown`. `agent status --json` stays the bare array of teams, byte for byte as before, with and without `--task`: it carries no versions, since adding them needs a wrapper object that would break scripts that read the array.
 
 The short view of a team, as `agent status` and `agent status --running` print it: the team, its rounds, its tasks
-and the count. A task that runs says when it was last active; a reviewer says what it does or did (`working`, when its review
-finished, or when and why it stopped) instead of the status of its task:
+and the count. A task that runs says when it was last active; a stopped or waiting task adds why in parentheses when
+known — for example `stopped (by the harness: outside an open round)`, `stopped (by the human)`, or
+`waiting (its run slept: for messages or a worker)` — and leaves the bare status word when no cause is recorded; a
+reviewer says what it does or did (`working`, when its review finished, or when and why it stopped, using the recorded
+idle cause when present) instead of the status of its task. The daemon records the optional `idle` field on each
+member in `state.json` (absent on other statuses and in older state files, which load cleanly without it), logs
+`cause` on `task_status_changed` when set, and serves `idle` over socket protocol 13 while stripping it for clients on
+protocols 12 and earlier (and falling back cleanly against older daemons):
 
 ```
 team-20261111-153000-t5m8  team-agents  autopilot  1 pending, 1 in progress, 0 in review, 0 approved, 0 done
