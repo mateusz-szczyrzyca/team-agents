@@ -6,7 +6,7 @@ mod tests;
 
 use std::cmp::Reverse;
 
-use agent_core::state::Timestamp;
+use agent_core::state::{Run, RunState, Timestamp};
 use agent_core::status::TaskStatus;
 
 /// When one run of a task started and, once it is over, when it ended.
@@ -27,6 +27,21 @@ pub(crate) enum TaskOrder {
     Ended(Reverse<Timestamp>),
     /// A task with no ended run and no running status: it keeps the order it was given.
     Never,
+}
+
+impl RunTimes {
+    /// The times of the member's `runs`, in the order the member keeps them.
+    pub(crate) fn of_runs(runs: &[Run]) -> Vec<Self> {
+        runs.iter()
+            .map(|run| Self {
+                started: run.started_at(),
+                ended: match run.state() {
+                    RunState::Running => None,
+                    RunState::Ended { at, .. } => Some(*at),
+                },
+            })
+            .collect()
+    }
 }
 
 /// The sort key of a task with `status` and its `runs`, oldest first.
