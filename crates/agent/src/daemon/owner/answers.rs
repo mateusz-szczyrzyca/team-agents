@@ -594,17 +594,9 @@ impl Owner {
         // `Questions` transitions only through `Queued -> Running -> <status>` without starting a CLI.
         self.move_to(task, &located.team, TaskStatus::Queued, events)?;
         self.move_to(task, &located.team, TaskStatus::Running, events)?;
-        if status == TaskStatus::Waiting {
-            self.move_idle(
-                task,
-                &located.team,
-                status,
-                agent_core::state::IdleCause::ItemInFlight,
-                events,
-            )?;
-        } else {
-            self.move_to(task, &located.team, status, events)?;
-        }
+        let cause = (status == TaskStatus::Waiting && located.role == agent_core::kinds::Role::Solo)
+            .then_some(agent_core::state::IdleCause::ItemInFlight);
+        self.move_maybe_idle(task, &located.team, status, cause, events)?;
         log_decision("plan_answer_settles_done", &task.as_str(), &format!("{status:?}"));
         Ok(())
     }
