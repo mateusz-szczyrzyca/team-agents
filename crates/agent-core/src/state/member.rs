@@ -1093,7 +1093,9 @@ impl Member {
     /// An earlier run's session is not cleared; [`last_session`](Member::last_session) still finds it. Nothing happens
     /// when no run is going.
     pub fn forget_unnamed_session(&mut self) {
-        // Stub: no-op — wrong, to make the test fail.
+        if let Ok(run) = self.current_run_mut() {
+            run.forget_session();
+        }
     }
 
     /// Records whether the run that is going called a tool step.
