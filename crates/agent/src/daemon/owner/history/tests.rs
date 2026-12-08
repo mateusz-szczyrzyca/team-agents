@@ -180,3 +180,67 @@ fn stopped_run_start(daemon: &crate::daemon::owner::fixture::Daemon) -> agent_co
         session: None,
     }
 }
+
+#[tokio::test]
+async fn human_stops_preserve_history_without_losing_records() {
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{solo_state, task, team_id};
+    use agent_core::history::{MaxTextBytes, Record};
+    use agent_core::state::StopCause;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Reader, Setup, Store, TracingReporter};
+    use std::sync::Arc;
+    for (cause, end, expected) in [
+        (None, RunEnd::Stopped, None),
+        (Some(StopCause::Human), RunEnd::Stopped, None),
+    ] {
+        let daemon = Daemon::new(&solo_state(), None);
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        let start = stopped_run_start(&daemon);
+        owner
+            .member_mut(&task(1))
+            .unwrap()
+            .1
+            .begin_run(start.run.clone(), at(0), None)
+            .unwrap();
+        let path = daemon.home.history_file();
+        let mut db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+        db.write(&[Record::Run(Box::new(start.clone()))]).unwrap();
+        let started = History::start(
+            db,
+            Setup {
+                reporter: Arc::new(TracingReporter),
+                capacity: DEFAULT_QUEUE,
+            },
+        )
+        .unwrap();
+        owner = owner.with_history(started.history.clone());
+        if let Some(cause) = cause {
+            owner.stop_causes.insert(task(1), cause);
+        }
+        owner
+            .end_run(&task(1), &team_id(0), at(1), end.clone(), false, None, &mut Vec::new())
+            .unwrap();
+        started.writer.close().unwrap();
+        assert_eq!(started.history.health().lost, 0, "{cause:?}");
+        let reader = Reader::open(&path).unwrap();
+        assert_eq!(reader.run(&start.run).unwrap().unwrap().stop_cause, expected);
+        let records = reader.team_records(&team_id(0)).unwrap();
+        let mut expected_records = vec![
+            Record::Run(Box::new(start.clone())),
+            Record::RunEnd(Box::new(agent_core::history::RunEndRecord {
+                run: start.run.clone(),
+                at: at(1),
+                end,
+                final_message: None,
+            })),
+        ];
+        if let Some(cause) = expected {
+            expected_records.push(Record::RunStopCause { run: start.run, cause });
+        }
+        assert_eq!(
+            records.into_iter().map(|record| record.record).collect::<Vec<_>>(),
+            expected_records
+        );
+        assert_eq!(owner.stop_causes.get(&task(1)), None);
+    }
+}
