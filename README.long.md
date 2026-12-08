@@ -73,6 +73,10 @@ builds the prompt from `prompts/`, starts the agent's CLI with an MCP configurat
 records what the CLI does and acts on the `STATUS:` line of the agent's final message: done, questions for the
 human, failed, sleeping.
 
+Files in `AGENTS_HOME` include:
+
+- `daemon.alive` — the time the daemon was last seen running, rewritten every minute.
+
 With `[limits] lead_shift_minutes` enabled, a team's coordinator task passes between its agents in turns.
 The outgoing coordinator takes the incoming agent's member task; each task keeps its worktree, branch and
 checkpoint, and both agents continue in new sessions. See lead rotation below for eligibility and timing.
