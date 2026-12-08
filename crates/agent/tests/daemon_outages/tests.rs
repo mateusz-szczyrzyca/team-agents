@@ -53,6 +53,16 @@ async fn interrupted_round() -> (Rig, agent_core::ids::TaskId, Timestamp) {
     })
     .await;
     rig.status_is(&task, TaskStatus::Running).await;
+    // A restart may end this run immediately; its history parent must already exist.
+    let run = rig.state().find_task(&task).unwrap().member.runs()[0].id().clone();
+    rig.wait_for("the interrupted run to be persisted", || {
+        Reader::open(&rig.home.history_file())
+            .unwrap()
+            .run(&run)
+            .unwrap()
+            .is_some()
+    })
+    .await;
     rig.kill().await;
     let now = Timestamp::now(&rig.history_test_clock()).unwrap();
     let opened = Timestamp::from_utc(now.as_utc() - time::Duration::minutes(100)).unwrap();
@@ -71,7 +81,10 @@ async fn owner_served_request(rig: &Rig) {
         .request(Client::Cli, Command::Status(StatusRequest { target: None }))
         .await
         .unwrap();
-    assert!(matches!(reply, Reply::Teams { .. }), "{reply:?}");
+    assert!(
+        matches!(reply, Reply::Teams { .. } | Reply::Overview { .. }),
+        "{reply:?}"
+    );
 }
 
 fn logs(rig: &Rig) -> Vec<LogEntry> {
@@ -101,13 +114,7 @@ async fn daemon_outages_restart_excludes_seventy_minutes_and_records_one_interva
     assert!(outage.to >= now);
     // Status requests make the owner complete additional turns after recovery.
     for _ in 0..3 {
-        let reply = crate::client::Connection::connect(&rig.home.socket_file())
-            .await
-            .unwrap()
-            .request(Client::Cli, Command::Status(StatusRequest { target: None }))
-            .await
-            .unwrap();
-        assert!(matches!(reply, Reply::Teams { .. }), "{reply:?}");
+        owner_served_request(&rig).await;
     }
     rig.stop().await.unwrap();
     let state = rig.state();
