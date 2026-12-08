@@ -177,8 +177,11 @@ impl PlanReason {
 
     /// Builds a [`Self::QuestionsUnreadable`] send-back reason for questions file `number` and error `detail`.
     #[must_use]
-    pub fn questions_unreadable(_number: NonZeroU32, _detail: impl Into<String>) -> Self {
-        Self::Missing
+    pub fn questions_unreadable(number: NonZeroU32, detail: impl Into<String>) -> Self {
+        Self::QuestionsUnreadable {
+            number,
+            detail: detail.into(),
+        }
     }
 }
 

@@ -333,6 +333,7 @@ impl HarnessPrompt {
         Self::Plan,
         Self::PlanMissing,
         Self::PlanUnreadable,
+        Self::QuestionsUnreadable,
         Self::PlanUnreadableNow,
         Self::PlanUnfinished,
         Self::PlanLostStep,
@@ -656,7 +657,11 @@ impl HarnessPrompt {
             Self::Plan => PromptSpec::new("harness/run/plan.md", Audience::Model, &[]),
             Self::PlanMissing => PromptSpec::new("harness/run/plan-missing.md", Audience::Model, &[]),
             Self::PlanUnreadable => PromptSpec::new("harness/run/plan-unreadable.md", Audience::Model, &["error"]),
-            Self::QuestionsUnreadable => PromptSpec::new("harness/run/plan-missing.md", Audience::Model, &[]),
+            Self::QuestionsUnreadable => PromptSpec::new(
+                "harness/run/questions-unreadable.md",
+                Audience::Model,
+                &["error", "file"],
+            ),
             Self::PlanUnreadableNow => {
                 PromptSpec::new("harness/run/plan-unreadable-now.md", Audience::Model, &["error"])
             }
