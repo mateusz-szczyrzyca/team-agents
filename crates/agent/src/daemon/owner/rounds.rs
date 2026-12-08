@@ -1454,3 +1454,7 @@ mod silent_reviewer_tests;
 #[cfg(test)]
 #[path = "rounds/tests/questions_unreadable.rs"]
 mod questions_unreadable_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/fix_pass_between_verdicts.rs"]
+mod fix_pass_between_verdicts_tests;
