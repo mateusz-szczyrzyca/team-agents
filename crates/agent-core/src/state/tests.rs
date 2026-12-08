@@ -155,3 +155,44 @@ fn pending_investigation_answer_and_failure_round_trip_together() {
         &BTreeSet::from([answer, failure])
     );
 }
+
+#[test]
+fn outage_recording_keeps_the_newest_fifty_intervals_in_order() {
+    let mut state = State::new();
+    let expected: Vec<_> = (0..55)
+        .map(|n| super::Outage {
+            from: super::fixtures::at(n * 2),
+            to: super::fixtures::at(n * 2 + 1),
+        })
+        .collect();
+    for outage in &expected {
+        state.record_outage(*outage);
+    }
+    assert_eq!(state.outages(), &expected[5..]);
+    let text = state.to_json().unwrap();
+    assert_eq!(State::from_json(&text).unwrap(), state);
+    assert_eq!(State::from_json(&text).unwrap().outages(), &expected[5..]);
+    assert_ne!(state, State::new());
+}
+
+#[test]
+fn outage_recording_ignores_empty_and_reversed_intervals() {
+    let mut state = State::new();
+    let valid = super::Outage {
+        from: super::fixtures::at(1),
+        to: super::fixtures::at(2),
+    };
+    state.record_outage(valid);
+    for to in [super::fixtures::at(1), super::fixtures::at(0)] {
+        state.record_outage(super::Outage { from: valid.from, to });
+    }
+    assert_eq!(state.outages(), &[valid]);
+}
+
+#[test]
+fn outage_free_legacy_state_loads_and_saves_byte_for_byte() {
+    let before = include_str!("../../tests/fixtures/state-before-outages.json");
+    let state = State::from_json(before).unwrap();
+    assert_eq!(state.outages(), &[]);
+    assert_eq!(state.to_json().unwrap(), before);
+}

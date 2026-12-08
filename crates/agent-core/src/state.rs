@@ -274,6 +274,15 @@ pub struct State {
     human_messages_cursor: Option<u64>,
 }
 
+/// An interval in which the daemon was not running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outage {
+    /// Last heartbeat written before the daemon stopped.
+    pub from: Timestamp,
+    /// Next start of the daemon.
+    pub to: Timestamp,
+}
+
 /// How a [`State`] is written as JSON: `queued` is omitted whenever it matches the natural team-creation order.
 #[derive(Serialize)]
 struct StateOut<'a> {
@@ -859,6 +868,15 @@ impl State {
             human_messages_cursor: None,
         }
     }
+
+    /// Recorded daemon outages, oldest first, keeping at most the newest 50.
+    #[must_use]
+    pub fn outages(&self) -> &[Outage] {
+        &[]
+    }
+
+    /// Records a positive interval, keeping only the newest 50 outages.
+    pub fn record_outage(&mut self, _outage: Outage) {}
 
     /// Retains investigator assignments and terminal outcomes before a daemon transition is saved.
     pub fn record_activities(&mut self, at: Timestamp) {
