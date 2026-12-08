@@ -2592,7 +2592,12 @@ shows the line`: a word such as `the`, `and`, `shows`, `gives` or `exits`, a wor
 unquoted after the command's name) is a refused check too, with the word in the cause; a word that belongs to the
 command is quoted (`grep -q 'the' README.md`). Each is refused with a cause of its own (`NoSuchStep`, `StepClosed`, `PathOutside`, `CheckRefused` (also for a reviewer step), `PlanUnreadable`,
 `MissingFor`, `MissingFiles`, `MissingCheck`, `MissingDo`, `CheckFailed`), nothing is queued and no worker starts. Such a request is also refused at once (`NoFreeWorker`) when every worker
-of the installation pool is running, reserved, awaiting settlement or promised to an earlier request. Legacy teams
+of the installation pool is running, reserved, awaiting settlement or promised to an earlier request, and (`StepOut`,
+exit class Conflict) when an unfinished request of the same task — queued, starting or running — already has the
+step and one of the two requests is the harness's (the member asked by its tool and the harness gave the step for it
+seconds apart); the refusal names that request (`step 1.3 is with H85 already`). The harness marks its own requests
+(`by_harness` in the bus state; absent in older states, which read as the requester's). Two requests of the requester
+itself for one step are its own choice and are served; a done, failed or unclear request frees the step. Legacy teams
 with worker members retain their own admission path. The requester does a refused step itself; a higher tier never serves it. The worker's request then quotes the step in full, then `Request files:`, `Request check:`
 and `Do:`, and the bus records the step's ID with the request (`step` in the bus state; a request recorded before has
 none and is served as before). An agent without a plan — a worker, a reviewer, an investigator answering an
@@ -2604,8 +2609,8 @@ The daemon's `agentbus delegate` subcommand accepts the same structured request 
 `--files`, `--check`, `--do`, `--goal`, `--workdir`, `--steps` and `--returns`. With `--for`, it validates the request
 and the named plan through the same checks as the MCP tool, and records the step, files and check for settlement.
 Without `--for`, its existing `--request` and `--context` form is unchanged. Both forms print the same single request
-ID line; refusals retain their cause's exit class. The runtime distinguishes no free worker and unrated earlier
-results from other refusals using the exit class and the bus diagnostic, while retaining the original process error.
+ID line; refusals retain their cause's exit class. The runtime distinguishes no free worker, unrated earlier
+results and a step that is out (which the harness leaves to the request that has it) from other refusals using the exit class and the bus diagnostic, while retaining the original process error.
 
 The subcommand also accepts `--workers NAME,NAME` for the configured pool and `--tasks-dir PATH` for unsettled
 worker workspace records. As with the MCP server, an omitted tasks directory defaults to `tasks` beside the bus

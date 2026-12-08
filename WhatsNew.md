@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.282.0 · agent-runtime 0.196.0 — 08.12.2026 — PR #707
+
+### Bug fixes
+- [agent] [agent-runtime] [agentbus] A step of a member's plan no longer goes to two workers at once: when the member asks for a step the harness has just given out for it, or the other way round, the second request is refused with the request that has it (`step 1.3 is with H85 already`), and the harness leaves the step to that request.
+
 ## agent-web 0.141.0 — 08.12.2026 — PR #705
 
 ### Enhancements

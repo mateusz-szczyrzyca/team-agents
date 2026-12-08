@@ -245,7 +245,7 @@ impl Owner {
         self.return_worker_steps(holder, &plan, &mut record, &facts, now)
             .await?;
         let refused_path = directory.join("worker-step-refusals.json");
-        let mut refused: RefusedSteps = load(&refused_path, |text| serde_json::from_str(text)).await?;
+        let refused: RefusedSteps = load(&refused_path, |text| serde_json::from_str(text)).await?;
         let Some(id) = worker_steps::next_assignment(
             &plan,
             &source,
@@ -290,18 +290,16 @@ impl Owner {
                 claims.remove(&id);
                 save(&claims_path, serde_json::to_value(&claims)).await?;
                 let cause = match cause {
+                    DelegateRefusal::StepOut => {
+                        // The holder asked for this step itself since the look: its request has the step, and the
+                        // next look sees that request and gives the step to no one (#704).
+                        tracing::info!(event = LogEvent::WorkerStepWaiting.as_str(), task = %holder.task, step = %id, cause = "step_out", "the step is out to the holder's own request");
+                        return Ok(());
+                    }
                     DelegateRefusal::NoFreeWorker => "no_free_worker".to_owned(),
                     DelegateRefusal::UnratedResult => "unrated_result".to_owned(),
                     DelegateRefusal::Other(cause) => {
-                        if refused.plan != source {
-                            refused = RefusedSteps {
-                                plan: source,
-                                steps: BTreeSet::new(),
-                            };
-                        }
-                        refused.steps.insert(id);
-                        save(&refused_path, serde_json::to_value(&refused)).await?;
-                        tracing::info!(event = LogEvent::WorkerStepWaiting.as_str(), task = %holder.task, step = %id, cause, "the bus refused a marked step until its plan changes");
+                        refuse_until_plan_changes(refused, source, &refused_path, holder, id, &cause).await?;
                         return Ok(());
                     }
                 };
@@ -515,5 +513,27 @@ async fn save(path: &Path, value: Result<serde_json::Value, serde_json::Error>) 
         source,
     })?;
     replace_text_file(path, &value.to_string(), 0o600).await?;
+    Ok(())
+}
+
+/// Records that the bus refused step `id` of `holder` for good: it is not given out again while the plan text stays
+/// `source`. A changed plan starts a new set of refused steps.
+async fn refuse_until_plan_changes(
+    mut refused: RefusedSteps,
+    source: String,
+    refused_path: &Path,
+    holder: &Holder,
+    id: worker_steps::StepId,
+    cause: &str,
+) -> Result<(), WorkerStepsError> {
+    if refused.plan != source {
+        refused = RefusedSteps {
+            plan: source,
+            steps: BTreeSet::new(),
+        };
+    }
+    refused.steps.insert(id);
+    save(refused_path, serde_json::to_value(&refused)).await?;
+    tracing::info!(event = LogEvent::WorkerStepWaiting.as_str(), task = %holder.task, step = %id, cause, "the bus refused a marked step until its plan changes");
     Ok(())
 }

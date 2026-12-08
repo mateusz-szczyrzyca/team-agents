@@ -170,3 +170,20 @@ fn other_commands_and_transport_errors_have_no_delegation_refusal() {
     assert_eq!(other.delegate_refusal(), None);
     assert_eq!(transport.delegate_refusal(), None);
 }
+
+#[test]
+fn a_step_out_to_another_request_requires_conflict_and_the_bus_cause_message() {
+    let message =
+        "delegate: step 1.3 is with H85 already: wait for its result (wait_for_message), or ask for another step\n";
+    for exit in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 42] {
+        let expected = if exit == 6 {
+            DelegateRefusal::StepOut
+        } else {
+            DelegateRefusal::Other(message.to_owned())
+        };
+        assert_eq!(
+            DelegateRefusal::from_failure(FailureClass::from_exit_code(exit), message),
+            expected
+        );
+    }
+}
