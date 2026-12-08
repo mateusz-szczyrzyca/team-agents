@@ -415,6 +415,9 @@ The main page shows the gauges and, under `Teams now`, one block per open team w
 open rounds (item, state, pull request, and start), and its tasks (role, agent, and status; for a running task, its
 current command cut to 50 characters). It refreshes itself.
 
+The sections that the main page no longer holds are on the page `Activity` (`/activity`), in this order: running now,
+current teams, pauses, shifts and model actions. The menu lists `Activity` right after `Dashboard`.
+
 The pages refresh by themselves, without a reload: a change of `state.json` shows within 1–3 s, and the live blocks
 reload at least every 2 s. The dot at the top of each page is green while the live connection (`/events`) is open;
 it is grey and reads `reconnecting` while the connection is down, and the browser reconnects by itself. If the
