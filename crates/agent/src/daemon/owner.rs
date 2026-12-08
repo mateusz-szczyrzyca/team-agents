@@ -2163,7 +2163,9 @@ impl Owner {
         self.hangs.remove(task);
         self.commit(task, &located, now, events, None).await?;
         if located.role == Role::Investigator {
-            return self.investigation_ended(task, &located, &RunEnd::Stopped, None).await;
+            return self
+                .investigation_ended_with_cause(task, &located, &RunEnd::Stopped, None, None)
+                .await;
         }
         self.after_run(task, &located, &RunEnd::Stopped, None)
     }
@@ -2772,6 +2774,18 @@ impl Owner {
             .map_err(|source| OwnerError::Bus { source })?;
         self.note_message_to(&inv.from_task);
         Ok(())
+    }
+
+    /// Handles an investigator's end with a supplemental stop cause.
+    async fn investigation_ended_with_cause(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        end: &RunEnd,
+        message: Option<&str>,
+        _cause: Option<StopCause>,
+    ) -> Result<(), OwnerError> {
+        self.investigation_ended(task, located, end, message).await
     }
 
     /// Handles the end of an investigator run: records the answer, updates bus status, sends message to requester.

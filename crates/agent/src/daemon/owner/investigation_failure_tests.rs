@@ -695,3 +695,114 @@ async fn investigation_timeout_records_its_stop_cause_in_run_ended() {
     owner.settle_halted(&[task(1), task(2)]).await.unwrap();
     assert_eq!(causes, vec!["investigation"]);
 }
+
+#[tokio::test]
+async fn a_stopped_investigation_names_the_harness_cause_or_the_human() {
+    use agent_core::state::StopCause;
+    for (cause, expected) in [
+        (Some(StopCause::CommitCut), "stopped by the harness: commit_cut"),
+        (None, "stopped by the human"),
+    ] {
+        let attempt = Attempt::new();
+        let daemon = Daemon::new(&attempt.state, Some(&attempt.bus));
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        let located = owner.locate(&task(3)).unwrap();
+        owner
+            .investigation_ended_with_cause(
+                &task(3),
+                &located,
+                &RunEnd::Stopped,
+                Some("Unfinished café answer"),
+                cause,
+            )
+            .await
+            .unwrap();
+        let calls = attempt.calls();
+        assert!(calls.contains(expected), "{calls}");
+        assert!(!calls.contains("queued"), "{calls}");
+        if cause.is_some() {
+            assert!(!calls.contains("stopped by the human"), "{calls}");
+        }
+        let answer = std::fs::read_to_string(attempt.dir.path().join("answer.md")).unwrap();
+        assert!(answer.contains(expected), "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_investigator_keeps_the_harness_cause_after_end_run() {
+    use crate::daemon::control::Halt;
+    use agent_core::state::StopCause;
+    use agent_core::status::TaskStatus;
+    let mut attempt = Attempt::new();
+    {
+        let (_, mut member) = attempt.state.find_task_mut(&task(3)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.begin_run(crate::fixtures::run(1), at(0), None).unwrap();
+    }
+    let daemon = Daemon::new(&attempt.state, Some(&attempt.bus));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.stop_causes.insert(task(3), StopCause::Investigation);
+    owner.halts.insert(task(3), Halt::Stop);
+
+    owner.interrupted(&task(3), None).await.unwrap();
+
+    let calls = attempt.calls();
+    assert!(calls.contains("stopped by the harness: investigation"), "{calls}");
+    assert!(!calls.contains("stopped by the human"), "{calls}");
+    assert_eq!(owner.stop_causes.get(&task(3)), None);
+}
+
+#[tokio::test]
+async fn an_investigator_finishing_during_a_halt_keeps_the_harness_cause() {
+    use crate::daemon::control::Halt;
+    use crate::daemon::settle::Settled;
+    use agent_core::decide::outcome::{Classified, ExitStatus, RunFinish, StoppedBy};
+    use agent_core::state::StopCause;
+    use agent_core::status::TaskStatus;
+    use agent_runtime::run::{FinishedRun, Progress};
+    let mut attempt = Attempt::new();
+    {
+        let (_, mut member) = attempt.state.find_task_mut(&task(3)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.begin_run(crate::fixtures::run(1), at(0), None).unwrap();
+    }
+    let daemon = Daemon::new(&attempt.state, Some(&attempt.bus));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.stop_causes.insert(task(3), StopCause::Swap);
+    owner.halts.insert(task(3), Halt::Stop);
+    let located = owner.locate(&task(3)).unwrap();
+    let run = FinishedRun {
+        classified: Classified {
+            end: RunEnd::Reported {
+                outcome: RunOutcome::Sleeping,
+            },
+            pause: None,
+        },
+        finish: RunFinish {
+            exit: ExitStatus::Code(0),
+            stopped_by: StoppedBy::Nobody,
+        },
+        session: None,
+        final_message: Some("Private unfinished café answer".to_owned()),
+        progress: Progress::Made,
+        used_tool: true,
+    };
+
+    owner
+        .finish(
+            &task(3),
+            located,
+            run,
+            Settled::Status(TaskStatus::Waiting),
+            super::plan::PlanHeld::No,
+        )
+        .await
+        .unwrap();
+
+    let calls = attempt.calls();
+    assert!(calls.contains("stopped by the harness: swap"), "{calls}");
+    assert!(!calls.contains("stopped by the human"), "{calls}");
+    let answer = std::fs::read_to_string(attempt.dir.path().join("answer.md")).unwrap();
+    assert!(answer.contains("stopped by the harness: swap"), "{answer}");
+    assert_eq!(owner.stop_causes.get(&task(3)), None);
+}

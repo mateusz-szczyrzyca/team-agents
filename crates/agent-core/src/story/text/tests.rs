@@ -146,3 +146,59 @@ fn the_ended_line_tells_the_exit() {
         assert_eq!(ended(&end, exit, Zone::Utc), told, "{end:?} with {exit:?}");
     }
 }
+
+#[test]
+fn a_stopped_runs_story_names_the_harness_cause_or_the_human() {
+    use crate::state::StopCause;
+    for (cause, expected) in [
+        (Some(StopCause::CommitCut), "stopped by the harness: commit_cut"),
+        (None, "stopped by the human"),
+    ] {
+        let at = "2026-11-17T12:01:00Z".parse().unwrap();
+        let run = "run-20261117-120000-a1b2".parse().unwrap();
+        let team: crate::ids::TeamId = "team-20261117-120000-a1b2".parse().unwrap();
+        let mut records = vec![Record::RunEnd(Box::new(RunEndRecord {
+            run,
+            at,
+            end: RunEnd::Stopped,
+            final_message: None,
+        }))];
+        if let Some(cause) = cause {
+            let Record::RunEnd(end) = &records[0] else {
+                panic!("the first record ends the run")
+            };
+            records.push(Record::RunStopCause {
+                run: end.run.clone(),
+                cause,
+            });
+        }
+        let records = records
+            .into_iter()
+            .enumerate()
+            .map(|(index, record)| SequencedRecord {
+                sequence: u64::try_from(index).unwrap() + 1,
+                at,
+                team: team.clone(),
+                rounds: Vec::new(),
+                record,
+                cut: crate::history::Cut::default(),
+            })
+            .collect::<Vec<_>>();
+        let text = crate::story::render_in(
+            &records,
+            &Selection::Team(team),
+            StoryOptions {
+                prompts: PromptView::Preview,
+                steps: StepView::Listed,
+            },
+            Zone::Utc,
+        );
+        assert_eq!(
+            text.lines()
+                .find(|line| line.trim_start().starts_with("ended:"))
+                .unwrap()
+                .trim(),
+            format!("ended: {expected}")
+        );
+    }
+}
