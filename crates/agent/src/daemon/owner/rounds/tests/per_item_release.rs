@@ -1118,3 +1118,56 @@ async fn a_stale_release_under_a_clean_base_merge_is_reverted_and_released_again
     drop(stepped.owner);
     crate::daemon::history::close(stepped.writer).await;
 }
+
+/// Bus messages sent by the harness to `recipient`, oldest first.
+fn harness_messages_to(rig: &Rig, recipient: &str) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(rig.home.root().join("bus/messages.jsonl")) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|message| message["from"] == "agentbus" && message["to"] == recipient)
+        .map(|message| message["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_conflicting_release_revert_messages_the_holder_with_pr_and_release() {
+    let (rig, team) = approved_release(true).await;
+    let mut stepped = stepped(&rig).await;
+    let (pr, _) = stepped.owner.approved_pull_requests(&team).pop().unwrap();
+    let publisher = stepped.owner.pr_publisher(&team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    merge_look(&mut stepped.owner, &team).await;
+    let release = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+
+    for path in ["crates/agent/Cargo.toml", "Cargo.lock"] {
+        let text = std::fs::read_to_string(rig.repo.join(path))
+            .unwrap()
+            .replace("0.10.0", "0.11.0");
+        std::fs::write(rig.repo.join(path), text).unwrap();
+    }
+    let main_whatsnew = "# Changes\n\n## agent 0.11.0 — base — PR #999\n\n### Enhancements\n- [agent] Another release.\n\n## agent 0.10.0 — old\n\n### Enhancements\n- [agent] Old change.\n";
+    std::fs::write(rig.repo.join("WhatsNew.md"), main_whatsnew).unwrap();
+    super::rig::git(&rig.repo, &["add", "."]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Release another change"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+
+    holder_merges_main_resolving_whatsnew(&tree, main_whatsnew);
+
+    merge_look(&mut stepped.owner, &team).await;
+
+    assert!(asks_the_human(&stepped.owner, &team));
+    let messages = harness_messages_to(&rig, publisher.agent.as_str());
+    let pr_tag = format!("#{}", pr.number);
+    assert!(
+        messages
+            .iter()
+            .any(|text| text.contains(&pr_tag) && text.contains(&release)),
+        "expected a harness message to {} naming {pr_tag} and {release}; got {messages:?}",
+        publisher.agent
+    );
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}

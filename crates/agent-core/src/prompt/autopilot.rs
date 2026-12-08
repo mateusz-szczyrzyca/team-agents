@@ -107,6 +107,8 @@ pub enum AutopilotPrompt {
     MergeConflictRelease,
     /// The lead's instructions to put a merge conflict to the human, when its passes are used up.
     PrMergeConflictAsk,
+    /// Message to the holder when reverting a pending release commit conflicts and the human must be asked.
+    PrReleaseRevertConflict,
     /// Gate provenance for a pull request.
     PrGate,
     /// A passing retry after a failed gate.
@@ -343,6 +345,7 @@ impl AutopilotPrompt {
         Self::PrMergeConflict,
         Self::MergeConflictRelease,
         Self::PrMergeConflictAsk,
+        Self::PrReleaseRevertConflict,
         Self::PrGate,
         Self::PrGateRetry,
         Self::BaseGateFailed,
@@ -529,6 +532,7 @@ impl AutopilotPrompt {
             Self::PrMergeConflict => "harness/pr/merge-conflict.md",
             Self::MergeConflictRelease => "harness/pr/merge-conflict-release.md",
             Self::PrMergeConflictAsk => "harness/pr/merge-conflict-ask.md",
+            Self::PrReleaseRevertConflict => "harness/pr/release-revert-conflict.md",
             Self::PublishFailed => "harness/pr/publish-failed.md",
             Self::RewrittenBranch => "harness/pr/rewritten-branch.md",
             Self::NoticePublishQuestion => "harness/pr/notice-publish-question.md",
@@ -702,6 +706,7 @@ impl AutopilotPrompt {
             Self::PublishFailed | Self::RewrittenBranch => &["branch", "reason"],
             Self::NoticePublishQuestion => &["task", "items", "branch", "reason"],
             Self::PrMergeConflictAsk => &["pr", "base", "passes"],
+            Self::PrReleaseRevertConflict => &["pr", "release"],
             Self::PrGate | Self::ReviewGate => &["head", "finished", "result", "log"],
             Self::BaseGateFailed => &["pr", "base", "log"],
             Self::PrLeadInstructions => &["description_file"],
