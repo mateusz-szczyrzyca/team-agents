@@ -476,3 +476,42 @@ fn a_run_that_called_a_tool_uses_the_renewal() {
         "a run that called a tool consumes the renewal"
     );
 }
+
+#[test]
+fn a_void_run_after_a_run_with_a_session_uses_the_renewal() {
+    let mut state = old_state();
+    let (_, mut member) = state.find_task_mut(&task()).expect("the task");
+    renewed(member.value);
+    member
+        .attach_session("ses-real".parse().unwrap())
+        .expect("the CLI names a session");
+    member.end_run(started(), RunEnd::Stopped).expect("the run ends");
+    member
+        .begin_run("run-20261120-200002-n2n2".parse().unwrap(), started(), None)
+        .expect("a second run starts");
+    member.end_run(started(), RunEnd::Stopped).expect("a void run ends");
+
+    assert!(
+        !member.awaits_new_session(),
+        "a run with a session after the renewal consumes it, even when a later run is void"
+    );
+}
+
+#[test]
+fn a_run_with_a_session_after_a_void_run_uses_the_renewal() {
+    let mut state = old_state();
+    let (_, mut member) = state.find_task_mut(&task()).expect("the task");
+    renewed_then_ended_void(member.value);
+    member
+        .begin_run("run-20261120-200002-n2n2".parse().unwrap(), started(), None)
+        .expect("a second run starts");
+    member
+        .attach_session("ses-real".parse().unwrap())
+        .expect("the CLI names a session");
+    member.end_run(started(), RunEnd::Stopped).expect("the run ends");
+
+    assert!(
+        !member.awaits_new_session(),
+        "a run with a session after a void run consumes the renewal"
+    );
+}
