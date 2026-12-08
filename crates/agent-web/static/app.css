@@ -173,6 +173,16 @@ dd { margin: 0; overflow-wrap: anywhere; }
     overflow-wrap: anywhere;
 }
 
+/* On a narrow screen the three tables keep their headers and cells: the block scrolls sideways instead of
+   stacking the cells, which would leave the counts without a label. */
+@media (max-width: 640px) {
+    .team-now { overflow-x: auto; }
+    .team-now table, .team-now thead, .team-now tbody, .team-now tr, .team-now th, .team-now td { display: revert; }
+    .team-now thead { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
+    .team-now tbody tr { margin-bottom: 0; border: 0; border-radius: 0; background: none; }
+    .team-now td::before { display: none; }
+}
+
 /* A bus message is free text: it wraps instead of widening the page. */
 .bus-message pre {
     white-space: pre-wrap;
