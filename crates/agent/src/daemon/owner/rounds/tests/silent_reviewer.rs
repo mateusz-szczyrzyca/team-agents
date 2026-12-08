@@ -199,3 +199,33 @@ async fn silent_reviewer_rule_keeps_the_provider_refusal_wait() {
     )));
     assert!(rig.notifications().iter().all(|text| !text.contains("gave no verdict")));
 }
+
+#[tokio::test]
+async fn silent_reviewer_rule_preserves_the_session_after_a_daemon_cut() {
+    let (mut rig, task) = reviewing("hold,verify:VERDICT: APPROVE\\nSUMMARY: fine").await;
+    rig.prompt(&task, 1).await;
+    rig.stop().await.unwrap();
+    let interrupted = rig.state();
+    let member = interrupted.find_task(&task).unwrap().member;
+    assert!(matches!(
+        member.runs()[0].state(),
+        RunState::Ended {
+            end: RunEnd::NoStatus { exit_code: None },
+            ..
+        }
+    ));
+    let session = member.runs()[0].session().cloned();
+
+    rig.start().await;
+    let state = rig
+        .item_where("1.1", "done after restarting its reviewer", |phase| {
+            matches!(phase, ItemPhase::Done { .. })
+        })
+        .await;
+    rig.stop().await.unwrap();
+    let member = state.find_task(&task).unwrap().member;
+    assert_eq!(member.runs().len(), 2);
+    assert_eq!(member.runs()[1].session(), session.as_ref());
+    assert!(member.renewals().is_none());
+    assert!(rig.notifications().iter().all(|text| !text.contains("gave no verdict")));
+}
