@@ -43,12 +43,11 @@ fn empty_home() -> Result<(tempfile::TempDir, Home), Box<dyn std::error::Error>>
 async fn the_start_page_shows_running_now_after_the_gauges_and_before_current_teams()
 -> Result<(), Box<dyn std::error::Error>> {
     let (_directory, home) = empty_home()?;
-    let (status, html) = body(&home, "/").await?;
+    let (status, html) = body(&home, "/activity").await?;
     assert_eq!(status, reqwest::StatusCode::OK);
-    let gauges = html.find("<section id=\"gauges\"").ok_or("no gauges")?;
     let running = html.find("<section id=\"running-now\"").ok_or("no running now")?;
     let teams = html.find("<section id=\"current-teams\"").ok_or("no current teams")?;
-    assert!(gauges < running && running < teams, "{gauges} {running} {teams}");
+    assert!(running < teams, "{running} {teams}");
     assert!(html.contains("<h2>Running now</h2>"), "{html}");
     assert!(html.contains("<p>No model is running.</p>"), "{html}");
     Ok(())

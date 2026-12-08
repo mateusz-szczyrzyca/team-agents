@@ -95,9 +95,11 @@ async fn the_teams_section_follows_the_gauges_on_the_main_page() -> Result<(), B
     let (_, html) = body(&home, "/").await?;
     let gauges = html.find("id=\"gauges\"").ok_or("missing gauges")?;
     let teams = html.find("id=\"teams-now\"").ok_or("missing teams-now")?;
-    let running = html.find("id=\"running-now\"").ok_or("missing running-now")?;
     assert!(gauges < teams, "the teams come after the gauges");
-    assert!(teams < running, "the teams come before the running-now section");
+    assert!(
+        !html.contains("id=\"running-now\""),
+        "running-now is on /activity, not on the main page"
+    );
     Ok(())
 }
 

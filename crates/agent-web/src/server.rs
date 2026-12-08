@@ -185,8 +185,9 @@ pub(crate) async fn serve_listening(
 }
 
 /// Navigation order shared by the dashboard and placeholder pages.
-const MENU: [(&str, &str, &str); 12] = [
+const MENU: [(&str, &str, &str); 13] = [
     ("/", "Dashboard", "home"),
+    ("/activity", "Activity", "logs"),
     ("/teams", "Teams", "teams"),
     ("/tasks", "Tasks", "tasks"),
     ("/rounds", "Rounds", "rounds"),
@@ -313,7 +314,8 @@ fn router_with_logs(
     Router::new()
         .merge(stats_routes(zone))
         .merge(start_page_fragments(zone))
-        .route("/", get(move |State(home): State<Home>| current_teams_page(home, zone)))
+        .route("/", get(move |State(home): State<Home>| main_page(home)))
+        .route("/activity", get(move |State(home): State<Home>| activity_page(home, zone)))
         .route(
             "/events",
             get(move || {
@@ -439,21 +441,34 @@ async fn instances_route(home: Home, readings: Arc<crate::instances::Readings>, 
     }
 }
 
-/// The dashboard and its fragments use the same snapshot projection; pauses and shifts show their times in `zone`.
-async fn current_teams_page(home: Home, zone: Zone) -> Response {
+/// The main page: the gauges and the teams now; the other sections are on `/activity`.
+async fn main_page(home: Home) -> Response {
     match read_state(&home).await {
         Ok(state) => {
             let counts = counts_from(&state);
             let gauges = crate::gauges::block(&home, &state).await;
             let teams = crate::teams_now::block(&home, &state).await;
+            page_response(StatusCode::OK, &counts, |html| {
+                html.trusted(&gauges);
+                html.trusted(&teams);
+            })
+        }
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// The Activity page: running now, current teams, pauses, shifts and model actions, in that order.
+/// Pauses and shifts show their times in `zone`.
+async fn activity_page(home: Home, zone: Zone) -> Response {
+    match read_state(&home).await {
+        Ok(state) => {
+            let counts = counts_from(&state);
             let running = crate::running_now::block(&home, &state).await;
             let block = crate::current_teams::block(&home, &state).await;
             let pauses = crate::current_pauses::block(&home, &state, zone).await;
             let shifts = crate::current_shifts::block(&home, &state, zone).await;
             let actions = crate::current_actions::block(&home, &state).await;
             page_response(StatusCode::OK, &counts, |html| {
-                html.trusted(&gauges);
-                html.trusted(&teams);
                 html.trusted(&running);
                 html.trusted(&block);
                 html.trusted(&pauses);
