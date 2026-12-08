@@ -87,7 +87,7 @@ pub(super) fn append(tx: &Transaction<'_>, record: &Record, limit: MaxTextBytes)
     let sequence = tx.last_insert_rowid();
     if let Record::RunEnd(end) = record {
         tx.execute(
-            "UPDATE history_records SET at = ?1 WHERE kind = 'changes' AND key = ?2 AND team = ?3",
+            "UPDATE history_records SET at = ?1 WHERE kind IN ('changes', 'run_stop_cause') AND key = ?2 AND team = ?3",
             params![&entry.at, end.run.as_str(), &entry.team],
         )
         .map_err(sql(kind))?;
@@ -198,7 +198,7 @@ fn rounds_of_task(tx: &Transaction<'_>, task: &str, kind: RecordKind) -> Result<
         .map_err(sql(kind))
 }
 
-/// When the changes of `run` count as having happened: when it ended, or when it started if no end is recorded.
+/// When supplemental records of `run` count as having happened: its end, or its start if no end is recorded.
 fn changed_at(tx: &Transaction<'_>, run: &str, kind: RecordKind) -> Result<String, WriteError> {
     tx.query_row(
         "SELECT COALESCE((SELECT at FROM run_ends WHERE run = ?1), (SELECT at FROM runs WHERE run = ?1))",
@@ -208,7 +208,7 @@ fn changed_at(tx: &Transaction<'_>, run: &str, kind: RecordKind) -> Result<Strin
     .map_err(sql(kind))?
     .ok_or(WriteError::Rule {
         record: kind,
-        rule: "the changes of a run need the start of the run recorded before them",
+        rule: "a supplemental run record needs the start of the run recorded before it",
     })
 }
 
