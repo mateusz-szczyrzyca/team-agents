@@ -88,26 +88,39 @@ pub(super) struct MadeRelease {
 }
 
 impl Owner {
-    /// Reverts a previous harness release before updating the base, restoring its fragment for the next release.
+    /// Reverts a previous harness release, restoring its fragment for the next release. On conflict, returns
+    /// `on_conflict`, logging the pull request and release commit when escalating to the human.
     ///
     /// # Errors
     /// [`PublishError::Git`] when git cannot revert or push the branch.
     pub(super) async fn revert_release(
         &self,
+        team: &TeamId,
         pr: &PullRequest,
         git: &Git,
-        commit: &CommitId,
-        tip: CommitId,
+        (commit, tip): (&CommitId, CommitId),
+        on_conflict: ConflictStep,
     ) -> Result<BaseStep, PublishError> {
         match git.revert_commit(commit, &revert_subject(pr.number)).await? {
             agent_runtime::git::RevertOutcome::Reverted { head } => {
                 git.push_commit(&pr.branch, &head).await?;
                 Ok(BaseStep::Wait)
             }
-            agent_runtime::git::RevertOutcome::Conflicted => Ok(BaseStep::Conflict {
-                step: ConflictStep::MergeBase,
-                head: tip,
-            }),
+            agent_runtime::git::RevertOutcome::Conflicted => {
+                if on_conflict == ConflictStep::AskHuman {
+                    tracing::warn!(
+                        event = LogEvent::GitCallFailed.as_str(),
+                        team = %team,
+                        pr = %pr.number,
+                        commit = %commit,
+                        "the release commit of an approved pull request cannot be reverted cleanly: the human is asked"
+                    );
+                }
+                Ok(BaseStep::Conflict {
+                    step: on_conflict,
+                    head: tip,
+                })
+            }
         }
     }
 
