@@ -666,8 +666,8 @@ impl BusStanding {
 
 /// How a questions file went.
 enum Asked {
-    /// The questions are recorded and the human is told.
-    Recorded(Notice),
+    /// The questions are recorded; the human is told when the file is not already answered.
+    Recorded(Option<Notice>),
     /// The file cannot be used: the task fails.
     Unusable(Notice),
 }
@@ -2912,7 +2912,7 @@ impl Owner {
             Settled::Questions => {
                 self.hangs.remove(task);
                 match self.ask(task, located, now, events).await? {
-                    Asked::Recorded(notice) => (TaskStatus::Questions, Some(notice)),
+                    Asked::Recorded(notice) => (TaskStatus::Questions, notice),
                     Asked::Unusable(notice) => (TaskStatus::Failed, Some(notice)),
                 }
             }
@@ -3626,7 +3626,8 @@ impl Owner {
                 },
             );
         }
-        Ok(Asked::Recorded(Notice::Questions { number, file: path }))
+        let notice = (!loaded.file.is_answered()).then_some(Notice::Questions { number, file: path });
+        Ok(Asked::Recorded(notice))
     }
 
     // ---- paused tasks and shutdown --------------------------------------------------------------------------
