@@ -63,6 +63,17 @@ async fn interrupted_round() -> (Rig, agent_core::ids::TaskId, Timestamp) {
     (rig, task, now)
 }
 
+/// A socket may exist before the owner finishes startup; a reply proves it entered its loop.
+async fn owner_served_request(rig: &Rig) {
+    let reply = crate::client::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(Client::Cli, Command::Status(StatusRequest { target: None }))
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Teams { .. }), "{reply:?}");
+}
+
 fn logs(rig: &Rig) -> Vec<LogEntry> {
     Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap()
 }
@@ -164,6 +175,7 @@ async fn daemon_outages_heartbeat_is_written_at_start_and_refreshed_after_sixty_
     rig.pin_turn_limit_clock();
     let before = Timestamp::now(&rig.history_test_clock()).unwrap();
     rig.start().await;
+    owner_served_request(&rig).await;
     let first = rig.home.read_alive().await.expect("startup heartbeat");
     assert!(first >= before);
     rig.advance_history_days(1);
@@ -185,6 +197,7 @@ async fn daemon_outages_failed_startup_heartbeat_is_retried_by_the_periodic_tick
     rig.pin_turn_limit_clock();
     std::fs::create_dir(rig.home.daemon_alive_file()).unwrap();
     rig.start().await;
+    owner_served_request(&rig).await;
     std::fs::remove_dir(rig.home.daemon_alive_file()).unwrap();
     rig.wait_for("heartbeat retry", || rig.home.daemon_alive_file().is_file())
         .await;
