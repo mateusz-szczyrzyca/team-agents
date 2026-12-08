@@ -2314,6 +2314,7 @@ pub(super) fn correction(texts: &HarnessPrompts, reason: &PlanReason) -> Result<
             )?;
             format!("{fault_text}\n\n{mismatch_text}")
         }
+        PlanReason::QuestionsUnreadable { .. } => String::new(),
     };
     Ok(text)
 }

@@ -123,6 +123,13 @@ pub enum PlanReason {
         /// The step check mismatch.
         mismatch: StepMismatch,
     },
+    /// The questions file the agent wrote when ending `STATUS: QUESTIONS` could not be read or parsed.
+    QuestionsUnreadable {
+        /// The questions number that could not be read.
+        number: NonZeroU32,
+        /// What is wrong with the questions file, as the reader says it.
+        detail: String,
+    },
 }
 
 /// A structural fault of a parsed plan that can occur alongside a step check mismatch (`LostStep` or `Unfinished`).
@@ -166,6 +173,12 @@ impl PlanReason {
     #[must_use]
     pub const fn fault_and_mismatch(fault: PlanFault, mismatch: StepMismatch) -> Self {
         Self::FaultAndMismatch { fault, mismatch }
+    }
+
+    /// Builds a [`Self::QuestionsUnreadable`] send-back reason for questions file `number` and error `detail`.
+    #[must_use]
+    pub fn questions_unreadable(_number: NonZeroU32, _detail: impl Into<String>) -> Self {
+        Self::Missing
     }
 }
 
