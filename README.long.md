@@ -973,6 +973,9 @@ a lead given a member's work does, you are asked once, in the task's next questi
 new session; `b`, `ok` and any other answer stop it. Each hand-over is logged as `task_handed_over`, whose `reason` says
 why (`no_status`, `hang`, `turn_limit`, `busy`, `round_overdue`, ...).
 
+A run stopped before its CLI started a session leaves no session behind: the next run starts a new session, and the
+briefing of a swap or of a renewal is still given to it.
+
 **A lead that repeats itself or cannot be reached.** When a task waits for you after "not published", or a lead answers
 `agent say` and `agent resume` with the same run again, `agent renew <task>` is the way out that keeps the team and its pull
 requests: the next run of the task starts in a new session of the same agent, briefed as after a bad session (the plan,
