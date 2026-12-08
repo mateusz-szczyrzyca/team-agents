@@ -1167,12 +1167,20 @@ impl Member {
         last != previous
     }
 
-    /// Whether the task was started anew and the run of its new session has not begun: that run is briefed.
+    /// Whether the task was started anew and the run of its new session has not begun: that run is briefed. Every run
+    /// since the renewal is void — ended Stopped or NoStatus with no exit code, no session, no tool call — so a renewal
+    /// is not used up.
     #[must_use]
     pub fn awaits_new_session(&self) -> bool {
-        self.renewals
-            .as_ref()
-            .is_some_and(|renewals| renewals.awaits_run(self.runs.len()))
+        let Some(renewals) = self.renewals.as_ref() else {
+            return false;
+        };
+        if renewals.awaits_run(self.runs.len()) {
+            return true;
+        }
+        // Every run since the renewal that had substance (not void) consumes it; all-void keeps it.
+        let since = renewal::runs_since(&self.runs, Some(renewals));
+        !since.is_empty() && since.iter().all(Run::is_void)
     }
 
     /// Whether the last run is the immediate run of the last renewal: the only run since the task was last started
