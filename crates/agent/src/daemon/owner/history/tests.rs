@@ -66,3 +66,110 @@ fn an_interrupted_pool_run_ends_with_no_status() {
     assert_eq!(end, RunEnd::NoStatus { exit_code: None });
     assert_eq!(message, None);
 }
+
+#[tokio::test]
+async fn end_run_records_harness_causes_beside_the_end_and_omits_human_stops() {
+    use crate::daemon::owner::fixture::Daemon;
+    use crate::fixtures::{solo_state, task, team_id};
+    use agent_core::history::{AgentIdentity, MaxTextBytes, Record, RunStart, RunWhy};
+    use agent_core::kinds::{CliKind, Role, Tier};
+    use agent_core::state::StopCause;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Reader, Setup, Store, TracingReporter};
+    use std::sync::Arc;
+    for (cause, end, expected) in [
+        (None, RunEnd::Stopped, None),
+        (Some(StopCause::Human), RunEnd::Stopped, None),
+        (Some(StopCause::CommitCut), RunEnd::Stopped, Some(StopCause::CommitCut)),
+        (
+            Some(StopCause::RoundOverdue),
+            RunEnd::Stopped,
+            Some(StopCause::RoundOverdue),
+        ),
+        (Some(StopCause::LeadShift), RunEnd::Stopped, Some(StopCause::LeadShift)),
+        (Some(StopCause::Swap), RunEnd::Stopped, Some(StopCause::Swap)),
+        (
+            Some(StopCause::OutsideRound),
+            RunEnd::Stopped,
+            Some(StopCause::OutsideRound),
+        ),
+        (
+            Some(StopCause::SilentOpinion),
+            RunEnd::Stopped,
+            Some(StopCause::SilentOpinion),
+        ),
+        (
+            Some(StopCause::Investigation),
+            RunEnd::Stopped,
+            Some(StopCause::Investigation),
+        ),
+        (Some(StopCause::CommitCut), RunEnd::Hung, None),
+    ] {
+        let daemon = Daemon::new(&solo_state(), None);
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        let run = "run-20261117-120000-a1b2".parse().unwrap();
+        let start = RunStart {
+            run,
+            team: team_id(0),
+            task: task(1),
+            at: at(0),
+            agent: AgentIdentity {
+                name: "codex-1".into(),
+                tier: Tier::Normal,
+                cli: CliKind::Codex,
+                model: None,
+            },
+            role: Role::Solo,
+            rounds: Vec::new(),
+            why: RunWhy::FirstRun,
+            prompt: "Work".into(),
+            worktree: daemon.home.absolute_root().clone(),
+            branch: "main".parse().unwrap(),
+            session: None,
+        };
+        owner
+            .member_mut(&task(1))
+            .unwrap()
+            .1
+            .begin_run(start.run.clone(), at(0), None)
+            .unwrap();
+        let path = daemon.home.history_file();
+        let mut db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+        db.write(&[Record::Run(Box::new(start.clone()))]).unwrap();
+        let started = History::start(
+            db,
+            Setup {
+                reporter: Arc::new(TracingReporter),
+                capacity: DEFAULT_QUEUE,
+            },
+        )
+        .unwrap();
+        owner = owner.with_history(started.history.clone());
+        if let Some(cause) = cause {
+            owner.stop_causes.insert(task(1), cause);
+        }
+        owner
+            .end_run(&task(1), &team_id(0), at(1), end.clone(), false, None, &mut Vec::new())
+            .unwrap();
+        started.writer.close().unwrap();
+        let reader = Reader::open(&path).unwrap();
+        assert_eq!(reader.run(&start.run).unwrap().unwrap().stop_cause, expected);
+        let records = reader.team_records(&team_id(0)).unwrap();
+        let mut expected_records = vec![
+            Record::Run(Box::new(start.clone())),
+            Record::RunEnd(Box::new(agent_core::history::RunEndRecord {
+                run: start.run.clone(),
+                at: at(1),
+                end,
+                final_message: None,
+            })),
+        ];
+        if let Some(cause) = expected {
+            expected_records.push(Record::RunStopCause { run: start.run, cause });
+        }
+        assert_eq!(
+            records.into_iter().map(|record| record.record).collect::<Vec<_>>(),
+            expected_records
+        );
+        assert_eq!(owner.stop_causes.get(&task(1)), None);
+    }
+}
