@@ -33,3 +33,43 @@ fn version_65_stops_upgrade_to_66_without_inventing_a_cause() {
     let after = Reader::open(&path).unwrap().run(&run).unwrap().unwrap();
     assert_eq!(after, before);
 }
+
+#[test]
+fn persisted_stop_causes_are_read_as_typed_causes() {
+    use agent_core::state::StopCause;
+
+    for cause in [
+        StopCause::CommitCut,
+        StopCause::RoundOverdue,
+        StopCause::LeadShift,
+        StopCause::Swap,
+        StopCause::OutsideRound,
+        StopCause::SilentOpinion,
+        StopCause::Investigation,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(include_str!("../fixtures/history-before-stop-causes.sql"))
+            .unwrap();
+        drop(connection);
+        drop(HistoryDb::open(&path, roomy()).unwrap());
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute(
+                "INSERT INTO run_stop_causes (run, cause) VALUES (?1, ?2)",
+                ["run-20261117-120000-a1b2", cause.as_str()],
+            )
+            .unwrap();
+        drop(connection);
+
+        let run = Reader::open(&path)
+            .unwrap()
+            .run(&"run-20261117-120000-a1b2".parse().unwrap())
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(run.stop_cause, Some(cause));
+    }
+}
