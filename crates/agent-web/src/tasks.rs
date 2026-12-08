@@ -301,6 +301,7 @@ pub(crate) fn run_start_of(record: &SequencedRecord) -> Option<&RunStart> {
         | Record::Round(_)
         | Record::Launch(_)
         | Record::Step(_)
+        | Record::RunStopCause { .. }
         | Record::RunEnd(_)
         | Record::Changes(_)
         | Record::Snapshot(_)

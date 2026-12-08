@@ -93,6 +93,7 @@ pub(super) fn render(
         | Record::Run(_)
         | Record::Launch(_)
         | Record::Step(_)
+        | Record::RunStopCause { .. }
         | Record::RunEnd(_)
         | Record::Session(_)
         | Record::Changes(_)
@@ -191,6 +192,7 @@ fn round_part(page: &mut Page, chosen: &[&SequencedRecord], round: &RoundId, tea
         | Record::Run(_)
         | Record::Launch(_)
         | Record::Step(_)
+        | Record::RunStopCause { .. }
         | Record::RunEnd(_)
         | Record::Session(_)
         | Record::Changes(_)
@@ -379,6 +381,7 @@ fn blocks(page: &mut Page, records: &[&SequencedRecord], options: StoryOptions) 
             Record::Run(start) => Some(&start.run),
             Record::Launch(launch) => Some(&launch.run),
             Record::Step(step) => Some(&step.run),
+            Record::RunStopCause { run, .. } => Some(run),
             Record::RunEnd(end) => Some(&end.run),
             Record::Changes(changes) => Some(&changes.run),
             Record::Session(session) => Some(&session.run),
@@ -398,6 +401,7 @@ fn blocks(page: &mut Page, records: &[&SequencedRecord], options: StoryOptions) 
                     Record::Run(start) => entry.start = Some((stored, start)),
                     Record::Launch(launch) => entry.launch = Some((stored, launch)),
                     Record::Step(step) => entry.steps.push((stored, step)),
+                    Record::RunStopCause { .. } => {}
                     Record::RunEnd(end) => entry.end = Some((stored, end)),
                     Record::Changes(changes) => entry.changes = Some(changes),
                     Record::Session(session) => entry.sessions.push(session),

@@ -47,6 +47,7 @@ const fn kind_of(record: &Record) -> RecordKind {
         Record::Run(_) => RecordKind::Run,
         Record::Launch(_) => RecordKind::Launch,
         Record::Step(_) => RecordKind::Step,
+        Record::RunStopCause { .. } => RecordKind::RunStopCause,
         Record::RunEnd(_) => RecordKind::RunEnd,
         Record::Changes(_) => RecordKind::Changes,
         Record::Snapshot(_) => RecordKind::Snapshot,
@@ -170,6 +171,7 @@ fn entry_of(tx: &Transaction<'_>, record: &Record, limit: MaxTextBytes) -> Resul
         }
         Record::Launch(launch) => of_run(&launch.run, launch.run.to_string(), time_text(launch.at)),
         Record::Step(step) => of_run(&step.run, format!("{}/{}", step.run, step.number), time_text(step.at)),
+        Record::RunStopCause { run, .. } => of_run(run, run.to_string(), changed_at(tx, run.as_str(), kind)?),
         Record::RunEnd(end) => of_run(&end.run, end.run.to_string(), time_text(end.at)),
         Record::Session(s) => of_run(&s.run, format!("{}/{}", s.run, s.number), time_text(s.at)),
         Record::Changes(c) => of_run(&c.run, c.run.to_string(), changed_at(tx, c.run.as_str(), kind)?),

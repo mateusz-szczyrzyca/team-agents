@@ -106,3 +106,55 @@ fn a_tampered_stop_cause_reports_its_run_and_column() {
         );
     }
 }
+
+#[test]
+fn a_written_stop_cause_round_trips_in_run_team_round_and_json_readers() {
+    use agent_core::history::{Cut, Record};
+    use agent_core::state::StopCause;
+    use agent_runtime::history::Store;
+    for cause in [
+        StopCause::CommitCut,
+        StopCause::RoundOverdue,
+        StopCause::LeadShift,
+        StopCause::Swap,
+        StopCause::OutsideRound,
+        StopCause::SilentOpinion,
+        StopCause::Investigation,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let mut world = super::support::complete(509);
+        world.runs[0].end.as_mut().unwrap().end = RunEnd::Stopped;
+        let run = &world.runs[0];
+        let record = Record::RunStopCause {
+            run: run.start.run.clone(),
+            cause,
+        };
+        let mut db = HistoryDb::open(&path, roomy()).unwrap();
+        db.write(&world.records()).unwrap();
+        db.write(std::slice::from_ref(&record)).unwrap();
+        let reader = Reader::open(&path).unwrap();
+        assert_eq!(reader.run(&run.start.run).unwrap().unwrap().stop_cause, Some(cause));
+        let records = reader.team_records(&world.team.team).unwrap();
+        let stored = records.last().unwrap();
+        assert_eq!(stored.record, record);
+        assert_eq!(stored.at, run.end.as_ref().unwrap().at);
+        assert_eq!(stored.rounds, run.start.rounds);
+        assert_eq!(stored.cut, Cut::default());
+        for round in &run.start.rounds {
+            assert_eq!(reader.round_records(round).unwrap().last(), Some(stored));
+        }
+        let json = agent_core::story::json_lines(
+            std::slice::from_ref(stored),
+            &agent_core::story::Selection::Team(world.team.team.clone()),
+        );
+        let value: serde_json::Value = serde_json::from_str(&json[0]).unwrap();
+        assert_eq!(value["kind"], "run_stop_cause");
+        assert_eq!(
+            value["record"],
+            serde_json::json!({"run": run.start.run.as_str(), "cause": cause.as_str()})
+        );
+        db.write(std::slice::from_ref(&record)).unwrap();
+        assert_eq!(reader.team_records(&world.team.team).unwrap(), records);
+    }
+}

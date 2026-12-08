@@ -158,6 +158,7 @@ impl<S: Store> Noting<S> {
             )),
             Record::Launch(launch) => of_run(&launch.run, Some(launch.at), RecordKind::Launch),
             Record::Step(step) => of_run(&step.run, Some(step.at), RecordKind::Step),
+            Record::RunStopCause { run, .. } => of_run(run, None, RecordKind::RunStopCause),
             Record::RunEnd(end) => of_run(&end.run, Some(end.at), RecordKind::RunEnd),
             Record::Session(session) => of_run(&session.run, Some(session.at), RecordKind::Session),
             Record::Changes(changes) => of_run(&changes.run, None, RecordKind::Changes),

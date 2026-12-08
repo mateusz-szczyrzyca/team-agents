@@ -366,6 +366,7 @@ fn record_of(
             check_envelope(here, envelope, (value.at, &start.value.team, &start.value.rounds))?;
             Ok((Record::Launch(Box::new(value)), cut))
         }
+        RecordKind::RunStopCause => Err(missing(here)),
         RecordKind::RunEnd => {
             let run = run_id()?;
             let start = cached_run(snapshot, here, &run, &mut caches.runs)?;
