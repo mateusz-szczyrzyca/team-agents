@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.275.0 — 08.12.2026 — PR #686
+
+### Bug fixes
+- [agent] The coordinator is no longer woken as if the team slept while a review runs or right after an investigation ended.
+
 ## agent 0.274.0 — 08.12.2026 — PR #685
 
 ### Bug fixes
