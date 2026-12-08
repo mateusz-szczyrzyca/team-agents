@@ -4790,7 +4790,7 @@ fn idle_cause_for_finish(
     role: Role,
 ) -> Option<agent_core::state::IdleCause> {
     match status {
-        TaskStatus::Stopped => Some(if halt.is_some() {
+        TaskStatus::Stopped => Some(if halt == Some(Halt::Stop) {
             agent_core::state::IdleCause::Stopped(stop_cause.unwrap_or(StopCause::Human))
         } else if is_hung {
             agent_core::state::IdleCause::HungToLead
