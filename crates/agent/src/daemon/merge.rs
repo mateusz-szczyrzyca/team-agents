@@ -168,6 +168,14 @@ fn approved(review: &Review) -> bool {
     )
 }
 
+/// When `review` was submitted, regardless of its verdict; `None` while pending.
+fn submitted_at(review: &Review) -> Option<Timestamp> {
+    match review.outcome {
+        ReviewOutcome::Submitted { at, .. } => Some(at),
+        ReviewOutcome::Pending => None,
+    }
+}
+
 /// When `review` asked for changes; `None` for any other review.
 fn changes_requested_at(review: &Review) -> Option<Timestamp> {
     match review.outcome {
@@ -377,7 +385,7 @@ pub(super) fn fix_delivery(team: &Team) -> Option<TaskId> {
                 .last()?
                 .requested_by
                 .iter()
-                .filter_map(changes_requested_at)
+                .filter_map(submitted_at)
                 .max()?,
         };
         // Another PR's run cannot deliver this pass, even when both requests predate it.
