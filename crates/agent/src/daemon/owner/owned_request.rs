@@ -228,6 +228,9 @@ impl Owner {
             .snapshot(&workspace.requester_round, task)
             .await
             .map_err(OwnerError::RequestSnapshot)?;
+        let worktree = self.worktree_of_task(&team, task).ok_or(OwnerError::RequestOwnership)?;
+        self.note_snapshot(&worktree, &workspace.requester_round, task, snapshot.clone())
+            .await;
         let updated = recovery::advance(
             &self.parts.store.home().task_dir(&served.requester_task),
             served.request,
@@ -394,6 +397,8 @@ impl Owner {
             .ok_or(OwnerError::RequestOwnership)?;
         let round = &journal.current_workspace().record().requester_round;
         let snapshot = git.snapshot(round, task).await.map_err(OwnerError::RequestSnapshot)?;
+        let worktree = self.worktree_of_task(&team, task).ok_or(OwnerError::RequestOwnership)?;
+        self.note_snapshot(&worktree, round, task, snapshot.clone()).await;
         self.job_ended(task, agent_core::history::CheckpointCause::RunEnded)
             .await;
         let updated = recovery::advance(
@@ -752,6 +757,11 @@ impl Owner {
                 .snapshot(round, &pending.worker_task)
                 .await
                 .map_err(OwnerError::RequestSnapshot)?;
+            let worktree = self
+                .worktree_of_task(&pending.team, &pending.worker_task)
+                .ok_or(OwnerError::RequestOwnership)?;
+            self.note_snapshot(&worktree, round, &pending.worker_task, snapshot.clone())
+                .await;
             let identity = recovery::SnapshotIdentity {
                 round: round.clone(),
                 task: pending.worker_task.clone(),

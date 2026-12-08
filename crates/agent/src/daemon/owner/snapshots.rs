@@ -6,16 +6,19 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::config::AbsolutePath;
-use agent_core::history::Record;
+use agent_core::history::{Record, SnapshotRecord};
 use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_core::log::LogEvent;
+use agent_core::snapshot_prune::{HeldSnapshot, PruneReason, SnapshotPrune};
 use agent_core::state::{RunEnd, RunState, Timestamp};
+use agent_runtime::git::{CommitIdentity, Git, Snapshot as GitSnapshot};
 use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
-use agent_runtime::snapshot::take_snapshot;
+use agent_runtime::snapshot::{PruneRule, PrunedSnapshots, prune_numbered_snapshots, take_snapshot};
 use tracing::Instrument;
 
 use super::Owner;
+use super::removal::checkout_of;
 
 /// One megabyte, in bytes: the unit of `[snapshot] warn_mb`.
 const MEGABYTE: u64 = 1024 * 1024;
@@ -77,6 +80,9 @@ impl Owner {
                     );
                     self.cut_snapshots.insert(target.task.clone(), reference);
                     self.history.record(Record::Snapshot(Box::new(record)));
+                    self.prune_after_snapshot(&worktree, &target.round, &target.task, now)
+                        .instrument(span.clone())
+                        .await;
                 }
                 Err(error) => {
                     let _entered = span.enter();
@@ -89,6 +95,135 @@ impl Owner {
                     );
                 }
             }
+        }
+    }
+
+    /// Records a snapshot that a producer took with `Git::snapshot` itself, not through [`take_snapshot`]: a bringing over
+    /// or a worker's recovery. Then the task's older ones beyond `[snapshot] keep` are removed, as after any snapshot. A
+    /// clock that gives no time is logged and nothing is recorded or removed: the next snapshot of the task tries again.
+    pub(super) async fn note_snapshot(
+        &self,
+        worktree: &AbsolutePath,
+        round: &RoundId,
+        task: &TaskId,
+        snapshot: GitSnapshot,
+    ) {
+        let now = match Timestamp::now(&self.parts.clock) {
+            Ok(now) => now,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::SnapshotFailed.as_str(),
+                    task = %task,
+                    round = %round,
+                    error = %error,
+                    "a snapshot taken for a request cannot be recorded: the clock gives no time"
+                );
+                return;
+            }
+        };
+        let record = SnapshotRecord {
+            round: round.clone(),
+            task: task.clone(),
+            number: snapshot.number,
+            at: now,
+            commit: snapshot.commit,
+            head: snapshot.head,
+            bytes: snapshot.bytes,
+        };
+        self.history.record(Record::Snapshot(Box::new(record)));
+        self.prune_after_snapshot(worktree, round, task, now).await;
+    }
+
+    /// Removes the snapshots of `task` in `round` beyond the newest `[snapshot] keep`, once a new one is taken and recorded.
+    /// The snapshot a briefing was built from and the agent has not been told of stays. A failure is a side effect: it is
+    /// logged, nothing fails, and the next snapshot of the task tries again.
+    pub(super) async fn prune_after_snapshot(
+        &self,
+        worktree: &AbsolutePath,
+        round: &RoundId,
+        task: &TaskId,
+        now: Timestamp,
+    ) {
+        let in_use: Vec<HeldSnapshot> = self
+            .cut_snapshots
+            .get(task)
+            .and_then(|reference| held_snapshot(reference, round, task))
+            .into_iter()
+            .collect();
+        let rule = PruneRule::Task {
+            round,
+            task,
+            keep: self.parts.settings.config.snapshot().keep_newest(),
+            in_use: &in_use,
+        };
+        self.prune(worktree, rule, PruneReason::BeyondKeep, now).await;
+    }
+
+    /// Removes the numbered snapshots `rule` names from the repository of `worktree`, tells the history what went and logs
+    /// what could not; returns what was removed.
+    pub(super) async fn prune(
+        &self,
+        worktree: &AbsolutePath,
+        rule: PruneRule<'_>,
+        reason: PruneReason,
+        now: Timestamp,
+    ) -> Vec<PrunedSnapshots> {
+        self.remember_checkout(worktree).await;
+        let report = prune_numbered_snapshots(worktree, rule).await;
+        if let Some(failure) = &report.failure {
+            tracing::warn!(
+                event = LogEvent::SnapshotFailed.as_str(),
+                error = %error_chain(failure),
+                "old snapshots cannot be pruned: they stay, and the next prune tries again"
+            );
+        }
+        let prunes = report
+            .removed
+            .iter()
+            .map(|pruned| SnapshotPrune {
+                round: pruned.round.clone(),
+                task: pruned.task.clone(),
+                at: now,
+                numbers: pruned.numbers.clone(),
+                reason,
+            })
+            .collect();
+        self.history.write_snapshot_prunes(prunes);
+        report.removed
+    }
+
+    /// Records the checkout of the repository `worktree` belongs to, in the home, so that its numbered snapshots can still
+    /// be pruned once every worktree of the repository is gone. Only a change of the record is written. A failure is logged
+    /// and the prune goes on: the next prune records it again.
+    pub(super) async fn remember_checkout(&self, worktree: &AbsolutePath) {
+        let Some((repo, _task)) = self.parts.store.home().worktree_of(worktree.as_path()) else {
+            return;
+        };
+        let git = Git::new(
+            worktree.clone(),
+            CommitIdentity::new(CHECKOUT_NAME.to_owned(), CHECKOUT_EMAIL.to_owned(), None),
+        );
+        let checkout = match checkout_of(&git).await {
+            Ok(checkout) => checkout,
+            Err(failure) => {
+                tracing::warn!(
+                    event = LogEvent::SnapshotFailed.as_str(),
+                    repo = %repo,
+                    error = %failure.message,
+                    "the checkout of the repository is not recorded: its snapshots are pruned from a worktree only"
+                );
+                return;
+            }
+        };
+        let file = self.parts.store.home().snapshot_checkout_file(&repo);
+        if let Err(error) = write_checkout(&file, checkout.as_path()).await {
+            tracing::warn!(
+                event = LogEvent::SnapshotFailed.as_str(),
+                repo = %repo,
+                error = %error,
+                file = %file.display(),
+                "the checkout of the repository cannot be recorded: its snapshots stay if its worktrees go"
+            );
         }
     }
 
@@ -134,6 +269,43 @@ impl Owner {
         }
         targets
     }
+}
+
+/// The numbered snapshot `reference` names, when it is one of `task` in `round`; a checkpoint's snapshot has no number.
+fn held_snapshot(reference: &str, round: &RoundId, task: &TaskId) -> Option<HeldSnapshot> {
+    let rest = reference.strip_prefix(&format!("refs/agents/snapshots/{round}/{task}/"))?;
+    // Not a number: the reference of another kind of snapshot, which no prune touches.
+    let Ok(number) = rest.parse() else {
+        return None;
+    };
+    Some(HeldSnapshot {
+        task: task.clone(),
+        number,
+    })
+}
+
+/// The name git is given for the commits of the look at a checkout, which commits nothing.
+const CHECKOUT_NAME: &str = "team-agents";
+
+/// The e-mail address git is given for the look at a checkout, which commits nothing.
+const CHECKOUT_EMAIL: &str = "team-agents@team-agents.invalid";
+
+/// Writes `checkout` into `file` unless the file already says so: a temporary file that is then renamed over it, so that a
+/// reader sees the old text or the new one.
+///
+/// # Errors
+/// [`std::io::Error`] when the directory, the temporary file or the rename fails.
+async fn write_checkout(file: &Path, checkout: &Path) -> std::io::Result<()> {
+    let text = format!("{}\n", checkout.display());
+    if tokio::fs::read_to_string(file).await.is_ok_and(|found| found == text) {
+        return Ok(());
+    }
+    if let Some(parent) = file.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let temporary = PathBuf::from(format!("{}.tmp", file.display()));
+    tokio::fs::write(&temporary, text).await?;
+    tokio::fs::rename(&temporary, file).await
 }
 
 /// Validates `path` as an [`AbsolutePath`], returning the human-readable cause when `path` is not valid UTF-8 or not an

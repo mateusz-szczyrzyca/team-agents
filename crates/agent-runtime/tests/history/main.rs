@@ -23,6 +23,8 @@ mod schema;
 #[cfg(test)]
 mod sessions;
 #[cfg(test)]
+mod snapshot_counts;
+#[cfg(test)]
 mod snapshots;
 #[cfg(test)]
 mod states;
@@ -139,3 +141,7 @@ mod share_events;
 mod split_refused_solo;
 
 mod merge_queue_event;
+#[cfg(test)]
+mod snapshot_prunes;
+#[cfg(test)]
+mod writer_snapshot_prunes;

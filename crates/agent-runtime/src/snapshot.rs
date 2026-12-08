@@ -1,13 +1,17 @@
 //! The snapshot the daemon takes of a task's worktree when its run was cut: [`Git::snapshot`] with the size guard and
 //! the record the history keeps of it.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
+
 use agent_core::config::AbsolutePath;
 use agent_core::history::SnapshotRecord;
 use agent_core::ids::{BranchName, RoundId, TaskId};
 use agent_core::log::LogEvent;
+use agent_core::snapshot_prune::{HeldSnapshot, Retention, snapshots_to_remove};
 use agent_core::state::{CommitId, Timestamp};
 
-use crate::git::{CheckpointSnapshot, CommitIdentity, CommitMessage, Git, GitError, Revision};
+use crate::git::{CheckpointSnapshot, CommitIdentity, CommitMessage, Git, GitError, ListedSnapshot, Revision};
 
 /// The name the commits of snapshots have: a snapshot is the harness's commit, not an agent's.
 const SNAPSHOT_NAME: &str = "team-agents";
@@ -221,4 +225,163 @@ pub async fn prune_snapshots(
             round: round.clone(),
             source,
         })
+}
+
+/// What a prune of numbered snapshots is to remove.
+#[derive(Debug, Clone, Copy)]
+pub enum PruneRule<'a> {
+    /// After a snapshot of `task` in `round`: the snapshots of that task beyond the newest `keep`, except those in `in_use`.
+    Task {
+        /// The round of the snapshot just taken.
+        round: &'a RoundId,
+        /// The task the snapshot was taken for.
+        task: &'a TaskId,
+        /// How many of the newest stay.
+        keep: NonZeroU32,
+        /// The snapshots a briefing was built from that the agent has not been told of.
+        in_use: &'a [HeldSnapshot],
+    },
+    /// Every numbered snapshot of the rounds in the set: they were merged.
+    Rounds(&'a BTreeSet<RoundId>),
+    /// The snapshots of every task in the rounds of the set beyond the newest `keep` of each task: the retention that
+    /// the daemon applies at its start to rounds that are still open, whatever was pruned before.
+    Open {
+        /// The open rounds the retention is applied to.
+        rounds: &'a BTreeSet<RoundId>,
+        /// How many of the newest snapshots of each task stay.
+        keep: NonZeroU32,
+    },
+}
+
+/// What a prune removed of one task in one round.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrunedSnapshots {
+    /// The round the references were kept under.
+    pub round: RoundId,
+    /// The task whose snapshots they were.
+    pub task: TaskId,
+    /// The numbers of the removed snapshots, oldest first.
+    pub numbers: Vec<u32>,
+}
+
+/// Why a numbered snapshot could not be listed or removed.
+#[derive(Debug, thiserror::Error)]
+pub enum NumberedPruneError {
+    /// Git could not list the snapshot references.
+    #[error("cannot list the snapshot references")]
+    List {
+        /// What git said.
+        #[source]
+        source: GitError,
+    },
+    /// Git could not remove a snapshot reference.
+    #[error("cannot remove the snapshot reference {reference}")]
+    Remove {
+        /// The reference that stays.
+        reference: String,
+        /// What git said.
+        #[source]
+        source: GitError,
+    },
+}
+
+/// What [`prune_numbered_snapshots`] did: what it removed, and the first thing that stopped it from removing more.
+#[derive(Debug, Default)]
+pub struct PruneReport {
+    /// The references that are gone, by round and task.
+    pub removed: Vec<PrunedSnapshots>,
+    /// The first reference that could not be removed, or the listing that failed; the rest was tried all the same.
+    pub failure: Option<NumberedPruneError>,
+}
+
+/// Removes the numbered snapshot references `rule` names from the repository of `worktree`. Never fails as a whole: what
+/// went is in the report and so is what did not.
+pub async fn prune_numbered_snapshots(worktree: &AbsolutePath, rule: PruneRule<'_>) -> PruneReport {
+    let identity = CommitIdentity::new(SNAPSHOT_NAME.to_owned(), SNAPSHOT_EMAIL.to_owned(), None);
+    let git = Git::new(worktree.clone(), identity);
+    let scope = match rule {
+        PruneRule::Task { round, .. } => Some(round),
+        PruneRule::Rounds(_) | PruneRule::Open { .. } => None,
+    };
+    let listed = match git.numbered_snapshots(scope).await {
+        Ok(listed) => listed,
+        Err(source) => {
+            return PruneReport {
+                removed: Vec::new(),
+                failure: Some(NumberedPruneError::List { source }),
+            };
+        }
+    };
+    let mut report = PruneReport::default();
+    for doomed in doomed_by(rule, listed) {
+        let reference = doomed.reference();
+        match git.delete_snapshot_references(std::slice::from_ref(&reference)).await {
+            Ok(()) => record_removed(&mut report.removed, doomed),
+            Err(source) => {
+                // The other references are still tried: one that is stuck must not keep the rest.
+                report
+                    .failure
+                    .get_or_insert(NumberedPruneError::Remove { reference, source });
+            }
+        }
+    }
+    report
+}
+
+/// The snapshots among `listed` that `rule` removes, by round, task and number.
+fn doomed_by(rule: PruneRule<'_>, listed: Vec<ListedSnapshot>) -> Vec<ListedSnapshot> {
+    let mut by_round: BTreeMap<RoundId, Vec<HeldSnapshot>> = BTreeMap::new();
+    for found in listed {
+        by_round.entry(found.round).or_default().push(found.snapshot);
+    }
+    let mut doomed = Vec::new();
+    for (round, held) in by_round {
+        let removed = match rule {
+            PruneRule::Task {
+                round: of,
+                task,
+                keep,
+                in_use,
+            } => {
+                if round != *of {
+                    continue;
+                }
+                let of_task: Vec<HeldSnapshot> = held.into_iter().filter(|snapshot| snapshot.task == *task).collect();
+                snapshots_to_remove(&of_task, Retention::Newest(keep), in_use)
+            }
+            PruneRule::Rounds(merged) => {
+                if !merged.contains(&round) {
+                    continue;
+                }
+                snapshots_to_remove(&held, Retention::Nothing, &[])
+            }
+            PruneRule::Open { rounds, keep } => {
+                if !rounds.contains(&round) {
+                    continue;
+                }
+                snapshots_to_remove(&held, Retention::Newest(keep), &[])
+            }
+        };
+        doomed.extend(removed.into_iter().map(|snapshot| ListedSnapshot {
+            round: round.clone(),
+            snapshot,
+        }));
+    }
+    doomed
+}
+
+/// Adds `gone` to `removed`, with the other numbers of its round and task when they came just before.
+fn record_removed(removed: &mut Vec<PrunedSnapshots>, gone: ListedSnapshot) {
+    if let Some(last) = removed.last_mut()
+        && last.round == gone.round
+        && last.task == gone.snapshot.task
+    {
+        last.numbers.push(gone.snapshot.number);
+        return;
+    }
+    removed.push(PrunedSnapshots {
+        round: gone.round,
+        task: gone.snapshot.task,
+        numbers: vec![gone.snapshot.number],
+    });
 }

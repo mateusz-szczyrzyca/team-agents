@@ -415,7 +415,10 @@ The rounds a daemon log entry belongs to, oldest first. Key `(log, position)`, `
 The snapshots of worktrees ([`architecture.md`](architecture.md), "Snapshots"): one row per snapshot a task's worktree got,
 added by migration `12`. The daemon takes one of every task of an open round whose last run did not end when it starts;
 `agent status <round>` shows the last one of each task. The commit that holds a snapshot is kept under
-`refs/agents/snapshots/<round>/<task>/<n>` in the repository, and nothing deletes it or prunes it yet.
+`refs/agents/snapshots/<round>/<task>/<n>` in the repository. The daemon keeps the newest `[snapshot] keep` (default `3`) of
+each task in a round and removes the references of the older ones when it takes a new snapshot, and every one of a round
+when the round is merged; migration `63` marks the row of a removed snapshot with when and why. The row stays: a record
+that names a removed snapshot is a snapshot that was pruned, and `agent status` shows it so.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -426,6 +429,8 @@ added by migration `12`. The daemon takes one of every task of an open round who
 | `commit_id` | TEXT | the commit that holds the snapshot's tree |
 | `head` | TEXT | the head of the worktree the snapshot stands on (its parent) |
 | `bytes` | INTEGER | the bytes of the files the snapshot holds |
+| `pruned_at` | TEXT, optional | when the daemon removed the snapshot's reference; absent while the reference is there, and in every row written before migration `63` |
+| `prune_reason` | TEXT, optional | why: `beyond_keep` (a newer snapshot of the task was taken and this was beyond `[snapshot] keep`), `round_merged` (the round was merged), `merged_earlier` (the round had been merged before this version; found when the daemon started); set with `pruned_at` |
 
 The rows are not in the ledger: a snapshot is a fact about a worktree, not a happening of a round. A snapshot handed in
 twice is one row: the key is the first write's.
@@ -601,6 +606,9 @@ A history that starts after its team (a deleted `history.db`) loses the records 
 of a run that started before — and counts them.
 
 ## Versions and migrations
+
+Migration `63` adds the columns `pruned_at` and `prune_reason` to `snapshots` ([above](#snapshots)). The rows keep everything
+they had and are not marked: a history of version 62 or older reads as having no pruned snapshot.
 
 Migration `62` makes `steps` again, with the kind `result` and the columns `call`, `outcome`, `exit_code` and `duration_ms`
 ([above](#steps)). The rows keep their numbers and their order; a history of version 61 or older reads as it did, and the

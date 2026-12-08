@@ -487,6 +487,7 @@ impl Owner {
             status,
         });
         look.changed = true;
+        self.merged_unpruned.push((team.clone(), round.clone()));
         self.cleanup_round_targets(team, round);
         Ok(())
     }

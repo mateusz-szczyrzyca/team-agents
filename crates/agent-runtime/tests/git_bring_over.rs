@@ -12,7 +12,7 @@ mod git_bring_over {
     use agent_core::ids::{RoundId, TaskId};
     use agent_core::repo_path::RepoPath;
     use agent_core::state::CommitId;
-    use agent_runtime::git::{BringOver, CommitIdentity, Git, GitError, Merged};
+    use agent_runtime::git::{BringOver, BringOverFailure, CommitIdentity, Git, GitError, Merged};
 
     /// The round and the task of the snapshots of these tests.
     const ROUND: &str = "round-20261122-140000-b1b1";
@@ -854,5 +854,28 @@ mod git_bring_over {
                 "untracked.txt"
             ])
         );
+    }
+
+    #[tokio::test]
+    async fn a_bring_over_that_fails_after_its_snapshot_returns_the_snapshot() {
+        let (_tmp, repo) = repository();
+        commit(&repo, &[("guide.md", b"one\n")], "base");
+        let base: CommitId = raw(&repo, &["rev-parse", "HEAD"]).parse().expect("a commit");
+        raw(&repo, &["switch", "-q", "-c", "worker"]);
+        let worker = commit(&repo, &[("guide.md", b"one\ntwo\n")], "the worker's step");
+        raw(&repo, &["switch", "-q", "main"]);
+        // A lock on the requester's branch lets the snapshot be taken and refuses the write of the merge.
+        std::fs::write(repo.join(".git").join("refs").join("heads").join("main.lock"), b"").expect("the lock");
+
+        let failure: Box<BringOverFailure> = handle(&repo)
+            .bring_over_since_with_snapshot(&base, &worker, &round(), &task())
+            .await
+            .expect_err("the branch is locked");
+
+        let snapshot = failure
+            .snapshot
+            .expect("the snapshot taken before the merge is returned");
+        assert_eq!(snapshot.number, 1);
+        assert_eq!(std::fs::read(repo.join("guide.md")).expect("the file"), b"one\n");
     }
 }

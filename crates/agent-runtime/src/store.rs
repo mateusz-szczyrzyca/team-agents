@@ -56,6 +56,10 @@ const WORKTREES_DIR: &str = "worktrees";
 /// The directory under the home where the bundles of removed teams are written.
 const REMOVED_DIR: &str = "removed";
 
+/// The directory under the home that keeps, per repository, the checkout its snapshots are pruned in: one file per
+/// repository, named after it, holding the absolute path of the checkout.
+const SNAPSHOT_CHECKOUTS_DIR: &str = "snapshot-checkouts";
+
 /// The legacy activity filename; retained for identifying old files, never written.
 const ACTIVITY_FILE: &str = "activity.jsonl";
 
@@ -198,6 +202,13 @@ impl Home {
     #[must_use]
     pub fn worktrees_dir(&self) -> PathBuf {
         self.root().join(WORKTREES_DIR)
+    }
+
+    /// The file that keeps the checkout of `repo` that its numbered snapshots are pruned in, once no worktree of the
+    /// repository may be left: it holds the absolute path of the checkout as UTF-8 text.
+    #[must_use]
+    pub fn snapshot_checkout_file(&self, repo: &RepoName) -> PathBuf {
+        self.root().join(SNAPSHOT_CHECKOUTS_DIR).join(repo.as_str())
     }
 
     /// The git bundle that keeps the unmerged branches of the removed team `team`.

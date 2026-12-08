@@ -29,6 +29,8 @@ mod replacement_limit_tests;
 mod replacement_tests;
 mod restart;
 mod session;
+#[cfg(test)]
+mod snapshot_keep_tests;
 pub use restart::{Restart, RestartSession};
 pub use session::{ContextKey, DEFAULT_MAX_CONTEXT, Session, context_bound};
 use session::{check_context, check_output};
@@ -249,6 +251,9 @@ pub enum ConfigError {
         /// The role that is listed twice.
         role: Role,
     },
+    /// `[snapshot] keep` is 0.
+    #[error("[snapshot] keep is 0: a briefing is built from the newest snapshot of a task, so at least one is kept")]
+    SnapshotKeepZero,
     /// `[workers] tries` asks for no try at all.
     #[error("[workers] tries is 0: a request for a worker needs at least one try")]
     WorkersTriesZero,
@@ -690,16 +695,31 @@ impl Default for Disk {
 pub struct Snapshot {
     /// Size in megabytes above which a snapshot is still taken, and logged with a warning that says its size.
     pub warn_mb: u64,
+    /// How many numbered snapshots of a task the daemon keeps in a round; the older ones are removed. Never 0.
+    pub keep: u32,
 }
 
 /// Default size in megabytes above which a snapshot is logged with a warning.
 const DEFAULT_SNAPSHOT_WARN_MB: u64 = 200;
+
+/// Default number of snapshots of a task kept in a round.
+const DEFAULT_SNAPSHOT_KEEP: u32 = 3;
+
+impl Snapshot {
+    /// How many of the newest snapshots of a task stay in a round. Reading the configuration refuses a `keep` of 0, so the
+    /// fallback to one, for a value built in code, is never met in a running daemon: a briefing needs the newest snapshot.
+    #[must_use]
+    pub fn keep_newest(&self) -> NonZeroU32 {
+        NonZeroU32::new(self.keep).unwrap_or(NonZeroU32::MIN)
+    }
+}
 
 impl Default for Snapshot {
     /// The default warning size: 200 megabytes.
     fn default() -> Self {
         Self {
             warn_mb: DEFAULT_SNAPSHOT_WARN_MB,
+            keep: DEFAULT_SNAPSHOT_KEEP,
         }
     }
 }
@@ -1435,6 +1455,7 @@ impl RawConfig {
         } = self;
         check_plan(&plan)?;
         commit_reminder.check()?;
+        check_snapshot(&snapshot)?;
         let worker_settings = check_workers(worker_settings)?;
         replacement::check(replacement.agents(), &agents, &investigators)?;
         check_list(Tier::Normal, &normal, &agents)?;
@@ -1510,6 +1531,14 @@ fn check_agent_keys(
             investigator.output,
         )?;
         check_capabilities(ContextKey::Investigator, name.as_str(), &investigator.capabilities)?;
+    }
+    Ok(())
+}
+
+/// Checks that `[snapshot] keep` keeps at least one snapshot: a briefing is built from the newest one.
+fn check_snapshot(snapshot: &Snapshot) -> Result<(), ConfigError> {
+    if snapshot.keep == 0 {
+        return Err(ConfigError::SnapshotKeepZero);
     }
     Ok(())
 }

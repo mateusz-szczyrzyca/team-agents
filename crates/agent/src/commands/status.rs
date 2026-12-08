@@ -468,6 +468,14 @@ pub(crate) async fn status_shown(
         };
         out.write_all(line.as_bytes()).map_err(StatusError::Output)?;
         let home = activity.home.clone();
+        let count_task = task.clone();
+        let count = match tokio::task::spawn_blocking(move || snapshots::snapshot_count_line(&home, &count_task)).await
+        {
+            Ok(count) => count,
+            Err(error) => format!("snapshots: cannot be read ({})\n", error_chain(&error)),
+        };
+        out.write_all(count.as_bytes()).map_err(StatusError::Output)?;
+        let home = activity.home.clone();
         let guard = match tokio::task::spawn_blocking(move || guard::lines(&home, &task)).await {
             Ok(guard) => guard,
             Err(error) => format!("commit guard: cannot be read ({})\n", error_chain(&error)),

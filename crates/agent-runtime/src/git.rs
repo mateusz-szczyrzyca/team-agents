@@ -43,14 +43,14 @@ mod release;
 mod size;
 mod snapshot;
 
-pub use bring_over::{BringOver, Merged, Written};
+pub use bring_over::{BringOver, BringOverFailure, Merged, Written};
 pub use changes::WorkChanges;
 pub use range::{
     CheckedTip, CommitMessage, Foreign, ForeignCommit, ForeignMerge, OtherItem, OtherStage, RoundGitFacts,
     StagedAgainst,
 };
 pub use release::{CommitSubject, RevertOutcome};
-pub use snapshot::{CheckpointSnapshot, Snapshot, SnapshotOrigin};
+pub use snapshot::{CheckpointSnapshot, ListedSnapshot, Snapshot, SnapshotOrigin};
 
 /// How long a local git command may run before its group is killed.
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(120);

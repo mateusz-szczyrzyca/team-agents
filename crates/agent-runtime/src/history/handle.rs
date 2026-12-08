@@ -227,6 +227,8 @@ enum Job {
     },
     /// Reads of a task's plan to write.
     Plans(Vec<super::plans::PlanRecord>),
+    /// Prunes of snapshots to write: marks on the rows of snapshots the records before it wrote.
+    SnapshotPrunes(Vec<agent_core::snapshot_prune::SnapshotPrune>),
     /// The usage of runs to write. The caller does not wait for the answer: the writer reports a refused write itself.
     PersistUsage {
         /// The usage records to write.
@@ -893,6 +895,33 @@ impl History {
         }
     }
 
+    /// Hands the `prunes` of snapshots to the writer; never waits.
+    pub fn write_snapshot_prunes(&self, prunes: Vec<agent_core::snapshot_prune::SnapshotPrune>) {
+        if prunes.is_empty() {
+            return;
+        }
+        let Some(queue) = &self.queue else {
+            self.shared.lose(count(prunes.len()));
+            return;
+        };
+        match queue.try_send(Job::SnapshotPrunes(prunes)) {
+            Ok(()) => {}
+            Err(TrySendError::Full(Job::SnapshotPrunes(prunes))) => {
+                self.shared.lose(count(prunes.len()));
+                self.shared.report(Cause::QueueFull, || {
+                    "the writer of the history is slower than the work: prunes of snapshots are dropped while its queue is full"
+                        .to_owned()
+                });
+            }
+            Err(TrySendError::Disconnected(Job::SnapshotPrunes(prunes))) => {
+                self.shared.lose(count(prunes.len()));
+                self.stopped();
+            }
+            // Only `Job::SnapshotPrunes` is sent here, so another job comes back as the one it was and counts as one.
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => self.shared.lose(1),
+        }
+    }
+
     /// Hands the plan `records` to the writer unless they are the task's last ones; never waits.
     pub fn write_plans(&self, records: Vec<super::plans::PlanRecord>) {
         if records.is_empty() {
@@ -919,6 +948,7 @@ impl History {
             Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) => {
                 let lost = match job {
                     Job::Plans(plans) => count(plans.len()),
+                    Job::SnapshotPrunes(prunes) => count(prunes.len()),
                     Job::PersistJudgements { records, .. } => count(records.len()),
                     Job::PersistUsage { records, .. } => count(records.len()),
                     Job::PersistExits { records, .. } => count(records.len()),
@@ -1041,25 +1071,8 @@ fn write_jobs(mut store: impl Store, jobs: &Receiver<Job>, shared: &Shared) {
             match job {
                 Job::Call(record) => write_call(&mut store, &record, shared),
                 Job::RetainCalls(before) => retain_calls(&mut store, before, shared),
-                Job::Record(mut record) => {
-                    if locked(&shared.redactor).record(&mut record) {
-                        batch.push(record);
-                    } else {
-                        shared.lose(1);
-                        shared.report(Cause::SecretIdentity, || {
-                            "a record contains a credential in a structured identity".to_owned()
-                        });
-                    }
-                }
-                Job::Log(mut record) => {
-                    if locked(&shared.redactor).log_record(&mut record) {
-                        log_batch.push(record);
-                    } else {
-                        shared.report_log(Cause::SecretIdentity, || {
-                            "a daemon log entry contains a credential in a structured identity".to_owned()
-                        });
-                    }
-                }
+                Job::Record(record) => batch_record(shared, &mut batch, record),
+                Job::Log(record) => batch_log(shared, &mut log_batch, record),
                 Job::PersistLog { mut record, ack } => {
                     write_batch(&mut store, shared, std::mem::take(&mut batch));
                     write_log_batch(&mut store, shared, std::mem::take(&mut log_batch));
@@ -1072,6 +1085,12 @@ fn write_jobs(mut store: impl Store, jobs: &Receiver<Job>, shared: &Shared) {
                     if ack.send(result).is_err() {
                         tracing::debug!("caller dropped required log persistence receiver");
                     }
+                }
+                Job::SnapshotPrunes(prunes) => {
+                    // A prune marks the row of a snapshot: the records handed in before it go first.
+                    write_batch(&mut store, shared, std::mem::take(&mut batch));
+                    write_snapshot_prunes(&mut store, shared, &prunes);
+                    continue;
                 }
                 Job::Plans(plans) => {
                     // A plan is kept for a task whose run the history has: the records handed in before it go first.
@@ -1150,6 +1169,7 @@ fn count_what_is_left(jobs: &Receiver<Job>, shared: &Shared) {
             }
             Job::Retain(_) => shared.report(Cause::Retention, || "writer stopped before retention".to_owned()),
             Job::Plans(plans) => shared.lose(count(plans.len())),
+            Job::SnapshotPrunes(prunes) => shared.lose(count(prunes.len())),
             Job::PersistJudgements { records, ack } => {
                 shared.lose(count(records.len()));
                 drop(ack);
@@ -1195,6 +1215,44 @@ fn answer_write(
     }
     if ack.send(result).is_err() {
         tracing::debug!("caller dropped persistence receiver");
+    }
+}
+
+/// Adds `record` to `batch` unless its identity holds a credential: then it is lost and reported.
+fn batch_record(shared: &Shared, batch: &mut Vec<Record>, mut record: Record) {
+    if locked(&shared.redactor).record(&mut record) {
+        batch.push(record);
+    } else {
+        shared.lose(1);
+        shared.report(Cause::SecretIdentity, || {
+            "a record contains a credential in a structured identity".to_owned()
+        });
+    }
+}
+
+/// Adds the daemon log `record` to `batch` unless its identity holds a credential: then it is reported.
+fn batch_log(shared: &Shared, batch: &mut Vec<LogRecord>, mut record: LogRecord) {
+    if locked(&shared.redactor).log_record(&mut record) {
+        batch.push(record);
+    } else {
+        shared.report_log(Cause::SecretIdentity, || {
+            "a daemon log entry contains a credential in a structured identity".to_owned()
+        });
+    }
+}
+
+/// Writes `prunes`; when they cannot be written, each is counted as lost.
+fn write_snapshot_prunes(
+    store: &mut impl Store,
+    shared: &Shared,
+    prunes: &[agent_core::snapshot_prune::SnapshotPrune],
+) {
+    if prunes.is_empty() {
+        return;
+    }
+    if let Err(error) = store.write_snapshot_prunes(prunes) {
+        shared.lose(count(prunes.len()));
+        shared.report(Cause::Write(error.kind()), || error_chain(&error));
     }
 }
 

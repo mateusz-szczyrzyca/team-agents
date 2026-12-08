@@ -10,6 +10,7 @@ use std::str::FromStr;
 
 use agent_core::config::EnvName;
 use agent_core::ids::{RoundId, TaskId};
+use agent_core::snapshot_prune::HeldSnapshot;
 use agent_core::state::CommitId;
 
 use super::changes::{close_scratch, make_scratch};
@@ -91,6 +92,54 @@ pub struct CheckpointSnapshot {
     pub origin: SnapshotOrigin,
 }
 
+/// A numbered snapshot reference found in the repository: `refs/agents/snapshots/<round>/<task>/<n>`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ListedSnapshot {
+    /// The round the reference is kept under.
+    pub round: RoundId,
+    /// The task and the number of the snapshot.
+    pub snapshot: HeldSnapshot,
+}
+
+impl ListedSnapshot {
+    /// The reference that keeps the snapshot.
+    #[must_use]
+    pub fn reference(&self) -> String {
+        format!(
+            "{SNAPSHOT_REFS}/{}/{}/{}",
+            self.round,
+            self.snapshot.task,
+            SnapshotKind::Briefing.leaf(self.snapshot.number)
+        )
+    }
+}
+
+/// The snapshot a reference name `<round>/<task>/<n>` (without the namespace) stands for; `None` for a name that is not a
+/// numbered snapshot of the harness: a checkpoint's `c<n>`, other depth, or an id or number that does not parse.
+fn parse_numbered(name: &str) -> Option<ListedSnapshot> {
+    let mut parts = name.split('/');
+    let (round, task, leaf) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let (SnapshotKind::Briefing, number) = SnapshotKind::parse_leaf(leaf)?.ok()? else {
+        return None;
+    };
+    // Numbers start at one, and only the canonical spelling is a snapshot of the harness: `01` or `+3` name a reference
+    // that is not the one `ListedSnapshot::reference` rebuilds, so pruning must never act on them.
+    if number == 0 {
+        return None;
+    }
+    let listed = ListedSnapshot {
+        round: round.parse().ok()?,
+        snapshot: HeldSnapshot {
+            task: task.parse().ok()?,
+            number,
+        },
+    };
+    (listed.reference().strip_prefix(SNAPSHOT_REFS)?.strip_prefix('/') == Some(name)).then_some(listed)
+}
+
 /// What [`Git::write_snapshot`] leaves.
 struct Written {
     /// The commit that holds the tree.
@@ -125,6 +174,36 @@ impl Git {
             reference,
             origin,
         })
+    }
+
+    /// The numbered snapshot references of `round`, or of every round when `round` is `None`: those a restart or a briefing
+    /// took (`<n>`), not those of checkpoints (`c<n>`). A reference whose name is not a round, a task and a number is not
+    /// one of the harness's and is left out.
+    ///
+    /// # Errors
+    /// [`GitError`] when git cannot list the references.
+    pub async fn numbered_snapshots(&self, round: Option<&RoundId>) -> Result<Vec<ListedSnapshot>, GitError> {
+        let operation = GitOperation::ForEachRef;
+        let pattern = match round {
+            Some(round) => format!("{SNAPSHOT_REFS}/{round}/"),
+            None => format!("{SNAPSHOT_REFS}/"),
+        };
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[arg("for-each-ref"), arg("--format=%(refname)"), arg(&pattern)],
+            )
+            .await?;
+        whole(operation, &captured.stdout, self.limits)?;
+        let listed = text(operation, &captured.stdout)?;
+        let mut found: Vec<ListedSnapshot> = listed
+            .lines()
+            .filter_map(|line| line.strip_prefix(SNAPSHOT_REFS)?.strip_prefix('/'))
+            .filter_map(parse_numbered)
+            .collect();
+        found.sort();
+        Ok(found)
     }
 
     /// Removes the snapshot references `references`; one that is already gone is no error.

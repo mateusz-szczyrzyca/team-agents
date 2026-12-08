@@ -160,11 +160,16 @@ impl Owner {
         write_pending(&task_dir, &pending)
     }
 
+    /// The worktree of `task`, a task of `team`, as an absolute path; `None` when the team or the path is not there.
+    pub(super) fn worktree_of_task(&self, team: &TeamId, task: &TaskId) -> Option<AbsolutePath> {
+        let path = self.worker_worktree(team, task)?;
+        AbsolutePath::from_str(path.to_str()?).ok()
+    }
+
     /// The git handle of the worktree of `task`, a task of `team`, for `agent`; `None` when the team or the path is not
     /// there.
     pub(super) fn git_of(&self, team: &TeamId, task: &TaskId, agent: &AgentName) -> Option<Git> {
-        let path = self.worker_worktree(team, task)?;
-        let worktree = AbsolutePath::from_str(path.to_str()?).ok()?;
+        let worktree = self.worktree_of_task(team, task)?;
         Some(Git::new(
             worktree,
             CommitIdentity::for_agent(self.parts.settings.config.git(), agent),
@@ -1200,17 +1205,38 @@ impl Owner {
         let Some(round) = self.requester_round(&pending.team, &pending.requester_task) else {
             return returned("the requester has no round to keep a snapshot of its worktree under".to_owned());
         };
+        let Some(worktree) = self.worktree_of_task(&pending.team, &pending.requester_task) else {
+            return returned("the requester's worktree is not there to keep a snapshot of".to_owned());
+        };
         match git
-            .bring_over_since(&base, &head, &round, &pending.requester_task)
+            .bring_over_since_with_snapshot(&base, &head, &round, &pending.requester_task)
             .await
         {
-            Ok(BringOver::Applied { commit, .. }) => Settlement::Brought {
-                commit: commit.to_string(),
-            },
-            Ok(BringOver::Conflicted { files, .. } | BringOver::InTheWay { files, .. }) => Settlement::Conflict {
-                files: files.iter().map(|path| path.as_str().to_owned()).collect(),
-            },
-            Err(error) => returned(format!("the commit cannot be brought over: {}", error_chain(&error))),
+            Ok(BringOver::Applied { snapshot, commit }) => {
+                self.note_snapshot(&worktree, &round, &pending.requester_task, snapshot)
+                    .await;
+                Settlement::Brought {
+                    commit: commit.to_string(),
+                }
+            }
+            Ok(BringOver::Conflicted { snapshot, files, .. } | BringOver::InTheWay { snapshot, files, .. }) => {
+                self.note_snapshot(&worktree, &round, &pending.requester_task, snapshot)
+                    .await;
+                Settlement::Conflict {
+                    files: files.iter().map(|path| path.as_str().to_owned()).collect(),
+                }
+            }
+            Err(failure) => {
+                // The snapshot was taken before the merge failed: it is kept and pruned like the others.
+                if let Some(snapshot) = failure.snapshot {
+                    self.note_snapshot(&worktree, &round, &pending.requester_task, snapshot)
+                        .await;
+                }
+                returned(format!(
+                    "the commit cannot be brought over: {}",
+                    error_chain(&failure.source)
+                ))
+            }
         }
     }
 

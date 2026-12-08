@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use agent_core::history::{MaxTextBytes, Record};
+use agent_core::snapshot_prune::SnapshotPrune;
 
 use super::judgements::JudgementRecord;
 use super::plans::PlanRecord;
@@ -66,6 +67,14 @@ pub trait Store: Send + 'static {
     /// # Errors
     /// [`WriteError`] when they cannot be written; none of them is.
     fn write_plans(&mut self, _records: &[PlanRecord]) -> Result<(), WriteError> {
+        Ok(())
+    }
+
+    /// Writes the `prunes` of snapshots as one unit: all of them or none.
+    ///
+    /// # Errors
+    /// [`WriteError`] when they cannot be written; none of them is.
+    fn write_snapshot_prunes(&mut self, _prunes: &[SnapshotPrune]) -> Result<(), WriteError> {
         Ok(())
     }
 
@@ -245,6 +254,17 @@ impl Store for HistoryDb {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|source| WriteError::Transaction { source })?;
         super::plans::insert(&transaction, records)?;
+        transaction
+            .commit()
+            .map_err(|source| WriteError::Transaction { source })
+    }
+
+    fn write_snapshot_prunes(&mut self, prunes: &[SnapshotPrune]) -> Result<(), WriteError> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|source| WriteError::Transaction { source })?;
+        super::snapshot_prunes::insert(&transaction, prunes)?;
         transaction
             .commit()
             .map_err(|source| WriteError::Transaction { source })

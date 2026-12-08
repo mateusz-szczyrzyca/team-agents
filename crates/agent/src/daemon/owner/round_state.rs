@@ -388,6 +388,9 @@ impl Owner {
             how,
         });
         look.changed = true;
+        if how == RoundEnd::Merged {
+            self.merged_unpruned.push((team.clone(), round.clone()));
+        }
         self.cleanup_round_targets(team, round);
         let span = tracing::error_span!("round", team = %team, rounds = %round);
         let _entered = span.enter();

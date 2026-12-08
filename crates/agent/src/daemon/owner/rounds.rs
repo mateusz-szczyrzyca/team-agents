@@ -1430,3 +1430,11 @@ mod coordinator_unpublished_tests;
 #[cfg(test)]
 #[path = "rounds/tests/worker_retention.rs"]
 mod worker_retention_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/snapshot_prune.rs"]
+mod snapshot_prune_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/snapshot_prune_merged.rs"]
+mod snapshot_prune_merged_tests;

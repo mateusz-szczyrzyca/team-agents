@@ -289,6 +289,13 @@ impl<S: Store> Store for Noting<S> {
         self.inner.write_plans(records)
     }
 
+    fn write_snapshot_prunes(
+        &mut self,
+        prunes: &[agent_core::snapshot_prune::SnapshotPrune],
+    ) -> Result<(), WriteError> {
+        self.inner.write_snapshot_prunes(prunes)
+    }
+
     fn write_judgements(&mut self, records: &[super::judgements::JudgementRecord]) -> Result<(), WriteError> {
         self.inner.write_judgements(records)
     }

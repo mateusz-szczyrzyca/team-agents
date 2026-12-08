@@ -321,10 +321,15 @@ min_free_gb = 20
 
 # --- Snapshots -----------------------------------------------------------------------------------------------------
 # A snapshot keeps everything in a worktree (uncommitted files included) when a run was cut; it is never refused.
+# The newest `keep` snapshots of a task stay in a round; the older ones are removed when a new one is taken, and every
+# snapshot of a round is removed when the round is merged. A round closed in another way keeps all of its snapshots.
 #   warn_mb   a snapshot bigger than this is taken and logged with a warning that says its size (default: 200)
+#   keep      how many of the newest snapshots of a task stay in a round, 1 or more (default: 3); 0 is refused, because
+#             a briefing is built from the newest snapshot
 
 [snapshot]
 warn_mb = 200
+keep = 3
 
 # --- A restart of the daemon ---------------------------------------------------------------------------------------
 # A run that was going when the daemon stopped (or crashed) was cut from outside. `session` says where the same agent goes on:

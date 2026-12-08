@@ -24,6 +24,7 @@ use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::log::{InvalidLogEntry, LogEntry, LogEntryParts, LogEvent, LogLevel};
 use agent_core::protocol::{Client, ControlAction};
 use agent_core::repo_path::RepoPath;
+use agent_core::snapshot_prune::SnapshotPrune;
 use agent_core::state::{CommitId, MergeMode, PrNumber, RunEnd, SessionId, Timestamp};
 use agent_core::status::RunOutcome;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
@@ -38,7 +39,7 @@ use super::error::{ReadError, ValueProblem};
 use super::judgements::JudgementRecord;
 use super::migrate::{latest, version_of};
 use super::plans::PlanRecord;
-use super::schema::{DAEMON_LOGS_VERSION, MIGRATIONS, SNAPSHOTS_VERSION};
+use super::schema::{DAEMON_LOGS_VERSION, MIGRATIONS, SNAPSHOT_PRUNES_VERSION, SNAPSHOTS_VERSION};
 use super::usage::{has_table, read_count};
 
 /// How long a reader waits for the lock of a database that is being checkpointed.
@@ -814,6 +815,37 @@ impl Reader {
             });
         }
         Ok(snapshots)
+    }
+
+    /// The prunes of the snapshots of `round`, oldest first; a history before snapshots were pruned has none.
+    ///
+    /// # Errors
+    /// [`ReadError`] if a row or database cannot be read.
+    pub fn snapshot_prunes_of_round(&self, round: &RoundId) -> Result<Vec<SnapshotPrune>, ReadError> {
+        let table = "snapshots";
+        let snapshot = self.snapshot(table)?;
+        if version_of(&snapshot).map_err(query(table))? < SNAPSHOT_PRUNES_VERSION {
+            return Ok(Vec::new());
+        }
+        super::snapshot_prunes::read(&snapshot, round)
+    }
+
+    /// How many snapshots of `task` the history has in every round, and how many of them a prune removed; none for a database
+    /// written before snapshots, and none pruned for one written before the prunes.
+    ///
+    /// # Errors
+    /// [`ReadError`] if a row or database cannot be read.
+    pub fn snapshot_counts_of_task(
+        &self,
+        task: &TaskId,
+    ) -> Result<agent_core::snapshot_prune::SnapshotCounts, ReadError> {
+        let table = "snapshots";
+        let snapshot = self.snapshot(table)?;
+        let version = version_of(&snapshot).map_err(query(table))?;
+        if version < SNAPSHOTS_VERSION {
+            return Ok(agent_core::snapshot_prune::SnapshotCounts::default());
+        }
+        super::snapshot_prunes::counts_of_task(&snapshot, task, version >= SNAPSHOT_PRUNES_VERSION)
     }
 
     /// The plan versions of `task`, oldest first; empty for a database written before plans.
