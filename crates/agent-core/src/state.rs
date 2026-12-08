@@ -278,6 +278,7 @@ pub struct State {
 
 /// An interval in which the daemon was not running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Outage {
     /// Last heartbeat written before the daemon stopped.
     pub from: Timestamp,
