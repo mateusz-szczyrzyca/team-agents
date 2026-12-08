@@ -73,3 +73,36 @@ fn persisted_stop_causes_are_read_as_typed_causes() {
         assert_eq!(run.stop_cause, Some(cause));
     }
 }
+
+#[test]
+fn a_tampered_stop_cause_reports_its_run_and_column() {
+    use agent_runtime::history::{ReadError, ValueProblem};
+    for cause in ["human", "unknown", "остановка"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(include_str!("../fixtures/history-before-stop-causes.sql"))
+            .unwrap();
+        drop(connection);
+        drop(HistoryDb::open(&path, roomy()).unwrap());
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO run_stop_causes (run, cause) VALUES (?1, ?2)",
+                ["run-20261117-120000-a1b2", cause],
+            )
+            .unwrap();
+        drop(connection);
+        let error = Reader::open(&path)
+            .unwrap()
+            .run(&"run-20261117-120000-a1b2".parse().unwrap())
+            .unwrap_err();
+        assert!(
+            matches!(error, ReadError::Value {table: "run_stop_causes", column: "cause", key, source: ValueProblem::Rule {..}} if key == "run-20261117-120000-a1b2")
+        );
+    }
+}
