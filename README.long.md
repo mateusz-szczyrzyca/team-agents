@@ -410,6 +410,11 @@ It runs independently of the daemon and never writes in the home or uses the dae
 For a user service, copy `config/systemd/agent-web.service` beside the daemon's unit, edit its binary path
 and `AGENTS_HOME`, then enable it with `systemctl --user enable --now agent-web`.
 
+The main page shows the gauges and, under `Teams now`, one block per open team with three bordered tables: the team
+(repository, autopilot ON/OFF, counts of pending, in progress, in review, approved and done items, and the task), its
+open rounds (item, state, pull request, and start), and its tasks (role, agent, and status; for a running task, its
+current command cut to 50 characters). It refreshes itself.
+
 The pages refresh by themselves, without a reload: a change of `state.json` shows within 1–3 s, and the live blocks
 reload at least every 2 s. The dot at the top of each page is green while the live connection (`/events`) is open;
 it is grey and reads `reconnecting` while the connection is down, and the browser reconnects by itself. If the
