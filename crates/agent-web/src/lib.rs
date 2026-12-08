@@ -25,6 +25,7 @@ mod models;
 mod questions;
 mod rounds;
 mod running_now;
+mod teams_now;
 pub mod server;
 mod state_view;
 mod state_word;
