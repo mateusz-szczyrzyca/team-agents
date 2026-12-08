@@ -100,12 +100,13 @@ pub(super) async fn saved_notice_where(
 pub(super) struct Found {
     /// The numbers of the items that are in progress or being fixed.
     unfinished: Vec<String>,
-    /// The status of every task of the crew, the lead first, then that of every investigator task of the team: an
-    /// investigator at work answers what a task of the crew asked, so the team is not asleep while it works.
+    /// The status of every task of the crew, the lead first, then that of every reviewer and investigator task of the
+    /// team: a reviewer or investigator at work keeps the team awake.
     statuses: Vec<TaskStatus>,
     /// How every task of the crew ended, a line each.
     pub(super) tasks: Vec<String>,
-    /// When the last run of the crew ended; `None` while one runs or none has run.
+    /// When the last run of any task of the team (crew, reviewers and investigators) ended; `None` while one runs or
+    /// none has run.
     pub(super) quiet_since: Option<Timestamp>,
     /// Standing items: items in progress whose assignee is failed.
     standings: Vec<Standing>,
@@ -195,7 +196,9 @@ impl Owner {
             .collect();
         let ended: Option<Vec<Timestamp>> = roster
             .iter()
-            .filter_map(|(_, member)| member.runs().last())
+            .map(|(_, member)| *member)
+            .chain(team.reviewers().iter())
+            .filter_map(|member| member.runs().last())
             .map(|run| match run.state() {
                 RunState::Ended { at, .. } => Some(*at),
                 RunState::Running => None,
@@ -238,12 +241,7 @@ impl Owner {
             statuses: roster
                 .iter()
                 .map(|(_, member)| member.status())
-                .chain(
-                    team.reviewers()
-                        .iter()
-                        .filter(|member| member.role() == Some(Role::Investigator))
-                        .map(Member::status),
-                )
+                .chain(team.reviewers().iter().map(Member::status))
                 .collect(),
             tasks: roster
                 .iter()
