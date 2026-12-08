@@ -284,7 +284,7 @@ pub(crate) fn team_body_with_plans(
         .raw("</p><h2>People</h2><table id=\"crew\"><thead><tr><th>Name</th><th>Role</th><th>Task</th><th>Status</th><th>Plan</th></tr></thead><tbody>");
     let mut people: Vec<(Role, &Member)> = team.crew().roster();
     people.extend(team.reviewers().iter().map(|reviewer| (Role::Reviewer, reviewer)));
-    people.sort_by_key(|(_, member)| task_order(member.status(), &RunTimes::of_runs(member.runs())));
+    people.sort_by_cached_key(|(_, member)| task_order(member.status(), &RunTimes::of_runs(member.runs())));
     for (role, member) in people {
         crew_row(&mut html, role, member, task_plans.get(member.task()));
     }

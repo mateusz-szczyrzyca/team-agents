@@ -199,11 +199,12 @@ fn item_word(team: &Team, round: &Round) -> Option<String> {
     })
 }
 
-/// The third table: every member of the team in its order, with its role, agent, status and current call.
+/// The third table: every member of the team, running tasks first, then by the end of their last run, newest first;
+/// each row with its role, agent, status and current call.
 fn render_tasks(html: &mut Html, team: &Team, summary: &TeamSummary, rows: &[RunningRow]) {
     html.raw("<table class=\"team-tasks\"><thead><tr><th>Task</th><th>Role</th><th>Agent</th><th>Status</th><th>Doing</th></tr></thead><tbody>");
     let mut members: Vec<&MemberSummary> = summary.members.iter().collect();
-    members.sort_by_key(|member| task_order(member.status, &runs_of(team, &member.task)));
+    members.sort_by_cached_key(|member| task_order(member.status, &runs_of(team, &member.task)));
     for member in members {
         render_task(html, member, rows);
     }
@@ -225,7 +226,7 @@ fn runs_of(team: &Team, task: &TaskId) -> Vec<RunTimes> {
 /// One task row. Only a running task shows its current call: its run's newest tool call, or `starting`.
 fn render_task(html: &mut Html, member: &MemberSummary, rows: &[RunningRow]) {
     let task = member.task.to_string();
-    html.raw("<tr data-role=\"").text(member.role.as_str()).raw("\"><td>");
+    html.raw("<tr data-role=\"").attr(member.role.as_str()).raw("\"><td>");
     link(html, &format!("/task/{task}"), &task);
     html.raw("</td><td>").text(member.role.as_str()).raw("</td><td>");
     let agent = member.agent.agent_name().to_string();
