@@ -844,3 +844,50 @@ fn a_legacy_fix_is_delivered_after_another_prs_later_run() {
     member.transition(TaskStatus::Waiting).unwrap();
     assert_eq!(fix_delivery(&team), None);
 }
+
+/// Both verdicts belong to the same round as the holder's intervening or subsequent run.
+fn fixing_decided_by_approval_with_bound_run_at(started: u32) -> Team {
+    let mut team = in_review();
+    let round = "round-20261128-000000-xy12".parse().unwrap();
+    team.open_round(round, Some(item("1.1")), at(100)).unwrap();
+    submit(&mut team, "1.1", 20, ReviewVerdict::RequestChanges, 150);
+    let round = team.round_of(item("1.1")).unwrap().id().clone();
+    team.begin_run(
+        &task(1),
+        agent_core::state::NewRun {
+            id: crate::fixtures::run(1),
+            at: at(started),
+            session: None,
+            rounds: vec![round],
+        },
+    )
+    .unwrap();
+    let (_, mut member) = team.find_mut(&task(1)).unwrap();
+    member.transition(TaskStatus::Running).unwrap();
+    member
+        .end_run(
+            at(started + 10),
+            agent_core::state::RunEnd::Reported {
+                outcome: agent_core::status::RunOutcome::Sleeping,
+            },
+        )
+        .unwrap();
+    member.transition(TaskStatus::Waiting).unwrap();
+    submit(&mut team, "1.1", 21, ReviewVerdict::Approve, 200);
+    fix(&mut team, "1.1", "inv-opus", &lead_branch(), 7, &lead_branch());
+    team
+}
+
+#[test]
+fn a_fix_pass_decided_by_a_later_approval_is_given_to_a_holder_that_ran_between_the_verdicts() {
+    let team = fixing_decided_by_approval_with_bound_run_at(160);
+
+    assert_eq!(fix_delivery(&team), Some(task(1)));
+}
+
+#[test]
+fn a_fix_pass_is_not_given_again_after_the_holder_ran_after_the_deciding_verdict() {
+    let team = fixing_decided_by_approval_with_bound_run_at(210);
+
+    assert_eq!(fix_delivery(&team), None);
+}
