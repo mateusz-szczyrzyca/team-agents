@@ -278,8 +278,24 @@ impl Run {
     /// consume a renewal: the next run still gets the briefing.
     #[must_use]
     pub fn is_void(&self) -> bool {
-        // Stub: always false — wrong, to make tests fail.
-        false
+        if self.used_tool {
+            return false;
+        }
+        if self.session.is_some() {
+            return false;
+        }
+        match &self.state {
+            RunState::Running => false,
+            RunState::Ended {
+                end: RunEnd::NoStatus { exit_code: None },
+                ..
+            }
+            | RunState::Ended {
+                end: RunEnd::Stopped,
+                ..
+            } => true,
+            RunState::Ended { .. } => false,
+        }
     }
 
     /// Records whether the run called a tool step.
