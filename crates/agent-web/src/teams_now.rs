@@ -68,11 +68,12 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
     let teams: Vec<TeamId> = open.iter().map(|team| team.id().clone()).collect();
     let path = home.history_file();
     // SQLite is read off the async runtime. The history is optional: when it cannot be read, the page shows the
-    // tasks without their current call, and the reason goes to the log.
+    // tasks without their current call. The section refreshes every tick, so the reason goes to the debug log only:
+    // a warning would repeat on every refresh for as long as the history stays unreadable.
     let rows = match tokio::task::spawn_blocking(move || read_rows(&path, &teams)).await {
         Ok(Ok(rows)) => rows,
         Ok(Err(error)) => {
-            tracing::warn!(%error, "teams now: the history is unreadable, the current calls are left out");
+            tracing::debug!(%error, "teams now: the history is unreadable, the current calls are left out");
             Vec::new()
         }
         Err(error) => {
