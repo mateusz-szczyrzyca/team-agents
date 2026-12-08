@@ -1762,6 +1762,8 @@ even if the configuration changes. Active pull requests migrated from an older d
 
 When a reviewer's run ends without a status and no other investigator is free to take its review, the daemon runs the same reviewer once more in a new run, as `agent resume` would; the human is told only when that run also ends without a status.
 
+A manually resumed reviewer that exited without a status also starts a fresh session; daemon-interrupted reviews continue their existing session.
+
 A reviewer of a review pass (not of a second opinion, which keeps the rule above) whose provider refuses it is not held
 to `[review] replace_after_minutes`. The first refusal pauses its task and the reviewer is tried again in the same
 session after the pause (`[replacement] limit_retries`, default `1`), however long the pause is. When the refusal rule
