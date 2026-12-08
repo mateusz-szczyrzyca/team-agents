@@ -1,8 +1,9 @@
-//! The reminders of Serena the daemon has still to put on the bus, and those it has put there.
+//! The reminders of Serena the daemon has still to put on the bus, and those it has already settled.
 //!
-//! The engine hands a reminder over once. A reminder that cannot be rendered, has no recipient or is refused by the bus
-//! stays here and is tried again at the next turn of the daemon, up to [`MAX_ATTEMPTS`] times; only a reminder the bus took
-//! is remembered as delivered, so that the run that earned it is told no more than once.
+//! The engine hands a reminder over once. A reminder that cannot be rendered, has no recipient or hits a bus outage
+//! stays here and is tried again at the next turn of the daemon, up to [`MAX_ATTEMPTS`] times. A reminder the bus took
+//! or refused on domain grounds is remembered as delivered, so that the run that earned it is neither retried nor told
+//! a second time.
 
 use std::collections::HashSet;
 
@@ -33,12 +34,12 @@ pub(crate) enum Failed {
     GaveUp,
 }
 
-/// The reminders waiting to be put on the bus, and the runs whose reminder the bus took.
+/// The reminders waiting to be put on the bus, and the runs whose reminder the bus took or refused on domain grounds.
 #[derive(Debug, Default)]
 pub(crate) struct Backlog {
     /// The reminders to try at the next turn, oldest first.
     waiting: Vec<Attempt>,
-    /// The task and the run of each reminder the bus took: such a run is not told again.
+    /// The task and the run of each reminder the bus took or refused on domain grounds: such a run is not tried or told again.
     delivered: HashSet<(TaskId, RunId)>,
 }
 
@@ -60,7 +61,8 @@ impl Backlog {
         std::mem::take(&mut self.waiting)
     }
 
-    /// Notes that the bus took the reminder of `attempt`.
+    /// Notes that the reminder of `attempt` is settled — either the bus took it or refused it on domain grounds — so it
+    /// is not retried.
     pub(crate) fn delivered(&mut self, attempt: &Attempt) {
         self.delivered
             .insert((attempt.due.task.clone(), attempt.due.run.clone()));

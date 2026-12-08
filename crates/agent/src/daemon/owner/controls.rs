@@ -675,16 +675,22 @@ impl Owner {
         }
     }
 
-    /// Who a word to `task` is for: its agent, in the team of the task when that team is on the bus, else in the task
-    /// itself (a solo task) — an agent in several teams has a session in each, and the bus must not bind the words to
-    /// the agent's other team or refuse them for it.
+    /// Who a word to `task` is for: its agent in the team when the task is a crew task of a team on the bus, else in
+    /// the task itself (a solo task, reviewer or investigator) — an agent in several teams has a session in each, while a
+    /// reviewer or investigator is not a bus member of the team and is addressed by its task.
     pub(super) fn recipient_of(&self, task: &TaskId) -> Result<Recipient, OwnerError> {
         let agent = self.agent_of(task)?;
         let team = self
             .parts
             .state
             .find_task(task)
-            .filter(|found| found.team.crew().coordinator().is_some())
+            .filter(|found| {
+                let is_crew = match found.role {
+                    Role::Solo | Role::Coordinator | Role::Member | Role::Worker => true,
+                    Role::Reviewer | Role::Investigator => false,
+                };
+                is_crew && found.team.crew().coordinator().is_some()
+            })
             .map(|found| found.team.id().clone());
         Ok(match team {
             Some(team) => Recipient::Member { agent, team },

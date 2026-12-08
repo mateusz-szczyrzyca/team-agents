@@ -992,6 +992,7 @@ fn emit_the_names_of_the_daemon_causes(daemon: &Daemon) {
         LogEvent::GithubStepResumed,
         LogEvent::TaskHandedOver,
         LogEvent::TeamRemoved,
+        LogEvent::SerenaReminderRefused,
     ] {
         daemon.clock.advance(time::Duration::seconds(1));
         match variant.level() {
@@ -1498,6 +1499,16 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
             let (mut owner, _sinks) = daemon.bare_owner().await;
             owner.try_pending_investigation_deliveries().await.unwrap();
             assert_eq!(owner.parts.state.pending_investigation_deliveries().len(), 1);
+            let run: RunId = "run-20261208-000003-cc33".parse().unwrap();
+            std::fs::create_dir_all(daemon.home.run_dir(&task(2), &run)).unwrap();
+            owner.reminders.offer(agent_runtime::run::serena::DueReminder {
+                task: task(2),
+                run,
+                cli: agent_core::kinds::CliKind::Claude,
+                searches: 40,
+            });
+            owner.deliver_waiting_reminders().await;
+            assert_eq!(owner.reminders.take(), []);
         }
     })
     .with_subscriber(dispatch)
@@ -1516,6 +1527,23 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     assert_eq!(undelivered.fields()["to_task"], task(2).as_str());
     assert!(undelivered.fields()["error"].as_str().unwrap().contains("NotFound"));
     observed.insert(LogEvent::InvestigationUndelivered);
+    let refused_reminder = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::SerenaReminderRefused)
+        .expect("a refused Serena reminder must be recorded");
+    assert_eq!(refused_reminder.level(), LogLevel::Warn);
+    assert_eq!(refused_reminder.task(), Some(&task(2)));
+    assert_eq!(
+        refused_reminder.run(),
+        Some(&"run-20261208-000003-cc33".parse::<RunId>().unwrap())
+    );
+    assert!(
+        refused_reminder.fields()["error"]
+            .as_str()
+            .unwrap()
+            .contains("NotFound")
+    );
+    observed.insert(LogEvent::SerenaReminderRefused);
 
     let panic_path = dir.path().join("panic-history.db");
     let output = std::process::Command::new(std::env::current_exe().unwrap())

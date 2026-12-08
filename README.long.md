@@ -815,7 +815,8 @@ for `find_symbol`, `find_referencing_symbols` and `get_symbols_overview`, while 
 on the bus while the run goes on, so the agent reads it at its next call of the bus; a daemon restarted in between does
 not remind a session twice. It is logged as
 `serena_reminded` and recorded in the history, and `agent debug` tells whether a run was reminded and how many calls
-of Serena it made after. No tool is blocked. See
+of Serena it made after. If the bus refuses a reminder on domain grounds, the daemon logs `serena_reminder_refused`
+(`warn`, with `task`, `run` and `error`) once and drops it without retrying. No tool is blocked. See
 [configuration](docs/configuration.md#binaries) and [`[serena]`](docs/configuration.md#serena).
 
 **What a Claude Code run is given.** A Claude Code run gets only agentbus and Serena (when `[binaries] serena` is set):

@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.276.0 · agent-core 0.247.0 · agent-runtime 0.194.0 — 08.12.2026 — PR #689
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] Reminders and other harness messages now reach reviewers and investigators; a reminder the bus refuses is logged once instead of ten "bus down" lines.
+
 ## agent 0.275.0 — 08.12.2026 — PR #686, PR #687
 
 ### Bug fixes

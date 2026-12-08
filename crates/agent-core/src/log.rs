@@ -204,6 +204,8 @@ pub enum LogEvent {
     ControlUsed,
     /// A run with Serena that searched code without it was told once to find code with Serena.
     SerenaReminded,
+    /// The bus refused the reminder of Serena for a run on domain grounds; it is dropped and not tried again.
+    SerenaReminderRefused,
     /// The checks before a review send a round back to its team, ask the human, or take the human's answer.
     ChecksDecided,
     /// A step check was refused by the busy test lock and will be run again after a wait.
@@ -420,7 +422,8 @@ impl LogEvent {
             | Self::ExcludedNotOnBus
             | Self::MergeBaseGateFailed
             | Self::WorkerStepsUnread
-            | Self::ShareReturned => LogLevel::Warn,
+            | Self::ShareReturned
+            | Self::SerenaReminderRefused => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded

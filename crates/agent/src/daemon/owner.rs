@@ -788,8 +788,8 @@ pub(super) struct Owner {
     pool_dispatch: Box<PoolDispatch>,
     /// The teams that are finished and closed: the human was told.
     closed: HashSet<TeamId>,
-    /// The reminders of Serena still to be put on the bus, and the runs whose reminder the bus took, so that each reminder
-    /// goes out once and one the bus refused is tried again.
+    /// The reminders of Serena still to be put on the bus, and the runs whose reminder the bus took or refused on domain
+    /// grounds, so that each reminder goes out once, a domain refusal is dropped, and a retryable failure is tried again.
     reminders: reminder::Backlog,
     /// When each task with a run going was last looked at for the reminder to commit, so that the worktree is read at most
     /// once a minute.
@@ -2448,8 +2448,8 @@ impl Owner {
 
     /// Puts the reminders of Serena that came due while runs went on on the bus, as soon as the engine has recorded them:
     /// the agent reads one at its next call of the bus, in the run that made the searches. The run is neither stopped nor
-    /// restarted. A reminder that cannot be put on the bus is tried again at the next turn, a bounded number of times; the
-    /// bus takes each run's reminder once.
+    /// restarted. A reminder that hits a retryable failure (such as a bus outage) is tried again at the next turn, a
+    /// bounded number of times; a reminder the bus takes or refuses on domain grounds is settled once and not retried.
     pub(super) async fn deliver_due_reminders(&mut self) {
         for due in self.parts.engine.take_due_reminders() {
             self.reminders.offer(due);
@@ -2537,9 +2537,10 @@ impl Owner {
     }
 
     /// Tries every reminder of Serena that waits. A reminder is claimed before the bus is asked ([`reminder::claim`]), so
-    /// that a restart between the two never sends it twice; the bus's taking it is what makes it delivered. One the bus
-    /// refuses gives its claim back and stays for the next turn, and one that failed too often is left to the end of its
-    /// run, which reads it from the history again. One that cannot be claimed is not put on the bus.
+    /// that a restart between the two never sends it twice; the bus's taking it is what makes it delivered. A domain
+    /// refusal of the bus logs once and drops the reminder without retrying; an outage or rendering failure gives its
+    /// claim back and stays for the next turn, and one that failed too often is left to the end of its run, which reads
+    /// it from the history again. One that cannot be claimed is not put on the bus.
     async fn deliver_waiting_reminders(&mut self) {
         for attempt in self.reminders.take() {
             match reminder::claim(self.parts.store.home(), &attempt.due.task, &attempt.due.run).await {
@@ -2563,12 +2564,23 @@ impl Owner {
                 continue;
             };
             error.log(&attempt.due);
-            self.give_the_claim_back(&attempt.due).await;
-            self.reminder_failed(
-                attempt,
-                "",
-                "the reminder of Serena was not delivered: the end of its run tries once more",
-            );
+            match error {
+                reminder::PutError::Refused { .. } => {
+                    // Keep the claim and mark the run handled in the backlog so a domain refusal is not retried on
+                    // later turns, at the end of the run, or after a restart.
+                    self.reminders.delivered(&attempt);
+                }
+                reminder::PutError::Text { .. }
+                | reminder::PutError::Recipient { .. }
+                | reminder::PutError::Bus { .. } => {
+                    self.give_the_claim_back(&attempt.due).await;
+                    self.reminder_failed(
+                        attempt,
+                        "",
+                        "the reminder of Serena was not delivered: the end of its run tries once more",
+                    );
+                }
+            }
         }
     }
 
@@ -2589,7 +2601,8 @@ impl Owner {
         }
     }
 
-    /// Takes the claim of the reminder `due` away after the bus refused it, so that the next try can claim it again.
+    /// Takes the claim of the reminder `due` away after a retryable failure (not a domain refusal), so that the next try
+    /// can claim it again.
     async fn give_the_claim_back(&self, due: &DueReminder) {
         if let Err(error) = reminder::release(self.parts.store.home(), &due.task, &due.run).await {
             // Without its claim given back the run's reminder is not tried again: it is lost, never sent twice.
@@ -2617,7 +2630,12 @@ impl Owner {
             .map_err(|source| reminder::PutError::Recipient { source })?;
         self.send_from_harness(&recipient, &Outgoing::Chat { text })
             .await
-            .map_err(|source| reminder::PutError::Bus { source })
+            .map_err(|source| match source {
+                OwnerError::Bus { source } if investigation_delivery::is_refusal(&source) => {
+                    reminder::PutError::Refused { source }
+                }
+                source => reminder::PutError::Bus { source },
+            })
     }
 
     /// The count of searches and the model CLI of the reminder the history holds for the run of `task` that ended; `None`

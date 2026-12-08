@@ -1,6 +1,7 @@
 //! The mark of the reminder of a run: a file in the run's directory, made before the reminder is put on the bus and
-//! taken away when the bus refuses it, so that a restart of the daemon, which forgets what it put on the bus, never puts
-//! the same reminder there a second time.
+//! taken away only on a retryable failure (a bus outage, rendering or recipient failure); a reminder the bus refused on
+//! domain grounds keeps its mark and is never tried again, so that a restart of the daemon, which forgets what it put
+//! on the bus, never sends or logs the same reminder a second time.
 
 use std::path::PathBuf;
 
@@ -10,7 +11,7 @@ use agent_runtime::store::Home;
 #[cfg(test)]
 mod tests;
 
-/// The name of the file in a run's directory that says its reminder of Serena was put on the bus.
+/// The name of the file in a run's directory that says its reminder of Serena was put on the bus or refused on domain grounds.
 const MARK_FILE: &str = "serena-reminder-told";
 
 /// Why the mark of a reminder cannot be read or written.
@@ -32,7 +33,7 @@ pub(crate) enum MarkError {
         /// What the file system refused.
         source: std::io::Error,
     },
-    /// The mark of a reminder the bus refused cannot be taken away.
+    /// The mark of a reminder after a retryable failure cannot be taken away.
     #[error("cannot take away the mark of the reminder of Serena at {path:?}")]
     Release {
         /// The file that was to be removed.
@@ -56,7 +57,7 @@ fn mark_file(home: &Home, task: &TaskId, run: &RunId) -> PathBuf {
     home.run_dir(task, run).join(MARK_FILE)
 }
 
-/// Whether the bus took the reminder of `run` of `task` before: the mark is there.
+/// Whether the reminder of `run` of `task` was already put on the bus or refused on domain grounds: the mark is there.
 ///
 /// # Errors
 /// [`MarkError::Look`] when the file system cannot say.
@@ -87,7 +88,8 @@ pub(crate) async fn claim(home: &Home, task: &TaskId, run: &RunId) -> Result<Cla
     }
 }
 
-/// Takes the mark of `run` of `task` away after the bus refused its reminder, so that the reminder can be tried again.
+/// Takes the mark of `run` of `task` away after a retryable failure (not a domain refusal), so that the reminder can be
+/// tried again.
 ///
 /// # Errors
 /// [`MarkError::Release`] when the mark cannot be removed: the reminder is then not tried again.
