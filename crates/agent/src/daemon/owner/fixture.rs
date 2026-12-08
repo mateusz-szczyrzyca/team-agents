@@ -12,6 +12,7 @@ use agent_core::config::AbsolutePath;
 use agent_core::protocol::{
     AnswerInput, AnswerList, AnswerRequest, Client, Command, Event, Frame, Reply, Request, RequestId, SubscribeRequest,
 };
+use agent_core::ids::TaskId;
 use agent_core::questions::Verdict;
 use agent_core::state::{Crew, Member, MergeMode, State, TaskListText, Team, TeamMembers};
 use agent_core::status::TaskStatus;
@@ -386,6 +387,30 @@ impl Daemon {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         Ok(daemon)
+    }
+
+    /// Waits until the stand-in CLI of run `number` (1-based) of `task` printed its init line into the run's output:
+    /// only then has the daemon read the session the run named, so a stop before it leaves a void run (#345).
+    pub(super) async fn wait_for_init(&self, task: &TaskId, number: usize) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let state = self.state();
+            let run = state
+                .find_task(task)
+                .and_then(|found| found.member.runs().get(number.saturating_sub(1)).map(|run| run.id().clone()));
+            if let Some(run) = run {
+                let out = self.home.run_dir(task, &run).join("out.jsonl");
+                // The init line the stand-in CLI prints first (`"subtype":"init"`, see the fixture).
+                if std::fs::read_to_string(&out).is_ok_and(|text| text.contains("\"subtype\":\"init\"")) {
+                    return;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the init line of run {number} of {task}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// Stops the daemon and returns how it ended.

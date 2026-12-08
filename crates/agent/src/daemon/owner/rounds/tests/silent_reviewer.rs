@@ -204,8 +204,8 @@ async fn silent_reviewer_rule_keeps_the_provider_refusal_wait() {
 async fn silent_reviewer_rule_preserves_the_session_after_a_daemon_cut() {
     let (mut rig, task) = reviewing("hold,verify:VERDICT: APPROVE\\nSUMMARY: fine").await;
     rig.prompt(&task, 1).await;
-    // Let the output parser read the init line before stopping, so the session is not lost (#345).
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // The stop must come after the run's session is read, or the run is void (#345).
+    rig.wait_for_init(&task, 1).await;
     rig.stop().await.unwrap();
     let interrupted = rig.state();
     let member = interrupted.find_task(&task).unwrap().member;

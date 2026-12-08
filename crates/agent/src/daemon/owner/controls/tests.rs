@@ -267,9 +267,8 @@ async fn the_activity_names_the_dashboard_login_that_paused_the_task() {
 #[tokio::test]
 async fn pause_holds_the_task_and_unpause_resumes_its_session() {
     let mut daemon = running().await;
-    // Wait for the output parser to read the init line the CLI printed, so that the run's session is
-    // not forgotten when the pause interrupts it (#345).
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // The pause must not interrupt a run whose session is not read yet: that would be a void run (#345).
+    daemon.wait_for_init(&task(1), 1).await;
     let session = daemon.state().find_task(&task(1)).unwrap().member.runs()[0]
         .session()
         .cloned();
