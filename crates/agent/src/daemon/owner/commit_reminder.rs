@@ -411,7 +411,9 @@ impl Owner {
     fn cut_for_commit(&mut self, target: &Watched, lines: u64, minutes: u64) {
         self.commit_cuts
             .insert(target.task.clone(), CommitOrder { lines, minutes });
-        self.stop_causes.insert(target.task.clone(), StopCause::CommitCut);
+        self.stop_causes
+            .entry(target.task.clone())
+            .or_insert(StopCause::CommitCut);
         if let Some(cancel) = self.cancels.get(&target.task) {
             cancel.cancel();
         }
