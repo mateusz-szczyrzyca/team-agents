@@ -268,6 +268,12 @@ impl Run {
         self.session = Some(session);
     }
 
+    /// Forgets the session the daemon named before the CLI: a run stopped before its CLI started a session keeps no
+    /// session behind.
+    pub(super) fn forget_session(&mut self) {
+        // Stub: does nothing, so the session stays — wrong, to make the test fail.
+    }
+
     /// Records whether the run called a tool step.
     pub(super) fn note_used_tool(&mut self, used_tool: bool) {
         self.used_tool = used_tool;
@@ -344,6 +350,17 @@ mod tests {
         run.attach_session("ses-2".parse().unwrap());
 
         assert_eq!(run.session().map(SessionId::as_str), Some("ses-2"));
+    }
+
+    #[test]
+    fn a_daemon_named_session_can_be_forgotten() {
+        let mut run = started();
+        run.attach_session("ses-daemon".parse().unwrap());
+        assert_eq!(run.session().map(SessionId::as_str), Some("ses-daemon"));
+
+        run.forget_session();
+
+        assert_eq!(run.session(), None);
     }
 
     #[test]
