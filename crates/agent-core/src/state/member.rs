@@ -1647,6 +1647,24 @@ mod tests {
     }
 
     #[test]
+    fn forgetting_a_session_keeps_the_session_of_an_earlier_run() {
+        let mut member = codex();
+        member
+            .begin_run(run(1), at(5), Some("ses-real".parse().unwrap()))
+            .unwrap();
+        member.end_run(at(6), RunEnd::Stopped).unwrap();
+        member
+            .begin_run(run(2), at(7), Some("ses-daemon".parse().unwrap()))
+            .unwrap();
+
+        member.forget_unnamed_session().unwrap();
+        member.end_run(at(8), RunEnd::Stopped).unwrap();
+
+        assert_eq!(member.runs()[1].session(), None);
+        assert_eq!(member.last_session().map(SessionId::as_str), Some("ses-real"));
+    }
+
+    #[test]
     fn forgetting_a_session_without_a_running_run_is_refused() {
         let mut member = codex();
 
