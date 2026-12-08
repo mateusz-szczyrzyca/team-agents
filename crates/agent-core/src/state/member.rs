@@ -1090,12 +1090,12 @@ impl Member {
     }
 
     /// Forgets the session of the current run: a run stopped before its CLI started a session keeps no session behind.
-    /// An earlier run's session is not cleared; [`last_session`](Member::last_session) still finds it. Nothing happens
-    /// when no run is going.
+    /// An earlier run's session is not cleared; [`last_session`](Member::last_session) still finds it.
+    ///
+    /// # Errors
+    /// [`RunError::NotRunning`] when no run is going.
     pub fn forget_unnamed_session(&mut self) -> Result<(), RunError> {
-        if let Ok(run) = self.current_run_mut() {
-            run.forget_session();
-        }
+        self.current_run_mut()?.forget_session();
         Ok(())
     }
 

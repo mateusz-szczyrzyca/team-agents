@@ -4362,8 +4362,11 @@ impl Owner {
         })
     }
 
-    /// Forgets the session the daemon named for the current run of `task`, if any: a run that was stopped before the
-    /// CLI started its session keeps none behind. Nothing happens when the task has no member or no current run.
+    /// Forgets the session the daemon named for the current run of `task`: a run that was stopped before the CLI
+    /// started its session keeps none behind.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTask`] when `task` has no member, [`OwnerError::Run`] when no run of it is going.
     fn forget_unnamed_session(&mut self, task: &TaskId) -> Result<(), OwnerError> {
         let (_, mut member) = self.member_mut(task)?;
         member.forget_unnamed_session().map_err(|source| OwnerError::Run {
