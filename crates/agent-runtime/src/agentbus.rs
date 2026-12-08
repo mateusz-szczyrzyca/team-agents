@@ -246,6 +246,9 @@ impl DelegateRefusal {
                 return Self::UnratedResult;
             }
         }
+        if class == FailureClass::Conflict && message.starts_with("delegate: step ") && message.contains(" already: ") {
+            return Self::StepOut;
+        }
         Self::Other(message.to_owned())
     }
 }
