@@ -117,6 +117,7 @@ fn remove_rows(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
         ("run_sessions", "run", "expired_runs", "run"),
         ("launches", "run", "expired_runs", "run"),
         ("run_ends", "run", "expired_runs", "run"),
+        ("run_stop_causes", "run", "expired_runs", "run"),
         ("changed_files", "run", "expired_runs", "run"),
         ("commits", "run", "expired_runs", "run"),
         ("run_changes", "run", "expired_runs", "run"),

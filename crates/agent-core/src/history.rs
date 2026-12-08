@@ -849,6 +849,13 @@ pub enum Record {
     Step(Box<Step>),
     /// A run ending.
     RunEnd(Box<RunEndRecord>),
+    /// Why the harness stopped a run; human stops have no supplemental record.
+    RunStopCause {
+        /// The stopped run.
+        run: RunId,
+        /// The harness action that stopped it.
+        cause: crate::state::StopCause,
+    },
     /// What a run changed.
     Changes(Box<RunChanges>),
     /// A snapshot of a task's worktree.

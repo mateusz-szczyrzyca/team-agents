@@ -55,6 +55,7 @@ pub(crate) fn record_run_id(record: &Record) -> Option<&RunId> {
         Record::Run(r) => Some(&r.run),
         Record::Launch(l) => Some(&l.run),
         Record::Step(s) => Some(&s.run),
+        Record::RunStopCause { run, .. } => Some(run),
         Record::RunEnd(e) => Some(&e.run),
         Record::Changes(c) => Some(&c.run),
         Record::Session(s) => Some(&s.run),

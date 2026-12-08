@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.281.0 · agent-core 0.251.0 · agent-runtime 0.195.0 · agent-web 0.140.0 — 08.12.2026 — PR #701
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] [agent-web] The story of a task, `agent debug` and a failed investigation say why the harness stopped a run instead of "stopped by the human".
+
 ## agent 0.280.0 · agent-core 0.250.0 — 08.12.2026 — PR #696
 
 ### Bug fixes

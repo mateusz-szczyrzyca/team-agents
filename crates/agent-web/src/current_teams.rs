@@ -254,6 +254,7 @@ pub(crate) async fn recorded_draft(home: &agent_runtime::store::Home, round: &Ro
                 | Record::Run(_)
                 | Record::Launch(_)
                 | Record::Step(_)
+                | Record::RunStopCause { .. }
                 | Record::RunEnd(_)
                 | Record::Changes(_)
                 | Record::Snapshot(_)

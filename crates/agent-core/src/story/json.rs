@@ -24,6 +24,10 @@ pub(super) fn record_json(stored: &SequencedRecord) -> Value {
         Record::Run(run) => (RecordKind::Run.to_string(), run_json(run)),
         Record::Launch(launch) => (RecordKind::Launch.to_string(), launch_json(launch)),
         Record::Step(step) => (RecordKind::Step.to_string(), step_json(step)),
+        Record::RunStopCause { run, cause } => (
+            RecordKind::RunStopCause.to_string(),
+            json!({"run": run.as_str(), "cause": cause.as_str()}),
+        ),
         Record::RunEnd(end) => (RecordKind::RunEnd.to_string(), end_json(end)),
         Record::Changes(changes) => (RecordKind::Changes.to_string(), changes_json(changes)),
         Record::Snapshot(snapshot) => (RecordKind::Snapshot.to_string(), snapshot_json(snapshot)),

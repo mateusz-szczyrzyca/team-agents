@@ -142,6 +142,7 @@ impl Redactor {
                     && !launch.env_names.iter().any(|name| self.contains(name.as_str()))
             }
             Record::Step(step) => self.activity(&mut step.event) && !self.contains(step.run.as_str()),
+            Record::RunStopCause { run, .. } => !self.contains(run.as_str()),
             Record::RunEnd(end) => {
                 end.final_message = end.final_message.as_ref().map(|text| self.text(text));
                 !self.contains(end.run.as_str())

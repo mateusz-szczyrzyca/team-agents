@@ -93,6 +93,7 @@ pub(super) fn render(
         | Record::Run(_)
         | Record::Launch(_)
         | Record::Step(_)
+        | Record::RunStopCause { .. }
         | Record::RunEnd(_)
         | Record::Session(_)
         | Record::Changes(_)
@@ -191,6 +192,7 @@ fn round_part(page: &mut Page, chosen: &[&SequencedRecord], round: &RoundId, tea
         | Record::Run(_)
         | Record::Launch(_)
         | Record::Step(_)
+        | Record::RunStopCause { .. }
         | Record::RunEnd(_)
         | Record::Session(_)
         | Record::Changes(_)
@@ -352,6 +354,8 @@ struct RunBlock<'a> {
     sessions: Vec<&'a RunSession>,
     /// How it ended.
     end: Option<(&'a SequencedRecord, &'a RunEndRecord)>,
+    /// Why the harness stopped this run; absent for human stops and older histories.
+    stop_cause: Option<crate::state::StopCause>,
     /// What it changed.
     changes: Option<&'a RunChanges>,
     /// Why its starting commit could not be captured.
@@ -379,6 +383,7 @@ fn blocks(page: &mut Page, records: &[&SequencedRecord], options: StoryOptions) 
             Record::Run(start) => Some(&start.run),
             Record::Launch(launch) => Some(&launch.run),
             Record::Step(step) => Some(&step.run),
+            Record::RunStopCause { run, .. } => Some(run),
             Record::RunEnd(end) => Some(&end.run),
             Record::Changes(changes) => Some(&changes.run),
             Record::Session(session) => Some(&session.run),
@@ -398,6 +403,7 @@ fn blocks(page: &mut Page, records: &[&SequencedRecord], options: StoryOptions) 
                     Record::Run(start) => entry.start = Some((stored, start)),
                     Record::Launch(launch) => entry.launch = Some((stored, launch)),
                     Record::Step(step) => entry.steps.push((stored, step)),
+                    Record::RunStopCause { cause, .. } => entry.stop_cause = Some(*cause),
                     Record::RunEnd(end) => entry.end = Some((stored, end)),
                     Record::Changes(changes) => entry.changes = Some(changes),
                     Record::Session(session) => entry.sessions.push(session),
@@ -598,7 +604,7 @@ fn run_rest(page: &mut Page, block: &RunBlock<'_>, start: Option<&RunStart>, opt
             4,
             &format!(
                 "ended: {}",
-                ended(&end.end, page.exits.get(&end.run).copied(), page.zone)
+                ended_with_cause(&end.end, page.exits.get(&end.run).copied(), page.zone, block.stop_cause)
             ),
         );
         if let Some(message) = &end.final_message {
@@ -799,10 +805,23 @@ fn client(client: &Client) -> String {
     }
 }
 
+/// A stopped run's persisted harness cause, with its process exit when known.
+fn ended_with_cause(end: &RunEnd, exit: Option<RunExit>, zone: Zone, cause: Option<crate::state::StopCause>) -> String {
+    let cause = cause.filter(|cause| *cause != crate::state::StopCause::Human);
+    if let (RunEnd::Stopped, Some(cause)) = (end, cause) {
+        return with_exit(format!("stopped by the harness: {cause}"), end, exit);
+    }
+    ended(end, exit, zone)
+}
+
 /// How a run ended, in words, with the exit of its process when that adds something: the end that already tells its
 /// exit code (no `STATUS:` line) tells no second one.
 fn ended(end: &RunEnd, exit: Option<RunExit>, zone: Zone) -> String {
-    let told = run_end(end, zone);
+    with_exit(run_end(end, zone), end, exit)
+}
+
+/// Append process exit details unless the end description already includes them.
+fn with_exit(told: String, end: &RunEnd, exit: Option<RunExit>) -> String {
     match (end, exit) {
         (RunEnd::NoStatus { .. }, _) | (_, None) => told,
         (_, Some(RunExit::Code(code))) => format!("{told} (exit code {code})"),

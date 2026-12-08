@@ -146,3 +146,136 @@ fn the_ended_line_tells_the_exit() {
         assert_eq!(ended(&end, exit, Zone::Utc), told, "{end:?} with {exit:?}");
     }
 }
+
+#[test]
+fn a_stopped_runs_story_names_the_harness_cause_or_the_human() {
+    use crate::state::StopCause;
+    for (cause, expected) in [
+        (Some(StopCause::CommitCut), "stopped by the harness: commit_cut"),
+        (None, "stopped by the human"),
+    ] {
+        let at = "2026-11-17T12:01:00Z".parse().unwrap();
+        let run = "run-20261117-120000-a1b2".parse().unwrap();
+        let team: crate::ids::TeamId = "team-20261117-120000-a1b2".parse().unwrap();
+        let mut records = vec![Record::RunEnd(Box::new(RunEndRecord {
+            run,
+            at,
+            end: RunEnd::Stopped,
+            final_message: None,
+        }))];
+        if let Some(cause) = cause {
+            let Record::RunEnd(end) = &records[0] else {
+                panic!("the first record ends the run")
+            };
+            records.push(Record::RunStopCause {
+                run: end.run.clone(),
+                cause,
+            });
+        }
+        let records = records
+            .into_iter()
+            .enumerate()
+            .map(|(index, record)| SequencedRecord {
+                sequence: u64::try_from(index).unwrap() + 1,
+                at,
+                team: team.clone(),
+                rounds: Vec::new(),
+                record,
+                cut: crate::history::Cut::default(),
+            })
+            .collect::<Vec<_>>();
+        let text = crate::story::render_in(
+            &records,
+            &Selection::Team(team),
+            StoryOptions {
+                prompts: PromptView::Preview,
+                steps: StepView::Listed,
+            },
+            Zone::Utc,
+        );
+        assert_eq!(
+            text.lines()
+                .find(|line| line.trim_start().starts_with("ended:"))
+                .unwrap()
+                .trim(),
+            format!("ended: {expected}")
+        );
+    }
+}
+
+#[test]
+fn an_explicit_human_stop_cause_stays_human_in_the_public_story() {
+    use crate::state::StopCause;
+    for (cause, expected) in [
+        (Some(StopCause::Human), "stopped by the human"),
+        (None, "stopped by the human"),
+    ] {
+        let at = "2026-11-17T12:01:00Z".parse().unwrap();
+        let run = "run-20261117-120000-a1b2".parse().unwrap();
+        let team: crate::ids::TeamId = "team-20261117-120000-a1b2".parse().unwrap();
+        let mut records = vec![Record::RunEnd(Box::new(RunEndRecord {
+            run,
+            at,
+            end: RunEnd::Stopped,
+            final_message: None,
+        }))];
+        if let Some(cause) = cause {
+            let Record::RunEnd(end) = &records[0] else {
+                panic!("the first record ends the run")
+            };
+            records.push(Record::RunStopCause {
+                run: end.run.clone(),
+                cause,
+            });
+        }
+        let records = records
+            .into_iter()
+            .enumerate()
+            .map(|(index, record)| SequencedRecord {
+                sequence: u64::try_from(index).unwrap() + 1,
+                at,
+                team: team.clone(),
+                rounds: Vec::new(),
+                record,
+                cut: crate::history::Cut::default(),
+            })
+            .collect::<Vec<_>>();
+        let text = crate::story::render_in(
+            &records,
+            &Selection::Team(team),
+            StoryOptions {
+                prompts: PromptView::Preview,
+                steps: StepView::Listed,
+            },
+            Zone::Utc,
+        );
+        assert_eq!(
+            text.lines()
+                .find(|line| line.trim_start().starts_with("ended:"))
+                .unwrap()
+                .trim(),
+            format!("ended: {expected}")
+        );
+    }
+}
+
+#[test]
+fn a_harness_stopped_story_keeps_process_exit_details() {
+    use crate::state::StopCause;
+    for (exit, expected) in [
+        (
+            Some(RunExit::Code(7)),
+            "stopped by the harness: commit_cut (exit code 7)",
+        ),
+        (
+            Some(RunExit::Signal(15)),
+            "stopped by the harness: commit_cut (signal 15)",
+        ),
+        (None, "stopped by the harness: commit_cut"),
+    ] {
+        assert_eq!(
+            super::ended_with_cause(&RunEnd::Stopped, exit, Zone::Utc, Some(StopCause::CommitCut)),
+            expected
+        );
+    }
+}

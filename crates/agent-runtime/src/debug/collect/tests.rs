@@ -1634,3 +1634,125 @@ fn debug_collection_preserves_investigator_and_legacy_reviewer_roles() {
         assert_eq!(roles, vec![Role::Solo, role.unwrap_or(Role::Reviewer)]);
     }
 }
+
+#[tokio::test]
+async fn debug_history_names_the_harness_cause_or_the_human_for_a_stop() {
+    use agent_core::history::{Cut, Record, RunEndRecord, SequencedRecord};
+    use agent_core::state::{NewRun, StopCause};
+    for (cause, expected) in [
+        (Some(StopCause::CommitCut), "stopped by the harness: commit_cut"),
+        (None, "stopped by the human"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+        let mut team = team();
+        let task = team.crew().roster()[0].1.task().clone();
+        let run = "run-20261117-120001-a1b2".parse().unwrap();
+        let at = "2026-11-17T12:01:00Z".parse().unwrap();
+        team.begin_run(
+            &task,
+            NewRun {
+                id: run,
+                at,
+                session: None,
+                rounds: Vec::new(),
+            },
+        )
+        .unwrap();
+        team.find_mut(&task).unwrap().1.end_run(at, RunEnd::Stopped).unwrap();
+        let run = team.crew().roster()[0].1.runs().last().unwrap().id().clone();
+        let mut records = vec![Record::RunEnd(Box::new(RunEndRecord {
+            run: run.clone(),
+            at,
+            end: RunEnd::Stopped,
+            final_message: None,
+        }))];
+        if let Some(cause) = cause {
+            records.push(Record::RunStopCause { run, cause });
+        }
+        let records = records
+            .into_iter()
+            .enumerate()
+            .map(|(index, record)| SequencedRecord {
+                sequence: u64::try_from(index).unwrap() + 1,
+                at,
+                team: team.id().clone(),
+                rounds: Vec::new(),
+                record,
+                cut: Cut::default(),
+            })
+            .collect::<Vec<_>>();
+        let mut collection = Collection::new(&team, at, Duration::from_secs(120)).unwrap();
+        collection
+            .task(&home, team.crew().roster()[0].1, Role::Solo)
+            .await
+            .unwrap();
+        collection.enrich_last_run_details(&records, &team);
+        let detail = collection.summary.tasks[0].last_run_end_detail.as_ref().unwrap();
+        assert!(detail.lines().next().unwrap().contains(expected), "{detail}");
+        assert!(detail.lines().skip(1).any(|line| line.contains(expected)), "{detail}");
+        if cause.is_some() {
+            assert!(!detail.contains("stopped by the human"), "{detail}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn debug_history_keeps_an_explicit_human_stop_cause_human() {
+    use agent_core::history::{Cut, Record, RunEndRecord, SequencedRecord};
+    use agent_core::state::{NewRun, StopCause};
+    for (cause, expected) in [
+        (Some(StopCause::Human), "stopped by the human"),
+        (None, "stopped by the human"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+        let mut team = team();
+        let task = team.crew().roster()[0].1.task().clone();
+        let run = "run-20261117-120001-a1b2".parse().unwrap();
+        let at = "2026-11-17T12:01:00Z".parse().unwrap();
+        team.begin_run(
+            &task,
+            NewRun {
+                id: run,
+                at,
+                session: None,
+                rounds: Vec::new(),
+            },
+        )
+        .unwrap();
+        team.find_mut(&task).unwrap().1.end_run(at, RunEnd::Stopped).unwrap();
+        let run = team.crew().roster()[0].1.runs().last().unwrap().id().clone();
+        let mut records = vec![Record::RunEnd(Box::new(RunEndRecord {
+            run: run.clone(),
+            at,
+            end: RunEnd::Stopped,
+            final_message: None,
+        }))];
+        if let Some(cause) = cause {
+            records.push(Record::RunStopCause { run, cause });
+        }
+        let records = records
+            .into_iter()
+            .enumerate()
+            .map(|(index, record)| SequencedRecord {
+                sequence: u64::try_from(index).unwrap() + 1,
+                at,
+                team: team.id().clone(),
+                rounds: Vec::new(),
+                record,
+                cut: Cut::default(),
+            })
+            .collect::<Vec<_>>();
+        let mut collection = Collection::new(&team, at, Duration::from_secs(120)).unwrap();
+        collection
+            .task(&home, team.crew().roster()[0].1, Role::Solo)
+            .await
+            .unwrap();
+        collection.enrich_last_run_details(&records, &team);
+        let detail = collection.summary.tasks[0].last_run_end_detail.as_ref().unwrap();
+        assert!(detail.lines().next().unwrap().contains(expected), "{detail}");
+        assert!(detail.lines().skip(1).any(|line| line.contains(expected)), "{detail}");
+        assert!(!detail.contains("stopped by the harness"), "{detail}");
+    }
+}

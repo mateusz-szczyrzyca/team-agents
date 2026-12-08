@@ -123,6 +123,7 @@ fn a_round_has_the_start_of_its_team_its_opening_and_what_the_runs_that_worked_f
                 Record::Run(start) => working.contains(&start.run),
                 Record::Launch(launch) => working.contains(&launch.run),
                 Record::Step(step) => working.contains(&step.run),
+                Record::RunStopCause { run, .. } => working.contains(run),
                 Record::RunEnd(end) => working.contains(&end.run),
                 Record::Changes(changes) => working.contains(&changes.run),
                 Record::Session(session) => working.contains(&session.run),

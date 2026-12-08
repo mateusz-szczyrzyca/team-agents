@@ -25,7 +25,7 @@ use agent_core::log::{InvalidLogEntry, LogEntry, LogEntryParts, LogEvent, LogLev
 use agent_core::protocol::{Client, ControlAction};
 use agent_core::repo_path::RepoPath;
 use agent_core::snapshot_prune::SnapshotPrune;
-use agent_core::state::{CommitId, MergeMode, PrNumber, RunEnd, SessionId, Timestamp};
+use agent_core::state::{CommitId, MergeMode, PrNumber, RunEnd, SessionId, StopCause, Timestamp};
 use agent_core::status::RunOutcome;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
 
@@ -39,7 +39,7 @@ use super::error::{ReadError, ValueProblem};
 use super::judgements::JudgementRecord;
 use super::migrate::{latest, version_of};
 use super::plans::PlanRecord;
-use super::schema::{DAEMON_LOGS_VERSION, MIGRATIONS, SNAPSHOT_PRUNES_VERSION, SNAPSHOTS_VERSION};
+use super::schema::{DAEMON_LOGS_VERSION, MIGRATIONS, SNAPSHOT_PRUNES_VERSION, SNAPSHOTS_VERSION, STOP_CAUSES_VERSION};
 use super::usage::{has_table, read_count};
 
 /// How long a reader waits for the lock of a database that is being checkpointed.
@@ -147,6 +147,8 @@ pub struct RunRow {
     pub launch: Option<Stored<Launch>>,
     /// How it ended; absent while it is going, and for a run the daemon did not see end.
     pub end: Option<Stored<RunEndRecord>>,
+    /// Why the harness stopped this run; absent for older history and human stops.
+    pub stop_cause: Option<agent_core::state::StopCause>,
 }
 
 /// The prompt of one run of a round.
@@ -1468,7 +1470,41 @@ fn read_run(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<RunRow>, R
     {
         return Err(Row_::of("run_ends", run.as_str()).rule("at", "a run cannot end before it started"));
     }
-    Ok(Some(RunRow { start, launch, end }))
+    Ok(Some(RunRow {
+        start,
+        launch,
+        end,
+        stop_cause: read_stop_cause(snapshot, run)?,
+    }))
+}
+
+/// A supplemental harness cause; older histories and human stops have no row.
+fn read_stop_cause(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<StopCause>, ReadError> {
+    let table = "run_stop_causes";
+    if version_of(snapshot).map_err(query(table))? < STOP_CAUSES_VERSION {
+        return Ok(None);
+    }
+    let cause: Option<String> = snapshot
+        .query_row(
+            "SELECT cause FROM runs LEFT JOIN run_stop_causes USING (run) WHERE run = ?1",
+            params![run.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(query(table))?
+        .flatten();
+    cause
+        .map(|cause| match cause.as_str() {
+            "commit_cut" => Ok(StopCause::CommitCut),
+            "round_overdue" => Ok(StopCause::RoundOverdue),
+            "lead_shift" => Ok(StopCause::LeadShift),
+            "swap" => Ok(StopCause::Swap),
+            "outside_round" => Ok(StopCause::OutsideRound),
+            "silent_opinion" => Ok(StopCause::SilentOpinion),
+            "investigation" => Ok(StopCause::Investigation),
+            _ => Err(Row_::of(table, run.as_str()).rule("cause", "a stop cause must name a harness stop")),
+        })
+        .transpose()
 }
 
 /// The reason of a run, from its columns.

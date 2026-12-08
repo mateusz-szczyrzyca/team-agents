@@ -251,6 +251,7 @@ mod serena_reminder {
                     | Record::Run(_)
                     | Record::Launch(_)
                     | Record::Step(_)
+                    | Record::RunStopCause { .. }
                     | Record::RunEnd(_)
                     | Record::Changes(_)
                     | Record::Snapshot(_)

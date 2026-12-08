@@ -39,6 +39,8 @@ pub enum RecordKind {
     Step,
     /// A run ending.
     RunEnd,
+    /// Why the harness stopped a run.
+    RunStopCause,
     /// What a run changed.
     Changes,
     /// A snapshot of a task's worktree.

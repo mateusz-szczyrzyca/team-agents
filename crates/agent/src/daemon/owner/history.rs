@@ -372,12 +372,30 @@ impl Owner {
         end: &agent_core::state::RunEnd,
         final_message: Option<&str>,
     ) {
+        self.record_run_end_with_cause(run, at, end, final_message, None);
+    }
+
+    /// Records a supplemental harness cause before forgetting the run's history scope.
+    pub(super) fn record_run_end_with_cause(
+        &self,
+        run: &RunId,
+        at: Timestamp,
+        end: &agent_core::state::RunEnd,
+        final_message: Option<&str>,
+        cause: Option<agent_core::state::StopCause>,
+    ) {
         self.history.record(Record::RunEnd(Box::new(RunEndRecord {
             run: run.clone(),
             at,
             end: end.clone(),
             final_message: final_message.map(str::to_owned),
         })));
+        if let Some(cause) = cause {
+            self.history.record(Record::RunStopCause {
+                run: run.clone(),
+                cause,
+            });
+        }
         self.history.finish_run(run);
     }
 

@@ -58,6 +58,13 @@ pub(super) fn insert(
         Record::Run(run) => insert_run(tx, run, limit)?,
         Record::Launch(launch) => insert_launch(tx, launch, limit)?,
         Record::Step(step) => insert_step(tx, step, limit)?,
+        Record::RunStopCause { run, cause } => {
+            tx.execute(
+                "INSERT INTO run_stop_causes (run, cause) VALUES (?1, ?2) ON CONFLICT (run) DO NOTHING",
+                params![run.as_str(), cause.as_str()],
+            )
+            .map_err(sql(RecordKind::RunStopCause))?;
+        }
         Record::RunEnd(end) => insert_end(tx, end, limit)?,
         Record::Changes(changes) => insert_changes(tx, changes, limit)?,
         Record::Snapshot(snapshot) => insert_snapshot(tx, snapshot)?,
@@ -89,6 +96,7 @@ pub(super) fn insert(
             | Record::Run(_)
             | Record::Launch(_)
             | Record::Step(_)
+            | Record::RunStopCause { .. }
             | Record::RunEnd(_)
             | Record::Changes(_)
             | Record::Snapshot(_)

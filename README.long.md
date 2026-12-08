@@ -1223,6 +1223,9 @@ secret-bearing structured identities cause counted omissions. Raw CLI output fil
 Git attribution may briefly hold a run at its boundaries: each snapshot has a `2`-second budget plus bounded process cleanup;
 timeouts are counted and the work continues.
 
+Schema 66 adds `run_stop_causes` (`run`, `cause`): why the harness stopped a run. A run without a row
+was stopped by the human or ended otherwise; stopped runs from older databases keep no cause when upgraded.
+
 The daemon's own structured diagnostics go to both `stderr` and `history.db`. The optional `[log] level` setting in
 `agents.toml` keeps `error`, `warn`, `info` (the default), or `debug` and more severe events; disabling history still
 leaves `stderr` logging, and a history write failure is reported on `stderr` without stopping the daemon's work.
