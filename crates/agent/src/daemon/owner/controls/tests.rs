@@ -1618,3 +1618,28 @@ async fn recipient_of_addresses_job_tasks_by_task_and_crew_tasks_by_team() {
         }
     );
 }
+
+#[tokio::test]
+async fn human_stop_sets_idle_stopped_human_and_resume_clears_it() {
+    use agent_core::state::{IdleCause, StopCause};
+
+    let mut daemon = running().await;
+
+    daemon
+        .ask(Command::Stop(ControlRequest { target: of_task(1) }))
+        .await
+        .unwrap();
+    daemon.status_is(1, TaskStatus::Stopped).await;
+    assert_eq!(
+        daemon.state().find_task(&task(1)).unwrap().member.idle(),
+        Some(IdleCause::Stopped(StopCause::Human))
+    );
+
+    daemon
+        .ask(Command::Resume(ControlRequest { target: of_task(1) }))
+        .await
+        .unwrap();
+    daemon.status_is(1, TaskStatus::Running).await;
+    assert_eq!(daemon.state().find_task(&task(1)).unwrap().member.idle(), None);
+    daemon.stop().await.unwrap();
+}

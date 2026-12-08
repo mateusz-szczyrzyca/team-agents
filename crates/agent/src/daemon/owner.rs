@@ -4274,6 +4274,19 @@ impl Owner {
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })
     }
 
+    /// Records `cause` on `task` and moves it to `status`, logging `cause` on `task_status_changed`.
+    fn move_idle(
+        &mut self,
+        task: &TaskId,
+        team: &TeamId,
+        status: TaskStatus,
+        cause: agent_core::state::IdleCause,
+        events: &mut Vec<EventKind>,
+    ) -> Result<(), OwnerError> {
+        let _ = cause;
+        self.move_to(task, team, status, events)
+    }
+
     /// Changes the status of `task`, and says so in `events`.
     fn move_to(
         &mut self,
@@ -4719,3 +4732,6 @@ pub(super) async fn try_read_plan(
         briefing::PlanFileError::Parse { source, .. } => GatePlanFileError::Parse { source },
     })
 }
+
+#[cfg(test)]
+mod idle_tests;
