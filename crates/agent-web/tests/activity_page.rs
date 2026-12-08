@@ -90,6 +90,9 @@ async fn the_menu_has_activity_after_dashboard() -> Result<(), Box<dyn std::erro
     let dashboard = html.find("data-page=\"/\"").ok_or("no dashboard entry")?;
     let activity = html.find("data-page=\"/activity\"").ok_or("no activity entry")?;
     let teams = html.find("data-page=\"/teams\"").ok_or("no teams entry")?;
-    assert!(dashboard < activity && activity < teams, "{dashboard} {activity} {teams}");
+    assert!(
+        dashboard < activity && activity < teams,
+        "{dashboard} {activity} {teams}"
+    );
     Ok(())
 }
