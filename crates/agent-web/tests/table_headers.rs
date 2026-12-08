@@ -69,10 +69,14 @@ async fn header_background_differs_from_the_background_and_the_surface_in_both_s
     let roots = rules(&css, ":root");
     assert_eq!(roots.len(), 2, "the light :root and the dark :root");
     for (scheme, declarations) in [("light", roots[0]), ("dark", roots[1])] {
-        let header = value_of(declarations, "--header-bg").ok_or(format!("--header-bg is not set in the {scheme} scheme"))?;
+        let header =
+            value_of(declarations, "--header-bg").ok_or(format!("--header-bg is not set in the {scheme} scheme"))?;
         let background = value_of(declarations, "--background").ok_or(format!("no --background in {scheme}"))?;
         let surface = value_of(declarations, "--surface").ok_or(format!("no --surface in {scheme}"))?;
-        assert_ne!(header, background, "{scheme}: header background equals the page background");
+        assert_ne!(
+            header, background,
+            "{scheme}: header background equals the page background"
+        );
         assert_ne!(header, surface, "{scheme}: header background equals the surface");
     }
     Ok(())
@@ -83,7 +87,9 @@ async fn team_now_header_uses_the_header_background_and_a_bold_font() -> TestRes
     let home = tempfile::tempdir()?;
     let (_, css) = get(home.path(), "/static/app.css").await?;
     let team_now = rules(&css, ".team-now th");
-    let rule = team_now.first().ok_or("no rule for the headers of the team-now tables")?;
+    let rule = team_now
+        .first()
+        .ok_or("no rule for the headers of the team-now tables")?;
     assert!(rule.contains("background: var(--header-bg);"), "{rule}");
     assert!(!rule.contains("var(--background)"), "{rule}");
     assert!(rule.contains("font-weight: 700;"), "{rule}");
