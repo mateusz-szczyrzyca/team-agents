@@ -1056,6 +1056,11 @@ func (s *Server) delegateWith(request, context string, follows int64, named Dele
 					return opErr(DelegateNoFreeWorker, "%s", msg)
 				}
 			}
+			// The member's own request and the harness's request for it can race (#704): one step, one worker.
+			if held := stepOutTo(st, s.info.Task, named.Step); held != 0 {
+				return opErr(DelegateStepOut, "step %s is with H%d already: wait for its result (wait_for_message), "+
+					"or ask for another step", named.Step, held)
+			}
 		}
 		st.NextHelperID++
 		if follows != 0 {
@@ -1083,6 +1088,18 @@ func (s *Server) delegateWith(request, context string, follows int64, named Dele
 	}
 	return fmt.Sprintf("Request H%d accepted. The worker gets the state of your branch's last commit and the path to your worktree "+
 		"(read-only). The result will arrive as a message from the worker (wait_for_message) — meanwhile do your own work.", id), nil
+}
+
+// stepOutTo is the lowest ID of an unfinished (queued, starting or running) request of task for step, or 0 when no
+// such request exists. A finished request (done, failed, unclear) gives the step free again.
+func stepOutTo(st *State, task, step string) int64 {
+	var held int64
+	for _, h := range st.Helpers {
+		if h.FromTask == task && h.Step == step && h.Status.Open() && (held == 0 || h.ID < held) {
+			held = h.ID
+		}
+	}
+	return held
 }
 
 // requestFiles reads the request's files field as the request names them: the paths of a step's Files: line, separated
