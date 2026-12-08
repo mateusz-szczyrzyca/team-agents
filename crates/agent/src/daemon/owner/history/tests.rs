@@ -71,8 +71,7 @@ fn an_interrupted_pool_run_ends_with_no_status() {
 async fn end_run_records_harness_causes_beside_the_end_and_omits_human_stops() {
     use crate::daemon::owner::fixture::Daemon;
     use crate::fixtures::{solo_state, task, team_id};
-    use agent_core::history::{AgentIdentity, MaxTextBytes, Record, RunStart, RunWhy};
-    use agent_core::kinds::{CliKind, Role, Tier};
+    use agent_core::history::{MaxTextBytes, Record};
     use agent_core::state::StopCause;
     use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Reader, Setup, Store, TracingReporter};
     use std::sync::Arc;
@@ -106,26 +105,7 @@ async fn end_run_records_harness_causes_beside_the_end_and_omits_human_stops() {
     ] {
         let daemon = Daemon::new(&solo_state(), None);
         let (mut owner, _sinks) = daemon.bare_owner().await;
-        let run = "run-20261117-120000-a1b2".parse().unwrap();
-        let start = RunStart {
-            run,
-            team: team_id(0),
-            task: task(1),
-            at: at(0),
-            agent: AgentIdentity {
-                name: "codex-1".into(),
-                tier: Tier::Normal,
-                cli: CliKind::Codex,
-                model: None,
-            },
-            role: Role::Solo,
-            rounds: Vec::new(),
-            why: RunWhy::FirstRun,
-            prompt: "Work".into(),
-            worktree: daemon.home.absolute_root().clone(),
-            branch: "main".parse().unwrap(),
-            session: None,
-        };
+        let start = stopped_run_start(&daemon);
         owner
             .member_mut(&task(1))
             .unwrap()
@@ -171,5 +151,32 @@ async fn end_run_records_harness_causes_beside_the_end_and_omits_human_stops() {
             expected_records
         );
         assert_eq!(owner.stop_causes.get(&task(1)), None);
+    }
+}
+
+/// A real run-start fixture for the stop-cause persistence cases.
+fn stopped_run_start(daemon: &crate::daemon::owner::fixture::Daemon) -> agent_core::history::RunStart {
+    use crate::fixtures::{task, team_id};
+    use agent_core::history::{AgentIdentity, RunStart, RunWhy};
+    use agent_core::kinds::{CliKind, Role, Tier};
+    let run = "run-20261117-120000-a1b2".parse().unwrap();
+    RunStart {
+        run,
+        team: team_id(0),
+        task: task(1),
+        at: at(0),
+        agent: AgentIdentity {
+            name: "codex-1".into(),
+            tier: Tier::Normal,
+            cli: CliKind::Codex,
+            model: None,
+        },
+        role: Role::Solo,
+        rounds: Vec::new(),
+        why: RunWhy::FirstRun,
+        prompt: "Work".into(),
+        worktree: daemon.home.absolute_root().clone(),
+        branch: "main".parse().unwrap(),
+        session: None,
     }
 }
