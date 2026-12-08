@@ -1509,6 +1509,7 @@ impl Owner {
         self.recover_task_checks(task).await?;
         let now = Timestamp::now(&self.parts.clock)?;
         let mut events = Vec::new();
+        let stop_cause = self.stop_causes.get(task).copied();
         self.end_run(
             task,
             &parked.located.team,
@@ -1525,7 +1526,17 @@ impl Owner {
             .halts
             .remove(task)
             .map_or(TaskStatus::Stopped, crate::daemon::control::halted_status);
-        self.move_to(task, &parked.located.team, status, &mut events)?;
+        if status == TaskStatus::Stopped {
+            self.move_idle(
+                task,
+                &parked.located.team,
+                status,
+                agent_core::state::IdleCause::Stopped(stop_cause.unwrap_or(agent_core::state::StopCause::Human)),
+                &mut events,
+            )?;
+        } else {
+            self.move_to(task, &parked.located.team, status, &mut events)?;
+        }
         self.hangs.remove(task);
         self.wakes.remove(task);
         self.commit(task, &parked.located, now, events, None).await?;

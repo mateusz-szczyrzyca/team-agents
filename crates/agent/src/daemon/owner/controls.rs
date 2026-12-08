@@ -249,7 +249,17 @@ impl Owner {
         next: TaskStatus,
         events: &mut Vec<EventKind>,
     ) -> Result<(), OwnerError> {
-        self.move_to(task, team, next, events)?;
+        if steer == Steer::Stop && next == TaskStatus::Stopped {
+            self.move_idle(
+                task,
+                team,
+                next,
+                agent_core::state::IdleCause::Stopped(StopCause::Human),
+                events,
+            )?;
+        } else {
+            self.move_to(task, team, next, events)?;
+        }
         // A later control supersedes a task resume that has not started yet.
         self.explicit_resumes.remove(task);
         // A gate that waits or runs for the task is the work the human stopped or paused.
