@@ -10,6 +10,7 @@ use agent_core::config::AbsolutePath;
 use agent_core::history::{AgentIdentity, RunStart, RunWhy};
 use agent_core::ids::{BranchName, RunId, TaskId, TeamId};
 use agent_core::kinds::{CliKind, Role, Tier};
+use agent_core::state::Completion;
 use agent_core::state::{
     Crew, ItemPhase, Member, MergeMode, Participant, PrNumber, PullRequest, RoundEnd, TaskListText,
 };
@@ -451,6 +452,44 @@ fn each_count_is_the_number_of_items_in_its_own_state() {
     assert!(
         html.contains(
             "<td class=\"num\">1</td><td class=\"num\">0</td><td class=\"num\">2</td><td class=\"num\">1</td><td class=\"num\">0</td>"
+        ),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_merged_item_counts_as_done() {
+    let mut team = team_with(LIST_FOUR, MergeMode::NoMerge, TaskStatus::Running);
+    start_item(&mut team, "1.1");
+    let approval = vec![review("inv-1", ReviewVerdict::Approve)];
+    team.item_mut("1.1".parse().expect("item id"))
+        .expect("listed item")
+        .advance(ItemPhase::InReview {
+            pr: pull_request(7),
+            reviews: approval.clone(),
+        })
+        .expect("item goes to review");
+    team.item_mut("1.1".parse().expect("item id"))
+        .expect("listed item")
+        .advance(ItemPhase::Approved {
+            pr: pull_request(7),
+            reviews: approval,
+        })
+        .expect("item is approved");
+    team.item_mut("1.1".parse().expect("item id"))
+        .expect("listed item")
+        .advance(ItemPhase::Done {
+            completion: Completion::Merged {
+                pr: pull_request(7),
+                at: at("2026-11-30T12:05:00Z"),
+            },
+        })
+        .expect("item is done");
+    let html = render(&[facts(&team)], &[], Zone::Utc, None).into_string();
+    // Pending 3, in progress 0, in review 0, approved 0, done 1.
+    assert!(
+        html.contains(
+            "<td class=\"num\">3</td><td class=\"num\">0</td><td class=\"num\">0</td><td class=\"num\">0</td><td class=\"num\">1</td>"
         ),
         "{html}"
     );
