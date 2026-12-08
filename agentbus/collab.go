@@ -1090,12 +1090,15 @@ func (s *Server) delegateWith(request, context string, follows int64, named Dele
 		"(read-only). The result will arrive as a message from the worker (wait_for_message) — meanwhile do your own work.", id), nil
 }
 
-// stepOutTo is the lowest ID of an unfinished (queued, starting or running) request of task for step, or 0 when no
-// such request exists. A finished request (done, failed, unclear) gives the step free again.
+// stepOutTo is the lowest ID of a request of task for step that no worker runs yet (queued or starting), or 0 when no
+// such request exists. Only these hold the step: the race of #704 is two requests made seconds apart, and a second
+// request for a step whose first is running or being checked is the requester's own choice, which the harness serves
+// (the worker request process tests ask for it).
 func stepOutTo(st *State, task, step string) int64 {
 	var held int64
 	for _, h := range st.Helpers {
-		if h.FromTask == task && h.Step == step && h.Status.Open() && (held == 0 || h.ID < held) {
+		waiting := h.Status == HelperQueued || h.Status == HelperStarting
+		if h.FromTask == task && h.Step == step && waiting && (held == 0 || h.ID < held) {
 			held = h.ID
 		}
 	}

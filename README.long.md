@@ -2593,9 +2593,10 @@ unquoted after the command's name) is a refused check too, with the word in the 
 command is quoted (`grep -q 'the' README.md`). Each is refused with a cause of its own (`NoSuchStep`, `StepClosed`, `PathOutside`, `CheckRefused` (also for a reviewer step), `PlanUnreadable`,
 `MissingFor`, `MissingFiles`, `MissingCheck`, `MissingDo`, `CheckFailed`), nothing is queued and no worker starts. Such a request is also refused at once (`NoFreeWorker`) when every worker
 of the installation pool is running, reserved, awaiting settlement or promised to an earlier request, and (`StepOut`,
-exit class Conflict) when an unfinished request of the same task — queued, starting or running, whether the member's
+exit class Conflict) when a request of the same task that no worker runs yet — queued or starting, whether the member's
 own or the harness's for it — already has the step; the refusal names that request (`step 1.3 is with H85 already`).
-A done, failed or unclear request gives the step free again. Legacy teams
+This stops two requests made seconds apart. A request that runs or is being checked does not hold its step: the
+requester may ask for it again. Legacy teams
 with worker members retain their own admission path. The requester does a refused step itself; a higher tier never serves it. The worker's request then quotes the step in full, then `Request files:`, `Request check:`
 and `Do:`, and the bus records the step's ID with the request (`step` in the bus state; a request recorded before has
 none and is served as before). An agent without a plan — a worker, a reviewer, an investigator answering an
