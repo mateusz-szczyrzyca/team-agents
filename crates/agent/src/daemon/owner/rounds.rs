@@ -1446,3 +1446,7 @@ mod daemon_outages;
 #[cfg(test)]
 #[path = "rounds/tests/answered_questions_notice.rs"]
 mod answered_questions_notice_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/silent_reviewer.rs"]
+mod silent_reviewer_tests;
