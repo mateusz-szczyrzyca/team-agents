@@ -1250,6 +1250,8 @@ select rows instead of its story, or add a row filter: `--task`, `--run`, `--age
 `--since`, `--until`, `--grep`, `-n` or `-f`. Filters intersect; `--json` emits one log row per line in this mode. Combining
 `--round` and `--team` also selects rows. A row query with no matches succeeds with empty output.
 
+A pool worker interrupted by the harness also writes a `run_ended` row naming the stop cause.
+
 A stopped run's `run_ended` row carries `cause`: `human`, `commit_cut`, `round_overdue`,
 `lead_shift`, `swap`, `outside_round`, `silent_opinion` or `investigation`. A harness stop reads
 `ended stopped by the harness: round_overdue`, for example. A human stop, or an older row without `cause`,

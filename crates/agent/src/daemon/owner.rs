@@ -1977,6 +1977,19 @@ impl Owner {
             if self.parts.state.find_task(&task).is_none() {
                 let started = self.serving.get(&task).map(|served| served.started);
                 self.record_pool_run_end(&run_id, started, &outcome)?;
+                if let Some(cause) = self.stop_causes.remove(&task)
+                    && matches!(&outcome, Outcome::Verdict(verdict)
+                        if matches!(verdict.as_ref(), RunVerdict::Interrupted { .. }))
+                {
+                    tracing::info!(
+                        event = LogEvent::RunEnded.as_str(),
+                        task = %task,
+                        run = %run_id,
+                        end = ?RunEnd::Stopped,
+                        cause = cause.as_str(),
+                        "run ended"
+                    );
+                }
             }
             owned = self.settle_owned_run(&task, &run_id, &outcome).await?;
         }
