@@ -513,7 +513,19 @@ impl Owner {
             .find_task(task)
             .is_some_and(|found| found.member.status() == agent_core::status::TaskStatus::Queued)
         {
-            self.move_to(task, team_id, agent_core::status::TaskStatus::Stopped, &mut look.events)?;
+            let cause = ledger
+                .opinion_attempts(number)
+                .last()
+                .and_then(|attempt| attempt.failure)
+                .filter(|failure| *failure == OpinionFailure::Silent)
+                .map(|_| agent_core::state::IdleCause::Stopped(agent_core::state::StopCause::SilentOpinion));
+            self.move_maybe_idle(
+                task,
+                team_id,
+                agent_core::status::TaskStatus::Stopped,
+                cause,
+                &mut look.events,
+            )?;
         }
         if fresh {
             let lead = self.lead_of(team_id)?;
