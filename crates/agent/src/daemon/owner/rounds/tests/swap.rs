@@ -1,7 +1,7 @@
 //! Tests for `agent swap`: changing the agent holding a task on the human's word.
 
 use agent_core::log::{LogEntry, LogEvent, LogLevel};
-use agent_core::protocol::{Client, Command, FailureKind, Reply, SwapRequest};
+use agent_core::protocol::{Client, Command, ControlRequest, FailureKind, Reply, SwapRequest, Target};
 use agent_core::state::{ItemPhase, MergeMode};
 use agent_core::status::TaskStatus;
 
@@ -105,6 +105,97 @@ async fn running_member_swapped_to_lower_tier() {
     assert_eq!(member.agent().name(), "glm-1");
     assert_eq!(member.past_holders().len(), 1);
     assert_eq!(member.past_holders()[0].agent.name(), "claude-1");
+
+    rig.stop().await.unwrap();
+}
+
+// Rule: a swap briefing survives a run that was stopped before its CLI started a session: the renewal is not consumed
+// by a void run.
+#[tokio::test]
+async fn a_swap_briefing_survives_a_run_stopped_before_its_session() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "hold-unnamed,hold-unnamed,work"),
+            normal("glm-1", "work"),
+            investigator("inv-r1", APPROVE),
+            investigator("inv-r2", APPROVE),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let member_task = tasks[0].clone();
+
+    // Run 1: hold-unnamed — void, no session printed.
+    rig.wait_for("the first void run started", || rig.runs(&member_task) >= 1).await;
+    std::fs::write(rig.worktree(&member_task).join(".fake-continue"), "").unwrap();
+    rig.status_is(&member_task, TaskStatus::Waiting).await;
+
+    // Run 2: hold-unnamed — also void.
+    rig.wait_for("the second void run started", || rig.runs(&member_task) >= 2).await;
+    std::fs::write(rig.worktree(&member_task).join(".fake-continue"), "").unwrap();
+    rig.status_is(&member_task, TaskStatus::Waiting).await;
+
+    // Swap to glm-1: the renewal should still be awaited because the first two runs were void.
+    let reply = ask(
+        &rig,
+        Command::Swap(SwapRequest {
+            task: member_task.clone(),
+            agent: "glm-1".parse().unwrap(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![member_task.clone()]
+        }
+    );
+
+    rig.state_where("glm-1 to be running", |state| {
+        state
+            .find_task(&member_task)
+            .is_some_and(|found| found.member.agent().name() == "glm-1" && found.member.status() == TaskStatus::Running)
+    })
+    .await;
+
+    // Run 3 (glm-1's first): should have the swap briefing in a new session.
+    let takeover = rig.prompt(&member_task, 3).await;
+    assert!(
+        takeover.starts_with("# A NEW SESSION ON A TASK THAT WAS ALREADY STARTED"),
+        "{takeover}"
+    );
+    assert!(takeover.contains("`swap`:"), "{takeover}");
+
+    // Stop glm-1 and resume: run 4 should again be a new session, not a resume of run 3.
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Stop(ControlRequest {
+                target: Target::Task(member_task.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+
+    rig.resume(&member_task).await;
+    let resumed = rig.prompt(&member_task, 4).await;
+    assert!(
+        resumed.starts_with("# A NEW SESSION ON A TASK THAT WAS ALREADY STARTED"),
+        "{resumed}"
+    );
+    // Run 4 does not resume run 3's session ID.
+    let state = rig.state();
+    let member = state.find_task(&member_task).unwrap().member;
+    let run3_session = member.runs()[2].session();
+    let run4_session = member.runs()[3].session();
+    assert_ne!(run3_session, run4_session, "run 4 must not resume run 3's session");
 
     rig.stop().await.unwrap();
 }
