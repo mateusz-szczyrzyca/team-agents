@@ -512,7 +512,8 @@ fn carries_versions(format: ReplyFormat) -> bool {
         | ReplyFormat::FailedReason
         | ReplyFormat::Swap
         | ReplyFormat::Shares
-        | ReplyFormat::Resume => true,
+        | ReplyFormat::Resume
+        | ReplyFormat::IdleCause => true,
         ReplyFormat::Legacy | ReplyFormat::Split | ReplyFormat::Plan | ReplyFormat::Executor => false,
     }
 }

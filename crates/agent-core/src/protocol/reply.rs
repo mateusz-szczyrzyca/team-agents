@@ -13,8 +13,8 @@ use crate::ids::{AgentName, BranchName, ItemId, RoundId, TaskId, TeamId};
 use crate::kinds::Role;
 use crate::plan::judge::JudgementState;
 use crate::state::{
-    GateRecord, GateResult, ItemPhase, ItemProgress, Member, MergeMode, Participant, PullRequest, Question, Review,
-    Round, Run, RunEnd, RunState, Team, Timestamp,
+    GateRecord, GateResult, IdleCause, ItemPhase, ItemProgress, Member, MergeMode, Participant, PullRequest, Question,
+    Review, Round, Run, RunEnd, RunState, Team, Timestamp,
 };
 use crate::status::{ItemStatus, RunOutcome, TaskStatus};
 
@@ -621,6 +621,9 @@ pub struct MemberSummary {
     /// replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_reason: Option<String>,
+    /// Why the member's task is stopped or waiting; absent otherwise and from older daemons' replies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle: Option<IdleCause>,
 }
 
 /// The run of an agent in another task, which a queued task of the same agent waits for.
@@ -674,6 +677,7 @@ impl MemberSummary {
             returned: None,
             waits_for: None,
             failed_reason: failed_reason_of(member),
+            idle: None,
         }
     }
 }

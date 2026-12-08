@@ -70,6 +70,9 @@ pub const SHARES_PROTOCOL_VERSION: u32 = 11;
 /// The negotiated version reporting resumed tasks stopped outside an open round.
 pub const RESUME_PROTOCOL_VERSION: u32 = 12;
 
+/// The negotiated version carrying [`crate::state::IdleCause`] on member summaries.
+pub const IDLE_CAUSE_PROTOCOL_VERSION: u32 = 13;
+
 /// Wire format requested by a client, with metadata limited to the negotiated version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyFormat {
@@ -91,6 +94,8 @@ pub enum ReplyFormat {
     Shares,
     /// Version twelve, including outside-round resume results.
     Resume,
+    /// Version thirteen, including why a stopped or waiting member is idle.
+    IdleCause,
 }
 
 /// Longest line a client may send, in bytes: a task list (1 MiB at most) with room for the rest of the request.
@@ -275,6 +280,11 @@ fn encode_resume<T: Serialize>(message: &T) -> Result<String, EncodeError> {
         *protocol = serde_json::Value::from(RESUME_PROTOCOL_VERSION);
     }
     encode(&value)
+}
+
+/// Serializes protocol thirteen, carrying [`crate::state::IdleCause`] on member summaries.
+fn encode_idle_cause<T: Serialize>(message: &T) -> Result<String, EncodeError> {
+    encode_resume(message)
 }
 
 /// Projects only the resume result for strict clients that predate protocol twelve.
@@ -623,6 +633,7 @@ impl Frame {
             ReplyFormat::Swap => encode_swap(self),
             ReplyFormat::Shares => encode_shares(self),
             ReplyFormat::Resume => encode_resume(self),
+            ReplyFormat::IdleCause => encode_idle_cause(self),
         }
     }
 
