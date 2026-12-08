@@ -314,7 +314,7 @@ fn router_with_logs(
     Router::new()
         .merge(stats_routes(zone))
         .merge(start_page_fragments(zone))
-        .route("/", get(move |State(home): State<Home>| current_teams_page(home)))
+        .route("/", get(move |State(home): State<Home>| main_page(home)))
         .route("/activity", get(move |State(home): State<Home>| activity_page(home, zone)))
         .route(
             "/events",
@@ -442,7 +442,7 @@ async fn instances_route(home: Home, readings: Arc<crate::instances::Readings>, 
 }
 
 /// The main page: the gauges and the teams now; the other sections are on `/activity`.
-async fn current_teams_page(home: Home) -> Response {
+async fn main_page(home: Home) -> Response {
     match read_state(&home).await {
         Ok(state) => {
             let counts = counts_from(&state);
