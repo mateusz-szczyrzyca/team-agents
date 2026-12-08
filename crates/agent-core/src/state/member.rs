@@ -1168,7 +1168,7 @@ impl Member {
     }
 
     /// Whether the task was started anew and the run of its new session has not begun: that run is briefed. Every run
-    /// since the renewal is void — ended Stopped or NoStatus with no exit code, no session, no tool call — so a renewal
+    /// since the renewal is void — ended `Stopped` or `NoStatus` with no exit code, no session, no tool call — so a renewal
     /// is not used up.
     #[must_use]
     pub fn awaits_new_session(&self) -> bool {
@@ -1626,7 +1626,9 @@ mod tests {
     #[test]
     fn a_run_stopped_before_its_cli_started_a_session_forgets_the_daemon_named_session() {
         let mut member = codex();
-        member.begin_run(run(1), at(5), Some("ses-daemon".parse().unwrap())).unwrap();
+        member
+            .begin_run(run(1), at(5), Some("ses-daemon".parse().unwrap()))
+            .unwrap();
         assert_eq!(member.runs()[0].session().map(SessionId::as_str), Some("ses-daemon"));
 
         member.forget_unnamed_session();
@@ -1635,7 +1637,9 @@ mod tests {
 
         // last_session still finds a session from an earlier run.
         member.end_run(at(6), RunEnd::Stopped).unwrap();
-        member.begin_run(run(2), at(7), Some("ses-real".parse().unwrap())).unwrap();
+        member
+            .begin_run(run(2), at(7), Some("ses-real".parse().unwrap()))
+            .unwrap();
         member.attach_session("ses-real".parse().unwrap()).unwrap();
         member.end_run(at(8), RunEnd::Stopped).unwrap();
         assert_eq!(member.last_session().map(SessionId::as_str), Some("ses-real"));

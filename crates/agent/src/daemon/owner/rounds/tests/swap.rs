@@ -129,12 +129,14 @@ async fn a_swap_briefing_survives_a_run_stopped_before_its_session() {
     let member_task = tasks[0].clone();
 
     // Run 1: hold-unnamed — void, no session printed.
-    rig.wait_for("the first void run started", || rig.runs(&member_task) >= 1).await;
+    rig.wait_for("the first void run started", || rig.runs(&member_task) >= 1)
+        .await;
     std::fs::write(rig.worktree(&member_task).join(".fake-continue"), "").unwrap();
     rig.status_is(&member_task, TaskStatus::Waiting).await;
 
     // Run 2: hold-unnamed — also void.
-    rig.wait_for("the second void run started", || rig.runs(&member_task) >= 2).await;
+    rig.wait_for("the second void run started", || rig.runs(&member_task) >= 2)
+        .await;
     std::fs::write(rig.worktree(&member_task).join(".fake-continue"), "").unwrap();
     rig.status_is(&member_task, TaskStatus::Waiting).await;
 

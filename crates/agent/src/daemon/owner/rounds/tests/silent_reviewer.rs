@@ -322,7 +322,8 @@ async fn a_reviewer_cut_before_its_session_starts_a_new_session_after_a_restart(
     let (mut rig, task) = reviewing("hold-unnamed,done:VERDICT: APPROVE\\nSUMMARY: fine").await;
 
     // Wait for the reviewer's first (void) run to be going before we cut it.
-    rig.wait_for("the void reviewer run started", || rig.runs(&task) >= 1).await;
+    rig.wait_for("the void reviewer run started", || rig.runs(&task) >= 1)
+        .await;
 
     // Cut the daemon before the watchdog times it out.
     rig.stop().await.unwrap();
@@ -343,7 +344,10 @@ async fn a_reviewer_cut_before_its_session_starts_a_new_session_after_a_restart(
     let member = state.find_task(&task).unwrap().member;
     assert_eq!(member.runs().len(), 2, "two runs: the void one and the approving one");
     assert!(member.runs()[1].session().is_some(), "the approving run has a session");
-    assert!(member.renewals().is_none(), "no renewal: the void run did not consume it");
+    assert!(
+        member.renewals().is_none(),
+        "no renewal: the void run did not consume it"
+    );
     // No "failed" notification.
     assert!(
         rig.notifications().iter().all(|text| !text.contains("failed")),

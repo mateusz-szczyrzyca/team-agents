@@ -433,23 +433,18 @@ fn a_context_renewal_keeps_the_size_that_ended_the_session_through_a_restart() {
 /// A helper: `renewed` (above) then the run is ended as void — `Stopped`, no session, no tool call.
 fn renewed_then_ended_void(member: &mut Member) {
     renewed(member);
-    member
-        .end_run(started(), RunEnd::Stopped)
-        .expect("a void run ends");
+    member.end_run(started(), RunEnd::Stopped).expect("a void run ends");
 }
 
 #[test]
 fn a_run_stopped_before_its_session_leaves_the_renewal_awaited() {
     let mut state = old_state();
-    let (_, mut member) = state.find_task_mut(&task()).expect("the task");
+    let (_, member) = state.find_task_mut(&task()).expect("the task");
     renewed_then_ended_void(member.value);
 
     let renewals = member.renewals().expect("the renewal was recorded");
     assert_eq!(renewals.used(), 1);
-    assert!(
-        member.awaits_new_session(),
-        "a void run does not consume the renewal"
-    );
+    assert!(member.awaits_new_session(), "a void run does not consume the renewal");
 }
 
 #[test]
@@ -460,9 +455,7 @@ fn a_run_with_a_session_uses_the_renewal() {
     member
         .attach_session("ses-real".parse().unwrap())
         .expect("the CLI names a session");
-    member
-        .end_run(started(), RunEnd::Stopped)
-        .expect("the run ends");
+    member.end_run(started(), RunEnd::Stopped).expect("the run ends");
 
     assert!(
         !member.awaits_new_session(),
@@ -475,12 +468,8 @@ fn a_run_that_called_a_tool_uses_the_renewal() {
     let mut state = old_state();
     let (_, mut member) = state.find_task_mut(&task()).expect("the task");
     renewed(member.value);
-    member
-        .note_used_tool(true)
-        .expect("the run called a tool");
-    member
-        .end_run(started(), RunEnd::Stopped)
-        .expect("the run ends");
+    member.note_used_tool(true).expect("the run called a tool");
+    member.end_run(started(), RunEnd::Stopped).expect("the run ends");
 
     assert!(
         !member.awaits_new_session(),

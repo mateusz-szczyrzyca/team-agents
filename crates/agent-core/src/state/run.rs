@@ -284,18 +284,16 @@ impl Run {
         if self.session.is_some() {
             return false;
         }
-        match &self.state {
-            RunState::Running => false,
+        matches!(
+            &self.state,
             RunState::Ended {
                 end: RunEnd::NoStatus { exit_code: None },
                 ..
-            }
-            | RunState::Ended {
+            } | RunState::Ended {
                 end: RunEnd::Stopped,
                 ..
-            } => true,
-            RunState::Ended { .. } => false,
-        }
+            }
+        )
     }
 
     /// Records whether the run called a tool step.
