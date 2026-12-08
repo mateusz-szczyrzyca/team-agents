@@ -30,15 +30,61 @@ impl IdleCause {
     /// The stable `snake_case` name stored in `state.json` and daemon logs.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
-        let _ = self;
-        ""
+        match self {
+            Self::Stopped(cause) => cause.as_str(),
+            Self::NoReview => "no_review",
+            Self::WorkToLead => "work_to_lead",
+            Self::HungToLead => "hung_to_lead",
+            Self::Sleeping => "sleeping",
+            Self::ItemInFlight => "item_in_flight",
+            Self::NextReview => "next_review",
+            Self::ForAnItem => "for_an_item",
+        }
     }
 
     /// The human-readable description shown in `agent status` and the dashboard.
     #[must_use]
     pub const fn text(self) -> &'static str {
-        let _ = self;
-        ""
+        match self {
+            Self::Stopped(StopCause::Human) => "by the human",
+            Self::Stopped(StopCause::OutsideRound) => "by the harness: outside an open round",
+            Self::Stopped(StopCause::RoundOverdue) => "by the harness: round overdue",
+            Self::Stopped(StopCause::CommitCut) => "by the harness: cut, did not commit",
+            Self::Stopped(StopCause::LeadShift) => "by the harness: lead shift",
+            Self::Stopped(StopCause::Swap) => "by the harness: swapped",
+            Self::Stopped(StopCause::SilentOpinion) => "by the harness: replaced, silent opinion",
+            Self::Stopped(StopCause::Investigation) => "by the harness: investigation ended",
+            Self::NoReview => "no review to do",
+            Self::WorkToLead => "its work went to the lead",
+            Self::HungToLead => "it hung, the lead takes over",
+            Self::Sleeping => "its run slept: for messages or a worker",
+            Self::ItemInFlight => "its item is in flight",
+            Self::NextReview => "for the next review",
+            Self::ForAnItem => "for an item",
+        }
+    }
+
+    /// Parses a `snake_case` name into an [`IdleCause`], returning `None` for any unknown value.
+    #[must_use]
+    fn from_name(raw: &str) -> Option<Self> {
+        match raw {
+            "human" => Some(Self::Stopped(StopCause::Human)),
+            "commit_cut" => Some(Self::Stopped(StopCause::CommitCut)),
+            "round_overdue" => Some(Self::Stopped(StopCause::RoundOverdue)),
+            "lead_shift" => Some(Self::Stopped(StopCause::LeadShift)),
+            "swap" => Some(Self::Stopped(StopCause::Swap)),
+            "outside_round" => Some(Self::Stopped(StopCause::OutsideRound)),
+            "silent_opinion" => Some(Self::Stopped(StopCause::SilentOpinion)),
+            "investigation" => Some(Self::Stopped(StopCause::Investigation)),
+            "no_review" => Some(Self::NoReview),
+            "work_to_lead" => Some(Self::WorkToLead),
+            "hung_to_lead" => Some(Self::HungToLead),
+            "sleeping" => Some(Self::Sleeping),
+            "item_in_flight" => Some(Self::ItemInFlight),
+            "next_review" => Some(Self::NextReview),
+            "for_an_item" => Some(Self::ForAnItem),
+            _ => None,
+        }
     }
 }
 
@@ -56,8 +102,8 @@ impl Serialize for IdleCause {
 
 impl<'de> Deserialize<'de> for IdleCause {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let _raw = serde_json::Value::deserialize(deserializer)?;
-        Ok(Self::ForAnItem)
+        let raw = String::deserialize(deserializer)?;
+        Self::from_name(&raw).ok_or_else(|| serde::de::Error::custom(format!("unknown idle cause {raw:?}")))
     }
 }
 
