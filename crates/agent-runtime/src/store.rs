@@ -142,14 +142,14 @@ impl Home {
         let file = match read_text_file(&path, MAX_ALIVE_BYTES).await {
             Ok(file) => file?,
             Err(source) => {
-                tracing::warn!(path = %path.display(), error = %source, "cannot read daemon heartbeat");
+                tracing::warn!(path = %path.display(), error = %crate::process::error_chain(&source), "cannot read daemon heartbeat");
                 return None;
             }
         };
         match file.text.trim().parse() {
             Ok(now) => Some(now),
             Err(source) => {
-                tracing::warn!(path = %path.display(), error = %source, "cannot parse daemon heartbeat");
+                tracing::warn!(path = %path.display(), error = %crate::process::error_chain(&source), "cannot parse daemon heartbeat");
                 None
             }
         }

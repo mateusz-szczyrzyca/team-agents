@@ -117,6 +117,10 @@ pub(super) fn timed_round(state: &State, task: &TaskId) -> Option<Timed> {
                 },
             })
             .chain(done_waits(found.member.runs()))
+            .chain(state.outages().iter().map(|outage| HumanWait {
+                asked_at: outage.from,
+                answered_at: Some(outage.to),
+            }))
             .collect(),
     })
 }

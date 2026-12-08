@@ -114,8 +114,8 @@ use agent_core::protocol::{
     TeamSummary, mark_runs_elsewhere,
 };
 use agent_core::state::{
-    BeginRunError, CloseRoundError, CommitId, InvalidTimestamp, NewRun, Participant, Question, QuestionError, RunEnd,
-    RunError, SessionId, State, StateOpenRoundError, Team, Timestamp,
+    BeginRunError, CloseRoundError, CommitId, InvalidTimestamp, NewRun, Outage, Participant, Question, QuestionError,
+    RunEnd, RunError, SessionId, State, StateOpenRoundError, Team, Timestamp,
 };
 use agent_core::status::{InvalidTransition, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{AgentBus, AgentBusError, InvTransition, MemberState, Outgoing, Recipient};
@@ -162,6 +162,9 @@ pub(super) const INBOX: usize = 64;
 
 /// Scan activity once a minute, avoiding Git queries on every owner message.
 const IDLE_SCAN_SECONDS: i64 = 60;
+
+/// Seconds between successful heartbeat writes; a failed write is retried on the next owner tick.
+const HEARTBEAT_SECONDS: i64 = 60;
 
 /// How many idle removals one scan may attempt, successful or refused.
 ///
@@ -1063,6 +1066,22 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved or is found inconsistent.
     pub(super) async fn run(mut self, mut inbox: mpsc::Receiver<Message>) -> Result<(), OwnerError> {
+        let now = Timestamp::now(&self.parts.clock)?;
+        if let Some(from) = self.parts.store.home().read_alive().await
+            && from < now
+        {
+            self.parts.state.record_outage(Outage { from, to: now });
+            self.save().await?;
+            tracing::info!(
+                event = LogEvent::DaemonOutageRecorded.as_str(),
+                from = %from,
+                to = %now,
+                minutes = (now.as_utc() - from.as_utc()).whole_minutes(),
+                "daemon outage recorded"
+            );
+        }
+        let mut alive_at = None;
+        self.write_heartbeat(now, &mut alive_at).await;
         self.recover().await?;
         self.adopt_open_questions().await?;
         let mut retained_at = None;
@@ -1103,6 +1122,10 @@ impl Owner {
                 Some(joined) = self.checks.join_next_with_id() => self.check_batch_done(joined).await?,
                 Some(joined) = self.request_checks.join_next_with_id() => self.request_check_done(joined).await?,
                 _ = tick.tick() => {
+                    let now = Timestamp::now(&self.parts.clock)?;
+                    if alive_at.is_none_or(|last| (now.as_utc() - last.as_utc()).whole_seconds() >= HEARTBEAT_SECONDS) {
+                        self.write_heartbeat(now, &mut alive_at).await;
+                    }
                     self.wake_due().await?;
                     self.look_at_every_team();
                     self.check_lead_shifts().await?;
@@ -1156,6 +1179,18 @@ impl Owner {
             "provider refusals of names the configuration no longer has were forgotten"
         );
         self.save().await
+    }
+
+    /// A heartbeat failure does not stop work: keep the previous success so the next tick retries it.
+    async fn write_heartbeat(&self, now: Timestamp, alive_at: &mut Option<Timestamp>) {
+        match self.parts.store.home().write_alive(now).await {
+            Ok(()) => *alive_at = Some(now),
+            Err(error) => tracing::warn!(
+                path = %self.parts.store.home().daemon_alive_file().display(),
+                error = %error_chain(&error),
+                "cannot write daemon heartbeat; retrying on the next tick"
+            ),
+        }
     }
 
     /// Ends the runs a restart left going and finds the pauses to wake.

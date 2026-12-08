@@ -1003,6 +1003,8 @@ Overlapping question and DONE waits count only once.
 Time in which the daemon was not running is left out of the clock as well: from the last minute it was seen alive, which it
 writes to the `daemon.alive` file of `AGENTS_HOME` (rewritten every minute) to its next start. The daemon records such a time
 at its start as the log event `daemon_outage_recorded` (`info`) with `from`, `to` and `minutes`.
+This adds an optional `outages` list to the state and migrates the history to schema 64. Keep a backup of the state
+and history before downgrading: an older daemon refuses the new field or history version.
 A round in review, approved or being fixed after a review
 is never stopped by this limit, nor a worker or a reviewer. The cut counts as no retry, turn or rejection. Each cut is the
 debug decision `round_overdue` in the history, and its hand-over the log event `task_handed_over` with

@@ -609,4 +609,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 63,
         sql: include_str!("063-snapshot-prunes.sql"),
     },
+    Migration {
+        version: 64,
+        sql: include_str!("064-daemon-outages.sql"),
+    },
 ];
