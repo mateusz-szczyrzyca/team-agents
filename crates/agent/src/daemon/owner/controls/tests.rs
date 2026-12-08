@@ -1571,3 +1571,48 @@ async fn team_resume_reaches_a_stopped_reviewer_whose_review_is_asked() {
     assert!(!not_asked.contains(&task(4)), "{not_asked:?}");
     assert!(asked.contains(&task(4)), "{asked:?}");
 }
+
+#[tokio::test]
+async fn recipient_of_addresses_job_tasks_by_task_and_crew_tasks_by_team() {
+    use agent_core::kinds::Role;
+    use agent_runtime::agentbus::Recipient;
+
+    let mut state = reviewed_pair_state();
+    state
+        .add_reviewer(
+            &team_id(0),
+            crate::fixtures::member(4, crate::fixtures::investigator("inv-2")).with_role(Role::Investigator),
+        )
+        .unwrap();
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let (owner, _sinks) = daemon.bare_owner().await;
+
+    assert_eq!(
+        owner.recipient_of(&task(1)).unwrap(),
+        Recipient::Member {
+            agent: "claude-1".parse().unwrap(),
+            team: team_id(0),
+        }
+    );
+    assert_eq!(
+        owner.recipient_of(&task(2)).unwrap(),
+        Recipient::Member {
+            agent: "claude-2".parse().unwrap(),
+            team: team_id(0),
+        }
+    );
+    assert_eq!(
+        owner.recipient_of(&task(3)).unwrap(),
+        Recipient::Task {
+            agent: "inv-1".parse().unwrap(),
+            task: task(3),
+        }
+    );
+    assert_eq!(
+        owner.recipient_of(&task(4)).unwrap(),
+        Recipient::Task {
+            agent: "inv-2".parse().unwrap(),
+            task: task(4),
+        }
+    );
+}

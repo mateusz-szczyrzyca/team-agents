@@ -377,3 +377,107 @@ async fn a_reminder_whose_mark_cannot_be_looked_for_is_not_put_on_the_bus() {
 
     assert_eq!(chats_from_the_harness(&rig), Vec::<String>::new());
 }
+
+/// The JSON messages the harness sent on the bus of `rig`, as its message log keeps them; none before the log is there.
+fn harness_messages(rig: &Rig) -> Vec<serde_json::Value> {
+    let file = rig.home.root().join("bus/messages.jsonl");
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|message| message["from"] == BUS_SENDER)
+        .collect()
+}
+
+#[tokio::test]
+async fn the_reminder_of_a_reviewers_run_is_put_on_the_bus_for_its_task() {
+    use agent_core::log::LogEvent;
+    use agent_runtime::history::Reader;
+
+    let mut rig = Rig::new(
+        &[
+            normal("claude-lead", "sleep"),
+            normal("claude-1", "work"),
+            investigator("inv-r1", "hold"),
+            investigator("inv-r2", "sleep"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    {
+        let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+        std::fs::write(
+            rig.home.config_file(),
+            format!("{config}\npublication = \"per-item\"\n"),
+        )
+        .unwrap();
+    }
+    rig.start().await;
+    let (team, _tasks) = rig
+        .run(
+            &["claude-lead", "claude-1"],
+            ONE,
+            MergeMode::NoMerge,
+            Some("claude-lead"),
+        )
+        .await;
+    let expected = reminder_text(SEARCHES).await;
+
+    let state = rig
+        .state_where("the reviewer inv-r1 has a running run", |state| {
+            state.team(&team).is_some_and(|found| {
+                found
+                    .reviewers()
+                    .iter()
+                    .any(|member| member.agent().name() == "inv-r1" && member.runs().last().is_some())
+            })
+        })
+        .await;
+    let reviewer_task = state
+        .team(&team)
+        .unwrap()
+        .reviewers()
+        .iter()
+        .find(|member| member.agent().name() == "inv-r1")
+        .unwrap()
+        .task()
+        .clone();
+    let run = last_run(&rig, &reviewer_task);
+    let before = std::fs::metadata(rig.home.state_file())
+        .and_then(|meta| meta.modified())
+        .unwrap();
+    record_reminder(&rig, &team, &reviewer_task, &run, SEARCHES);
+    a_look_after(&rig, before).await;
+
+    std::fs::write(rig.worktree(&reviewer_task).join(".fake-continue"), "").unwrap();
+    run_ended(&rig, &reviewer_task).await;
+    beyond_this_run(&rig).await;
+    beyond_this_run(&rig).await;
+    rig.stop().await.unwrap();
+
+    let reminders: Vec<_> = harness_messages(&rig)
+        .into_iter()
+        .filter(|message| message["text"].as_str() == Some(expected.as_str()))
+        .collect();
+    assert_eq!(reminders.len(), 1, "{reminders:?}");
+    assert_eq!(reminders[0]["to"], "inv-r1");
+    assert_eq!(reminders[0]["task"], reviewer_task.as_str());
+    assert!(
+        reminders[0].get("team").is_none(),
+        "a reviewer's reminder must not carry a team: {:?}",
+        reminders[0]
+    );
+
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let bad: Vec<_> = logs
+        .iter()
+        .filter(|row| matches!(row.event(), LogEvent::BusDown | LogEvent::DaemonTaskFailed))
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "expected no bus_down or daemon_task_failed rows: {bad:?}"
+    );
+}
