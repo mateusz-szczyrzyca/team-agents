@@ -4366,8 +4366,10 @@ impl Owner {
     /// CLI started its session keeps none behind. Nothing happens when the task has no member or no current run.
     fn forget_unnamed_session(&mut self, task: &TaskId) -> Result<(), OwnerError> {
         let (_, mut member) = self.member_mut(task)?;
-        member.forget_unnamed_session();
-        Ok(())
+        member.forget_unnamed_session().map_err(|source| OwnerError::Run {
+            task: task.clone(),
+            source,
+        })
     }
 
     /// Saves the state, then tells the subscribers and the human what changed.

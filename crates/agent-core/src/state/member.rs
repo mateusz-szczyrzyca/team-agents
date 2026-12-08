@@ -347,8 +347,8 @@ impl CheckedMut<'_, Member> {
     }
 
     /// Forgets the session of the current run. See [`Member::forget_unnamed_session`].
-    pub fn forget_unnamed_session(&mut self) {
-        self.value.forget_unnamed_session();
+    pub fn forget_unnamed_session(&mut self) -> Result<(), RunError> {
+        self.value.forget_unnamed_session()
     }
 
     /// See [`Member::note_used_tool`].
@@ -1092,10 +1092,11 @@ impl Member {
     /// Forgets the session of the current run: a run stopped before its CLI started a session keeps no session behind.
     /// An earlier run's session is not cleared; [`last_session`](Member::last_session) still finds it. Nothing happens
     /// when no run is going.
-    pub fn forget_unnamed_session(&mut self) {
+    pub fn forget_unnamed_session(&mut self) -> Result<(), RunError> {
         if let Ok(run) = self.current_run_mut() {
             run.forget_session();
         }
+        Ok(())
     }
 
     /// Records whether the run that is going called a tool step.
@@ -1631,7 +1632,7 @@ mod tests {
             .unwrap();
         assert_eq!(member.runs()[0].session().map(SessionId::as_str), Some("ses-daemon"));
 
-        member.forget_unnamed_session();
+        member.forget_unnamed_session().unwrap();
 
         assert_eq!(member.runs()[0].session(), None);
 
@@ -1643,6 +1644,13 @@ mod tests {
         member.attach_session("ses-real".parse().unwrap()).unwrap();
         member.end_run(at(8), RunEnd::Stopped).unwrap();
         assert_eq!(member.last_session().map(SessionId::as_str), Some("ses-real"));
+    }
+
+    #[test]
+    fn forgetting_a_session_without_a_running_run_is_refused() {
+        let mut member = codex();
+
+        assert_eq!(member.forget_unnamed_session(), Err(RunError::NotRunning));
     }
 
     // ---- questions ----------------------------------------------------------------------------------------------
