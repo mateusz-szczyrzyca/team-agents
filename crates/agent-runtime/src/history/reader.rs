@@ -147,6 +147,8 @@ pub struct RunRow {
     pub launch: Option<Stored<Launch>>,
     /// How it ended; absent while it is going, and for a run the daemon did not see end.
     pub end: Option<Stored<RunEndRecord>>,
+    /// Why the harness stopped this run; absent for older history and human stops.
+    pub stop_cause: Option<agent_core::state::StopCause>,
 }
 
 /// The prompt of one run of a round.
@@ -1468,7 +1470,12 @@ fn read_run(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<RunRow>, R
     {
         return Err(Row_::of("run_ends", run.as_str()).rule("at", "a run cannot end before it started"));
     }
-    Ok(Some(RunRow { start, launch, end }))
+    Ok(Some(RunRow {
+        start,
+        launch,
+        end,
+        stop_cause: None,
+    }))
 }
 
 /// The reason of a run, from its columns.
