@@ -201,8 +201,8 @@ async fn a_team_is_not_asleep_while_its_reviewer_runs() {
     let found = owner.look_at_sleep(&team_id(0)).unwrap();
 
     assert_eq!(found.quiet_since, None);
-    let may_sleep = Duration::from_secs(60 * 60);
-    let past_limit = Duration::from_secs(61 * 60);
+    let may_sleep = Duration::from_hours(1);
+    let past_limit = Duration::from_mins(61);
     assert_eq!(
         asleep_step(&found.team(false, past_limit, may_sleep, 0)),
         AsleepStep::Nothing
@@ -221,8 +221,8 @@ async fn a_team_is_not_asleep_while_its_reviewer_is_queued() {
     let found = owner.look_at_sleep(&team_id(0)).unwrap();
 
     assert_eq!(found.quiet_since, Some(t0));
-    let may_sleep = Duration::from_secs(60 * 60);
-    let past_limit = Duration::from_secs(61 * 60);
+    let may_sleep = Duration::from_hours(1);
+    let past_limit = Duration::from_mins(61);
     assert_eq!(
         asleep_step(&found.team(false, past_limit, may_sleep, 0)),
         AsleepStep::Nothing
@@ -278,7 +278,7 @@ async fn the_quiet_time_counts_from_the_end_of_the_last_investigator_run() {
     let found = owner.look_at_sleep(&team_id(0)).unwrap();
     assert_eq!(found.quiet_since, Some(inv_ended));
 
-    let may_sleep = Duration::from_secs(60 * 60);
+    let may_sleep = Duration::from_hours(1);
     let quiet_at_61 = Duration::try_from(at(61 * 60).as_utc() - found.quiet_since.unwrap().as_utc()).unwrap();
     assert_eq!(
         asleep_step(&found.team(false, quiet_at_61, may_sleep, 0)),
@@ -322,7 +322,7 @@ async fn the_quiet_time_counts_from_the_end_of_the_last_reviewer_run() {
     let found = owner.look_at_sleep(&team_id(0)).unwrap();
     assert_eq!(found.quiet_since, Some(reviewer_ended));
 
-    let may_sleep = Duration::from_secs(60 * 60);
+    let may_sleep = Duration::from_hours(1);
     let quiet_at_61 = Duration::try_from(at(61 * 60).as_utc() - found.quiet_since.unwrap().as_utc()).unwrap();
     assert_eq!(
         asleep_step(&found.team(false, quiet_at_61, may_sleep, 0)),
