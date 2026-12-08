@@ -10,7 +10,7 @@ use agent_core::ids::{AgentName, BranchName, InvestigatorName, ItemId, TaskId, T
 use agent_core::kinds::{Role, Tier};
 use agent_core::log::LogEvent;
 use agent_core::state::{
-    CommitId, InvestigationRecord, ItemPhase, Member, Participant, PullRequest, RunEnd, Team, Timestamp,
+    CommitId, InvestigationRecord, ItemPhase, Member, Participant, PullRequest, RunEnd, StopCause, Team, Timestamp,
 };
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{InvTransition, Investigation, InvestigationKind, InvestigationStatus};
@@ -481,6 +481,7 @@ impl Owner {
         let status = found.member.status();
         let located = self.locate(task)?;
         if self.cancels.contains_key(task) {
+            self.stop_causes.insert(task.clone(), StopCause::Investigation);
             self.halt(task, super::Halt::Stop);
         }
         if !matches!(status, TaskStatus::Done | TaskStatus::Failed | TaskStatus::Stopped) {

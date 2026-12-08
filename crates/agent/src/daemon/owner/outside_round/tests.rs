@@ -1491,3 +1491,22 @@ async fn an_idle_run_the_human_stopped_is_not_resumed_outside_a_round() {
 }
 
 pub(super) mod resume;
+
+#[tokio::test]
+async fn outside_round_records_its_stop_cause_in_run_ended() {
+    let daemon = Daemon::new(&pair_with_round(true), None);
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let log = super::super::stop_log::StopLog::default();
+    let _capture = log.subscribe();
+    owner.start_queued().await.unwrap();
+    owner
+        .parts
+        .state
+        .close_round(&round(), at(10), RoundEnd::Abandoned)
+        .unwrap();
+
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    assert_eq!(log.causes(), vec!["outside_round"]);
+}

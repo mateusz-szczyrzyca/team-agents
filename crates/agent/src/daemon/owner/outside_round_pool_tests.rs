@@ -168,6 +168,28 @@ async fn an_active_pool_run_is_stopped_when_the_requesters_last_round_closes() {
 }
 
 #[tokio::test]
+async fn pool_outside_round_records_its_stop_cause_in_run_ended() {
+    let (daemon, _scripts, request) = fixture(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let log = crate::daemon::owner::stop_log::StopLog::default();
+    let _capture = log.subscribe();
+    owner
+        .try_dispatch_pool_request(&"glm-1".parse().unwrap(), &request)
+        .await
+        .unwrap();
+    assert_eq!(owner.in_flight.len(), 1);
+    owner
+        .parts
+        .state
+        .close_round(&round(), at(3), RoundEnd::Abandoned)
+        .unwrap();
+
+    owner.stop_pool_runs_outside_rounds(&team_id(0)).await.unwrap();
+
+    assert_eq!(log.causes(), vec!["outside_round"]);
+}
+
+#[tokio::test]
 async fn a_roster_notice_error_does_not_skip_stopping_an_outside_pool_run() {
     let (daemon, _scripts, request) = fixture(true, 2);
     let (mut owner, _sinks) = daemon.bare_owner().await;
@@ -203,4 +225,55 @@ async fn a_roster_notice_error_does_not_skip_stopping_an_outside_pool_run() {
         agent_core::status::TaskStatus::Stopped
     );
     assert!(owner.answered_requests.contains(&request.id));
+}
+
+#[tokio::test]
+async fn interrupted_pool_run_without_stop_cause_omits_run_ended() {
+    let (daemon, _scripts, request) = fixture(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let log = crate::daemon::owner::stop_log::StopLog::default();
+    let _capture = log.subscribe();
+    owner
+        .try_dispatch_pool_request(&"glm-1".parse().unwrap(), &request)
+        .await
+        .unwrap();
+    let worker_task = owner.serving.keys().next().unwrap().clone();
+    owner.cancels.get(&worker_task).unwrap().cancel();
+    let joined = owner.runs.join_next_with_id().await.unwrap();
+    assert!(matches!(
+        &joined,
+        Ok((_, Ok(agent_runtime::run::RunVerdict::Interrupted { .. })))
+    ));
+
+    owner.settle_joined(joined).await.unwrap();
+
+    assert_eq!(log.causes(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn finished_pool_run_discards_stop_cause_without_logging_stopped() {
+    let (daemon, _scripts, request) = fixture(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let log = crate::daemon::owner::stop_log::StopLog::default();
+    let _capture = log.subscribe();
+    owner
+        .try_dispatch_pool_request(&"glm-1".parse().unwrap(), &request)
+        .await
+        .unwrap();
+    let worker_task = owner.serving.keys().next().unwrap().clone();
+    owner
+        .stop_causes
+        .insert(worker_task.clone(), agent_core::state::StopCause::OutsideRound);
+    let worktree = agent_runtime::request_workspace::worktree_of(&daemon.home, &repo(), &worker_task).unwrap();
+    std::fs::write(worktree.as_path().join(".fake-continue"), "").unwrap();
+    let joined = owner.runs.join_next_with_id().await.unwrap();
+    assert!(matches!(
+        &joined,
+        Ok((_, Ok(agent_runtime::run::RunVerdict::Finished(_))))
+    ));
+
+    owner.settle_joined(joined).await.unwrap();
+
+    assert_eq!(log.causes(), Vec::<String>::new());
+    assert_eq!(owner.stop_causes.get(&worker_task), None);
 }

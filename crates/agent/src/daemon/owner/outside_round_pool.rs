@@ -3,7 +3,7 @@
 use agent_core::decide::visible::{RunPermit, RunRole, run_permit};
 use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::log::LogEvent;
-use agent_core::state::Timestamp;
+use agent_core::state::{StopCause, Timestamp};
 use agent_runtime::agentbus::DelegationRequest;
 use agent_runtime::outside_round_notice::{self as notice, Record};
 
@@ -135,6 +135,7 @@ impl Owner {
         }
         let tasks: Vec<TaskId> = stopped.iter().map(|stop| stop.task.clone()).collect();
         for task in &tasks {
+            self.stop_causes.insert(task.clone(), StopCause::OutsideRound);
             self.halt(task, Halt::Stop);
         }
         self.settle_halted(&tasks).await?;

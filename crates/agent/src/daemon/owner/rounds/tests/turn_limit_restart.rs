@@ -1543,3 +1543,74 @@ async fn a_reviewer_quiet_for_another_reason_is_replaced_after_the_patience() {
     assert_eq!(gone_after(&step, &team, asked, 21), vec![task]);
     crate::daemon::history::close(step.writer).await;
 }
+
+#[tokio::test]
+async fn silent_opinion_records_its_stop_cause_in_run_ended() {
+    use agent_core::state::{OpinionStage, Timestamp};
+
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,opinion-ask"),
+            investigator("inv-r1", "opinion-failure:HOLD"),
+            investigator("inv-r2", "opinion-failure:HOLD"),
+            investigator("inv-r3", "opinion-failure:HOLD"),
+            investigator("inv-r4", "opinion-failure:HOLD"),
+        ],
+        1,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (team, _) = rig
+        .run(&["claude-1"], super::rig::ONE, MergeMode::Autopilot, None)
+        .await;
+    let running = rig
+        .state_where("opinion runs ready for a quiet interval", |state| {
+            let team = state.team(&team).unwrap();
+            team.items()[0].findings().is_some_and(|ledger| {
+                ledger.opinions().len() == 2
+                    && ledger.opinions().values().all(|opinion| {
+                        let OpinionStage::Assigned { task, .. } = &opinion.stage else {
+                            return false;
+                        };
+                        team.find(task).unwrap().1.current_run().is_some()
+                    })
+            })
+        })
+        .await;
+    rig.stop().await.unwrap();
+    let mut step = stepped(&rig).await;
+    step.owner.parts.state = running;
+    let tasks: Vec<_> = step.owner.parts.state.team(&team).unwrap().items()[0]
+        .findings()
+        .unwrap()
+        .opinions()
+        .values()
+        .map(|opinion| {
+            let OpinionStage::Assigned { task, .. } = &opinion.stage else {
+                panic!("assigned opinion")
+            };
+            task.clone()
+        })
+        .collect();
+    for task in &tasks {
+        step.owner.cancels.insert(task.clone(), CancellationToken::new());
+    }
+    let log = crate::daemon::owner::stop_log::StopLog::default();
+    let _capture = log.subscribe();
+    let pulls = opinion_pulls(&step.owner).await;
+    let now = Timestamp::now(&step.owner.parts.clock).unwrap();
+    step.owner.replace_silent_opinions(&pulls, &team, now).await.unwrap();
+    let quiet = Timestamp::from_utc(now.as_utc() + time::Duration::minutes(60)).unwrap();
+
+    step.owner.replace_silent_opinions(&pulls, &team, quiet).await.unwrap();
+    for task in &tasks {
+        assert!(step.owner.cancels.get(task).unwrap().is_cancelled());
+        step.owner.interrupted(task, None).await.unwrap();
+    }
+
+    let causes = log.causes();
+    drop(step.owner);
+    crate::daemon::history::close(step.writer).await;
+    assert_eq!(causes, vec!["silent_opinion", "silent_opinion"]);
+}

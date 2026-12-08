@@ -7,7 +7,7 @@ use agent_core::ids::{AgentName, ItemId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::EventKind;
-use agent_core::state::{Choice, ItemPhase, Participant, Timestamp};
+use agent_core::state::{Choice, ItemPhase, Participant, StopCause, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{AgentBusError, MemberState, Outgoing, Recipient};
 use agent_runtime::history::log_decision;
@@ -166,6 +166,7 @@ impl Owner {
                 .find_task(task)
                 .is_some_and(|f| f.member.status() == TaskStatus::Running || f.member.current_run().is_some());
         if was_running {
+            self.stop_causes.insert(task.clone(), StopCause::LeadShift);
             self.halt(task, Halt::Stop);
             self.settle_halted(std::slice::from_ref(task)).await?;
         }
@@ -306,6 +307,7 @@ impl Owner {
         self.stop_gates(coord_task);
         self.stop_gates(&member_task);
         for t in &tasks_to_halt {
+            self.stop_causes.insert(t.clone(), StopCause::LeadShift);
             self.halt(t, Halt::Stop);
         }
         if !tasks_to_halt.is_empty() {

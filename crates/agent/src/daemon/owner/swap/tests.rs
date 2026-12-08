@@ -233,3 +233,28 @@ async fn swap_tests_names_the_request_of_a_worker_task_that_is_being_served() {
         })
     );
 }
+
+#[tokio::test]
+async fn swap_records_its_stop_cause_in_run_ended() {
+    let daemon = Daemon::new(&solo_state(), None);
+    daemon.scenario(1, "busy");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let log = super::super::stop_log::StopLog::default();
+    let _capture = log.subscribe();
+    owner.start_queued().await.unwrap();
+
+    let reply = owner
+        .swap_request(
+            &Client::Cli,
+            SwapRequest {
+                task: task(1),
+                agent: "claude-2".parse().unwrap(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(matches!(reply, Reply::Applied { .. }));
+    assert_eq!(log.causes(), vec!["swap"]);
+}

@@ -314,3 +314,25 @@ fn record_line_in_writes_the_reset_time_of_an_exhausted_quota_in_the_zone_given(
         )
     );
 }
+
+#[test]
+fn stopped_runs_render_the_stop_cause_and_preserve_legacy_human_wording() {
+    for (fields, wording) in [
+        (
+            vec![("end", "Stopped"), ("cause", "round_overdue")],
+            "stopped by the harness: round_overdue",
+        ),
+        (vec![("end", "Stopped")], "stopped by the human"),
+        (vec![("end", "Stopped"), ("cause", "human")], "stopped by the human"),
+    ] {
+        let row = entry(LogEvent::RunEnded, "run ended", &fields);
+        assert_eq!(
+            record_line(&row, Some(&start("inv-claude-sonnet"))),
+            format!(
+                "2026-11-21T12:50:32Z {} {}: ended {wording}",
+                row_prefix(&row),
+                subject("inv-claude-sonnet")
+            )
+        );
+    }
+}

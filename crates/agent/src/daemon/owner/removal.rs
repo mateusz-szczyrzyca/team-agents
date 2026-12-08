@@ -798,6 +798,7 @@ impl Owner {
         self.agent_waits.retain(|task| !gone(task));
         self.account_waits.retain(|task| !gone(task));
         self.halts.retain(|task, _| !gone(task));
+        self.stop_causes.retain(|task, _| !gone(task));
         self.holds.retain(|task, _| !gone(task));
         self.incomplete.retain(|task, _| !gone(task));
         self.watched.retain(|task| !gone(task));

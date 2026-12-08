@@ -13,7 +13,7 @@ use agent_core::history::CheckpointCause;
 use agent_core::ids::{ItemId, RoundId, TaskId};
 use agent_core::log::LogEvent;
 use agent_core::protocol::EventKind;
-use agent_core::state::{ItemPhase, QuestionState, Round, RunEnd, RunState, State, Timestamp};
+use agent_core::state::{ItemPhase, QuestionState, Round, RunEnd, RunState, State, StopCause, Timestamp};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::process::error_chain;
 
@@ -192,6 +192,7 @@ impl Owner {
             ),
             &format!("cut after {minutes} minutes"),
         );
+        self.stop_causes.insert(task.clone(), StopCause::RoundOverdue);
         self.overdue_cuts.insert(
             task.clone(),
             OverdueCut {
