@@ -75,7 +75,7 @@ impl Owner {
                     .mark_tier_questions();
                 (TaskStatus::Questions, notice)
             }
-            Asked::Unusable(notice) => (TaskStatus::Failed, Some(notice)),
+            Asked::Unusable { notice, .. } => (TaskStatus::Failed, Some(notice)),
         };
         // The harness performs this turn itself: use the legal task transitions without starting a CLI.
         if self.member_mut(&task)?.1.status() == TaskStatus::Waiting {
