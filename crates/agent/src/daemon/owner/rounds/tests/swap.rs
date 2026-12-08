@@ -115,8 +115,8 @@ async fn running_member_swapped_to_lower_tier() {
 async fn a_swap_briefing_survives_a_run_stopped_before_its_session() {
     let mut rig = Rig::new(
         &[
-            normal("claude-1", "hold-unnamed,hold-unnamed,work"),
-            normal("glm-1", "work"),
+            investigator("claude-1", "hold"),
+            normal("glm-1", "hold-unnamed,hold-unnamed,work"),
             investigator("inv-r1", APPROVE),
             investigator("inv-r2", APPROVE),
         ],
@@ -128,44 +128,9 @@ async fn a_swap_briefing_survives_a_run_stopped_before_its_session() {
     let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let member_task = tasks[0].clone();
 
-    // Run 1: hold-unnamed — void, no session printed. Stop it to go through interrupted,
-    // so that forget_unnamed_session clears the daemon-named session (#345).
-    rig.wait_for("the first void run started", || rig.runs(&member_task) >= 1)
-        .await;
-    let reply = Connection::connect(&rig.home.socket_file())
-        .await
-        .unwrap()
-        .request(
-            Client::Cli,
-            Command::Stop(ControlRequest {
-                target: Target::Task(member_task.clone()),
-            }),
-        )
-        .await
-        .unwrap();
-    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
-    rig.status_is(&member_task, TaskStatus::Stopped).await;
-
-    // Run 2: hold-unnamed — also void. Wait for its prompt, then stop like run 1.
-    rig.resume(&member_task).await;
-    rig.wait_for("the second void run started", || rig.runs(&member_task) >= 2)
-        .await;
-    rig.prompt(&member_task, 2).await;
-    let reply = Connection::connect(&rig.home.socket_file())
-        .await
-        .unwrap()
-        .request(
-            Client::Cli,
-            Command::Stop(ControlRequest {
-                target: Target::Task(member_task.clone()),
-            }),
-        )
-        .await
-        .unwrap();
-    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
-    rig.status_is(&member_task, TaskStatus::Stopped).await;
-
-    // Swap to glm-1: the renewal should still be awaited because the first two runs were void.
+    // Run 1 of claude-1 holds with its session read; the swap stops it and glm-1 starts run 2.
+    rig.prompt(&member_task, 1).await;
+    rig.wait_for_init(&member_task, 1).await;
     let reply = ask(
         &rig,
         Command::Swap(SwapRequest {
@@ -181,9 +146,26 @@ async fn a_swap_briefing_survives_a_run_stopped_before_its_session() {
             tasks: vec![member_task.clone()]
         }
     );
-    // A swap of a stopped task leaves it stopped (as on main): resume it so that glm-1 runs it.
-    rig.resume(&member_task).await;
 
+    // Run 2 of glm-1 is void: hold-unnamed prints no session. Stop it to go through interrupted, so that
+    // forget_unnamed_session clears the daemon-named session (#345).
+    rig.prompt(&member_task, 2).await;
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Stop(ControlRequest {
+                target: Target::Task(member_task.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    rig.status_is(&member_task, TaskStatus::Stopped).await;
+
+    // A swap of a stopped task leaves it stopped (as on main): resume it so that glm-1 runs it again.
+    rig.resume(&member_task).await;
     rig.state_where("glm-1 to be running", |state| {
         state
             .find_task(&member_task)
@@ -191,7 +173,7 @@ async fn a_swap_briefing_survives_a_run_stopped_before_its_session() {
     })
     .await;
 
-    // Run 3 (glm-1's first): should have the swap briefing in a new session.
+    // Run 3 (glm-1's second run) is the first run that is not void: it gets the swap briefing in a new session.
     let takeover = rig.prompt(&member_task, 3).await;
     assert!(
         takeover.starts_with("# A NEW SESSION ON A TASK THAT WAS ALREADY STARTED"),
@@ -199,12 +181,16 @@ async fn a_swap_briefing_survives_a_run_stopped_before_its_session() {
     );
     assert!(takeover.contains("`swap`:"), "{takeover}");
 
-    // Run 3 does not resume run 2's session ID.
-    let state = rig.state();
-    let member = state.find_task(&member_task).unwrap().member;
-    let run2_session = member.runs()[1].session();
-    let run3_session = member.runs()[2].session();
-    assert_ne!(run2_session, run3_session, "run 3 must not resume run 2's session");
+    // Run 3 does not resume the session that run 2 named (`--session-id` in run 2's arguments).
+    let worktree = rig.worktree(&member_task);
+    let args2 = std::fs::read_to_string(worktree.join(".fake-args-2")).unwrap();
+    let args3 = std::fs::read_to_string(worktree.join(".fake-args-3")).unwrap();
+    let named2 = args2
+        .lines()
+        .skip_while(|line| *line != "--session-id")
+        .nth(1)
+        .expect("run 2 names its session with --session-id");
+    assert!(!args3.lines().any(|line| line == named2), "run 3 resumes run 2's session: {args3}");
 
     rig.stop().await.unwrap();
 }
