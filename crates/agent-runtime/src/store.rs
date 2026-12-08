@@ -136,15 +136,31 @@ impl Home {
 
     /// Reads the previous heartbeat; missing or damaged files do not prevent startup.
     pub async fn read_alive(&self) -> Option<Timestamp> {
-        None
+        /// A heartbeat is one timestamp; bound damaged or unrelated files before reading them.
+        const MAX_ALIVE_BYTES: usize = 128;
+        let path = self.daemon_alive_file();
+        let file = match read_text_file(&path, MAX_ALIVE_BYTES).await {
+            Ok(file) => file?,
+            Err(source) => {
+                tracing::warn!(path = %path.display(), error = %source, "cannot read daemon heartbeat");
+                return None;
+            }
+        };
+        match file.text.trim().parse() {
+            Ok(now) => Some(now),
+            Err(source) => {
+                tracing::warn!(path = %path.display(), error = %source, "cannot parse daemon heartbeat");
+                None
+            }
+        }
     }
 
     /// Atomically replaces the heartbeat with one RFC 3339 line.
     ///
     /// # Errors
     /// Returns [`crate::text_file::ReplaceError`] when the file cannot be replaced.
-    pub async fn write_alive(&self, _now: Timestamp) -> Result<(), crate::text_file::ReplaceError> {
-        Ok(())
+    pub async fn write_alive(&self, now: Timestamp) -> Result<(), crate::text_file::ReplaceError> {
+        crate::text_file::replace_text_file(&self.daemon_alive_file(), &format!("{now}\n"), 0o600).await
     }
 
     /// The database of the history, `history.db`.
