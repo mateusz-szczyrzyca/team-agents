@@ -1870,7 +1870,9 @@ woken after that and slept again; a fix pass or a `RETURNED:` of the lead after 
 slept and how every task of the crew stands, so that it stops waiting for someone who is out or asleep. If it sleeps
 again for another `asleep_minutes`, its lead is told, and after one more you are told once per member task and item,
 with the tasks and the command to answer. Further SLEEPING runs on that item do not repeat the notice. When every task
-of the team sleeps, the watch above acts instead, so nobody is told twice. The steps
+of the team sleeps, the watch above acts instead, so nobody is told twice. A team is not taken for asleep while any of
+its reviewers or investigators runs, and the quiet time is counted from the end of the last run of any task of the
+team, reviewers and investigators included. The steps
 are counted for each member task in `state.json` and survive a restart of the daemon; the count starts again when the
 member's run ends with anything but `STATUS: SLEEPING`, its item leaves "in progress" and "fixing", or every
 step of its plan is marked `[x]`. Each step is
