@@ -181,6 +181,8 @@ async fn a_swap_briefing_survives_a_run_stopped_before_its_session() {
             tasks: vec![member_task.clone()]
         }
     );
+    // A swap of a stopped task leaves it stopped (as on main): resume it so that glm-1 runs it.
+    rig.resume(&member_task).await;
 
     rig.state_where("glm-1 to be running", |state| {
         state
