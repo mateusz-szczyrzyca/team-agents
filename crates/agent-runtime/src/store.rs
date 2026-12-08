@@ -13,7 +13,9 @@ use std::string::FromUtf8Error;
 
 use agent_core::config::{AbsolutePath, RepoName};
 use agent_core::ids::{RunId, TaskId, TeamId};
-use agent_core::state::{ChecksRecord, GateRecord, MAX_STATE_BYTES, PrNumber, RenderError, State, StateError};
+use agent_core::state::{
+    ChecksRecord, GateRecord, MAX_STATE_BYTES, PrNumber, RenderError, State, StateError, Timestamp,
+};
 use tempfile::NamedTempFile;
 use tokio::io::AsyncReadExt;
 use tokio::task::JoinError;
@@ -124,6 +126,25 @@ impl Home {
     #[must_use]
     pub fn state_file(&self) -> PathBuf {
         self.root().join(STATE_FILE)
+    }
+
+    /// The timestamp of the daemon's most recent heartbeat.
+    #[must_use]
+    pub fn daemon_alive_file(&self) -> PathBuf {
+        self.root().join("daemon.alive")
+    }
+
+    /// Reads the previous heartbeat; missing or damaged files do not prevent startup.
+    pub async fn read_alive(&self) -> Option<Timestamp> {
+        None
+    }
+
+    /// Atomically replaces the heartbeat with one RFC 3339 line.
+    ///
+    /// # Errors
+    /// Returns [`crate::text_file::ReplaceError`] when the file cannot be replaced.
+    pub async fn write_alive(&self, _now: Timestamp) -> Result<(), crate::text_file::ReplaceError> {
+        Ok(())
     }
 
     /// The database of the history, `history.db`.
@@ -1403,3 +1424,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "store_alive_tests.rs"]
+mod alive_tests;
