@@ -554,10 +554,7 @@ fn an_other_call_shows_its_text_in_the_cell() {
         what: What::Other("reading the plan".to_owned()),
     };
     let html = render(&[facts(&team)], &[row(Some(doing))], Zone::Utc, None).into_string();
-    assert!(
-        html.contains("<span data-doing>reading the plan</span>"),
-        "{html}"
-    );
+    assert!(html.contains("<span data-doing>reading the plan</span>"), "{html}");
 }
 
 #[test]
