@@ -397,3 +397,131 @@ async fn hold_restarted_opinions_sets_silent_opinion_idle_cause() {
         .expect("task_status_changed row to stopped");
     assert_eq!(stopped_row.get("cause").map(String::as_str), Some("silent_opinion"));
 }
+
+#[tokio::test]
+async fn reviewer_without_work_sets_idle_no_review_and_logs_cause() {
+    use agent_core::state::{Crew, Member, MergeMode, State, TaskListText, Team, TeamMembers};
+
+    use crate::fixtures::{investigator, member, normal, repo, team_id};
+
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, normal("claude-1")),
+        members: vec![Member::new(task(2), normal("claude-2"))],
+        workers: vec![],
+    })
+    .unwrap();
+    let list = "One item.\n\n1. Work\n[ ] 1.1 Fix\n    Do it.\n";
+    let mut state = State::new();
+    state
+        .insert_team(Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(list.to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    state
+        .add_reviewer(&team_id(0), member(3, investigator("inv-1")))
+        .unwrap();
+
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = LogEvents::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    let stopped = owner.stop_reviewer_without_work(&task(3)).await.unwrap();
+    assert!(stopped);
+
+    let member = owner.parts.state.find_task(&task(3)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.idle(), Some(IdleCause::NoReview));
+
+    let stopped_row = events
+        .named("task_status_changed")
+        .into_iter()
+        .find(|row| row.get("to").map(String::as_str) == Some("stopped"))
+        .expect("task_status_changed row to stopped");
+    assert_eq!(stopped_row.get("cause").map(String::as_str), Some("no_review"));
+}
+
+#[tokio::test]
+async fn finished_run_records_each_harness_stop_cause_and_logs_it() {
+    use agent_core::state::StopCause;
+
+    use crate::daemon::control::Halt;
+
+    for stop_cause in [
+        StopCause::RoundOverdue,
+        StopCause::CommitCut,
+        StopCause::LeadShift,
+        StopCause::Swap,
+        StopCause::SilentOpinion,
+        StopCause::Investigation,
+    ] {
+        let mut state = pair_state();
+        state
+            .begin_run(
+                &task(1),
+                NewRun {
+                    id: run(1),
+                    at: at(10),
+                    session: None,
+                    rounds: Vec::new(),
+                },
+            )
+            .unwrap();
+        state
+            .find_task_mut(&task(1))
+            .unwrap()
+            .1
+            .transition(TaskStatus::Running)
+            .unwrap();
+
+        let daemon = Daemon::new(&state, None);
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        owner.stop_causes.insert(task(1), stop_cause);
+        owner.halts.insert(task(1), Halt::Stop);
+
+        let events = LogEvents::default();
+        let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+        owner
+            .finished(
+                &task(1),
+                FinishedRun {
+                    classified: Classified {
+                        end: RunEnd::Stopped,
+                        pause: None,
+                    },
+                    finish: RunFinish {
+                        exit: ExitStatus::Code(143),
+                        stopped_by: StoppedBy::Human,
+                    },
+                    progress: Progress::Nothing,
+                    used_tool: false,
+                    session: None,
+                    final_message: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let expected = IdleCause::Stopped(stop_cause);
+        let member = owner.parts.state.find_task(&task(1)).unwrap().member;
+        assert_eq!(member.status(), TaskStatus::Stopped, "{stop_cause:?}");
+        assert_eq!(member.idle(), Some(expected), "{stop_cause:?}");
+
+        let stopped_row = events
+            .named("task_status_changed")
+            .into_iter()
+            .find(|row| row.get("to").map(String::as_str) == Some("stopped"))
+            .expect("task_status_changed row to stopped");
+        assert_eq!(
+            stopped_row.get("cause").map(String::as_str),
+            Some(expected.as_str()),
+            "{stop_cause:?}"
+        );
+    }
+}
