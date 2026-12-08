@@ -43,7 +43,15 @@ pub fn before_merge_release(facts: &BeforeMerge, release: &ReleaseFacts) -> Merg
 /// (`!release_on_base`), the harness waits while the holder works or the tree is dirty and otherwise reverts the stale
 /// release (`RevertRelease`). In every other case this matches [`before_merge_release`].
 #[must_use]
-pub fn before_merge_current_release(facts: &BeforeMerge, release: &ReleaseFacts, _release_on_base: bool) -> MergeStep {
+pub fn before_merge_current_release(facts: &BeforeMerge, release: &ReleaseFacts, release_on_base: bool) -> MergeStep {
+    if facts.holds_base && release.pending_release.is_some() && !release_on_base {
+        let may_write = facts.holder != TaskStatus::Running && facts.tree_clean;
+        return if may_write {
+            MergeStep::RevertRelease
+        } else {
+            MergeStep::WaitHolder
+        };
+    }
     before_merge_release(facts, release)
 }
 
