@@ -160,6 +160,8 @@ async fn account_changed_between_runs_starts_from_briefing_across_a_daemon_resta
     rig.start().await;
     let first = rig.prompt(&tasks[0], 2).await;
     assert!(first.starts_with(BRIEFING), "{first}");
+    // Let the output parser read the init line of the run before stopping it, so its session is not forgotten (#345).
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
     rig.stop().await.unwrap();
     rig.start().await;
