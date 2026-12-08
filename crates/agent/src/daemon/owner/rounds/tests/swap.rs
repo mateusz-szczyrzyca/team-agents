@@ -1,7 +1,7 @@
 //! Tests for `agent swap`: changing the agent holding a task on the human's word.
 
 use agent_core::log::{LogEntry, LogEvent, LogLevel};
-use agent_core::protocol::{Client, Command, FailureKind, Reply, SwapRequest};
+use agent_core::protocol::{Client, Command, ControlRequest, FailureKind, Reply, SwapRequest, Target};
 use agent_core::state::{ItemPhase, MergeMode};
 use agent_core::status::TaskStatus;
 
@@ -105,6 +105,96 @@ async fn running_member_swapped_to_lower_tier() {
     assert_eq!(member.agent().name(), "glm-1");
     assert_eq!(member.past_holders().len(), 1);
     assert_eq!(member.past_holders()[0].agent.name(), "claude-1");
+
+    rig.stop().await.unwrap();
+}
+
+// Rule: a swap briefing survives a run that was stopped before its CLI started a session: the renewal is not consumed
+// by a void run.
+#[tokio::test]
+async fn a_swap_briefing_survives_a_run_stopped_before_its_session() {
+    let mut rig = Rig::new(
+        &[
+            investigator("claude-1", "hold"),
+            normal("glm-1", "hold-unnamed,hold-unnamed,work"),
+            investigator("inv-r1", APPROVE),
+            investigator("inv-r2", APPROVE),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let member_task = tasks[0].clone();
+
+    // Run 1 of claude-1 holds with its session read; the swap stops it and glm-1 starts run 2.
+    rig.prompt(&member_task, 1).await;
+    rig.wait_for_init(&member_task, 1).await;
+    let reply = ask(
+        &rig,
+        Command::Swap(SwapRequest {
+            task: member_task.clone(),
+            agent: "glm-1".parse().unwrap(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![member_task.clone()]
+        }
+    );
+
+    // Run 2 of glm-1 is void: hold-unnamed prints no session. Stop it to go through interrupted, so that
+    // forget_unnamed_session clears the daemon-named session (#345).
+    rig.prompt(&member_task, 2).await;
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Stop(ControlRequest {
+                target: Target::Task(member_task.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    rig.status_is(&member_task, TaskStatus::Stopped).await;
+
+    // The swap left the task stopped: run 2 was stopped above, and a swap does not resume a stopped task (as on main).
+    // Resume it so that glm-1 runs it again.
+    rig.resume(&member_task).await;
+    rig.state_where("glm-1 to be running", |state| {
+        state
+            .find_task(&member_task)
+            .is_some_and(|found| found.member.agent().name() == "glm-1" && found.member.status() == TaskStatus::Running)
+    })
+    .await;
+
+    // Run 3 (glm-1's second run) is the first run that is not void: it gets the swap briefing in a new session.
+    let takeover = rig.prompt(&member_task, 3).await;
+    assert!(
+        takeover.starts_with("# A NEW SESSION ON A TASK THAT WAS ALREADY STARTED"),
+        "{takeover}"
+    );
+    assert!(takeover.contains("`swap`:"), "{takeover}");
+
+    // Run 3 does not resume the session that run 2 named (`--session-id` in run 2's arguments).
+    let worktree = rig.worktree(&member_task);
+    let args2 = std::fs::read_to_string(worktree.join(".fake-args-2")).unwrap();
+    let args3 = std::fs::read_to_string(worktree.join(".fake-args-3")).unwrap();
+    let named2 = args2
+        .lines()
+        .skip_while(|line| *line != "--session-id")
+        .nth(1)
+        .expect("run 2 names its session with --session-id");
+    assert!(
+        !args3.lines().any(|line| line == named2),
+        "run 3 resumes run 2's session: {args3}"
+    );
 
     rig.stop().await.unwrap();
 }

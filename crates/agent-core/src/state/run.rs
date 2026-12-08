@@ -268,6 +268,34 @@ impl Run {
         self.session = Some(session);
     }
 
+    /// Forgets the session the daemon named before the CLI: a run stopped before its CLI started a session keeps no
+    /// session behind.
+    pub(super) fn forget_session(&mut self) {
+        self.session = None;
+    }
+
+    /// Whether a run is void: stopped before its CLI started a session and without a tool call. A void run does not
+    /// consume a renewal: the next run still gets the briefing.
+    #[must_use]
+    pub fn is_void(&self) -> bool {
+        if self.used_tool {
+            return false;
+        }
+        if self.session.is_some() {
+            return false;
+        }
+        matches!(
+            &self.state,
+            RunState::Ended {
+                end: RunEnd::NoStatus { exit_code: None },
+                ..
+            } | RunState::Ended {
+                end: RunEnd::Stopped,
+                ..
+            }
+        )
+    }
+
     /// Records whether the run called a tool step.
     pub(super) fn note_used_tool(&mut self, used_tool: bool) {
         self.used_tool = used_tool;
@@ -321,6 +349,13 @@ mod tests {
         Run::started(run_id(1), at(5), None)
     }
 
+    /// A run that was stopped at 6 seconds, with no session and no tool call.
+    fn stopped() -> Run {
+        let mut run = started();
+        run.end(at(6), RunEnd::Stopped).unwrap();
+        run
+    }
+
     #[test]
     fn a_new_run_is_going_and_has_the_session_it_was_given() {
         let session: SessionId = "ses-1".parse().unwrap();
@@ -344,6 +379,17 @@ mod tests {
         run.attach_session("ses-2".parse().unwrap());
 
         assert_eq!(run.session().map(SessionId::as_str), Some("ses-2"));
+    }
+
+    #[test]
+    fn a_daemon_named_session_can_be_forgotten() {
+        let mut run = started();
+        run.attach_session("ses-daemon".parse().unwrap());
+        assert_eq!(run.session().map(SessionId::as_str), Some("ses-daemon"));
+
+        run.forget_session();
+
+        assert_eq!(run.session(), None);
     }
 
     #[test]
@@ -472,6 +518,72 @@ mod tests {
             })
         );
         assert_eq!(serde_json::from_value::<Run>(value).unwrap(), run);
+    }
+
+    #[test]
+    fn a_run_stopped_without_a_session_is_void() {
+        assert!(stopped().is_void());
+    }
+
+    #[test]
+    fn a_run_ended_no_status_without_exit_code_or_session_is_void() {
+        let mut run = started();
+        run.end(at(6), RunEnd::NoStatus { exit_code: None }).unwrap();
+
+        assert!(run.is_void());
+    }
+
+    #[test]
+    fn a_run_with_a_session_is_not_void_even_when_stopped() {
+        let mut run = started();
+        run.attach_session("ses-1".parse().unwrap());
+        run.end(at(6), RunEnd::Stopped).unwrap();
+
+        assert!(!run.is_void());
+    }
+
+    #[test]
+    fn a_run_that_used_a_tool_is_not_void() {
+        let mut run = started();
+        run.note_used_tool(true);
+        run.end(at(6), RunEnd::Stopped).unwrap();
+
+        assert!(!run.is_void());
+    }
+
+    #[test]
+    fn a_run_that_is_still_running_is_not_void() {
+        assert!(!started().is_void());
+    }
+
+    #[test]
+    fn a_run_that_ends_with_a_real_status_is_not_void() {
+        let mut run = started();
+        run.end(
+            at(6),
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .unwrap();
+
+        assert!(!run.is_void());
+    }
+
+    #[test]
+    fn a_run_that_ends_hung_is_not_void() {
+        let mut run = started();
+        run.end(at(6), RunEnd::Hung).unwrap();
+
+        assert!(!run.is_void());
+    }
+
+    #[test]
+    fn a_run_ended_no_status_with_an_exit_code_is_not_void() {
+        let mut run = started();
+        run.end(at(6), RunEnd::NoStatus { exit_code: Some(1) }).unwrap();
+
+        assert!(!run.is_void());
     }
 
     #[test]

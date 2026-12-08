@@ -2103,7 +2103,11 @@ impl Owner {
         let located = self.locate(task)?;
         let now = Timestamp::now(&self.parts.clock)?;
         let mut events = Vec::new();
+        let unnamed = session.is_none();
         self.attach_session(task, session)?;
+        if unnamed {
+            self.forget_unnamed_session(task)?;
+        }
         // The order is for the run the cut ended; a human's stop of the task meanwhile drops it.
         let order = self.commit_cuts.remove(task);
         let overdue = self.overdue_cuts.remove(task);
@@ -4375,6 +4379,19 @@ impl Owner {
             return Ok(());
         }
         member.attach_session(session).map_err(|source| OwnerError::Run {
+            task: task.clone(),
+            source,
+        })
+    }
+
+    /// Forgets the session the daemon named for the current run of `task`: a run that was stopped before the CLI
+    /// started its session keeps none behind.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTask`] when `task` has no member, [`OwnerError::Run`] when no run of it is going.
+    fn forget_unnamed_session(&mut self, task: &TaskId) -> Result<(), OwnerError> {
+        let (_, mut member) = self.member_mut(task)?;
+        member.forget_unnamed_session().map_err(|source| OwnerError::Run {
             task: task.clone(),
             source,
         })

@@ -204,6 +204,8 @@ async fn silent_reviewer_rule_keeps_the_provider_refusal_wait() {
 async fn silent_reviewer_rule_preserves_the_session_after_a_daemon_cut() {
     let (mut rig, task) = reviewing("hold,verify:VERDICT: APPROVE\\nSUMMARY: fine").await;
     rig.prompt(&task, 1).await;
+    // The stop must come after the run's session is read, or the run is void (#345).
+    rig.wait_for_init(&task, 1).await;
     rig.stop().await.unwrap();
     let interrupted = rig.state();
     let member = interrupted.find_task(&task).unwrap().member;
@@ -313,4 +315,43 @@ async fn silent_reviewer_stopped_after_no_status_is_not_retried() {
     let member = state.find_task(&task).unwrap().member;
     assert_eq!(member.status(), TaskStatus::Stopped);
     assert_eq!(member.runs().len(), 1);
+}
+
+// Rule: a reviewer whose run was cut by the daemon before the CLI started its session starts a new session after the
+// daemon restarts, and the renewal is not used up by the void run.
+#[tokio::test]
+async fn a_reviewer_cut_before_its_session_starts_a_new_session_after_a_restart() {
+    let (mut rig, task) = reviewing("hold-unnamed,done:VERDICT: APPROVE\\nSUMMARY: fine").await;
+
+    // Wait for the reviewer's first (void) run to be going before we cut it.
+    rig.prompt(&task, 1).await;
+
+    // Cut the daemon before the watchdog times it out.
+    rig.stop().await.unwrap();
+    let interrupted = rig.state();
+    let member = interrupted.find_task(&task).unwrap().member;
+    assert_eq!(member.runs().len(), 1);
+    // The daemon-named session is gone: the CLI never reported one.
+    assert!(member.runs()[0].session().is_none(), "void run has no session");
+
+    // Restart: the reviewer's next action is done:VERDICT: APPROVE, and the renewal was not consumed.
+    rig.start().await;
+    let state = rig
+        .item_where("1.1", "approved after restarting its reviewer", |phase| {
+            matches!(phase, ItemPhase::Done { .. })
+        })
+        .await;
+    rig.stop().await.unwrap();
+    let member = state.find_task(&task).unwrap().member;
+    assert_eq!(member.runs().len(), 2, "two runs: the void one and the approving one");
+    assert!(member.runs()[1].session().is_some(), "the approving run has a session");
+    assert!(
+        member.renewals().is_none(),
+        "no renewal: the void run did not consume it"
+    );
+    // No "failed" notification.
+    assert!(
+        rig.notifications().iter().all(|text| !text.contains("failed")),
+        "no failed notification"
+    );
 }
