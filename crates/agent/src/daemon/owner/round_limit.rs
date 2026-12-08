@@ -49,7 +49,8 @@ pub(super) struct Timed {
     /// The task's runs, oldest first.
     pub(super) runs: Vec<RunMark>,
     /// Every question wait, including check questions, and wait for the lead's publication.
-    /// `HumanWait` also carries each DONE-to-next-run gap; `None` leaves that wait open.
+    /// `HumanWait` also carries recorded daemon outages and each DONE-to-next-run gap;
+    /// `None` leaves that wait open.
     pub(super) waits: Vec<HumanWait>,
 }
 

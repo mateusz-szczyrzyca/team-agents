@@ -128,7 +128,7 @@ impl Home {
         self.root().join(STATE_FILE)
     }
 
-    /// The timestamp of the daemon's most recent heartbeat.
+    /// The path of the daemon's most recent heartbeat file, `AGENTS_HOME/daemon.alive`.
     #[must_use]
     pub fn daemon_alive_file(&self) -> PathBuf {
         self.root().join("daemon.alive")
