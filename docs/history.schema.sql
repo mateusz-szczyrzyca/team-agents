@@ -1,4 +1,4 @@
-PRAGMA user_version = 65;
+PRAGMA user_version = 66;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -470,4 +470,11 @@ CREATE INDEX daemon_logs_by_time ON daemon_logs((substr(at,1,19)||'.'||substr(CA
 CREATE TRIGGER daemon_logs_cursor AFTER INSERT ON daemon_logs BEGIN
  UPDATE history_cursors SET value = max(value, new.id) WHERE name = 'daemon_logs';
 END;
+
+CREATE TABLE run_stop_causes (
+    run TEXT NOT NULL PRIMARY KEY REFERENCES runs (run),
+    cause TEXT NOT NULL CHECK (cause IN (
+        'commit_cut', 'round_overdue', 'lead_shift', 'swap', 'outside_round', 'silent_opinion', 'investigation'
+    ))
+) STRICT, WITHOUT ROWID;
 
