@@ -198,3 +198,46 @@ async fn post_halt_solo_refusal_keeps_the_owner_alive_and_requeues_the_lead() {
     // The same owner can service its next tick after the refused handover.
     owner.check_lead_shifts().await.unwrap();
 }
+
+#[tokio::test]
+async fn lead_shift_records_its_stop_cause_in_run_ended() {
+    let daemon = Daemon::new(&crate::fixtures::solo_state(), None);
+    daemon.scenario(1, "busy");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let log = super::super::stop_log::StopLog::default();
+    let _capture = log.subscribe();
+    owner.start_queued().await.unwrap();
+    let now = agent_core::state::Timestamp::now(&owner.parts.clock).unwrap();
+
+    owner
+        .execute_solo_shift(&team_id(0), &task(1), &"claude-2".parse().unwrap(), now)
+        .await
+        .unwrap();
+
+    assert_eq!(log.causes(), vec!["lead_shift"]);
+}
+
+#[tokio::test]
+async fn team_lead_shift_records_its_stop_cause_in_run_ended() {
+    let mut state = pair_state();
+    {
+        let mut member = state.find_task_mut(&task(2)).unwrap().1;
+        member.transition(TaskStatus::Running).unwrap();
+        member.transition(TaskStatus::Waiting).unwrap();
+    }
+    let daemon = Daemon::new(&state, None);
+    daemon.scenario(1, "busy");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let log = super::super::stop_log::StopLog::default();
+    let _capture = log.subscribe();
+    owner.start_queued().await.unwrap();
+    assert_eq!(owner.in_flight.len(), 1);
+    let now = agent_core::state::Timestamp::now(&owner.parts.clock).unwrap();
+
+    owner
+        .execute_team_shift(&team_id(0), &task(1), &"claude-2".parse().unwrap(), now)
+        .await
+        .unwrap();
+
+    assert_eq!(log.causes(), vec!["lead_shift"]);
+}

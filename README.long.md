@@ -1258,6 +1258,13 @@ select rows instead of its story, or add a row filter: `--task`, `--run`, `--age
 `--since`, `--until`, `--grep`, `-n` or `-f`. Filters intersect; `--json` emits one log row per line in this mode. Combining
 `--round` and `--team` also selects rows. A row query with no matches succeeds with empty output.
 
+A pool worker interrupted by the harness also writes a `run_ended` row naming the stop cause.
+
+A stopped run's `run_ended` row carries `cause`: `human`, `commit_cut`, `round_overdue`,
+`lead_shift`, `swap`, `outside_round`, `silent_opinion` or `investigation`. A harness stop reads
+`ended stopped by the harness: round_overdue`, for example. A human stop, or an older row without `cause`,
+reads `ended stopped by the human`.
+
 A line of a row names the task, the agent, the run and what changed (`task-… (claude-1) …: queued ← waiting`); other events
 print their fields as `key=value`. With `--task`, `--agent`, `--run`, or with `-f` and a round or a team, `agent log` also
 prints the steps of the runs it covers — the agent's messages, commands and tool calls, and their results — between the

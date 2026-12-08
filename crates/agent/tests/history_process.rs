@@ -814,10 +814,14 @@ mod history_process {
         let after = diagnostic_snapshot(&world.home).unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         // The daemon refreshes its heartbeat independently; its presence must still be preserved.
-        let comparable = |snapshot: std::collections::BTreeMap<_, _>| {
+        let comparable = |snapshot: std::collections::BTreeMap<_, (Vec<u8>, _)>| {
             snapshot
                 .into_iter()
-                .map(|(path, value)| {
+                .map(|(path, mut value)| {
+                    if path == Path::new("history.db-shm") {
+                        // SQLite's WAL-index header stores transient reader marks at offsets 100–119.
+                        value.0.iter_mut().skip(100).take(20).for_each(|byte| *byte = 0);
+                    }
                     let value = (path != Path::new("daemon.alive")).then_some(value);
                     (path, value)
                 })

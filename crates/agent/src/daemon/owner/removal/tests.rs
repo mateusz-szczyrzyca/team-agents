@@ -1269,3 +1269,23 @@ async fn forgetting_a_team_drops_its_explicit_resumes_and_logged_tips() {
         std::collections::HashSet::from([(team_id(1), tip)])
     );
 }
+
+#[tokio::test]
+async fn forgetting_a_team_discards_its_stop_causes_only() {
+    use agent_core::state::StopCause;
+
+    let daemon = Daemon::new(&pair_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.stop_causes.extend([
+        (task(1), StopCause::Swap),
+        (task(2), StopCause::Human),
+        (task(5), StopCause::RoundOverdue),
+    ]);
+
+    owner.forget_team(&team_id(0), &[task(1), task(2)]);
+
+    assert_eq!(
+        owner.stop_causes,
+        std::collections::HashMap::from([(task(5), StopCause::RoundOverdue)])
+    );
+}

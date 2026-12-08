@@ -219,3 +219,69 @@ async fn a_round_still_overdue_without_its_waits_is_cut() {
     );
     assert_eq!(overdue_handovers(&rig).len(), 1);
 }
+
+/// Starts a held run with persisted daemon logging for stop-cause assertions.
+async fn holding_with_stop_log(rig: &mut Rig) -> TaskId {
+    rig.start_with_log_layer(agent_runtime::history::HistoryLayer::deferred(
+        agent_core::log::LogLevel::Info,
+        rig.history_test_clock(),
+        agent_core::config::Secrets::default(),
+    ))
+    .await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks.first().unwrap().clone();
+    rig.item_where("1.1", "the held run starts", |phase| {
+        matches!(phase, ItemPhase::InProgress { .. })
+    })
+    .await;
+    rig.status_is(&task, TaskStatus::Running).await;
+    task
+}
+
+/// The logged causes of stopped runs after the daemon has flushed its history.
+fn logged_stop_causes(rig: &Rig) -> Vec<Option<serde_json::Value>> {
+    agent_runtime::history::Reader::open(&rig.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|entry| {
+            entry.event() == agent_core::log::LogEvent::RunEnded
+                && entry.fields().get("end") == Some(&serde_json::json!("Stopped"))
+        })
+        .map(|entry| entry.fields().get("cause").cloned())
+        .collect()
+}
+
+#[tokio::test]
+async fn round_overdue_records_its_stop_cause_in_run_ended() {
+    let mut rig =
+        rig_under("[replacement]\nagents = [\"claude-2\"]\nmode = \"off\"\n[limits]\nround_minutes = 120\n").await;
+    let task = holding_with_stop_log(&mut rig).await;
+    rig.advance_history_days(1);
+    rig.status_is(&task, TaskStatus::Failed).await;
+    rig.stop().await.unwrap();
+    assert_eq!(logged_stop_causes(&rig), vec![Some(serde_json::json!("round_overdue"))]);
+}
+
+#[tokio::test]
+async fn human_stop_records_its_stop_cause_in_run_ended() {
+    use agent_core::protocol::{Client, Command, ControlRequest, Reply, Target};
+    let mut rig = rig_under("[limits]\nround_minutes = 120\n").await;
+    let task = holding_with_stop_log(&mut rig).await;
+    let reply = crate::client::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Stop(ControlRequest {
+                target: Target::Task(task.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    rig.status_is(&task, TaskStatus::Stopped).await;
+    rig.stop().await.unwrap();
+    assert_eq!(logged_stop_causes(&rig), vec![Some(serde_json::json!("human"))]);
+}

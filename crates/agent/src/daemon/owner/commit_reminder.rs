@@ -15,7 +15,7 @@ use agent_core::ids::{AgentName, InvalidName, RunId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::protocol::EventKind;
-use agent_core::state::{CommitId, InvalidTimestamp, Round, RunEnd, State, Timestamp};
+use agent_core::state::{CommitId, InvalidTimestamp, Round, RunEnd, State, StopCause, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::Outgoing;
 use agent_runtime::git::{CommitIdentity, CommitTimeError, Git, GitError, Revision};
@@ -411,6 +411,9 @@ impl Owner {
     fn cut_for_commit(&mut self, target: &Watched, lines: u64, minutes: u64) {
         self.commit_cuts
             .insert(target.task.clone(), CommitOrder { lines, minutes });
+        self.stop_causes
+            .entry(target.task.clone())
+            .or_insert(StopCause::CommitCut);
         if let Some(cancel) = self.cancels.get(&target.task) {
             cancel.cancel();
         }
