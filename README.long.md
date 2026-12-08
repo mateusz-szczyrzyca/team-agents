@@ -413,7 +413,7 @@ and `AGENTS_HOME`, then enable it with `systemctl --user enable --now agent-web`
 The main page shows the gauges and, under `Teams now`, one block per open team with three bordered tables: the team
 (repository, autopilot ON/OFF, counts of pending, in progress, in review, approved and done items, and the task), its
 open rounds (item, state, pull request, and start), and its tasks (role, agent, and status; for a running task, its
-current command cut to 50 characters). It refreshes itself.
+current command cut to 50 characters). Running tasks come first, then the others by when their last run ended, newest first. Each role has its own colour (coordinator purple, member teal, worker grey, reviewer pink, investigator indigo); a waiting task is orange and a task with questions yellow. The team page's People table uses the same order and colours. It refreshes itself.
 
 The sections that the main page no longer holds are on the page `Activity` (`/activity`), in this order: running now,
 current teams, pauses, shifts and model actions. The menu lists `Activity` right after `Dashboard`.
