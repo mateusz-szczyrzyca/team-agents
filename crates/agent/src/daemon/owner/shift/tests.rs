@@ -198,3 +198,21 @@ async fn post_halt_solo_refusal_keeps_the_owner_alive_and_requeues_the_lead() {
     // The same owner can service its next tick after the refused handover.
     owner.check_lead_shifts().await.unwrap();
 }
+
+#[tokio::test]
+async fn lead_shift_records_its_stop_cause_in_run_ended() {
+    let daemon = Daemon::new(&crate::fixtures::solo_state(), None);
+    daemon.scenario(1, "busy");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let log = super::super::stop_log::StopLog::default();
+    let _capture = log.subscribe();
+    owner.start_queued().await.unwrap();
+    let now = agent_core::state::Timestamp::now(&owner.parts.clock).unwrap();
+
+    owner
+        .execute_solo_shift(&team_id(0), &task(1), &"claude-2".parse().unwrap(), now)
+        .await
+        .unwrap();
+
+    assert_eq!(log.causes(), vec!["lead_shift"]);
+}

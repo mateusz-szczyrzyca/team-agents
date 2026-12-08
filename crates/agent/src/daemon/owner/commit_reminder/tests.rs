@@ -726,3 +726,47 @@ async fn commit_cut_records_its_stop_cause_in_run_ended() {
         .collect();
     assert_eq!(stopped, vec![Some(serde_json::json!("commit_cut"))]);
 }
+
+#[tokio::test]
+async fn commit_cut_preserves_an_existing_stop_cause() {
+    use agent_core::state::StopCause;
+
+    let (_daemon, mut owner, watched) = owner_watching().await;
+    for cause in [
+        StopCause::Human,
+        StopCause::RoundOverdue,
+        StopCause::LeadShift,
+        StopCause::Swap,
+        StopCause::OutsideRound,
+        StopCause::SilentOpinion,
+        StopCause::Investigation,
+    ] {
+        owner.stop_causes.insert(watched.task.clone(), cause);
+
+        owner.cut_for_commit(&watched, 400, 2);
+
+        assert_eq!(owner.stop_causes.get(&watched.task), Some(&cause));
+    }
+}
+
+#[tokio::test]
+async fn resumed_commit_cut_omits_stop_cause_when_the_run_finishes() {
+    let (mut daemon, worktree) = daemon_for(
+        "dirty-hold-commit",
+        "[commit_reminder]\nlines = 300\nminutes = 1\ncut_after = 1\n",
+    );
+    daemon.start().await;
+    until("the stand-in to leave its work", || worktree.join("dirty.txt").exists()).await;
+    daemon.clock.advance(time::Duration::minutes(2));
+    until("the reminder on the bus", || chats(&daemon).len() == 1).await;
+    daemon.clock.advance(time::Duration::minutes(2));
+    daemon.status_is(1, TaskStatus::Waiting).await;
+    daemon.stop().await.unwrap();
+
+    let finished: Vec<_> = logged(&daemon, LogEvent::RunEnded)
+        .into_iter()
+        .filter(|entry| entry.fields().get("end") != Some(&serde_json::json!("Stopped")))
+        .collect();
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].fields().get("cause"), None);
+}

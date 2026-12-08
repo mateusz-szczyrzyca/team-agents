@@ -74,6 +74,8 @@ mod snapshots;
 mod solo_split;
 mod split;
 mod start;
+#[cfg(test)]
+mod stop_log;
 mod swap;
 mod takeover;
 mod teams;
