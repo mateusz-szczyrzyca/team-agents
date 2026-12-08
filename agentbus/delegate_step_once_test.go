@@ -1,8 +1,8 @@
 package main
 
-// Tests of one request per step (#704, written first): a step of a plan that is out to an unfinished request of the
-// same task is refused to a second request, whoever asks — the member by its tool or the harness for it — so that two
-// workers never do the same step at once.
+// Tests of one request per step (#704, written first): a step of a plan that is out to a request of the same task that
+// no worker runs yet is refused to a second request, whoever asks — the member by its tool or the harness for it — so
+// that two requests made seconds apart do not send two workers to the same step.
 
 import (
 	"strings"
@@ -15,7 +15,7 @@ var twoFreeWorkers = map[string][3]string{"m": {"normal", "a", "active"}, "w": {
 	"v": {"worker", "z", "sleeping"}}
 
 func TestASecondRequestForAStepThatIsOutIsRefused(t *testing.T) {
-	for _, status := range []HelperStatus{HelperQueued, HelperStarting, HelperRunning} {
+	for _, status := range []HelperStatus{HelperQueued, HelperStarting} {
 		t.Run(string(status), func(t *testing.T) {
 			b := newBus(t)
 			m := planMember(t, b, twoFreeWorkers)
@@ -50,6 +50,17 @@ func TestAStepIsGivenAgainOnceItsRequestHasFinished(t *testing.T) {
 			chk(t).ok(toolResult(m.delegateFields(namedFields(t.TempDir()))))
 		})
 	}
+}
+
+// TestARunningRequestDoesNotHoldItsStep keeps what the worker request process tests ask for: a requester may ask for a
+// step again while its first request runs or is being checked, and a free worker takes it.
+func TestARunningRequestDoesNotHoldItsStep(t *testing.T) {
+	b := newBus(t)
+	m := planMember(t, b, twoFreeWorkers)
+	chk(t).ok(toolResult(m.delegateFields(namedFields(t.TempDir()))))
+	setHelperStatus(t, b, 1, HelperRunning)
+
+	chk(t).ok(toolResult(m.delegateFields(namedFields(t.TempDir()))))
 }
 
 func TestAnotherStepOrAnotherTaskIsNotHeldByAStepThatIsOut(t *testing.T) {
