@@ -199,3 +199,43 @@ async fn move_maybe_idle_with_none_clears_stale_cause_on_waiting_to_stopped() {
         .expect("task_status_changed row to stopped");
     assert_eq!(stopped_row.get("cause"), None);
 }
+
+#[test]
+fn idle_cause_for_finish_pause_halt_on_stopped_keeps_lead_takeover_cause() {
+    use agent_core::kinds::Role;
+    use agent_core::state::StopCause;
+
+    use crate::daemon::control::Halt;
+
+    let hung_while_paused = super::idle_cause_for_finish(
+        TaskStatus::Stopped,
+        Some(Halt::Pause),
+        None,
+        true,
+        &RunEnd::Hung,
+        Role::Member,
+    );
+    assert_eq!(hung_while_paused, Some(IdleCause::HungToLead));
+
+    let failed_while_paused = super::idle_cause_for_finish(
+        TaskStatus::Stopped,
+        Some(Halt::Pause),
+        None,
+        false,
+        &RunEnd::Reported {
+            outcome: RunOutcome::Failed,
+        },
+        Role::Member,
+    );
+    assert_eq!(failed_while_paused, Some(IdleCause::WorkToLead));
+
+    let stopped_by_human = super::idle_cause_for_finish(
+        TaskStatus::Stopped,
+        Some(Halt::Stop),
+        None,
+        true,
+        &RunEnd::Hung,
+        Role::Member,
+    );
+    assert_eq!(stopped_by_human, Some(IdleCause::Stopped(StopCause::Human)));
+}

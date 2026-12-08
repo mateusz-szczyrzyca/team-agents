@@ -2457,14 +2457,7 @@ impl Owner {
                 .await?
         };
         let status = halt.map_or(status, |halt| after_halt(halt, status));
-        let cause = idle_cause_for_finish(
-            status,
-            halt.is_some(),
-            stop_cause,
-            is_hung,
-            &run.classified.end,
-            located.role,
-        );
+        let cause = idle_cause_for_finish(status, halt, stop_cause, is_hung, &run.classified.end, located.role);
         self.move_maybe_idle(task, &located.team, status, cause, &mut events)?;
         self.note_human_pause(task, halt, status, now);
         if status == TaskStatus::Waiting {
@@ -4790,14 +4783,14 @@ pub(super) async fn try_read_plan(
 /// Computes the [`agent_core::state::IdleCause`] for a finished run transitioning to `status`.
 fn idle_cause_for_finish(
     status: TaskStatus,
-    halted: bool,
+    halt: Option<Halt>,
     stop_cause: Option<StopCause>,
     is_hung: bool,
     end: &RunEnd,
     role: Role,
 ) -> Option<agent_core::state::IdleCause> {
     match status {
-        TaskStatus::Stopped => Some(if halted {
+        TaskStatus::Stopped => Some(if halt.is_some() {
             agent_core::state::IdleCause::Stopped(stop_cause.unwrap_or(StopCause::Human))
         } else if is_hung {
             agent_core::state::IdleCause::HungToLead
