@@ -196,3 +196,14 @@ fn outage_free_legacy_state_loads_and_saves_byte_for_byte() {
     assert_eq!(state.outages(), &[]);
     assert_eq!(state.to_json().unwrap(), before);
 }
+
+#[test]
+fn outage_rejects_unknown_persisted_fields() {
+    let value = json!({
+        "from": "2026-12-08T01:00:00Z",
+        "to": "2026-12-08T02:00:00Z",
+        "unexpected": true,
+    });
+    let result = serde_json::from_value::<super::Outage>(value);
+    assert!(matches!(result, Err(error) if error.is_data()));
+}
