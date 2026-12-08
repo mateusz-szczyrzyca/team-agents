@@ -432,7 +432,7 @@ impl Owner {
             let mut events = Vec::new();
             let (status, notice) = match settled {
                 ProposalEnd::Questions => match self.ask(&task, &located, now, &mut events).await? {
-                    Asked::Recorded(notice) => (TaskStatus::Questions, Some(notice)),
+                    Asked::Recorded(notice) => (TaskStatus::Questions, notice),
                     Asked::Unusable(notice) => (TaskStatus::Failed, Some(notice)),
                 },
                 ProposalEnd::Queued => (TaskStatus::Queued, None),
