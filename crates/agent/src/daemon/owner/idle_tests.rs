@@ -166,3 +166,36 @@ async fn reviewer_between_reviews_sets_idle_next_review() {
         .expect("task_status_changed row to waiting");
     assert_eq!(waiting_row.get("cause").map(String::as_str), Some("next_review"));
 }
+
+#[tokio::test]
+async fn move_maybe_idle_with_none_clears_stale_cause_on_waiting_to_stopped() {
+    let mut state = reviewed_pair_state();
+    {
+        let (_, mut member) = state.find_task_mut(&task(3)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.set_idle(Some(IdleCause::NextReview));
+        member.transition(TaskStatus::Waiting).unwrap();
+    }
+
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = LogEvents::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    let team_id = owner.locate(&task(3)).unwrap().team;
+    let mut protocol_events = Vec::new();
+    owner
+        .move_maybe_idle(&task(3), &team_id, TaskStatus::Stopped, None, &mut protocol_events)
+        .unwrap();
+
+    let member = owner.parts.state.find_task(&task(3)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.idle(), None);
+
+    let stopped_row = events
+        .named("task_status_changed")
+        .into_iter()
+        .find(|row| row.get("to").map(String::as_str) == Some("stopped"))
+        .expect("task_status_changed row to stopped");
+    assert_eq!(stopped_row.get("cause"), None);
+}
