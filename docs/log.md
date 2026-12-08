@@ -414,7 +414,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `item_phase_changed` | `info` | An item's phase changes. |
 | `task_status_changed` | `info` | A task's status changes. |
 | `run_started` | `info` | A model CLI run starts. A run that the bus's wake-up starts also has `why` (`wake_up`), `message_id`, `from` and `wake_ups` (the number of this wake-up for that message). |
-| `run_ended` | `info` | A model CLI run ends. A stopped run carries the field `cause` — `human`, `commit_cut`, `round_overdue`, `lead_shift`, `swap`, `outside_round`, `silent_opinion` or `investigation` |
+| `run_ended` | `info` | A model CLI run ends. A stopped run carries the field `cause` — `human`, `commit_cut`, `round_overdue`, `lead_shift`, `swap`, `outside_round`, `silent_opinion` or `investigation`. |
 | `daemon_started` | `info` | The daemon has opened its state and its history and serves its socket, with `home`. |
 | `daemon_outage_recorded` | `info` | At the start of the daemon: it was not running from `from` to `to` (`minutes`); the round clock leaves this time out. |
 | `daemon_stop_requested` | `info` | A signal asks the daemon to stop, with `signal` (`SIGTERM` or `SIGINT`). |
