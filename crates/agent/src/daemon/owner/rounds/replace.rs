@@ -21,6 +21,7 @@ use super::super::{Owner, OwnerError};
 use super::asleep::saved_notice_where;
 use super::reviewers::Prepared;
 use super::{Announcement, AutopilotNotice, Lead, PublishError, Pulls};
+use crate::daemon::control::Steer;
 use crate::daemon::merge::count;
 use crate::daemon::review::{free_reviewers, investigator_of, select_reviewers};
 use crate::daemon::settle::limit_of;
@@ -273,7 +274,7 @@ impl Owner {
             return Ok(false);
         }
         let reply = self
-            .resume_request(&Client::Cli, &Target::Task(gone.task.clone()))
+            .control_request(&Client::Cli, Steer::Resume, &Target::Task(gone.task.clone()))
             .await?;
         let Ok(Reply::Applied { tasks }) = &reply else {
             tracing::warn!(
