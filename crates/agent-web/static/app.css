@@ -142,6 +142,37 @@ dd { margin: 0; overflow-wrap: anywhere; }
     }
 }
 
+/* Teams now: three bordered tables per open team on the main page; counts are right-aligned. */
+.team-now {
+    margin-bottom: 1.5rem;
+}
+
+.team-now table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 0.5rem;
+}
+
+.team-now th,
+.team-now td {
+    border: 1px solid var(--border);
+    padding: 0.3rem 0.5rem;
+    text-align: left;
+    vertical-align: top;
+}
+
+.team-now th {
+    background: var(--background);
+}
+
+.team-now td.num {
+    text-align: right;
+}
+
+.team-now td.doing {
+    overflow-wrap: anywhere;
+}
+
 /* A bus message is free text: it wraps instead of widening the page. */
 .bus-message pre {
     white-space: pre-wrap;
