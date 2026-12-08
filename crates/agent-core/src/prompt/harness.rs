@@ -197,6 +197,8 @@ pub enum HarnessPrompt {
     PlanMissing,
     /// What a run sent back because its plan does not parse is told.
     PlanUnreadable,
+    /// What a run sent back because its questions file cannot be read or parsed is told.
+    QuestionsUnreadable,
     /// What a member or coordinator is told on the bus at a checkpoint that finds its plan unreadable.
     PlanUnreadableNow,
     /// What a run sent back because steps of its plan are still to do or in hand is told.
@@ -331,6 +333,7 @@ impl HarnessPrompt {
         Self::Plan,
         Self::PlanMissing,
         Self::PlanUnreadable,
+        Self::QuestionsUnreadable,
         Self::PlanUnreadableNow,
         Self::PlanUnfinished,
         Self::PlanLostStep,
@@ -654,6 +657,11 @@ impl HarnessPrompt {
             Self::Plan => PromptSpec::new("harness/run/plan.md", Audience::Model, &[]),
             Self::PlanMissing => PromptSpec::new("harness/run/plan-missing.md", Audience::Model, &[]),
             Self::PlanUnreadable => PromptSpec::new("harness/run/plan-unreadable.md", Audience::Model, &["error"]),
+            Self::QuestionsUnreadable => PromptSpec::new(
+                "harness/run/questions-unreadable.md",
+                Audience::Model,
+                &["error", "file"],
+            ),
             Self::PlanUnreadableNow => {
                 PromptSpec::new("harness/run/plan-unreadable-now.md", Audience::Model, &["error"])
             }

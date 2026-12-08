@@ -1450,3 +1450,7 @@ mod answered_questions_notice_tests;
 #[cfg(test)]
 #[path = "rounds/tests/silent_reviewer.rs"]
 mod silent_reviewer_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/questions_unreadable.rs"]
+mod questions_unreadable_tests;

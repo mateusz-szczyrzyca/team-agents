@@ -39,6 +39,7 @@ use agent_runtime::plan::check::{
 };
 use agent_runtime::process::error_chain;
 use agent_runtime::run::compose::ComposeError;
+use agent_runtime::store::Home;
 use agent_runtime::text_file::{ReplaceError, TextFileError, read_text_file, replace_text_file};
 use tracing::instrument::WithSubscriber;
 
@@ -753,7 +754,7 @@ impl Owner {
         number: NonZeroU32,
         now: Timestamp,
     ) -> Result<(), PlanQuestionError> {
-        let told = correction(&self.parts.texts, reason)?;
+        let told = correction_for_task(&self.parts.texts, self.parts.store.home(), task, reason)?;
         let values = Variables::new()
             .with("task", task.as_str())?
             .with("agent", located.agent.as_str())?
@@ -2236,7 +2237,32 @@ enum PlanQuestionError {
 /// # Errors
 /// [`ComposeError`] when the text does not take its values: a mistake of the prompt files, which the daemon checks
 /// when it starts.
-pub(super) fn correction(texts: &HarnessPrompts, reason: &PlanReason) -> Result<String, ComposeError> {
+#[cfg(test)]
+fn correction(texts: &HarnessPrompts, reason: &PlanReason) -> Result<String, ComposeError> {
+    render_correction(texts, None, reason)
+}
+
+/// The correction a run of `task` in `home` sent back for `reason` is told, resolving task-specific paths such as the
+/// unreadable questions file.
+///
+/// # Errors
+/// [`ComposeError`] when the text does not take its values: a mistake of the prompt files, which the daemon checks
+/// when it starts.
+pub(super) fn correction_for_task(
+    texts: &HarnessPrompts,
+    home: &Home,
+    task: &TaskId,
+    reason: &PlanReason,
+) -> Result<String, ComposeError> {
+    render_correction(texts, Some((home, task)), reason)
+}
+
+/// Renders the correction prompt for `reason`, using `target` to format task-relative paths when available.
+fn render_correction(
+    texts: &HarnessPrompts,
+    target: Option<(&Home, &TaskId)>,
+    reason: &PlanReason,
+) -> Result<String, ComposeError> {
     let steps =
         |steps: &[agent_core::ids::ItemId]| steps.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
     let text = match reason {
@@ -2313,6 +2339,16 @@ pub(super) fn correction(texts: &HarnessPrompts, reason: &PlanReason) -> Result<
                     .with("output", mismatch.tail.as_str())?,
             )?;
             format!("{fault_text}\n\n{mismatch_text}")
+        }
+        PlanReason::QuestionsUnreadable { number, detail } => {
+            let file = target.map_or_else(
+                || format!("questions-{number}.md"),
+                |(home, task)| home.questions_file(task, *number).display().to_string(),
+            );
+            texts.render(
+                HarnessPrompt::QuestionsUnreadable,
+                &Variables::new().with("file", file)?.with("error", detail.as_str())?,
+            )?
         }
     };
     Ok(text)
