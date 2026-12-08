@@ -230,6 +230,8 @@ async fn a_restart_after_a_takeover_goes_on_with_the_agent_that_took_it_over() {
     let task = tasks[0].clone();
     rig.wait_for("claude-2's first run", || rig.runs(&task) >= 7).await;
     rig.status_is(&task, TaskStatus::Running).await;
+    // The stop must come after the run's session is read, or the run is void (#345).
+    rig.wait_for_init(&task, 7).await;
 
     rig.stop().await.unwrap();
     std::fs::write(rig.worktree(&task).join(".fake-continue"), "").unwrap();

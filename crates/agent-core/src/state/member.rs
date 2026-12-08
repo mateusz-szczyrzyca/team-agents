@@ -346,6 +346,14 @@ impl CheckedMut<'_, Member> {
         self.value.attach_session(session)
     }
 
+    /// Forgets the session of the current run. See [`Member::forget_unnamed_session`].
+    ///
+    /// # Errors
+    /// [`RunError::NotRunning`] when no run is going.
+    pub fn forget_unnamed_session(&mut self) -> Result<(), RunError> {
+        self.value.forget_unnamed_session()
+    }
+
     /// See [`Member::note_used_tool`].
     ///
     /// # Errors
@@ -1084,6 +1092,16 @@ impl Member {
         Ok(())
     }
 
+    /// Forgets the session of the current run: a run stopped before its CLI started a session keeps no session behind.
+    /// An earlier run's session is not cleared; [`last_session`](Member::last_session) still finds it.
+    ///
+    /// # Errors
+    /// [`RunError::NotRunning`] when no run is going.
+    pub fn forget_unnamed_session(&mut self) -> Result<(), RunError> {
+        self.current_run_mut()?.forget_session();
+        Ok(())
+    }
+
     /// Records whether the run that is going called a tool step.
     ///
     /// # Errors
@@ -1153,12 +1171,20 @@ impl Member {
         last != previous
     }
 
-    /// Whether the task was started anew and the run of its new session has not begun: that run is briefed.
+    /// Whether the task was started anew and the run of its new session has not begun: that run is briefed. Every run
+    /// since the renewal is void — ended `Stopped` or `NoStatus` with no exit code, no session, no tool call — so a renewal
+    /// is not used up.
     #[must_use]
     pub fn awaits_new_session(&self) -> bool {
-        self.renewals
-            .as_ref()
-            .is_some_and(|renewals| renewals.awaits_run(self.runs.len()))
+        let Some(renewals) = self.renewals.as_ref() else {
+            return false;
+        };
+        if renewals.awaits_run(self.runs.len()) {
+            return true;
+        }
+        // Every run since the renewal that had substance (not void) consumes it; all-void keeps it.
+        let since = renewal::runs_since(&self.runs, Some(renewals));
+        !since.is_empty() && since.iter().all(Run::is_void)
     }
 
     /// Whether the last run is the immediate run of the last renewal: the only run since the task was last started
@@ -1599,6 +1625,53 @@ mod tests {
             Err(RunError::NotRunning)
         );
         assert!(member.last_session().is_none());
+    }
+
+    #[test]
+    fn a_run_stopped_before_its_cli_started_a_session_forgets_the_daemon_named_session() {
+        let mut member = codex();
+        member
+            .begin_run(run(1), at(5), Some("ses-daemon".parse().unwrap()))
+            .unwrap();
+        assert_eq!(member.runs()[0].session().map(SessionId::as_str), Some("ses-daemon"));
+
+        member.forget_unnamed_session().unwrap();
+
+        assert_eq!(member.runs()[0].session(), None);
+
+        // last_session still finds a session from an earlier run.
+        member.end_run(at(6), RunEnd::Stopped).unwrap();
+        member
+            .begin_run(run(2), at(7), Some("ses-real".parse().unwrap()))
+            .unwrap();
+        member.attach_session("ses-real".parse().unwrap()).unwrap();
+        member.end_run(at(8), RunEnd::Stopped).unwrap();
+        assert_eq!(member.last_session().map(SessionId::as_str), Some("ses-real"));
+    }
+
+    #[test]
+    fn forgetting_a_session_keeps_the_session_of_an_earlier_run() {
+        let mut member = codex();
+        member
+            .begin_run(run(1), at(5), Some("ses-real".parse().unwrap()))
+            .unwrap();
+        member.end_run(at(6), RunEnd::Stopped).unwrap();
+        member
+            .begin_run(run(2), at(7), Some("ses-daemon".parse().unwrap()))
+            .unwrap();
+
+        member.forget_unnamed_session().unwrap();
+        member.end_run(at(8), RunEnd::Stopped).unwrap();
+
+        assert_eq!(member.runs()[1].session(), None);
+        assert_eq!(member.last_session().map(SessionId::as_str), Some("ses-real"));
+    }
+
+    #[test]
+    fn forgetting_a_session_without_a_running_run_is_refused() {
+        let mut member = codex();
+
+        assert_eq!(member.forget_unnamed_session(), Err(RunError::NotRunning));
     }
 
     // ---- questions ----------------------------------------------------------------------------------------------

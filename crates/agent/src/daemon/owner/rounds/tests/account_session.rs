@@ -151,11 +151,15 @@ async fn account_changed_between_runs_starts_from_briefing_across_a_daemon_resta
         worktree.join("staged.txt").exists()
     })
     .await;
+    // The cut run's session must be read before the cut, or the run is void (#345).
+    rig.wait_for_init(&tasks[0], 1).await;
     rig.stop().await.unwrap();
     give_the_account(&rig);
     rig.start().await;
     let first = rig.prompt(&tasks[0], 2).await;
     assert!(first.starts_with(BRIEFING), "{first}");
+    // The stop must come after the run's session is read, or the run is void (#345).
+    rig.wait_for_init(&tasks[0], 2).await;
 
     rig.stop().await.unwrap();
     rig.start().await;
@@ -232,19 +236,21 @@ async fn account_changed_between_runs_starts_a_reviewer_from_briefing() {
         .unwrap()
         .task()
         .clone();
+    // The stop must come after the reviewer's session is read, or the run is void (#345).
+    rig.wait_for_init(&reviewer, 1).await;
 
     rig.stop().await.unwrap();
     give_the_reviewers_an_account(&rig);
     rig.start().await;
-    // The stand-in counts the runs of a reviewer's worktree from one again after the restart, so the run that follows the
-    // cut one is the first it knows; wait for its prompt to be the briefing, not the one of the run before.
+    // The stand-in numbers the runs of a reviewer's worktree across the restart: the cut run is run 1 and the run that
+    // follows it is run 2. Wait for the prompt of run 2 to be the briefing.
     rig.wait_for("the cut review to start a new session from the briefing", || {
-        std::fs::read_to_string(rig.worktree(&reviewer).join(".fake-prompt-1"))
+        std::fs::read_to_string(rig.worktree(&reviewer).join(".fake-prompt-2"))
             .is_ok_and(|text| text.starts_with(BRIEFING))
     })
     .await;
-    let briefing = rig.prompt(&reviewer, 1).await;
-    let args = std::fs::read_to_string(rig.worktree(&reviewer).join(".fake-args-1")).unwrap();
+    let briefing = rig.prompt(&reviewer, 2).await;
+    let args = std::fs::read_to_string(rig.worktree(&reviewer).join(".fake-args-2")).unwrap();
     rig.stop().await.unwrap();
 
     assert!(!args.contains("--resume"), "not the old session: {args}");
@@ -338,6 +344,8 @@ async fn account_changed_between_runs_starts_an_investigator_with_the_reason() {
     let name = member.agent().name().to_owned();
     let task = member.task().clone();
     rig.prompt(&task, 1).await;
+    // The stop must come after the run's session is read, or the run is void (#345).
+    rig.wait_for_init(&task, 1).await;
 
     rig.stop().await.unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
@@ -413,6 +421,8 @@ async fn account_changed_between_runs_gives_an_investigator_its_saved_plan() {
         format!("Look at the account.\n\n1. Look\n[>] 1.1 {INVESTIGATOR_PLAN_MARKER}\n    Check: reviewer\n"),
     )
     .unwrap();
+    // The stop must come after the run's session is read, or the run is void (#345).
+    rig.wait_for_init(&task, 1).await;
 
     rig.stop().await.unwrap();
     let text = std::fs::read_to_string(&path).unwrap();

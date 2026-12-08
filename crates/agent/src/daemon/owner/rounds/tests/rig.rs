@@ -662,6 +662,25 @@ impl Rig {
         }
     }
 
+    /// Waits until the stand-in CLI of run `number` (1-based) of `task` printed its init line into the run's output:
+    /// only then has the daemon read the session the run named, so a stop before it leaves a void run (#345).
+    pub(super) async fn wait_for_init(&self, task: &TaskId, number: usize) {
+        let state = self
+            .state_where(&format!("run {number} of {task}"), |state| {
+                state
+                    .find_task(task)
+                    .is_some_and(|found| found.member.runs().len() >= number)
+            })
+            .await;
+        let run = state.find_task(task).unwrap().member.runs()[number - 1].id().clone();
+        let out = self.home.run_dir(task, &run).join("out.jsonl");
+        self.wait_for(&format!("the init line of run {number} of {task}"), || {
+            // The init line the stand-in CLI prints first (`"subtype":"init"`, see the fixture).
+            std::fs::read_to_string(&out).is_ok_and(|text| text.contains("\"subtype\":\"init\""))
+        })
+        .await;
+    }
+
     /// The notifications written so far.
     pub(super) fn notifications(&self) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(self.home.notifications_dir()) else {
