@@ -48,8 +48,8 @@ fn member_with_idle_outside_round_round_trips_and_rejects_nonsense() {
         "runs": [],
         "questions": []
     }"#;
-    let err = serde_json::from_str::<Member>(nonsense);
-    assert!(err.is_err(), "unknown idle cause must fail to load");
+    let err = serde_json::from_str::<Member>(nonsense).expect_err("unknown idle cause must fail to load");
+    assert_eq!(err.classify(), serde_json::error::Category::Data, "{err}");
 }
 
 #[test]

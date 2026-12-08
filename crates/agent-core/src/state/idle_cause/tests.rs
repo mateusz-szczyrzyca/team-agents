@@ -73,7 +73,7 @@ fn idle_cause_serde_and_as_str_round_trip_every_variant() {
 #[test]
 fn idle_cause_rejects_unknown_or_non_string_values() {
     for bad in ["\"nonsense\"", "\"\"", "\"Human\"", "{\"stopped\":\"human\"}", "42"] {
-        let parsed: Result<IdleCause, _> = serde_json::from_str(bad);
-        assert!(parsed.is_err(), "expected error for {bad}");
+        let err = serde_json::from_str::<IdleCause>(bad).expect_err("expected deserialization error");
+        assert_eq!(err.classify(), serde_json::error::Category::Data, "for {bad}: {err}");
     }
 }
