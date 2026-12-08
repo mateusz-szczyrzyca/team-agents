@@ -12,7 +12,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ## agent 0.282.0 · agent-runtime 0.196.0 — 08.12.2026 — PR #707
 
 ### Bug fixes
-- [agent] [agent-runtime] [agentbus] A step of a member's plan no longer goes to two workers at once: a second request for a step that is still out is refused with the request that has it (`step 1.3 is with H85 already`), and the harness leaves the step to that request.
+- [agent] [agent-runtime] [agentbus] A step of a member's plan no longer goes to two workers at once: when the member asks for a step the harness has just given out for it, or the other way round, the second request is refused with the request that has it (`step 1.3 is with H85 already`), and the harness leaves the step to that request.
 
 ## agent-web 0.141.0 — 08.12.2026 — PR #705
 
