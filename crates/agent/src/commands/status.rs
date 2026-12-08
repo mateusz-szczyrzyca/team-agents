@@ -963,7 +963,7 @@ async fn teams(
 ) -> Result<Listing, StatusError> {
     let command = Command::Status(StatusRequest { target });
     let reply = match query {
-        VersionsQuery::Include => connection.request_versions(Client::Cli, command).await?,
+        VersionsQuery::Include => connection.request_status(Client::Cli, command).await?,
         VersionsQuery::Omit => connection.request(Client::Cli, command).await?,
     };
     // Read before any other request: the next answer replaces the versions of this one.

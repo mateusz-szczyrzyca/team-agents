@@ -216,10 +216,34 @@ impl Connection {
 
     /// Requests status replies carrying idle causes (protocol 13), falling back to earlier supported formats.
     pub(crate) async fn request_status(&mut self, client: Client, command: Command) -> Result<Reply, ClientError> {
-        self.request_versions(client, command).await
+        let (mut format, mut probe_reply) = self.negotiate_versions(&client).await?;
+        if format == ReplyFormat::FailedReason
+            && probe_reply.is_some()
+            && let Some(reply) = self.upgrade_to_shares(&client).await?
+        {
+            format = ReplyFormat::Shares;
+            probe_reply = Some(reply);
+        }
+        if format == ReplyFormat::Shares
+            && probe_reply.is_some()
+            && let Some(reply) = self.upgrade_to_idle_cause(&client).await?
+        {
+            format = ReplyFormat::IdleCause;
+            probe_reply = Some(reply);
+        }
+        if matches!(
+            &command,
+            Command::Status(agent_core::protocol::StatusRequest { target: None })
+        ) && let Some(reply) = probe_reply
+        {
+            return Ok(reply);
+        }
+        self.converse_format(client, command, Some(REQUEST_TIMEOUT), format)
+            .await
     }
 
     /// Requests status replies carrying the daemon's crate versions, falling back to earlier supported formats.
+    #[cfg(test)]
     pub(crate) async fn request_versions(&mut self, client: Client, command: Command) -> Result<Reply, ClientError> {
         let (mut format, mut probe_reply) = self.negotiate_versions(&client).await?;
         // A daemon that answered the protocol-eight probe in this call may also speak protocol eleven: only a fresh
@@ -313,6 +337,42 @@ impl Connection {
                     "daemon refused protocol eleven; keeping the protocol eight format");
                 *self = Self::connect(&self.socket).await?;
                 self.format = Some(ReplyFormat::FailedReason);
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Probes protocol thirteen with a status request. A daemon that refuses it keeps the protocol-eleven format: the
+    /// connection is reopened, as after any refused probe, and `None` is returned.
+    async fn upgrade_to_idle_cause(&mut self, client: &Client) -> Result<Option<Reply>, ClientError> {
+        let probe = Command::Status(agent_core::protocol::StatusRequest { target: None });
+        match self
+            .converse_format(client.clone(), probe, Some(REQUEST_TIMEOUT), ReplyFormat::IdleCause)
+            .await
+        {
+            Ok(reply) => {
+                self.format = Some(ReplyFormat::IdleCause);
+                Ok(Some(reply))
+            }
+            Err(error)
+                if matches!(
+                    &error,
+                    ClientError::Closed
+                        | ClientError::WrongAnswer {
+                            found: RequestId(0),
+                            ..
+                        }
+                        | ClientError::Refused(Failure {
+                            kind: agent_core::protocol::FailureKind::Invalid,
+                            ..
+                        })
+                ) =>
+            {
+                tracing::debug!(error = %agent_runtime::process::error_chain(&error),
+                    "daemon refused protocol thirteen; keeping the protocol eleven format");
+                *self = Self::connect(&self.socket).await?;
+                self.format = Some(ReplyFormat::Shares);
                 Ok(None)
             }
             Err(error) => Err(error),
