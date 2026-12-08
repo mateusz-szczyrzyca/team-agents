@@ -530,7 +530,12 @@ fn with_plan(
     // that is closed, and the keeping is only reset when the run begins, after this prompt is made.
     let carried = plan == PlanStart::Continued;
     if let Some(reason) = keeping.and_then(PlanKeeping::pending).filter(|_| carried) {
-        sections.push(super::plan::correction(ctx.texts, reason)?);
+        sections.push(super::plan::correction_for_task(
+            ctx.texts,
+            ctx.home,
+            member.task(),
+            reason,
+        )?);
     }
     for (step, command) in member.plan_refused_gate().iter().filter(|_| carried) {
         let variables = Variables::new()

@@ -85,7 +85,7 @@ mod worker_result;
 mod worker_steps;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -114,8 +114,8 @@ use agent_core::protocol::{
     TeamSummary, mark_runs_elsewhere,
 };
 use agent_core::state::{
-    BeginRunError, CloseRoundError, CommitId, InvalidTimestamp, NewRun, Outage, Participant, Question, QuestionError,
-    RunEnd, RunError, SessionId, State, StateOpenRoundError, Team, Timestamp,
+    BeginRunError, CloseRoundError, CommitId, InvalidTimestamp, NewRun, Outage, Participant, PlanReason, Question,
+    QuestionError, RunEnd, RunError, SessionId, State, StateOpenRoundError, Team, Timestamp,
 };
 use agent_core::status::{InvalidTransition, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{AgentBus, AgentBusError, InvTransition, MemberState, Outgoing, Recipient};
@@ -671,8 +671,15 @@ impl BusStanding {
 enum Asked {
     /// The questions are recorded; the human is told when the file is not already answered.
     Recorded(Option<Notice>),
-    /// The file cannot be used: the task fails.
-    Unusable(Notice),
+    /// The file cannot be used: its questions number, the parse or read error, and the failure notice.
+    Unusable {
+        /// The questions number that could not be read.
+        number: NonZeroU32,
+        /// Why the file could not be read or parsed.
+        detail: String,
+        /// The failure notice when the run is not sent back.
+        notice: Notice,
+    },
 }
 
 /// Request-run ownership and provider rotation, kept together off the owner's stack.
@@ -2948,7 +2955,9 @@ impl Owner {
                 self.hangs.remove(task);
                 match self.ask(task, located, now, events).await? {
                     Asked::Recorded(notice) => (TaskStatus::Questions, notice),
-                    Asked::Unusable(notice) => (TaskStatus::Failed, Some(notice)),
+                    Asked::Unusable { number, detail, notice } => {
+                        self.unusable_questions(task, number, detail, notice)?
+                    }
                 }
             }
             Settled::Paused(pause) => {
@@ -3599,11 +3608,13 @@ impl Owner {
         let number =
             next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
         let path = self.parts.store.home().questions_file(task, number);
-        let unusable = |reason: String| {
-            Asked::Unusable(Notice::QuestionsMissing {
+        let unusable = |reason: String| Asked::Unusable {
+            number,
+            detail: reason.clone(),
+            notice: Notice::QuestionsMissing {
                 file: path.clone(),
                 reason,
-            })
+            },
         };
         let loaded = match questions::read(&path).await {
             Ok(loaded) => loaded,
@@ -3663,6 +3674,29 @@ impl Owner {
         }
         let notice = (!loaded.file.is_answered()).then_some(Notice::Questions { number, file: path });
         Ok(Asked::Recorded(notice))
+    }
+
+    /// Sends back a run whose questions file could not be read when the member keeps a plan and has send-backs left
+    /// under `[plan] bounces` plus what the human granted; otherwise fails the task with `notice`.
+    fn unusable_questions(
+        &mut self,
+        task: &TaskId,
+        number: NonZeroU32,
+        detail: String,
+        notice: Notice,
+    ) -> Result<(TaskStatus, Option<Notice>), OwnerError> {
+        let bounces = self.parts.settings.config.plan().bounces();
+        let (_, mut member) = self.member_mut(task)?;
+        let can_send_back = member.plan().is_some_and(|keeping| {
+            let limit = bounces.saturating_add(keeping.granted());
+            limit > 0 && keeping.sent_back() < limit
+        });
+        if can_send_back {
+            member.send_back(PlanReason::questions_unreadable(number, detail));
+            Ok((TaskStatus::Queued, None))
+        } else {
+            Ok((TaskStatus::Failed, Some(notice)))
+        }
     }
 
     // ---- paused tasks and shutdown --------------------------------------------------------------------------

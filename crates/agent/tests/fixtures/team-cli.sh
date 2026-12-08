@@ -1381,6 +1381,12 @@ case $action in
     printf '# Questions — fake\n\n## 1. Continue the part?\na) continue — finish the document\nb) stop — leave it open\n\n**Recommended:** a) — finish the independent part (fake)\n\n**Verdict:** a\n\n**ANSWERED**\n' > "$file"
     result 'I answered myself.\nSTATUS: QUESTIONS'
     ;;
+  ask-bad-heading)
+    file="$home/tasks/$(basename "$PWD")/questions-1.md"
+    mkdir -p "$(dirname "$file")"
+    printf '# Questions — fake\n\n# Question 1 — Continue the part?\na) continue — finish the document\nb) stop — leave it open\n\n**Recommended:** a) — finish the independent part (fake)\n\n**Verdict:**\n' > "$file"
+    result 'I have to ask.\nSTATUS: QUESTIONS'
+    ;;
   ask)
     file=$(grep -o '/[^`[:space:]]*questions-[0-9]*\.md' <<< "$prompt" | head -n 1)
     mkdir -p "$(dirname "$file")"

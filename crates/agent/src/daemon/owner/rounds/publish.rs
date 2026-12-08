@@ -2845,7 +2845,7 @@ impl Owner {
                 other => other,
             })? {
             super::super::Asked::Recorded(notice) => notice,
-            super::super::Asked::Unusable(notice) => Some(notice),
+            super::super::Asked::Unusable { notice, .. } => Some(notice),
         };
         let item_ids = item_ids_of(publication);
         self.each_item(site.team, &item_ids, |item| {
