@@ -68,6 +68,9 @@ pub(super) const SNAPSHOTS_VERSION: u32 = 12;
 /// The first version of the database that has the prunes of snapshots.
 pub(super) const SNAPSHOT_PRUNES_VERSION: u32 = 63;
 
+/// The first version with supplemental harness stop causes.
+pub(super) const STOP_CAUSES_VERSION: u32 = 66;
+
 /// The migrations, oldest first: version 1 is the schema of item 8.4.
 ///
 /// Every ordinary table is `STRICT`; the `CHECK`s repeat the rules of the typed records, so the database refuses what the types
