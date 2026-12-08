@@ -1440,7 +1440,7 @@ mod snapshot_prune_tests;
 mod snapshot_prune_merged_tests;
 
 #[cfg(test)]
-#[path = "../../../tests/daemon_outages/tests.rs"]
+#[path = "rounds/tests/daemon_outages.rs"]
 mod daemon_outages;
 
 #[cfg(test)]
