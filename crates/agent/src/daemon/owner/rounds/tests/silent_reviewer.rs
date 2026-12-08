@@ -324,8 +324,7 @@ async fn a_reviewer_cut_before_its_session_starts_a_new_session_after_a_restart(
     let (mut rig, task) = reviewing("hold-unnamed,done:VERDICT: APPROVE\\nSUMMARY: fine").await;
 
     // Wait for the reviewer's first (void) run to be going before we cut it.
-    rig.wait_for("the void reviewer run started", || rig.runs(&task) >= 1)
-        .await;
+    rig.prompt(&task, 1).await;
 
     // Cut the daemon before the watchdog times it out.
     rig.stop().await.unwrap();

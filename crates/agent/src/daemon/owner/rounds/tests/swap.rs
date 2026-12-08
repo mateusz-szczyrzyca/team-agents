@@ -164,7 +164,8 @@ async fn a_swap_briefing_survives_a_run_stopped_before_its_session() {
     assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
     rig.status_is(&member_task, TaskStatus::Stopped).await;
 
-    // A swap of a stopped task leaves it stopped (as on main): resume it so that glm-1 runs it again.
+    // The swap left the task stopped: run 2 was stopped above, and a swap does not resume a stopped task (as on main).
+    // Resume it so that glm-1 runs it again.
     rig.resume(&member_task).await;
     rig.state_where("glm-1 to be running", |state| {
         state
