@@ -1508,7 +1508,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
                 searches: 40,
             });
             owner.deliver_waiting_reminders().await;
-            assert!(owner.reminders.take().is_empty());
+            assert_eq!(owner.reminders.take(), []);
         }
     })
     .with_subscriber(dispatch)
