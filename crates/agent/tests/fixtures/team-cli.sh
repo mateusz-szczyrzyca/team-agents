@@ -374,6 +374,13 @@ if [[ $action == deaf-* ]]; then
   deaf=true
   action=${action#deaf-}
 fi
+# A run that holds without naming a session: the daemon stops it before the CLI starts.
+if [[ $action == hold-unnamed ]]; then
+  while [[ ! -f .fake-continue ]]; do
+    sleep 0.05
+  done
+  exit 0
+fi
 init
 read_messages
 # Conflict investigations start in a new task, so choose their answer by role rather than run number.
