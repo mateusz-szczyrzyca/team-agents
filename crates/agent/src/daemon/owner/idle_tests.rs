@@ -239,3 +239,161 @@ fn idle_cause_for_finish_pause_halt_on_stopped_keeps_lead_takeover_cause() {
     );
     assert_eq!(stopped_by_human, Some(IdleCause::Stopped(StopCause::Human)));
 }
+
+#[tokio::test]
+async fn hold_restarted_opinions_sets_silent_opinion_idle_cause() {
+    use std::num::NonZeroU32;
+    use std::path::Path;
+
+    use agent_core::review_findings::{Finding, Severity};
+    use agent_core::review_response::opinion::Evidence;
+    use agent_core::state::{
+        Crew, FindingStatus, Findings, ItemPhase, Member, MergeMode, OpinionFailure, OpinionRequest, PrNumber,
+        PullRequest, RecordedFinding, Review, ReviewOutcome, State, StopCause, TaskListText, Team, TeamMembers,
+    };
+    use agent_core::status::ReviewVerdict;
+
+    use crate::fixtures::{investigator, member, normal, repo, team_id};
+
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, normal("claude-1")),
+        members: vec![Member::new(task(2), normal("claude-2"))],
+        workers: vec![],
+    })
+    .unwrap();
+    let list = "One item.\n\n1. Work\n[ ] 1.1 Fix\n    Do it.\n";
+    let mut state = State::new();
+    state
+        .insert_team(Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(list.to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    state
+        .add_reviewer(&team_id(0), member(3, investigator("inv-codex")))
+        .unwrap();
+
+    let item_id: agent_core::ids::ItemId = "1.1".parse().unwrap();
+    let pr = PullRequest {
+        number: PrNumber::new(NonZeroU32::new(7).unwrap()),
+        branch: "agents/claude-1/item-1.1".parse().unwrap(),
+        opened_at: at(5),
+    };
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.open_round("round-20261111-153001-q1w2".parse().unwrap(), Some(item_id), at(4))
+            .unwrap();
+        let mut item = team.item_mut(item_id).unwrap();
+        item.advance(ItemPhase::InProgress {
+            assignee: "claude-1".parse().unwrap(),
+            branch: pr.branch.clone(),
+        })
+        .unwrap();
+        item.advance(ItemPhase::InReview {
+            pr: pr.clone(),
+            reviews: vec![Review {
+                reviewer: "inv-a".parse().unwrap(),
+                task: task(9),
+                requested_at: at(5),
+                outcome: ReviewOutcome::Submitted {
+                    verdict: ReviewVerdict::RequestChanges,
+                    at: at(6),
+                },
+            }],
+        })
+        .unwrap();
+        item.advance(ItemPhase::Fixing {
+            assignee: "claude-1".parse().unwrap(),
+            branch: pr.branch.clone(),
+            pr,
+        })
+        .unwrap();
+
+        let one = NonZeroU32::new(1).unwrap();
+        let mut ledger = Findings::new(vec![RecordedFinding {
+            number: one,
+            finding: Finding {
+                severity: Severity::Blocker,
+                rule: "COR".to_owned(),
+                place: "src/lib.rs:1".to_owned(),
+                text: "broken".to_owned(),
+                check: "check".to_owned(),
+            },
+            reporter: "inv-a".parse().unwrap(),
+            pass: one,
+            status: FindingStatus::Open,
+        }])
+        .unwrap();
+        ledger
+            .request_opinion(
+                one,
+                OpinionRequest {
+                    pass: one,
+                    head: "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+                    reason: Evidence::try_from("disputed".to_owned()).unwrap(),
+                },
+            )
+            .unwrap();
+        for (inv, op_task, asked_at) in [
+            ("inv-b", task(10), at(1)),
+            ("inv-c", task(11), at(2)),
+            ("inv-codex", task(3), at(3)),
+        ] {
+            ledger
+                .assign_opinion_at(one, inv.parse().unwrap(), op_task.clone(), asked_at)
+                .unwrap();
+            ledger.fail_opinion(one, &op_task, OpinionFailure::Silent).unwrap();
+        }
+        item.start_findings();
+        *item.findings_mut().unwrap() = ledger;
+    }
+
+    let daemon = Daemon::new(&state, None);
+    let secrets = daemon.home.root().join("secrets.toml");
+    std::fs::write(&secrets, "github_token = \"ghp_test_token_0123\"\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let prompts_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = owner.parts.settings.config.language();
+    owner.pulls = Some(
+        super::rounds::Pulls::new(
+            Arc::new(
+                agent_runtime::autopilot_prompts::AutopilotPrompts::load(&prompts_root, language)
+                    .await
+                    .unwrap(),
+            ),
+            Arc::new(
+                agent_runtime::checks_prompts::ChecksPrompts::load(&prompts_root, language)
+                    .await
+                    .unwrap(),
+            ),
+            &owner.parts.settings,
+        )
+        .unwrap()
+        .unwrap(),
+    );
+
+    let events = LogEvents::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.hold_restarted_opinions().await.unwrap();
+
+    let member = owner.parts.state.find_task(&task(3)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.idle(), Some(IdleCause::Stopped(StopCause::SilentOpinion)));
+
+    let stopped_row = events
+        .named("task_status_changed")
+        .into_iter()
+        .find(|row| row.get("to").map(String::as_str) == Some("stopped"))
+        .expect("task_status_changed row to stopped");
+    assert_eq!(stopped_row.get("cause").map(String::as_str), Some("silent_opinion"));
+}
