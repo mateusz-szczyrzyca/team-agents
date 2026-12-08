@@ -539,3 +539,93 @@ async fn finished_run_records_each_harness_stop_cause_and_logs_it() {
         );
     }
 }
+
+#[tokio::test]
+async fn solo_run_done_with_item_in_flight_sets_idle_item_in_flight_and_logs_cause() {
+    use agent_core::state::{Crew, ItemPhase, MergeMode, State, TaskListText, Team};
+
+    use crate::fixtures::{member, normal, repo, team_id};
+
+    let crew = Crew::solo(member(1, normal("claude-1"))).unwrap();
+    let list = "One item.\n\n1. Work\n[ ] 1.1 Fix\n    Do it.\n";
+    let mut state = State::new();
+    state
+        .insert_team(Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(list.to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    let item_id: agent_core::ids::ItemId = "1.1".parse().unwrap();
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.open_round("round-20261111-153001-q1w2".parse().unwrap(), Some(item_id), at(4))
+            .unwrap();
+        team.item_mut(item_id)
+            .unwrap()
+            .advance(ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: "agents/claude-1/item-1.1".parse().unwrap(),
+            })
+            .unwrap();
+    }
+    state
+        .begin_run(
+            &task(1),
+            NewRun {
+                id: run(1),
+                at: at(10),
+                session: None,
+                rounds: Vec::new(),
+            },
+        )
+        .unwrap();
+    state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = LogEvents::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner
+        .finished(
+            &task(1),
+            FinishedRun {
+                classified: Classified {
+                    end: RunEnd::Reported {
+                        outcome: RunOutcome::Done,
+                    },
+                    pause: None,
+                },
+                finish: RunFinish {
+                    exit: ExitStatus::Code(0),
+                    stopped_by: StoppedBy::Nobody,
+                },
+                progress: Progress::Made,
+                used_tool: true,
+                session: None,
+                final_message: Some("STATUS: DONE".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+
+    let member = owner.parts.state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Waiting);
+    assert_eq!(member.idle(), Some(IdleCause::ItemInFlight));
+
+    let waiting_row = events
+        .named("task_status_changed")
+        .into_iter()
+        .find(|row| row.get("to").map(String::as_str) == Some("waiting"))
+        .expect("task_status_changed row to waiting");
+    assert_eq!(waiting_row.get("cause").map(String::as_str), Some("item_in_flight"));
+}
