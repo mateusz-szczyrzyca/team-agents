@@ -68,8 +68,8 @@ fn a_running_task_is_keyed_by_the_start_of_its_newest_run() {
             "a",
             TaskStatus::Running,
             vec![
-                run("2026-12-08T12:00:00Z", Some("2026-12-08T12:30:00Z")),
                 run("2026-12-08T09:00:00Z", Some("2026-12-08T09:30:00Z")),
+                run("2026-12-08T12:00:00Z", None),
             ],
         ),
         ("b", TaskStatus::Running, vec![run("2026-12-08T11:00:00Z", None)]),
@@ -98,17 +98,17 @@ fn two_ended_tasks_are_newest_end_first() {
 fn an_ended_task_is_keyed_by_the_end_of_its_newest_ended_run() {
     let tasks = [
         (
-            "a",
-            TaskStatus::Done,
-            vec![
-                run("2026-12-08T09:00:00Z", Some("2026-12-08T13:00:00Z")),
-                run("2026-12-08T10:00:00Z", Some("2026-12-08T11:00:00Z")),
-            ],
-        ),
-        (
             "b",
             TaskStatus::Done,
             vec![run("2026-12-08T08:00:00Z", Some("2026-12-08T12:00:00Z"))],
+        ),
+        (
+            "a",
+            TaskStatus::Done,
+            vec![
+                run("2026-12-08T09:00:00Z", Some("2026-12-08T11:00:00Z")),
+                run("2026-12-08T10:00:00Z", Some("2026-12-08T13:00:00Z")),
+            ],
         ),
     ];
     assert_eq!(listed(&tasks), ["a", "b"]);
