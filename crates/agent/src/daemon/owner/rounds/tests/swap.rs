@@ -190,7 +190,10 @@ async fn a_swap_briefing_survives_a_run_stopped_before_its_session() {
         .skip_while(|line| *line != "--session-id")
         .nth(1)
         .expect("run 2 names its session with --session-id");
-    assert!(!args3.lines().any(|line| line == named2), "run 3 resumes run 2's session: {args3}");
+    assert!(
+        !args3.lines().any(|line| line == named2),
+        "run 3 resumes run 2's session: {args3}"
+    );
 
     rig.stop().await.unwrap();
 }

@@ -9,10 +9,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use agent_core::config::AbsolutePath;
+use agent_core::ids::TaskId;
 use agent_core::protocol::{
     AnswerInput, AnswerList, AnswerRequest, Client, Command, Event, Frame, Reply, Request, RequestId, SubscribeRequest,
 };
-use agent_core::ids::TaskId;
 use agent_core::questions::Verdict;
 use agent_core::state::{Crew, Member, MergeMode, State, TaskListText, Team, TeamMembers};
 use agent_core::status::TaskStatus;
@@ -395,9 +395,13 @@ impl Daemon {
         let deadline = Instant::now() + PATIENCE;
         loop {
             let state = self.state();
-            let run = state
-                .find_task(task)
-                .and_then(|found| found.member.runs().get(number.saturating_sub(1)).map(|run| run.id().clone()));
+            let run = state.find_task(task).and_then(|found| {
+                found
+                    .member
+                    .runs()
+                    .get(number.saturating_sub(1))
+                    .map(|run| run.id().clone())
+            });
             if let Some(run) = run {
                 let out = self.home.run_dir(task, &run).join("out.jsonl");
                 // The init line the stand-in CLI prints first (`"subtype":"init"`, see the fixture).
