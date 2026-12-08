@@ -570,6 +570,11 @@
      "doc": "the requester's task has a done worker result it has not rated (delegation_feedback)"
     },
     {
+     "name": "StepOut",
+     "class": "Conflict",
+     "doc": "the step the request names is already out to an unfinished request (queued, starting or running) of the same task"
+    },
+    {
      "name": "AnswersToInvalid",
      "class": "InvalidState",
      "doc": "answers_to names no unclear request of the requester's own that is still unanswered"
