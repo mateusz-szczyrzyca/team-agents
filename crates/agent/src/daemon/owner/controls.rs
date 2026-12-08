@@ -71,7 +71,8 @@ impl Owner {
             let status = self.status_of(task)?;
             match decide(steer, status) {
                 Step::Move(next) => {
-                    self.move_task(task, team, steer, next, &mut events)?;
+                    let stop_cause = (steer == Steer::Stop).then_some(StopCause::Human);
+                    self.move_task(task, team, steer, next, stop_cause, &mut events)?;
                     if steer == Steer::Resume && matches!(target, Target::Task(_)) {
                         self.explicit_resumes.insert(task.clone());
                     }
@@ -247,16 +248,12 @@ impl Owner {
         team: &TeamId,
         steer: Steer,
         next: TaskStatus,
+        stop_cause: Option<StopCause>,
         events: &mut Vec<EventKind>,
     ) -> Result<(), OwnerError> {
         if steer == Steer::Stop && next == TaskStatus::Stopped {
-            self.move_idle(
-                task,
-                team,
-                next,
-                agent_core::state::IdleCause::Stopped(StopCause::Human),
-                events,
-            )?;
+            let cause = stop_cause.unwrap_or(StopCause::Human);
+            self.move_idle(task, team, next, agent_core::state::IdleCause::Stopped(cause), events)?;
         } else {
             self.move_to(task, team, next, events)?;
         }
