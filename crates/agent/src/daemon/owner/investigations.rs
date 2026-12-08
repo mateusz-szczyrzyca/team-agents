@@ -366,10 +366,11 @@ impl Owner {
         located: &super::Located,
         end: &RunEnd,
         message: Option<&str>,
+        cause: Option<agent_core::state::StopCause>,
     ) -> Result<(), OwnerError> {
         use tokio::io::AsyncWriteExt;
 
-        let reason = investigation_end_reason(end);
+        let reason = investigation_end_reason(end, cause);
 
         if let Some(message) = message.filter(|text| !text.trim().is_empty()) {
             let mut file = tokio::fs::OpenOptions::new()
@@ -413,9 +414,7 @@ impl Owner {
                 failed_with: Vec::new(),
             });
         if matches!(end, RunEnd::Stopped) {
-            return self
-                .fail_investigation(req, "stopped by the human", Some(located))
-                .await;
+            return self.fail_investigation(req, &reason, Some(located)).await;
         }
         if !record.failed_with.is_empty() {
             return self.fail_investigation(req, &reason, Some(located)).await;
@@ -648,7 +647,7 @@ impl Owner {
 }
 
 /// Stable descriptions for private attempt headings, failure notices and logs.
-fn investigation_end_reason(end: &RunEnd) -> String {
+fn investigation_end_reason(end: &RunEnd, cause: Option<agent_core::state::StopCause>) -> String {
     match end {
         RunEnd::Reported { outcome } => format!("reported {}", outcome.as_str()),
         RunEnd::NoStatus { .. } => "no status".to_owned(),
@@ -656,6 +655,9 @@ fn investigation_end_reason(end: &RunEnd) -> String {
         RunEnd::RateLimited => "rate limited".to_owned(),
         RunEnd::Hung => "hung".to_owned(),
         RunEnd::TurnLimit => "turn limit".to_owned(),
-        RunEnd::Stopped => "stopped by the human".to_owned(),
+        RunEnd::Stopped => cause.map_or_else(
+            || "stopped by the human".to_owned(),
+            |cause| format!("stopped by the harness: {cause}"),
+        ),
     }
 }

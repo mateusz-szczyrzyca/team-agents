@@ -876,6 +876,26 @@ impl Collection {
                 },
             );
             if let Some(task_summary) = self.summary.tasks.iter_mut().find(|t| t.id == *member.task()) {
+                let cause = run_records.iter().find_map(|stored| {
+                    if let agent_core::history::Record::RunStopCause { cause, .. } = &stored.record {
+                        Some(*cause)
+                    } else {
+                        None
+                    }
+                });
+                if let (
+                    RunState::Ended {
+                        at,
+                        end: RunEnd::Stopped,
+                    },
+                    Some(cause),
+                ) = (last_run.state(), cause)
+                {
+                    task_summary.last_run_end_detail = Some(format!(
+                        "ended, stopped by the harness: {cause}, at {}",
+                        agent_core::debug_summary::format_time(*at, self.zone)
+                    ));
+                }
                 match &mut task_summary.last_run_end_detail {
                     Some(existing) => {
                         existing.push('\n');

@@ -2157,6 +2157,11 @@ impl Owner {
             }
             return Ok(());
         };
+        let stop_cause = self
+            .stop_causes
+            .get(task)
+            .copied()
+            .filter(|cause| *cause != StopCause::Human);
         self.end_run(task, &located.team, now, RunEnd::Stopped, false, None, &mut events)?;
         self.move_to(task, &located.team, halted_status(halt), &mut events)?;
         self.note_human_pause(task, Some(halt), halted_status(halt), now);
@@ -2164,7 +2169,7 @@ impl Owner {
         self.commit(task, &located, now, events, None).await?;
         if located.role == Role::Investigator {
             return self
-                .investigation_ended_with_cause(task, &located, &RunEnd::Stopped, None, None)
+                .investigation_ended_with_cause(task, &located, &RunEnd::Stopped, None, stop_cause)
                 .await;
         }
         self.after_run(task, &located, &RunEnd::Stopped, None)
@@ -2393,6 +2398,7 @@ impl Owner {
             let _entered = settle_span.enter();
             log_unusual_end(&end);
         }
+        let stop_cause = self.stop_causes.get(task).copied();
         self.end_run(
             task,
             &located.team,
@@ -2448,7 +2454,7 @@ impl Owner {
         }
         self.commit(task, &located, now, events, notice).await?;
         self.report_reminder(task, &located).await;
-        self.report_the_end(task, &located, &end, run.final_message.as_deref(), held)
+        self.report_the_end(task, &located, &end, run.final_message.as_deref(), held, stop_cause)
             .await?;
         // After the report: the team has been told the task asks, as it is told for every end with questions.
         self.adopt_answers_saved_during_the_run(task).await
@@ -2702,6 +2708,7 @@ impl Owner {
         end: &RunEnd,
         message: Option<&str>,
         held: plan::PlanHeld,
+        cause: Option<StopCause>,
     ) -> Result<(), OwnerError> {
         if located.role == Role::Coordinator
             && matches!(
@@ -2733,7 +2740,13 @@ impl Owner {
             self.job_ended(task, cause).await;
         }
         if located.role == Role::Investigator {
-            return self.investigation_ended(task, located, end, message).await;
+            return match cause.filter(|cause| *cause != StopCause::Human) {
+                Some(cause) => {
+                    self.investigation_ended_with_cause(task, located, end, message, Some(cause))
+                        .await
+                }
+                None => self.investigation_ended(task, located, end, message).await,
+            };
         }
         self.retry_unanswered_opinion(task, located, end).await?;
         self.settle_share_answers(task, located, message).await?;
@@ -2776,18 +2789,6 @@ impl Owner {
         Ok(())
     }
 
-    /// Handles an investigator's end with a supplemental stop cause.
-    async fn investigation_ended_with_cause(
-        &mut self,
-        task: &TaskId,
-        located: &Located,
-        end: &RunEnd,
-        message: Option<&str>,
-        _cause: Option<StopCause>,
-    ) -> Result<(), OwnerError> {
-        self.investigation_ended(task, located, end, message).await
-    }
-
     /// Handles the end of an investigator run: records the answer, updates bus status, sends message to requester.
     async fn investigation_ended(
         &mut self,
@@ -2795,6 +2796,19 @@ impl Owner {
         located: &Located,
         end: &RunEnd,
         message: Option<&str>,
+    ) -> Result<(), OwnerError> {
+        self.investigation_ended_with_cause(task, located, end, message, None)
+            .await
+    }
+
+    /// Retains the harness cause when reporting an investigator's stopped run.
+    async fn investigation_ended_with_cause(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        end: &RunEnd,
+        message: Option<&str>,
+        cause: Option<StopCause>,
     ) -> Result<(), OwnerError> {
         let open = self
             .parts
@@ -2890,7 +2904,7 @@ impl Owner {
             self.look_at(&team);
         } else {
             self.job_ended(task, CheckpointCause::RunEnded).await;
-            self.requeue_investigation(&inv, located, end, message).await?;
+            self.requeue_investigation(&inv, located, end, message, cause).await?;
         }
         self.look_at(&located.team);
         Ok(())
@@ -4364,7 +4378,10 @@ impl Owner {
             );
         }
         // A clock that was set back must not end the run before it started in the history either.
-        self.record_run_end(&run, at.max(started_at), &end, final_message);
+        let stop_cause = matches!(&end, RunEnd::Stopped)
+            .then_some(stopped_by)
+            .filter(|cause| *cause != StopCause::Human);
+        self.record_run_end_with_cause(&run, at.max(started_at), &end, final_message, stop_cause);
         for round in &rounds {
             self.queue_checkpoint(at, team, round, CheckpointCause::RunEnded, Some(task), None);
         }
