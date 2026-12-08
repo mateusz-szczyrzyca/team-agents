@@ -190,6 +190,8 @@ pub enum LogEvent {
     RunEnded,
     /// The daemon has opened its state and its history and serves its socket.
     DaemonStarted,
+    /// A startup records the interval since the daemon last wrote its heartbeat.
+    DaemonOutageRecorded,
     /// A signal (`SIGTERM` or `SIGINT`) asks the daemon to stop.
     DaemonStopRequested,
     /// Everything of the daemon but its history has ended: the last record of a daemon that ended cleanly.
@@ -432,6 +434,7 @@ impl LogEvent {
             | Self::RunEnded
             | Self::TaskWaitsForAgent
             | Self::DaemonStarted
+            | Self::DaemonOutageRecorded
             | Self::DaemonStopRequested
             | Self::DaemonStopped
             | Self::RequestDelegated

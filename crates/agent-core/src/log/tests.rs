@@ -165,6 +165,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::RunStarted, "run_started", LogLevel::Info),
         (LogEvent::RunEnded, "run_ended", LogLevel::Info),
         (LogEvent::DaemonStarted, "daemon_started", LogLevel::Info),
+        (LogEvent::DaemonOutageRecorded, "daemon_outage_recorded", LogLevel::Info),
         (LogEvent::DaemonStopRequested, "daemon_stop_requested", LogLevel::Info),
         (LogEvent::DaemonStopped, "daemon_stopped", LogLevel::Info),
         (LogEvent::RequestDelegated, "request_delegated", LogLevel::Info),

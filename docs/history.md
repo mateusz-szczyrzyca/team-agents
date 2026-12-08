@@ -607,6 +607,9 @@ of a run that started before — and counts them.
 
 ## Versions and migrations
 
+Migration `64` admits the `daemon_outage_recorded` info event. It preserves existing log IDs, round links,
+search entries and cursors.
+
 Migration `63` adds the columns `pruned_at` and `prune_reason` to `snapshots` ([above](#snapshots)). The rows keep everything
 they had and are not marked: a history of version 62 or older reads as having no pruned snapshot.
 

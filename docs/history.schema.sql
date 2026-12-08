@@ -1,4 +1,4 @@
-PRAGMA user_version = 63;
+PRAGMA user_version = 64;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -344,6 +344,44 @@ CREATE INDEX outside_calls_by_task ON outside_calls (task, id) WHERE task IS NOT
 
 CREATE INDEX outside_calls_by_at ON outside_calls (at);
 
+CREATE TABLE "steps" (
+    run TEXT NOT NULL REFERENCES runs (run),
+    n INTEGER NOT NULL CHECK (n >= 1),
+    at TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN (
+        'message', 'command', 'file_edit', 'bus_call', 'tool_call', 'error', 'info', 'control', 'result'
+    )),
+    text TEXT,
+    path TEXT,
+    tool TEXT,
+    detail TEXT,
+    action TEXT CHECK (action IS NULL OR action IN ('stop', 'pause', 'unpause', 'resume', 'say')),
+    client TEXT CHECK (client IS NULL OR client IN ('cli', 'dashboard')),
+    login TEXT,
+    cut TEXT NOT NULL,
+    call INTEGER CHECK (call IS NULL OR call >= 1),
+    outcome TEXT CHECK (outcome IS NULL OR outcome IN ('ok', 'failed')),
+    exit_code INTEGER,
+    duration_ms INTEGER CHECK (duration_ms IS NULL OR duration_ms >= 0),
+    CHECK (
+        (kind IN ('message', 'command', 'error', 'info') AND text IS NOT NULL AND path IS NULL AND tool IS NULL
+            AND detail IS NULL AND action IS NULL AND client IS NULL AND login IS NULL AND call IS NULL
+            AND outcome IS NULL AND exit_code IS NULL AND duration_ms IS NULL)
+        OR (kind = 'file_edit' AND path IS NOT NULL AND text IS NULL AND tool IS NULL AND detail IS NULL
+            AND action IS NULL AND client IS NULL AND login IS NULL AND call IS NULL AND outcome IS NULL
+            AND exit_code IS NULL AND duration_ms IS NULL)
+        OR (kind IN ('bus_call', 'tool_call') AND tool IS NOT NULL AND detail IS NOT NULL AND text IS NULL
+            AND path IS NULL AND action IS NULL AND client IS NULL AND login IS NULL AND call IS NULL
+            AND outcome IS NULL AND exit_code IS NULL AND duration_ms IS NULL)
+        OR (kind = 'control' AND action IS NOT NULL AND client IS NOT NULL AND text IS NULL AND path IS NULL
+            AND tool IS NULL AND detail IS NULL AND ((client = 'dashboard') = (login IS NOT NULL)) AND call IS NULL
+            AND outcome IS NULL AND exit_code IS NULL AND duration_ms IS NULL)
+        OR (kind = 'result' AND text IS NOT NULL AND call IS NOT NULL AND outcome IS NOT NULL AND path IS NULL
+            AND tool IS NULL AND action IS NULL AND client IS NULL AND login IS NULL)
+    ),
+    PRIMARY KEY (run, n)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE daemon_logs (
     id INTEGER PRIMARY KEY,
     first_at TEXT NOT NULL,
@@ -356,7 +394,7 @@ CREATE TABLE daemon_logs (
         'state_save_failed', 'questions_file_invalid', 'configuration_name_missing', 'restart_corrected',
         'request_refused', 'daemon_panicked', 'daemon_task_failed', 'team_not_started', 'notification_failed',
         'history_record_incomplete', 'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed',
-        'run_started', 'run_ended', 'daemon_started', 'daemon_stop_requested', 'daemon_stopped', 'request_delegated',
+        'run_started', 'run_ended', 'daemon_started', 'daemon_outage_recorded', 'daemon_stop_requested', 'daemon_stopped', 'request_delegated',
         'questions_answered', 'control_used', 'serena_reminded', 'checks_decided', 'reviews_requested', 'review_report_late',
         'notification_sent', 'questions_file_opened', 'build_directory_removed', 'decision_taken',
         'outside_call_completed', 'peer_gone', 'github_step_waiting', 'github_step_resumed', 'snapshot_failed', 'snapshot_large', 'delivery_closed',
@@ -392,7 +430,7 @@ CREATE TABLE daemon_logs (
         ))
         OR (level = 'info' AND event IN (
             'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed', 'run_started', 'run_ended',
-            'daemon_started', 'daemon_stop_requested', 'daemon_stopped', 'request_delegated', 'questions_answered',
+            'daemon_started', 'daemon_outage_recorded', 'daemon_stop_requested', 'daemon_stopped', 'request_delegated', 'questions_answered',
             'control_used', 'serena_reminded', 'checks_decided', 'reviews_requested', 'review_report_late', 'notification_sent',
             'questions_file_opened', 'build_directory_removed', 'github_step_resumed', 'task_handed_over',
             'task_waits_for_agent', 'run_no_tool_retry', 'commit_reminded', 'commit_followed', 'context_reminded', 'commit_cut', 'worker_request_returned', 'worker_request_requeued', 'worker_wait_returned', 'worker_request_ended', 'task_agent_changed', 'task_wait_for_free_agent', 'worktree_switched', 'investigation_started', 'investigation_answered', 'investigation_requeued', 'investigation_failed', 'merge_conflict_investigated', 'findings_shown', 'shift_no_free_agent', 'publish_skipped', 'members_traded', 'share_given', 'share_reminded', 'share_dropped', 'run_outside_round', 'plan_check_lock_busy', 'merge_queue_next', 'merge_base_updated', 'release_commit_made', 'release_conflict_resolved', 'worker_step_given', 'worker_step_waiting', 'worker_step_handed_back', 'plan_seeded'
@@ -432,42 +470,4 @@ CREATE INDEX daemon_logs_by_time ON daemon_logs((substr(at,1,19)||'.'||substr(CA
 CREATE TRIGGER daemon_logs_cursor AFTER INSERT ON daemon_logs BEGIN
  UPDATE history_cursors SET value = max(value, new.id) WHERE name = 'daemon_logs';
 END;
-
-CREATE TABLE "steps" (
-    run TEXT NOT NULL REFERENCES runs (run),
-    n INTEGER NOT NULL CHECK (n >= 1),
-    at TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN (
-        'message', 'command', 'file_edit', 'bus_call', 'tool_call', 'error', 'info', 'control', 'result'
-    )),
-    text TEXT,
-    path TEXT,
-    tool TEXT,
-    detail TEXT,
-    action TEXT CHECK (action IS NULL OR action IN ('stop', 'pause', 'unpause', 'resume', 'say')),
-    client TEXT CHECK (client IS NULL OR client IN ('cli', 'dashboard')),
-    login TEXT,
-    cut TEXT NOT NULL,
-    call INTEGER CHECK (call IS NULL OR call >= 1),
-    outcome TEXT CHECK (outcome IS NULL OR outcome IN ('ok', 'failed')),
-    exit_code INTEGER,
-    duration_ms INTEGER CHECK (duration_ms IS NULL OR duration_ms >= 0),
-    CHECK (
-        (kind IN ('message', 'command', 'error', 'info') AND text IS NOT NULL AND path IS NULL AND tool IS NULL
-            AND detail IS NULL AND action IS NULL AND client IS NULL AND login IS NULL AND call IS NULL
-            AND outcome IS NULL AND exit_code IS NULL AND duration_ms IS NULL)
-        OR (kind = 'file_edit' AND path IS NOT NULL AND text IS NULL AND tool IS NULL AND detail IS NULL
-            AND action IS NULL AND client IS NULL AND login IS NULL AND call IS NULL AND outcome IS NULL
-            AND exit_code IS NULL AND duration_ms IS NULL)
-        OR (kind IN ('bus_call', 'tool_call') AND tool IS NOT NULL AND detail IS NOT NULL AND text IS NULL
-            AND path IS NULL AND action IS NULL AND client IS NULL AND login IS NULL AND call IS NULL
-            AND outcome IS NULL AND exit_code IS NULL AND duration_ms IS NULL)
-        OR (kind = 'control' AND action IS NOT NULL AND client IS NOT NULL AND text IS NULL AND path IS NULL
-            AND tool IS NULL AND detail IS NULL AND ((client = 'dashboard') = (login IS NOT NULL)) AND call IS NULL
-            AND outcome IS NULL AND exit_code IS NULL AND duration_ms IS NULL)
-        OR (kind = 'result' AND text IS NOT NULL AND call IS NOT NULL AND outcome IS NOT NULL AND path IS NULL
-            AND tool IS NULL AND action IS NULL AND client IS NULL AND login IS NULL)
-    ),
-    PRIMARY KEY (run, n)
-) STRICT, WITHOUT ROWID;
 
