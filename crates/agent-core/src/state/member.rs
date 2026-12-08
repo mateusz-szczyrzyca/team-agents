@@ -347,6 +347,9 @@ impl CheckedMut<'_, Member> {
     }
 
     /// Forgets the session of the current run. See [`Member::forget_unnamed_session`].
+    ///
+    /// # Errors
+    /// [`RunError::NotRunning`] when no run is going.
     pub fn forget_unnamed_session(&mut self) -> Result<(), RunError> {
         self.value.forget_unnamed_session()
     }
