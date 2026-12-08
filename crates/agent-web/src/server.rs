@@ -445,6 +445,7 @@ async fn current_teams_page(home: Home, zone: Zone) -> Response {
         Ok(state) => {
             let counts = counts_from(&state);
             let gauges = crate::gauges::block(&home, &state).await;
+            let teams = crate::teams_now::block(&home, &state).await;
             let running = crate::running_now::block(&home, &state).await;
             let block = crate::current_teams::block(&home, &state).await;
             let pauses = crate::current_pauses::block(&home, &state, zone).await;
@@ -452,6 +453,7 @@ async fn current_teams_page(home: Home, zone: Zone) -> Response {
             let actions = crate::current_actions::block(&home, &state).await;
             page_response(StatusCode::OK, &counts, |html| {
                 html.trusted(&gauges);
+                html.trusted(&teams);
                 html.trusted(&running);
                 html.trusted(&block);
                 html.trusted(&pauses);
@@ -459,6 +461,14 @@ async fn current_teams_page(home: Home, zone: Zone) -> Response {
                 html.trusted(&actions);
             })
         }
+        Err(error) => unavailable(&error),
+    }
+}
+
+/// The teams section alone, for htmx; it keeps its refresh attributes after replacement.
+async fn teams_now_fragment(State(home): State<Home>) -> Response {
+    match read_state(&home).await {
+        Ok(state) => ResponseHtml(crate::teams_now::block(&home, &state).await.into_string()).into_response(),
         Err(error) => unavailable(&error),
     }
 }
@@ -1349,6 +1359,7 @@ fn layout_with(body: &Markup, counts: impl Into<crate::menu_counts::MenuBadges>)
 fn start_page_fragments(zone: Zone) -> Router<Home> {
     Router::new()
         .route("/fragment/current-teams", get(current_teams_fragment))
+        .route("/fragment/teams-now", get(teams_now_fragment))
         .route("/fragment/gauges", get(gauges_fragment))
         .route("/fragment/running-now", get(running_now_fragment))
         .route("/fragment/current-actions", get(current_actions_fragment))

@@ -25,13 +25,13 @@ mod models;
 mod questions;
 mod rounds;
 mod running_now;
-mod teams_now;
 pub mod server;
 mod state_view;
 mod state_word;
 mod task_log;
 mod tasks;
 mod teams;
+mod teams_now;
 mod when;
 mod worktrees;
 
