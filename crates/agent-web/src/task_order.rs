@@ -30,6 +30,12 @@ pub(crate) enum TaskOrder {
 }
 
 /// The sort key of a task with `status` and its `runs`, oldest first.
-pub(crate) fn task_order(_status: TaskStatus, _runs: &[RunTimes]) -> TaskOrder {
-    TaskOrder::Never
+pub(crate) fn task_order(status: TaskStatus, runs: &[RunTimes]) -> TaskOrder {
+    if status == TaskStatus::Running {
+        return TaskOrder::Running(Reverse(runs.iter().map(|run| run.started).max()));
+    }
+    match runs.iter().filter_map(|run| run.ended).max() {
+        Some(ended) => TaskOrder::Ended(Reverse(ended)),
+        None => TaskOrder::Never,
+    }
 }
