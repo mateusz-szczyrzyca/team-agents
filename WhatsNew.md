@@ -9,7 +9,7 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.278.0 — 08.12.2026 — PR #PRNUM
+## agent 0.278.0 — 08.12.2026 — PR #695
 
 ### Bug fixes
 - [agent] A model no longer has its plan sent back again and again for shortening the title of a worker step the harness put into its plan: the notice and the send-back now say to keep those titles word for word.
