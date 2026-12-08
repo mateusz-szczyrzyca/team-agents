@@ -576,3 +576,117 @@ fn item_number_completed_item_links_its_closed_round() {
     );
     assert_eq!(item_number_cell(&page(OPEN), "1.1"), "1.1");
 }
+
+/// A member of `task` for `agent` whose run `run` started at `started` and ended at `ended` when given; the member
+/// then has `status`.
+fn member_with_run(
+    task: &str,
+    agent: &str,
+    run: &str,
+    started: &str,
+    ended: Option<&str>,
+    status: agent_core::status::TaskStatus,
+) -> agent_core::state::Member {
+    use agent_core::state::{Member, Participant, RunEnd};
+    use agent_core::status::TaskStatus;
+    let mut member = Member::new(
+        task.parse().expect("task id"),
+        Participant::Normal(agent.parse().expect("agent name")),
+    );
+    member.transition(TaskStatus::Running).expect("first run");
+    member
+        .begin_run(run.parse().expect("run id"), started_at(started), None)
+        .expect("the run starts");
+    if let Some(ended) = ended {
+        member
+            .end_run(started_at(ended), RunEnd::Stopped)
+            .expect("the run ends");
+    }
+    if status != TaskStatus::Running {
+        member.transition(status).expect("member status");
+    }
+    member
+}
+
+/// The timestamp of a fixture of this module.
+fn started_at(text: &str) -> Timestamp {
+    Timestamp::from_str(text).expect("fixture timestamp")
+}
+
+/// A team whose crew is the members of `members`, the first one its coordinator, inserted into a new state.
+fn state_with_crew(members: Vec<agent_core::state::Member>) -> (State, TeamId) {
+    use agent_core::state::{Crew, MergeMode, TaskListText};
+    let mut members = members.into_iter();
+    let mut crew = Crew::solo(members.next().expect("a coordinator")).expect("solo crew");
+    for member in members {
+        crew.add_member(member).expect("member joins the crew");
+    }
+    let id: TeamId = "team-20261208-120000-aaaa".parse().expect("team id");
+    let team = agent_core::state::Team::new(
+        id.clone(),
+        "example".parse().expect("repository"),
+        started_at("2026-12-08T11:00:00Z"),
+        MergeMode::NoMerge,
+        TaskListText::new("Short desc: Crew\n\nWork.\n\n1. Work\n[ ] 1.1 Finish\n".into()).expect("task list"),
+        crew,
+    );
+    let mut state = State::new();
+    state.insert_team(team).expect("team inserted");
+    (state, id)
+}
+
+#[test]
+fn people_are_listed_running_first_then_by_the_end_of_their_last_run() {
+    use agent_core::status::TaskStatus;
+    let (state, id) = state_with_crew(vec![
+        member_with_run(
+            "task-20261208-120000-aaa1",
+            "codex-1",
+            "run-20261208-120001-aaa1",
+            "2026-12-08T10:00:00Z",
+            Some("2026-12-08T12:00:00Z"),
+            TaskStatus::Waiting,
+        ),
+        member_with_run(
+            "task-20261208-120000-bbb2",
+            "codex-2",
+            "run-20261208-120001-bbb2",
+            "2026-12-08T09:00:00Z",
+            None,
+            TaskStatus::Running,
+        ),
+        member_with_run(
+            "task-20261208-120000-ccc3",
+            "codex-3",
+            "run-20261208-120001-ccc3",
+            "2026-12-08T08:00:00Z",
+            Some("2026-12-08T11:00:00Z"),
+            TaskStatus::Done,
+        ),
+        agent_core::state::Member::new(
+            "task-20261208-120000-ddd4".parse().expect("task id"),
+            agent_core::state::Participant::Normal("codex-4".parse().expect("agent name")),
+        ),
+    ]);
+    let body = team_body(&state, &id, Zone::Utc).expect("team shown");
+    let crew = &body[body.find("id=\"crew\"").expect("crew table shown")..];
+    let order = ["codex-2", "codex-1", "codex-3", "codex-4"];
+    let positions: Vec<usize> = order
+        .iter()
+        .map(|agent| crew.find(&format!("data-member=\"{agent}\"")).expect("person row shown"))
+        .collect();
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{body}");
+}
+
+#[test]
+fn every_person_row_carries_its_role_in_data_role() {
+    let state = fixture();
+    let id = TeamId::from_str(OPEN).expect("fixture team ID is valid");
+    let team = state.team(&id).expect("fixture team exists");
+    let body = page(OPEN);
+    for (role, member) in team.crew().roster() {
+        let name = member.agent().name();
+        let expected = format!("data-member=\"{name}\" data-role=\"{}\">", role.as_str());
+        assert!(body.contains(&expected), "{body}");
+    }
+}
