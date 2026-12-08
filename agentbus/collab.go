@@ -95,6 +95,7 @@ type Helper struct {
 	Files       []string        `json:"files,omitempty"`        // the paths the worker may write, as the request named them (absent: the old form)
 	Check       string          `json:"check,omitempty"`        // what shows the result right: a command or "exists PATH" (absent: no check)
 	Doing       string          `json:"doing,omitempty"`        // what to do, in the requester's words (absent: the old form)
+	ByHarness   bool            `json:"by_harness,omitempty"`   // the harness made it for the requester's plan step (absent: the requester or an older bus)
 }
 
 // AgentCheckVerdict is the harness's answer to a check the bus asks it (runAgentCheck).
@@ -1057,7 +1058,7 @@ func (s *Server) delegateWith(request, context string, follows int64, named Dele
 				}
 			}
 			// The member's own request and the harness's request for it can race (#704): one step, one worker.
-			if held := stepOutTo(st, s.info.Task, named.Step); held != 0 {
+			if held := s.stepOutTo(st, named.Step); held != 0 {
 				return opErr(DelegateStepOut, "step %s is with H%d already: wait for its result (wait_for_message), "+
 					"or ask for another step", named.Step, held)
 			}
@@ -1073,7 +1074,7 @@ func (s *Server) delegateWith(request, context string, follows int64, named Dele
 		h := &Helper{Recovery: true, ID: st.NextHelperID, From: s.me, FromTask: s.info.Task, Repo: s.info.Repo, Branch: s.info.Branch,
 			Worktree: s.info.Worktree, Request: request, Context: strings.TrimSpace(context), Status: HelperQueued, Created: Now(), Requires: caps, BaseSHA: sha,
 			FollowsUp: follows, Step: named.Step, Files: requestFiles(named.Files), Check: strings.TrimSpace(named.Check),
-			Doing: strings.TrimSpace(named.Doing)}
+			Doing: strings.TrimSpace(named.Doing), ByHarness: s.harness}
 		st.Helpers[helperKey(h.ID)] = h
 		id = h.ID
 		_, serr := s.bus.post(st, s.me, "all", EventWorkerRequest{ID: h.ID, Request: request})
@@ -1090,15 +1091,15 @@ func (s *Server) delegateWith(request, context string, follows int64, named Dele
 		"(read-only). The result will arrive as a message from the worker (wait_for_message) — meanwhile do your own work.", id), nil
 }
 
-// stepOutTo is the lowest ID of a request of task for step that no worker runs yet (queued or starting), or 0 when no
-// such request exists. Only these hold the step: the race of #704 is two requests made seconds apart, and a second
-// request for a step whose first is running or being checked is the requester's own choice, which the harness serves
-// (the worker request process tests ask for it).
-func stepOutTo(st *State, task, step string) int64 {
+// stepOutTo is the lowest ID of an unfinished (queued, starting or running) request of task for step that races the
+// request about to be made — one of the two is the harness's (#704: the member and the harness asked seconds apart) —
+// or 0 when no such request exists. Two requests of the requester itself are its own choice and are served (the worker
+// request process tests ask for a step again while its first request runs). A finished request frees the step.
+func (s *Server) stepOutTo(st *State, step string) int64 {
 	var held int64
 	for _, h := range st.Helpers {
-		waiting := h.Status == HelperQueued || h.Status == HelperStarting
-		if h.FromTask == task && h.Step == step && waiting && (held == 0 || h.ID < held) {
+		races := s.harness || h.ByHarness
+		if races && h.FromTask == s.info.Task && h.Step == step && h.Status.Open() && (held == 0 || h.ID < held) {
 			held = h.ID
 		}
 	}
@@ -1562,7 +1563,7 @@ func cmdDelegate(args []string) {
 			named = true
 		}
 	})
-	s := &Server{bus: &Bus{dir: *dir}, me: *as, team: *team, agentCmd: *agentCmd, home: *home, plan: *plan, workers: delegatePoolWorkers(*workers), tasksDir: *tasksDir,
+	s := &Server{bus: &Bus{dir: *dir}, me: *as, team: *team, agentCmd: *agentCmd, home: *home, plan: *plan, workers: delegatePoolWorkers(*workers), tasksDir: *tasksDir, harness: true,
 		info: Presence{Task: *task, Repo: *repo, Branch: *branch, Worktree: *worktree}}
 	if s.tasksDir == "" {
 		s.tasksDir = filepath.Join(filepath.Dir(*dir), "tasks")

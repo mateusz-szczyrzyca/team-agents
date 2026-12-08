@@ -572,7 +572,7 @@
     {
      "name": "StepOut",
      "class": "Conflict",
-     "doc": "the step the request names is already out to a request of the same task that no worker runs yet (queued or starting)"
+     "doc": "the step the request names is already out to an unfinished request (queued, starting or running) of the same task, and one of the two requests is the harness's"
     },
     {
      "name": "AnswersToInvalid",

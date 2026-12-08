@@ -2593,10 +2593,11 @@ unquoted after the command's name) is a refused check too, with the word in the 
 command is quoted (`grep -q 'the' README.md`). Each is refused with a cause of its own (`NoSuchStep`, `StepClosed`, `PathOutside`, `CheckRefused` (also for a reviewer step), `PlanUnreadable`,
 `MissingFor`, `MissingFiles`, `MissingCheck`, `MissingDo`, `CheckFailed`), nothing is queued and no worker starts. Such a request is also refused at once (`NoFreeWorker`) when every worker
 of the installation pool is running, reserved, awaiting settlement or promised to an earlier request, and (`StepOut`,
-exit class Conflict) when a request of the same task that no worker runs yet — queued or starting, whether the member's
-own or the harness's for it — already has the step; the refusal names that request (`step 1.3 is with H85 already`).
-This stops two requests made seconds apart. A request that runs or is being checked does not hold its step: the
-requester may ask for it again. Legacy teams
+exit class Conflict) when an unfinished request of the same task — queued, starting or running — already has the
+step and one of the two requests is the harness's (the member asked by its tool and the harness gave the step for it
+seconds apart); the refusal names that request (`step 1.3 is with H85 already`). The harness marks its own requests
+(`by_harness` in the bus state; absent in older states, which read as the requester's). Two requests of the requester
+itself for one step are its own choice and are served; a done, failed or unclear request frees the step. Legacy teams
 with worker members retain their own admission path. The requester does a refused step itself; a higher tier never serves it. The worker's request then quotes the step in full, then `Request files:`, `Request check:`
 and `Do:`, and the bus records the step's ID with the request (`step` in the bus state; a request recorded before has
 none and is served as before). An agent without a plan — a worker, a reviewer, an investigator answering an
