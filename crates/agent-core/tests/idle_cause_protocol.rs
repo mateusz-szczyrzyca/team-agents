@@ -24,10 +24,10 @@ const OLDER_FORMATS: &[(ReplyFormat, u32)] = &[
     (ReplyFormat::Resume, 12),
 ];
 
-fn member_summary(idle: Option<IdleCause>) -> MemberSummary {
-    MemberSummary {
-        task: "task-20261208-191135-a1b2".parse().expect("task id"),
-        agent: Participant::Normal("codex-1".parse().expect("agent name")),
+fn member_summary(idle: Option<IdleCause>) -> Result<MemberSummary, Box<dyn std::error::Error>> {
+    Ok(MemberSummary {
+        task: "task-20261208-191135-a1b2".parse()?,
+        agent: Participant::Normal("codex-1".parse()?),
         role: Role::Member,
         status: TaskStatus::Stopped,
         open_question: None,
@@ -37,26 +37,26 @@ fn member_summary(idle: Option<IdleCause>) -> MemberSummary {
         waits_for: None,
         failed_reason: None,
         idle,
-    }
+    })
 }
 
-fn team_summary(idle: Option<IdleCause>) -> TeamSummary {
-    TeamSummary {
-        id: "team-20261208-191135-a1b2".parse().expect("team id"),
-        repo: "sample".parse().expect("repo name"),
+fn team_summary(idle: Option<IdleCause>) -> Result<TeamSummary, Box<dyn std::error::Error>> {
+    Ok(TeamSummary {
+        id: "team-20261208-191135-a1b2".parse()?,
+        repo: "sample".parse()?,
         short_desc: None,
-        created_at: "2026-12-08T19:11:35Z".parse().expect("timestamp"),
+        created_at: "2026-12-08T19:11:35Z".parse()?,
         merge: MergeMode::Autopilot,
         items: ItemCounts::default(),
         rounds: Vec::new(),
         splits: Vec::new(),
         part_assignments: BTreeMap::new(),
         tier_waits: BTreeMap::new(),
-        members: vec![member_summary(idle)],
+        members: vec![member_summary(idle)?],
         activities: Vec::new(),
         task_plans: BTreeMap::new(),
         shares: Vec::new(),
-    }
+    })
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn protocol_thirteen_carries_idle_and_older_replies_without_idle_load_none() {
     let frame = Frame::Response(Response::ok(
         RequestId(1),
         Reply::Teams {
-            teams: vec![team_summary(Some(IdleCause::Stopped(StopCause::OutsideRound)))],
+            teams: vec![team_summary(Some(IdleCause::Stopped(StopCause::OutsideRound))).expect("summary")],
         },
     ));
     let frame_wire = frame
@@ -131,7 +131,7 @@ fn protocol_thirteen_carries_idle_and_older_replies_without_idle_load_none() {
         Frame::Response(Response::ok(
             RequestId(1),
             Reply::Teams {
-                teams: vec![team_summary(None)],
+                teams: vec![team_summary(None).expect("summary")],
             },
         ))
     );
@@ -142,7 +142,7 @@ fn protocols_up_to_twelve_strip_idle_for_older_clients() {
     let frame = Frame::Response(Response::ok(
         RequestId(2),
         Reply::Teams {
-            teams: vec![team_summary(Some(IdleCause::Stopped(StopCause::OutsideRound)))],
+            teams: vec![team_summary(Some(IdleCause::Stopped(StopCause::OutsideRound))).expect("summary")],
         },
     ));
 
