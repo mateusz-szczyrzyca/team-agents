@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.274.0 — 08.12.2026 — PR #685
+
+### Bug fixes
+- [agent] A reviewer whose run ends without a status is run once more when no other investigator is free, instead of stopping the pull request until you act.
+- [agent] Resuming a reviewer that exited without a status starts a fresh session; reviews interrupted by the daemon keep their existing session.
+
 ## agent 0.273.0 · agent-core 0.246.0 — 08.12.2026 — PR #683
 
 ### Bug fixes
