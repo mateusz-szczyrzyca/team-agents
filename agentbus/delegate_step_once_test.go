@@ -26,7 +26,7 @@ func TestAMemberRequestForAStepOutToTheHarnessIsRefused(t *testing.T) {
 			m.harness = true
 			chk(t).ok(toolResult(m.delegateFields(namedFields(t.TempDir()))))
 			m.harness = false
-			setHelperStatus(t, b, 1, status)
+			setHelperStatus(t, b, status)
 
 			err := failure(t, DelegateStepOut)(m.delegateFields(namedFields(t.TempDir())))
 
@@ -48,7 +48,7 @@ func TestAHarnessRequestForAStepOutToTheMemberIsRefused(t *testing.T) {
 			b := newBus(t)
 			m := planMember(t, b, twoFreeWorkers)
 			chk(t).ok(toolResult(m.delegateFields(namedFields(t.TempDir()))))
-			setHelperStatus(t, b, 1, status)
+			setHelperStatus(t, b, status)
 			m.harness = true
 
 			failsWith(t, DelegateStepOut)(m.delegateFields(namedFields(t.TempDir())))
@@ -78,7 +78,7 @@ func TestTwoRequestsOfTheMemberForOneStepAreServed(t *testing.T) {
 			b := newBus(t)
 			m := planMember(t, b, twoFreeWorkers)
 			chk(t).ok(toolResult(m.delegateFields(namedFields(t.TempDir()))))
-			setHelperStatus(t, b, 1, status)
+			setHelperStatus(t, b, status)
 
 			chk(t).ok(toolResult(m.delegateFields(namedFields(t.TempDir()))))
 		})
@@ -93,7 +93,7 @@ func TestAStepIsGivenAgainOnceItsRequestHasFinished(t *testing.T) {
 			m.harness = true
 			chk(t).ok(toolResult(m.delegateFields(namedFields(t.TempDir()))))
 			m.harness = false
-			setHelperStatus(t, b, 1, status)
+			setHelperStatus(t, b, status)
 			mustWith(t, b, func(st *State) {
 				st.Helpers[helperKey(1)].Verdict = VerdictUsed // a rated result does not hold the next request
 			})
@@ -120,13 +120,13 @@ func TestAnotherStepOrAnotherTaskIsNotHeldByAStepThatIsOut(t *testing.T) {
 	chk(t).ok(toolResult(m.delegateFields(next)))
 }
 
-// setHelperStatus sets the status of request id in the bus state of b.
-func setHelperStatus(t *testing.T, b *Bus, id int64, status HelperStatus) {
+// setHelperStatus sets the status of the first request, H1, in the bus state of b.
+func setHelperStatus(t *testing.T, b *Bus, status HelperStatus) {
 	t.Helper()
 	mustWith(t, b, func(st *State) {
-		h := st.Helpers[helperKey(id)]
+		h := st.Helpers[helperKey(1)]
 		if h == nil {
-			t.Fatalf("no request H%d", id)
+			t.Fatalf("no request H1")
 		}
 		h.Status = status
 	})
