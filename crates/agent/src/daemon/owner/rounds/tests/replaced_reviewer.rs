@@ -256,3 +256,44 @@ async fn a_paused_reviewer_replaced_by_another_is_stopped_and_never_restarts_aft
         "no history_record_incomplete log should exist for replaced reviewer {refused}"
     );
 }
+
+#[tokio::test]
+async fn a_paused_reviewer_replaced_by_another_records_idle_no_review() {
+    use agent_core::state::IdleCause;
+
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-1", "turn-limit-quota"),
+            investigator("inv-2", "opencode-verdict:APPROVE"),
+            investigator("inv-3", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-4", "opencode-verdict:APPROVE"),
+        ],
+        1,
+        false,
+    )
+    .await;
+    with_opencode_investigators(&rig, &["inv-2", "inv-4"]);
+    slow_patience_and_long_quota_pause(&rig);
+    rig.start_with_rng(rand::rngs::StdRng::seed_from_u64(0)).await;
+    rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+
+    let paused = rig
+        .state_where("the reviewer inv-1 paused by its quota", |state| {
+            reviewer_paused(state, "inv-1")
+        })
+        .await;
+    let refused = review_task_of(&paused, "inv-1").unwrap();
+
+    rig.advance_history_days(1);
+    let replaced = rig
+        .state_where("the review of inv-1 given to inv-4", |state| {
+            let names = reviewer_names(state);
+            names.iter().any(|name| name == "inv-4") && !names.iter().any(|name| name == "inv-1")
+        })
+        .await;
+    let member = replaced.find_task(&refused).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.idle(), Some(IdleCause::NoReview));
+    rig.stop().await.unwrap();
+}

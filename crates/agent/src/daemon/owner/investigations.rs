@@ -671,3 +671,6 @@ fn investigation_end_reason(end: &RunEnd, cause: Option<agent_core::state::StopC
         },
     }
 }
+
+#[cfg(test)]
+mod tests;

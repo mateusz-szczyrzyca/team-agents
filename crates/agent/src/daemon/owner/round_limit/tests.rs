@@ -849,3 +849,78 @@ async fn the_end_of_the_run_takes_a_done_task_out_of_the_exempt_set() {
 
     assert!(!owner.done_exempt.contains(&task(2)), "the run is over");
 }
+
+#[tokio::test]
+async fn hand_over_overdue_to_lead_sets_idle_round_overdue_and_logs_cause() {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use agent_core::state::{IdleCause, StopCause};
+    use agent_core::status::TaskStatus;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[derive(Clone, Default)]
+    struct LogEvents(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LogEvents {
+        fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+            #[derive(Default)]
+            struct Fields(BTreeMap<String, String>);
+            impl tracing::field::Visit for Fields {
+                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                    self.0.insert(field.name().to_owned(), format!("{value:?}"));
+                }
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    self.0.insert(field.name().to_owned(), value.to_owned());
+                }
+            }
+            let mut fields = Fields::default();
+            event.record(&mut fields);
+            self.0.lock().unwrap().push(fields.0);
+        }
+    }
+
+    let mut state = team_on(Some(in_progress("claude-1")));
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(2)).unwrap();
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    owner
+        .hand_over_overdue(
+            &task(2),
+            &located,
+            at(20),
+            OverdueCut {
+                round: round(),
+                item: item(),
+                minutes: 130,
+                limit: 120,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.idle(), Some(IdleCause::Stopped(StopCause::RoundOverdue)));
+    let rows: Vec<_> = logs
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|row| row.get("event").map(String::as_str) == Some("task_status_changed"))
+        .cloned()
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].get("to").map(String::as_str), Some("stopped"));
+    assert_eq!(rows[0].get("cause").map(String::as_str), Some("round_overdue"));
+}
