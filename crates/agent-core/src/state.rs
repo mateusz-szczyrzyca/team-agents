@@ -69,6 +69,7 @@ mod run;
 #[cfg(test)]
 mod session_account_tests;
 pub mod split;
+mod stop_cause;
 mod strict;
 mod team;
 mod values;
@@ -101,6 +102,7 @@ pub use question::{AnswerBeforeQuestion, AnsweredVia, Question, QuestionState};
 pub use renewal::{InvalidRenewalLimit, RenewTaskError, RenewalError, RenewalLimit, Renewals};
 pub use round::{ClosedBeforeOpened, Round, RoundEnd, RoundLife};
 pub use run::{Run, RunEnd, RunError, RunState};
+pub use stop_cause::StopCause;
 pub use team::{
     ActivateSplitError, Activity, ActivityEnd, ActivityOutcome, ActivityRequest, AdvanceItemError, BeginRunError,
     CloseRoundError, CompleteDeliveryError, Crew, CrewError, CrewMut, DeliverRoundError, EndDeliveryError, IdleWatch,

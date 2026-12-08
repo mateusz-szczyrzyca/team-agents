@@ -170,3 +170,110 @@ fn a_passed_gate_with_a_fragment_waits_while_the_holder_works() {
 
     assert_eq!(before_merge_release(&facts, &fresh()), MergeStep::WaitHolder);
 }
+
+#[test]
+fn a_release_made_on_an_earlier_base_is_reverted_although_the_branch_holds_the_base() {
+    let facts = BeforeMerge {
+        holds_base: true,
+        ..facts()
+    };
+    let release = ReleaseFacts {
+        fragment_in_head: false,
+        pending_release: Some(commit('b')),
+    };
+
+    assert_eq!(
+        before_merge_current_release(&facts, &release, false),
+        MergeStep::RevertRelease
+    );
+}
+
+#[test]
+fn a_stale_release_waits_while_the_holder_works() {
+    let facts = BeforeMerge {
+        holds_base: true,
+        holder: TaskStatus::Running,
+        ..facts()
+    };
+    let release = ReleaseFacts {
+        fragment_in_head: false,
+        pending_release: Some(commit('b')),
+    };
+
+    assert_eq!(
+        before_merge_current_release(&facts, &release, false),
+        MergeStep::WaitHolder
+    );
+}
+
+#[test]
+fn a_stale_release_waits_while_the_tree_is_not_clean() {
+    let facts = BeforeMerge {
+        holds_base: true,
+        tree_clean: false,
+        ..facts()
+    };
+    let release = ReleaseFacts {
+        fragment_in_head: false,
+        pending_release: Some(commit('b')),
+    };
+
+    assert_eq!(
+        before_merge_current_release(&facts, &release, false),
+        MergeStep::WaitHolder
+    );
+}
+
+#[test]
+fn a_release_on_the_current_base_goes_on_as_before() {
+    let head = commit('a');
+    let release = ReleaseFacts {
+        fragment_in_head: false,
+        pending_release: Some(commit('b')),
+    };
+    let cases = [
+        (
+            BeforeMerge {
+                holds_base: true,
+                ..facts()
+            },
+            release.clone(),
+        ),
+        (
+            BeforeMerge {
+                holds_base: true,
+                gate: Some(gate(&head, GateOutcome::Passed)),
+                ..facts()
+            },
+            release.clone(),
+        ),
+        (
+            BeforeMerge {
+                holds_base: true,
+                gate: Some(gate(
+                    &head,
+                    GateOutcome::Failed {
+                        exit_code: std::num::NonZeroI32::new(1).expect("non-zero"),
+                    },
+                )),
+                ..facts()
+            },
+            release,
+        ),
+        (
+            BeforeMerge {
+                holds_base: true,
+                ..facts()
+            },
+            fresh(),
+        ),
+        (facts(), fresh()),
+    ];
+
+    for (case_facts, case_release) in cases {
+        assert_eq!(
+            before_merge_current_release(&case_facts, &case_release, true),
+            before_merge_release(&case_facts, &case_release)
+        );
+    }
+}

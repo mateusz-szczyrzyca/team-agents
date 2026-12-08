@@ -9,6 +9,31 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.139.0 — 08.12.2026 — PR #700
+
+### Enhancements
+- [agent-web] The dashboard's main page shows only the gauges and the teams now; running now, current teams, pauses, shifts and model actions moved to the new Activity page.
+
+## agent 0.279.0 · agent-core 0.249.0 — 08.12.2026 — PR #693
+
+### Bug fixes
+- [agent] [agent-core] `agent log` no longer says "stopped by the human" for a run the harness stopped; it names why, for example "stopped by the harness: round_overdue".
+
+## agent-web 0.138.0 — 08.12.2026 — PR #694
+
+### New features
+- [agent-web] The dashboard's main page shows the open teams as tables, like `agent status --running`: the team and its counts, its open rounds and its tasks with the command each running one runs now.
+
+## agent 0.278.0 — 08.12.2026 — PR #695
+
+### Bug fixes
+- [agent] A model no longer has its plan sent back again and again for shortening the title of a worker step the harness put into its plan: the notice and the send-back now say to keep those titles word for word.
+
+## agent 0.277.0 · agent-core 0.248.0 — 08.12.2026 — PR #691
+
+### Bug fixes
+- [agent] [agent-core] Two pull requests no longer ship under the same version: a release made before a failed merge gate is reverted and made again on the new base.
+
 ## agent 0.276.0 · agent-core 0.247.0 · agent-runtime 0.194.0 — 08.12.2026 — PR #689
 
 ### Bug fixes

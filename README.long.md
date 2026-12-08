@@ -410,6 +410,14 @@ It runs independently of the daemon and never writes in the home or uses the dae
 For a user service, copy `config/systemd/agent-web.service` beside the daemon's unit, edit its binary path
 and `AGENTS_HOME`, then enable it with `systemctl --user enable --now agent-web`.
 
+The main page shows the gauges and, under `Teams now`, one block per open team with three bordered tables: the team
+(repository, autopilot ON/OFF, counts of pending, in progress, in review, approved and done items, and the task), its
+open rounds (item, state, pull request, and start), and its tasks (role, agent, and status; for a running task, its
+current command cut to 50 characters). It refreshes itself.
+
+The sections that the main page no longer holds are on the page `Activity` (`/activity`), in this order: running now,
+current teams, pauses, shifts and model actions. The menu lists `Activity` right after `Dashboard`.
+
 The pages refresh by themselves, without a reload: a change of `state.json` shows within 1–3 s, and the live blocks
 reload at least every 2 s. The dot at the top of each page is green while the live connection (`/events`) is open;
 it is grey and reads `reconnecting` while the connection is down, and the browser reconnects by itself. If the
@@ -430,7 +438,7 @@ Keep `[web] listen` on loopback and expose it with `tailscale serve --bg 8787` (
 the configured listen port). Tailscale terminates HTTPS and sets the identity header before forwarding to
 the local HTTP server. Add the Tailscale account logins that may answer to `[web] allowed_logins`.
 
-The start page shows current teams and the menu: Dashboard, Teams, Tasks, Rounds, Models,
+The start page shows the gauges and `Teams now`, and the menu: Dashboard, Activity, Teams, Tasks, Rounds, Models,
 Questions, Worktrees, Stats, Instances, Daemon logs, Bus logs and Info. Six entries carry a round blue badge
 (hidden at zero, kept visible on the icon when the menu is folded, and refreshed via `/fragment/count/<page>`
 on load and `sse:state`): **Teams** counts open teams with at least one running task; **Tasks** counts running
@@ -557,7 +565,7 @@ one minute per repository, so a reload within the minute asks nothing. Without a
 usable, or when GitHub does not answer, one line says so for that repository and the page still answers 200. The page
 reads the disk and never writes in a repository or in the home.
 
-Above the current teams, the start page shows five gauges, in this order: **Rounds**, **Teams**, **Tasks**,
+Above `Teams now`, the start page shows five gauges, in this order: **Rounds**, **Teams**, **Tasks**,
 **Models** and **Worktrees**. Each is a small speedometer drawn on the server (no script): a grey half circle, a
 blue arc and a needle for the share, the number in the middle, then the name and `N of M`; a click opens the page of
 the same name. N is the count of that page's menu badge. M, the scale, is never below N: for Rounds, every round of
@@ -567,7 +575,7 @@ Worktrees, the worktrees the state names for the tasks of those teams. A scale o
 `agents.toml` cannot be read, the Models gauge says `N of ?` and its title says why. The gauges stand in one row
 (two per row on a screen under 600px) and reload from `/fragment/gauges` on each `sse:state`.
 
-Between the gauges and the current teams, **Running now** lists the models at work: one row per running run of a
+On the Activity page (`/activity`), first **Running now** lists the models at work: one row per running run of a
 team that is not closed, ordered by agent name. A row names the agent (linked to `/model/<name>`), its model — or
 `<cli>, default model` when `agents.toml` leaves the model to the CLI —, its task (linked to `/task/<id>`), the time
 of its newest tool call, and that call whole: a command in full, every line of it, in the black command style; any
@@ -588,7 +596,7 @@ read-only history, and unavailable history omits that label. A round without a P
 The same block is available at `/fragment/current-teams` and declares `sse:state` refresh; automatic updates
 will start when the event stream is added. No daemon socket or file lock is used.
 
-Below the teams, the start page lists the current pauses under `Current pauses`: one row per account whose pause
+After the current teams, the Activity page lists the current pauses under `Current pauses`: one row per account whose pause
 or hold has not ended, and one row per paused task (a member's or a reviewer's) of a team that is not closed. An
 account pause reads
 `account <name> paused until <time> (quota|rate limit)` and names the agents of the account, each linked to
@@ -612,7 +620,7 @@ the row says `due now, hands over to <agent>`, `due now, no free agent` or `due 
 refreshes on `sse:tick`, and says `Shifts are off (lead_shift_minutes = 0).` when the limit is 0. It reads the same
 configuration and state as the other blocks: no daemon socket or file lock is used.
 
-Below the shifts, the start page lists the current model actions: one row per running run, with its team, round,
+Below the shifts, the Activity page lists the current model actions: one row per running run, with its team, round,
 item, agent, role, the time and its newest tool call (`command`, `file edit`, `bus call` or `tool call`), and that
 call's result. Rows are newest first by that call's time, or by the run's start when it has made no call yet. The
 text of the call is cut to 120 characters with `…`. A command is shown after its `command: ` label in a monospace
@@ -633,7 +641,7 @@ Each member links to its model page (`/model/<name>`), the open round to `/round
 closed teams last; inside each group the team whose busiest member runs, asks, waits or is paused comes first, then
 the newest. The times are in the machine's zone: a moment of today is shown as its clock (`HH:MM:SS`), any other
 moment in full (`YYYY-MM-DD HH:MM:SS`).
-`/team/<id>` shows one team, with the current model actions of that team below it (the block of the start page,
+`/team/<id>` shows one team, with the current model actions of that team below it (the block of the Activity page,
 refreshed from `/fragment/current-actions?team=<id>`; a team the state does not hold is 404 there): its coordinator, members and workers with their roles, tasks and states, its
 reviewers, with each person’s first unfinished task plan step when available. Plans are bounded reads of each task’s
 worktree `.agent/plan.md`; missing, unreadable or invalid plans leave that cell empty. The item table shows every item
@@ -1017,7 +1025,7 @@ debug decision `round_overdue` in the history, and its hand-over the log event `
 Lead rotation has a separate worked-time limit, `[limits] lead_shift_minutes` (`0` by default,
 `1`–`1440` minutes; the example gives `120`). On its minute tick, the daemon counts each holder's completed run
 seconds and the current run, resetting the total when the task changes hands. It applies to a
-coordinator or a solo task once its round has a pull request. A round without one stays under `round_minutes`. The start page lists the shifts going on and the hand-overs due
+coordinator or a solo task once its round has a pull request. A round without one stays under `round_minutes`. The Activity page lists the shifts going on and the hand-overs due
 within ten minutes (`Current shifts`).
 The round that counts is the lead's own: a newer round whose item another member is working on or fixing is
 skipped, so a member's round without a pull request does not hold back the shift of a coordinator whose own round has one.
@@ -1252,6 +1260,13 @@ Bare `agent log` prints the newest `100` daemon log rows. Use `--show log` with 
 select rows instead of its story, or add a row filter: `--task`, `--run`, `--agent`, `--level`, `--event`,
 `--since`, `--until`, `--grep`, `-n` or `-f`. Filters intersect; `--json` emits one log row per line in this mode. Combining
 `--round` and `--team` also selects rows. A row query with no matches succeeds with empty output.
+
+A pool worker interrupted by the harness also writes a `run_ended` row naming the stop cause.
+
+A stopped run's `run_ended` row carries `cause`: `human`, `commit_cut`, `round_overdue`,
+`lead_shift`, `swap`, `outside_round`, `silent_opinion` or `investigation`. A harness stop reads
+`ended stopped by the harness: round_overdue`, for example. A human stop, or an older row without `cause`,
+reads `ended stopped by the human`.
 
 A line of a row names the task, the agent, the run and what changed (`task-… (claude-1) …: queued ← waiting`); other events
 print their fields as `key=value`. With `--task`, `--agent`, `--run`, or with `-f` and a round or a team, `agent log` also
@@ -1856,6 +1871,8 @@ shows a complete release table. An existing team keeps the publication mode it w
   subject, author and owned paths), and base merges containing exactly these permitted conflict resolutions.
   Other changes after approval still require review. The log history migrates automatically to schema version 56
   and preserves existing entries; the release setting adds no persisted task-state fields.
+
+A release commit holds only while it is made on the branch's current base; when the merge gate fails, the harness reverts it before it gives the branch back, and a release left from an earlier base is reverted and made again.
 
 A lead whose gate keeps failing is sent back at most three times before the human is told and the lead is held.
 The count survives a restart of the daemon. The hold also survives a restart.

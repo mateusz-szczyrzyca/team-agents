@@ -1,1 +1,1 @@
-Step {{step}} came from the task file: keep it, or give it up with `[-]` and the reason
+Step {{step}} came from the task file: keep it, or give it up with `[-]` and the reason. Keep it with its title word for word as the harness seeded it: a shortened or annotated title counts as a dropped step

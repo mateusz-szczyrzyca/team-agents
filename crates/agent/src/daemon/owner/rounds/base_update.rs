@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use agent_core::decide::before_merge::{BeforeMerge, MergeStep, before_merge};
 use agent_core::decide::foreign_commits::{AfterReview, BranchCommit, after_review_released};
-use agent_core::decide::release_merge::before_merge_release;
+use agent_core::decide::release_merge::before_merge_current_release;
 use agent_core::ids::{BranchName, ItemId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::state::{CommitId, GateOutcome, GateRecord, GateResult, GateTree, ItemMut, PullRequest, Timestamp};
@@ -370,8 +370,18 @@ impl Owner {
             base_merge_conflicted: false,
         };
         let release_facts = self.release_facts(publisher, pr, &git, &base_commit, &tip).await?;
+        let release_on_base = match release_facts.as_ref().and_then(|facts| facts.pending_release.as_ref()) {
+            Some(release) => {
+                git.is_ancestor(
+                    &Revision::Commit(base_commit.clone()),
+                    &Revision::Commit(release.clone()),
+                )
+                .await?
+            }
+            None => true,
+        };
         let step = match &release_facts {
-            Some(release) => before_merge_release(&facts, release),
+            Some(release) => before_merge_current_release(&facts, release, release_on_base),
             None => before_merge(&facts),
         };
         match step {
@@ -397,23 +407,24 @@ impl Owner {
                 self.start_own_gate(&publisher.task, &tip, false);
                 Ok(BaseStep::Wait)
             }
-            MergeStep::GateFailed => match record {
-                Some(record) => Ok(BaseStep::GateFailed {
-                    base,
-                    gate: record.result,
-                }),
-                None => Ok(BaseStep::Conflict {
-                    step: ConflictStep::AskHuman,
-                    head: tip,
-                }),
-            },
+            MergeStep::GateFailed => {
+                let pending = release_facts.as_ref().and_then(|facts| facts.pending_release.as_ref());
+                self.gate_failed_step(team, publisher, pr, &git, (base, tip), (record, pending))
+                    .await
+            }
             MergeStep::Release => self.make_release(team, publisher, pr, &git, (&base_commit, tip)).await,
             MergeStep::RevertRelease => {
                 let commit = release_facts
                     .as_ref()
                     .and_then(|facts| facts.pending_release.as_ref())
                     .ok_or(PublishError::Lost)?;
-                self.revert_release(pr, &git, commit, tip).await
+                let on_conflict = if holds_base {
+                    ConflictStep::AskHuman
+                } else {
+                    ConflictStep::MergeBase
+                };
+                self.revert_release(team, publisher, pr, &git, (commit, tip), on_conflict)
+                    .await
             }
             MergeStep::Merge => {
                 // GitHub merges what it has on the branch: the gated head must be there, also when an earlier push of it
@@ -422,6 +433,39 @@ impl Owner {
                 Ok(BaseStep::Ready { head: tip })
             }
         }
+    }
+
+    /// Reverts any pending release commit before handing a failed merge gate back to the holder, so the holder never
+    /// builds on a harness release commit.
+    async fn gate_failed_step(
+        &self,
+        team: &TeamId,
+        publisher: &Lead,
+        pr: &PullRequest,
+        git: &Git,
+        (base, tip): (BranchName, CommitId),
+        (record, pending_release): (Option<GateRecord>, Option<&CommitId>),
+    ) -> Result<BaseStep, PublishError> {
+        let Some(record) = record else {
+            return Ok(BaseStep::Conflict {
+                step: ConflictStep::AskHuman,
+                head: tip,
+            });
+        };
+        if let Some(commit) = pending_release {
+            match self
+                .revert_release(team, publisher, pr, git, (commit, tip), ConflictStep::AskHuman)
+                .await?
+            {
+                BaseStep::Wait => {}
+                conflict @ BaseStep::Conflict { .. } => return Ok(conflict),
+                BaseStep::Ready { .. } | BaseStep::GateFailed { .. } => return Err(PublishError::Lost),
+            }
+        }
+        Ok(BaseStep::GateFailed {
+            base,
+            gate: record.result,
+        })
     }
 
     /// Merges the current base into the head `tip` of `pr`, pushes the merge and starts its gate; a base that does not

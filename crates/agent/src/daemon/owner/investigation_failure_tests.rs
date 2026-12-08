@@ -672,3 +672,26 @@ async fn failure_intent_must_be_durable_before_cleanup_or_notification() {
         agent_core::status::TaskStatus::Queued
     );
 }
+
+#[tokio::test]
+async fn investigation_timeout_records_its_stop_cause_in_run_ended() {
+    let attempt = Attempt::new();
+    let daemon = Daemon::new(&attempt.state, Some(&attempt.bus));
+    daemon.scenario(1, "hold");
+    daemon.scenario(2, "hold");
+    daemon.scenario(3, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let log = super::stop_log::StopLog::default();
+    let _capture = log.subscribe();
+    owner.start_queued().await.unwrap();
+    daemon.clock.advance(time::Duration::minutes(30));
+
+    owner.reconcile_investigations().await.unwrap();
+    owner.settle_halted(&[task(3)]).await.unwrap();
+
+    let causes = log.causes();
+    owner.halt(&task(1), super::Halt::Stop);
+    owner.halt(&task(2), super::Halt::Stop);
+    owner.settle_halted(&[task(1), task(2)]).await.unwrap();
+    assert_eq!(causes, vec!["investigation"]);
+}

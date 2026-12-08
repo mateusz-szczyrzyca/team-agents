@@ -31,6 +31,7 @@ mod state_word;
 mod task_log;
 mod tasks;
 mod teams;
+mod teams_now;
 mod when;
 mod worktrees;
 

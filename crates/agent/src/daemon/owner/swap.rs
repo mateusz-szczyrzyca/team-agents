@@ -6,7 +6,7 @@ use agent_core::history::HistoryEvent;
 use agent_core::ids::{AgentName, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::protocol::{Client, ControlAction, Failure, Reply, SwapRefusal, SwapRequest, Target};
-use agent_core::state::{Choice, Timestamp};
+use agent_core::state::{Choice, StopCause, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::history::log_decision;
 
@@ -169,6 +169,7 @@ impl Owner {
                     tasks: vec![request.task.clone()],
                 },
             );
+            self.stop_causes.insert(request.task.clone(), StopCause::Swap);
             self.halt(&request.task, Halt::Stop);
             self.settle_halted(std::slice::from_ref(&request.task)).await?;
         }

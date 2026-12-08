@@ -738,6 +738,23 @@ mod history_process {
         Ok(files)
     }
 
+    /// Waits for cleanup and asynchronous history writes to leave the home quiet.
+    fn settled_snapshot(home: &Path) -> std::collections::BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+        let mut settled = None;
+        eventually("the home files to settle", || {
+            let before = diagnostic_snapshot(home).unwrap();
+            std::thread::sleep(Duration::from_millis(250));
+            let after = diagnostic_snapshot(home).unwrap();
+            if before == after {
+                settled = Some(after);
+                true
+            } else {
+                false
+            }
+        });
+        settled.unwrap()
+    }
+
     #[test]
     fn debug_reads_written_history_and_lock_owner_without_changing_a_running_daemons_home() {
         use std::os::unix::fs::PermissionsExt;
@@ -784,7 +801,8 @@ mod history_process {
             })
         });
         let destination = tempfile::tempdir().unwrap();
-        let before = diagnostic_snapshot(&world.home).unwrap();
+        world.status();
+        let before = settled_snapshot(&world.home);
         let pid = world.daemon.as_ref().unwrap().id();
         let output = world.agent(&[
             "debug",
@@ -795,8 +813,23 @@ mod history_process {
         ]);
         let after = diagnostic_snapshot(&world.home).unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        // The daemon refreshes its heartbeat independently; its presence must still be preserved.
+        let comparable = |snapshot: std::collections::BTreeMap<_, (Vec<u8>, _)>| {
+            snapshot
+                .into_iter()
+                .map(|(path, mut value)| {
+                    if path == Path::new("history.db-shm") {
+                        // SQLite's WAL-index header stores transient reader marks at offsets 100–119.
+                        value.0.iter_mut().skip(100).take(20).for_each(|byte| *byte = 0);
+                    }
+                    let value = (path != Path::new("daemon.alive")).then_some(value);
+                    (path, value)
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
         assert_eq!(
-            before, after,
+            comparable(before),
+            comparable(after),
             "debug must preserve the home, including database, WAL and SHM bytes"
         );
         let bundle = std::fs::read_dir(destination.path())

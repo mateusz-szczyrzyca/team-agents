@@ -73,14 +73,14 @@ fn fixture() -> Result<(tempfile::TempDir, Home), Box<dyn std::error::Error>> {
 #[tokio::test]
 async fn dashboard_and_fragment_show_current_teams_and_the_holders_plan() -> Result<(), Box<dyn std::error::Error>> {
     let (_directory, home) = fixture()?;
-    for path in ["/", "/fragment/current-teams"] {
+    for path in ["/activity", "/fragment/current-teams"] {
         let (status, html) = body(&home, path).await?;
         assert_eq!(status, reqwest::StatusCode::OK);
         assert!(html.contains("id=\"current-teams\""));
         assert!(html.contains("data-team=\"team-20261130-120000-aaaa\""));
         assert!(html.contains("1.3 Write &lt;日本語&gt;"));
         assert!(!html.contains("1.4 Later"));
-        assert_eq!(html.contains("<!doctype html>"), path == "/");
+        assert_eq!(html.contains("<!doctype html>"), path == "/activity");
     }
     assert!(!home.root().join("state.lock").exists());
     Ok(())

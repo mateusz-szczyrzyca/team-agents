@@ -94,7 +94,7 @@ fn in_words(event: LogEvent, key: &str) -> bool {
         LogEvent::TaskStatusChanged => &["agent", "from", "to"],
         LogEvent::ItemPhaseChanged => &["agent", "from", "item", "phase", "pr"],
         LogEvent::RunStarted => &["agent", "from", "why"],
-        LogEvent::RunEnded => &["agent", "end"],
+        LogEvent::RunEnded => &["agent", "end", "cause"],
         _ => &["agent"],
     };
     used.contains(&key)
@@ -123,7 +123,7 @@ fn words(entry: &LogEntry, subject: Option<&RunStart>, zone: &Zone) -> String {
         LogEvent::ItemPhaseChanged => words_item(entry),
         LogEvent::RunStarted => words_run_started(entry, subject),
         LogEvent::RunEnded => match entry.fields().get("end") {
-            Some(end) => format!("ended {}", words_end(end, zone)),
+            Some(end) => format!("ended {}", words_end(end, field(entry, "cause"), zone)),
             None => value(entry.message()),
         },
         _ => value(entry.message()),
@@ -166,7 +166,7 @@ fn words_run_started(entry: &LogEntry, subject: Option<&RunStart>) -> String {
 }
 
 /// How a run ended, from the `Debug` form of its end that the daemon records.
-fn words_end(end: &serde_json::Value, zone: &Zone) -> String {
+fn words_end(end: &serde_json::Value, cause: Option<&str>, zone: &Zone) -> String {
     let Some(text) = end.as_str() else {
         return value(&end.to_string());
     };
@@ -183,7 +183,12 @@ fn words_end(end: &serde_json::Value, zone: &Zone) -> String {
         "RateLimited" => "rate limited".to_owned(),
         "Hung" => "hung: stopped by the watchdog".to_owned(),
         "TurnLimit" => "turn limit reached".to_owned(),
-        "Stopped" => "stopped by the human".to_owned(),
+        "Stopped" => match cause {
+            Some(cause) if cause != crate::state::StopCause::Human.as_str() => {
+                format!("stopped by the harness: {}", value(cause))
+            }
+            Some(_) | None => "stopped by the human".to_owned(),
+        },
         _ => value(text),
     }
 }
