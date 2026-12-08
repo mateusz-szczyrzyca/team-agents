@@ -715,13 +715,12 @@ impl Member {
     /// Why the task is stopped or waiting; `None` otherwise or when no cause was recorded.
     #[must_use]
     pub const fn idle(&self) -> Option<IdleCause> {
-        let _ = self;
-        Some(IdleCause::ForAnItem)
+        self.idle
     }
 
     /// Records why the task is stopped or waiting; `None` clears it.
     pub const fn set_idle(&mut self, cause: Option<IdleCause>) {
-        let _ = (self, cause);
+        self.idle = cause;
     }
 
     /// Whether the team is still owed notice of this task's busy hand-over.
@@ -927,6 +926,17 @@ impl Member {
         self.status = self.status.transition_to(next)?;
         // Every allowed transition ends the current queued wait; resuming starts a fresh interval.
         self.waiting_since = None;
+        match next {
+            TaskStatus::Stopped | TaskStatus::Waiting => {}
+            TaskStatus::Queued
+            | TaskStatus::Running
+            | TaskStatus::Questions
+            | TaskStatus::Paused
+            | TaskStatus::Failed
+            | TaskStatus::Done => {
+                self.idle = None;
+            }
+        }
         Ok(())
     }
 
