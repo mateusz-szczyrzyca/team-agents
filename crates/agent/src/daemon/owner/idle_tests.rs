@@ -240,16 +240,57 @@ fn idle_cause_for_finish_pause_halt_on_stopped_keeps_lead_takeover_cause() {
     assert_eq!(stopped_by_human, Some(IdleCause::Stopped(StopCause::Human)));
 }
 
-#[tokio::test]
-async fn hold_restarted_opinions_sets_silent_opinion_idle_cause() {
+fn silent_opinion_ledger() -> agent_core::state::Findings {
     use std::num::NonZeroU32;
-    use std::path::Path;
 
     use agent_core::review_findings::{Finding, Severity};
     use agent_core::review_response::opinion::Evidence;
+    use agent_core::state::{FindingStatus, Findings, OpinionFailure, OpinionRequest, RecordedFinding};
+
+    let one = NonZeroU32::new(1).unwrap();
+    let mut ledger = Findings::new(vec![RecordedFinding {
+        number: one,
+        finding: Finding {
+            severity: Severity::Blocker,
+            rule: "COR".to_owned(),
+            place: "src/lib.rs:1".to_owned(),
+            text: "broken".to_owned(),
+            check: "check".to_owned(),
+        },
+        reporter: "inv-a".parse().unwrap(),
+        pass: one,
+        status: FindingStatus::Open,
+    }])
+    .unwrap();
+    ledger
+        .request_opinion(
+            one,
+            OpinionRequest {
+                pass: one,
+                head: "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+                reason: Evidence::try_from("disputed".to_owned()).unwrap(),
+            },
+        )
+        .unwrap();
+    for (inv, op_task, asked_at) in [
+        ("inv-b", task(10), at(1)),
+        ("inv-c", task(11), at(2)),
+        ("inv-codex", task(3), at(3)),
+    ] {
+        ledger
+            .assign_opinion_at(one, inv.parse().unwrap(), op_task.clone(), asked_at)
+            .unwrap();
+        ledger.fail_opinion(one, &op_task, OpinionFailure::Silent).unwrap();
+    }
+    ledger
+}
+
+fn exhausted_silent_opinion_state() -> agent_core::state::State {
+    use std::num::NonZeroU32;
+
     use agent_core::state::{
-        Crew, FindingStatus, Findings, ItemPhase, Member, MergeMode, OpinionFailure, OpinionRequest, PrNumber,
-        PullRequest, RecordedFinding, Review, ReviewOutcome, State, StopCause, TaskListText, Team, TeamMembers,
+        Crew, ItemPhase, Member, MergeMode, PrNumber, PullRequest, Review, ReviewOutcome, State, TaskListText, Team,
+        TeamMembers,
     };
     use agent_core::status::ReviewVerdict;
 
@@ -312,46 +353,19 @@ async fn hold_restarted_opinions_sets_silent_opinion_idle_cause() {
             pr,
         })
         .unwrap();
-
-        let one = NonZeroU32::new(1).unwrap();
-        let mut ledger = Findings::new(vec![RecordedFinding {
-            number: one,
-            finding: Finding {
-                severity: Severity::Blocker,
-                rule: "COR".to_owned(),
-                place: "src/lib.rs:1".to_owned(),
-                text: "broken".to_owned(),
-                check: "check".to_owned(),
-            },
-            reporter: "inv-a".parse().unwrap(),
-            pass: one,
-            status: FindingStatus::Open,
-        }])
-        .unwrap();
-        ledger
-            .request_opinion(
-                one,
-                OpinionRequest {
-                    pass: one,
-                    head: "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
-                    reason: Evidence::try_from("disputed".to_owned()).unwrap(),
-                },
-            )
-            .unwrap();
-        for (inv, op_task, asked_at) in [
-            ("inv-b", task(10), at(1)),
-            ("inv-c", task(11), at(2)),
-            ("inv-codex", task(3), at(3)),
-        ] {
-            ledger
-                .assign_opinion_at(one, inv.parse().unwrap(), op_task.clone(), asked_at)
-                .unwrap();
-            ledger.fail_opinion(one, &op_task, OpinionFailure::Silent).unwrap();
-        }
         item.start_findings();
-        *item.findings_mut().unwrap() = ledger;
+        *item.findings_mut().unwrap() = silent_opinion_ledger();
     }
+    state
+}
 
+#[tokio::test]
+async fn hold_restarted_opinions_sets_silent_opinion_idle_cause() {
+    use std::path::Path;
+
+    use agent_core::state::StopCause;
+
+    let state = exhausted_silent_opinion_state();
     let daemon = Daemon::new(&state, None);
     let secrets = daemon.home.root().join("secrets.toml");
     std::fs::write(&secrets, "github_token = \"ghp_test_token_0123\"\n").unwrap();
