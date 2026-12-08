@@ -806,3 +806,27 @@ async fn an_investigator_finishing_during_a_halt_keeps_the_harness_cause() {
     assert!(answer.contains("stopped by the harness: swap"), "{answer}");
     assert_eq!(owner.stop_causes.get(&task(3)), None);
 }
+
+#[tokio::test]
+async fn an_explicit_human_stop_cause_stays_human_in_investigation_failures() {
+    let attempt = Attempt::new();
+    let daemon = Daemon::new(&attempt.state, Some(&attempt.bus));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(3)).unwrap();
+    owner
+        .investigation_ended_with_cause(
+            &task(3),
+            &located,
+            &RunEnd::Stopped,
+            Some("Unfinished café answer"),
+            Some(agent_core::state::StopCause::Human),
+        )
+        .await
+        .unwrap();
+    let calls = attempt.calls();
+    assert!(calls.contains("stopped by the human"), "{calls}");
+    assert!(!calls.contains("stopped by the harness"), "{calls}");
+    let answer = std::fs::read_to_string(attempt.dir.path().join("answer.md")).unwrap();
+    assert!(answer.contains("stopped by the human"), "{answer}");
+    assert!(!answer.contains("stopped by the harness"), "{answer}");
+}
