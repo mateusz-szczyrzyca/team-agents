@@ -794,3 +794,24 @@ async fn an_unreadable_asked_copy_probe_warns_and_requires_the_self_answer_check
     assert!(warnings[0].fields().contains_key("error"));
     assert!(warnings[0].fields().contains_key("path"));
 }
+
+#[tokio::test]
+async fn settle_plan_answer_done_leaves_idle_none_for_non_solo_member() {
+    let mut state = super::super::fixture::pair_state();
+    {
+        let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.transition(TaskStatus::Questions).unwrap();
+    }
+
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(2)).unwrap();
+    let mut events = Vec::new();
+
+    owner.settle_plan_answer_done(&task(2), &located, &mut events).unwrap();
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Waiting);
+    assert_eq!(member.idle(), None);
+}
