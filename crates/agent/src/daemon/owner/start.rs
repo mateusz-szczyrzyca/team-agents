@@ -412,15 +412,15 @@ pub(super) async fn plan(
     let working_dir = absolute(&working)?;
     let number = next_number(member).ok_or(StartProblem::NumbersExhausted)?;
     let questions_file = ctx.home.questions_file(task, number);
-    // A reviewer that exited silently gets the whole review in a fresh session. Daemon cuts keep their restart
-    // session, and no ladder renewal is recorded for either case.
+    // A deliberate review retry gets a fresh session even when a signal left no exit code. Ordinary daemon-cut
+    // recovery keeps its restart session, and neither case records a ladder renewal.
     let session = if role == Role::Reviewer
         && matches!(
             member.runs().last().map(Run::state),
             Some(RunState::Ended {
-                end: RunEnd::NoStatus { exit_code: Some(_) },
+                end: RunEnd::NoStatus { exit_code },
                 ..
-            })
+            }) if exit_code.is_some() || ctx.why == Some(&Why::Review)
         ) {
         None
     } else {

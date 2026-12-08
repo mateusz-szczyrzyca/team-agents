@@ -25,6 +25,7 @@ use crate::daemon::control::Steer;
 use crate::daemon::merge::count;
 use crate::daemon::review::{free_reviewers, investigator_of, select_reviewers};
 use crate::daemon::settle::limit_of;
+use crate::daemon::team::Why;
 use agent_core::decide::investigator::refused_investigators;
 
 /// A review that does not come: its reviewer cannot work.
@@ -285,7 +286,12 @@ impl Owner {
             );
             return Ok(false);
         };
-        Ok(tasks.contains(&gone.task))
+        let resumed = tasks.contains(&gone.task);
+        if resumed {
+            // A new review request is distinct from recovery of a daemon-interrupted run, even after a signal exit.
+            self.reasons.insert(gone.task.clone(), Why::Review);
+        }
+        Ok(resumed)
     }
 
     /// What the refusal rule answers for the last run of the reviewer `member`, counted as the daemon counted it when the
