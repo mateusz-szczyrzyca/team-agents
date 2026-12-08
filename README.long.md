@@ -673,6 +673,7 @@ and the browser remembers that choice. On smaller screens, use the hamburger in 
 a menu link, a tap on the backdrop or Escape closes it. Rotation reflows the layout without a reload.
 The dashboard follows the system's light or dark appearance, respects screen safe areas, and displays
 table rows as cards below 640 pixels. Menu controls work independently of htmx.
+The header row of every table has its own background colour and a bold font, in the light and the dark scheme.
 JavaScript is embedded; assets have versioned URLs and a one-day cache lifetime.
 
 A page that reads the state or the history of the home and cannot (a state file that is not JSON, over the size limit or unreadable, a history that is not a database) answers `503` with the layout and the line `The data of the harness cannot be read`, followed by the reason; the reason names no path. Every page that reads them gives the same answer.

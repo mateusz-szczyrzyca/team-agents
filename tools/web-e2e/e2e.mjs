@@ -404,6 +404,41 @@ async function main() {
                 await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
             }
         });
+        await check('table-headers', async () => {
+            for (const scheme of ['light', 'dark']) {
+                await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+                try {
+                    for (const path of ['/teams', '/']) {
+                        await navigate(path);
+                        const header = await evaluate(`(() => {
+                            const cell = document.querySelector('thead th');
+                            const data = cell && cell.closest('table').querySelector('tbody td');
+                            if (!cell || !data) return null;
+                            const style = getComputedStyle(cell);
+                            return {
+                                weight: Number(style.fontWeight),
+                                background: style.backgroundColor,
+                                dataBackground: getComputedStyle(data).backgroundColor,
+                                color: style.color,
+                            };
+                        })()`);
+                        assert(header, `${scheme} ${path}: no table with a header cell and a data cell`);
+                        assert(header.weight >= 700, `${scheme} ${path}: header font-weight is ${header.weight}, expected at least 700`);
+                        assert(header.background !== header.dataBackground, `${scheme} ${path}: header background ${header.background} equals the data background`);
+                        const contrast = await evaluate(`(() => {
+                            const luminance = color => color.match(/[0-9.]+/g).slice(0, 3).map(Number)
+                                .map(value => value / 255).map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
+                                .reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+                            const foreground = luminance(${JSON.stringify(header.color)}), background = luminance(${JSON.stringify(header.background)});
+                            return (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05);
+                        })()`);
+                        assert(contrast >= 4.5, `${scheme} ${path}: header contrast is ${contrast}, expected at least 4.5`);
+                    }
+                } finally {
+                    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+                }
+            }
+        });
         await check('storage-disabled-menu-works', async () => {
             const script = await send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(window, 'localStorage', {get() {throw new DOMException('storage disabled', 'SecurityError')}})` });
             await navigate('/');
