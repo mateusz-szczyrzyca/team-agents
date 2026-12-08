@@ -2537,9 +2537,10 @@ impl Owner {
     }
 
     /// Tries every reminder of Serena that waits. A reminder is claimed before the bus is asked ([`reminder::claim`]), so
-    /// that a restart between the two never sends it twice; the bus's taking it is what makes it delivered. One the bus
-    /// refuses gives its claim back and stays for the next turn, and one that failed too often is left to the end of its
-    /// run, which reads it from the history again. One that cannot be claimed is not put on the bus.
+    /// that a restart between the two never sends it twice; the bus's taking it is what makes it delivered. A domain
+    /// refusal of the bus logs once and drops the reminder without retrying; an outage or rendering failure gives its
+    /// claim back and stays for the next turn, and one that failed too often is left to the end of its run, which reads
+    /// it from the history again. One that cannot be claimed is not put on the bus.
     async fn deliver_waiting_reminders(&mut self) {
         for attempt in self.reminders.take() {
             match reminder::claim(self.parts.store.home(), &attempt.due.task, &attempt.due.run).await {
@@ -2563,12 +2564,23 @@ impl Owner {
                 continue;
             };
             error.log(&attempt.due);
-            self.give_the_claim_back(&attempt.due).await;
-            self.reminder_failed(
-                attempt,
-                "",
-                "the reminder of Serena was not delivered: the end of its run tries once more",
-            );
+            match error {
+                reminder::PutError::Refused { .. } => {
+                    // Keep the claim and mark the run handled in the backlog so a domain refusal is not retried on
+                    // later turns, at the end of the run, or after a restart.
+                    self.reminders.delivered(&attempt);
+                }
+                reminder::PutError::Text { .. }
+                | reminder::PutError::Recipient { .. }
+                | reminder::PutError::Bus { .. } => {
+                    self.give_the_claim_back(&attempt.due).await;
+                    self.reminder_failed(
+                        attempt,
+                        "",
+                        "the reminder of Serena was not delivered: the end of its run tries once more",
+                    );
+                }
+            }
         }
     }
 
@@ -2617,7 +2629,12 @@ impl Owner {
             .map_err(|source| reminder::PutError::Recipient { source })?;
         self.send_from_harness(&recipient, &Outgoing::Chat { text })
             .await
-            .map_err(|source| reminder::PutError::Bus { source })
+            .map_err(|source| match source {
+                OwnerError::Bus { source } if investigation_delivery::is_refusal(&source) => {
+                    reminder::PutError::Refused { source }
+                }
+                source => reminder::PutError::Bus { source },
+            })
     }
 
     /// The count of searches and the model CLI of the reminder the history holds for the run of `task` that ended; `None`

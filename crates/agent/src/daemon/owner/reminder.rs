@@ -6,6 +6,7 @@
 
 use agent_core::log::LogEvent;
 use agent_core::serena::{ReminderText, ReminderTextError, SessionTally};
+use agent_runtime::agentbus::AgentBusError;
 use agent_runtime::harness_prompts::{HarnessPrompts, RenderTextError};
 use agent_runtime::run::serena::DueReminder;
 
@@ -67,7 +68,13 @@ pub(super) enum PutError {
         /// Why the task has none.
         source: super::OwnerError,
     },
-    /// The bus refused the message.
+    /// The bus refused the message on domain grounds.
+    #[error("the bus refused the reminder of Serena: the run reads it not")]
+    Refused {
+        /// What the bus said.
+        source: AgentBusError,
+    },
+    /// The bus could not be reached or failed with an unexpected error.
     #[error("the reminder of Serena cannot be put on the bus: the run reads it not")]
     Bus {
         /// What the bus said.
@@ -76,11 +83,19 @@ pub(super) enum PutError {
 }
 
 impl PutError {
-    /// Logs the failure of the reminder `due`, once, where it is handled: a bus that is down is [`LogEvent::BusDown`], the
-    /// rest is a task that failed at its reminder.
+    /// Logs the failure of the reminder `due`, once, where it is handled: a domain refusal of the bus is
+    /// [`LogEvent::SerenaReminderRefused`], a bus that is down is [`LogEvent::BusDown`], and the rest is a task that
+    /// failed at its reminder.
     pub(super) fn log(&self, due: &DueReminder) {
         let error = error_chain(self);
         match self {
+            Self::Refused { .. } => tracing::warn!(
+                event = LogEvent::SerenaReminderRefused.as_str(),
+                task = %due.task,
+                run = %due.run,
+                error = %error,
+                "the bus refused the reminder of Serena; it is not tried again"
+            ),
             Self::Bus { .. } => tracing::warn!(
                 event = LogEvent::BusDown.as_str(),
                 task = %due.task,
