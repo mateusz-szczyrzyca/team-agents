@@ -10,11 +10,13 @@ use agent_core::decide::release_commits::{
 };
 use agent_core::decide::release_merge::ReleaseFacts;
 use agent_core::fragment::parse_fragment;
-use agent_core::ids::{Clock, TeamId};
+use agent_core::ids::{AgentName, Clock, TeamId};
 use agent_core::log::LogEvent;
+use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::release_plan::{ReleaseCrate, ReleaseInput, is_owned_file, plan_release};
 use agent_core::repo_path::RepoPath;
 use agent_core::state::{CommitId, PrNumber, PullRequest};
+use agent_runtime::agentbus::Outgoing;
 use agent_runtime::git::{CommitIdentity, Git, GitError, Revision};
 use agent_runtime::process::error_chain;
 use agent_runtime::text_file::{read_text_file, replace_text_file};
@@ -23,6 +25,7 @@ use super::base_update::BaseStep;
 use super::conflicts::ConflictStep;
 use super::{Lead, PublishError};
 use crate::daemon::owner::Owner;
+use crate::daemon::owner::teams::BUS_SENDER;
 
 /// Maximum size of an owned release text, in bytes.
 pub(super) const RELEASE_TEXT_BYTES: usize = 8 * 1024 * 1024;
@@ -89,13 +92,15 @@ pub(super) struct MadeRelease {
 
 impl Owner {
     /// Reverts a previous harness release, restoring its fragment for the next release. On conflict, returns
-    /// `on_conflict`, logging the pull request and release commit when escalating to the human.
+    /// `on_conflict`, logging and messaging the holder with the pull request and release commit when escalating to
+    /// the human.
     ///
     /// # Errors
     /// [`PublishError::Git`] when git cannot revert or push the branch.
     pub(super) async fn revert_release(
         &self,
         team: &TeamId,
+        publisher: &Lead,
         pr: &PullRequest,
         git: &Git,
         (commit, tip): (&CommitId, CommitId),
@@ -115,12 +120,103 @@ impl Owner {
                         commit = %commit,
                         "the release commit of an approved pull request cannot be reverted cleanly: the human is asked"
                     );
+                    self.tell_holder_release_revert_conflict(team, publisher, pr, commit)
+                        .await;
                 }
                 Ok(BaseStep::Conflict {
                     step: on_conflict,
                     head: tip,
                 })
             }
+        }
+    }
+
+    /// Sends the holder a harness bus message naming `pr` and `commit` when reverting a release conflicts on an
+    /// `AskHuman` path, so the holder can include both in its question to the human.
+    async fn tell_holder_release_revert_conflict(
+        &self,
+        team: &TeamId,
+        publisher: &Lead,
+        pr: &PullRequest,
+        commit: &CommitId,
+    ) {
+        let Some(pulls) = self.pulls.as_ref() else {
+            tracing::warn!(
+                event = LogEvent::BusDown.as_str(),
+                %team,
+                task = %publisher.task,
+                pr = %pr.number,
+                commit = %commit,
+                "cannot render release-revert conflict notice: pulls texts are absent"
+            );
+            return;
+        };
+        let text = match Variables::new()
+            .with("pr", pr.number.to_string())
+            .and_then(|values| values.with("release", commit.as_str()))
+            .map_err(PublishError::from)
+            .and_then(|values| Ok(pulls.texts.render(AutopilotPrompt::PrReleaseRevertConflict, &values)?))
+        {
+            Ok(text) => text,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    %team,
+                    task = %publisher.task,
+                    pr = %pr.number,
+                    commit = %commit,
+                    error = %error_chain(&error),
+                    "cannot render release-revert conflict notice for the holder"
+                );
+                return;
+            }
+        };
+        let (from, recipient): (AgentName, _) = match (BUS_SENDER.parse(), self.recipient_of(&publisher.task)) {
+            (Ok(from), Ok(recipient)) => (from, recipient),
+            (Err(error), _) => {
+                tracing::error!(
+                    %team,
+                    task = %publisher.task,
+                    error = %error_chain(&error),
+                    "the harness has no name on the bus"
+                );
+                return;
+            }
+            (_, Err(error)) => {
+                tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    %team,
+                    task = %publisher.task,
+                    pr = %pr.number,
+                    commit = %commit,
+                    error = %error_chain(&error),
+                    "the holder of a conflicting release revert has no bus recipient"
+                );
+                return;
+            }
+        };
+        if let Err(error) = self
+            .parts
+            .bus
+            .send(
+                &from,
+                &recipient,
+                &Outgoing::Chat {
+                    text: text.trim_end().to_owned(),
+                },
+            )
+            .await
+        {
+            // AskHuman still proceeds via the conflict state so the human is not left unasked when the bus is down.
+            tracing::warn!(
+                event = LogEvent::BusDown.as_str(),
+                %team,
+                task = %publisher.task,
+                pr = %pr.number,
+                commit = %commit,
+                error = %error_chain(&error),
+                "cannot message the holder about a conflicting release revert"
+            );
         }
     }
 

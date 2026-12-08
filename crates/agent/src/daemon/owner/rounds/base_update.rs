@@ -409,7 +409,7 @@ impl Owner {
             }
             MergeStep::GateFailed => {
                 let pending = release_facts.as_ref().and_then(|facts| facts.pending_release.as_ref());
-                self.gate_failed_step(team, pr, &git, (base, tip), (record, pending))
+                self.gate_failed_step(team, publisher, pr, &git, (base, tip), (record, pending))
                     .await
             }
             MergeStep::Release => self.make_release(team, publisher, pr, &git, (&base_commit, tip)).await,
@@ -423,7 +423,8 @@ impl Owner {
                 } else {
                     ConflictStep::MergeBase
                 };
-                self.revert_release(team, pr, &git, (commit, tip), on_conflict).await
+                self.revert_release(team, publisher, pr, &git, (commit, tip), on_conflict)
+                    .await
             }
             MergeStep::Merge => {
                 // GitHub merges what it has on the branch: the gated head must be there, also when an earlier push of it
@@ -439,6 +440,7 @@ impl Owner {
     async fn gate_failed_step(
         &self,
         team: &TeamId,
+        publisher: &Lead,
         pr: &PullRequest,
         git: &Git,
         (base, tip): (BranchName, CommitId),
@@ -452,7 +454,7 @@ impl Owner {
         };
         if let Some(commit) = pending_release {
             match self
-                .revert_release(team, pr, git, (commit, tip), ConflictStep::AskHuman)
+                .revert_release(team, publisher, pr, git, (commit, tip), ConflictStep::AskHuman)
                 .await?
             {
                 BaseStep::Wait => {}
