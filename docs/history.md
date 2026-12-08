@@ -285,12 +285,25 @@ when the next daemon finds it going and ends it with no status.
 |---|---|---|
 | `run` | TEXT, key | the run (foreign key to `runs`) |
 | `at` | TEXT | when it ended; never before `runs.at` |
-| `how` | TEXT | `reported` (the agent's last line was `STATUS: …`), `no_status`, `quota_exhausted`, `rate_limited`, `turn_limit` (the CLI turn budget), `hung` (the watchdog), `stopped` (the human) |
+| `how` | TEXT | `reported` (the agent's last line was `STATUS: …`), `no_status`, `quota_exhausted`, `rate_limited`, `turn_limit` (the CLI turn budget), `hung` (the watchdog), `stopped` (the human or harness; see `run_stop_causes`) |
 | `outcome` | TEXT | for `reported`: `DONE`, `QUESTIONS`, `FAILED`, `SLEEPING` or `EXCLUDED` |
 | `exit_code` | INTEGER | for `no_status`: the CLI's exit code; `NULL` when a signal ended it (or the daemon was killed) |
 | `resets_at` | TEXT | for `quota_exhausted`: when the CLI says the quota is back, if it says |
 | `final_message` | TEXT | the agent's final message, whole; `NULL` when the run ended without one |
 | `cut` | TEXT | the fields that were cut |
+
+### `run_stop_causes`
+
+Why the harness stopped a run, recorded beside its `run_ends` row from migration 66 onward. A run without a row
+was stopped by the human, ended otherwise, or was recorded before migration 66; upgrading does not invent a cause.
+The task story, `agent debug` and failed investigations show a recorded cause as "stopped by the harness: <cause>".
+
+| Column | Type | Meaning |
+|---|---|---|
+| `run` | TEXT, key | the run (foreign key to `runs`) |
+| `cause` | TEXT | `commit_cut`, `round_overdue`, `lead_shift`, `swap`, `outside_round`, `silent_opinion` or `investigation` |
+
+`run_stop_causes`: `WITHOUT ROWID`.
 
 ### `run_usage`
 
