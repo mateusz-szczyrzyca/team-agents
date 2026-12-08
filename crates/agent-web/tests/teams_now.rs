@@ -1,8 +1,16 @@
 //! The "Teams now" section on `/` and its fragment: one block per open team with its three tables.
 
+use std::num::NonZeroU32;
+use std::str::FromStr;
+
+use agent_core::cli::ActivityEvent;
 use agent_core::config::AbsolutePath;
+use agent_core::history::{AgentIdentity, MaxTextBytes, Record, RunStart, RunWhy, Step};
+use agent_core::ids::{BranchName, RunId, TaskId, TeamId};
+use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::state::{Crew, ItemPhase, Member, MergeMode, Participant, State, TaskListText, Team, Timestamp};
 use agent_core::status::TaskStatus;
+use agent_runtime::history::Store;
 use agent_runtime::store::Home;
 use agent_web::server::router_with_home;
 
@@ -90,5 +98,51 @@ async fn the_teams_section_follows_the_gauges_on_the_main_page() -> Result<(), B
     let running = html.find("id=\"running-now\"").ok_or("missing running-now")?;
     assert!(gauges < teams, "the teams come after the gauges");
     assert!(teams < running, "the teams come before the running-now section");
+    Ok(())
+}
+
+/// The run of the fixture member started at `at`, with the history records that hold its tool calls.
+fn running_history(commands: &[&str]) -> Result<Vec<Record>, Box<dyn std::error::Error>> {
+    let start = RunStart {
+        run: RunId::from_str("run-20261130-120000-0001")?,
+        team: TeamId::from_str("team-20261130-120000-aaaa")?,
+        task: TaskId::from_str("task-20261130-120000-aaaa")?,
+        at: "2026-11-30T12:01:00Z".parse()?,
+        agent: AgentIdentity {
+            name: "codex-1".to_owned(),
+            tier: Tier::Normal,
+            cli: CliKind::Codex,
+            model: None,
+        },
+        role: Role::Solo,
+        rounds: vec![],
+        why: RunWhy::FirstRun,
+        prompt: String::new(),
+        worktree: AbsolutePath::from_str("/work/a")?,
+        branch: BranchName::from_str("agents/codex-1/task")?,
+        session: None,
+    };
+    let mut records = vec![Record::Run(Box::new(start))];
+    for (index, command) in commands.iter().enumerate() {
+        records.push(Record::Step(Box::new(Step {
+            run: RunId::from_str("run-20261130-120000-0001")?,
+            number: NonZeroU32::new(u32::try_from(index + 1)?).ok_or("a step is numbered from one")?,
+            at: format!("2026-11-30T12:0{}:00Z", index + 2).parse()?,
+            event: ActivityEvent::Command((*command).to_owned()),
+        })));
+    }
+    Ok(records)
+}
+
+#[tokio::test]
+async fn the_newest_call_of_a_running_task_is_shown_on_both_routes() -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, home) = fixture()?;
+    let mut database = agent_runtime::history::HistoryDb::open(&home.history_file(), MaxTextBytes::default())?;
+    database.write(&running_history(&["make gate", "make test"])?)?;
+    for path in ["/", "/fragment/teams-now"] {
+        let (_, html) = body(&home, path).await?;
+        assert!(html.contains("<code class=\"command\">make test</code>"), "{path}");
+        assert!(!html.contains("make gate"), "{path}");
+    }
     Ok(())
 }

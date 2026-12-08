@@ -13,6 +13,8 @@ use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::state::{
     Crew, ItemPhase, Member, MergeMode, Participant, PrNumber, PullRequest, RoundEnd, TaskListText,
 };
+use agent_core::state::{Review, ReviewOutcome};
+use agent_core::status::ReviewVerdict;
 use agent_core::status::TaskStatus;
 
 const TEAM: &str = "team-20261130-120000-aaaa";
@@ -270,4 +272,254 @@ async fn an_unreadable_history_leaves_doing_empty() {
     assert!(html.contains("data-team=\"team-20261130-120000-aaaa\""));
     assert!(html.contains("<td class=\"doing\"></td>"));
     assert!(!html.contains("starting"));
+}
+
+const LIST_NO_ITEMS: &str = "Short desc: Whole\n\nWork.\n";
+const LIST_FOUR: &str = "Short desc: Counts\n\nWork.\n\n1. Work\n[ ] 1.1 A\n[ ] 1.2 B\n[ ] 1.3 C\n[ ] 1.4 D\n";
+
+/// The pull request `number` of the fixtures, opened at the fixture time.
+fn pull_request(number: u32) -> PullRequest {
+    PullRequest {
+        number: PrNumber::new(NonZeroU32::new(number).expect("non-zero number")),
+        branch: "feature".parse().expect("branch"),
+        opened_at: at("2026-11-30T12:00:05Z"),
+    }
+}
+
+/// A review of `reviewer` with `verdict`, submitted at the fixture time.
+fn review(reviewer: &str, verdict: ReviewVerdict) -> Review {
+    Review {
+        reviewer: reviewer.parse().expect("investigator name"),
+        task: "task-20261130-120000-cccc".parse().expect("task id"),
+        requested_at: at("2026-11-30T12:00:05Z"),
+        outcome: ReviewOutcome::Submitted {
+            verdict,
+            at: at("2026-11-30T12:00:06Z"),
+        },
+    }
+}
+
+/// A solo team with `id`, created at `created`, whose member is `task` and is `status`.
+fn team_of(id: &str, created: &str, task: &str, status: TaskStatus) -> Team {
+    let mut member = Member::new(
+        task.parse().expect("task id"),
+        Participant::Normal("codex-1".parse().expect("agent name")),
+    );
+    member.transition(TaskStatus::Running).expect("first run");
+    if status != TaskStatus::Running {
+        member.transition(status).expect("member status");
+    }
+    Team::new(
+        id.parse().expect("team id"),
+        "example".parse().expect("repository"),
+        at(created),
+        MergeMode::NoMerge,
+        TaskListText::new(LIST.into()).expect("task list"),
+        Crew::solo(member).expect("solo crew"),
+    )
+}
+
+#[test]
+fn teams_are_listed_newest_first() {
+    let older = team_of(
+        "team-20261130-120000-aaaa",
+        "2026-11-30T12:00:00Z",
+        TASK,
+        TaskStatus::Waiting,
+    );
+    let newer = team_of(
+        "team-20261130-130000-bbbb",
+        "2026-11-30T13:00:00Z",
+        "task-20261130-130000-bbbb",
+        TaskStatus::Waiting,
+    );
+    let html = render(&[facts(&older), facts(&newer)], &[], Zone::Utc, None).into_string();
+    let newer_at = html
+        .find("data-team=\"team-20261130-130000-bbbb\"")
+        .expect("newer team shown");
+    let older_at = html
+        .find("data-team=\"team-20261130-120000-aaaa\"")
+        .expect("older team shown");
+    assert!(newer_at < older_at, "{html}");
+}
+
+#[test]
+fn open_rounds_are_listed_oldest_first_by_when_they_opened() {
+    let mut team = team(MergeMode::NoMerge, TaskStatus::Running);
+    // The earlier round has the larger ID: an order by ID would list it last.
+    team.open_round(
+        "round-20261130-120000-bbbb".parse().expect("round id"),
+        Some("1.1".parse().expect("item id")),
+        at("2026-11-30T12:00:01Z"),
+    )
+    .expect("earlier round opens");
+    team.open_round(
+        "round-20261130-120000-aaaa".parse().expect("round id"),
+        Some("1.2".parse().expect("item id")),
+        at("2026-11-30T12:00:02Z"),
+    )
+    .expect("later round opens");
+    let html = render(&[facts(&team)], &[], Zone::Utc, None).into_string();
+    let earlier = html.find("round-20261130-120000-bbbb").expect("earlier round shown");
+    let later = html.find("round-20261130-120000-aaaa").expect("later round shown");
+    assert!(earlier < later, "{html}");
+}
+
+#[test]
+fn a_pull_request_links_to_github_when_the_origin_is_known() {
+    let mut team = team(MergeMode::NoMerge, TaskStatus::Running);
+    team.open_round(
+        ROUND.parse().expect("round id"),
+        Some("1.1".parse().expect("item id")),
+        at("2026-11-30T12:00:01Z"),
+    )
+    .expect("round opens");
+    put_in_review(&mut team, "1.1", 7);
+    let facts = TeamFacts {
+        team: &team,
+        repo: Some("example/project".parse().expect("repository slug")),
+        drafts: BTreeMap::new(),
+    };
+    let html = render(&[facts], &[], Zone::Utc, None).into_string();
+    assert!(
+        html.contains("<a href=\"https://github.com/example/project/pull/7\">PR #7</a>, in review"),
+        "{html}"
+    );
+}
+
+#[test]
+fn an_item_in_a_fix_pass_says_fixing() {
+    let mut team = team(MergeMode::NoMerge, TaskStatus::Running);
+    team.open_round(
+        ROUND.parse().expect("round id"),
+        Some("1.1".parse().expect("item id")),
+        at("2026-11-30T12:00:01Z"),
+    )
+    .expect("round opens");
+    start_item(&mut team, "1.1");
+    team.item_mut("1.1".parse().expect("item id"))
+        .expect("listed item")
+        .advance(ItemPhase::InReview {
+            pr: pull_request(7),
+            reviews: vec![review("inv-1", ReviewVerdict::RequestChanges)],
+        })
+        .expect("item goes to review");
+    team.item_mut("1.1".parse().expect("item id"))
+        .expect("listed item")
+        .advance(ItemPhase::Fixing {
+            assignee: "codex-1".parse().expect("agent name"),
+            branch: "feature".parse().expect("branch"),
+            pr: pull_request(7),
+        })
+        .expect("item goes to a fix pass");
+    let html = render(&[facts(&team)], &[], Zone::Utc, None).into_string();
+    assert!(html.contains("PR #7, fixing"), "{html}");
+}
+
+#[test]
+fn a_round_of_the_whole_task_list_says_so() {
+    let mut team = team_with(LIST_NO_ITEMS, MergeMode::NoMerge, TaskStatus::Running);
+    team.open_round(ROUND.parse().expect("round id"), None, at("2026-11-30T12:00:01Z"))
+        .expect("round opens");
+    let html = render(&[facts(&team)], &[], Zone::Utc, None).into_string();
+    assert!(html.contains("<td>whole task list</td>"), "{html}");
+    assert!(html.contains("only local"), "{html}");
+}
+
+#[test]
+fn each_count_is_the_number_of_items_in_its_own_state() {
+    let mut team = team_with(LIST_FOUR, MergeMode::NoMerge, TaskStatus::Running);
+    put_in_review(&mut team, "1.1", 7);
+    put_in_review(&mut team, "1.2", 8);
+    start_item(&mut team, "1.3");
+    team.item_mut("1.3".parse().expect("item id"))
+        .expect("listed item")
+        .advance(ItemPhase::InReview {
+            pr: pull_request(9),
+            reviews: vec![review("inv-1", ReviewVerdict::Approve)],
+        })
+        .expect("item goes to review");
+    team.item_mut("1.3".parse().expect("item id"))
+        .expect("listed item")
+        .advance(ItemPhase::Approved {
+            pr: pull_request(9),
+            reviews: vec![review("inv-1", ReviewVerdict::Approve)],
+        })
+        .expect("item is approved");
+    let html = render(&[facts(&team)], &[], Zone::Utc, None).into_string();
+    // Pending 1, in progress 0, in review 2, approved 1, done 0.
+    assert!(
+        html.contains(
+            "<td class=\"num\">1</td><td class=\"num\">0</td><td class=\"num\">2</td><td class=\"num\">1</td><td class=\"num\">0</td>"
+        ),
+        "{html}"
+    );
+}
+
+#[test]
+fn every_member_of_a_crew_is_a_task_row() {
+    let lead = Member::new(
+        TASK.parse().expect("task id"),
+        Participant::Normal("codex-1".parse().expect("agent name")),
+    );
+    let mut crew = Crew::solo(lead).expect("solo crew");
+    let second = Member::new(
+        "task-20261130-120000-bbbb".parse().expect("task id"),
+        Participant::Normal("codex-2".parse().expect("agent name")),
+    );
+    crew.add_member(second).expect("member joins the crew");
+    let team = Team::new(
+        TEAM.parse().expect("team id"),
+        "example".parse().expect("repository"),
+        at("2026-11-30T12:00:00Z"),
+        MergeMode::NoMerge,
+        TaskListText::new(LIST.into()).expect("task list"),
+        crew,
+    );
+    let html = render(&[facts(&team)], &[], Zone::Utc, None).into_string();
+    assert!(html.contains("href=\"/task/task-20261130-120000-aaaa\""), "{html}");
+    assert!(html.contains("href=\"/task/task-20261130-120000-bbbb\""), "{html}");
+    assert!(html.contains("href=\"/model/codex-2\""), "{html}");
+}
+
+#[test]
+fn a_waiting_task_shows_no_current_call_even_when_a_row_exists() {
+    let waiting = team(MergeMode::NoMerge, TaskStatus::Waiting);
+    let html = render(
+        &[facts(&waiting)],
+        &[row(Some(command("make gate".to_owned())))],
+        Zone::Utc,
+        None,
+    )
+    .into_string();
+    assert!(!html.contains("make gate"), "{html}");
+    assert!(html.contains("<td class=\"doing\"></td>"), "{html}");
+}
+
+#[test]
+fn a_blank_other_call_shows_an_empty_text() {
+    let team = team(MergeMode::NoMerge, TaskStatus::Running);
+    let doing = Doing {
+        at: at("2026-11-30T12:02:00Z"),
+        what: What::Other(String::new()),
+    };
+    let html = render(&[facts(&team)], &[row(Some(doing))], Zone::Utc, None).into_string();
+    assert!(html.contains("<span data-doing></span>"), "{html}");
+}
+
+#[test]
+fn a_command_of_exactly_50_characters_is_shown_whole_and_51_is_cut() {
+    let team = team(MergeMode::NoMerge, TaskStatus::Running);
+    let fifty = "y".repeat(50);
+    let html = render(&[facts(&team)], &[row(Some(command(fifty.clone())))], Zone::Utc, None).into_string();
+    assert!(
+        html.contains(&format!("<code class=\"command\">{fifty}</code>")),
+        "{html}"
+    );
+    let fifty_one = "z".repeat(51);
+    let html = render(&[facts(&team)], &[row(Some(command(fifty_one)))], Zone::Utc, None).into_string();
+    assert!(
+        html.contains(&format!("<code class=\"command\">{}…</code>", "z".repeat(49))),
+        "{html}"
+    );
 }
