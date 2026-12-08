@@ -883,6 +883,7 @@ impl Collection {
                         None
                     }
                 });
+                let cause = cause.filter(|cause| *cause != agent_core::state::StopCause::Human);
                 if let (
                     RunState::Ended {
                         at,

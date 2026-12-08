@@ -807,13 +807,9 @@ fn client(client: &Client) -> String {
 
 /// A stopped run's persisted harness cause, with its process exit when known.
 fn ended_with_cause(end: &RunEnd, exit: Option<RunExit>, zone: Zone, cause: Option<crate::state::StopCause>) -> String {
+    let cause = cause.filter(|cause| *cause != crate::state::StopCause::Human);
     if let (RunEnd::Stopped, Some(cause)) = (end, cause) {
-        let told = format!("stopped by the harness: {cause}");
-        return match exit {
-            None => told,
-            Some(RunExit::Code(code)) => format!("{told} (exit code {code})"),
-            Some(RunExit::Signal(signal)) => format!("{told} (signal {signal})"),
-        };
+        return with_exit(format!("stopped by the harness: {cause}"), end, exit);
     }
     ended(end, exit, zone)
 }
@@ -821,7 +817,11 @@ fn ended_with_cause(end: &RunEnd, exit: Option<RunExit>, zone: Zone, cause: Opti
 /// How a run ended, in words, with the exit of its process when that adds something: the end that already tells its
 /// exit code (no `STATUS:` line) tells no second one.
 fn ended(end: &RunEnd, exit: Option<RunExit>, zone: Zone) -> String {
-    let told = run_end(end, zone);
+    with_exit(run_end(end, zone), end, exit)
+}
+
+/// Append process exit details unless the end description already includes them.
+fn with_exit(told: String, end: &RunEnd, exit: Option<RunExit>) -> String {
     match (end, exit) {
         (RunEnd::NoStatus { .. }, _) | (_, None) => told,
         (_, Some(RunExit::Code(code))) => format!("{told} (exit code {code})"),

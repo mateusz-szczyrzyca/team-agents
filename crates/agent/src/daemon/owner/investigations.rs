@@ -655,9 +655,9 @@ fn investigation_end_reason(end: &RunEnd, cause: Option<agent_core::state::StopC
         RunEnd::RateLimited => "rate limited".to_owned(),
         RunEnd::Hung => "hung".to_owned(),
         RunEnd::TurnLimit => "turn limit".to_owned(),
-        RunEnd::Stopped => cause.map_or_else(
-            || "stopped by the human".to_owned(),
-            |cause| format!("stopped by the harness: {cause}"),
-        ),
+        RunEnd::Stopped => match cause {
+            None | Some(agent_core::state::StopCause::Human) => "stopped by the human".to_owned(),
+            Some(cause) => format!("stopped by the harness: {cause}"),
+        },
     }
 }
