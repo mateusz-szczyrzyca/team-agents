@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::num::NonZeroU32;
 
 use agent_core::history::RunWhy;
+use agent_core::ids::TeamId;
 use agent_core::state::{ItemPhase, MergeMode, ReviewOutcome};
 use agent_core::status::{ReviewVerdict, TaskStatus};
 use agent_runtime::agentbus::{AgentBus, Outgoing, Recipient};
@@ -16,6 +17,30 @@ const CHANGES_TWICE: &str = "verify:VERDICT: REQUEST_CHANGES\\nFINDINGS\\n1. [MA
 
 /// The approving verification is held until the holder finishes its message wake.
 const APPROVES_LATER: &str = "verify:VERDICT: APPROVE\\nSUMMARY: fine,held-verify:VERDICT: APPROVE\\nSUMMARY: fixed";
+
+/// Send the message that wakes the holder while its second reviewer remains pending.
+async fn wake_holder(rig: &Rig, team: &TeamId) {
+    let bus = AgentBus::new(
+        super::super::fixture::agentbus_binary()
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap(),
+        rig.home.root().to_str().unwrap().parse().unwrap(),
+    );
+    bus.send(
+        &"inv-lead".parse().unwrap(),
+        &Recipient::Member {
+            team: team.clone(),
+            agent: "claude-1".parse().unwrap(),
+        },
+        &Outgoing::Chat {
+            text: "Read the first review while the second is pending".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+}
 
 #[tokio::test]
 async fn a_fix_pass_is_queued_after_an_approval_even_when_a_bus_wake_ran_between_the_verdicts() {
@@ -74,26 +99,7 @@ async fn a_fix_pass_is_queued_after_an_approval_even_when_a_bus_wake_ran_between
         other => panic!("expected review, got {other:?}"),
     };
     rig.prompt(&reviewer, 2).await;
-    let bus = AgentBus::new(
-        super::super::fixture::agentbus_binary()
-            .to_str()
-            .unwrap()
-            .parse()
-            .unwrap(),
-        rig.home.root().to_str().unwrap().parse().unwrap(),
-    );
-    bus.send(
-        &"inv-lead".parse().unwrap(),
-        &Recipient::Member {
-            team: team.clone(),
-            agent: "claude-1".parse().unwrap(),
-        },
-        &Outgoing::Chat {
-            text: "Read the first review while the second is pending".to_owned(),
-        },
-    )
-    .await
-    .unwrap();
+    wake_holder(&rig, &team).await;
     let intervening = rig
         .state_where("the message wake has slept before the deciding approval", |state| {
             let member = state.find_task(&tasks[1]).unwrap().member;
@@ -108,7 +114,7 @@ async fn a_fix_pass_is_queued_after_an_approval_even_when_a_bus_wake_ran_between
         .id();
     assert_eq!(
         intervening.find_task(&tasks[1]).unwrap().member.runs()[2].rounds(),
-        [round.clone()]
+        std::slice::from_ref(round)
     );
     std::fs::write(rig.worktree(&reviewer).join(".fake-continue"), "approve").unwrap();
 
