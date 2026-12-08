@@ -240,7 +240,7 @@ async fn the_fragment_answers_the_section_alone_with_its_refresh_attributes() ->
 async fn the_start_page_lists_the_pauses_between_the_teams_and_the_actions() -> Result<(), Box<dyn Error>> {
     let directory = home(true, &[], pause_until("2099-01-01T12:00:00Z")?, None)?;
 
-    let (status, body) = get_from(directory.path(), "/").await?;
+    let (status, body) = get_from(directory.path(), "/activity").await?;
 
     assert_eq!(status, StatusCode::OK);
     let teams = body.find("id=\"current-teams\"").ok_or("no current teams")?;

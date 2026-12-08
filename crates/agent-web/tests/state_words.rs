@@ -66,7 +66,7 @@ fn span(word: &str) -> String {
 #[tokio::test]
 async fn dashboard_wraps_team_activity_in_state_word() -> Result<(), Box<dyn Error>> {
     let home = fixture_home()?;
-    let (status, body) = get(home.path(), "/").await?;
+    let (status, body) = get(home.path(), "/activity").await?;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains(&span("running")), "running team activity missing: {body}");
     assert!(body.contains(&span("asking")), "asking team activity missing: {body}");

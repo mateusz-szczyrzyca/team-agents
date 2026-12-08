@@ -86,7 +86,7 @@ async fn the_layout_embeds_versioned_assets_and_icons() {
         assert!(body.contains(&format!("/static/{file}?v={}", crate::VERSION)));
     }
     assert_eq!(body.matches("<symbol ").count(), 11);
-    assert_eq!(body.matches("<use ").count(), 12);
+    assert_eq!(body.matches("<use ").count(), 13);
 }
 
 #[tokio::test]

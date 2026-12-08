@@ -193,7 +193,7 @@ async fn the_start_page_shows_five_gauges_above_current_teams() -> Result<(), Bo
             gauge_head("models", 2, "3"),
             gauge_head("worktrees", 2, "3"),
             "</section>".to_owned(),
-            "<section id=\"current-teams\"".to_owned(),
+            "<section id=\"teams-now\"".to_owned(),
         ],
     );
     assert!(order.iter().all(Option::is_some), "{order:?}\nbody: {main}");

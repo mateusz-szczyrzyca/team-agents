@@ -44,14 +44,14 @@ fn empty_home() -> Result<(tempfile::TempDir, Home), Box<dyn std::error::Error>>
 async fn dashboard_and_fragment_have_the_current_actions_block_with_its_refresh()
 -> Result<(), Box<dyn std::error::Error>> {
     let (_directory, home) = empty_home()?;
-    for path in ["/", "/fragment/current-actions"] {
+    for path in ["/activity", "/fragment/current-actions"] {
         let (status, html) = body(&home, path).await?;
         assert_eq!(status, reqwest::StatusCode::OK);
         assert!(html.contains("id=\"current-actions\""));
         assert!(html.contains("hx-get=\"/fragment/current-actions\""));
         assert!(html.contains("hx-trigger=\"sse:tick\""));
         assert!(!html.contains("data-run="));
-        assert_eq!(html.contains("<!doctype html>"), path == "/");
+        assert_eq!(html.contains("<!doctype html>"), path == "/activity");
     }
     Ok(())
 }
