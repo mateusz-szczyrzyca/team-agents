@@ -547,6 +547,11 @@ async fn a_refused_reminder_is_logged_once_and_leaves_the_backlog() {
         .filter(|row| row.event() == LogEvent::SerenaReminderRefused)
         .collect();
     assert_eq!(refused.len(), 1, "expected exactly one refusal row: {logs:?}");
+    assert_eq!(
+        refused[0].count().get(),
+        1,
+        "expected a single refusal log without coalesced retries: {logs:?}"
+    );
     assert_eq!(refused[0].level(), LogLevel::Warn);
     assert_eq!(refused[0].task(), Some(&task(2)));
     assert_eq!(refused[0].run(), Some(&run));
