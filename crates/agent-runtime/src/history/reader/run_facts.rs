@@ -13,6 +13,9 @@ use crate::history::schema::DAEMON_LOGS_VERSION;
 use crate::history::usage::{has_table, read_count};
 
 /// Loads all related rows with one statement; materializing candidates avoids repeated table reads.
+///
+/// # Errors
+/// [`ReadError`] when the snapshot, query or a selected value cannot be read.
 pub(super) fn read(reader: &Reader, from: Timestamp, to: Timestamp) -> Result<Vec<RunFact>, ReadError> {
     let tx = reader.snapshot("runs")?;
     let sql = statement(&tx)?;
