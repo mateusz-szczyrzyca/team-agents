@@ -387,3 +387,12 @@ tr[data-role="investigator"] > td[data-label="Role"] { color: var(--role-investi
     .stats-table thead { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
     .stats-table td::before { display: none; }
 }
+.profile-table { width: 100%; border-collapse: collapse; margin-block: 1rem; }
+.profile-table th, .profile-table td { border: 1px solid var(--border); padding: .5rem; }
+.profile-table th:nth-child(n+3), .profile-table td:nth-child(n+3) { text-align: right; font-variant-numeric: tabular-nums; }
+.profile-table caption { text-align: start; font-weight: bold; padding-block: .5rem; }
+.profile-score { position: relative; }
+.profile-bar { position: absolute; inset-block: 0; inset-inline-start: 0; background: var(--series-1); opacity: .25; pointer-events: none; }
+.profile-value { position: relative; }
+.profile-cover { color: var(--level-debug); white-space: nowrap; }
+
