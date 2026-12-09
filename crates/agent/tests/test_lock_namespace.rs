@@ -451,6 +451,29 @@ mod test_lock_namespace {
         );
     }
 
+    /// A CPU sample is written into the progress file in place: the file is a bind mount in the daemon's
+    /// container, and a rename onto a mount point fails there (`Device or resource busy`), while on the host
+    /// it would replace the inode the container still holds.
+    #[test]
+    fn a_cpu_sample_is_written_in_place_so_the_progress_file_keeps_its_inode() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let lock = dir.path().join("test.lck");
+        let _holder = ScriptHolder::start(&lock);
+        let progress = dir.path().join("test.lck.progress");
+        fs::write(&progress, "").expect("create the progress file");
+        let before = fs::metadata(&progress).expect("stat the progress file").ino();
+
+        let answer = ask(&lock, &[("TEST_LOCK_STALE_MIN", "0"), ("TEST_LOCK_IDLE_SEC", "0")]);
+
+        assert_eq!(answer.status, Some(BUSY), "the holder is not taken: {}", answer.stderr);
+        let after = fs::metadata(&progress).expect("stat the progress file").ino();
+        assert_eq!(after, before, "the sample must be written into the same file");
+        let text = fs::read_to_string(&progress).expect("read the progress file");
+        assert!(text.contains("pgid="), "the sample is written: {text:?}");
+    }
+
     /// The Makefile of the repository with one target added, in a temporary directory: the target prints the
     /// `AGENTS_PROMPTS_DIR` its recipe sees. The repository's own files stay unchanged.
     #[test]
