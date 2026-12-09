@@ -1,0 +1,225 @@
+//! The Quadlet units of the container installation: the settings the daemon container, the
+//! dashboard container, the cargo volume and `team-agents.target` must carry.
+//!
+//! The tests read the files only; no Podman and no container are needed, so they run in the gate.
+
+#[cfg(test)]
+mod quadlet_files {
+    use std::path::Path;
+
+    /// The daemon container unit.
+    const DAEMON: &str = "config/quadlet/team-agents-daemon.container";
+    /// The dashboard container unit.
+    const WEB: &str = "config/quadlet/team-agents-web.container";
+    /// The shared cargo cache volume unit.
+    const VOLUME: &str = "config/quadlet/team-agents-cargo.volume";
+    /// The target that groups the two container services.
+    const TARGET: &str = "config/systemd/team-agents.target";
+
+    /// One `key=value` assignment of a unit file and the section it appears in.
+    struct Assignment {
+        /// Section of the assignment, without its brackets (`Container`, `Unit`, ...).
+        section: String,
+        /// Key left of the `=`.
+        key: String,
+        /// Value right of the `=`, trimmed.
+        value: String,
+    }
+
+    /// Reads a repository file as UTF-8 text.
+    ///
+    /// # Panics
+    /// When the file is missing or is not UTF-8: it is the subject of the test, so the test fails.
+    fn read(rel: &str) -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(rel);
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+    }
+
+    /// The assignments of `rel` in file order; comments and blank lines are dropped.
+    fn assignments(rel: &str) -> Vec<Assignment> {
+        let mut section = String::new();
+        let mut out = Vec::new();
+        for line in read(rel).lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(name) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+                section = name.to_owned();
+            } else if let Some((key, value)) = line.split_once('=') {
+                out.push(Assignment {
+                    section: section.clone(),
+                    key: key.trim().to_owned(),
+                    value: value.trim().to_owned(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Every value of `key` in `section` of `rel`, in file order.
+    fn values(rel: &str, section: &str, key: &str) -> Vec<String> {
+        assignments(rel)
+            .into_iter()
+            .filter(|assignment| assignment.section == section && assignment.key == key)
+            .map(|assignment| assignment.value)
+            .collect()
+    }
+
+    /// The one value of `key` in `section`; fails when there is none or more than one.
+    fn one(rel: &str, section: &str, key: &str) -> String {
+        let mut found = values(rel, section, key);
+        assert_eq!(found.len(), 1, "{rel} must set {key}= exactly once in [{section}]");
+        found.pop().unwrap_or_default()
+    }
+
+    /// The host path of every `Volume=` of `rel`, in file order.
+    fn volume_sources(rel: &str) -> Vec<String> {
+        values(rel, "Container", "Volume")
+            .into_iter()
+            .filter_map(|volume| volume.split(':').next().map(str::to_owned))
+            .collect()
+    }
+
+    /// The `Volume=` assignments of `rel` whose host path is `source`.
+    fn volumes_from(rel: &str, source: &str) -> Vec<String> {
+        values(rel, "Container", "Volume")
+            .into_iter()
+            .filter(|volume| volume.split(':').next() == Some(source))
+            .collect()
+    }
+
+    #[test]
+    fn both_containers_run_the_image_as_the_user_under_the_target() {
+        for rel in [DAEMON, WEB] {
+            assert_eq!(one(rel, "Container", "Image"), "localhost/team-agents:latest", "{rel}");
+            assert_eq!(one(rel, "Container", "UserNS"), "keep-id", "{rel}");
+            assert_eq!(one(rel, "Container", "LogDriver"), "journald", "{rel}");
+            assert_eq!(one(rel, "Unit", "PartOf"), "team-agents.target", "{rel}");
+            assert_eq!(one(rel, "Install", "WantedBy"), "team-agents.target", "{rel}");
+            assert_eq!(one(rel, "Service", "Restart"), "on-failure", "{rel}");
+            assert_eq!(one(rel, "Service", "RestartSec"), "5", "{rel}");
+            let environment = values(rel, "Container", "Environment");
+            assert!(environment.contains(&"HOME=%h".to_owned()), "{rel}: {environment:?}");
+            assert!(environment.contains(&"AGENTS_HOME=%h/agents-rs".to_owned()), "{rel}: {environment:?}");
+        }
+    }
+
+    #[test]
+    fn the_daemon_mounts_the_state_read_write_and_the_secrets_read_only() {
+        assert_eq!(
+            volumes_from(DAEMON, "%h/agents-rs"),
+            vec!["%h/agents-rs:%h/agents-rs:rw".to_owned()]
+        );
+        assert_eq!(
+            volumes_from(DAEMON, "%h/agents-rs/secrets.toml"),
+            vec!["%h/agents-rs/secrets.toml:%h/agents-rs/secrets.toml:ro".to_owned()]
+        );
+    }
+
+    #[test]
+    fn the_daemon_mounts_repositories_one_by_one_never_all_of_projects() {
+        let sources = volume_sources(DAEMON);
+        assert!(!sources.iter().any(|source| source == "%h/projects"), "{sources:?}");
+        assert!(
+            sources.iter().any(|source| source.starts_with("%h/projects/")),
+            "the example repository mount is missing: {sources:?}"
+        );
+    }
+
+    #[test]
+    fn the_daemon_mounts_the_login_directories_of_the_clis_read_write() {
+        let volumes = values(DAEMON, "Container", "Volume");
+        for directory in [".claude", ".codex", ".gemini", ".config/opencode", ".local/share/opencode"] {
+            let mount = format!("%h/{directory}:%h/{directory}:rw");
+            assert!(volumes.contains(&mount), "missing {mount}: {volumes:?}");
+        }
+    }
+
+    #[test]
+    fn the_daemon_shares_the_cargo_cache_through_the_volume() {
+        assert_eq!(
+            volumes_from(DAEMON, "team-agents-cargo.volume"),
+            vec!["team-agents-cargo.volume:/var/cache/cargo".to_owned()]
+        );
+        assert!(
+            values(DAEMON, "Container", "Environment").contains(&"CARGO_HOME=/var/cache/cargo".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_daemon_stops_its_runs_before_the_container_is_killed() {
+        assert_eq!(one(DAEMON, "Container", "StopTimeout"), "60");
+        assert_eq!(one(DAEMON, "Service", "TimeoutStopSec"), "70");
+    }
+
+    #[test]
+    fn the_daemon_gets_the_github_token_as_a_mounted_file_not_the_environment() {
+        assert_eq!(one(DAEMON, "Container", "Secret"), "team-agents-gh-token,type=mount,mode=0400");
+        let text = read(DAEMON);
+        assert!(!text.contains("type=env"), "the token must not be an environment variable");
+        assert!(!text.contains("GH_TOKEN"), "no GH_TOKEN in the daemon unit");
+        assert!(!text.contains("GITHUB_TOKEN"), "no GITHUB_TOKEN in the daemon unit");
+    }
+
+    #[test]
+    fn the_daemon_container_limits_stay_commented_until_set() {
+        let text = read(DAEMON);
+        let active: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect();
+        for key in ["MemoryMax=", "CPUQuota=", "TasksMax="] {
+            assert!(
+                !active.iter().any(|line| line.starts_with(key)),
+                "{key} must stay commented: {active:?}"
+            );
+            assert!(
+                text.lines().any(|line| line.trim().starts_with(&format!("#{key}"))),
+                "{key} is missing from the commented block"
+            );
+        }
+    }
+
+    #[test]
+    fn the_dashboard_overrides_the_daemon_entrypoint_and_runs_the_dashboard() {
+        assert_eq!(one(WEB, "Container", "Entrypoint"), "agent-web");
+        assert_eq!(one(WEB, "Container", "Exec"), "serve");
+    }
+
+    #[test]
+    fn the_dashboard_serves_loopback_through_pasta_and_starts_after_the_daemon() {
+        assert_eq!(one(WEB, "Container", "Network"), "pasta:--host-lo-to-ns-lo");
+        assert_eq!(one(WEB, "Container", "PublishPort"), "127.0.0.1:8787:8787");
+        let after = one(WEB, "Unit", "After");
+        assert!(after.split_whitespace().any(|unit| unit == "team-agents-daemon.service"), "{after}");
+    }
+
+    #[test]
+    fn the_dashboard_mounts_only_the_state_and_the_secrets() {
+        let volumes = values(WEB, "Container", "Volume");
+        assert_eq!(volumes.len(), 2, "{volumes:?}");
+        assert!(
+            volumes.contains(&"%h/agents-rs/secrets.toml:%h/agents-rs/secrets.toml:ro".to_owned()),
+            "{volumes:?}"
+        );
+        for forbidden in ["projects", ".claude", ".codex", ".gemini", "opencode", ".config/gh"] {
+            assert!(
+                !volumes.iter().any(|volume| volume.contains(forbidden)),
+                "{forbidden} must not be mounted in the dashboard: {volumes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_cargo_volume_unit_declares_the_volume_of_the_target() {
+        assert_eq!(one(VOLUME, "Volume", "VolumeName"), "team-agents-cargo");
+        assert_eq!(one(VOLUME, "Install", "WantedBy"), "team-agents.target");
+    }
+
+    #[test]
+    fn the_target_wants_both_containers_and_is_wanted_by_the_user_session() {
+        assert_eq!(one(TARGET, "Unit", "Wants"), "team-agents-daemon.service team-agents-web.service");
+        assert_eq!(one(TARGET, "Install", "WantedBy"), "default.target");
+    }
+}
