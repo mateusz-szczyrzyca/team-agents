@@ -226,6 +226,8 @@ pub enum DelegateRefusal {
     NoFreeWorker,
     /// Earlier results of this task need feedback first.
     UnratedResult,
+    /// The step is out already to an unfinished request of the same task (#704).
+    StepOut,
     /// Another refusal, with the bus's diagnostic preserved.
     Other(String),
 }
@@ -243,6 +245,9 @@ impl DelegateRefusal {
             if message.starts_with("delegate: first rate your task's worker results — ") {
                 return Self::UnratedResult;
             }
+        }
+        if class == FailureClass::Conflict && message.starts_with("delegate: step ") && message.contains(" already: ") {
+            return Self::StepOut;
         }
         Self::Other(message.to_owned())
     }

@@ -929,6 +929,7 @@ type DelegateCause int
 
 const (
 	DelegateUnratedResult       DelegateCause = iota // the requester's task has a done worker result it has not rated (delegation_feedback) [InvalidState]
+	DelegateStepOut                                  // the step the request names is already out to an unfinished request (queued, starting or running) of the same task, and one of the two requests is the harness's [Conflict]
 	DelegateAnswersToInvalid                         // answers_to names no unclear request of the requester's own that is still unanswered [InvalidState]
 	DelegateMissingField                             // a required field of the request (goal, workdir, steps, returns) is empty [InvalidArgument]
 	DelegateWorkdirInvalid                           // the request's working directory is not absolute, or (for a local agent) not an existing directory [InvalidArgument]
@@ -958,6 +959,7 @@ type DelegateError = OpError[DelegateCause]
 // delegateCauses describes the DelegateCause values (same order as the constants).
 var delegateCauses = [...]causeInfo{
 	{"UnratedResult", ClassInvalidState},
+	{"StepOut", ClassConflict},
 	{"AnswersToInvalid", ClassInvalidState},
 	{"MissingField", ClassInvalidArgument},
 	{"WorkdirInvalid", ClassInvalidArgument},

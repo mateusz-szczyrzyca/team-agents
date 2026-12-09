@@ -494,6 +494,7 @@ type Server struct {
 	remote         string             // the node a remote team member works on ("" = a local agent); its tools run here
 	plan           string             // the path of the requester's plan file (--plan): only a run whose role keeps a plan has one
 	workers        []string           // configured pool workers (--workers): used for free worker checks when a team has no workers or for a solo requester
+	harness        bool               // the daemon's `agentbus delegate` subcommand speaks, not an agent's MCP session: its requests are marked ByHarness
 }
 
 // touch (re)registers this agent's presence and updates LastSeen.
