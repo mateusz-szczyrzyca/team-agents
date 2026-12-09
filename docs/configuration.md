@@ -670,6 +670,8 @@ What happens when a branch cannot be published to GitHub (push failure, pull req
 
 ### `[sandbox]`
 
+These keys are read and checked at load, but the daemon does not apply the sandbox mode yet (enforcement is wired in a follow-up change).
+
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `mode` | `"off"`, `"writes"` or `"full"` | `"off"` | `writes`: the agent's CLI and every process it starts may write only in its task's places (the worktree, the task's directory, the writable subdirectories of the repository's git directory — `objects/`, `refs/`, `logs/`, and `worktrees/<name>/` only, never `config`, `hooks/`, `info/`, or its top level —, the bus's directory, the temporary directory, the build tools' caches, the CLI's own directories, `/dev/null` and the terminals, and `extra_writable`), everything else is refused by the kernel with `EACCES`; `full`: they also read only in those places, the system, the run's `PATH`, the binaries' directories, the same team's tasks (read-only), the files of `AGENTS_HOME` the agent's own commands need and `extra_readable` — never `secrets.toml`, `~/.ssh` or `~/.config/gh`; needs Linux Landlock, and without it the agent's task fails with a message instead of running unrestricted |
