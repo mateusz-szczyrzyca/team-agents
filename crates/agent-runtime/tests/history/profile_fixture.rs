@@ -215,7 +215,7 @@ pub(crate) fn profile_history() -> (tempfile::TempDir, PathBuf, HistoryDb) {
             a,
             at,
             json!({"event":"gate","task":MEMBER,"started_at":at,"record":{
-                "tree":{"kind":"clean"},"result":{"head":"1".repeat(40),"finished_at":at,"outcome":outcome,"log":"/tmp/gate.log"}
+                "tree":"clean","result":{"head":"1".repeat(40),"finished_at":at,"outcome":outcome,"log":"/tmp/gate.log"}
             }}),
         );
     }
