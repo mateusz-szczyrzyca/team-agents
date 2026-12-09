@@ -1,6 +1,7 @@
 //! Stop causes preserve the meaning of stopped runs across schema upgrades.
 
 use agent_core::state::RunEnd;
+use agent_runtime::history::schema::MIGRATIONS;
 use agent_runtime::history::{HistoryDb, Reader};
 
 use super::support::roomy;
@@ -29,7 +30,7 @@ fn version_65_stops_upgrade_to_66_without_inventing_a_cause() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 66);
+    assert_eq!(version, MIGRATIONS.last().unwrap().version);
     let after = Reader::open(&path).unwrap().run(&run).unwrap().unwrap();
     assert_eq!(after, before);
 }
