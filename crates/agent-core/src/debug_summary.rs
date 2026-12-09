@@ -698,10 +698,17 @@ fn reminder_text(reminder: Option<ReminderFacts>) -> String {
     }
 }
 
-fn render_task_details(tasks: &[TaskSummaryFacts], out: &mut SummaryWriter) {
+fn render_task_details(
+    tasks: &[TaskSummaryFacts],
+    sandbox: Option<&std::collections::BTreeMap<TaskId, String>>,
+    out: &mut SummaryWriter,
+) {
     for t in tasks {
         write_line(out, &format!("### Task `{}` (`{}`)", t.id, t.agent));
         write_line(out, "");
+        if let Some(line) = sandbox.and_then(|map| map.get(&t.id)) {
+            write_line(out, &format!("- {line}"));
+        }
         let detail = t.last_run_end_detail.as_deref().unwrap_or("-");
         out.push_str("- Last run end detail: ");
         out.tail(detail);
@@ -1021,7 +1028,7 @@ fn render_unreadable(unreadable: &[UnreadablePartSummary], out: &mut SummaryWrit
 /// Returns [`SummaryError::RequiredFactsTooLarge`] when mandatory facts and cut
 /// markers alone would reach the byte limit; no partial document is returned.
 pub fn render_summary(input: &SummaryInput, zone: Zone) -> Result<String, SummaryError> {
-    render_with_redaction(input, &[], zone, str::to_owned, PathPresentation::Escaped, None)
+    render_with_redaction(input, &[], None, zone, str::to_owned, PathPresentation::Escaped, None)
 }
 
 /// Renders collected text after redaction, before measuring or truncating any fragment.
@@ -1035,12 +1042,13 @@ pub fn render_redacted_summary(
     zone: Zone,
     redact: impl Fn(&str) -> String,
 ) -> Result<String, SummaryError> {
-    render_with_redaction(input, &[], zone, redact, PathPresentation::Escaped, None)
+    render_with_redaction(input, &[], None, zone, redact, PathPresentation::Escaped, None)
 }
 
 fn render_with_redaction(
     input: &SummaryInput,
     accounts: &[AccountView],
+    sandbox: Option<&std::collections::BTreeMap<TaskId, String>>,
     zone: Zone,
     redact: impl Fn(&str) -> String,
     paths: PathPresentation,
@@ -1092,7 +1100,7 @@ fn render_with_redaction(
             }
             SummarySection::TeamItemsRounds => render_team(&input.team, zone, &mut out),
             SummarySection::TaskTable => render_task_table(&input.tasks, now, zone, &mut out),
-            SummarySection::TaskDetails => render_task_details(&input.tasks, &mut out),
+            SummarySection::TaskDetails => render_task_details(&input.tasks, sandbox, &mut out),
             SummarySection::GitWorktrees => {
                 if let Some(notice) = git_notice {
                     write_line(&mut out, notice);
@@ -1137,7 +1145,7 @@ pub fn render_command_summary(
     zone: Zone,
     redact: impl Fn(&str) -> String,
 ) -> Result<String, SummaryError> {
-    render_with_redaction(input, &[], zone, redact, PathPresentation::Plain, None)
+    render_with_redaction(input, &[], None, zone, redact, PathPresentation::Plain, None)
 }
 
 /// Renders a command summary with a retained-worktree notice in the git section.
@@ -1150,7 +1158,7 @@ pub fn render_command_summary_with_git_notice(
     redact: impl Fn(&str) -> String,
     git_notice: Option<&str>,
 ) -> Result<String, SummaryError> {
-    render_with_redaction(input, &[], zone, redact, PathPresentation::Plain, git_notice)
+    render_with_redaction(input, &[], None, zone, redact, PathPresentation::Plain, git_notice)
 }
 
 /// Renders a command summary with an `## Accounts` section that lists `accounts`.
@@ -1164,7 +1172,7 @@ pub fn render_command_summary_with_accounts(
     redact: impl Fn(&str) -> String,
     git_notice: Option<&str>,
 ) -> Result<String, SummaryError> {
-    render_with_redaction(input, accounts, zone, redact, PathPresentation::Plain, git_notice)
+    render_with_redaction(input, accounts, None, zone, redact, PathPresentation::Plain, git_notice)
 }
 
 /// Renders a command summary like [`render_command_summary_with_accounts`], also including each sandboxed task's
@@ -1180,6 +1188,13 @@ pub fn render_command_summary_with_sandbox(
     redact: impl Fn(&str) -> String,
     git_notice: Option<&str>,
 ) -> Result<String, SummaryError> {
-    let _ = sandbox;
-    render_with_redaction(input, accounts, zone, redact, PathPresentation::Plain, git_notice)
+    render_with_redaction(
+        input,
+        accounts,
+        Some(sandbox),
+        zone,
+        redact,
+        PathPresentation::Plain,
+        git_notice,
+    )
 }
