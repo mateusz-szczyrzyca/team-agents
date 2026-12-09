@@ -1,0 +1,169 @@
+//! Bounded Git reads for callers with daemon-controlled worktree identities.
+
+use std::time::Duration;
+
+use agent_core::board_done::Worktree;
+use agent_core::config::AbsolutePath;
+use agent_core::state::{CommitId, GateTree, InvalidCommitId};
+use tokio::process::Command;
+
+use super::{BoundaryError, WorktreeGitIdentity};
+use crate::process::{CaptureError, CaptureLimits, Captured, ExitReport, capture};
+
+/// A fixed Git operation admitted by the trusted reader.
+#[derive(Debug, Clone, Copy)]
+pub enum ReadOperation {
+    /// Resolve HEAD as a commit.
+    Head,
+    /// Detect tracked and untracked worktree changes.
+    Status,
+    /// Detect a merge, even when its object is unavailable.
+    Merge,
+}
+
+impl ReadOperation {
+    /// No caller-controlled arguments are admitted.
+    fn arguments(self) -> &'static [&'static str] {
+        match self {
+            Self::Head => &["rev-parse", "--verify", "HEAD^{commit}"],
+            Self::Status => &["status", "--porcelain=v1", "-z", "--ignore-submodules=dirty"],
+            Self::Merge => &["rev-parse", "-q", "--verify", "--end-of-options", "MERGE_HEAD"],
+        }
+    }
+}
+
+/// A Git reader whose executable and paths must come from protected daemon startup records.
+#[derive(Debug)]
+pub struct TrustedGitRead {
+    /// Independently recorded worktree binding.
+    identity: WorktreeGitIdentity,
+    /// Absolute executable selected by the daemon's trusted resolver.
+    program: AbsolutePath,
+    /// Protected home directory, never the run's inherited home.
+    home: AbsolutePath,
+}
+
+/// Why a restricted read could not establish the worktree state.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadError {
+    /// Validation rejected the recorded filesystem boundary.
+    #[error(transparent)]
+    Boundary(#[from] BoundaryError),
+    /// The validation worker could not be joined.
+    #[error("cannot join git boundary validation")]
+    Join(#[source] tokio::task::JoinError),
+    /// The bounded child process failed to run.
+    #[error("cannot run trusted git {operation:?} read")]
+    Capture {
+        /// Fixed operation that failed.
+        operation: ReadOperation,
+        /// Process failure.
+        source: CaptureError,
+    },
+    /// Git returned a failure status.
+    #[error("trusted git read failed: {status:?}")]
+    Exit {
+        /// Fixed operation that failed.
+        operation: ReadOperation,
+        /// Child's exit status.
+        status: ExitReport,
+    },
+    /// Captured output exceeded its bound.
+    #[error("trusted git output exceeded its limit")]
+    Truncated {
+        /// Fixed operation that exceeded the bound.
+        operation: ReadOperation,
+    },
+    /// A commit response was not UTF-8.
+    #[error("invalid git commit encoding")]
+    Encoding(#[from] std::string::FromUtf8Error),
+    /// A commit response was not an object ID.
+    #[error("invalid git commit response")]
+    Commit(#[from] InvalidCommitId),
+}
+
+impl TrustedGitRead {
+    /// Creates an unwired reader; callers must protect these paths before using it outside a sandbox.
+    #[must_use]
+    pub fn new(identity: WorktreeGitIdentity, program: AbsolutePath, home: AbsolutePath) -> Self {
+        Self {
+            identity,
+            program,
+            home,
+        }
+    }
+
+    /// Reads the task's HEAD without permitting arbitrary revisions or commands.
+    ///
+    /// # Errors
+    /// Returns [`ReadError`] when validation, execution or commit parsing fails.
+    pub async fn head(&self) -> Result<CommitId, ReadError> {
+        let output = self.read(ReadOperation::Head).await?;
+        if output.exit != (ExitReport::Exited { code: 0 }) {
+            return Err(ReadError::Exit {
+                operation: ReadOperation::Head,
+                status: output.exit,
+            });
+        }
+        Ok(String::from_utf8(output.stdout.bytes)?.trim_end_matches('\n').parse()?)
+    }
+
+    /// Inspects the commit, working tree and merge state using only fixed read operations.
+    ///
+    /// # Errors
+    /// Returns [`ReadError`] for invalid metadata, unavailable Git or inconclusive output.
+    pub async fn inspect(&self) -> Result<Worktree, ReadError> {
+        let head = self.head().await?;
+        let status = self.read(ReadOperation::Status).await?;
+        if status.exit != (ExitReport::Exited { code: 0 }) {
+            return Err(ReadError::Exit {
+                operation: ReadOperation::Status,
+                status: status.exit,
+            });
+        }
+        let merge = self.read(ReadOperation::Merge).await?;
+        let merging = match merge.exit {
+            ExitReport::Exited { code: 0 } => true,
+            ExitReport::Exited { code: 1 } if merge.stdout.bytes.is_empty() && merge.stderr.bytes.is_empty() => false,
+            status => {
+                return Err(ReadError::Exit {
+                    operation: ReadOperation::Merge,
+                    status,
+                });
+            }
+        };
+        let tree = if status.stdout.bytes.is_empty() && !merging {
+            GateTree::Clean
+        } else {
+            GateTree::NotClean
+        };
+        Ok(Worktree::Out { head, tree })
+    }
+
+    /// Executes one fixed operation with bounded output and process-group teardown.
+    async fn read(&self, operation: ReadOperation) -> Result<Captured, ReadError> {
+        let mut command = Command::new(self.program.as_path());
+        command
+            .env_clear()
+            .env("HOME", self.home.as_path())
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(self.identity.worktree.as_path())
+            .args(operation.arguments());
+        let output = capture(
+            command,
+            CaptureLimits {
+                timeout: Duration::from_secs(30),
+                max_bytes: 1024 * 1024,
+            },
+        )
+        .await
+        .map_err(|source| ReadError::Capture { operation, source })?;
+        if output.stdout.dropped != 0 || output.stderr.dropped != 0 {
+            return Err(ReadError::Truncated { operation });
+        }
+        Ok(output)
+    }
+}
+
+#[cfg(test)]
+mod tests;

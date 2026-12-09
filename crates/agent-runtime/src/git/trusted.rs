@@ -193,3 +193,5 @@ fn refused(path: &Path, issue: BoundaryIssue) -> BoundaryError {
 
 #[cfg(test)]
 mod tests;
+
+pub mod reads;
