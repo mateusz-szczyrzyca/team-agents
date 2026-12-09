@@ -57,22 +57,21 @@ fn handover(reason: HandoverReason, owner_done_before: bool) -> HandoverFact {
 
 #[test]
 fn parses_every_trouble_word_and_preserves_absent_or_unknown_reasons() {
-    for trouble in [
-        Trouble::NoStatus,
-        Trouble::Hang,
-        Trouble::TurnLimit,
-        Trouble::NoToolCall,
-        Trouble::Busy,
-        Trouble::DaemonDown,
-        Trouble::ContextBound,
-        Trouble::Failed,
-        Trouble::RoundOverdue,
-        Trouble::Human,
-        Trouble::Swap,
-        Trouble::Shift,
-        Trouble::AccountChanged,
+    for (trouble, word) in [
+        (Trouble::NoStatus, "no_status"),
+        (Trouble::Hang, "hang"),
+        (Trouble::TurnLimit, "turn_limit"),
+        (Trouble::NoToolCall, "no_tool_call"),
+        (Trouble::Busy, "busy"),
+        (Trouble::DaemonDown, "daemon_down"),
+        (Trouble::ContextBound, "context_bound"),
+        (Trouble::Failed, "failed"),
+        (Trouble::RoundOverdue, "round_overdue"),
+        (Trouble::Human, "human"),
+        (Trouble::Swap, "swap"),
+        (Trouble::Shift, "shift"),
+        (Trouble::AccountChanged, "account_changed"),
     ] {
-        let word: &'static str = trouble.into();
         assert_eq!(HandoverReason::parse(Some(word)), HandoverReason::Known(trouble));
     }
     assert_eq!(HandoverReason::parse(None), HandoverReason::Replacement);
@@ -92,7 +91,6 @@ fn blame_distinguishes_model_failures_from_external_causes_and_completed_work() 
         Trouble::TurnLimit,
         Trouble::NoToolCall,
         Trouble::Failed,
-        Trouble::RoundOverdue,
     ] {
         assert_eq!(
             blame(&handover(HandoverReason::Known(trouble), false)),
@@ -100,9 +98,17 @@ fn blame_distinguishes_model_failures_from_external_causes_and_completed_work() 
         );
         assert_eq!(
             blame(&handover(HandoverReason::Known(trouble), true)),
-            HandoverBlame::NotItsFault
+            HandoverBlame::ItsFault
         );
     }
+    assert_eq!(
+        blame(&handover(HandoverReason::Known(Trouble::RoundOverdue), false)),
+        HandoverBlame::ItsFault
+    );
+    assert_eq!(
+        blame(&handover(HandoverReason::Known(Trouble::RoundOverdue), true)),
+        HandoverBlame::NotItsFault
+    );
     for reason in [
         HandoverReason::Known(Trouble::Shift),
         HandoverReason::Known(Trouble::Swap),
