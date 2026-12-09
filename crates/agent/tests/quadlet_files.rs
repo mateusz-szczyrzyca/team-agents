@@ -100,7 +100,10 @@ mod quadlet_files {
             assert_eq!(one(rel, "Service", "RestartSec"), "5", "{rel}");
             let environment = values(rel, "Container", "Environment");
             assert!(environment.contains(&"HOME=%h".to_owned()), "{rel}: {environment:?}");
-            assert!(environment.contains(&"AGENTS_HOME=%h/agents-rs".to_owned()), "{rel}: {environment:?}");
+            assert!(
+                environment.contains(&"AGENTS_HOME=%h/agents-rs".to_owned()),
+                "{rel}: {environment:?}"
+            );
         }
     }
 
@@ -129,7 +132,13 @@ mod quadlet_files {
     #[test]
     fn the_daemon_mounts_the_login_directories_of_the_clis_read_write() {
         let volumes = values(DAEMON, "Container", "Volume");
-        for directory in [".claude", ".codex", ".gemini", ".config/opencode", ".local/share/opencode"] {
+        for directory in [
+            ".claude",
+            ".codex",
+            ".gemini",
+            ".config/opencode",
+            ".local/share/opencode",
+        ] {
             let mount = format!("%h/{directory}:%h/{directory}:rw");
             assert!(volumes.contains(&mount), "missing {mount}: {volumes:?}");
         }
@@ -141,9 +150,7 @@ mod quadlet_files {
             volumes_from(DAEMON, "team-agents-cargo.volume"),
             vec!["team-agents-cargo.volume:/var/cache/cargo".to_owned()]
         );
-        assert!(
-            values(DAEMON, "Container", "Environment").contains(&"CARGO_HOME=/var/cache/cargo".to_owned())
-        );
+        assert!(values(DAEMON, "Container", "Environment").contains(&"CARGO_HOME=/var/cache/cargo".to_owned()));
     }
 
     #[test]
@@ -154,9 +161,15 @@ mod quadlet_files {
 
     #[test]
     fn the_daemon_gets_the_github_token_as_a_mounted_file_not_the_environment() {
-        assert_eq!(one(DAEMON, "Container", "Secret"), "team-agents-gh-token,type=mount,mode=0400");
+        assert_eq!(
+            one(DAEMON, "Container", "Secret"),
+            "team-agents-gh-token,type=mount,mode=0400"
+        );
         let text = read(DAEMON);
-        assert!(!text.contains("type=env"), "the token must not be an environment variable");
+        assert!(
+            !text.contains("type=env"),
+            "the token must not be an environment variable"
+        );
         assert!(!text.contains("GH_TOKEN"), "no GH_TOKEN in the daemon unit");
         assert!(!text.contains("GITHUB_TOKEN"), "no GITHUB_TOKEN in the daemon unit");
     }
@@ -192,7 +205,12 @@ mod quadlet_files {
         assert_eq!(one(WEB, "Container", "Network"), "pasta:--host-lo-to-ns-lo");
         assert_eq!(one(WEB, "Container", "PublishPort"), "127.0.0.1:8787:8787");
         let after = one(WEB, "Unit", "After");
-        assert!(after.split_whitespace().any(|unit| unit == "team-agents-daemon.service"), "{after}");
+        assert!(
+            after
+                .split_whitespace()
+                .any(|unit| unit == "team-agents-daemon.service"),
+            "{after}"
+        );
     }
 
     #[test]
@@ -219,7 +237,10 @@ mod quadlet_files {
 
     #[test]
     fn the_target_wants_both_containers_and_is_wanted_by_the_user_session() {
-        assert_eq!(one(TARGET, "Unit", "Wants"), "team-agents-daemon.service team-agents-web.service");
+        assert_eq!(
+            one(TARGET, "Unit", "Wants"),
+            "team-agents-daemon.service team-agents-web.service"
+        );
         assert_eq!(one(TARGET, "Install", "WantedBy"), "default.target");
     }
 }
