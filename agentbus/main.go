@@ -151,7 +151,8 @@ type State struct {
 // Bus is a handle to the shared state directory (state.json, messages.jsonl, bus.lock,
 // notebooks/, checkpoints/).
 type Bus struct {
-	dir string // absolute path of the state directory (default ~/agents/bus)
+	dir      string        // absolute path of the state directory (default ~/agents/bus)
+	programs servePrograms // optional trusted executables for this server process only
 }
 
 // path returns the absolute path of a file in the state directory.
@@ -1342,12 +1343,15 @@ func (f serveFlags) server(r Role, tr Tier, out *json.Encoder) *Server {
 	s := &Server{
 		investigations: *f.investigations,
 		taskDir:        *f.taskDir,
-		bus:            &Bus{dir: *f.dir}, me: *f.agent, out: out,
+		bus:            &Bus{dir: *f.dir, programs: servePrograms{agent: *f.programs.agent, git: *f.programs.git, setsid: *f.programs.setsid, home: *f.home}}, me: *f.agent, out: out,
 		info:  Presence{Agent: *f.agent, Task: *f.task, Repo: *f.repo, Branch: *f.branch, Worktree: *f.worktree},
 		peers: strings.Split(*f.peers, ","),
 		role:  r, queueMax: *f.queueMax, tasksDir: *f.tasksDir, team: *f.team,
 		tier: tr, agentCmd: *f.agentCmd, home: *f.home, plan: *f.plan,
 		skipWorkspaceScan: *f.skipWorkspaceScan,
+	}
+	if s.bus.programs.agent != "" {
+		s.agentCmd = s.bus.programs.agent
 	}
 	if s.tasksDir == "" {
 		s.tasksDir = filepath.Join(filepath.Dir(*f.dir), "tasks")
@@ -1366,6 +1370,7 @@ func cmdServe(args []string) {
 	fs := newFlagSet("serve")
 	f := defineServeFlags(fs)
 	parseFlags(fs, args)
+	exitOn(f.programs.validate().asError())
 	if *f.relay != "" { // a remote member's MCP server: a relay to the lead, nothing local
 		setupLogging(*f.home, "serve-relay", "member", *f.member)
 		u, perr := url.Parse(*f.relay)
