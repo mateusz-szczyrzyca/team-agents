@@ -976,6 +976,8 @@ fn mcp_servers(
 mod plan_flag;
 
 #[cfg(test)]
+mod sandbox_tests;
+#[cfg(test)]
 mod tests;
 
 /// The pull request of the review `task` has pending and how many fix passes its item had when it was asked: the pass of
