@@ -179,6 +179,8 @@ fn task_row(html: &mut Html, listed: &ListedTask<'_>, last: Activity, zone: Zone
     let task = listed.member.task();
     html.raw("<tr data-task=\"")
         .attr(task.as_str())
+        .raw("\" data-role=\"")
+        .attr(listed.role.as_str())
         .raw("\" data-state=\"")
         .attr(listed.member.status().as_str())
         .raw("\"><td data-label=\"Task\"><a href=\"/task/")

@@ -748,3 +748,20 @@ async fn a_solo_task_has_the_about_section_with_its_task() -> Result<(), Box<dyn
     assert!(section.contains("<p>Tidy the notes directory.</p>"), "{section}");
     Ok(())
 }
+
+#[tokio::test]
+async fn each_row_carries_its_role_in_data_role() -> Result<(), Box<dyn Error>> {
+    let directory = home_with(INVESTIGATOR_FIXTURE)?;
+
+    let (_, body) = get_in(directory.path(), "/tasks").await?;
+
+    assert!(
+        row_of(&body, INVESTIGATOR_REVIEWER).contains("data-role=\"investigator\""),
+        "the row of an investigator carries data-role=\"investigator\""
+    );
+    assert!(
+        row_of(&body, RUNNING_REVIEWER).contains("data-role=\"reviewer\""),
+        "the row of a reviewer carries data-role=\"reviewer\""
+    );
+    Ok(())
+}

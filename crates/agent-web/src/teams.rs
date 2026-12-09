@@ -17,6 +17,7 @@ use crate::closed::is_closed;
 use crate::current_teams::{newest_round, pull};
 use crate::html::{Html, Markup};
 use crate::state_word::state_word;
+use crate::task_order::{RunTimes, task_order};
 use crate::when::shown;
 use agent_runtime::github::RepoSlug;
 
@@ -281,11 +282,11 @@ pub(crate) fn team_body_with_plans(
         .raw(", ")
         .raw(if is_closed(team) { "closed" } else { "open" })
         .raw("</p><h2>People</h2><table id=\"crew\"><thead><tr><th>Name</th><th>Role</th><th>Task</th><th>Status</th><th>Plan</th></tr></thead><tbody>");
-    for (role, member) in team.crew().roster() {
+    let mut people: Vec<(Role, &Member)> = team.crew().roster();
+    people.extend(team.reviewers().iter().map(|reviewer| (Role::Reviewer, reviewer)));
+    people.sort_by_cached_key(|(_, member)| task_order(member.status(), &RunTimes::of_runs(member.runs())));
+    for (role, member) in people {
         crew_row(&mut html, role, member, task_plans.get(member.task()));
-    }
-    for reviewer in team.reviewers() {
-        crew_row(&mut html, Role::Reviewer, reviewer, task_plans.get(reviewer.task()));
     }
     html.raw("</tbody></table><h2>Items</h2><table id=\"items\"><thead><tr><th>Item</th><th>Title</th><th>Status</th><th>Plan</th><th>Pull request</th></tr></thead><tbody>");
     for item in team.task_list().list().items() {
@@ -317,6 +318,8 @@ fn crew_row(html: &mut Html, role: Role, member: &Member, step: Option<&String>)
     let name = member.agent().name();
     html.raw("<tr data-member=\"")
         .attr(name)
+        .raw("\" data-role=\"")
+        .attr(role_label(role))
         .raw("\"><td data-label=\"Name\"><a href=\"/model/")
         .attr(name)
         .raw("\">")

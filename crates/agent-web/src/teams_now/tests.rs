@@ -574,6 +574,214 @@ fn a_command_of_exactly_50_characters_is_shown_whole_and_51_is_cut() {
     );
 }
 
+/// A member of `task` for `agent` whose run `run` started at `started` and ended at `ended`, if it did; the member
+/// then has `status`.
+fn member_with_run(
+    task: &str,
+    agent: &str,
+    run: &str,
+    started: &str,
+    ended: Option<&str>,
+    status: TaskStatus,
+) -> Member {
+    let mut member = Member::new(
+        task.parse().expect("task id"),
+        Participant::Normal(agent.parse().expect("agent name")),
+    );
+    member.transition(TaskStatus::Running).expect("first run");
+    member
+        .begin_run(run.parse().expect("run id"), at(started), None)
+        .expect("the run starts");
+    if let Some(ended) = ended {
+        member
+            .end_run(at(ended), agent_core::state::RunEnd::Stopped)
+            .expect("the run ends");
+    }
+    if status != TaskStatus::Running {
+        member.transition(status).expect("member status");
+    }
+    member
+}
+
+#[test]
+fn tasks_are_listed_running_first_then_by_the_end_of_their_last_run() {
+    let lead = member_with_run(
+        TASK,
+        "codex-1",
+        "run-20261130-120001-aaaa",
+        "2026-12-08T10:00:00Z",
+        Some("2026-12-08T12:00:00Z"),
+        TaskStatus::Waiting,
+    );
+    let mut crew = Crew::solo(lead).expect("solo crew");
+    let running = member_with_run(
+        "task-20261130-120000-bbbb",
+        "codex-2",
+        "run-20261130-120001-bbbb",
+        "2026-12-08T09:00:00Z",
+        None,
+        TaskStatus::Running,
+    );
+    let ended = member_with_run(
+        "task-20261130-120000-cccc",
+        "codex-3",
+        "run-20261130-120001-cccc",
+        "2026-12-08T08:00:00Z",
+        Some("2026-12-08T11:00:00Z"),
+        TaskStatus::Done,
+    );
+    let never = Member::new(
+        "task-20261130-120000-dddd".parse().expect("task id"),
+        Participant::Normal("codex-4".parse().expect("agent name")),
+    );
+    crew.add_member(running).expect("member joins the crew");
+    crew.add_member(ended).expect("member joins the crew");
+    crew.add_member(never).expect("member joins the crew");
+    let team = Team::new(
+        TEAM.parse().expect("team id"),
+        "example".parse().expect("repository"),
+        at("2026-11-30T12:00:00Z"),
+        MergeMode::NoMerge,
+        TaskListText::new(LIST.into()).expect("task list"),
+        crew,
+    );
+    let html = render(&[facts(&team)], &[], Zone::Utc, None).into_string();
+    let order = [
+        "task-20261130-120000-bbbb",
+        TASK,
+        "task-20261130-120000-cccc",
+        "task-20261130-120000-dddd",
+    ];
+    let tasks = html.split_once("class=\"team-tasks\"").expect("task table shown").1;
+    let positions: Vec<usize> = order
+        .iter()
+        .map(|task| tasks.find(&format!("href=\"/task/{task}\"")).expect("task row shown"))
+        .collect();
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{html}");
+}
+
+#[test]
+fn every_task_row_carries_its_role_in_data_role() {
+    let team = team(MergeMode::NoMerge, TaskStatus::Waiting);
+    let html = render(&[facts(&team)], &[], Zone::Utc, None).into_string();
+    assert!(html.contains("<tr data-role=\"solo\"><td>"), "{html}");
+}
+
+/// A member of `task` for `participant` whose one run `run` started at `started` and ended at `ended`, if it did; the
+/// member then has `status`.
+fn person_with_run(
+    participant: Participant,
+    task: &str,
+    run: &str,
+    started: &str,
+    ended: Option<&str>,
+    status: TaskStatus,
+) -> Member {
+    let mut member = Member::new(task.parse().expect("task id"), participant);
+    member.transition(TaskStatus::Running).expect("first run");
+    member
+        .begin_run(run.parse().expect("run id"), at(started), None)
+        .expect("the run starts");
+    if let Some(ended) = ended {
+        member
+            .end_run(at(ended), agent_core::state::RunEnd::Stopped)
+            .expect("the run ends");
+    }
+    if status != TaskStatus::Running {
+        member.transition(status).expect("member status");
+    }
+    member
+}
+
+/// A team in a state whose crew is a waiting coordinator, a member that ended at 11:00, a member that never ran and a
+/// running worker, and whose investigator reviewer ended at 11:30, after that member.
+fn team_with_every_kind_of_person() -> (State, TeamId) {
+    use agent_core::state::TeamMembers;
+    let coordinator = person_with_run(
+        Participant::Normal("codex-1".parse().expect("agent name")),
+        "task-20261130-120000-aaa1",
+        "run-20261130-120001-aaa1",
+        "2026-12-08T10:00:00Z",
+        Some("2026-12-08T12:00:00Z"),
+        TaskStatus::Waiting,
+    );
+    let member = person_with_run(
+        Participant::Normal("codex-2".parse().expect("agent name")),
+        "task-20261130-120000-bbb2",
+        "run-20261130-120001-bbb2",
+        "2026-12-08T08:00:00Z",
+        Some("2026-12-08T11:00:00Z"),
+        TaskStatus::Done,
+    );
+    let never = Member::new(
+        "task-20261130-120000-ccc3".parse().expect("task id"),
+        Participant::Normal("codex-3".parse().expect("agent name")),
+    );
+    let worker = person_with_run(
+        Participant::Worker("codex-w".parse().expect("agent name")),
+        "task-20261130-120000-ddd4",
+        "run-20261130-120001-ddd4",
+        "2026-12-08T09:00:00Z",
+        None,
+        TaskStatus::Running,
+    );
+    let crew = Crew::team(TeamMembers {
+        coordinator,
+        members: vec![member, never],
+        workers: vec![worker],
+    })
+    .expect("crew");
+    let team = Team::new(
+        TEAM.parse().expect("team id"),
+        "example".parse().expect("repository"),
+        at("2026-11-30T12:00:00Z"),
+        MergeMode::NoMerge,
+        TaskListText::new(LIST.into()).expect("task list"),
+        crew,
+    );
+    let id = team.id().clone();
+    let mut state = State::new();
+    state.insert_team(team).expect("team inserted");
+    let reviewer = person_with_run(
+        Participant::Investigator("inv-codex".parse().expect("investigator name")),
+        "task-20261130-120000-eee5",
+        "run-20261130-120001-eee5",
+        "2026-12-08T10:30:00Z",
+        Some("2026-12-08T11:30:00Z"),
+        TaskStatus::Done,
+    );
+    state.add_reviewer(&id, reviewer).expect("reviewer added");
+    (state, id)
+}
+
+#[test]
+fn every_kind_of_person_is_listed_in_the_order_of_its_task_and_carries_its_role() {
+    let (state, id) = team_with_every_kind_of_person();
+    let team = state.team(&id).expect("team in the state");
+    let html = render(&[facts(team)], &[], Zone::Utc, None).into_string();
+    let order = [
+        "task-20261130-120000-ddd4",
+        "task-20261130-120000-aaa1",
+        "task-20261130-120000-eee5",
+        "task-20261130-120000-bbb2",
+        "task-20261130-120000-ccc3",
+    ];
+    let tasks = html.split_once("class=\"team-tasks\"").expect("task table shown").1;
+    let positions: Vec<usize> = order
+        .iter()
+        .map(|task| tasks.find(&format!("href=\"/task/{task}\"")).expect("task row shown"))
+        .collect();
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{html}");
+    assert!(
+        tasks.contains("<tr data-role=\"worker\"><td><a href=\"/task/task-20261130-120000-ddd4\">"),
+        "{html}"
+    );
+    assert!(
+        tasks.contains("<tr data-role=\"reviewer\"><td><a href=\"/task/task-20261130-120000-eee5\">"),
+        "{html}"
+    );
+}
+
 /// A solo team whose member is in `status` with `idle` recorded.
 fn team_with_idle(status: TaskStatus, idle: Option<agent_core::state::IdleCause>) -> Team {
     let mut member = Member::new(
