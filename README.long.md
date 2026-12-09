@@ -300,6 +300,12 @@ repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
 [`docs/configuration.md`](docs/configuration.md); the template is
 [`config/agents.example.toml`](config/agents.example.toml). A key the reference does not know is an error.
 
+**`AGENTS_PROMPTS_DIR`.** An optional absolute path to the directory of the prompt files, read by `agent daemon`,
+`agent guard-commit` and `agent checkpoints`. When unset or empty, it defaults to `$AGENTS_HOME/prompts`; a relative
+path is refused. For the daemon, `--prompts-dir <DIR>` takes precedence over `AGENTS_PROMPTS_DIR`. The daemon puts
+the prompts directory it uses into every run's environment as `AGENTS_PROMPTS_DIR`, so runs and their in-run hooks
+(`agent guard-commit`) inherit the same prompts directory as their daemon.
+
 `[limits] share_answer_minutes` (default `60`; `0` gives no deadline) is the time a member has to answer a share of an item; see [Shares of an item](#shares-of-an-item).
 
 **Accounts.** `[accounts.NAME]` of `agents.toml` (an `owner`, optional `env`), `[account_env.NAME]` of `secrets.toml` and
