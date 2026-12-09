@@ -205,6 +205,8 @@ pub(super) struct Collection {
     copied_bytes: usize,
     /// Executable used for git operations (defaults to `"git"`).
     pub(super) git_program: PathBuf,
+    /// Per-task sandbox status lines (`tasks/<task>/sandbox-status`), omitted for tasks without one.
+    pub(super) sandbox: std::collections::BTreeMap<TaskId, String>,
 }
 
 impl std::fmt::Debug for Collection {
@@ -324,6 +326,7 @@ impl Collection {
             copied_bytes: 0,
             cut: SecretsCut::new(&agent_core::config::Secrets::default(), []),
             git_program: PathBuf::from("git"),
+            sandbox: std::collections::BTreeMap::new(),
         })
     }
 
@@ -434,8 +437,30 @@ impl Collection {
         });
         self.tree(home.task_dir(id), PathBuf::from("tasks").join(id.as_str()), member)
             .await;
+        self.collect_sandbox_status(home, id).await;
         self.gate(home, id).await;
         Ok(())
+    }
+
+    /// Reads `tasks/<id>/sandbox-status` if present and records its trimmed line for the debug summary.
+    async fn collect_sandbox_status(&mut self, home: &Home, id: &TaskId) {
+        let path = home.sandbox_status_file(id);
+        match tokio::fs::read_to_string(&path).await {
+            Ok(text) => {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    self.sandbox.insert(id.clone(), trimmed.to_owned());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                self.assessment.unreadable.push(ReadFailure {
+                    section: agent_core::debug_summary::SummarySection::TaskDetails,
+                    part: format!("sandbox status of {id}"),
+                    reason: error.to_string(),
+                });
+            }
+        }
     }
 
     async fn tree(&mut self, root: PathBuf, destination: PathBuf, member: &Member) {
