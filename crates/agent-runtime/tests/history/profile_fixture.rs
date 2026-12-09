@@ -231,7 +231,9 @@ fn write_milestones(db: &mut HistoryDb) {
             }}),
         );
     }
-    event(db, "round-20261202-140000-bbbb", "2026-12-02T14:10:00Z", opened());
+    let mut draft = opened();
+    draft["number"] = json!(2);
+    event(db, "round-20261202-140000-bbbb", "2026-12-02T14:10:00Z", draft);
 }
 
 /// Writes handovers inside and outside the round windows.

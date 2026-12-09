@@ -148,13 +148,13 @@ fn first_times_lowest_review_pass_and_first_passed_owner_gate_are_used() {
     raw.execute_batch("
         INSERT INTO history_records (kind, at, team, payload, cut)
         SELECT kind, '2026-12-02T11:30:00Z', team, payload, cut FROM history_records WHERE kind = 'pull_opened' AND substr(at, 1, 19) = '2026-12-02T10:20:00';
-        INSERT INTO history_record_rounds VALUES (last_insert_rowid(), 0, 'round-20261202-100000-aaaa');
+        INSERT INTO history_record_rounds VALUES (last_insert_rowid(), 1, 'round-20261202-100000-aaaa');
         INSERT INTO history_records (kind, at, team, payload, cut)
         SELECT kind, '2026-12-02T11:20:00Z', team, json_set(payload, '$.pass', 0), cut FROM history_records WHERE kind = 'review_asked';
-        INSERT INTO history_record_rounds VALUES (last_insert_rowid(), 0, 'round-20261202-100000-aaaa');
+        INSERT INTO history_record_rounds VALUES (last_insert_rowid(), 1, 'round-20261202-100000-aaaa');
         INSERT INTO history_records (kind, at, team, payload, cut)
         SELECT kind, '2026-12-02T11:25:00Z', team, payload, cut FROM history_records WHERE kind = 'gate' AND json_extract(payload, '$.record.result.outcome.kind') = 'failed';
-        INSERT INTO history_record_rounds VALUES (last_insert_rowid(), 0, 'round-20261202-100000-aaaa');
+        INSERT INTO history_record_rounds VALUES (last_insert_rowid(), 1, 'round-20261202-100000-aaaa');
     ").unwrap();
     let mut expected = round_a();
     expected.review_asked_at = Some(stamp("2026-12-02T11:20:00Z"));
