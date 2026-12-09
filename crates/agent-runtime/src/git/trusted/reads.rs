@@ -22,6 +22,7 @@ const EMPTY_ATTRIBUTES: &str = "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fb
 
 /// A fixed Git operation admitted by the trusted reader.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub enum ReadOperation {
     /// Resolve HEAD as a commit.
     Head,
@@ -61,6 +62,7 @@ pub struct TrustedGitRead {
 
 /// Why a restricted read could not establish the worktree state.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ReadError {
     /// Validation rejected the recorded filesystem boundary.
     #[error(transparent)]

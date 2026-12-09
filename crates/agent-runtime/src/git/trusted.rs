@@ -35,6 +35,7 @@ pub struct WorktreeGitIdentity {
 
 /// A contained Git metadata validation failure.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum BoundaryError {
     /// A descriptor-relative filesystem operation failed.
     #[error("cannot inspect trusted git metadata {path:?}")]
@@ -56,6 +57,7 @@ pub enum BoundaryError {
 
 /// The metadata invariant that failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BoundaryIssue {
     /// A pointer or attributes file was not a regular file.
     NotRegular,
