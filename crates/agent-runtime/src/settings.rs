@@ -4,9 +4,11 @@
 //! on their size and the mode of the secrets file, is the runtime's job.
 
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use agent_core::config::{
-    AccountSecretsError, Config, ConfigError, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES, Secrets, SecretsError,
+    AbsolutePath, AccountSecretsError, Config, ConfigError, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES, SandboxPathError,
+    Secrets, SecretsError,
 };
 
 use crate::store::Home;
@@ -78,6 +80,20 @@ pub enum SettingsError {
         /// What does not fit; it names the account and the variable, never a value.
         source: AccountSecretsError,
     },
+    /// A `[sandbox]` extra path in `agents.toml` cannot be resolved or does not exist.
+    #[error("{path:?} has an invalid [sandbox] path")]
+    SandboxPath {
+        /// The configuration file.
+        path: PathBuf,
+        /// Which `[sandbox]` key and path failed.
+        source: SandboxPathError,
+    },
+    /// `[sandbox]` lists extra paths, but `HOME` is unset or not an absolute path.
+    #[error("{path:?} has [sandbox] extra paths, but HOME is not set to an absolute path")]
+    SandboxHome {
+        /// The configuration file.
+        path: PathBuf,
+    },
 }
 
 impl Settings {
@@ -85,7 +101,8 @@ impl Settings {
     ///
     /// # Errors
     /// [`SettingsError`]: a missing configuration, a file that cannot be read, is not UTF-8 or is too long, a
-    /// configuration or a secrets file that its parser refuses (a secrets file that others can read among them), and
+    /// configuration or a secrets file that its parser refuses (a secrets file that others can read among them),
+    /// missing or unresolvable `[sandbox]` extra paths (or unset/non-absolute `HOME` when expanding `~`), and
     /// secrets of accounts that do not fit the configuration's accounts.
     pub async fn load(home: &Home) -> Result<Self, SettingsError> {
         let config_path = home.config_file();
@@ -95,9 +112,12 @@ impl Settings {
                 path: config_path.clone(),
             })?;
         let config = Config::from_toml_str(&config.text).map_err(|source| SettingsError::Config {
-            path: config_path,
+            path: config_path.clone(),
             source,
         })?;
+        // Missing or non-UTF-8 `HOME` is reported as `SettingsError::SandboxHome` if any entry expands `~`.
+        let home_env = std::env::var("HOME").ok();
+        check_sandbox_extra_paths(&config, &config_path, home_env.as_deref()).await?;
         let secrets_path = home.secrets_file();
         let secrets = match read_text(&secrets_path, MAX_SECRETS_BYTES).await? {
             Some(file) => Secrets::parse(&file.text, file.mode).map_err(|source| SettingsError::Secrets {
@@ -117,6 +137,57 @@ impl Settings {
     }
 }
 
+/// Verifies that every configured `[sandbox] extra_writable` and `[sandbox] extra_readable` path exists on disk.
+async fn check_sandbox_extra_paths(
+    config: &Config,
+    config_path: &Path,
+    home_env: Option<&str>,
+) -> Result<(), SettingsError> {
+    let extra_w = config.sandbox().extra_writable();
+    let extra_r = config.sandbox().extra_readable();
+    if extra_w.is_empty() && extra_r.is_empty() {
+        return Ok(());
+    }
+    let needs_home = extra_w
+        .iter()
+        .chain(extra_r.iter())
+        .any(|entry| entry.as_str().starts_with('~'));
+    let user_home = if needs_home {
+        let Some(raw_home) = home_env else {
+            return Err(SettingsError::SandboxHome {
+                path: config_path.to_path_buf(),
+            });
+        };
+        let Ok(parsed) = AbsolutePath::from_str(raw_home) else {
+            return Err(SettingsError::SandboxHome {
+                path: config_path.to_path_buf(),
+            });
+        };
+        parsed
+    } else {
+        // Every entry is already absolute, so `resolve` never reads `user_home`.
+        let Ok(root) = AbsolutePath::from_str("/") else {
+            return Err(SettingsError::SandboxHome {
+                path: config_path.to_path_buf(),
+            });
+        };
+        root
+    };
+    let config = config.clone();
+    let config_path_for_join = config_path.to_path_buf();
+    let config_path_for_err = config_path.to_path_buf();
+    tokio::task::spawn_blocking(move || config.check_sandbox_paths(&user_home, Path::exists))
+        .await
+        .map_err(|source| SettingsError::Read {
+            path: config_path_for_join,
+            source: std::io::Error::other(source),
+        })?
+        .map_err(|source| SettingsError::SandboxPath {
+            path: config_path_for_err,
+            source,
+        })
+}
+
 /// Reads the file at `path`, at most `limit` bytes of it; `None` when there is no such file.
 async fn read_text(path: &Path, limit: usize) -> Result<Option<TextFile>, SettingsError> {
     read_text_file(path, limit).await.map_err(|error| match error {
@@ -134,3 +205,6 @@ async fn read_text(path: &Path, limit: usize) -> Result<Option<TextFile>, Settin
         },
     })
 }
+
+#[cfg(test)]
+mod tests;

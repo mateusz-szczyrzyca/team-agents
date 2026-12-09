@@ -37,6 +37,7 @@ use session::{check_context, check_output};
 mod split;
 pub use split::Split;
 mod review_count;
+mod sandbox;
 mod secrets;
 #[cfg(test)]
 mod serena;
@@ -48,6 +49,7 @@ mod worker_step_config_tests;
 
 pub use replacement::Replacement;
 pub use review_count::{ReviewCount, ReviewCountError};
+pub use sandbox::{InvalidSandboxMode, Sandbox, SandboxMode, SandboxPath, SandboxPathError, SandboxPathKey};
 
 use crate::state::RenewalLimit;
 use std::collections::{BTreeMap, HashSet};
@@ -300,6 +302,9 @@ pub struct AgentConfig {
     /// The `[accounts.NAME]` the agent runs with; without one the agent runs with the environment of every run.
     #[serde(default)]
     pub account: Option<AccountName>,
+    /// The sandbox mode of this agent's runs; without one `[sandbox] mode` applies.
+    #[serde(default)]
+    pub sandbox: Option<SandboxMode>,
 }
 
 /// One investigator of `[investigators.NAME]`.
@@ -331,6 +336,9 @@ pub struct InvestigatorConfig {
     /// The `[accounts.NAME]` the agent runs with; without one the agent runs with the environment of every run.
     #[serde(default)]
     pub account: Option<AccountName>,
+    /// The sandbox mode of this investigator's runs; without one `[sandbox] mode` applies.
+    #[serde(default)]
+    pub sandbox: Option<SandboxMode>,
 }
 
 /// One repository of `[repos.NAME]`: what the harness needs to know to work on it.
@@ -1257,6 +1265,8 @@ pub struct Config {
     commit_reminder: CommitReminder,
     /// Validated findings limits for run messages.
     findings: Findings,
+    /// The `[sandbox]` section: default mode and extra allowed paths.
+    sandbox: Sandbox,
 }
 
 /// The fewest searches of code without Serena that bring a reminder, by default.
@@ -1409,6 +1419,9 @@ struct RawConfig {
     /// Unchecked findings limits; absent tables keep their defaults.
     #[serde(default)]
     findings: findings::RawFindings,
+    /// See [`Config::sandbox`].
+    #[serde(default)]
+    sandbox: Sandbox,
 }
 
 impl RawConfig {
@@ -1450,6 +1463,7 @@ impl RawConfig {
             serena,
             commit_reminder,
             findings,
+            sandbox,
             web,
             repos,
         } = self;
@@ -1506,6 +1520,7 @@ impl RawConfig {
             serena,
             commit_reminder,
             findings: findings.validate()?,
+            sandbox,
             web,
             repos,
         })
@@ -1767,6 +1782,39 @@ impl Config {
             .iter()
             .find(|(investigator, _)| AgentName::from(*investigator) == *name)
             .and_then(|(_, investigator)| investigator.account.as_ref())
+    }
+
+    /// The `[sandbox]` settings: default mode and extra allowed paths.
+    #[must_use]
+    pub const fn sandbox(&self) -> &Sandbox {
+        &self.sandbox
+    }
+
+    /// The effective sandbox mode for `name` (an agent in `[agents]` or an investigator in `[investigators]`):
+    /// the agent's own `sandbox` when set, otherwise the global `[sandbox] mode`.
+    /// For a name not in `[agents]` or `[investigators]`, returns the global `[sandbox] mode`.
+    #[must_use]
+    pub fn sandbox_mode_of(&self, name: &AgentName) -> SandboxMode {
+        if let Some(agent) = self.agent(name) {
+            return agent.sandbox.unwrap_or(self.sandbox.mode());
+        }
+        self.investigators()
+            .iter()
+            .find(|(investigator, _)| AgentName::from(*investigator) == *name)
+            .and_then(|(_, investigator)| investigator.sandbox)
+            .unwrap_or(self.sandbox.mode())
+    }
+
+    /// Checks that every extra path in `[sandbox]` resolves against `home` and exists according to `exists`.
+    ///
+    /// # Errors
+    /// [`SandboxPathError`] naming the first path that fails to resolve or does not exist.
+    pub fn check_sandbox_paths(
+        &self,
+        home: &AbsolutePath,
+        exists: impl FnMut(&std::path::Path) -> bool,
+    ) -> Result<(), SandboxPathError> {
+        self.sandbox.check_extra_paths(home, exists)
     }
 
     /// The programs and the agents' `PATH`.
