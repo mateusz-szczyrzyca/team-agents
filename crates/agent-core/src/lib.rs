@@ -66,6 +66,7 @@ pub mod kinds;
 pub mod limit_reading;
 pub mod local_time;
 pub mod log;
+pub mod model_profile;
 pub mod notice_status;
 pub mod plan;
 pub mod prompt;
