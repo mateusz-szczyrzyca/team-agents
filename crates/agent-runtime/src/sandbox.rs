@@ -1,0 +1,373 @@
+//! Linux Landlock sandboxing from a `sandbox-rules.json` file.
+//!
+//! Reads and validates the rules contract shared between the daemon and `agent sandbox-exec`, probes the running
+//! kernel's Landlock capabilities, decides which protections hold (never silently falling back to unrestricted
+//! execution), and applies the Landlock ruleset to the calling thread before `exec`.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use agent_core::config::{AbsolutePath, InvalidValue};
+use thiserror::Error;
+
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(test)]
+mod tests;
+
+/// The only supported schema version of `sandbox-rules.json`.
+pub const RULES_VERSION: u32 = 1;
+
+/// Exit status of `agent sandbox-exec` when the host OS or kernel lacks the Landlock support required by the rules
+/// file (POSIX/GNU wrapper convention, distinct from the wrapped program's own exit codes).
+pub const SANDBOX_UNAVAILABLE_EXIT: u8 = 125;
+
+/// Environment variable removed from every sandboxed process so it cannot reach the user's D-Bus session.
+pub const STRIPPED_DBUS_ENV: &str = "DBUS_SESSION_BUS_ADDRESS";
+
+/// Restriction mode derived from [`SandboxRules`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SandboxMode {
+    /// Writes are restricted to `writable`; reads are unrestricted.
+    Writes,
+    /// Writes are restricted to `writable`, and reads/executes to `readable` plus `writable`.
+    Full,
+}
+
+impl SandboxMode {
+    /// Canonical lowercase name used in the status line.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Writes => "writes",
+            Self::Full => "full",
+        }
+    }
+}
+
+/// Optional kernel-version-dependent protection requested in `sandbox-rules.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SandboxScope {
+    /// Restrict sending signals to processes outside the sandbox (`LANDLOCK_SCOPE_SIGNAL`, ABI v6+).
+    Signals,
+    /// Restrict connecting to abstract UNIX domain sockets outside the sandbox
+    /// (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`, ABI v6+).
+    AbstractSockets,
+    /// Restrict connecting to pathname UNIX domain sockets outside the allowed paths
+    /// (`LANDLOCK_ACCESS_FS_RESOLVE_UNIX`, ABI v9+, applied only in `full` mode).
+    UnixPaths,
+}
+
+impl SandboxScope {
+    /// Canonical lowercase name used in `sandbox-rules.json` and the status line.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Signals => "signals",
+            Self::AbstractSockets => "abstract_sockets",
+            Self::UnixPaths => "unix_paths",
+        }
+    }
+}
+
+/// Validated rules parsed from `sandbox-rules.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxRules {
+    /// Absolute paths writable (and readable) with everything beneath them.
+    writable: Vec<AbsolutePath>,
+    /// `None` leaves reading unrestricted (`writes` mode); `Some` restricts reading/executing to these plus `writable`
+    /// (`full` mode).
+    readable: Option<Vec<AbsolutePath>>,
+    /// Deduplicated optional kernel scopes in canonical order.
+    scopes: Vec<SandboxScope>,
+}
+
+impl SandboxRules {
+    /// Parses and validates a JSON rules document.
+    ///
+    /// # Errors
+    /// [`RulesError`] when the JSON is malformed, uses an unsupported `version`, contains a relative or invalid path,
+    /// or names an unknown scope.
+    pub fn parse(_json: &str) -> Result<Self, RulesError> {
+        Err(RulesError::UnsupportedVersion { version: 0 })
+    }
+
+    /// Reads, parses, and validates a `sandbox-rules.json` file from disk.
+    ///
+    /// # Errors
+    /// [`RulesError::Read`] when the file cannot be read, or any validation variant of [`RulesError`].
+    pub fn from_file(path: &Path) -> Result<Self, RulesError> {
+        let _ = path;
+        Err(RulesError::UnsupportedVersion { version: 0 })
+    }
+
+    /// Whether these rules ask for `writes` or `full` mode.
+    #[must_use]
+    pub const fn mode(&self) -> SandboxMode {
+        match self.readable {
+            None => SandboxMode::Writes,
+            Some(_) => SandboxMode::Full,
+        }
+    }
+
+    /// Writable (and readable) absolute paths.
+    #[must_use]
+    pub fn writable(&self) -> &[AbsolutePath] {
+        &self.writable
+    }
+
+    /// Extra readable (and executable) absolute paths in `full` mode, or `None` in `writes` mode.
+    #[must_use]
+    pub fn readable(&self) -> Option<&[AbsolutePath]> {
+        self.readable.as_deref()
+    }
+
+    /// Requested optional kernel scopes in canonical order.
+    #[must_use]
+    pub fn scopes(&self) -> &[SandboxScope] {
+        &self.scopes
+    }
+}
+
+/// Why reading or validating `sandbox-rules.json` failed.
+#[derive(Debug, Error)]
+pub enum RulesError {
+    /// The rules file could not be read from disk.
+    #[error("cannot read sandbox rules file {path:?}")]
+    Read {
+        /// File that was being read.
+        path: PathBuf,
+        /// Underlying OS error.
+        #[source]
+        source: io::Error,
+    },
+    /// The rules file is not valid JSON matching the schema.
+    #[error("invalid sandbox rules JSON")]
+    Parse {
+        /// Parser error with line and column.
+        #[source]
+        source: serde_json::Error,
+    },
+    /// The `version` field is not [`RULES_VERSION`].
+    #[error("unsupported sandbox rules version {version} (expected {RULES_VERSION})")]
+    UnsupportedVersion {
+        /// Version number found in the file.
+        version: u32,
+    },
+    /// A path in `writable` or `readable` is not absolute.
+    #[error("sandbox rules {field} entry {path:?} must be an absolute path")]
+    RelativePath {
+        /// Field name (`"writable"` or `"readable"`).
+        field: &'static str,
+        /// The offending raw path string.
+        path: String,
+    },
+    /// A path in `writable` or `readable` failed path validation (for example, contains NUL or exceeds length limit).
+    #[error("invalid sandbox rules {field} entry {path:?}")]
+    InvalidPath {
+        /// Field name (`"writable"` or `"readable"`).
+        field: &'static str,
+        /// The offending raw path string.
+        path: String,
+        /// Validation failure from [`AbsolutePath`].
+        #[source]
+        source: InvalidValue,
+    },
+    /// An entry in `scopes` is not one of the known scope names.
+    #[error("unknown sandbox scope {scope:?}")]
+    UnknownScope {
+        /// The unrecognised scope string.
+        scope: String,
+    },
+}
+
+/// Optional Landlock scopes supported by the running Linux kernel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupportedScopes {
+    /// Kernel supports `LANDLOCK_SCOPE_SIGNAL` (ABI v6+).
+    pub signals: bool,
+    /// Kernel supports `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` (ABI v6+).
+    pub abstract_sockets: bool,
+    /// Kernel supports `LANDLOCK_ACCESS_FS_RESOLVE_UNIX` (ABI v9+).
+    pub unix_paths: bool,
+}
+
+/// Capabilities reported by probing the running Linux kernel's Landlock ABI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LandlockCapabilities {
+    /// Kernel supports filesystem write restrictions including `Refer` and `Truncate` (ABI v3+).
+    pub fs_write: bool,
+    /// Kernel supports filesystem read and execute restrictions (ABI v1+).
+    pub fs_read: bool,
+    /// Kernel supports `AccessFs::IoctlDev` (ABI v5+).
+    pub ioctl_dev: bool,
+    /// Optional scopes supported by the kernel.
+    pub scopes: SupportedScopes,
+}
+
+/// What the host OS and kernel support for Landlock sandboxing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KernelSupport {
+    /// Non-Linux host where Landlock does not exist.
+    UnsupportedOs,
+    /// Linux host where Landlock is not compiled in or not enabled at boot.
+    NoLandlock,
+    /// Linux host with Landlock enabled and the probed capabilities.
+    Landlock(LandlockCapabilities),
+}
+
+/// Protections that will be enforced after matching [`SandboxRules`] against [`KernelSupport`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxPlan {
+    /// Restriction mode (`writes` or `full`).
+    mode: SandboxMode,
+    /// Requested scopes supported by this kernel and valid for `mode`.
+    active_scopes: Vec<SandboxScope>,
+    /// Whether `AccessFs::IoctlDev` (ABI v5+) is available and should be enforced.
+    ioctl_dev: bool,
+}
+
+impl SandboxPlan {
+    /// The restriction mode that will be enforced.
+    #[must_use]
+    pub const fn mode(&self) -> SandboxMode {
+        self.mode
+    }
+
+    /// The optional kernel scopes that will be enforced, in canonical order.
+    #[must_use]
+    pub fn active_scopes(&self) -> &[SandboxScope] {
+        &self.active_scopes
+    }
+
+    /// Whether `scope` will be enforced.
+    #[must_use]
+    pub fn has_scope(&self, scope: SandboxScope) -> bool {
+        self.active_scopes.contains(&scope)
+    }
+
+    /// Whether `AccessFs::IoctlDev` will be enforced.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub(crate) const fn ioctl_dev(&self) -> bool {
+        self.ioctl_dev
+    }
+
+    /// Formats the one-line stderr status that the daemon reads (`sandbox: <writes|full> (<what holds>)`).
+    #[must_use]
+    pub fn status_line(&self) -> String {
+        let _ = self;
+        String::new()
+    }
+}
+
+/// Why the host cannot enforce the protections required by [`SandboxRules`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum SandboxUnavailableError {
+    /// The operating system is not Linux.
+    #[error(
+        "sandbox is not supported on this system (Landlock requires Linux); set sandbox = \"off\" to run unrestricted"
+    )]
+    UnsupportedOs,
+    /// Linux kernel does not have Landlock built in or enabled.
+    #[error(
+        "Landlock is not available on this kernel (not enabled or not built in); set sandbox = \"off\" to run unrestricted"
+    )]
+    NoLandlock,
+    /// Linux kernel Landlock ABI is below v3 (`Truncate`/`Refer` missing).
+    #[error(
+        "kernel Landlock ABI does not support filesystem write restrictions (ABI v3+ required); set sandbox = \"off\" to run unrestricted"
+    )]
+    MissingWriteSupport,
+    /// Linux kernel Landlock ABI does not support filesystem read restrictions required for `full` mode.
+    #[error(
+        "kernel Landlock ABI does not support filesystem read restrictions required for full mode; set sandbox = \"off\" to run unrestricted"
+    )]
+    MissingReadSupport,
+}
+
+/// Why applying a [`SandboxPlan`] to the current thread failed.
+#[derive(Debug, Error)]
+pub enum SandboxApplyError {
+    /// Applying Landlock was attempted on a non-Linux system.
+    #[error("sandbox is not supported on this system (Landlock requires Linux)")]
+    UnsupportedOs,
+    /// Opening an existing path from the rules failed for a reason other than `NotFound`.
+    #[error("cannot open sandbox path {path:?}")]
+    OpenPath {
+        /// Path that failed to open.
+        path: PathBuf,
+        /// Underlying OS error.
+        #[source]
+        source: io::Error,
+    },
+    /// A path could not be converted to a NUL-terminated OS path.
+    #[error("sandbox path {path:?} contains an interior NUL byte")]
+    InvalidPath {
+        /// Path that could not be converted.
+        path: PathBuf,
+    },
+    /// Inspecting an opened sandbox path failed.
+    #[error("cannot inspect sandbox path {path:?}")]
+    StatPath {
+        /// Path whose file descriptor failed `fstat`.
+        path: PathBuf,
+        /// Underlying OS error.
+        #[source]
+        source: io::Error,
+    },
+    /// A Landlock ruleset operation failed.
+    #[cfg(target_os = "linux")]
+    #[error("cannot apply Landlock ruleset")]
+    Ruleset {
+        /// Underlying `landlock` crate error.
+        #[source]
+        source: linux::LandlockError,
+    },
+    /// `restrict_self` reported that the ruleset was not fully enforced.
+    #[error("Landlock ruleset was not fully enforced by the kernel; refusing to run unrestricted")]
+    NotEnforced,
+}
+
+/// Decides which protections hold for `rules` on a host with `support`, or refuses when required protections are
+/// missing.
+///
+/// # Errors
+/// [`SandboxUnavailableError`] when the OS is not Linux, Landlock is unavailable, or the kernel lacks the filesystem
+/// write (or in `full` mode, read) level required by `rules`.
+pub fn decide(_rules: &SandboxRules, _support: KernelSupport) -> Result<SandboxPlan, SandboxUnavailableError> {
+    Err(SandboxUnavailableError::UnsupportedOs)
+}
+
+/// Probes the running host's Landlock capabilities without restricting the current process.
+#[must_use]
+pub fn probe_kernel() -> KernelSupport {
+    #[cfg(target_os = "linux")]
+    {
+        linux::probe_kernel()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        KernelSupport::UnsupportedOs
+    }
+}
+
+/// Applies the Landlock ruleset for `rules` and `plan` to the calling thread.
+///
+/// Must be called on a single-threaded process before `exec`.
+///
+/// # Errors
+/// [`SandboxApplyError`] if any non-missing path cannot be opened or inspected, if the Landlock ruleset cannot be
+/// constructed or enforced, or on a non-Linux system.
+pub fn apply(rules: &SandboxRules, plan: &SandboxPlan) -> Result<(), SandboxApplyError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::apply(rules, plan)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (rules, plan);
+        Err(SandboxApplyError::UnsupportedOs)
+    }
+}
