@@ -4,10 +4,11 @@
 //! on their size and the mode of the secrets file, is the runtime's job.
 
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use agent_core::config::{
-    AccountSecretsError, Config, ConfigError, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES, SandboxPathError, Secrets,
-    SecretsError,
+    AbsolutePath, AccountSecretsError, Config, ConfigError, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES, SandboxPathError,
+    Secrets, SecretsError,
 };
 
 use crate::store::Home;
@@ -110,9 +111,10 @@ impl Settings {
                 path: config_path.clone(),
             })?;
         let config = Config::from_toml_str(&config.text).map_err(|source| SettingsError::Config {
-            path: config_path,
+            path: config_path.clone(),
             source,
         })?;
+        check_sandbox_extra_paths(&config, &config_path)?;
         let secrets_path = home.secrets_file();
         let secrets = match read_text(&secrets_path, MAX_SECRETS_BYTES).await? {
             Some(file) => Secrets::parse(&file.text, file.mode).map_err(|source| SettingsError::Secrets {
@@ -130,6 +132,29 @@ impl Settings {
             })?;
         Ok(Self { config, secrets })
     }
+}
+
+/// Verifies that every configured `[sandbox] extra_writable` and `[sandbox] extra_readable` path exists on disk.
+fn check_sandbox_extra_paths(config: &Config, config_path: &Path) -> Result<(), SettingsError> {
+    if config.sandbox().extra_writable().is_empty() && config.sandbox().extra_readable().is_empty() {
+        return Ok(());
+    }
+    let Ok(raw_home) = std::env::var("HOME") else {
+        return Err(SettingsError::SandboxHome {
+            path: config_path.to_path_buf(),
+        });
+    };
+    let Ok(user_home) = AbsolutePath::from_str(&raw_home) else {
+        return Err(SettingsError::SandboxHome {
+            path: config_path.to_path_buf(),
+        });
+    };
+    config
+        .check_sandbox_paths(&user_home, Path::exists)
+        .map_err(|source| SettingsError::SandboxPath {
+            path: config_path.to_path_buf(),
+            source,
+        })
 }
 
 /// Reads the file at `path`, at most `limit` bytes of it; `None` when there is no such file.
