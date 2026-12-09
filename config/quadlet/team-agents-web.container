@@ -1,0 +1,36 @@
+# team-agents-web.container — the read-only dashboard as a rootless Podman container (Quadlet).
+#
+# It reads only the state and the secrets; it does not see the repositories or the login
+# directories. Change AGENTS_HOME to the home the daemon uses, in the Environment= line below and
+# in both Volume= lines that repeat the path.
+
+[Unit]
+Description=team-agents read-only dashboard
+After=network-online.target team-agents-daemon.service
+PartOf=team-agents.target
+
+[Container]
+Image=localhost/team-agents:latest
+ContainerName=team-agents-web
+UserNS=keep-id
+# Change AGENTS_HOME to your own home directory here and in both Volume= lines below, the same
+# value as in the daemon unit.
+Environment=AGENTS_HOME=%h/agents-rs
+Environment=HOME=%h
+# The image entrypoint is the daemon; run the dashboard binary instead.
+Entrypoint=agent-web
+Exec=serve
+# The dashboard serves only a loopback address, so pasta must map the host loopback into the
+# container: a published port without this is unreachable from the host.
+Network=pasta:--host-lo-to-ns-lo
+PublishPort=127.0.0.1:8787:8787
+Volume=%h/agents-rs:%h/agents-rs:rw
+Volume=%h/agents-rs/secrets.toml:%h/agents-rs/secrets.toml:ro
+LogDriver=journald
+
+[Service]
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=team-agents.target

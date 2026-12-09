@@ -1,0 +1,10 @@
+# team-agents-cargo.volume — the crate registry shared by the daemon container and its rebuilds.
+#
+# `podman build` and the gates the daemon runs use the same cache, so a rebuild and a gate do not
+# download the crates again. It is referenced by the daemon unit as `team-agents-cargo.volume`.
+
+[Volume]
+VolumeName=team-agents-cargo
+
+[Install]
+WantedBy=team-agents.target

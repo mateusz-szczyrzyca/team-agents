@@ -1,0 +1,12 @@
+# team-agents-home.volume — the writable container home of the daemon.
+#
+# The unit mounts the host home only per subdirectory (the state, the repositories, the CLI login
+# directories), so the container's `HOME=%h` has no writable parent of its own. This volume gives
+# the runs a writable home (`~/.serena`, `~/.cache`, `~/.local/state`, ...) without mounting the
+# host home whole. It is referenced by the daemon unit as `team-agents-home.volume:%h:U`.
+
+[Volume]
+VolumeName=team-agents-home
+
+[Install]
+WantedBy=team-agents.target
