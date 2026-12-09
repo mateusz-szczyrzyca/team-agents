@@ -1,0 +1,13 @@
+# team-agents.target — starts the daemon and the dashboard together.
+#
+# Quadlet does not generate `.target` units, so this is an ordinary systemd user unit: install it
+# at ~/.config/systemd/user/team-agents.target. Both containers set `PartOf=team-agents.target`
+# and `WantedBy=team-agents.target`, so enabling this target starts both and stopping or
+# restarting it reaches both services.
+
+[Unit]
+Description=team-agents daemon and web dashboard
+Wants=team-agents-daemon.service team-agents-web.service
+
+[Install]
+WantedBy=default.target

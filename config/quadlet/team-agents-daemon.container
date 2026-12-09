@@ -1,0 +1,61 @@
+# team-agents-daemon.container — the daemon as a rootless Podman container (Quadlet).
+#
+# Install (README.long.md, "Installation with Podman"):
+#   cp config/quadlet/*.container config/quadlet/*.volume ~/.config/containers/systemd/
+#   cp config/systemd/team-agents.target ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now team-agents.target
+#
+# Host and container paths are identical (`%h/...:%h/...`) so that git worktrees and the absolute
+# paths stored in the state keep working, and `UserNS=keep-id` keeps the mounted files yours.
+# Change AGENTS_HOME to the home that holds agents.toml, secrets.toml, the state and the prompts.
+
+[Unit]
+Description=team-agents daemon: the owner of the state and of every model run
+After=network-online.target
+PartOf=team-agents.target
+
+[Container]
+Image=localhost/team-agents:latest
+ContainerName=team-agents-daemon
+UserNS=keep-id
+# Change AGENTS_HOME to your own home directory.
+Environment=AGENTS_HOME=%h/agents-rs
+Environment=HOME=%h
+# The crate registry is shared through the volume below so a rebuild does not download it again.
+Environment=CARGO_HOME=/var/cache/cargo
+Volume=team-agents-cargo.volume:/var/cache/cargo
+# The state, the history and the bus.
+Volume=%h/agents-rs:%h/agents-rs:rw
+# Read-only: an agent must not be able to change the secrets.
+Volume=%h/agents-rs/secrets.toml:%h/agents-rs/secrets.toml:ro
+# One Volume= per repository of agents.toml. Never mount all of %h/projects: the human keeps
+# notes and scripts there that must stay on the host, outside every sandbox.
+Volume=%h/projects/team-agents:%h/projects/team-agents:rw
+# The login directories of the agent CLIs, read-write because they rotate their refresh tokens.
+# Add one Volume= per extra login directory of an account (for example %h/.codex-extra).
+Volume=%h/.claude:%h/.claude:rw
+Volume=%h/.codex:%h/.codex:rw
+Volume=%h/.gemini:%h/.gemini:rw
+Volume=%h/.config/opencode:%h/.config/opencode:rw
+Volume=%h/.local/share/opencode:%h/.local/share/opencode:rw
+# The daemon's git fetch/push token is a Mounted file, never an environment variable: every run
+# and gate inherits the daemon's environment, so a variable would reach every agent, also in the
+# `full` sandbox. The file is read by the credential helper of /etc/gitconfig in the image.
+# Create the secret once: podman secret create team-agents-gh-token <file>
+Secret=team-agents-gh-token,type=mount,mode=0400
+LogDriver=journald
+# SIGTERM reaches the daemon, which ends its runs whole before the container is killed.
+StopTimeout=60
+
+[Service]
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=70
+# Container limits: off by default; uncomment and set them for your machine.
+#MemoryMax=8G
+#CPUQuota=200%
+#TasksMax=512
+
+[Install]
+WantedBy=team-agents.target
