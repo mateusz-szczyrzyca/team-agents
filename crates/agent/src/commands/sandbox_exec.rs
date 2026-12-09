@@ -4,11 +4,16 @@
 //! Dispatched on the main thread before any tokio runtime is created, because Linux Landlock restricts only the calling
 //! thread and `exec` replaces the single-threaded process image.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::PathBuf;
+#[cfg(unix)]
+use std::process::Command;
 
-use agent_runtime::sandbox::{RulesError, SANDBOX_UNAVAILABLE_EXIT, SandboxApplyError, SandboxUnavailableError};
+use agent_runtime::sandbox::{
+    RulesError, SANDBOX_UNAVAILABLE_EXIT, STRIPPED_DBUS_ENV, SandboxApplyError, SandboxRules, SandboxUnavailableError,
+    apply, decide, probe_kernel,
+};
 use clap::Args;
 use thiserror::Error;
 
@@ -75,6 +80,32 @@ impl SandboxExecError {
 /// # Errors
 /// [`SandboxExecError`] if the rules are invalid, the host cannot enforce the sandbox, Landlock setup fails, `err`
 /// cannot be written, or `exec` fails.
-pub(crate) fn run(_args: &SandboxExecArgs, _err: &mut impl Write) -> Result<(), SandboxExecError> {
-    Err(SandboxExecError::MissingProgram)
+pub(crate) fn run(args: &SandboxExecArgs, err: &mut impl Write) -> Result<(), SandboxExecError> {
+    let Some((program, program_args)) = args.command.split_first() else {
+        return Err(SandboxExecError::MissingProgram);
+    };
+    let rules = SandboxRules::from_file(&args.rules)?;
+    let plan = decide(&rules, probe_kernel())?;
+    apply(&rules, &plan)?;
+    writeln!(err, "{}", plan.status_line()).map_err(SandboxExecError::Output)?;
+    err.flush().map_err(SandboxExecError::Output)?;
+    exec_program(program, program_args)
+}
+
+/// Replaces the current process with `program` and `args`, with [`STRIPPED_DBUS_ENV`] removed.
+#[cfg(unix)]
+fn exec_program(program: &OsStr, args: &[OsString]) -> Result<(), SandboxExecError> {
+    use std::os::unix::process::CommandExt;
+
+    let source = Command::new(program).args(args).env_remove(STRIPPED_DBUS_ENV).exec();
+    Err(SandboxExecError::Exec {
+        program: program.to_os_string(),
+        source,
+    })
+}
+
+/// Non-Unix fallback: Landlock is Linux-only so `decide` refuses before reaching this path.
+#[cfg(not(unix))]
+fn exec_program(_program: &OsStr, _args: &[OsString]) -> Result<(), SandboxExecError> {
+    Err(SandboxExecError::Unavailable(SandboxUnavailableError::UnsupportedOs))
 }
