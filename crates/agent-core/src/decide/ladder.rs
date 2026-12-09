@@ -20,8 +20,9 @@ use crate::state::SessionId;
 use super::outcome::{AfterNoStatus, after_no_status};
 
 /// Why a run of a task went bad in a way the ladder carries over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, strum::EnumString, strum::IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum Trouble {
     /// The run ended without a `STATUS:` line.
     NoStatus,
