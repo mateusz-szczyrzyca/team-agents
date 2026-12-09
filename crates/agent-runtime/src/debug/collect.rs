@@ -442,22 +442,26 @@ impl Collection {
         Ok(())
     }
 
-    /// Reads `tasks/<id>/sandbox-status` if present and records its trimmed line for the debug summary.
+    /// Reads `tasks/<id>/sandbox-status` up to the diagnostic bound and records its trimmed line for the debug
+    /// summary, reporting unreadable or oversized files separately without aborting collection.
     async fn collect_sandbox_status(&mut self, home: &Home, id: &TaskId) {
+        /// Upper bound in bytes on a single `sandbox-status` line read into the debug summary.
+        const MAX_SANDBOX_STATUS_BYTES: usize = 4096;
+
         let path = home.sandbox_status_file(id);
-        match tokio::fs::read_to_string(&path).await {
-            Ok(text) => {
-                let trimmed = text.trim();
+        match crate::text_file::read_text_file(&path, MAX_SANDBOX_STATUS_BYTES).await {
+            Ok(Some(file)) => {
+                let trimmed = file.text.trim();
                 if !trimmed.is_empty() {
                     self.sandbox.insert(id.clone(), trimmed.to_owned());
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(None) => {}
             Err(error) => {
                 self.assessment.unreadable.push(ReadFailure {
                     section: agent_core::debug_summary::SummarySection::TaskDetails,
                     part: format!("sandbox status of {id}"),
-                    reason: error.to_string(),
+                    reason: error_chain(&error),
                 });
             }
         }

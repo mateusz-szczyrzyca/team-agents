@@ -363,10 +363,6 @@ pub(super) async fn prepare(
     // The configured cache policy wins over inherited and secret environment values.
     let incremental = if parts.config.build().incremental { "1" } else { "0" };
     env.insert(env_name("CARGO_INCREMENTAL")?, incremental.to_owned());
-    let mut account_env = BTreeMap::new();
-    if let Some(vars) = &account {
-        vars.add_to(&mut account_env);
-    }
     let mut process = ProcessSpec {
         program: spec.program,
         args: spec.args,
@@ -375,15 +371,7 @@ pub(super) async fn prepare(
         stdout_file: run_dir.join(STDOUT_FILE),
         stderr_file: run_dir.join(STDERR_FILE),
     };
-    sandbox::apply_sandbox(
-        parts,
-        job,
-        Some(&account_env),
-        sandbox_ctx,
-        kernel_support,
-        &mut process,
-    )
-    .await?;
+    sandbox::apply_sandbox(parts, job, sandbox_ctx, kernel_support, &mut process).await?;
     Ok(Launch {
         process,
         parser: adapter.parser(),

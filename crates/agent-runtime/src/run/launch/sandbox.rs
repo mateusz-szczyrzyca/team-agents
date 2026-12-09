@@ -8,9 +8,11 @@ use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, EnvName, Program, SandboxMode};
 use agent_core::ids::{AgentName, TaskId};
+use agent_core::kinds::CliKind;
 use agent_core::log::LogEvent;
 use agent_core::sandbox::{AgentSandboxConfig, RunEnvironment, TaskPlaces, TeammatePlaces, sandbox_rules};
 use agent_core::state::Team;
+use tokio::io::AsyncWriteExt as _;
 
 use super::{
     AGENT_PROGRAM, EngineParts, RunError, RunJob, SandboxRunContext, absolute, agent_path_directories, env_name,
@@ -38,19 +40,27 @@ struct ResolvedContext {
 
 /// Applies the configured Landlock sandbox to `process` if the agent's effective mode is not [`SandboxMode::Off`].
 ///
-/// When the effective mode is `Off`, `process` is left untouched and no sandbox files are written.
+/// Clears any stale `sandbox-status` and `sandbox-rules.json` from an earlier run before checking the effective mode
+/// or host kernel support. When the effective mode is `Off`, `process` is left untouched and no sandbox files remain.
 ///
 /// # Errors
-/// [`RunError`] if `state.json` cannot be read, `HOME` is missing, rules cannot be serialized or validated, the host
-/// lacks the required Landlock support ([`RunError::SandboxUnavailable`]), or files cannot be written.
+/// [`RunError`] if stale sandbox files cannot be removed, `state.json` cannot be read, `HOME` is missing, CLI state
+/// paths cannot be prepared, rules cannot be serialized or validated, the host lacks the required Landlock support
+/// ([`RunError::SandboxUnavailable`]), or files cannot be written.
 pub(super) async fn apply_sandbox(
     parts: &EngineParts,
     job: &RunJob,
-    account: Option<&BTreeMap<EnvName, String>>,
     sandbox: Option<&SandboxRunContext>,
     kernel_support: Option<KernelSupport>,
     process: &mut ProcessSpec,
 ) -> Result<(), RunError> {
+    clear_sandbox_files(parts.store.home(), &job.task).await?;
+
+    let initial_mode = initial_sandbox_mode(parts, job, sandbox);
+    if initial_mode == SandboxMode::Off {
+        return Ok(());
+    }
+
     let context = resolve_context(parts, job, sandbox).await?;
     let mode = context.agent.as_ref().map_or_else(
         || parts.config.sandbox().mode(),
@@ -66,7 +76,7 @@ pub(super) async fn apply_sandbox(
         mode,
         extra_writable: parts.config.sandbox().extra_writable().to_vec(),
         extra_readable: parts.config.sandbox().extra_readable().to_vec(),
-        account_env: account.cloned().unwrap_or_default(),
+        account_env: process.env.clone(),
         signing_key: parts.config.git().signing_key.clone(),
     };
     let run_env = build_run_environment(parts, job, process).await?;
@@ -78,9 +88,6 @@ pub(super) async fn apply_sandbox(
         task: job.task.clone(),
         source,
     })?;
-    let rules_path = parts.store.home().sandbox_rules_file(&job.task);
-    write_file(&rules_path, &rules_json).await?;
-
     let runtime_rules = RuntimeRules::parse(&rules_json).map_err(|source| RunError::SandboxRulesInvalid {
         task: job.task.clone(),
         source,
@@ -106,6 +113,10 @@ pub(super) async fn apply_sandbox(
         }
     };
 
+    prepare_cli_state_paths(job.cli, core_rules.writable(), run_env.home.as_path(), &process.env).await?;
+
+    let rules_path = parts.store.home().sandbox_rules_file(&job.task);
+    write_file(&rules_path, &rules_json).await?;
     let status_line = plan.status_line();
     let status_path = parts.store.home().sandbox_status_file(&job.task);
     write_file(&status_path, &format!("{status_line}\n")).await?;
@@ -120,6 +131,120 @@ pub(super) async fn apply_sandbox(
     );
 
     wrap_process_spec(parts, &rules_path, process)
+}
+
+/// Removes any stale `sandbox-status` and `sandbox-rules.json` left by an earlier run of `task`.
+async fn clear_sandbox_files(home: &Home, task: &TaskId) -> Result<(), RunError> {
+    for path in [home.sandbox_status_file(task), home.sandbox_rules_file(task)] {
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => return Err(RunError::LayDown { path, source }),
+        }
+    }
+    Ok(())
+}
+
+/// Determines the effective [`SandboxMode`] from explicit daemon context or commit identity without loading
+/// `state.json`.
+fn initial_sandbox_mode(parts: &EngineParts, job: &RunJob, sandbox: Option<&SandboxRunContext>) -> SandboxMode {
+    if let Some(ctx) = sandbox {
+        return parts.config.sandbox_mode_of(&ctx.agent);
+    }
+    match AgentName::from_str(job.identity.name()) {
+        Ok(name) => parts.config.sandbox_mode_of(&name),
+        Err(error) => {
+            // Standalone runs without a state entry may use a non-AgentName commit display name.
+            tracing::debug!(%error, identity = %job.identity.name(), "commit identity is not an AgentName");
+            parts.config.sandbox().mode()
+        }
+    }
+}
+
+/// Creates missing CLI state directories and files that are granted in `writable` so Landlock can attach rules to
+/// their inodes without granting the parent `HOME` directory.
+async fn prepare_cli_state_paths(
+    cli: CliKind,
+    writable: &[AbsolutePath],
+    home: &Path,
+    effective_env: &BTreeMap<EnvName, String>,
+) -> Result<(), RunError> {
+    let mut dirs = vec![home.join(".serena")];
+    let mut files = Vec::new();
+    match cli {
+        CliKind::Claude => {
+            if let Some(dir) = effective_env_path(effective_env, "CLAUDE_CONFIG_DIR") {
+                dirs.push(dir);
+            } else {
+                dirs.push(home.join(".claude"));
+                files.push(home.join(".claude.json"));
+            }
+        }
+        CliKind::Codex => {
+            dirs.push(effective_env_path(effective_env, "CODEX_HOME").unwrap_or_else(|| home.join(".codex")));
+        }
+        CliKind::Gemini => {
+            dirs.push(effective_env_path(effective_env, "GEMINI_CLI_HOME").unwrap_or_else(|| home.join(".gemini")));
+        }
+        CliKind::Opencode => {
+            dirs.push(
+                effective_env_path(effective_env, "XDG_CONFIG_HOME")
+                    .map_or_else(|| home.join(".config/opencode"), |p| p.join("opencode")),
+            );
+            dirs.push(
+                effective_env_path(effective_env, "XDG_DATA_HOME")
+                    .map_or_else(|| home.join(".local/share/opencode"), |p| p.join("opencode")),
+            );
+            dirs.push(
+                effective_env_path(effective_env, "XDG_STATE_HOME")
+                    .map_or_else(|| home.join(".local/state/opencode"), |p| p.join("opencode")),
+            );
+            if let Some(dir) = effective_env_path(effective_env, "OPENCODE_CONFIG_DIR") {
+                dirs.push(dir);
+            }
+            dirs.push(home.join(".opencode"));
+        }
+    }
+
+    for dir in dirs {
+        if writable.iter().any(|allowed| allowed.as_path() == dir) {
+            tokio::fs::create_dir_all(&dir)
+                .await
+                .map_err(|source| RunError::LayDown { path: dir, source })?;
+        }
+    }
+    for file in files {
+        if writable.iter().any(|allowed| allowed.as_path() == file) {
+            match tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&file)
+                .await
+            {
+                Ok(mut handle) => {
+                    handle.write_all(b"{}\n").await.map_err(|source| RunError::LayDown {
+                        path: file.clone(),
+                        source,
+                    })?;
+                    handle
+                        .flush()
+                        .await
+                        .map_err(|source| RunError::LayDown { path: file, source })?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(source) => return Err(RunError::LayDown { path: file, source }),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Returns `key` from `effective_env` as a [`PathBuf`] when it is non-empty and absolute.
+fn effective_env_path(effective_env: &BTreeMap<EnvName, String>, key: &str) -> Option<PathBuf> {
+    let (_, value) = effective_env.iter().find(|(name, _)| name.as_str() == key)?;
+    let trimmed = value.trim();
+    let path = PathBuf::from(trimmed);
+    (!trimmed.is_empty() && path.is_absolute()).then_some(path)
 }
 
 /// Resolves the agent name, teammate places, and repository checkout from explicit daemon context or `state.json`.
