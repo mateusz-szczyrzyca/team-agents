@@ -87,6 +87,8 @@ pub(crate) struct SizeCache {
     usages: Arc<Usages>,
     /// Injected clock value of the last successful refresh of `usages`.
     usages_refreshed: Option<Timestamp>,
+    /// Closed-round and ended-run model facts, refreshed to include late completions.
+    profiles: profiles::Cache,
 }
 /// Local date and offset from the same resolver used by all dashboard pages.
 fn local(at: Timestamp, zone: Zone) -> Result<OffsetDateTime, Error> {
@@ -468,7 +470,7 @@ pub(crate) async fn page(
 ) -> Result<Markup, Error> {
     let filters = filter::Filters::parse(query)?;
     tokio::task::spawn_blocking(move || {
-        let (daily, usages, now) = {
+        let (daily, usages, profiles, now) = {
             let mut cache = cache.blocking_lock();
             let now = Timestamp::now(&agent_runtime::clock::SystemClock)?;
             // Usages first: a usage row is written after its run, so every run with a usage is in the prompts read
@@ -479,12 +481,16 @@ pub(crate) async fn page(
             let daily = cache.refresh_with(now, zone, |from, to| {
                 Reader::open(&home.history_file())?.prompts_between(from, to)
             })?;
-            (daily, usages, now)
+            let profiles = cache.profiles.refresh_with(now, zone, |from, to| {
+                profiles::read(&Reader::open(&home.history_file())?, from, to)
+            })?;
+            (daily, usages, profiles, now)
         };
         let mut h = Html::new();
         h.trusted(&render(&daily, now, zone, &filters)?)
             .trusted(&render_usage(&daily, &usages, now, zone, &filters)?)
-            .trusted(&render_sections(&daily, now, zone, &filters)?);
+            .trusted(&render_sections(&daily, now, zone, &filters)?)
+            .trusted(&profiles::render(&profiles, now, zone, &filters)?);
         Ok(h.finish())
     })
     .await?
