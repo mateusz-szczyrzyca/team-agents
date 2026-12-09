@@ -482,3 +482,88 @@ fn forbidden_paths_are_never_returned_even_when_supplied_as_extras_or_env() {
         "writable git internals",
     );
 }
+
+#[test]
+fn allows_writable_refuses_git_common_dir_parent_and_internals_without_repo_checkout() {
+    let mut task = base_task();
+    task.repo_checkout = None;
+    task.git_common_dir = Some(abs("/srv/repos/bare.git"));
+    task.git_worktree_dir = Some(abs("/srv/repos/bare.git/worktrees/task-1"));
+
+    let mut agent = base_agent(CliKind::Claude, SandboxMode::Writes);
+    agent.extra_writable = vec![
+        spath("/srv/repos/bare.git"),
+        spath("/srv/repos"),
+        spath("/srv/repos/bare.git/config"),
+        spath("/srv/repos/bare.git/hooks"),
+        spath("/srv/repos/bare.git/hooks/pre-commit"),
+        spath("/srv/repos/bare.git/info"),
+        spath("/srv/repos/bare.git/info/exclude"),
+    ];
+
+    let rules = sandbox_rules(&task, &agent, &base_env()).expect("writes rules");
+    assert_all_present(
+        rules.writable(),
+        &[
+            "/srv/repos/bare.git/objects",
+            "/srv/repos/bare.git/refs",
+            "/srv/repos/bare.git/logs",
+            "/srv/repos/bare.git/worktrees/task-1",
+        ],
+        "allowed git subdirs",
+    );
+    assert_none_present(
+        rules.writable(),
+        &[
+            "/srv/repos/bare.git",
+            "/srv/repos",
+            "/srv/repos/bare.git/config",
+            "/srv/repos/bare.git/hooks",
+            "/srv/repos/bare.git/hooks/pre-commit",
+            "/srv/repos/bare.git/info",
+            "/srv/repos/bare.git/info/exclude",
+        ],
+        "forbidden git internals",
+    );
+}
+
+#[test]
+fn allows_teammate_refuses_worktrees_and_tasks_roots() {
+    let mut task = base_task();
+    task.teammate_places = vec![
+        TeammatePlaces {
+            task_dir: abs("/home/dev/agents-home/tasks"),
+            worktree: Some(abs("/home/dev/agents-home/worktrees")),
+        },
+        TeammatePlaces {
+            task_dir: abs("/home/dev/agents-home"),
+            worktree: None,
+        },
+        TeammatePlaces {
+            task_dir: abs("/home/dev/agents-home/tasks/task-mate"),
+            worktree: Some(abs("/home/dev/agents-home/worktrees/team-agents/task-mate")),
+        },
+    ];
+
+    let agent = base_agent(CliKind::Claude, SandboxMode::Full);
+    let rules = sandbox_rules(&task, &agent, &base_env()).expect("full rules");
+    let readable = rules.readable().expect("readable list");
+
+    assert_all_present(
+        readable,
+        &[
+            "/home/dev/agents-home/tasks/task-mate",
+            "/home/dev/agents-home/worktrees/team-agents/task-mate",
+        ],
+        "specific teammate places",
+    );
+    assert_none_present(
+        readable,
+        &[
+            "/home/dev/agents-home/tasks",
+            "/home/dev/agents-home/worktrees",
+            "/home/dev/agents-home",
+        ],
+        "teammate roots",
+    );
+}
