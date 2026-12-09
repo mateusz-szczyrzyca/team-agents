@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.254.0 · agent-runtime 0.199.0 · agent-web 0.144.0 — 09.12.2026 — PR #719
+
+### Configuration
+- [agent-core] new: `[sandbox] mode` (default `"off"`) — `"writes"` lets an agent's run write only in its task's places, `"full"` also read only there (Linux Landlock); read and checked at load, the daemon does not apply it yet.
+- [agent-core] [agent-runtime] [agent-web] new: `[sandbox] extra_writable` (default `[]`) — more paths, absolute or under `~`, a sandboxed run may write; a path that does not exist is refused at load.
+- [agent-core] [agent-runtime] [agent-web] new: `[sandbox] extra_readable` (default `[]`) — more paths a run in full mode may read; a path that does not exist is refused at load.
+- [agent-core] new: `[agents.NAME] sandbox` (also `[investigators.NAME]`, default: `[sandbox] mode`) — the sandbox mode of one agent.
+
 ## agent-runtime 0.198.0 — 09.12.2026 — PR #718
 
 ### Enhancements

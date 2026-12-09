@@ -114,6 +114,8 @@ pub(crate) fn settings_reason(error: &SettingsError) -> &'static str {
         SettingsError::Config { .. } => "agents.toml is not a valid configuration",
         SettingsError::Secrets { .. } => "secrets.toml cannot be used",
         SettingsError::AccountSecrets { .. } => "secrets.toml does not fit the accounts of the configuration",
+        SettingsError::SandboxPath { .. } => "a [sandbox] extra path in agents.toml does not exist",
+        SettingsError::SandboxHome { .. } => "HOME is not set for [sandbox] extra paths",
     }
 }
 

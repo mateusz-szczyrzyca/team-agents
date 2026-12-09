@@ -1,0 +1,91 @@
+use std::path::PathBuf;
+
+use agent_core::config::{Config, SandboxPathError, SandboxPathKey};
+
+use super::{SettingsError, check_sandbox_extra_paths};
+
+const BASE_CONFIG: &str = r#"
+[agents.claude-1]
+cli = "claude"
+
+[investigators.inv-opus]
+cli = "claude"
+model = "opus"
+
+[tiers]
+normal = ["claude-1"]
+
+[repos.team-agents]
+base_branch = "main"
+gate = ["make", "gate"]
+"#;
+
+#[tokio::test]
+async fn absolute_extra_paths_succeed_when_home_is_unset() {
+    let dir = tempfile::tempdir().unwrap();
+    let existing = dir.path().join("abs-dir");
+    std::fs::create_dir(&existing).unwrap();
+    let config_path = dir.path().join("agents.toml");
+    let config = Config::from_toml_str(&format!(
+        "{BASE_CONFIG}\n[sandbox]\nextra_writable = [{:?}]\n",
+        existing.to_str().unwrap()
+    ))
+    .unwrap();
+
+    check_sandbox_extra_paths(&config, &config_path, None)
+        .await
+        .expect("absolute path must not require HOME");
+}
+
+#[tokio::test]
+async fn tilde_extra_path_refuses_unset_and_non_absolute_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("agents.toml");
+    let config = Config::from_toml_str(&format!("{BASE_CONFIG}\n[sandbox]\nextra_writable = [\"~/cache\"]\n")).unwrap();
+
+    for bad_home in [None, Some(""), Some("relative/home")] {
+        let err = check_sandbox_extra_paths(&config, &config_path, bad_home)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, SettingsError::SandboxHome { path } if *path == config_path),
+            "expected SandboxHome for {bad_home:?}, got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn tilde_extra_path_expands_against_home_for_existing_and_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let existing = dir.path().join("present");
+    std::fs::create_dir(&existing).unwrap();
+    let config_path = dir.path().join("agents.toml");
+    let home_str = dir.path().to_str().unwrap();
+
+    let ok_config =
+        Config::from_toml_str(&format!("{BASE_CONFIG}\n[sandbox]\nextra_readable = [\"~/present\"]\n")).unwrap();
+    check_sandbox_extra_paths(&ok_config, &config_path, Some(home_str))
+        .await
+        .expect("existing tilde path should pass");
+
+    let missing_config =
+        Config::from_toml_str(&format!("{BASE_CONFIG}\n[sandbox]\nextra_readable = [\"~/absent\"]\n")).unwrap();
+    let err = check_sandbox_extra_paths(&missing_config, &config_path, Some(home_str))
+        .await
+        .unwrap_err();
+    let expected = PathBuf::from(home_str).join("absent");
+    assert!(
+        matches!(
+            &err,
+            SettingsError::SandboxPath {
+                path,
+                source: SandboxPathError::Missing {
+                    key: SandboxPathKey::ExtraReadable,
+                    path: missing_path,
+                    ..
+                }
+            } if *path == config_path && *missing_path == expected
+        ),
+        "unexpected error: {err:?}"
+    );
+}

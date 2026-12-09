@@ -17,6 +17,7 @@ language = "English"
 #                without it the CLI gets no window, 0 is refused
 #   output       optional most tokens the model writes in one answer, at most context: opencode is told it next to the window.
 #                With context alone opencode uses its fallback output limit instead of the model catalogue's, so set both.
+#   sandbox  optional: "off", "writes" or "full", wins over [sandbox] mode for this agent
 
 [agents.claude-1]
 cli = "claude"
@@ -452,3 +453,11 @@ protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile"
 # whatsnew = "WhatsNew.md"
 # fragment = "changes/next.md"
 # tags = ["agent", "agent-core", "agent-runtime", "agent-web", "agentbus"]
+
+# [sandbox]
+# "off", "writes" or "full": writes — the agent's CLI and everything it starts write only in its task's places; full — they also read only there; Linux Landlock
+# mode = "off"
+# more paths a sandboxed run may write, absolute or under ~; each must exist
+# extra_writable = []
+# more paths a run in full mode may read, absolute or under ~; each must exist
+# extra_readable = []
