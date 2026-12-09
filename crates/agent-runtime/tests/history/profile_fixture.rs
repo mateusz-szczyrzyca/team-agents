@@ -8,7 +8,7 @@ use agent_core::history::{
 };
 use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_core::kinds::{CliKind, Role, Tier};
-use agent_core::log::{LogEvent, LogRecord};
+use agent_core::log::{LogEvent, LogRecord, LogTaskScope, LogTeamScope};
 use agent_core::state::{RunEnd, Timestamp};
 use agent_core::status::RunOutcome;
 use agent_runtime::history::{HistoryDb, Store};
@@ -241,8 +241,8 @@ pub(crate) fn profile_history() -> (tempfile::TempDir, PathBuf, HistoryDb) {
             at: stamp(at),
             module: "agent::daemon::owner".to_owned(),
             event: LogEvent::TaskHandedOver,
-            team: Some(TEAM.parse().unwrap()),
-            task: Some(MEMBER.parse().unwrap()),
+            team: Some(LogTeamScope::new(TEAM.parse().unwrap(), [])),
+            task: Some(LogTaskScope::new(MEMBER.parse().unwrap(), None)),
             message: "Task handed over".to_owned(),
             fields,
             cut: Cut::default(),
