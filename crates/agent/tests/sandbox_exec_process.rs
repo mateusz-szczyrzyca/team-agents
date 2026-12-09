@@ -1,0 +1,634 @@
+//! End-to-end process tests for the hidden `agent sandbox-exec --rules <file> -- <program> <args>` subcommand.
+//!
+//! Runs the real `agent` binary in temporary directories without root. On kernels that lack a Landlock level or scope,
+//! each test asserts the documented refusal or reduced-protection status line based on `probe_kernel()`, never skipping
+//! silently.
+
+use std::fs;
+use std::io;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output};
+
+use agent_runtime::sandbox::{KernelSupport, SANDBOX_UNAVAILABLE_EXIT, probe_kernel};
+use serde_json::json;
+
+/// Kills and reaps a sibling helper process when dropped so no orphan survives a test failure.
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        // Best-effort cleanup of the helper sleep process on test teardown.
+        drop(self.0.kill());
+        drop(self.0.wait());
+    }
+}
+
+/// Writes `value` as JSON to `path`.
+fn write_rules(path: &Path, value: &serde_json::Value) -> io::Result<()> {
+    let text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
+    fs::write(path, text)
+}
+
+/// Runs `agent sandbox-exec --rules <rules> -- <program> <args...>` and returns its captured output.
+fn run_sandbox_exec(rules: &Path, program: &str, args: &[&str], extra_env: Option<(&str, &str)>) -> io::Result<Output> {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agent"));
+    cmd.arg("sandbox-exec")
+        .arg("--rules")
+        .arg(rules)
+        .arg("--")
+        .arg(program)
+        .args(args);
+    if let Some((key, val)) = extra_env {
+        cmd.env(key, val);
+    }
+    cmd.output()
+}
+
+/// Existing system paths required for `/bin/sh` and `/usr/bin/python3` to execute in `full` mode.
+fn system_readable_paths() -> Vec<String> {
+    ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev/null"]
+        .into_iter()
+        .filter(|p| Path::new(p).exists())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+/// Returns whether the host supports Landlock writes (ABI v3+), reads, signals, and `unix_paths`.
+fn host_flags() -> (bool, bool, bool, bool) {
+    match probe_kernel() {
+        KernelSupport::UnsupportedOs | KernelSupport::NoLandlock => (false, false, false, false),
+        KernelSupport::Landlock(caps) => (caps.fs_write, caps.fs_read, caps.scopes.signals, caps.scopes.unix_paths),
+    }
+}
+
+/// Formats a path as UTF-8 for JSON rules in tests.
+fn path_str(path: &Path) -> io::Result<String> {
+    path.to_str()
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "non-utf8 temp path"))
+}
+
+#[test]
+fn sandbox_exec_is_hidden_from_help() {
+    let output = Command::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("--help")
+        .output()
+        .expect("run agent --help");
+    assert!(output.status.success(), "help must succeed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("sandbox-exec"),
+        "sandbox-exec must be hidden from help:\n{stdout}"
+    );
+}
+
+#[test]
+fn refuses_invalid_rules_before_running_program() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let marker = dir.path().join("ran");
+    let rules = dir.path().join("sandbox-rules.json");
+    write_rules(
+        &rules,
+        &json!({
+            "version": 1,
+            "writable": ["relative/path"],
+            "readable": null,
+            "scopes": []
+        }),
+    )
+    .expect("write rules");
+
+    let output = run_sandbox_exec(
+        &rules,
+        "/bin/sh",
+        &["-c", &format!("touch '{}'", marker.display())],
+        None,
+    )
+    .expect("run sandbox-exec");
+
+    assert!(!output.status.success(), "invalid rules must be refused");
+    assert!(!marker.exists(), "wrapped program must never run on invalid rules");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("absolute"),
+        "stderr must name the validation problem, got: {stderr}"
+    );
+}
+
+#[test]
+fn writes_mode_allows_writable_and_refuses_outside_and_grandchild() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let writable = dir.path().join("writable");
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&writable).expect("mkdir writable");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+    let writable_file = dir.path().join("single.txt");
+    fs::write(&writable_file, "before").expect("write single.txt");
+    let outside_file = outside.join("existing.txt");
+    fs::write(&outside_file, "keep").expect("write existing.txt");
+    let missing_optional = dir.path().join("optional-missing-dir");
+
+    let rules = dir.path().join("sandbox-rules.json");
+    write_rules(
+        &rules,
+        &json!({
+            "version": 1,
+            "writable": [
+                path_str(&writable).expect("utf8"),
+                path_str(&writable_file).expect("utf8"),
+                path_str(&missing_optional).expect("utf8"),
+            ],
+            "readable": null,
+            "scopes": []
+        }),
+    )
+    .expect("write rules");
+
+    let script = r#"
+import errno, os, subprocess, sys
+w_dir, w_file, out_file = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(os.path.join(w_dir, "ok.txt"), "w") as f:
+    f.write("inside")
+with open(w_file, "w") as f:
+    f.write("updated")
+try:
+    with open(out_file, "w") as f:
+        f.write("bad")
+    sys.exit(10)
+except OSError as e:
+    if e.errno != errno.EACCES:
+        sys.exit(11)
+grandchild = subprocess.run(
+    ["/bin/sh", "-c", 'python3 -c \'import errno, sys\ntry:\n open(sys.argv[1], "w")\n sys.exit(20)\nexcept OSError as e:\n sys.exit(0 if e.errno == errno.EACCES else 21)\' "$1"', "_", out_file],
+    check=False,
+)
+sys.exit(grandchild.returncode)
+"#;
+
+    let output = run_sandbox_exec(
+        &rules,
+        "/usr/bin/python3",
+        &[
+            "-c",
+            script,
+            &path_str(&writable).expect("utf8"),
+            &path_str(&writable_file).expect("utf8"),
+            &path_str(&outside_file).expect("utf8"),
+        ],
+        None,
+    )
+    .expect("run sandbox-exec");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let (fs_write, _, _, _) = host_flags();
+    if fs_write {
+        assert!(output.status.success(), "expected success, stderr: {stderr}");
+        assert!(
+            stderr.lines().any(|l| l == "sandbox: writes (files)"),
+            "stderr: {stderr}"
+        );
+        assert_eq!(fs::read_to_string(writable.join("ok.txt")).expect("read ok"), "inside");
+        assert_eq!(fs::read_to_string(&writable_file).expect("read single"), "updated");
+        assert_eq!(fs::read_to_string(&outside_file).expect("read outside"), "keep");
+    } else {
+        assert_eq!(output.status.code(), Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)));
+        assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
+        assert!(!writable.join("ok.txt").exists(), "program must not run");
+    }
+}
+
+#[test]
+fn full_mode_allows_readable_and_refuses_outside_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let writable = dir.path().join("writable");
+    let readable = dir.path().join("readable");
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&writable).expect("mkdir writable");
+    fs::create_dir_all(&readable).expect("mkdir readable");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+    let ok_file = readable.join("ok.txt");
+    let secret_file = outside.join("secret.txt");
+    fs::write(&ok_file, "allowed").expect("write ok.txt");
+    fs::write(&secret_file, "secret").expect("write secret.txt");
+
+    let mut read_list = system_readable_paths();
+    read_list.push(path_str(&readable).expect("utf8"));
+    let rules = dir.path().join("sandbox-rules.json");
+    write_rules(
+        &rules,
+        &json!({
+            "version": 1,
+            "writable": [path_str(&writable).expect("utf8")],
+            "readable": read_list,
+            "scopes": []
+        }),
+    )
+    .expect("write rules");
+
+    let write_file = writable.join("note.txt");
+    let exec_file = writable.join("run.sh");
+
+    let script = r##"
+import errno, os, subprocess, sys
+with open(sys.argv[1], "r") as f:
+    assert f.read() == "allowed"
+with open(sys.argv[3], "w") as f:
+    f.write("written")
+with open(sys.argv[3], "r") as f:
+    assert f.read() == "written"
+with open(sys.argv[4], "w") as f:
+    f.write("#!/bin/sh\necho executed-from-writable\n")
+os.chmod(sys.argv[4], 0o755)
+out = subprocess.check_output([sys.argv[4]], text=True)
+assert out.strip() == "executed-from-writable"
+try:
+    with open(sys.argv[2], "r") as f:
+        f.read()
+    sys.exit(10)
+except OSError as e:
+    sys.exit(0 if e.errno == errno.EACCES else 11)
+"##;
+
+    let output = run_sandbox_exec(
+        &rules,
+        "/usr/bin/python3",
+        &[
+            "-c",
+            script,
+            &path_str(&ok_file).expect("utf8"),
+            &path_str(&secret_file).expect("utf8"),
+            &path_str(&write_file).expect("utf8"),
+            &path_str(&exec_file).expect("utf8"),
+        ],
+        None,
+    )
+    .expect("run sandbox-exec");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let (fs_write, fs_read, _, _) = host_flags();
+    if fs_write && fs_read {
+        assert!(output.status.success(), "expected success, stderr: {stderr}");
+        assert!(stderr.lines().any(|l| l == "sandbox: full (files)"), "stderr: {stderr}");
+        assert_eq!(fs::read_to_string(&write_file).expect("read written"), "written");
+    } else {
+        assert_eq!(output.status.code(), Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)));
+        assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
+    }
+}
+
+#[test]
+fn signal_scope_blocks_signaling_process_outside_sandbox() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let writable = dir.path().join("writable");
+    fs::create_dir_all(&writable).expect("mkdir writable");
+    let rules = dir.path().join("sandbox-rules.json");
+    write_rules(
+        &rules,
+        &json!({
+            "version": 1,
+            "writable": [path_str(&writable).expect("utf8")],
+            "readable": null,
+            "scopes": ["signals"]
+        }),
+    )
+    .expect("write rules");
+
+    let mut sibling = ChildGuard(Command::new("/bin/sleep").arg("60").spawn().expect("spawn sleep"));
+    let sibling_pid = sibling.0.id().to_string();
+
+    let (fs_write, _, has_signals, _) = host_flags();
+    let script = if has_signals {
+        r"
+import errno, os, signal, sys
+try:
+    os.kill(int(sys.argv[1]), signal.SIGTERM)
+    sys.exit(10)
+except OSError as e:
+    sys.exit(0 if e.errno == errno.EPERM else 11)
+"
+    } else {
+        "import sys; sys.exit(0)"
+    };
+
+    let output =
+        run_sandbox_exec(&rules, "/usr/bin/python3", &["-c", script, &sibling_pid], None).expect("run sandbox-exec");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    if fs_write && has_signals {
+        assert!(
+            output.status.success(),
+            "signal must be refused with EPERM, stderr: {stderr}"
+        );
+        assert!(
+            stderr.lines().any(|l| l == "sandbox: writes (files, signals)"),
+            "stderr: {stderr}"
+        );
+        assert!(
+            sibling.0.try_wait().expect("try_wait").is_none(),
+            "sibling process outside sandbox must still be alive"
+        );
+    } else if fs_write {
+        assert!(output.status.success(), "stderr: {stderr}");
+        assert!(
+            stderr.lines().any(|l| l == "sandbox: writes (files)"),
+            "stderr: {stderr}"
+        );
+    } else {
+        assert_eq!(output.status.code(), Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)));
+        assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
+    }
+}
+
+#[test]
+fn dbus_session_bus_address_is_removed_from_child_environment() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let writable = dir.path().join("writable");
+    fs::create_dir_all(&writable).expect("mkdir writable");
+    let rules = dir.path().join("sandbox-rules.json");
+    write_rules(
+        &rules,
+        &json!({
+            "version": 1,
+            "writable": [path_str(&writable).expect("utf8")],
+            "readable": null,
+            "scopes": []
+        }),
+    )
+    .expect("write rules");
+
+    let output = run_sandbox_exec(
+        &rules,
+        "/bin/sh",
+        &["-c", "printf '%s' \"${DBUS_SESSION_BUS_ADDRESS-UNSET}\""],
+        Some(("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/fake-dbus")),
+    )
+    .expect("run sandbox-exec");
+
+    let (fs_write, _, _, _) = host_flags();
+    if fs_write {
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "UNSET");
+    } else {
+        assert_eq!(output.status.code(), Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)));
+    }
+}
+
+#[test]
+fn unix_paths_scope_restricts_pathname_sockets_when_supported() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let writable = dir.path().join("writable");
+    let readable = dir.path().join("readable");
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&writable).expect("mkdir writable");
+    fs::create_dir_all(&readable).expect("mkdir readable");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+
+    let inside_sock: PathBuf = readable.join("in.sock");
+    let outside_sock: PathBuf = outside.join("out.sock");
+    let _in_listener = UnixListener::bind(&inside_sock).expect("bind inside sock");
+    let _out_listener = UnixListener::bind(&outside_sock).expect("bind outside sock");
+
+    let mut read_list = system_readable_paths();
+    read_list.push(path_str(&inside_sock).expect("utf8"));
+    let rules = dir.path().join("sandbox-rules.json");
+    write_rules(
+        &rules,
+        &json!({
+            "version": 1,
+            "writable": [path_str(&writable).expect("utf8")],
+            "readable": read_list,
+            "scopes": ["unix_paths"]
+        }),
+    )
+    .expect("write rules");
+
+    let (fs_write, fs_read, _, has_unix_paths) = host_flags();
+    let script = if has_unix_paths {
+        r"
+import errno, socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[1])
+s.close()
+s2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+try:
+    s2.connect(sys.argv[2])
+    sys.exit(10)
+except OSError as e:
+    sys.exit(0 if e.errno == errno.EACCES else 11)
+finally:
+    s2.close()
+"
+    } else {
+        r"
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[1])
+s.close()
+"
+    };
+
+    let output = run_sandbox_exec(
+        &rules,
+        "/usr/bin/python3",
+        &[
+            "-c",
+            script,
+            &path_str(&inside_sock).expect("utf8"),
+            &path_str(&outside_sock).expect("utf8"),
+        ],
+        None,
+    )
+    .expect("run sandbox-exec");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    if fs_write && fs_read && has_unix_paths {
+        assert!(
+            output.status.success(),
+            "expected unix_paths enforcement, stderr: {stderr}"
+        );
+        assert!(
+            stderr.lines().any(|l| l == "sandbox: full (files, unix_paths)"),
+            "stderr: {stderr}"
+        );
+    } else if fs_write && fs_read {
+        assert!(
+            output.status.success(),
+            "expected reduced protection to work, stderr: {stderr}"
+        );
+        assert!(stderr.lines().any(|l| l == "sandbox: full (files)"), "stderr: {stderr}");
+    } else {
+        assert_eq!(output.status.code(), Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)));
+        assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
+    }
+}
+
+#[test]
+fn unix_paths_scope_refuses_socket_beneath_readable_directory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let writable = dir.path().join("writable");
+    let readable_dir = dir.path().join("readable_dir");
+    fs::create_dir_all(&writable).expect("mkdir writable");
+    fs::create_dir_all(&readable_dir).expect("mkdir readable_dir");
+
+    // Socket lives beneath a readable directory (like /run/user/<uid>/bus under /run) and is NOT listed as a file.
+    let dir_sock: PathBuf = readable_dir.join("bus.sock");
+    let _listener = UnixListener::bind(&dir_sock).expect("bind dir sock");
+
+    let mut read_list = system_readable_paths();
+    read_list.push(path_str(&readable_dir).expect("utf8"));
+    let rules = dir.path().join("sandbox-rules.json");
+    write_rules(
+        &rules,
+        &json!({
+            "version": 1,
+            "writable": [path_str(&writable).expect("utf8")],
+            "readable": read_list,
+            "scopes": ["unix_paths"]
+        }),
+    )
+    .expect("write rules");
+
+    let (fs_write, fs_read, _, has_unix_paths) = host_flags();
+    let script = if has_unix_paths {
+        r"
+import errno, socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+try:
+    s.connect(sys.argv[1])
+    sys.exit(10)
+except OSError as e:
+    sys.exit(0 if e.errno == errno.EACCES else 11)
+finally:
+    s.close()
+"
+    } else {
+        r"
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[1])
+s.close()
+"
+    };
+
+    let output = run_sandbox_exec(
+        &rules,
+        "/usr/bin/python3",
+        &["-c", script, &path_str(&dir_sock).expect("utf8")],
+        None,
+    )
+    .expect("run sandbox-exec");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    if fs_write && fs_read && has_unix_paths {
+        assert!(
+            output.status.success(),
+            "expected socket beneath readable directory to be refused with EACCES, stderr: {stderr}"
+        );
+        assert!(
+            stderr.lines().any(|l| l == "sandbox: full (files, unix_paths)"),
+            "stderr: {stderr}"
+        );
+    } else if fs_write && fs_read {
+        assert!(
+            output.status.success(),
+            "expected reduced protection without unix_paths to run, stderr: {stderr}"
+        );
+        assert!(stderr.lines().any(|l| l == "sandbox: full (files)"), "stderr: {stderr}");
+    } else {
+        assert_eq!(output.status.code(), Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)));
+        assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
+    }
+}
+
+#[test]
+fn abstract_sockets_scope_blocks_connecting_outside_sandbox() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let writable = dir.path().join("writable");
+    fs::create_dir_all(&writable).expect("mkdir writable");
+
+    let sock_name = format!(
+        "team-agents-sandbox-abstract-{}-{}",
+        std::process::id(),
+        dir.path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("tempdir basename")
+    );
+    #[cfg(target_os = "linux")]
+    let _listener = {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::SocketAddr;
+        let addr = SocketAddr::from_abstract_name(&sock_name).expect("abstract addr");
+        UnixListener::bind_addr(&addr).expect("bind abstract socket")
+    };
+
+    let rules = dir.path().join("sandbox-rules.json");
+    write_rules(
+        &rules,
+        &json!({
+            "version": 1,
+            "writable": [path_str(&writable).expect("utf8")],
+            "readable": null,
+            "scopes": ["abstract_sockets"]
+        }),
+    )
+    .expect("write rules");
+
+    let (fs_write, has_abstract_sockets) = match probe_kernel() {
+        KernelSupport::Landlock(caps) => (caps.fs_write, caps.scopes.abstract_sockets),
+        KernelSupport::UnsupportedOs | KernelSupport::NoLandlock => (false, false),
+    };
+
+    let script = if has_abstract_sockets {
+        r#"
+import errno, socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+try:
+    s.connect("\0" + sys.argv[1])
+    sys.exit(10)
+except OSError as e:
+    sys.exit(0 if e.errno == errno.EPERM else 11)
+finally:
+    s.close()
+"#
+    } else {
+        r#"
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect("\0" + sys.argv[1])
+s.close()
+"#
+    };
+
+    let output =
+        run_sandbox_exec(&rules, "/usr/bin/python3", &["-c", script, &sock_name], None).expect("run sandbox-exec");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    if fs_write && has_abstract_sockets {
+        assert!(
+            output.status.success(),
+            "expected abstract_sockets scope to refuse connect with EPERM, stderr: {stderr}"
+        );
+        assert!(
+            stderr.lines().any(|l| l == "sandbox: writes (files, abstract_sockets)"),
+            "stderr: {stderr}"
+        );
+    } else if fs_write {
+        assert!(
+            output.status.success(),
+            "expected reduced protection without abstract_sockets to run, stderr: {stderr}"
+        );
+        assert!(
+            stderr.lines().any(|l| l == "sandbox: writes (files)"),
+            "stderr: {stderr}"
+        );
+    } else {
+        assert_eq!(output.status.code(), Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)));
+        assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
+    }
+}
