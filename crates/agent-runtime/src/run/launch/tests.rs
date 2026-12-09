@@ -731,4 +731,72 @@ claude = \"/usr/bin/true\"
         let rules: serde_json::Value = serde_json::from_str(&rules_text).expect("rules json");
         assert!(rules["readable"].is_array(), "expected full mode readable list");
     }
+
+    #[tokio::test]
+    async fn prepare_sets_agents_prompts_dir_to_home_prompts_by_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&home_root).expect("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("fake home");
+
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        let launch = prepare(&parts, &job, None, Some(&ctx), Some(KernelSupport::NoLandlock))
+            .await
+            .expect("prepare");
+        let key = agent_core::config::EnvName::from_str(crate::store::PROMPTS_DIR_VARIABLE).expect("env name");
+
+        assert_eq!(
+            launch.process.env.get(&key).map(String::as_str),
+            Some(parts.store.home().prompts_dir().to_str().expect("utf8"))
+        );
+    }
+
+    #[tokio::test]
+    async fn set_prompts_dir_overrides_agents_prompts_dir_in_launch_environment() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&home_root).expect("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("fake home");
+
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        let mut launch = prepare(&parts, &job, None, Some(&ctx), Some(KernelSupport::NoLandlock))
+            .await
+            .expect("prepare");
+        let custom = Path::new("/opt/team-agents/prompts");
+        super::super::set_prompts_dir(&mut launch, custom).expect("set prompts dir");
+        let key = agent_core::config::EnvName::from_str(crate::store::PROMPTS_DIR_VARIABLE).expect("env name");
+
+        assert_eq!(
+            launch.process.env.get(&key).map(String::as_str),
+            Some("/opt/team-agents/prompts")
+        );
+    }
+
+    #[tokio::test]
+    async fn set_prompts_dir_refuses_non_utf8_path() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&home_root).expect("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("fake home");
+
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        let mut launch = prepare(&parts, &job, None, Some(&ctx), Some(KernelSupport::NoLandlock))
+            .await
+            .expect("prepare");
+        let bad = Path::new(std::ffi::OsStr::from_bytes(b"/opt/\xff\xfe"));
+
+        let err = super::super::set_prompts_dir(&mut launch, bad).expect_err("non-utf8 path must fail");
+        assert!(matches!(err, RunError::PathNotUtf8 { path } if path == bad));
+    }
 }

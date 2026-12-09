@@ -512,6 +512,8 @@ pub struct RunEngine {
     shown_readings: Arc<Mutex<Vec<RunReadings>>>,
     /// Optional injected Landlock kernel support probe result; `None` probes the running host.
     kernel_support: Option<crate::sandbox::KernelSupport>,
+    /// Directory of the prompt files passed to every run in `AGENTS_PROMPTS_DIR`; `None` uses the home's default.
+    prompts_dir: Option<PathBuf>,
 }
 
 impl RunEngine {
@@ -525,6 +527,7 @@ impl RunEngine {
             due_reminders: Arc::new(Mutex::new(Vec::new())),
             shown_readings: Arc::new(Mutex::new(Vec::new())),
             kernel_support: None,
+            prompts_dir: None,
         }
     }
 
@@ -532,6 +535,13 @@ impl RunEngine {
     #[must_use]
     pub fn with_kernel_support(mut self, support: crate::sandbox::KernelSupport) -> Self {
         self.kernel_support = Some(support);
+        self
+    }
+
+    /// The same engine, passing `prompts_dir` as `AGENTS_PROMPTS_DIR` to every run it starts.
+    #[must_use]
+    pub fn with_prompts_dir(mut self, prompts_dir: PathBuf) -> Self {
+        self.prompts_dir = Some(prompts_dir);
         self
     }
 
