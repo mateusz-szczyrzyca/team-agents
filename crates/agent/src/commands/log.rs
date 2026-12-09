@@ -97,6 +97,12 @@ pub(crate) enum LogError {
     /// The clock of this machine shows a year that a time cannot have.
     #[error("the clock of this machine is outside the years 0000 to 9999")]
     Clock(#[from] InvalidTimestamp),
+    /// The selected model-profile days exceed the supported calendar.
+    #[error("model profile day range is outside the supported calendar")]
+    ModelsRange,
+    /// The current local date could not be decoded.
+    #[error("cannot read the local date for model profiles")]
+    ModelsLocalTime(#[source] time::error::Parse),
 }
 
 impl LogError {
@@ -111,6 +117,8 @@ impl LogError {
             | Self::FollowRuntime(_)
             | Self::RemindersAlone
             | Self::Clock(_)
+            | Self::ModelsRange
+            | Self::ModelsLocalTime(_)
             | Self::Time { .. } => 1,
         }
     }
