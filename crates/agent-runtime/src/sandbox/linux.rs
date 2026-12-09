@@ -43,8 +43,37 @@ pub(super) enum InodeKind {
 ///
 /// `AccessFs::ResolveUnix` is granted only to `writable` entries and to non-directory `readable` entries (an
 /// explicitly listed socket file such as `agent.sock`), never to a `readable` directory (such as `/run`).
-pub(super) fn entry_access(_plan: &SandboxPlan, _kind: EntryKind, _target: InodeKind) -> BitFlags<AccessFs> {
-    BitFlags::empty()
+pub(super) fn entry_access(plan: &SandboxPlan, kind: EntryKind, target: InodeKind) -> BitFlags<AccessFs> {
+    let mut write_rights = AccessFs::from_write(ABI::V3);
+    if plan.ioctl_dev() {
+        write_rights |= AccessFs::IoctlDev;
+    }
+    let read_rights = AccessFs::from_read(ABI::V3);
+    let unix_paths = plan.has_scope(SandboxScope::UnixPaths);
+
+    let mut access = match (plan.mode(), kind) {
+        (SandboxMode::Writes, EntryKind::Writable) => write_rights,
+        (SandboxMode::Writes, EntryKind::Readable) => BitFlags::empty(),
+        (SandboxMode::Full, EntryKind::Writable) => {
+            let mut rights = write_rights | read_rights;
+            if unix_paths {
+                rights |= AccessFs::ResolveUnix;
+            }
+            rights
+        }
+        (SandboxMode::Full, EntryKind::Readable) => {
+            let mut rights = read_rights;
+            if unix_paths && target == InodeKind::File {
+                rights |= AccessFs::ResolveUnix;
+            }
+            rights
+        }
+    };
+
+    if target == InodeKind::File {
+        access &= AccessFs::from_file(ABI::V10);
+    }
+    access
 }
 
 /// Probes whether the running kernel supports every filesystem access right in `access`.
@@ -87,7 +116,8 @@ pub(crate) fn probe_kernel() -> KernelSupport {
 fn add_path_rule(
     created: RulesetCreated,
     path: &Path,
-    dir_access: BitFlags<AccessFs>,
+    plan: &SandboxPlan,
+    kind: EntryKind,
 ) -> Result<RulesetCreated, SandboxApplyError> {
     let fd = match PathFd::new(path) {
         Ok(fd) => fd,
@@ -113,12 +143,12 @@ fn add_path_rule(
         path: path.to_owned(),
         source: io::Error::from(errno),
     })?;
-    let is_dir = FileType::from_raw_mode(stat.st_mode) == FileType::Directory;
-    let access = if is_dir {
-        dir_access
+    let target = if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+        InodeKind::Directory
     } else {
-        dir_access & AccessFs::from_file(ABI::V10)
+        InodeKind::File
     };
+    let access = entry_access(plan, kind, target);
     if access.is_empty() {
         return Ok(created);
     }
@@ -171,24 +201,13 @@ pub(crate) fn apply(rules: &SandboxRules, plan: &SandboxPlan) -> Result<(), Sand
         source: LandlockError(source),
     })?;
 
-    let mut allow_writable = write_rights;
-    if plan.mode() == SandboxMode::Full {
-        allow_writable |= read_rights;
-    }
-    if plan.has_scope(SandboxScope::UnixPaths) {
-        allow_writable |= AccessFs::ResolveUnix;
-    }
     for path in rules.writable() {
-        created = add_path_rule(created, path.as_path(), allow_writable)?;
+        created = add_path_rule(created, path.as_path(), plan, EntryKind::Writable)?;
     }
 
     if let Some(readable) = rules.readable() {
-        let mut allow_readable = read_rights;
-        if plan.has_scope(SandboxScope::UnixPaths) {
-            allow_readable |= AccessFs::ResolveUnix;
-        }
         for path in readable {
-            created = add_path_rule(created, path.as_path(), allow_readable)?;
+            created = add_path_rule(created, path.as_path(), plan, EntryKind::Readable)?;
         }
     }
 
