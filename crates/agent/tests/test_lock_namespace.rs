@@ -471,7 +471,7 @@ mod test_lock_namespace {
             .output()
             .expect("run make");
 
-        assert!(out.status.success(), "make failed: {:?}", out);
+        assert!(out.status.success(), "make failed: {out:?}");
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
             "[]\n",
