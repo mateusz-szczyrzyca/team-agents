@@ -233,6 +233,9 @@ fn render_task(html: &mut Html, member: &MemberSummary, rows: &[RunningRow]) {
     link(html, &format!("/model/{agent}"), &agent);
     html.raw("</td><td>");
     state_word(html, member.status.as_str());
+    if let Some(idle) = member.idle {
+        html.raw(" <span class=\"why\">(").text(idle.text()).raw(")</span>");
+    }
     html.raw("</td>");
     // Only a running task has a current call; without a row (no history) the cell stays empty.
     let run = rows

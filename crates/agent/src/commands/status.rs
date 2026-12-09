@@ -382,12 +382,12 @@ struct Shown {
     history: Option<HistoryHealth>,
 }
 
-/// Whether a status request negotiates the daemon's crate versions for the opening list header.
+/// Whether a status request negotiates the full status protocol (daemon versions and idle causes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VersionsQuery {
-    /// Negotiates protocol seven so the daemon attaches `daemon_versions` to the status reply.
+    /// Negotiates the full status protocol so the daemon attaches `daemon_versions` and `idle`.
     Include,
-    /// Uses ordinary executor-aware status negotiation without requesting `daemon_versions`.
+    /// Uses ordinary executor-aware status negotiation without requesting `daemon_versions` or `idle`.
     Omit,
 }
 
@@ -441,16 +441,11 @@ pub(crate) async fn status_shown(
         return show_round(connection, round, Some(activity), out).await;
     }
     let is_list = target.is_none();
-    let query = if is_list {
-        VersionsQuery::Include
-    } else {
-        VersionsQuery::Omit
-    };
     let task = match &target {
         Some(Target::Task(task)) => Some(task.clone()),
         _ => None,
     };
-    let shown = listing_text(connection, target, activity, detail, query).await?;
+    let shown = listing_text(connection, target, activity, detail, VersionsQuery::Include).await?;
     let prefix = if is_list {
         versions::block(&of_this_build(), shown.daemon.as_ref())
     } else {
@@ -963,11 +958,13 @@ async fn teams(
 ) -> Result<Listing, StatusError> {
     let command = Command::Status(StatusRequest { target });
     let reply = match query {
-        VersionsQuery::Include => connection.request_versions(Client::Cli, command).await?,
+        VersionsQuery::Include => connection.request_status(Client::Cli, command).await?,
         VersionsQuery::Omit => connection.request(Client::Cli, command).await?,
     };
     // Read before any other request: the next answer replaces the versions of this one.
-    let daemon = connection.daemon_versions().cloned();
+    let daemon = (query == VersionsQuery::Include)
+        .then(|| connection.daemon_versions().cloned())
+        .flatten();
     match reply {
         Reply::Teams { teams } => Ok(Listing {
             teams,

@@ -314,7 +314,17 @@ impl Owner {
                 }),
             ),
         };
-        self.move_to(task, &located.team, status, &mut events)?;
+        if status == TaskStatus::Stopped {
+            self.move_idle(
+                task,
+                &located.team,
+                status,
+                agent_core::state::IdleCause::Stopped(StopCause::RoundOverdue),
+                &mut events,
+            )?;
+        } else {
+            self.move_to(task, &located.team, status, &mut events)?;
+        }
         self.commit(task, located, now, events, notice).await?;
         // The lead is told of the work that is its own now, and of a task that failed.
         if !matches!(takeover, Takeover::Agent | Takeover::Wait) {

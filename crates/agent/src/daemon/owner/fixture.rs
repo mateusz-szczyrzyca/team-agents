@@ -572,5 +572,40 @@ impl Events {
     }
 }
 
+/// Captures `tracing` event fields during a daemon unit test.
+#[derive(Clone, Default)]
+pub(super) struct LogEvents(Arc<std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LogEvents {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        #[derive(Default)]
+        struct Fields(std::collections::BTreeMap<String, String>);
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.insert(field.name().to_owned(), format!("{value:?}"));
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                self.0.insert(field.name().to_owned(), value.to_owned());
+            }
+        }
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        self.0.lock().unwrap().push(fields.0);
+    }
+}
+
+impl LogEvents {
+    /// Returns captured events whose `event` field matches `name`.
+    pub(super) fn named(&self, name: &str) -> Vec<std::collections::BTreeMap<String, String>> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|row| row.get("event").map(String::as_str) == Some(name))
+            .cloned()
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests;

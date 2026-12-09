@@ -412,8 +412,9 @@ and `AGENTS_HOME`, then enable it with `systemctl --user enable --now agent-web`
 
 The main page shows the gauges and, under `Teams now`, one block per open team with three bordered tables: the team
 (repository, autopilot ON/OFF, counts of pending, in progress, in review, approved and done items, and the task), its
-open rounds (item, state, pull request, and start), and its tasks (role, agent, and status; for a running task, its
-current command cut to 50 characters). Running tasks come first, then the others by when their last run ended, newest first. Each role has its own colour (coordinator purple, member teal, worker grey, reviewer pink, investigator indigo); a waiting task is orange and a task with questions yellow. The team page's People table uses the same order and colours. It refreshes itself.
+open rounds (item, state, pull request, and start), and its tasks (role, agent, and status; a stopped or waiting task
+shows why after its state, in the same words as `agent status`; for a running task, its current command cut to 50
+characters). Running tasks come first, then the others by when their last run ended, newest first. Each role has its own colour (coordinator purple, member teal, worker grey, reviewer pink, investigator indigo); a waiting task is orange and a task with questions yellow. The team page's People table uses the same order and colours. It refreshes itself.
 
 The sections that the main page no longer holds are on the page `Activity` (`/activity`), in this order: running now,
 current teams, pauses, shifts and model actions. The menu lists `Activity` right after `Dashboard`.
@@ -1574,8 +1575,14 @@ existing chat message kind, so this change introduces no additional bus downgrad
 Every list of `agent status` starts with the versions of the four crates (`agent 0.58.0 · agent-core 0.58.0 · agent-runtime 0.58.0 · agent-web 0.58.0`). The daemon tells its versions with the answer to a status request; when they differ from the command's, a second line says the daemon's versions and that they differ, and a daemon that tells none is shown as `daemon: version unknown`. `agent status --json` stays the bare array of teams, byte for byte as before, with and without `--task`: it carries no versions, since adding them needs a wrapper object that would break scripts that read the array.
 
 The short view of a team, as `agent status` and `agent status --running` print it: the team, its rounds, its tasks
-and the count. A task that runs says when it was last active; a reviewer says what it does or did (`working`, when its review
-finished, or when and why it stopped) instead of the status of its task:
+and the count. A task that runs says when it was last active; a stopped or waiting task adds why in parentheses when
+known — for example `stopped (by the harness: outside an open round)`, `stopped (by the human)`, or
+`waiting (its run slept: for messages or a worker)` — and leaves the bare status word when no cause is recorded; a
+reviewer says what it does or did (`working`, when its review finished, or when and why it stopped, using the recorded
+idle cause when present) instead of the status of its task. The daemon records the optional `idle` field on each
+member in `state.json` (absent on other statuses and in older state files, which load cleanly without it), logs
+`cause` on `task_status_changed` when set, and serves `idle` over socket protocol 13 while stripping it for clients on
+protocols 12 and earlier (and falling back cleanly against older daemons):
 
 ```
 team-20261111-153000-t5m8  team-agents  autopilot  1 pending, 1 in progress, 0 in review, 0 approved, 0 done

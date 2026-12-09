@@ -522,8 +522,12 @@ impl Owner {
         if settled_done {
             self.settle_plan_answer_done(task, &open.located, &mut events)?;
         } else {
-            let next = self.after_answer(task, &open.located, open.number, file)?;
-            self.move_to(task, &open.located.team, next, &mut events)?;
+            let (next, cause) = self.after_answer_with_cause(task, &open.located, open.number, file)?;
+            if let Some(cause) = cause {
+                self.move_idle(task, &open.located.team, next, cause, &mut events)?;
+            } else {
+                self.move_to(task, &open.located.team, next, &mut events)?;
+            }
         }
         self.unwatch_task(task);
         self.commit(task, &open.located, now, events, None).await?;
@@ -590,7 +594,9 @@ impl Owner {
         // `Questions` transitions only through `Queued -> Running -> <status>` without starting a CLI.
         self.move_to(task, &located.team, TaskStatus::Queued, events)?;
         self.move_to(task, &located.team, TaskStatus::Running, events)?;
-        self.move_to(task, &located.team, status, events)?;
+        let cause = (status == TaskStatus::Waiting && located.role == agent_core::kinds::Role::Solo)
+            .then_some(agent_core::state::IdleCause::ItemInFlight);
+        self.move_maybe_idle(task, &located.team, status, cause, events)?;
         log_decision("plan_answer_settles_done", &task.as_str(), &format!("{status:?}"));
         Ok(())
     }

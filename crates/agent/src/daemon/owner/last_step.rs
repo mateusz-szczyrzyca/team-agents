@@ -191,6 +191,7 @@ impl Owner {
     ///
     /// # Errors
     /// [`OwnerError`] when the task is gone.
+    #[cfg(test)]
     pub(super) fn after_answer(
         &mut self,
         task: &TaskId,
@@ -198,6 +199,21 @@ impl Owner {
         number: NonZeroU32,
         file: &QuestionsFile,
     ) -> Result<TaskStatus, OwnerError> {
+        self.after_answer_with_cause(task, located, number, file)
+            .map(|(status, _)| status)
+    }
+
+    /// What follows the human's answer to a question, together with the idle cause when it stops the task.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the task is gone.
+    pub(super) fn after_answer_with_cause(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        number: NonZeroU32,
+        file: &QuestionsFile,
+    ) -> Result<(TaskStatus, Option<agent_core::state::IdleCause>), OwnerError> {
         let found = self
             .parts
             .state
@@ -260,29 +276,37 @@ impl Owner {
                     self.watch
                         .retry_at
                         .retain(|(t, b), _| !(t == &located.team && matching_branches.contains(b)));
-                    Ok(TaskStatus::Queued)
+                    Ok((TaskStatus::Queued, None))
                 }
-                agent_core::decide::publish::PublishAnswer::Stop => Ok(TaskStatus::Stopped),
+                agent_core::decide::publish::PublishAnswer::Stop => Ok((
+                    TaskStatus::Stopped,
+                    Some(agent_core::state::IdleCause::Stopped(
+                        agent_core::state::StopCause::Human,
+                    )),
+                )),
             };
         }
         if found.member.asked_after_last_step() != Some(number) {
-            return Ok(TaskStatus::Queued);
+            return Ok((TaskStatus::Queued, None));
         }
         let reason = found.member.renewals().map(agent_core::state::Renewals::reason);
         let at = self.after_last_run(task)?;
         let answer = last_step_answer(file.entries().first().and_then(Entry::verdict));
         log_decision("last_step_answer", &task.as_str(), &format!("{answer:?}"));
         match answer {
-            LastStepAnswer::OnceMore => Ok(TaskStatus::Queued),
+            LastStepAnswer::OnceMore => Ok((TaskStatus::Queued, None)),
             LastStepAnswer::Stop => {
                 // The work is owed to the lead in the state, which is saved with the answer, so that a restart before the
                 // lead is told tells it all the same.
-                if located.role == Role::Member
+                let cause = if located.role == Role::Member
                     && let Some(trouble) = reason
                 {
                     self.parts.state.owe_lead(task, trouble, at)?;
-                }
-                Ok(TaskStatus::Stopped)
+                    agent_core::state::IdleCause::WorkToLead
+                } else {
+                    agent_core::state::IdleCause::Stopped(agent_core::state::StopCause::Human)
+                };
+                Ok((TaskStatus::Stopped, Some(cause)))
             }
         }
     }

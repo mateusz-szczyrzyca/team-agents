@@ -287,6 +287,7 @@ tr[data-role="worker"] > td[data-label="Role"] { color: var(--role-worker); font
 tr[data-role="reviewer"] > td[data-label="Role"] { color: var(--role-reviewer); font-weight: 600; }
 .team-tasks tr[data-role="investigator"] > td:nth-child(2),
 tr[data-role="investigator"] > td[data-label="Role"] { color: var(--role-investigator); font-weight: 600; }
+.why { color: var(--level-debug); }
 
 /* The five gauges at the top of the start page: one row of 160px gauges, two per row on a narrow screen. */
 #gauges { display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: 1rem; }

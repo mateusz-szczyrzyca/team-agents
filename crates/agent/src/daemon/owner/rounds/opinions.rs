@@ -417,6 +417,25 @@ impl Owner {
         );
         self.keep_opinions(team_id, &ids, &ledger)?;
         let mut look = Look::default();
+        self.stop_opinion_task(task, team_id, failure, &mut look.events)?;
+        self.reasons.remove(task);
+        self.wakes.remove(task);
+        look.changed = true;
+        self.finish_look(team_id, look).await?;
+        if held {
+            self.hold_opinion(pulls, team_id, task).await?;
+        }
+        Ok(())
+    }
+
+    /// Stops a non-running second-opinion task after an attempt fails, recording `SilentOpinion` when it went silent.
+    fn stop_opinion_task(
+        &mut self,
+        task: &TaskId,
+        team_id: &TeamId,
+        failure: OpinionFailure,
+        events: &mut Vec<agent_core::protocol::EventKind>,
+    ) -> Result<(), OwnerError> {
         if self.parts.state.find_task(task).is_some_and(|found| {
             matches!(
                 found.member.status(),
@@ -425,14 +444,10 @@ impl Owner {
                     | agent_core::status::TaskStatus::Paused
             )
         }) {
-            self.move_to(task, team_id, agent_core::status::TaskStatus::Stopped, &mut look.events)?;
-        }
-        self.reasons.remove(task);
-        self.wakes.remove(task);
-        look.changed = true;
-        self.finish_look(team_id, look).await?;
-        if held {
-            self.hold_opinion(pulls, team_id, task).await?;
+            let cause = (failure == OpinionFailure::Silent).then_some(agent_core::state::IdleCause::Stopped(
+                agent_core::state::StopCause::SilentOpinion,
+            ));
+            self.move_maybe_idle(task, team_id, agent_core::status::TaskStatus::Stopped, cause, events)?;
         }
         Ok(())
     }
@@ -498,7 +513,19 @@ impl Owner {
             .find_task(task)
             .is_some_and(|found| found.member.status() == agent_core::status::TaskStatus::Queued)
         {
-            self.move_to(task, team_id, agent_core::status::TaskStatus::Stopped, &mut look.events)?;
+            let cause = ledger
+                .opinion_attempts(number)
+                .last()
+                .and_then(|attempt| attempt.failure)
+                .filter(|failure| *failure == OpinionFailure::Silent)
+                .map(|_| agent_core::state::IdleCause::Stopped(agent_core::state::StopCause::SilentOpinion));
+            self.move_maybe_idle(
+                task,
+                team_id,
+                agent_core::status::TaskStatus::Stopped,
+                cause,
+                &mut look.events,
+            )?;
         }
         if fresh {
             let lead = self.lead_of(team_id)?;
@@ -664,3 +691,6 @@ impl Owner {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests;

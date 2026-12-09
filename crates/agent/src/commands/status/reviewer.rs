@@ -4,7 +4,9 @@
 use agent_core::kinds::ActivityKind;
 use agent_core::local_time::Zone;
 use agent_core::protocol::MemberSummary;
-use agent_core::state::{Activity, ActivityEnd, ActivityOutcome, ActivityRequest, OpinionFailure, RunEnd, Timestamp};
+use agent_core::state::{
+    Activity, ActivityEnd, ActivityOutcome, ActivityRequest, IdleCause, OpinionFailure, RunEnd, Timestamp,
+};
 use agent_core::status::TaskStatus;
 
 use super::clock_of;
@@ -14,7 +16,13 @@ use super::clock_of;
 pub(crate) fn status(member: &MemberSummary, activities: &[Activity], zone: Zone) -> Option<String> {
     let (place, newest) = newest(member, activities)?;
     Some(match newest.outcome() {
-        ActivityOutcome::Working => idle(member.status).map_or_else(|| "working".to_owned(), str::to_owned),
+        ActivityOutcome::Working => idle(member.status).map_or_else(
+            || "working".to_owned(),
+            |word| match member.idle {
+                Some(cause) => format!("{word} ({})", cause.text()),
+                None => word.to_owned(),
+            },
+        ),
         ActivityOutcome::Finished {
             at,
             end: ActivityEnd::Reported,
@@ -23,7 +31,7 @@ pub(crate) fn status(member: &MemberSummary, activities: &[Activity], zone: Zone
             ordinal_text(ordinal(place, newest, activities)),
             clock_of(*at, zone)
         ),
-        ActivityOutcome::Finished { at, end } => stopped(*at, end, zone),
+        ActivityOutcome::Finished { at, end } => stopped_with_idle(*at, end, member.idle, zone),
     })
 }
 
@@ -31,6 +39,16 @@ pub(crate) fn status(member: &MemberSummary, activities: &[Activity], zone: Zone
 /// stopped task, whose review the activity record still has as going (#479); `None` while the task runs or waits to run.
 pub(super) fn idle(status: TaskStatus) -> Option<&'static str> {
     matches!(status, TaskStatus::Paused | TaskStatus::Failed | TaskStatus::Stopped).then(|| status.into())
+}
+
+/// What an activity that ended at `at` without its report says, using `idle` when the activity was stopped.
+fn stopped_with_idle(at: Timestamp, end: &ActivityEnd, idle: Option<IdleCause>, zone: Zone) -> String {
+    if matches!(end, ActivityEnd::Stopped)
+        && let Some(cause) = idle
+    {
+        return format!("stopped at {}, reason: {}", clock_of(at, zone), cause.text());
+    }
+    stopped(at, end, zone)
 }
 
 /// What an activity that ended at `at` without its report says: when, and why in the words the human reads.
