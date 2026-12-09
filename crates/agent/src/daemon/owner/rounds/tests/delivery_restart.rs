@@ -94,7 +94,7 @@ async fn stepped(rig: &Rig) -> Stepped {
             &rig.home,
             &settings.secrets,
         ),
-        free_space: agent_runtime::disk::SharedFreeSpace::system(),
+        free_space: agent_runtime::disk::SharedFreeSpace::new(rig.free_space.clone()),
         settings,
         texts,
     };
