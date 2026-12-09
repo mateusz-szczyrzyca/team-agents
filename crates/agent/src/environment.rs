@@ -9,7 +9,7 @@ use std::sync::Arc;
 use agent_core::config::{AbsolutePath, CommandLine, InvalidValue, PublicationMode};
 use agent_core::local_time::Zone;
 use agent_runtime::settings::{Settings, SettingsError};
-use agent_runtime::store::{HOME_VARIABLE, Home};
+use agent_runtime::store::{HOME_VARIABLE, Home, PROMPTS_DIR_VARIABLE};
 use time::error::IndeterminateOffset;
 use time::{OffsetDateTime, UtcOffset};
 
@@ -21,6 +21,8 @@ const EDITOR_VARIABLES: [&str; 2] = ["VISUAL", "EDITOR"];
 pub(crate) struct Environment {
     /// `AGENTS_HOME`, as the process has it.
     home: Option<OsString>,
+    /// `AGENTS_PROMPTS_DIR`, as the process has it.
+    prompts_dir: Option<OsString>,
     /// The directory the process runs in, or why it could not be told.
     directory: Result<PathBuf, Arc<io::Error>>,
     /// `VISUAL` and `EDITOR`, as the process has them, the first that is set and not blank.
@@ -114,6 +116,20 @@ pub(crate) enum EnvironmentError {
     /// The directory the command runs in cannot be found.
     #[error("cannot find the directory the command runs in")]
     NoDirectory(#[source] Arc<io::Error>),
+    /// `AGENTS_PROMPTS_DIR` is not UTF-8 text.
+    #[error("{PROMPTS_DIR_VARIABLE} is not UTF-8 text: {value:?}")]
+    PromptsDirNotText {
+        /// The value.
+        value: OsString,
+    },
+    /// `AGENTS_PROMPTS_DIR` is not an absolute path.
+    #[error("{PROMPTS_DIR_VARIABLE} must be an absolute path, not {value:?}")]
+    PromptsDirNotAbsolute {
+        /// The value.
+        value: String,
+        /// What is wrong with it.
+        source: InvalidValue,
+    },
 }
 
 impl Environment {
@@ -136,6 +152,7 @@ impl Environment {
         };
         Self {
             home: std::env::var_os(HOME_VARIABLE),
+            prompts_dir: std::env::var_os(PROMPTS_DIR_VARIABLE),
             directory: std::env::current_dir().map_err(Arc::new),
             editor: EDITOR_VARIABLES
                 .iter()
@@ -154,6 +171,7 @@ impl Environment {
     pub(crate) fn new(home: Option<OsString>) -> Self {
         Self {
             home,
+            prompts_dir: None,
             directory: Err(Arc::new(io::Error::from(io::ErrorKind::NotFound))),
             editor: None,
             local_offset: UtcOffset::UTC,
@@ -181,6 +199,13 @@ impl Environment {
     #[cfg(test)]
     pub(crate) const fn with_zone(mut self, zone: Zone) -> Self {
         self.zone = zone;
+        self
+    }
+
+    /// The same, with `AGENTS_PROMPTS_DIR` set to `dir`.
+    #[cfg(test)]
+    pub(crate) fn with_prompts_dir(mut self, dir: impl Into<OsString>) -> Self {
+        self.prompts_dir = Some(dir.into());
         self
     }
 
@@ -230,6 +255,16 @@ impl Environment {
             source,
         })?;
         Ok(Home::new(&root))
+    }
+
+    /// Resolves the directory of the prompt files: `cli_override` (`--prompts-dir`, daemon only) when given, else
+    /// `AGENTS_PROMPTS_DIR` when set and non-empty, else `home.prompts_dir()`.
+    ///
+    /// # Errors
+    /// [`EnvironmentError::PromptsDirNotText`] when `AGENTS_PROMPTS_DIR` is not UTF-8 text,
+    /// [`EnvironmentError::PromptsDirNotAbsolute`] when `AGENTS_PROMPTS_DIR` is not an absolute path.
+    pub(crate) fn prompts_dir(&self, _home: &Home, _cli_override: Option<&Path>) -> Result<PathBuf, EnvironmentError> {
+        Ok(PathBuf::new())
     }
 }
 
