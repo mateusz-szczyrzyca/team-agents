@@ -233,6 +233,24 @@ mod quadlet_files {
     }
 
     #[test]
+    fn the_daemon_creates_the_lock_file_and_the_progress_file_before_podman_binds_them() {
+        // Podman binds the lock's file and its progress sample as files: each must be created by a
+        // `touch` argument of its own. A substring match would accept the progress file for the lock.
+        let pre = values(DAEMON, "Service", "ExecStartPre");
+        let touched: Vec<&str> = pre
+            .iter()
+            .filter_map(|line| line.strip_prefix("touch "))
+            .flat_map(|args| args.split_whitespace())
+            .collect();
+        for path in ["/tmp/.make.command.lck", "/tmp/.make.command.lck.progress"] {
+            assert!(
+                touched.contains(&path),
+                "the ExecStartPre must create {path} with touch: {pre:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_daemon_gets_the_github_token_as_a_mounted_file_not_the_environment() {
         assert_eq!(
             one(DAEMON, "Container", "Secret"),
