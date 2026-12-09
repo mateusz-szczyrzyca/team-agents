@@ -98,3 +98,637 @@ async fn write_file_over_a_directory_returns_lay_down_and_leaves_no_temp_file() 
     entries.sort();
     assert_eq!(entries, vec![OsString::from("session-prompt.md")]);
 }
+
+mod sandbox_prepare_tests {
+    use std::collections::BTreeMap;
+    use std::num::NonZeroUsize;
+    use std::path::Path;
+    use std::process::Command;
+    use std::str::FromStr;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use agent_core::cli::{RunMode, SessionId};
+    use agent_core::config::{AbsolutePath, CliArgs, Config, Language, Secrets};
+    use agent_core::ids::{AgentName, RunId, TaskId};
+    use agent_core::kinds::CliKind;
+    use agent_core::sandbox::TeammatePlaces;
+
+    use crate::clock::SharedClock;
+    use crate::git::CommitIdentity;
+    use crate::harness_prompts::HarnessPrompts;
+    use crate::process::Supervisor;
+    use crate::run::launch::prepare;
+    use crate::run::{EngineParts, RunError, RunJob, RunTimings, SandboxRunContext};
+    use crate::sandbox::{KernelSupport, LandlockCapabilities, SandboxUnavailableError, SupportedScopes};
+    use crate::store::{Home, StateStore};
+
+    fn abs(path: &Path) -> AbsolutePath {
+        AbsolutePath::from_str(path.to_str().expect("utf8 path")).expect("absolute path")
+    }
+
+    fn full_kernel() -> KernelSupport {
+        KernelSupport::Landlock(LandlockCapabilities {
+            fs_write: true,
+            fs_read: true,
+            ioctl_dev: true,
+            scopes: SupportedScopes {
+                signals: true,
+                abstract_sockets: true,
+                unix_paths: true,
+            },
+        })
+    }
+
+    async fn setup_parts(
+        home_root: &Path,
+        worktree_dir: &Path,
+        fake_home: &Path,
+        extra_toml: &str,
+    ) -> (EngineParts, RunJob, SandboxRunContext) {
+        let status = Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(worktree_dir)
+            .status()
+            .expect("git init");
+        assert!(status.success(), "git init failed");
+
+        let home = Home::new(&abs(home_root));
+        let store = Arc::new(StateStore::open(home).await.expect("open store"));
+        let config_toml = format!(
+            "[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n{extra_toml}"
+        );
+        let config = Config::from_toml_str(&config_toml).expect("parse config");
+        let secrets_toml = format!("[agent_env]\nHOME = \"{}\"\n", fake_home.display());
+        let secrets = Secrets::parse(&secrets_toml, 0o600).expect("parse secrets");
+        let texts = HarnessPrompts::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
+            &Language::default(),
+        )
+        .await
+        .expect("load prompts");
+
+        let parts = EngineParts {
+            store,
+            texts: Arc::new(texts),
+            config: Arc::new(config),
+            secrets: Arc::new(secrets),
+            supervisor: Supervisor::new(NonZeroUsize::new(2).expect("nonzero")),
+            clock: SharedClock::new(crate::clock::SystemClock),
+            local_offset: time::UtcOffset::UTC,
+            timings: RunTimings {
+                poll: Duration::from_millis(20),
+                hang: Duration::from_secs(5),
+                stop_grace: Duration::from_secs(5),
+            },
+            agent_binary_dir: abs(Path::new("/opt/agent/bin")),
+        };
+        let job = RunJob {
+            task: TaskId::from_str("task-20261209-100000-a1b2").expect("task id"),
+            run: RunId::from_str("run-20261209-100000-r1r2").expect("run id"),
+            cli: CliKind::Claude,
+            model: None,
+            extra_args: CliArgs::default(),
+            mode: RunMode::New {
+                session_id: SessionId::from_str("sess-1").expect("session"),
+            },
+            prompt: "hello".to_owned(),
+            working_dir: abs(worktree_dir),
+            identity: CommitIdentity::new("claude-1".to_owned(), "claude-1@example.com".to_owned(), None),
+            mcp_servers: BTreeMap::new(),
+            context: None,
+            output: None,
+        };
+        let ctx = SandboxRunContext {
+            agent: AgentName::from_str("claude-1").expect("agent"),
+            teammate_places: Vec::new(),
+            repo_checkout: None,
+        };
+        (parts, job, ctx)
+    }
+
+    #[tokio::test]
+    async fn prepare_leaves_process_spec_unchanged_when_sandbox_is_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        let expected = super::super::prepare_unsandboxed(&parts, &job, None)
+            .await
+            .expect("unsandboxed launch")
+            .process;
+        let launch = prepare(&parts, &job, None, Some(&ctx), Some(KernelSupport::NoLandlock))
+            .await
+            .expect("mode off succeeds even without Landlock");
+
+        assert_eq!(launch.process.program.as_path(), Path::new("/usr/bin/true"));
+        assert_eq!(launch.process.program, expected.program);
+        assert_eq!(launch.process.args, expected.args);
+        assert_eq!(launch.process.env, expected.env);
+        assert_eq!(launch.process.working_dir, expected.working_dir);
+        assert_eq!(launch.process.stdout_file, expected.stdout_file);
+        assert_eq!(launch.process.stderr_file, expected.stderr_file);
+        assert!(!launch.process.args.iter().any(|arg| arg == "sandbox-exec"));
+        assert!(!parts.store.home().sandbox_rules_file(&job.task).exists());
+        assert!(!parts.store.home().sandbox_status_file(&job.task).exists());
+    }
+
+    #[tokio::test]
+    async fn prepare_wraps_cli_and_writes_rules_and_status_in_writes_mode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        let launch = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("writes mode prepares");
+
+        assert_eq!(launch.process.program.as_path(), Path::new("/opt/agent/bin/agent"));
+        let rules_file = parts.store.home().sandbox_rules_file(&job.task);
+        assert!(rules_file.exists(), "sandbox-rules.json must be written");
+        assert_eq!(
+            &launch.process.args[..5],
+            &[
+                "sandbox-exec",
+                "--rules",
+                rules_file.to_str().expect("utf8"),
+                "--",
+                "/usr/bin/true",
+            ]
+        );
+        let rules_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&rules_file).expect("read rules")).expect("json");
+        assert_eq!(rules_json["version"], 1);
+        assert!(rules_json["readable"].is_null());
+
+        let status = std::fs::read_to_string(parts.store.home().sandbox_status_file(&job.task)).expect("status");
+        assert_eq!(status.trim(), "sandbox: writes (files, signals, abstract_sockets)");
+    }
+
+    #[tokio::test]
+    async fn prepare_wraps_cli_with_teammates_in_full_mode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        let mate_task_dir = home_root.join("tasks/task-20261209-100000-m1m2");
+        let mate_wt = dir.path().join("mate-wt");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        std::fs::create_dir_all(&mate_task_dir).expect("mate task");
+        std::fs::create_dir_all(&mate_wt).expect("mate wt");
+
+        let (parts, job, mut ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"full\"\n").await;
+        ctx.teammate_places.push(TeammatePlaces {
+            task_dir: abs(&mate_task_dir),
+            worktree: Some(abs(&mate_wt)),
+        });
+
+        let launch = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("full mode prepares");
+
+        assert_eq!(launch.process.program.as_path(), Path::new("/opt/agent/bin/agent"));
+        let rules_file = parts.store.home().sandbox_rules_file(&job.task);
+        let rules_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&rules_file).expect("read rules")).expect("json");
+        let readable = rules_json["readable"].as_array().expect("readable list in full mode");
+        assert!(readable.iter().any(|v| v.as_str() == mate_task_dir.to_str()));
+        assert!(readable.iter().any(|v| v.as_str() == mate_wt.to_str()));
+
+        let status = std::fs::read_to_string(parts.store.home().sandbox_status_file(&job.task)).expect("status");
+        assert_eq!(
+            status.trim(),
+            "sandbox: full (files, signals, abstract_sockets, unix_paths)"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_refuses_sandboxed_run_when_kernel_lacks_landlock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        let Err(err) = prepare(&parts, &job, None, Some(&ctx), Some(KernelSupport::NoLandlock)).await else {
+            panic!("missing Landlock must refuse sandboxed run");
+        };
+
+        assert!(
+            matches!(
+                &err,
+                RunError::SandboxUnavailable {
+                    task,
+                    agent,
+                    source: SandboxUnavailableError::NoLandlock,
+                } if *task == job.task && agent == "claude-1"
+            ),
+            "{err:?}"
+        );
+        assert!(!parts.store.home().sandbox_status_file(&job.task).exists());
+    }
+
+    #[tokio::test]
+    async fn prepare_clears_stale_sandbox_files_when_switching_to_off_or_unavailable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+
+        let (mut parts, job, ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"full\"\n").await;
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("full mode prepares");
+        assert!(parts.store.home().sandbox_status_file(&job.task).exists());
+        assert!(parts.store.home().sandbox_rules_file(&job.task).exists());
+
+        let full_config = Arc::clone(&parts.config);
+        parts.config = Arc::new(
+            Config::from_toml_str(
+                "[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n",
+            )
+            .expect("off config"),
+        );
+        let launch_off = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("off mode prepares");
+        assert_eq!(launch_off.process.program.as_path(), Path::new("/usr/bin/true"));
+        assert!(
+            !parts.store.home().sandbox_status_file(&job.task).exists(),
+            "switching to off must clear stale sandbox-status"
+        );
+        assert!(
+            !parts.store.home().sandbox_rules_file(&job.task).exists(),
+            "switching to off must clear stale sandbox-rules.json"
+        );
+
+        parts.config = full_config;
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("full mode prepares again");
+        let Err(err) = prepare(&parts, &job, None, Some(&ctx), Some(KernelSupport::NoLandlock)).await else {
+            panic!("NoLandlock must fail");
+        };
+        assert!(matches!(err, RunError::SandboxUnavailable { .. }), "{err:?}");
+        assert!(
+            !parts.store.home().sandbox_status_file(&job.task).exists(),
+            "SandboxUnavailable must clear stale sandbox-status"
+        );
+        assert!(
+            !parts.store.home().sandbox_rules_file(&job.task).exists(),
+            "SandboxUnavailable must clear stale sandbox-rules.json"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_in_off_mode_succeeds_before_resolving_context() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+
+        let (parts, job, _ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        let mut spec = prepare(&parts, &job, None, None, Some(KernelSupport::NoLandlock))
+            .await
+            .expect("baseline off launch")
+            .process;
+        let before_args = spec.args.clone();
+        let before_env = spec.env.clone();
+        std::fs::write(parts.store.home().state_file(), "{not valid json").expect("corrupt state.json");
+
+        super::super::sandbox::apply_sandbox(&parts, &job, None, Some(KernelSupport::NoLandlock), &mut spec)
+            .await
+            .expect("off mode must return before resolve_context loads state.json");
+        assert_eq!(spec.program.as_path(), Path::new("/usr/bin/true"));
+        assert_eq!(spec.args, before_args);
+        assert_eq!(spec.env, before_env);
+    }
+
+    #[tokio::test]
+    async fn prepare_derives_cli_paths_from_effective_agent_env_with_account_precedence() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        let env_claude_dir = dir.path().join("env-claude-config");
+        let acct_claude_dir = dir.path().join("acct-claude-config");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        std::fs::create_dir_all(&env_claude_dir).expect("env dir");
+        std::fs::create_dir_all(&acct_claude_dir).expect("acct dir");
+
+        let (mut parts, job, ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        let secrets = Secrets::parse(
+            &format!(
+                "[agent_env]\nHOME = \"{}\"\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+                fake_home.display(),
+                env_claude_dir.display()
+            ),
+            0o600,
+        )
+        .expect("secrets");
+        parts.secrets = Arc::new(secrets);
+
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("writes mode prepares with agent_env CLAUDE_CONFIG_DIR");
+        let rules_text = std::fs::read_to_string(parts.store.home().sandbox_rules_file(&job.task)).expect("rules file");
+        let rules: serde_json::Value = serde_json::from_str(&rules_text).expect("rules json");
+        let writable: Vec<&str> = rules["writable"]
+            .as_array()
+            .expect("writable array")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        assert!(
+            writable.contains(&env_claude_dir.to_str().expect("utf8")),
+            "expected agent_env CLAUDE_CONFIG_DIR in writable: {writable:?}"
+        );
+
+        parts.config = Arc::new(
+            Config::from_toml_str(&format!(
+                "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\naccount = \"alt\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n[accounts.alt]\nowner = \"claude\"\n[accounts.alt.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+                acct_claude_dir.display()
+            ))
+            .expect("account config"),
+        );
+        let account_name: agent_core::config::AccountName = "alt".parse().expect("account");
+        prepare(&parts, &job, Some(&account_name), Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("account CLAUDE_CONFIG_DIR overrides agent_env");
+        let rules_text = std::fs::read_to_string(parts.store.home().sandbox_rules_file(&job.task)).expect("rules file");
+        let rules: serde_json::Value = serde_json::from_str(&rules_text).expect("rules json");
+        let writable: Vec<&str> = rules["writable"]
+            .as_array()
+            .expect("writable array")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        assert!(
+            writable.contains(&acct_claude_dir.to_str().expect("utf8")),
+            "expected account CLAUDE_CONFIG_DIR in writable: {writable:?}"
+        );
+        assert!(
+            !writable.contains(&env_claude_dir.to_str().expect("utf8")),
+            "account CLAUDE_CONFIG_DIR must override agent_env: {writable:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_creates_missing_cli_state_paths_without_granting_home() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("fresh-home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        assert!(!fake_home.join(".claude").exists());
+        assert!(!fake_home.join(".claude.json").exists());
+
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"full\"\n").await;
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("full mode prepares on fresh HOME");
+
+        assert!(
+            fake_home.join(".claude").is_dir(),
+            "~/.claude directory must be created"
+        );
+        assert!(
+            fake_home.join(".claude.json").is_file(),
+            "~/.claude.json file must be created"
+        );
+        let rules_text = std::fs::read_to_string(parts.store.home().sandbox_rules_file(&job.task)).expect("rules file");
+        let rules: serde_json::Value = serde_json::from_str(&rules_text).expect("rules json");
+        let writable: Vec<&str> = rules["writable"]
+            .as_array()
+            .expect("writable array")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        assert!(
+            !writable.contains(&fake_home.to_str().expect("utf8")),
+            "parent HOME must not be granted writable: {writable:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_sandbox_resolves_state_when_global_off_has_per_agent_override_and_display_name() {
+        use agent_core::config::Program;
+        use agent_core::ids::TeamId;
+        use agent_core::state::{Crew, Member, MergeMode, Participant, State, TaskListText, Team};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+
+        let (mut parts, mut job, _ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        let config_toml = "\
+[sandbox]
+mode = \"off\"
+[agents.claude-1]
+cli = \"claude\"
+sandbox = \"full\"
+[tiers]
+normal = [\"claude-1\"]
+[binaries]
+claude = \"/usr/bin/true\"
+";
+        parts.config = Arc::new(Config::from_toml_str(config_toml).expect("parse config"));
+        job.identity = CommitIdentity::new(
+            "claude-1 (team-agents)".to_owned(),
+            "claude-1@example.com".to_owned(),
+            None,
+        );
+
+        let member = Member::new(
+            job.task.clone(),
+            Participant::Normal(AgentName::from_str("claude-1").expect("agent")),
+        );
+        let mut state = State::new();
+        state
+            .insert_team(Team::new(
+                TeamId::from_str("team-20261209-100000-a1b2").expect("team"),
+                "example".parse().expect("repo"),
+                "2026-12-09T10:00:00Z".parse().expect("ts"),
+                MergeMode::Autopilot,
+                TaskListText::new("Build.\n\n1. Feature\n[ ] 1.1 Work\n".to_owned()).expect("task list"),
+                Crew::solo(member).expect("solo"),
+            ))
+            .expect("insert team");
+        parts.store.save(&state).await.expect("save state");
+
+        let mut no_landlock_spec = crate::process::ProcessSpec {
+            program: Program::from_str("/usr/bin/true").expect("program"),
+            args: Vec::new(),
+            env: BTreeMap::from([(
+                agent_core::config::EnvName::from_str("HOME").expect("env"),
+                fake_home.display().to_string(),
+            )]),
+            working_dir: abs(&worktree),
+            stdout_file: home_root.join("stdout.log"),
+            stderr_file: home_root.join("stderr.log"),
+        };
+        let err = super::super::sandbox::apply_sandbox(
+            &parts,
+            &job,
+            None,
+            Some(KernelSupport::NoLandlock),
+            &mut no_landlock_spec,
+        )
+        .await
+        .expect_err("per-agent full override must not silently run unrestricted when kernel lacks Landlock");
+        assert!(
+            matches!(
+                err,
+                RunError::SandboxUnavailable {
+                    source: SandboxUnavailableError::NoLandlock,
+                    ..
+                }
+            ),
+            "expected SandboxUnavailable::NoLandlock, got {err:?}"
+        );
+
+        let mut full_spec = crate::process::ProcessSpec {
+            program: Program::from_str("/usr/bin/true").expect("program"),
+            args: Vec::new(),
+            env: BTreeMap::from([(
+                agent_core::config::EnvName::from_str("HOME").expect("env"),
+                fake_home.display().to_string(),
+            )]),
+            working_dir: abs(&worktree),
+            stdout_file: home_root.join("stdout.log"),
+            stderr_file: home_root.join("stderr.log"),
+        };
+        super::super::sandbox::apply_sandbox(&parts, &job, None, Some(full_kernel()), &mut full_spec)
+            .await
+            .expect("full kernel applies per-agent full sandbox");
+        assert!(full_spec.args.iter().any(|arg| arg == "sandbox-exec"));
+        let rules_text = std::fs::read_to_string(parts.store.home().sandbox_rules_file(&job.task)).expect("rules file");
+        let rules: serde_json::Value = serde_json::from_str(&rules_text).expect("rules json");
+        assert!(rules["readable"].is_array(), "expected full mode readable list");
+    }
+
+    #[tokio::test]
+    async fn apply_sandbox_resolves_state_when_global_off_has_investigator_override_and_display_name() {
+        use agent_core::config::Program;
+        use agent_core::ids::{InvestigatorName, TeamId};
+        use agent_core::state::{Crew, Member, MergeMode, Participant, State, TaskListText, Team};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+
+        let (mut parts, mut job, _ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        let config_toml = "\
+[sandbox]
+mode = \"off\"
+[agents.claude-1]
+cli = \"claude\"
+[investigators.inv-claude]
+cli = \"claude\"
+sandbox = \"full\"
+[tiers]
+normal = [\"claude-1\"]
+[binaries]
+claude = \"/usr/bin/true\"
+";
+        parts.config = Arc::new(Config::from_toml_str(config_toml).expect("parse config"));
+        job.identity = CommitIdentity::new(
+            "inv-claude (team-agents)".to_owned(),
+            "inv-claude@example.com".to_owned(),
+            None,
+        );
+
+        let member = Member::new(
+            job.task.clone(),
+            Participant::Investigator(InvestigatorName::from_str("inv-claude").expect("investigator")),
+        );
+        let mut state = State::new();
+        state
+            .insert_team(Team::new(
+                TeamId::from_str("team-20261209-100000-a1b2").expect("team"),
+                "example".parse().expect("repo"),
+                "2026-12-09T10:00:00Z".parse().expect("ts"),
+                MergeMode::Autopilot,
+                TaskListText::new("Build.\n\n1. Feature\n[ ] 1.1 Work\n".to_owned()).expect("task list"),
+                Crew::solo(member).expect("solo"),
+            ))
+            .expect("insert team");
+        parts.store.save(&state).await.expect("save state");
+
+        let mut no_landlock_spec = crate::process::ProcessSpec {
+            program: Program::from_str("/usr/bin/true").expect("program"),
+            args: Vec::new(),
+            env: BTreeMap::from([(
+                agent_core::config::EnvName::from_str("HOME").expect("env"),
+                fake_home.display().to_string(),
+            )]),
+            working_dir: abs(&worktree),
+            stdout_file: home_root.join("stdout.log"),
+            stderr_file: home_root.join("stderr.log"),
+        };
+        let err = super::super::sandbox::apply_sandbox(
+            &parts,
+            &job,
+            None,
+            Some(KernelSupport::NoLandlock),
+            &mut no_landlock_spec,
+        )
+        .await
+        .expect_err("investigator full override must not silently run unrestricted when kernel lacks Landlock");
+        assert!(
+            matches!(
+                err,
+                RunError::SandboxUnavailable {
+                    source: SandboxUnavailableError::NoLandlock,
+                    ..
+                }
+            ),
+            "expected SandboxUnavailable::NoLandlock, got {err:?}"
+        );
+
+        let mut full_spec = crate::process::ProcessSpec {
+            program: Program::from_str("/usr/bin/true").expect("program"),
+            args: Vec::new(),
+            env: BTreeMap::from([(
+                agent_core::config::EnvName::from_str("HOME").expect("env"),
+                fake_home.display().to_string(),
+            )]),
+            working_dir: abs(&worktree),
+            stdout_file: home_root.join("stdout.log"),
+            stderr_file: home_root.join("stderr.log"),
+        };
+        super::super::sandbox::apply_sandbox(&parts, &job, None, Some(full_kernel()), &mut full_spec)
+            .await
+            .expect("full kernel applies investigator full sandbox");
+        assert!(full_spec.args.iter().any(|arg| arg == "sandbox-exec"));
+        let rules_text = std::fs::read_to_string(parts.store.home().sandbox_rules_file(&job.task)).expect("rules file");
+        let rules: serde_json::Value = serde_json::from_str(&rules_text).expect("rules json");
+        assert!(rules["readable"].is_array(), "expected full mode readable list");
+    }
+}

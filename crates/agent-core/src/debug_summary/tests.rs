@@ -1303,3 +1303,26 @@ fn accounts_section_lists_each_account_with_names_only() {
 fn accounts_section_without_accounts_says_so() {
     assert_eq!(accounts_section(&[]), "\nNo accounts are configured.\n");
 }
+
+#[test]
+fn task_details_include_sandbox_line_when_present_and_omit_when_absent() {
+    let input = sample_input();
+    let task_id = input.tasks[0].id.clone();
+
+    let empty = std::collections::BTreeMap::new();
+    let without = render_command_summary_with_sandbox(&input, &[], &empty, Zone::Utc, str::to_owned, None)
+        .expect("summary without sandbox");
+    assert!(
+        !without.contains("sandbox:"),
+        "summary without sandbox must not print a sandbox line"
+    );
+
+    let mut sandbox = std::collections::BTreeMap::new();
+    sandbox.insert(task_id, "sandbox: full (files, signals, abstract_sockets)".to_owned());
+    let with = render_command_summary_with_sandbox(&input, &[], &sandbox, Zone::Utc, str::to_owned, None)
+        .expect("summary with sandbox");
+    assert!(
+        with.contains("- sandbox: full (files, signals, abstract_sockets)\n"),
+        "expected sandbox line in task details, got:\n{with}"
+    );
+}

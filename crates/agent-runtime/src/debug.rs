@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use agent_core::account_view::AccountView;
 use agent_core::config::{MAX_SECRETS_BYTES, Secrets, SecretsError};
-use agent_core::debug_summary::{SummaryError, SummaryInput, SummarySection, render_command_summary_with_accounts};
+use agent_core::debug_summary::{SummaryError, SummaryInput, SummarySection, render_command_summary_with_sandbox};
 use agent_core::diagnostic_assessment::assess;
 use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_core::state::{InvalidTimestamp, State, StateError, Timestamp};
@@ -345,6 +345,7 @@ async fn execute_debug_internal(
     let summary = compact_summary_with(
         &collection.summary,
         &collection.accounts,
+        &collection.sandbox,
         location.zone,
         collection.git_notice.as_deref(),
         |text| {
@@ -384,9 +385,11 @@ fn short(text: &str, limit: usize) -> String {
 
 #[cfg(test)]
 fn compact_summary(input: &SummaryInput) -> Result<String, SummaryError> {
+    let empty_sandbox = std::collections::BTreeMap::new();
     compact_summary_with(
         input,
         &[],
+        &empty_sandbox,
         agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
         None,
         str::to_owned,
@@ -396,11 +399,12 @@ fn compact_summary(input: &SummaryInput) -> Result<String, SummaryError> {
 fn compact_summary_with(
     input: &SummaryInput,
     accounts: &[AccountView],
+    sandbox: &std::collections::BTreeMap<agent_core::ids::TaskId, String>,
     zone: agent_core::local_time::Zone,
     git_notice: Option<&str>,
     redact: impl Fn(&str) -> String,
 ) -> Result<String, SummaryError> {
-    match render_command_summary_with_accounts(input, accounts, zone, &redact, git_notice) {
+    match render_command_summary_with_sandbox(input, accounts, sandbox, zone, &redact, git_notice) {
         Ok(text) => Ok(text),
         Err(SummaryError::RequiredFactsTooLarge { .. }) => {
             let mut compact = input.clone();
@@ -414,7 +418,7 @@ fn compact_summary_with(
                 git.commits_over_base.clear();
                 git.newest_untracked.clear();
             }
-            render_command_summary_with_accounts(&compact, accounts, zone, &redact, git_notice)
+            render_command_summary_with_sandbox(&compact, accounts, sandbox, zone, &redact, git_notice)
         }
         Err(error) => Err(error),
     }

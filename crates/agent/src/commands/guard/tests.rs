@@ -130,3 +130,42 @@ async fn the_text_of_an_unnoted_refusal_names_why_the_note_is_missing() {
         "the task of the reason is not named: {text}"
     );
 }
+
+#[tokio::test]
+async fn judge_reads_config_without_opening_secrets_toml() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home_root = dir.path().to_path_buf();
+    let worktree = home_root.join("worktrees/team-agents/task-20261209-090000-abcd");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let config = r#"
+[agents.claude-1]
+cli = "claude"
+
+[investigators.inv-opus]
+cli = "claude"
+model = "opus"
+
+[tiers]
+normal = ["claude-1"]
+
+[repos.team-agents]
+base_branch = "main"
+gate = ["make", "gate"]
+"#;
+    std::fs::write(home_root.join("agents.toml"), config).unwrap();
+    let secrets_path = home_root.join("secrets.toml");
+    std::fs::write(&secrets_path, "token = 'secret'\n").unwrap();
+    std::fs::set_permissions(&secrets_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let msg_file = dir.path().join("COMMIT_EDITMSG");
+    std::fs::write(&msg_file, "# comment only\n").unwrap();
+
+    let env = Environment::new(Some(home_root.into_os_string())).in_directory(worktree);
+    let outcome = judge(&env, &msg_file, None).await;
+
+    assert!(
+        matches!(outcome, Ok(Judgment::Allowed)),
+        "guard-commit must not open secrets.toml: {outcome:?}"
+    );
+}

@@ -1984,6 +1984,11 @@ impl Config {
     pub fn repo(&self, name: &RepoName) -> Option<&RepoConfig> {
         self.repos.get(name)
     }
+
+    /// Names of all repositories configured under `[repos.*]`.
+    pub fn repo_names(&self) -> impl Iterator<Item = &RepoName> {
+        self.repos.keys()
+    }
 }
 
 #[cfg(test)]
