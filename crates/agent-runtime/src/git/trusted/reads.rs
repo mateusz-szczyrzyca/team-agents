@@ -10,6 +10,15 @@ use tokio::process::Command;
 use super::{BoundaryError, WorktreeGitIdentity};
 use crate::process::{CaptureError, CaptureLimits, Captured, ExitReport, capture};
 
+/// Maximum time for one fixed read, including process-group teardown on expiry.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Maximum retained bytes per stream; exceeding either bound refuses the inspection.
+const OUTPUT_LIMIT: u64 = 1024 * 1024;
+
+/// Git's built-in empty SHA-1 tree prevents selection of worktree attribute drivers.
+const EMPTY_ATTRIBUTES: &str = "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 /// A fixed Git operation admitted by the trusted reader.
 #[derive(Debug, Clone, Copy)]
 pub enum ReadOperation {
@@ -25,7 +34,7 @@ impl ReadOperation {
     /// No caller-controlled arguments are admitted.
     fn arguments(self) -> &'static [&'static str] {
         match self {
-            Self::Head => &["rev-parse", "--verify", "HEAD^{commit}"],
+            Self::Head => &["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"],
             Self::Status => &["status", "--porcelain=v1", "-z", "--ignore-submodules=dirty"],
             Self::Merge => &["rev-parse", "-q", "--verify", "--end-of-options", "MERGE_HEAD"],
         }
@@ -142,18 +151,40 @@ impl TrustedGitRead {
 
     /// Executes one fixed operation with bounded output and process-group teardown.
     async fn read(&self, operation: ReadOperation) -> Result<Captured, ReadError> {
+        let identity = self.identity.clone();
+        tokio::task::spawn_blocking(move || identity.validate())
+            .await
+            .map_err(ReadError::Join)??;
         let mut command = Command::new(self.program.as_path());
         command
             .env_clear()
             .env("HOME", self.home.as_path())
-            .env("PATH", "/usr/bin:/bin")
-            .current_dir(self.identity.worktree.as_path())
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("LC_ALL", "C")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_COMMON_DIR", self.identity.common.as_path())
+            .current_dir("/")
+            .arg("--no-pager")
+            .arg("--no-optional-locks")
+            .arg("--no-replace-objects")
+            .arg("--no-lazy-fetch")
+            .arg(EMPTY_ATTRIBUTES)
+            .arg(format!("--git-dir={}", self.identity.admin.as_path().display()))
+            .arg(format!("--work-tree={}", self.identity.worktree.as_path().display()))
+            .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"])
+            .args(["-c", "core.attributesFile=/dev/null", "-c", "diff.external="])
             .args(operation.arguments());
         let output = capture(
             command,
             CaptureLimits {
-                timeout: Duration::from_secs(30),
-                max_bytes: 1024 * 1024,
+                timeout: READ_TIMEOUT,
+                max_bytes: OUTPUT_LIMIT,
             },
         )
         .await
