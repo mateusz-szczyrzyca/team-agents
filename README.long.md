@@ -1238,6 +1238,13 @@ counts and task handovers from one database snapshot. Member, worker and solo ru
 coordinator fallback. Malformed event payloads and handover fields omit their fact; an unknown round ending
 returns a read error. The query adds no history tables, indexes or configuration.
 
+The read-only `Reader::run_facts_between(from, to)` supplies ended runs started from `from` (inclusive)
+to `to` (exclusive), ordered by start time. Each fact carries the model, role, ending, reported tokens
+and last context, tool calls and their outcomes, and commit cuts logged for its task during the run
+(including both ends). Unfinished runs are omitted; unreported usage stays unknown. Older databases
+without usage or step outcomes remain readable without migration. Related tables are read in one
+snapshot with no query per run, and the database is never changed.
+
 Schema 66 adds `run_stop_causes` (`run`, `cause`): why the harness stopped a run. A run without a row
 was stopped by the human or ended otherwise; stopped runs from older databases keep no cause when upgraded.
 
