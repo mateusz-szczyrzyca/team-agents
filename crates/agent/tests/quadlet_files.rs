@@ -15,6 +15,8 @@ mod quadlet_files {
     const VOLUME: &str = "config/quadlet/team-agents-cargo.volume";
     /// The writable container home volume unit.
     const HOME_VOLUME: &str = "config/quadlet/team-agents-home.volume";
+    /// The writable `~/.local` volume unit.
+    const LOCAL_VOLUME: &str = "config/quadlet/team-agents-local.volume";
     /// The target that groups the two container services.
     const TARGET: &str = "config/systemd/team-agents.target";
 
@@ -160,6 +162,22 @@ mod quadlet_files {
     fn the_home_volume_unit_declares_the_volume_of_the_target() {
         assert_eq!(one(HOME_VOLUME, "Volume", "VolumeName"), "team-agents-home");
         assert_eq!(one(HOME_VOLUME, "Install", "WantedBy"), "team-agents.target");
+    }
+
+    #[test]
+    fn the_daemon_mounts_a_writable_local_volume() {
+        // A nested bind under a fresh HOME volume would leave `~/.local` owned by container root,
+        // so a run could not create `~/.local/state/opencode`.
+        assert_eq!(
+            volumes_from(DAEMON, "team-agents-local.volume"),
+            vec!["team-agents-local.volume:%h/.local:U".to_owned()]
+        );
+    }
+
+    #[test]
+    fn the_local_volume_unit_declares_the_volume_of_the_target() {
+        assert_eq!(one(LOCAL_VOLUME, "Volume", "VolumeName"), "team-agents-local");
+        assert_eq!(one(LOCAL_VOLUME, "Install", "WantedBy"), "team-agents.target");
     }
 
     #[test]
