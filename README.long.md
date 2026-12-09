@@ -1232,6 +1232,12 @@ after the owner reported DONE is external. Other model failures remain its fault
 Missing usage remains unknown, including item cost when any owner run lacks a cost.
 These calculations do not open or change history and add no configuration or database fields.
 
+The read-only `Reader::round_facts_between(from, to)` supplies closed rounds opened from `from` (inclusive)
+to `to` (exclusive), in opening order. It reads ownership, owner runs and costs, PR and review times, problem
+counts and task handovers from one database snapshot. Member, worker and solo runs take ownership before a
+coordinator fallback. Malformed event payloads and handover fields omit their fact; an unknown round ending
+returns a read error. The query adds no history tables, indexes or configuration.
+
 Schema 66 adds `run_stop_causes` (`run`, `cause`): why the harness stopped a run. A run without a row
 was stopped by the human or ended otherwise; stopped runs from older databases keep no cause when upgraded.
 
