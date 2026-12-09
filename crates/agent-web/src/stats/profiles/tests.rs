@@ -164,3 +164,151 @@ fn explains_that_done_exempts_only_round_overdue_handovers() {
     let html = output(&snapshot(facts()), "days=all");
     assert!(html.contains("A round-overdue handover after the member reported DONE (#501)"));
 }
+
+fn rendered_row<'a>(html: &'a str, caption: &str, agent: &str) -> &'a str {
+    let table = html.split_once(&format!("<caption>{caption}</caption>")).unwrap().1;
+    let body = table.split_once("<tbody>").unwrap().1.split_once("</tbody>").unwrap().0;
+    body.split("<tr>")
+        .find(|row| row.starts_with(&format!("<th scope=\"row\">{agent}</th>")))
+        .unwrap()
+        .strip_suffix("</tr>")
+        .unwrap()
+}
+
+fn distinct_rounds() -> Vec<Fact> {
+    (0..10)
+        .map(|index| {
+            let Fact::Round(mut fact) = round(index) else {
+                panic!("round fixture")
+            };
+            if index < 3 {
+                fact.fix_passes = u32::from(index);
+            } else if (4..6).contains(&index) {
+                fact.handovers = vec![HandoverFact {
+                    reason: HandoverReason::Known(Trouble::Busy),
+                    owner_done_before: false,
+                }];
+            } else if index >= 6 {
+                fact.end = RoundEnd::Abandoned;
+            }
+            Fact::Round(fact)
+        })
+        .collect()
+}
+
+fn distinct_runs() -> Vec<Fact> {
+    [
+        (EndKind::NoStatus, 1),
+        (EndKind::TurnLimit, 2),
+        (EndKind::Hung, 3),
+        (EndKind::RateLimited, 4),
+        (EndKind::QuotaExhausted, 5),
+    ]
+    .into_iter()
+    .flat_map(|(how, count)| std::iter::repeat_n(how, count))
+    .enumerate()
+    .map(|(index, how)| {
+        let Fact::Run(mut row) = run("model-a", None) else {
+            panic!("run fixture")
+        };
+        row.run = format!("run-20261209-000000-b{index:03}").parse().unwrap();
+        row.fact.how = how;
+        row.fact.tool_calls = 10;
+        row.fact.tokens_written = match index {
+            0 => Some(100),
+            1 => Some(300),
+            _ => None,
+        };
+        row.fact.last_context = match index {
+            0 => Some(1000),
+            1 => Some(2000),
+            2 => Some(6000),
+            _ => None,
+        };
+        row.fact.commit_cuts = if index == 0 { 6 } else { 0 };
+        (row.fact.calls_with_outcome, row.fact.failed_calls) = match index {
+            0 => (4, 1),
+            1 => (6, 2),
+            _ => (0, 0),
+        };
+        Fact::Run(row)
+    })
+    .collect()
+}
+
+#[test]
+fn renders_complete_rows_with_distinct_delivery_usage_and_problem_values() {
+    let facts = distinct_rounds()
+        .into_iter()
+        .chain(distinct_runs())
+        .chain([run("model-b", None)])
+        .collect();
+    let html = output(&snapshot(facts), "days=all");
+    assert_eq!(
+        rendered_row(&html, "Delivery", "model-a"),
+        concat!(
+            "<th scope=\"row\">model-a</th><td>member</td>",
+            "<td>10</td><td>3</td><td>1</td><td>2</td><td>4</td>",
+            "<td class=\"profile-score\"><span class=\"profile-bar\" style=\"width: 75%\"></span>",
+            "<span class=\"profile-value\">75</span></td><td>1</td><td>1.0</td>"
+        )
+    );
+    assert_eq!(
+        rendered_row(&html, "Delivery", "model-b"),
+        concat!(
+            "<th scope=\"row\">model-b</th><td>member</td>",
+            "<td>—</td><td>—</td><td>—</td><td>—</td><td>—</td>",
+            "<td class=\"profile-score\"><span class=\"profile-value\">—</span></td><td>—</td><td>—</td>"
+        )
+    );
+    assert_eq!(
+        rendered_row(&html, "Time per item", "model-a"),
+        concat!(
+            "<th scope=\"row\">model-a</th><td>member</td>",
+            "<td>40</td><td>60</td><td>90</td><td>720</td><td>20</td><td>1</td>"
+        )
+    );
+    assert_eq!(
+        rendered_row(&html, "Runs and tokens", "model-a"),
+        concat!(
+            "<th scope=\"row\">model-a</th><td>member</td><td>15</td>",
+            "<td>200 / 100 <small class=\"profile-cover\">2/15</small></td>",
+            "<td>3000 / 2000 <small class=\"profile-cover\">3/15</small></td>",
+            "<td>1.25</td><td>10.0</td><td>30 <small class=\"profile-cover\">2/15</small></td>"
+        )
+    );
+    assert_eq!(
+        rendered_row(&html, "Problems", "model-a"),
+        concat!(
+            "<th scope=\"row\">model-a</th><td>member</td>",
+            "<td>1</td><td>2</td><td>3</td><td>1</td><td>6</td>",
+            "<td>1.0</td><td>2.0</td><td>3.0</td><td>4.0</td><td>4</td><td>5</td>"
+        )
+    );
+}
+
+#[test]
+fn excludes_old_opening_despite_recent_close_and_in_range_run_for_same_owner() {
+    let Fact::Round(mut old) = round(0) else {
+        panic!("round fixture")
+    };
+    old.opened = at("2026-11-29T00:00:00Z");
+    let days = snapshot(vec![Fact::Round(old), run("model-a", Some(100))]);
+    assert_eq!(
+        rendered_row(&output(&days, "days=7"), "Delivery", "model-a"),
+        concat!(
+            "<th scope=\"row\">model-a</th><td>member</td>",
+            "<td>—</td><td>—</td><td>—</td><td>—</td><td>—</td>",
+            "<td class=\"profile-score\"><span class=\"profile-value\">—</span></td><td>—</td><td>—</td>"
+        )
+    );
+    assert_eq!(
+        rendered_row(&output(&days, "days=all"), "Delivery", "model-a"),
+        concat!(
+            "<th scope=\"row\">model-a</th><td>member</td>",
+            "<td>1</td><td>1</td><td>0</td><td>0</td><td>0</td>",
+            "<td class=\"profile-score\"><span class=\"profile-bar\" style=\"width: 100%\"></span>",
+            "<span class=\"profile-value\">100</span></td><td>0</td><td>1.0</td>"
+        )
+    );
+}
