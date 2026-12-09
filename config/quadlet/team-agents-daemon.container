@@ -42,6 +42,9 @@ Volume=%h/agents-rs/secrets.toml:%h/agents-rs/secrets.toml:ro
 Volume=%h/projects/team-agents:%h/projects/team-agents:rw
 # The login directories of the agent CLIs, read-write because they rotate their refresh tokens.
 # Add one Volume= per extra login directory of an account (for example %h/.codex-extra).
+# `~/.local` is the user's so that a run can create `~/.local/state/opencode`; the OpenCode data
+# directory below is a nested bind inside it, and Podman would create its parents as root.
+Volume=team-agents-local.volume:%h/.local:U
 Volume=%h/.claude:%h/.claude:rw
 Volume=%h/.codex:%h/.codex:rw
 Volume=%h/.gemini:%h/.gemini:rw
