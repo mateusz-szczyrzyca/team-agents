@@ -121,7 +121,7 @@ func (b *Bus) wakeFor(st *State, m Message) {
 			if direct || m.To == teamRecipient(t.ID) {
 				mem.State = MemberWaking
 				logInfo(LogMemberWokenBy, "team", t.ID, "member", name, "cause", "message", "message_id", m.ID, "kind", m.Kind, "from", m.From)
-				wakeFn(t, mem.Task)
+				b.wakeMember(t, mem.Task)
 			}
 		}
 	}
@@ -1068,7 +1068,7 @@ func setMemberState(b *Bus, st *State, team, agent string, newState MemberState)
 		if msg.ID > cur && !msg.Quiet && isForSession(st, msg, agent, team, m.Task, false) {
 			m.State = MemberWaking
 			logInfo(LogMemberWokenBy, "team", t.ID, "member", agent, "cause", "unread", "message_id", msg.ID, "kind", msg.Kind, "from", msg.From)
-			wakeFn(t, m.Task)
+			b.wakeMember(t, m.Task)
 			return "waking", nil
 		}
 	}
@@ -1079,7 +1079,7 @@ func setMemberState(b *Bus, st *State, team, agent string, newState MemberState)
 		m.State = MemberWaking
 		m.BoardSeen = t.BoardRev
 		logInfo(LogMemberWokenBy, "team", t.ID, "member", agent, "cause", "board", "board_rev", t.BoardRev)
-		wakeFn(t, m.Task)
+		b.wakeMember(t, m.Task)
 		return "waking (board)", nil
 	}
 	return "", nil

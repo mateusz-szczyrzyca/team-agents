@@ -2,6 +2,58 @@
 
 package main
 
+// ---------------------------------------------------------------- investigation record
+
+// InvestigationRecordCause is a reason why writing the optional investigation task record failed.
+type InvestigationRecordCause int
+
+const (
+	InvestigationRecordStorage InvestigationRecordCause = iota // the shared state or a file could not be read or written [Storage]
+)
+
+// InvestigationRecordError is the error of writing the optional investigation task record.
+type InvestigationRecordError = OpError[InvestigationRecordCause]
+
+// investigationRecordCauses describes the InvestigationRecordCause values (same order as the constants).
+var investigationRecordCauses = [...]causeInfo{
+	{"Storage", ClassStorage},
+}
+
+// op implements opCause.
+func (InvestigationRecordCause) op() string { return "investigation record" }
+
+// info implements opCause.
+func (c InvestigationRecordCause) info() causeInfo { return investigationRecordCauses[c] }
+
+// String returns the cause name.
+func (c InvestigationRecordCause) String() string { return c.info().name }
+
+// ---------------------------------------------------------------- long-run note
+
+// LongRunNoteCause is a reason why reading the optional long-run task notice failed.
+type LongRunNoteCause int
+
+const (
+	LongRunNoteStorage LongRunNoteCause = iota // the shared state or a file could not be read or written [Storage]
+)
+
+// LongRunNoteError is the error of reading the optional long-run task notice.
+type LongRunNoteError = OpError[LongRunNoteCause]
+
+// longRunNoteCauses describes the LongRunNoteCause values (same order as the constants).
+var longRunNoteCauses = [...]causeInfo{
+	{"Storage", ClassStorage},
+}
+
+// op implements opCause.
+func (LongRunNoteCause) op() string { return "long-run note" }
+
+// info implements opCause.
+func (c LongRunNoteCause) info() causeInfo { return longRunNoteCauses[c] }
+
+// String returns the cause name.
+func (c LongRunNoteCause) String() string { return c.info().name }
+
 // ---------------------------------------------------------------- tools/call
 
 // ToolCallCause is a reason why an MCP tools/call request (before the tool runs) failed.
@@ -1054,11 +1106,12 @@ func (c CliCause) String() string { return c.info().name }
 type CmdServeCause int
 
 const (
-	CmdServeMissingAgent CmdServeCause = iota // --agent is missing [InvalidArgument]
-	CmdServeInvalidRole                       // --role is not worker or investigator [InvalidArgument]
-	CmdServeInvalidTier                       // --tier is not normal or worker [InvalidArgument]
-	CmdServeClientRead                        // reading requests from the MCP client failed [Storage]
-	CmdServeStorage                           // the shared state or a file could not be read or written [Storage]
+	CmdServeInvalidProgram CmdServeCause = iota // an explicit executable path is not absolute [InvalidArgument]
+	CmdServeMissingAgent                        // --agent is missing [InvalidArgument]
+	CmdServeInvalidRole                         // --role is not worker or investigator [InvalidArgument]
+	CmdServeInvalidTier                         // --tier is not normal or worker [InvalidArgument]
+	CmdServeClientRead                          // reading requests from the MCP client failed [Storage]
+	CmdServeStorage                             // the shared state or a file could not be read or written [Storage]
 )
 
 // CmdServeError is the error of the subcommand serve (the MCP server of an agent run).
@@ -1066,6 +1119,7 @@ type CmdServeError = OpError[CmdServeCause]
 
 // cmdServeCauses describes the CmdServeCause values (same order as the constants).
 var cmdServeCauses = [...]causeInfo{
+	{"InvalidProgram", ClassInvalidArgument},
 	{"MissingAgent", ClassInvalidArgument},
 	{"InvalidRole", ClassInvalidArgument},
 	{"InvalidTier", ClassInvalidArgument},
@@ -1402,9 +1456,10 @@ func (c CmdCancelPendingCause) String() string { return c.info().name }
 type CmdNormalizeCause int
 
 const (
-	CmdNormalizeInvalidType CmdNormalizeCause = iota // --type is not claude, codex, gemini or opencode [InvalidArgument]
-	CmdNormalizeReadInput                            // the CLI event stream could not be read [Storage]
-	CmdNormalizeWriteOutput                          // the activity entries could not be written to stdout [Storage]
+	CmdNormalizeWriteTaskRecord CmdNormalizeCause = iota // a contained task record could not be written [Storage]
+	CmdNormalizeInvalidType                              // --type is not claude, codex, gemini or opencode [InvalidArgument]
+	CmdNormalizeReadInput                                // the CLI event stream could not be read [Storage]
+	CmdNormalizeWriteOutput                              // the activity entries could not be written to stdout [Storage]
 )
 
 // CmdNormalizeError is the error of the subcommand normalize.
@@ -1412,6 +1467,7 @@ type CmdNormalizeError = OpError[CmdNormalizeCause]
 
 // cmdNormalizeCauses describes the CmdNormalizeCause values (same order as the constants).
 var cmdNormalizeCauses = [...]causeInfo{
+	{"WriteTaskRecord", ClassStorage},
 	{"InvalidType", ClassInvalidArgument},
 	{"ReadInput", ClassStorage},
 	{"WriteOutput", ClassStorage},
