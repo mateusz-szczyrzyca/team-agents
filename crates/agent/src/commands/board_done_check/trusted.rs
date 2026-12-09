@@ -5,10 +5,12 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
+use agent_core::board_done::{Verdict, board_done_verdict};
 use agent_core::state::GateRecord;
 use agent_runtime::git::trusted::reads::{ReadError, TrustedGitRead};
+use agent_runtime::process::error_chain;
 
-use super::BoardDoneCheckError;
+use super::{Answer, BoardDoneCheckError, NO_STATUS};
 
 /// Why the narrow Git adapter refused a call.
 #[derive(Debug, thiserror::Error)]
@@ -33,11 +35,27 @@ pub(crate) enum AdapterError {
 /// Returns [`BoardDoneCheckError::Output`] when the answer cannot be written.
 #[cfg_attr(not(test), expect(dead_code, reason = "wired to the hosted bus in part 1.1d"))]
 pub(crate) async fn run(
-    _reader: &TrustedGitRead,
-    _gate: Option<&GateRecord>,
-    _out: &mut impl Write,
+    reader: &TrustedGitRead,
+    gate: Option<&GateRecord>,
+    out: &mut impl Write,
 ) -> Result<ExitCode, BoardDoneCheckError> {
-    Ok(ExitCode::SUCCESS)
+    let answer = match reader.inspect().await {
+        Ok(worktree) => match board_done_verdict(&worktree, gate) {
+            Verdict::Yes => Answer::Yes,
+            no @ Verdict::No { .. } => Answer::No(no.message()),
+        },
+        Err(problem) => Answer::No(format!(
+            "cannot inspect the recorded worktree: {}",
+            error_chain(&problem)
+        )),
+    };
+    match answer {
+        Answer::Yes => Ok(ExitCode::SUCCESS),
+        Answer::No(line) => {
+            writeln!(out, "{line}").map_err(BoardDoneCheckError::Output)?;
+            Ok(ExitCode::from(NO_STATUS))
+        }
+    }
 }
 
 /// Implements only the existing bus capability query; executable installation belongs to part 1.1d.
@@ -47,10 +65,16 @@ pub(crate) async fn run(
 #[cfg_attr(not(test), expect(dead_code, reason = "wired to the hosted bus in part 1.1d"))]
 pub(crate) async fn head_adapter(
     reader: &TrustedGitRead,
-    _cwd: &Path,
-    _arguments: &[OsString],
+    cwd: &Path,
+    arguments: &[OsString],
     out: &mut impl Write,
 ) -> Result<(), AdapterError> {
+    if arguments != ["rev-parse", "--verify", "HEAD^{commit}"] {
+        return Err(AdapterError::Arguments);
+    }
+    if cwd != reader.worktree() {
+        return Err(AdapterError::WorkingDirectory);
+    }
     writeln!(out, "{}", reader.head().await?).map_err(AdapterError::Output)
 }
 

@@ -1,5 +1,6 @@
 //! Bounded Git reads for callers with daemon-controlled worktree identities.
 
+use std::path::Path;
 use std::time::Duration;
 
 use agent_core::board_done::Worktree;
@@ -100,6 +101,12 @@ impl TrustedGitRead {
             program,
             home,
         }
+    }
+
+    /// Returns the independently recorded working directory required by the narrow adapter.
+    #[must_use]
+    pub fn worktree(&self) -> &Path {
+        self.identity.worktree.as_path()
     }
 
     /// Reads the task's HEAD without permitting arbitrary revisions or commands.
