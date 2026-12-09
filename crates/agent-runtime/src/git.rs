@@ -1511,6 +1511,25 @@ impl Git {
         Ok(PathBuf::from(text(operation, &captured.stdout)?.trim_end()))
     }
 
+    /// The git directory of this specific checkout or linked worktree, as an absolute path.
+    ///
+    /// For a linked worktree this points to `<common_dir>/worktrees/<name>`, distinct from [`Git::common_dir`].
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when the directory is no repository; [`GitError::Run`], [`GitError::OutputTooLong`] and
+    /// [`GitError::NotUtf8`].
+    pub async fn git_dir(&self) -> Result<PathBuf, GitError> {
+        let operation = GitOperation::GitPath;
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[arg("rev-parse"), arg("--path-format=absolute"), arg("--git-dir")],
+            )
+            .await?;
+        Ok(PathBuf::from(text(operation, &captured.stdout)?.trim_end()))
+    }
+
     /// Where git keeps `name` for this checkout: a file of its own directory (`MERGE_HEAD`, `rebase-merge`) or of the
     /// repository's shared one (`hooks`, `info/exclude`).
     ///
@@ -4251,5 +4270,34 @@ mod tests {
             "{result:?}"
         );
         assert_eq!(git.branch_tip(&moving).await.unwrap(), Some(second));
+    }
+
+    #[tokio::test]
+    async fn git_dir_returns_the_worktree_admin_dir_distinct_from_common_dir() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+        let wt_dir = fixture.sibling("linked-wt");
+        git.worktree_add(
+            &abs(&wt_dir),
+            &WorktreeBranch::New {
+                branch: branch("linked-branch"),
+                start: Revision::Branch(branch("main")),
+            },
+        )
+        .await
+        .unwrap();
+
+        let wt_git = isolated(&wt_dir, agent_identity());
+        let common = wt_git.common_dir().await.unwrap();
+        let dir = wt_git.git_dir().await.unwrap();
+
+        assert!(dir.is_absolute(), "expected absolute git_dir: {}", dir.display());
+        assert_ne!(dir, common, "linked worktree git_dir must differ from common_dir");
+        assert!(
+            dir.starts_with(common.join("worktrees")),
+            "expected {} under {}/worktrees",
+            dir.display(),
+            common.display()
+        );
     }
 }

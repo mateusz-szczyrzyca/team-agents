@@ -17,6 +17,7 @@ use agent_core::ids::{InvalidId, TaskId};
 use agent_core::state::GateTree;
 use agent_runtime::git::{CommitIdentity, Git, GitError, MergeState, Revision, TreeState};
 use agent_runtime::process::error_chain;
+use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::{Home, StoreError, read_gate_record};
 use clap::Args;
 
@@ -52,6 +53,9 @@ pub(crate) enum BoardDoneCheckError {
     /// The task's gate record cannot be read.
     #[error(transparent)]
     GateRecord(#[from] StoreError),
+    /// The configuration cannot be read when falling back from an unreadable `worktrees/` directory.
+    #[error("cannot read configuration to locate worktree")]
+    Settings(#[from] SettingsError),
     /// The answer cannot be written.
     #[error("cannot write the answer")]
     Output(#[source] io::Error),
@@ -144,6 +148,11 @@ pub(crate) async fn find_worktree(home: &Home, task: &TaskId) -> Result<Option<P
         Ok(entries) => entries,
         // A home that never made a worktree has none.
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+        // Inside a `full` Landlock sandbox `worktrees/` itself is not readable; fall back to probing each configured
+        // repository's worktree path directly.
+        Err(source) if source.kind() == io::ErrorKind::PermissionDenied => {
+            return find_worktree_from_config(home, task).await;
+        }
         Err(source) => return Err(read(source)),
     };
     while let Some(repository) = repositories.next_entry().await.map_err(read)? {
@@ -153,6 +162,28 @@ pub(crate) async fn find_worktree(home: &Home, task: &TaskId) -> Result<Option<P
             // A file of that name, or no entry: this repository has no worktree of the task.
             Ok(_) => {}
             Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(BoardDoneCheckError::Read {
+                    path: candidate,
+                    source,
+                });
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Locates `task`'s worktree by checking `worktrees/<repo>/<task>` for each configured repository in `agents.toml`.
+async fn find_worktree_from_config(home: &Home, task: &TaskId) -> Result<Option<PathBuf>, BoardDoneCheckError> {
+    let config = Settings::load_config(home).await?;
+    for repo in config.repo_names() {
+        let candidate = home.worktree_dir(repo, task);
+        match tokio::fs::metadata(&candidate).await {
+            Ok(found) if found.is_dir() => return Ok(Some(candidate)),
+            Ok(_) => {}
+            // Another repository's directory may not exist or may be denied by the sandbox.
+            Err(source)
+                if source.kind() == io::ErrorKind::NotFound || source.kind() == io::ErrorKind::PermissionDenied => {}
             Err(source) => {
                 return Err(BoardDoneCheckError::Read {
                     path: candidate,
@@ -197,3 +228,6 @@ async fn inspect(path: &Path) -> Result<Worktree, InspectError> {
     };
     Ok(Worktree::Out { head, tree })
 }
+
+#[cfg(test)]
+mod tests;

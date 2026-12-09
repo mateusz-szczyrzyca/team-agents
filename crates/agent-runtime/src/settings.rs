@@ -97,6 +97,28 @@ pub enum SettingsError {
 }
 
 impl Settings {
+    /// Reads and parses only `agents.toml` of `home`, without opening `secrets.toml` or checking `[sandbox]` extra
+    /// paths.
+    ///
+    /// Used by in-run commands (`guard-commit`, `_delegation-check`, `_board_done_check`) that run inside a `full`
+    /// sandbox where `secrets.toml` is unreadable.
+    ///
+    /// # Errors
+    /// [`SettingsError::MissingConfig`], [`SettingsError::Read`], [`SettingsError::NotUtf8`], [`SettingsError::TooLarge`],
+    /// or [`SettingsError::Config`].
+    pub async fn load_config(home: &Home) -> Result<Config, SettingsError> {
+        let config_path = home.config_file();
+        let config = read_text(&config_path, MAX_CONFIG_BYTES)
+            .await?
+            .ok_or_else(|| SettingsError::MissingConfig {
+                path: config_path.clone(),
+            })?;
+        Config::from_toml_str(&config.text).map_err(|source| SettingsError::Config {
+            path: config_path,
+            source,
+        })
+    }
+
     /// Reads `agents.toml` and `secrets.toml` of `home`.
     ///
     /// # Errors

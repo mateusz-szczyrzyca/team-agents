@@ -299,6 +299,8 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
             LogLevel::Warn,
         ),
         (LogEvent::ExcludedNotOnBus, "excluded_not_on_bus", LogLevel::Warn),
+        (LogEvent::SandboxApplied, "sandbox_applied", LogLevel::Info),
+        (LogEvent::SandboxUnavailable, "sandbox_unavailable", LogLevel::Error),
     ];
 
     assert_eq!(LogEvent::ALL.len(), expected.len());
@@ -561,4 +563,12 @@ fn investigation_failures_have_stable_info_events() {
 fn shift_no_free_agent_has_stable_info_event() {
     assert_eq!(LogEvent::ShiftNoFreeAgent.as_str(), "shift_no_free_agent");
     assert_eq!(LogEvent::ShiftNoFreeAgent.level(), LogLevel::Info);
+}
+
+#[test]
+fn sandbox_log_events_have_expected_names_and_levels() {
+    assert_eq!(LogEvent::SandboxApplied.as_str(), "sandbox_applied");
+    assert_eq!(LogEvent::SandboxApplied.level(), LogLevel::Info);
+    assert_eq!(LogEvent::SandboxUnavailable.as_str(), "sandbox_unavailable");
+    assert_eq!(LogEvent::SandboxUnavailable.level(), LogLevel::Error);
 }
