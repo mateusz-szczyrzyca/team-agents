@@ -140,7 +140,7 @@ group_cpu() {
 # idle_seconds pgid start — how long the group has used no CPU (stdout, status 0); status 1 and a new sample in
 # TEST_LOCK_FILE.progress when there is no sample of this holder or the CPU changed since it
 idle_seconds() {
-  local pg=$1 start=$2 cpu now s_pg="" s_cpu="" s_at="" tmp
+  local pg=$1 start=$2 cpu now s_pg="" s_cpu="" s_at=""
   cpu=$(group_cpu "$pg")
   now=$(date +%s)
   if [[ -r $PROGRESS ]]; then
@@ -153,9 +153,9 @@ idle_seconds() {
     printf '%s' "$((now - s_at))"
     return 0
   fi
-  tmp=$PROGRESS.$$   # written whole, then moved: a reader never sees half a sample
-  printf 'pgid=%s\ncpu=%s\nat=%s\n' "$pg" "$cpu" "$now" > "$tmp" || return 1
-  mv -f "$tmp" "$PROGRESS" || return 1
+  # written in place, never renamed: the file is a bind mount in the daemon's container, and a rename onto a mount
+  # point fails there, while on the host it would detach the inode the container still holds
+  printf 'pgid=%s\ncpu=%s\nat=%s\n' "$pg" "$cpu" "$now" > "$PROGRESS" || return 1
   return 1
 }
 
