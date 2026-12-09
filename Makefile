@@ -6,7 +6,8 @@
 #   make test    unit tests: Go (agentbus) and the Rust workspace
 #   make test-one CRATE=<crate> [TEST=<filter>]   the tests of one crate, or one filter, under the test lock
 #   make rust    the Rust workspace's checks: fmt, clippy -D warnings, tests, docs (docs/architecture.md)
-.PHONY: gate gate-full test test-one unit-go unit-bats lint lint-go lint-shell lint-docs tools build generate check-generated rust
+#   make container-build [IMAGE=<tag>]  builds the rootless Podman image under the test lock
+.PHONY: gate gate-full test test-one unit-go unit-bats lint lint-go lint-shell lint-docs tools build generate check-generated rust container-build
 
 # Go modules of this repository (each has its own go.mod): the bus the agents talk to, and the tools that check it.
 GO_MODULES := agentbus tools/doccheck tools/errgen
@@ -124,3 +125,10 @@ web-e2e:
 	@command -v chromium >/dev/null || { echo "missing prerequisite: chromium" >&2; exit 75; }
 	@node -e 'if (Number(process.versions.node.split(".")[0]) < 22) { console.error("missing prerequisite: node >= 22"); process.exitCode = 75; }'
 	@$(TEST_LOCK) sh -ec 'cargo build -p agent-web --locked; node tools/web-e2e/e2e.mjs'
+
+# Rootless Podman image for team-agents-daemon and team-agents-web. Runs under the test lock because the build compiles
+# the Rust workspace and loads the machine.
+IMAGE ?= localhost/team-agents:latest
+container-build:
+	@command -v podman >/dev/null || { echo "missing prerequisite: podman" >&2; exit 75; }
+	@$(TEST_LOCK) podman build -t $(IMAGE) -f Containerfile .

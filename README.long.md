@@ -2554,6 +2554,17 @@ an empty task set retains the unfiltered behavior of `inv_next`.
 
 ## MCP tools available to agents
 
+The bus opens task files (including investigation records, long-run notices, workspace request records and full
+activity copies) without following symlinks in the file or its parent directories. These paths must contain
+regular files and real directories. Optional record failures are logged; an unreadable long-run notice is not
+included in tool responses, and an unreadable workspace record leaves workers unavailable until it is repaired.
+
+`agentbus serve` accepts optional `--agent-program`, `--git-program` and `--setsid-program` absolute executable
+paths. The agent path overrides `--agent-cmd` and the team's saved wake command for that server; the other paths
+select Git and the detached-process launcher. A supplied path is used directly, with no search of `PATH` or
+fallback if it fails. Omitting these flags retains the previous executable selection, including `--agent-cmd`.
+These options prepare a trusted bus launch; they do not move the bus outside the sandbox on their own.
+
 | Tool | Purpose |
 |---|---|
 | `list_agents`, `send_message`, `read_messages`, `read_message`, `wait_for_message`, `set_status` | communication (`read_message` reads one long message whole by its number) |

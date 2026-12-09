@@ -1,6 +1,18 @@
 {
  "operations": [
   {
+   "type": "InvestigationRecord",
+   "op": "investigation record",
+   "what": "writing the optional investigation task record",
+   "causes": []
+  },
+  {
+   "type": "LongRunNote",
+   "op": "long-run note",
+   "what": "reading the optional long-run task notice",
+   "causes": []
+  },
+  {
    "type": "ToolCall",
    "op": "tools/call",
    "what": "an MCP tools/call request (before the tool runs)",
@@ -711,6 +723,11 @@
    "what": "the subcommand serve (the MCP server of an agent run)",
    "causes": [
     {
+     "name": "InvalidProgram",
+     "class": "InvalidArgument",
+     "doc": "an explicit executable path is not absolute"
+    },
+    {
      "name": "MissingAgent",
      "class": "InvalidArgument",
      "doc": "--agent is missing"
@@ -878,6 +895,11 @@
    "op": "normalize",
    "what": "the subcommand normalize",
    "causes": [
+    {
+     "name": "WriteTaskRecord",
+     "class": "Storage",
+     "doc": "a contained task record could not be written"
+    },
     {
      "name": "InvalidType",
      "class": "InvalidArgument",

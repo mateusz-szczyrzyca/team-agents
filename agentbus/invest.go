@@ -136,8 +136,8 @@ func (inv *Investigation) transition(to InvestigationStatus, at Timestamp) busEv
 // record appends an entry to the investigation's markdown record. The record is auxiliary: a write failure
 // is logged and does not fail the operation that produced the entry.
 func (inv *Investigation) record(entry string) {
-	if serr := appendFile(inv.File, entry); serr != nil {
-		warnSideEffect("write investigation record", serr, "investigation", inv.ID, "file", inv.File)
+	if serr := writeTaskFile(inv.File, entry, os.O_APPEND); serr != nil {
+		warnSideEffect("write investigation record", fromStorage(InvestigationRecordStorage, serr), "investigation", inv.ID, "file", inv.File)
 	}
 }
 
