@@ -197,3 +197,6 @@ async fn inspect(path: &Path) -> Result<Worktree, InspectError> {
     };
     Ok(Worktree::Out { head, tree })
 }
+
+#[cfg(test)]
+mod tests;
