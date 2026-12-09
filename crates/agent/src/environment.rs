@@ -263,8 +263,21 @@ impl Environment {
     /// # Errors
     /// [`EnvironmentError::PromptsDirNotText`] when `AGENTS_PROMPTS_DIR` is not UTF-8 text,
     /// [`EnvironmentError::PromptsDirNotAbsolute`] when `AGENTS_PROMPTS_DIR` is not an absolute path.
-    pub(crate) fn prompts_dir(&self, _home: &Home, _cli_override: Option<&Path>) -> Result<PathBuf, EnvironmentError> {
-        Ok(PathBuf::new())
+    pub(crate) fn prompts_dir(&self, home: &Home, cli_override: Option<&Path>) -> Result<PathBuf, EnvironmentError> {
+        if let Some(dir) = cli_override {
+            return Ok(dir.to_path_buf());
+        }
+        let Some(value) = self.prompts_dir.as_ref().filter(|value| !value.is_empty()) else {
+            return Ok(home.prompts_dir());
+        };
+        let text = value
+            .to_str()
+            .ok_or_else(|| EnvironmentError::PromptsDirNotText { value: value.clone() })?;
+        let dir = AbsolutePath::from_str(text).map_err(|source| EnvironmentError::PromptsDirNotAbsolute {
+            value: text.to_owned(),
+            source,
+        })?;
+        Ok(dir.as_path().to_path_buf())
     }
 }
 
