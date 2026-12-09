@@ -1049,7 +1049,15 @@ func (s *Server) delegateWith(request, context string, follows int64, named Dele
 		if named.Step != "" {
 			team := st.Teams[s.team]
 			if team != nil || len(s.workers) > 0 {
-				if freeWorkersState(st, team, s.workers, s.tasksDir) <= 0 {
+				var free int
+				if s.skipWorkspaceScan {
+					// Under full Landlock sandboxing, AGENTS_HOME/tasks is intentionally unreadable;
+					// bus-state checks still run here and the unsandboxed daemon enforces unsettled-workspace guards.
+					free = freeWorkersState(st, team, s.workers)
+				} else {
+					free = freeWorkersState(st, team, s.workers, s.tasksDir)
+				}
+				if free <= 0 {
 					msg := fmt.Sprintf("no worker of the pool is free now: do step %s yourself, or ask again for a later step", named.Step)
 					if len(s.workers) == 0 || (team != nil && teamHasWorkers(team)) {
 						msg = fmt.Sprintf("no worker of your team is free now: do step %s yourself, or ask again for a later step", named.Step)

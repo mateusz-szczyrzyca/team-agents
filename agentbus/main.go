@@ -1341,6 +1341,7 @@ func (f serveFlags) server(r Role, tr Tier, out *json.Encoder) *Server {
 		peers: strings.Split(*f.peers, ","),
 		role:  r, queueMax: *f.queueMax, tasksDir: *f.tasksDir, team: *f.team,
 		tier: tr, agentCmd: *f.agentCmd, home: *f.home, plan: *f.plan,
+		skipWorkspaceScan: *f.skipWorkspaceScan,
 	}
 	if s.tasksDir == "" {
 		s.tasksDir = filepath.Join(filepath.Dir(*f.dir), "tasks")
