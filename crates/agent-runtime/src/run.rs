@@ -738,6 +738,20 @@ impl RunEngine {
         tracing::Instrument::instrument(operation, span).await
     }
 
+    /// Prepares the launch specification for `job` and applies any configured `AGENTS_PROMPTS_DIR` override.
+    async fn prepare_launch(
+        &self,
+        job: &RunJob,
+        account: Option<&agent_core::config::AccountName>,
+        sandbox: Option<&SandboxRunContext>,
+    ) -> Result<launch::Launch, RunError> {
+        let mut launch = launch::prepare(&self.parts, job, account, sandbox, self.kernel_support).await?;
+        if let Some(prompts_dir) = self.prompts_dir.as_deref() {
+            launch::set_prompts_dir(&mut launch, prompts_dir)?;
+        }
+        Ok(launch)
+    }
+
     /// Carries out the process lifecycle whose completion is logged by [`Self::run_held`].
     async fn run_held_lifecycle(
         &self,
@@ -747,10 +761,7 @@ impl RunEngine {
         cancel: &CancellationToken,
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
-        let mut launch = launch::prepare(&self.parts, &job, account, sandbox, self.kernel_support).await?;
-        if let Some(prompts_dir) = self.prompts_dir.as_deref() {
-            launch::set_prompts_dir(&mut launch, prompts_dir)?;
-        }
+        let launch = self.prepare_launch(&job, account, sandbox).await?;
         let stdout = launch.process.stdout_file.clone();
         let stderr = launch.process.stderr_file.clone();
         let head_before = self.head_of_worktree(&job).await;

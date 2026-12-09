@@ -531,6 +531,7 @@ impl AccountVariables<'_> {
 }
 
 /// Paths the harness passes into a run or check environment.
+#[derive(Clone, Copy)]
 struct HarnessPaths<'a> {
     /// `AGENTS_HOME`.
     home: &'a Path,
