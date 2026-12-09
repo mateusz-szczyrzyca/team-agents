@@ -263,3 +263,27 @@ fn check_sandbox_paths_passes_when_all_exist_and_refuses_missing_naming_path() {
     );
     assert!(err.to_string().contains("/opt/read"));
 }
+
+#[test]
+fn check_sandbox_paths_refuses_tilde_expansion_exceeding_max_path_len() {
+    let suffix = "a".repeat(4090);
+    let raw = format!("~/{suffix}");
+    let toml = format!("{}\n[sandbox]\nextra_writable = [{raw:?}]\n", base_agents());
+    let config = Config::from_toml_str(&toml).expect("raw path is within 4096 bytes");
+    let home = AbsolutePath::from_str("/home/developer").expect("home");
+
+    let err = config
+        .check_sandbox_paths(&home, |_| true)
+        .expect_err("expanded path exceeds MAX_PATH_LEN");
+    assert!(
+        matches!(
+            &err,
+            SandboxPathError::Resolve {
+                key: SandboxPathKey::ExtraWritable,
+                configured,
+                ..
+            } if configured.as_str() == raw
+        ),
+        "expected SandboxPathError::Resolve, got {err:?}"
+    );
+}
