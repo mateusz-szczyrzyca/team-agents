@@ -575,6 +575,20 @@ async function main() {
                 await writeFile(join(screenshots, `stats-${scheme}-hover.png`), Buffer.from(screenshot.data, 'base64'));
             });
         }
+        for (const scheme of ['light', 'dark']) {
+            await check(`stats-models-${scheme}`, async () => {
+                await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+                await viewport(1280, 800, false);
+                await navigate('/stats?days=all');
+                assert(await evaluate(`(() => {
+                    const section = document.querySelector('#stats-models');
+                    return section && (section.querySelectorAll('table.profile-table').length === 4 || section.textContent.includes('No runs in this range.'));
+                })()`), 'expected four model tables or the empty range message');
+                assert(browserErrors.length === 0, `browser errors: ${browserErrors.join('; ')}`);
+                const screenshot = await send('Page.captureScreenshot', { format: 'png' });
+                await writeFile(join(screenshots, `stats-models-${scheme}.png`), Buffer.from(screenshot.data, 'base64'));
+            });
+        }
         await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
         await check('stats-section-card-hover', async () => {
             await navigate('/stats?days=all');

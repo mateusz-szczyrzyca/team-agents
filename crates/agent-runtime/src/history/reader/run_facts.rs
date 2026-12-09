@@ -6,7 +6,7 @@ use agent_core::model_profile::RunFact;
 use agent_core::state::Timestamp;
 use rusqlite::{Row, Transaction, params};
 
-use super::{ReadError, Reader, Row_, STEP_RESULTS_VERSION, count, query};
+use super::{ReadError, Reader, Row_, RunFactRow, STEP_RESULTS_VERSION, count, query};
 use crate::history::codec::{parse_time, time_key, time_key_sql};
 use crate::history::migrate::version_of;
 use crate::history::schema::DAEMON_LOGS_VERSION;
@@ -17,6 +17,32 @@ use crate::history::usage::{has_table, read_count};
 /// # Errors
 /// [`ReadError`] when the snapshot, query or a selected value cannot be read.
 pub(super) fn read(reader: &Reader, from: Timestamp, to: Timestamp) -> Result<Vec<RunFact>, ReadError> {
+    read_with(reader, from, to, decode)
+}
+
+/// Reads the same facts with the dimensions needed for historical profile filters.
+pub(super) fn read_rows(reader: &Reader, from: Timestamp, to: Timestamp) -> Result<Vec<RunFactRow>, ReadError> {
+    read_with(reader, from, to, |row| {
+        let id: String = row.get(0).map_err(query("runs"))?;
+        let here = Row_::of("runs", &id);
+        let at: String = row.get(3).map_err(query("runs"))?;
+        let cli: String = row.get(14).map_err(query("runs"))?;
+        Ok(RunFactRow {
+            run: here.value("run", id.parse())?,
+            at: here.value("at", parse_time(&at))?,
+            cli: here.value("cli", cli.parse())?,
+            fact: decode(row)?,
+        })
+    })
+}
+
+/// Keeps both public views on the same query without changing legacy decoding.
+fn read_with<T>(
+    reader: &Reader,
+    from: Timestamp,
+    to: Timestamp,
+    decode: impl Fn(&Row<'_>) -> Result<T, ReadError>,
+) -> Result<Vec<T>, ReadError> {
     let tx = reader.snapshot("runs")?;
     let sql = statement(&tx)?;
     let mut statement = tx.prepare(&sql).map_err(query("runs"))?;
@@ -63,7 +89,7 @@ fn statement(tx: &Transaction<'_>) -> Result<String, ReadError> {
     // Aggregate each one-to-many relation separately so steps cannot multiply commit cuts.
     Ok(format!(
         "WITH selected AS MATERIALIZED (\
-           SELECT r.run, r.agent, r.role, r.at, r.task, e.at AS ended, e.how, \
+           SELECT r.run, r.agent, r.role, r.at, r.task, r.cli, e.at AS ended, e.how, \
                   {tokens} AS tokens_written, {context} AS last_context \
            FROM runs r JOIN run_ends e ON e.run = r.run {usage} \
            WHERE ({}) >= ?1 AND ({}) < ?2\
@@ -80,7 +106,7 @@ fn statement(tx: &Transaction<'_>) -> Result<String, ReadError> {
          ), cuts AS ({cuts}) \
          SELECT r.run, r.agent, r.role, r.at, r.ended, r.how, r.tokens_written, r.last_context, \
                 COALESCE(c.tool_calls,0), COALESCE(c.calls_with_outcome,0), COALESCE(c.failed_calls,0), \
-                c.bad_kind, c.bad_outcome, COALESCE(cuts.commit_cuts,0) \
+                c.bad_kind, c.bad_outcome, COALESCE(cuts.commit_cuts,0), r.cli \
          FROM selected r LEFT JOIN calls c ON c.run = r.run LEFT JOIN cuts ON cuts.run = r.run \
          ORDER BY {}, r.run",
         time_key_sql!("r.at"),
