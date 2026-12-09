@@ -1497,3 +1497,16 @@ async fn a_restart_that_exhausts_the_retries_of_a_session_starts_the_task_in_a_n
     assert_eq!(member.renewals().map(agent_core::state::Renewals::used), Some(1));
     assert_eq!(f.notifications(), Vec::<String>::new());
 }
+
+/// A notification still in its hidden temporary file, before it gets its name, is not one the human was told: the
+/// tests that wait for a notification read the folder while the daemon writes to it (#726).
+#[test]
+fn a_notification_still_being_written_is_not_read() {
+    let f = Fixture::new(&solo_state(), 3, "done");
+    let dir = f.home.notifications_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notification-20261209-000000-1.md"), "task 1 failed").unwrap();
+    std::fs::write(dir.join(".notification-AbC123.tmp"), "task 1 failed, half").unwrap();
+
+    assert_eq!(f.notifications(), vec!["task 1 failed".to_owned()]);
+}
