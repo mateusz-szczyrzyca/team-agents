@@ -155,7 +155,7 @@ pub(super) fn render(days: &Days, now: Timestamp, zone: Zone, filters: &Filters)
         },
     );
     h.raw("<p>Delivered alone means a closed round approved or merged without a handover. Score = delivered alone / (delivered alone + taken through its fault), rounded down; the bar shows that percentage. Times are median minutes over delivered-alone items; runs per item is a median count.</p>")
-        .raw("<p>A handover after the member reported DONE (#501), a busy agent, a shift, a swap, a replacement and the provider's problems never lower the score. Handovers without its fault and abandoned rounds are excluded from the score.</p>")
+        .raw("<p>A round-overdue handover after the member reported DONE (#501), a busy agent, a shift, a swap, a replacement and the provider's problems never lower the score. Handovers without its fault and abandoned rounds are excluded from the score.</p>")
         .raw("<p>Some CLIs report no cost, context or tool-call outcome. Coverage shows reporting runs / runs; unknown values are —. Failed tool calls are a percentage of steps with an outcome. Per-item problem averages use delivered-alone and taken-through-its-fault rounds.</p></section>");
     Ok(h.finish())
 }
