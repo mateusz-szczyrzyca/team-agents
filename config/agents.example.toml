@@ -89,6 +89,9 @@ incremental = false
 # Paths start at the root: there is no `~`. Every setting here has a default.
 
 [binaries]
+# Inside the rootless Podman image (README.long.md, "Installation with Podman"), all five binaries live under
+# /usr/local/bin/{claude,codex,agy,opencode,agentbus} and the toolchains live on:
+# agent_path = ["/usr/local/cargo/bin", "/usr/local/go/bin", "/usr/local/bin", "/usr/bin", "/bin"]
 claude = "/home/you/.local/bin/claude"
 codex = "/home/you/.local/bin/codex"
 agy = "/home/you/.local/bin/agy"

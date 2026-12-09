@@ -293,6 +293,186 @@ the daemon — by hand (`agent daemon`, logs on stderr) or as a user service:
 the configuration once, at its start, and the prompts from the directory it was given: after a change of either, and
 after building a new version, restart it.
 
+### Installation with Podman
+
+You can run the daemon and the read-only dashboard as two rootless Podman containers (`team-agents-daemon` and
+`team-agents-web`) built from one image (`localhost/team-agents:latest`), managed by `systemd --user` through Quadlet.
+The image packages `agent`, `agent-web`, `agentbus`, `prompts/` (via `AGENTS_PROMPTS_DIR=/usr/local/share/team-agents/prompts`),
+pinned Rust, Go, and Node.js toolchains, and all four agent CLIs (`claude`, `codex`, `agy`, `opencode`) with
+`DISABLE_AUTOUPDATER=1`, so you do not need to install those toolchains or CLIs on the host.
+
+Requirements on the host: Linux with rootless Podman ≥ 5, `systemd --user`, `git`, `make`, and a checkout of this
+repository.
+
+1. **Enable user lingering** (once per host, so the user services start at boot and stay running after logout):
+
+   ```sh
+   loginctl enable-linger "$USER"
+   ```
+
+2. **Build the image** (runs under `tools/test-lock.sh`; pass `IMAGE=<tag>` to override `localhost/team-agents:latest`):
+
+   ```sh
+   make container-build
+   ```
+
+3. **Prepare `AGENTS_HOME`, `agents.toml`, and `secrets.toml`** (no `$AGENTS_HOME/prompts` copy is needed — the image
+   sets `AGENTS_PROMPTS_DIR=/usr/local/share/team-agents/prompts`, which `agent daemon`, `agent guard-commit`, and
+   `agent checkpoints` all read):
+
+   ```sh
+   export AGENTS_HOME=~/agents-rs
+   mkdir -p -m 700 "$AGENTS_HOME"
+   cp config/agents.example.toml "$AGENTS_HOME/agents.toml"
+   ```
+
+   Edit `$AGENTS_HOME/agents.toml` so `[binaries]` points to `/usr/local/bin/{claude,codex,agy,opencode,agentbus}` and
+   `agent_path` is `["/usr/local/cargo/bin", "/usr/local/go/bin", "/usr/local/bin", "/usr/bin", "/bin"]`. Write
+   `$AGENTS_HOME/secrets.toml` (mode `0600`) as [`docs/configuration.md`](docs/configuration.md#secretstoml) describes.
+
+4. **Install the Quadlet units and systemd target:** Quadlet generates services for `.container` and `.volume` files in
+   `~/.config/containers/systemd/`, while `.target` is an ordinary user unit in `~/.config/systemd/user/`:
+
+   ```sh
+   mkdir -p ~/.config/containers/systemd ~/.config/systemd/user
+   cp config/quadlet/*.container config/quadlet/*.volume ~/.config/containers/systemd/
+   cp config/systemd/team-agents.target ~/.config/systemd/user/
+   ```
+
+   Review `~/.config/containers/systemd/team-agents-daemon.container` and `team-agents-web.container` and adjust:
+   - `AGENTS_HOME` (in `Environment=` and both `Volume=` lines of **both** container units) if you use a directory other
+     than `%h/agents-rs`.
+   - Repository mounts in `team-agents-daemon.container`: add **one** `Volume=%h/projects/<repo>:%h/projects/<repo>:rw`
+     line per repository configured in `agents.toml`. Never mount all of `%h/projects` — host notes and scripts there
+     must stay outside every container and sandbox.
+   - Any extra CLI login directory (for example `Volume=%h/.codex-extra:%h/.codex-extra:rw`) if you use multiple accounts.
+
+   The three named volumes in `config/quadlet/` keep container-only writable state out of your host home:
+   `team-agents-home.volume` (`%h:U`, writable container `$HOME`), `team-agents-cargo.volume` (`%h/.cargo`,
+   `CARGO_HOME=%h/.cargo`, kept under `$HOME` so Landlock's `BUILD_CACHE_DIRS` allows Cargo writes), and
+   `team-agents-local.volume` (`%h/.local:U`, giving user-owned parent directories for the nested OpenCode mount).
+
+5. **Create the daemon's GitHub token secret** (for `git fetch`/`push` over HTTPS):
+
+   ```sh
+   podman secret create team-agents-gh-token /path/to/gh-token-file
+   ```
+
+   `team-agents-daemon.container` mounts it as a file (`Secret=team-agents-gh-token,type=mount,mode=0400,uid=%U`) at
+   `/run/secrets/team-agents-gh-token`. `uid=%U` makes it readable by your user under `UserNS=keep-id`, and the
+   `/etc/gitconfig` credential helper passes it only to `/usr/bin/gh auth git-credential` so `GH_TOKEN` never appears in
+   the container or run environment (and Landlock's `full` sandbox denies `/run/secrets`). Delete the temporary token
+   file once the Podman secret is created.
+
+6. **Sign in to the agent CLIs you use** (one-shot containers with `--network=host` and `:rw` mounts of the host login
+   directories — no host CLI install needed; forward the callback port with `ssh -L` when logging in over SSH):
+
+   ```sh
+   # Claude Code
+   mkdir -p ~/.claude
+   podman run --rm -it --network=host --userns=keep-id -e HOME="$HOME" \
+     -v "$HOME/.claude:$HOME/.claude:rw" \
+     --entrypoint claude localhost/team-agents:latest auth login
+
+   # Codex CLI (--device-auth works headlessly without a local browser)
+   mkdir -p ~/.codex
+   podman run --rm -it --network=host --userns=keep-id -e HOME="$HOME" \
+     -v "$HOME/.codex:$HOME/.codex:rw" \
+     --entrypoint codex localhost/team-agents:latest login --device-auth
+
+   # Antigravity (agy; or supply GEMINI_API_KEY in secrets.toml)
+   mkdir -p ~/.gemini
+   podman run --rm -it --network=host --userns=keep-id -e HOME="$HOME" \
+     -v "$HOME/.gemini:$HOME/.gemini:rw" \
+     --entrypoint agy localhost/team-agents:latest auth login
+
+   # OpenCode (API providers read keys from secrets.toml; use this for OAuth)
+   mkdir -p ~/.config/opencode ~/.local/share/opencode
+   podman run --rm -it --network=host --userns=keep-id -e HOME="$HOME" \
+     -v "$HOME/.config/opencode:$HOME/.config/opencode:rw" \
+     -v "$HOME/.local/share/opencode:$HOME/.local/share/opencode:rw" \
+     --entrypoint opencode localhost/team-agents:latest auth login
+   ```
+
+7. **Start and verify:**
+
+   ```sh
+   systemctl --user daemon-reload
+   systemctl --user enable --now team-agents.target
+   podman exec team-agents-daemon agent status
+   curl -fsS http://127.0.0.1:8787/ >/dev/null
+   journalctl --user -u team-agents-daemon -u team-agents-web -n 30
+   ```
+
+   `team-agents-web` binds loopback `127.0.0.1:8787` and uses `Network=pasta:--host-lo-to-ns-lo` so the host can reach
+   it on `http://127.0.0.1:8787/` while keeping `agent-web` isolated from repositories and login directories.
+
+#### Updating after a merge
+
+Rebuild the image and restart the target:
+
+```sh
+git pull --ff-only
+make container-build
+systemctl --user restart team-agents.target
+```
+
+Unchanged `base-tools` and `cli-*` stages hit Podman's cache; `PartOf=team-agents.target` restarts both containers
+together, keeping the binaries and baked `prompts/` in lockstep.
+
+#### Moving a running host installation to Podman
+
+To migrate an existing host installation without losing `state.json`, `history.db`, or open worktrees:
+
+1. Build `localhost/team-agents:latest` (`make container-build`), ensure `loginctl enable-linger "$USER"`, and create
+   the `team-agents-gh-token` Podman secret (`podman secret create team-agents-gh-token ...`).
+2. Install the Quadlet units in `~/.config/containers/systemd/` and `team-agents.target` in `~/.config/systemd/user/`,
+   configuring the **exact same host paths** (`AGENTS_HOME`, one `Volume=` per repository, login directories `:rw`,
+   `secrets.toml` `:ro`).
+3. Back up `$AGENTS_HOME/agents.toml`, then update `[binaries]` to `/usr/local/bin/{claude,codex,agy,opencode,agentbus}`
+   and `agent_path` to `["/usr/local/cargo/bin", "/usr/local/go/bin", "/usr/local/bin", "/usr/bin", "/bin"]`.
+4. Stop the host services cleanly (`systemctl --user stop agent-web.service agent-daemon.service`) and confirm no
+   `agent` process still holds `daemon.lock` so `state.json` and SQLite WAL `history.db` are quiescent.
+5. Copy `state.json`, `history.db*`, `bus/`, `prompts/`, and `agents.toml` to a timestamped backup directory outside
+   `$AGENTS_HOME`:
+
+   ```sh
+   backup=~/agents-backup-$(date +%Y%m%d-%H%M%S)
+   mkdir -p -m 700 "$backup"
+   cp -a "$AGENTS_HOME/state.json" "$AGENTS_HOME"/history.db* "$AGENTS_HOME/bus" \
+     "$AGENTS_HOME/prompts" "$AGENTS_HOME/agents.toml" "$backup/"
+   ```
+
+6. Disable the old host units (`systemctl --user disable agent-web.service agent-daemon.service`), keeping the unit
+   files on disk for rollback.
+7. Start the containerized target and verify:
+
+   ```sh
+   systemctl --user daemon-reload
+   systemctl --user enable --now team-agents.target
+   podman exec team-agents-daemon agent status
+   curl -fsS http://127.0.0.1:8787/ >/dev/null
+   journalctl --user -u team-agents-daemon -n 30
+   ```
+
+**Rollback:** stop and disable the containerized target (`systemctl --user disable --now team-agents.target`), restore
+`agents.toml` (and `state.json`/`history.db*` if needed) from `$backup`, and re-enable the host units
+(`systemctl --user enable --now agent-daemon.service agent-web.service`).
+
+#### Caveats
+
+- **Identical paths inside and outside:** keep every mount at the same path (`%h/...:%h/...`) with `UserNS=keep-id`
+  and `HOME=%h`. Git worktree metadata, `state.json`, `snapshot-checkouts/`, `[accounts.*.env]`, and Claude Code
+  session directories all store absolute paths that break if host and container paths differ.
+- **Gates and tests (`tools/test-lock.sh`):** run all agent builds and gates inside `team-agents-daemon`, where runs
+  share one PID namespace so `/tmp/.make.command.lck` works unchanged. Do **not** bind-mount `/tmp/.make.command.lck`
+  between host and container: host PIDs are invisible inside the container's PID namespace and cause false stale-lock
+  eviction. Run manual gates via `podman exec team-agents-daemon ...`.
+- **Per-run resource limits (Layer D):** `systemd-run --user --scope` is unavailable inside a rootless container without
+  a D-Bus user session, so Layer D falls back to the container-level cgroup v2 limits (`MemoryMax=`, `CPUQuota=`,
+  `TasksMax=` in `team-agents-daemon.container`), alongside the process-group watchdog. Landlock (Layer A) works out of
+  the box under Podman's default seccomp profile.
+
 ## Configuration
 
 `agents.toml` (the agents and investigators, their CLIs and models, tiers, limits, identity, notifications, the
