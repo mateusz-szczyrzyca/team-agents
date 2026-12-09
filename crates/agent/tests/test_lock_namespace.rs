@@ -362,4 +362,94 @@ mod test_lock_namespace {
         }
         drop(place_holder.wait());
     }
+
+    /// A field the holder file holds, as `key=value`.
+    fn holder_field(lock: &Path, key: &str) -> Option<String> {
+        let text = fs::read_to_string(lock).ok()?;
+        text.lines()
+            .find_map(|line| line.strip_prefix(&format!("{key}=")).map(str::to_owned))
+    }
+
+    /// Sends `signal` to the process group `pgid`; a group that is already gone is an expected answer.
+    fn signal_group(pgid: u32, signal: &str) {
+        let signalled = Command::new("kill")
+            .args(["-s", signal, "--", &format!("-{pgid}")])
+            .status();
+        if let Err(err) = signalled {
+            eprintln!("could not signal the process group {pgid}: {err}");
+        }
+    }
+
+    /// A holder the script starts itself, so its own holder fields are the ones under test.
+    struct ScriptHolder {
+        /// The running holder script.
+        child: Child,
+        /// The lock file the script writes its fields into.
+        lock: PathBuf,
+    }
+
+    impl ScriptHolder {
+        /// Starts `test-lock.sh holder sleep 120` and waits for the script to write the holder fields.
+        fn start(lock: &Path) -> ScriptHolder {
+            let mut child = lock_script(lock, &[])
+                .args(["holder", "sleep", "120"])
+                .process_group(0)
+                .spawn()
+                .expect("start the script holder");
+            let deadline = Instant::now() + BOUND;
+            while Instant::now() < deadline {
+                if holder_field(lock, "label").as_deref() == Some("holder")
+                    || child.try_wait().expect("poll the script holder").is_some()
+                {
+                    break;
+                }
+                std::thread::sleep(POLL);
+            }
+            ScriptHolder {
+                child,
+                lock: lock.to_path_buf(),
+            }
+        }
+    }
+
+    impl Drop for ScriptHolder {
+        /// A test that fails leaves nothing behind: the script's own `TERM` trap stops the test command it
+        /// started in a group of its own, and that group is killed when the script does not answer.
+        fn drop(&mut self) {
+            if self.child.try_wait().expect("poll the script holder").is_some() {
+                return;
+            }
+            signal_group(self.child.id(), "TERM");
+            let deadline = Instant::now() + BOUND;
+            while self.child.try_wait().expect("poll the script holder").is_none() {
+                if Instant::now() > deadline {
+                    signal_group(self.child.id(), "KILL");
+                    if let Some(pgid) = holder_field(&self.lock, "pgid")
+                        .and_then(|pgid| pgid.parse::<u32>().ok())
+                    {
+                        signal_group(pgid, "KILL");
+                    }
+                    break;
+                }
+                std::thread::sleep(POLL);
+            }
+            if let Err(err) = self.child.wait() {
+                eprintln!("could not wait for the script holder: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_script_holder_writes_its_own_pid_namespace() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let lock = dir.path().join("test.lck");
+        let _holder = ScriptHolder::start(&lock);
+
+        assert_eq!(
+            holder_field(&lock, "pidns").as_deref(),
+            Some(pid_namespace().as_str()),
+            "the holder must record the PID namespace it runs in: {:?}",
+            fs::read_to_string(&lock)
+        );
+    }
 }
