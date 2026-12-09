@@ -990,8 +990,8 @@ impl Reader {
     ///
     /// # Errors
     /// [`ReadError`] when a selected row or the database cannot be read.
-    pub fn run_fact_rows_between(&self, _from: Timestamp, _to: Timestamp) -> Result<Vec<RunFactRow>, ReadError> {
-        Ok(Vec::new())
+    pub fn run_fact_rows_between(&self, from: Timestamp, to: Timestamp) -> Result<Vec<RunFactRow>, ReadError> {
+        run_facts::read_rows(self, from, to)
     }
 
     /// The checkpoints of `round`, oldest first.
