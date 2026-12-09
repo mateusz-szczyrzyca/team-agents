@@ -19,7 +19,7 @@ use crate::cli::adapter_for;
 use crate::commit_guard::hooks::{HooksError, install_hooks};
 use crate::git::{CommitIdentity, Git};
 use crate::process::{ProcessSpec, error_chain};
-use crate::store::{HOME_VARIABLE, StateStore};
+use crate::store::{HOME_VARIABLE, PROMPTS_DIR_VARIABLE, StateStore};
 use tokio::io::AsyncWriteExt;
 
 mod sandbox;
@@ -307,6 +307,18 @@ pub(super) async fn prepare(
     let mut launch = prepare_unsandboxed(parts, job, account).await?;
     sandbox::apply_sandbox(parts, job, sandbox_ctx, kernel_support, &mut launch.process).await?;
     Ok(launch)
+}
+
+/// Sets `AGENTS_PROMPTS_DIR` on `launch` so in-run hooks read the same prompt files as the daemon.
+///
+/// # Errors
+/// [`RunError::PathNotUtf8`] when `prompts_dir` is not valid UTF-8.
+pub(super) fn set_prompts_dir(launch: &mut Launch, prompts_dir: &Path) -> Result<(), RunError> {
+    launch
+        .process
+        .env
+        .insert(env_name(PROMPTS_DIR_VARIABLE)?, utf8(prompts_dir)?.to_owned());
+    Ok(())
 }
 
 /// Builds the unsandboxed [`Launch`] for `job` before sandbox rules and wrapping are applied.

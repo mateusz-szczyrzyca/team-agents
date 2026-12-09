@@ -512,6 +512,9 @@ pub struct RunEngine {
     shown_readings: Arc<Mutex<Vec<RunReadings>>>,
     /// Optional injected Landlock kernel support probe result; `None` probes the running host.
     kernel_support: Option<crate::sandbox::KernelSupport>,
+    /// Directory of the prompt files passed to every run in `AGENTS_PROMPTS_DIR`; `None` leaves the variable unset in
+    /// the launch environment (so any value in the process environment is inherited).
+    prompts_dir: Option<PathBuf>,
 }
 
 impl RunEngine {
@@ -525,6 +528,7 @@ impl RunEngine {
             due_reminders: Arc::new(Mutex::new(Vec::new())),
             shown_readings: Arc::new(Mutex::new(Vec::new())),
             kernel_support: None,
+            prompts_dir: None,
         }
     }
 
@@ -532,6 +536,13 @@ impl RunEngine {
     #[must_use]
     pub fn with_kernel_support(mut self, support: crate::sandbox::KernelSupport) -> Self {
         self.kernel_support = Some(support);
+        self
+    }
+
+    /// The same engine, passing `prompts_dir` as `AGENTS_PROMPTS_DIR` to every run it starts.
+    #[must_use]
+    pub fn with_prompts_dir(mut self, prompts_dir: PathBuf) -> Self {
+        self.prompts_dir = Some(prompts_dir);
         self
     }
 
@@ -728,6 +739,20 @@ impl RunEngine {
         tracing::Instrument::instrument(operation, span).await
     }
 
+    /// Prepares the launch specification for `job` and applies any configured `AGENTS_PROMPTS_DIR` override.
+    async fn prepare_launch(
+        &self,
+        job: &RunJob,
+        account: Option<&agent_core::config::AccountName>,
+        sandbox: Option<&SandboxRunContext>,
+    ) -> Result<launch::Launch, RunError> {
+        let mut launch = launch::prepare(&self.parts, job, account, sandbox, self.kernel_support).await?;
+        if let Some(prompts_dir) = self.prompts_dir.as_deref() {
+            launch::set_prompts_dir(&mut launch, prompts_dir)?;
+        }
+        Ok(launch)
+    }
+
     /// Carries out the process lifecycle whose completion is logged by [`Self::run_held`].
     async fn run_held_lifecycle(
         &self,
@@ -737,7 +762,7 @@ impl RunEngine {
         cancel: &CancellationToken,
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
-        let launch = launch::prepare(&self.parts, &job, account, sandbox, self.kernel_support).await?;
+        let launch = self.prepare_launch(&job, account, sandbox).await?;
         let stdout = launch.process.stdout_file.clone();
         let stderr = launch.process.stderr_file.clone();
         let head_before = self.head_of_worktree(&job).await;
