@@ -299,6 +299,8 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
             LogLevel::Warn,
         ),
         (LogEvent::ExcludedNotOnBus, "excluded_not_on_bus", LogLevel::Warn),
+        (LogEvent::SandboxApplied, "sandbox_applied", LogLevel::Info),
+        (LogEvent::SandboxUnavailable, "sandbox_unavailable", LogLevel::Error),
     ];
 
     assert_eq!(LogEvent::ALL.len(), expected.len());
