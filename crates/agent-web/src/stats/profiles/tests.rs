@@ -158,3 +158,9 @@ fn rereads_past_days_after_sixty_seconds_and_keeps_snapshot_when_loading_fails()
         .unwrap();
     assert!(Arc::ptr_eq(&later, &kept));
 }
+
+#[test]
+fn explains_that_done_exempts_only_round_overdue_handovers() {
+    let html = output(&snapshot(facts()), "days=all");
+    assert!(html.contains("A round-overdue handover after the member reported DONE (#501)"));
+}
