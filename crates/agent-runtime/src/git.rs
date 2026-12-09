@@ -1519,8 +1519,15 @@ impl Git {
     /// [`GitError::Failed`] when the directory is no repository; [`GitError::Run`], [`GitError::OutputTooLong`] and
     /// [`GitError::NotUtf8`].
     pub async fn git_dir(&self) -> Result<PathBuf, GitError> {
-        let _ = self;
-        Ok(PathBuf::from("/wrong"))
+        let operation = GitOperation::GitPath;
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[arg("rev-parse"), arg("--path-format=absolute"), arg("--git-dir")],
+            )
+            .await?;
+        Ok(PathBuf::from(text(operation, &captured.stdout)?.trim_end()))
     }
 
     /// Where git keeps `name` for this checkout: a file of its own directory (`MERGE_HEAD`, `rebase-merge`) or of the

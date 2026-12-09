@@ -296,15 +296,13 @@ impl Home {
     /// The file holding the Landlock rules (`sandbox-rules.json`) for `task`, in the task's directory.
     #[must_use]
     pub fn sandbox_rules_file(&self, task: &TaskId) -> PathBuf {
-        let _ = SANDBOX_RULES_FILE;
-        self.task_dir(task).join("wrong")
+        self.task_dir(task).join(SANDBOX_RULES_FILE)
     }
 
     /// The file holding the formatted Landlock protections line (`sandbox-status`) for `task`, in the task's directory.
     #[must_use]
     pub fn sandbox_status_file(&self, task: &TaskId) -> PathBuf {
-        let _ = SANDBOX_STATUS_FILE;
-        self.task_dir(task).join("wrong")
+        self.task_dir(task).join(SANDBOX_STATUS_FILE)
     }
 
     /// The file with the full text of the findings of fix pass number `pass` that `task`, a lead, is answering, in the
