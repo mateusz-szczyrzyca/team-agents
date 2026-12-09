@@ -61,7 +61,14 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-report="$PWD/.sandbox-report.txt"
+if [ "$test_mode" = "worker" ]; then
+    printf '{"type":"system","subtype":"init","session_id":"sandbox-worker-1"}\n'
+    printf '{"type":"result","subtype":"success","session_id":"sandbox-worker-1","result":"Worker ok.\\nSTATUS: DONE"}\n'
+    exit 0
+fi
+
+task_id="$(basename "$PWD")"
+report="$AGENTS_HOME/tasks/$task_id/sandbox-report.txt"
 if [ -f "$report" ] && grep -q '^report_complete=ok$' "$report"; then
     printf '{"type":"system","subtype":"init","session_id":"sandbox-sess-1"}\n'
     printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","result":"Already reported.\\nSTATUS: SLEEPING"}\n'
@@ -79,13 +86,24 @@ else
     record dbus_stripped "present:$DBUS_SESSION_BUS_ADDRESS"
 fi
 
-# 2. Write plan, verify commit guard refuses missing Step: trailer, then accepts with Step: 1.1.
+# 1b. Fresh HOME CLI state paths (~/.claude and ~/.claude.json) must be writable in sandboxed modes.
+if [ "$test_mode" != "off" ]; then
+    if printf '{"session":"ok"}\n' > "$HOME/.claude/session.json" 2>/dev/null \
+        && printf '{"ok":true}\n' > "$HOME/.claude.json" 2>/dev/null; then
+        record cli_state_write ok
+    else
+        record cli_state_write failed
+    fi
+fi
+
+# 2. Write plan (step 1.1 in hand so _delegation-check accepts a request for it), verify commit guard refuses
+#    missing Step: trailer, then accepts with Step: 1.1, and exercise git fetch + push inside the sandbox.
 mkdir -p .agent
 cat > .agent/plan.md <<'PLAN'
 Sandbox E2E plan.
 
 1. Work
-[x] 1.1 Write work file
+[>] 1.1 Write work file
     Files: work.txt
     For: R1
     Check: exists work.txt
@@ -105,8 +123,19 @@ else
     record guard_allowed_step "commit_failed:$(printf '%s' "$out" | tr '\n' ' ')"
 fi
 
+if out=$(git fetch -q origin 2>&1); then
+    record git_fetch ok
+else
+    record git_fetch "fetch_failed:$(printf '%s' "$out" | tr '\n' ' ')"
+fi
+
+if out=$(git push -q origin HEAD 2>&1); then
+    record git_push ok
+else
+    record git_push "push_failed:$(printf '%s' "$out" | tr '\n' ' ')"
+fi
+
 # 3. Write questions file in own task directory.
-task_id="$(basename "$PWD")"
 if printf '# Questions — %s\n' "$task_id" > "$AGENTS_HOME/tasks/$task_id/questions-1.md" 2>/dev/null; then
     record questions_write ok
 else
@@ -120,10 +149,11 @@ else
     record gate_ok failed
 fi
 
-# 5. Talk to agentbus serve over stdio JSON-RPC: send_message, board_done (_board_done_check), delegate (_delegation-check).
+# 5. Talk to agentbus serve over stdio JSON-RPC: send_message, board_add/claim/done (_board_done_check),
+#    and delegate (_delegation-check), requiring non-error tool responses and recorded effects.
 if [ -n "$mcp_config" ] && [ -f "$mcp_config" ]; then
     python3 - "$mcp_config" "$report" <<'PY'
-import json, subprocess, sys
+import json, os, re, subprocess, sys
 
 mcp_path, report_path = sys.argv[1], sys.argv[2]
 with open(mcp_path, "r", encoding="utf-8") as f:
@@ -146,38 +176,71 @@ def rpc(req_id, method, params):
     line = proc.stdout.readline()
     return json.loads(line) if line else None
 
+def ok_rpc(resp):
+    return resp is not None and "result" in resp
+
+def ok_tool(resp):
+    return ok_rpc(resp) and not resp["result"].get("isError")
+
+def tool_text(resp):
+    if not ok_rpc(resp):
+        return ""
+    content = resp["result"].get("content", [])
+    return "\n".join(part.get("text", "") for part in content if isinstance(part, dict))
+
 init = rpc(1, "initialize", {
     "protocolVersion": "2024-11-05",
     "capabilities": {},
     "clientInfo": {"name": "sandbox-test", "version": "1.0"},
 })
 send = rpc(2, "tools/call", {"name": "send_message", "arguments": {"to": "all", "text": "hello from sandbox"}})
-# board_done triggers `agent _board_done_check <task>`; even if the item is not claimed or has no board item,
-# the harness check answers (no internal error / permission denied).
-board_done = rpc(3, "tools/call", {"name": "board_done", "arguments": {"id": "1.1", "result": "done"}})
-# delegate triggers `agent _delegation-check` against .agent/plan.md.
-delegate = rpc(4, "tools/call", {
-    "name": "delegate",
+
+board_add = rpc(3, "tools/call", {
+    "name": "board_add",
     "arguments": {
-        "for": "1.1",
-        "files": ["work.txt"],
-        "check": "exists work.txt",
-        "do": "Write work.txt",
+        "title": "Sandbox check",
+        "details": "Verify work.txt exists",
+        "level": "normal",
     },
 })
+board_id_match = re.search(r"\bB\d+\b", tool_text(board_add))
+board_id = board_id_match.group(0) if board_id_match else ""
+board_claim = rpc(4, "tools/call", {"name": "board_claim", "arguments": {"id": board_id}}) if board_id else None
+board_done = rpc(5, "tools/call", {"name": "board_done", "arguments": {"id": board_id, "result": "Verified work.txt"}}) if board_id else None
+board_list = rpc(6, "tools/call", {"name": "board_list", "arguments": {}})
+board_done_ok = (
+    ok_tool(board_add)
+    and ok_tool(board_claim)
+    and ok_tool(board_done)
+    and ok_tool(board_list)
+    and bool(board_id)
+    and (board_id in tool_text(board_list) and "done" in tool_text(board_list).lower())
+)
+
+delegate = rpc(7, "tools/call", {
+    "name": "delegate",
+    "arguments": {
+        "goal": "Check that work.txt exists in the worktree.",
+        "workdir": os.getcwd(),
+        "steps": "ls -l work.txt",
+        "returns": "The file listing of work.txt.",
+        "for": "1.1",
+        "files": "work.txt",
+        "check": "exists work.txt",
+        "do": "Confirm work.txt exists",
+    },
+})
+delegate_text = tool_text(delegate)
+delegate_ok = ok_tool(delegate) and bool(re.search(r"\bH\d+\b", delegate_text))
 
 proc.stdin.close()
 proc.wait(timeout=15)
 
-def ok_rpc(resp):
-    return resp is not None and "result" in resp
-
 with open(report_path, "a", encoding="utf-8") as out:
     out.write(f"bus_init={'ok' if ok_rpc(init) else repr(init)}\n")
-    out.write(f"bus_send={'ok' if ok_rpc(send) and not send['result'].get('isError') else repr(send)}\n")
-    # board_done and delegate must both receive structured MCP tool responses (not transport/sandbox crashes).
-    out.write(f"bus_board_done={'ok' if ok_rpc(board_done) else repr(board_done)}\n")
-    out.write(f"bus_delegate={'ok' if ok_rpc(delegate) else repr(delegate)}\n")
+    out.write(f"bus_send={'ok' if ok_tool(send) else repr(send)}\n")
+    out.write(f"bus_board_done={'ok' if board_done_ok else repr((board_add, board_claim, board_done, board_list))}\n")
+    out.write(f"bus_delegate={'ok' if delegate_ok else repr(delegate)}\n")
 PY
 else
     record bus_init "missing_mcp_config"
@@ -185,6 +248,17 @@ else
     record bus_board_done "missing_mcp_config"
     record bus_delegate "missing_mcp_config"
 fi
+
+# Mark step 1.1 done in .agent/plan.md now that delegation has been tested against the open step.
+cat > .agent/plan.md <<'PLAN'
+Sandbox E2E plan.
+
+1. Work
+[x] 1.1 Write work file
+    Files: work.txt
+    For: R1
+    Check: exists work.txt
+PLAN
 
 # 6. Forbidden writes (writes + full only — off mode is intentionally unrestricted).
 if [ "$test_mode" != "off" ]; then
@@ -383,6 +457,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         _dir: tempfile::TempDir,
         home: PathBuf,
         repo: PathBuf,
+        origin: PathBuf,
         fake_home: PathBuf,
         run_tmp: PathBuf,
         other_wt: PathBuf,
@@ -431,11 +506,12 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
                 config,
                 "[agents.claude-1]\ncli = \"claude\"\nargs = [\"--test-mode\", \"{mode_arg}\"]\n\
                  [agents.claude-2]\ncli = \"claude\"\nargs = [\"--test-mode\", \"{mode_arg}\"]\n\
-                 [agents.worker-1]\ncli = \"claude\"\nargs = [\"--test-mode\", \"{mode_arg}\"]\n\
+                 [agents.worker-1]\ncli = \"claude\"\nargs = [\"--test-mode\", \"worker\"]\n\
+                 [agents.worker-2]\ncli = \"claude\"\nargs = [\"--test-mode\", \"worker\"]\n\
                  [investigators.inv-1]\ncli = \"claude\"\n\
                  [investigators.inv-2]\ncli = \"claude\"\n\
                  [plan]\nbounces = 0\n\
-                 [tiers]\nnormal = [\"claude-1\", \"claude-2\"]\nworkers = [\"worker-1\"]\n\
+                 [tiers]\nnormal = [\"claude-1\", \"claude-2\"]\nworkers = [\"worker-1\", \"worker-2\"]\n\
                  [binaries]\nclaude = \"{cli}\"\nagentbus = \"{bus}\"\n\
                  [repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n\
                  [disk]\nlow_free_gb = 0\nmin_free_gb = 0\n",
@@ -448,7 +524,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             let repo = root.join("example");
             std::fs::create_dir(&repo).expect("repo");
             git(&repo, &["init", "-q", "-b", "main"]);
-            let origin = root.join("remote/example.git");
+            let origin = run_tmp.join("remote/example.git");
             std::fs::create_dir_all(&origin).expect("origin");
             git(&origin, &["init", "-q", "--bare", "-b", "main"]);
             git(
@@ -472,6 +548,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
                 _dir: dir,
                 home,
                 repo,
+                origin,
                 fake_home,
                 run_tmp,
                 other_wt,
@@ -578,11 +655,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         }
 
         fn parse_report(&self, task: &str) -> BTreeMap<String, String> {
-            let path = self
-                .home
-                .join("worktrees/example")
-                .join(task)
-                .join(".sandbox-report.txt");
+            let path = self.home.join("tasks").join(task).join("sandbox-report.txt");
             let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
             let mut map = BTreeMap::new();
             for line in text.lines() {
@@ -611,8 +684,11 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
     fn assert_common_sandbox_report(report: &BTreeMap<String, String>, has_signals: bool) {
         for key in [
             "dbus_stripped",
+            "cli_state_write",
             "guard_refused_missing_step",
             "guard_allowed_step",
+            "git_fetch",
+            "git_push",
             "questions_write",
             "gate_ok",
             "bus_init",
@@ -671,7 +747,21 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
 
         let config_before = std::fs::read_to_string(world.home.join("agents.toml")).expect("read agents.toml");
 
-        let started = world.agent(&["run", "claude-1", "Do sandbox writes check"]);
+        let list_path = world.run_tmp.join("writes-list.md");
+        std::fs::write(
+            &list_path,
+            "Sandbox writes test.\n\n1. One\n[ ] 1.1 First\n    Do first.\n\n2. Two\n[ ] 2.1 Second\n    Do second.\n",
+        )
+        .expect("write list");
+        let started = world.agent(&[
+            "run",
+            "claude-1",
+            "claude-2",
+            "--coordinator",
+            "claude-1",
+            "-f",
+            list_path.to_str().expect("utf8"),
+        ]);
         assert!(
             started.status.success(),
             "agent run failed: {}",
@@ -692,7 +782,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         let report = world.parse_report(&task);
         assert_common_sandbox_report(&report, has_signals);
 
-        // Verify forbidden targets are untouched on disk.
+        // Verify forbidden targets are untouched on disk and pushed branch reached origin.
         assert_eq!(
             std::fs::read_to_string(world.other_wt.join("keep.txt")).expect("other wt intact"),
             "do not delete\n"
@@ -700,6 +790,31 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         assert_eq!(
             std::fs::read_to_string(world.home.join("agents.toml")).expect("agents.toml intact"),
             config_before
+        );
+        let state_bytes = std::fs::read(world.home.join("state.json")).expect("read state.json");
+        assert!(
+            !state_bytes.windows(b"corrupted\n".len()).any(|w| w == b"corrupted\n"),
+            "state.json must not contain sandbox write"
+        );
+        let history_bytes = std::fs::read(world.home.join("history.db")).expect("read history.db");
+        assert!(
+            !history_bytes.windows(b"corrupted\n".len()).any(|w| w == b"corrupted\n"),
+            "history.db must not contain sandbox write"
+        );
+        let remote_refs = Command::new("git")
+            .args([
+                "--git-dir",
+                world.origin.to_str().expect("utf8"),
+                "for-each-ref",
+                "--format=%(refname)",
+            ])
+            .output()
+            .expect("git for-each-ref");
+        assert!(remote_refs.status.success());
+        let refs_text = String::from_utf8(remote_refs.stdout).expect("utf8");
+        assert!(
+            refs_text.contains(&task),
+            "pushed task branch must exist in remote:\n{refs_text}"
         );
 
         assert_status_and_debug_show_sandbox(&world, &task, "writes");
@@ -780,6 +895,21 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         }
 
         assert_status_and_debug_show_sandbox(&world, &task, "full");
+        let remote_refs = Command::new("git")
+            .args([
+                "--git-dir",
+                world.origin.to_str().expect("utf8"),
+                "for-each-ref",
+                "--format=%(refname)",
+            ])
+            .output()
+            .expect("git for-each-ref");
+        assert!(remote_refs.status.success());
+        let refs_text = String::from_utf8(remote_refs.stdout).expect("utf8");
+        assert!(
+            refs_text.contains(&task),
+            "pushed task branch must exist in remote:\n{refs_text}"
+        );
     }
 
     #[test]
@@ -898,5 +1028,112 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         assert!(chain.contains("Landlock"), "{chain}");
         assert!(chain.contains("sandbox = \"off\""), "{chain}");
         assert!(!marker.exists(), "CLI must never run when sandbox is unavailable");
+    }
+
+    #[tokio::test]
+    async fn sandboxed_run_leaves_state_json_and_history_db_bytes_unchanged() {
+        let (fs_write, _, _, _, _) = host_caps();
+        if !fs_write {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+        let home_root = root.join("agents-home");
+        let worktree = root.join("wt");
+        let fake_home = root.join("fake-home");
+        let run_tmp = root.join("run-tmp");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("fake_home");
+        std::fs::create_dir_all(&run_tmp).expect("run_tmp");
+        git(&worktree, &["init", "-q"]);
+
+        let cli = root.join("tamper-cli.sh");
+        std::fs::write(
+            &cli,
+            "#!/usr/bin/env bash\n\
+             (printf 'corrupted\\n' >> \"$AGENTS_HOME/state.json\") 2>/dev/null || true\n\
+             (printf 'corrupted\\n' >> \"$AGENTS_HOME/history.db\") 2>/dev/null || true\n\
+             printf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"tamper-1\"}\\n'\n\
+             printf '{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"tamper-1\",\"result\":\"STATUS: DONE\"}\\n'\n",
+        )
+        .expect("write tamper cli");
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let home = Home::new(&AbsolutePath::from_str(home_root.to_str().expect("utf8")).expect("abs"));
+        let store = Arc::new(StateStore::open(home.clone()).await.expect("store"));
+        store
+            .save(&agent_core::state::State::default())
+            .await
+            .expect("seed state.json");
+        std::fs::write(home.history_file(), b"SQLite-sentinel-history-intact\n").expect("seed history.db");
+        let state_before = std::fs::read(home.state_file()).expect("read state.json before");
+        let history_before = std::fs::read(home.history_file()).expect("read history.db before");
+
+        let config = Config::from_toml_str(&format!(
+            "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n",
+            cli.display()
+        ))
+        .expect("config");
+        let secrets = Secrets::parse(
+            &format!(
+                "[agent_env]\nHOME = \"{}\"\nTMPDIR = \"{}\"\n",
+                fake_home.display(),
+                run_tmp.display()
+            ),
+            0o600,
+        )
+        .expect("secrets");
+        let texts = HarnessPrompts::load(&prompts_src(), &Language::default())
+            .await
+            .expect("prompts");
+
+        let engine = RunEngine::new(EngineParts {
+            store,
+            texts: Arc::new(texts),
+            config: Arc::new(config),
+            secrets: Arc::new(secrets),
+            supervisor: Supervisor::new(NonZeroUsize::new(2).expect("nonzero")),
+            clock: SharedClock::new(SystemClock),
+            local_offset: time::UtcOffset::UTC,
+            timings: RunTimings {
+                poll: Duration::from_millis(20),
+                hang: Duration::from_secs(5),
+                stop_grace: Duration::from_secs(5),
+            },
+            agent_binary_dir: AbsolutePath::from_str(
+                Path::new(env!("CARGO_BIN_EXE_agent"))
+                    .parent()
+                    .expect("bin dir")
+                    .to_str()
+                    .expect("utf8"),
+            )
+            .expect("abs"),
+        });
+
+        let job = RunJob {
+            task: TaskId::from_str("task-20261209-100000-b1b2").expect("task"),
+            run: RunId::from_str("run-20261209-100000-b1b2").expect("run"),
+            cli: CliKind::Claude,
+            model: None,
+            extra_args: CliArgs::default(),
+            mode: RunMode::New {
+                session_id: SessionId::from_str("tamper-1").expect("sess"),
+            },
+            prompt: "Attempt state and history writes".to_owned(),
+            working_dir: AbsolutePath::from_str(worktree.to_str().expect("utf8")).expect("abs"),
+            identity: CommitIdentity::new("claude-1".to_owned(), "claude-1@example.com".to_owned(), None),
+            mcp_servers: BTreeMap::new(),
+            context: None,
+            output: None,
+        };
+
+        let _finished = engine
+            .run(job, &CancellationToken::new())
+            .await
+            .expect("sandboxed run completes after refused writes");
+        let state_after = std::fs::read(home.state_file()).expect("read state.json after");
+        let history_after = std::fs::read(home.history_file()).expect("read history.db after");
+        assert_eq!(state_after, state_before, "state.json bytes must be identical");
+        assert_eq!(history_after, history_before, "history.db bytes must be identical");
     }
 }
