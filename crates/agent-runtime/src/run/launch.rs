@@ -295,13 +295,25 @@ async fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-/// Makes `job` ready: the prompt, the adapter's run, its files, what it keeps out of git, its process.
+/// Makes `job` ready: the prompt, the adapter's run, its files, what it keeps out of git, its process, and
+/// any configured Landlock sandbox wrapper.
 pub(super) async fn prepare(
     parts: &EngineParts,
     job: &RunJob,
     account: Option<&AccountName>,
     sandbox_ctx: Option<&SandboxRunContext>,
     kernel_support: Option<crate::sandbox::KernelSupport>,
+) -> Result<Launch, RunError> {
+    let mut launch = prepare_unsandboxed(parts, job, account).await?;
+    sandbox::apply_sandbox(parts, job, sandbox_ctx, kernel_support, &mut launch.process).await?;
+    Ok(launch)
+}
+
+/// Builds the unsandboxed [`Launch`] for `job` before sandbox rules and wrapping are applied.
+async fn prepare_unsandboxed(
+    parts: &EngineParts,
+    job: &RunJob,
+    account: Option<&AccountName>,
 ) -> Result<Launch, RunError> {
     if matches!(job.mode, RunMode::New { .. }) {
         write_file(&parts.store.home().session_prompt_file(&job.task), &job.prompt).await?;
@@ -363,7 +375,7 @@ pub(super) async fn prepare(
     // The configured cache policy wins over inherited and secret environment values.
     let incremental = if parts.config.build().incremental { "1" } else { "0" };
     env.insert(env_name("CARGO_INCREMENTAL")?, incremental.to_owned());
-    let mut process = ProcessSpec {
+    let process = ProcessSpec {
         program: spec.program,
         args: spec.args,
         env,
@@ -371,7 +383,6 @@ pub(super) async fn prepare(
         stdout_file: run_dir.join(STDOUT_FILE),
         stderr_file: run_dir.join(STDERR_FILE),
     };
-    sandbox::apply_sandbox(parts, job, sandbox_ctx, kernel_support, &mut process).await?;
     Ok(Launch {
         process,
         parser: adapter.parser(),
