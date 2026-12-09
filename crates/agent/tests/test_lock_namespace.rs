@@ -424,9 +424,7 @@ mod test_lock_namespace {
             while self.child.try_wait().expect("poll the script holder").is_none() {
                 if Instant::now() > deadline {
                     signal_group(self.child.id(), "KILL");
-                    if let Some(pgid) = holder_field(&self.lock, "pgid")
-                        .and_then(|pgid| pgid.parse::<u32>().ok())
-                    {
+                    if let Some(pgid) = holder_field(&self.lock, "pgid").and_then(|pgid| pgid.parse::<u32>().ok()) {
                         signal_group(pgid, "KILL");
                     }
                     break;
