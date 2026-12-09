@@ -75,6 +75,16 @@ fn parse_valid_rules_table() {
         assert_eq!(got_readable.as_deref(), case.readable, "case {:?}", case.name);
         assert_eq!(rules.scopes(), case.scopes, "case {:?}", case.name);
     }
+
+    let max_path = format!("/{}", "a".repeat(4095));
+    assert_eq!(max_path.len(), 4096);
+    let max_json = format!(r#"{{"version":1,"writable":["{max_path}"],"readable":["{max_path}"],"scopes":[]}}"#);
+    let max_rules = SandboxRules::parse(&max_json).expect("4096-byte path is valid");
+    assert_eq!(max_rules.writable()[0].as_path().to_str(), Some(max_path.as_str()));
+    assert_eq!(
+        max_rules.readable().expect("full")[0].as_path().to_str(),
+        Some(max_path.as_str())
+    );
 }
 
 #[test]
@@ -160,6 +170,36 @@ fn parse_invalid_rules_table() {
             }
             (_, other) => panic!("case {name:?} produced unexpected error: {other:?}"),
         }
+    }
+
+    assert_invalid_path_cases();
+}
+
+fn assert_invalid_path_cases() {
+    let overlong = format!("/{}", "a".repeat(4096));
+    assert_eq!(overlong.len(), 4097);
+    let overlong_writable = format!(r#"{{"version":1,"writable":["{overlong}"],"readable":null,"scopes":[]}}"#);
+    let overlong_readable = format!(r#"{{"version":1,"writable":["/tmp"],"readable":["{overlong}"],"scopes":[]}}"#);
+    let invalid_paths = [
+        (
+            "nul in writable",
+            r#"{"version":1,"writable":["/tmp/bad\u0000path"],"readable":null,"scopes":[]}"#,
+            "writable",
+        ),
+        (
+            "nul in readable",
+            r#"{"version":1,"writable":["/tmp"],"readable":["/usr/bad\u0000path"],"scopes":[]}"#,
+            "readable",
+        ),
+        ("4097-byte writable", overlong_writable.as_str(), "writable"),
+        ("4097-byte readable", overlong_readable.as_str(), "readable"),
+    ];
+    for (name, json, want_field) in invalid_paths {
+        let err = SandboxRules::parse(json).expect_err(&format!("case {name:?} should have been refused"));
+        assert!(
+            matches!(err, RulesError::InvalidPath { field, .. } if field == want_field),
+            "case {name:?}: {err:?}"
+        );
     }
 }
 
