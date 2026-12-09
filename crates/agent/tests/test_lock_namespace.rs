@@ -91,7 +91,10 @@ mod test_lock_namespace {
     fn write_holder(lock: &Path, fields: &[(&str, &str)]) {
         let mut text = String::new();
         for (key, value) in fields {
-            text.push_str(&format!("{key}={value}\n"));
+            text.push_str(key);
+            text.push('=');
+            text.push_str(value);
+            text.push('\n');
         }
         fs::write(lock, text).expect("write the holder file");
     }
@@ -132,13 +135,15 @@ mod test_lock_namespace {
                 .spawn()
                 .expect("start the flock holder");
             let deadline = Instant::now() + BOUND;
-            while Instant::now() < deadline {
-                if flock_denied(lock) {
-                    return FlockHolder { child };
-                }
+            while !flock_denied(lock) {
+                assert!(Instant::now() < deadline, "the flock holder never took the lock");
+                assert!(
+                    child.try_wait().expect("poll the flock holder").is_none(),
+                    "the flock holder ended before it took the lock"
+                );
                 std::thread::sleep(POLL);
             }
-            panic!("the flock holder never took the lock");
+            FlockHolder { child }
         }
 
         /// The PID of the holder, which is also its process group.
@@ -355,6 +360,6 @@ mod test_lock_namespace {
         if let Err(err) = killed {
             eprintln!("could not stop the place holder: {err}");
         }
-        let _ = place_holder.wait();
+        drop(place_holder.wait());
     }
 }
