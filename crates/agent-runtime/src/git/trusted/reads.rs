@@ -36,7 +36,13 @@ impl ReadOperation {
     fn arguments(self) -> &'static [&'static str] {
         match self {
             Self::Head => &["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"],
-            Self::Status => &["status", "--porcelain=v1", "-z", "--ignore-submodules=dirty"],
+            Self::Status => &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--ignore-submodules=dirty",
+            ],
             Self::Merge => &["rev-parse", "-q", "--verify", "--end-of-options", "MERGE_HEAD"],
         }
     }
