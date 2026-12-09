@@ -166,8 +166,15 @@ impl Fixture {
         let Ok(entries) = std::fs::read_dir(self.home.notifications_dir()) else {
             return Vec::new();
         };
+        // A notification is written to a hidden temporary file and then given its name in one step: only the named
+        // ones are notifications, and a hidden one listed here may be gone before it is read (#726).
         let mut texts: Vec<String> = entries
-            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| !name.to_string_lossy().starts_with('.'))
+            })
+            .map(|path| std::fs::read_to_string(path).unwrap())
             .collect();
         texts.sort();
         texts
