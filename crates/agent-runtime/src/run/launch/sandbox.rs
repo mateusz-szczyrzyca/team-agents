@@ -1,0 +1,391 @@
+//! Prepares the Landlock sandbox for a run: builds `sandbox-rules.json`, checks kernel support, writes
+//! `sandbox-status`, logs the outcome, and wraps the `ProcessSpec` in `agent sandbox-exec`.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use agent_core::config::{AbsolutePath, EnvName, Program, SandboxMode};
+use agent_core::ids::{AgentName, TaskId};
+use agent_core::log::LogEvent;
+use agent_core::sandbox::{AgentSandboxConfig, RunEnvironment, TaskPlaces, TeammatePlaces, sandbox_rules};
+use agent_core::state::Team;
+
+use super::{
+    AGENT_PROGRAM, EngineParts, RunError, RunJob, SandboxRunContext, absolute, agent_path_directories, env_name,
+    lookup_git, utf8, write_file,
+};
+use crate::agentbus::AgentBus;
+use crate::process::ProcessSpec;
+use crate::sandbox::{KernelSupport, STRIPPED_DBUS_ENV, SandboxRules as RuntimeRules, decide, probe_kernel};
+use crate::store::Home;
+
+/// Subcommand name passed to `agent` to enforce the Landlock sandbox before `exec`.
+const SANDBOX_EXEC_SUBCOMMAND: &str = "sandbox-exec";
+
+/// Resolved agent identity and team places used to compute `sandbox-rules.json`.
+struct ResolvedContext {
+    /// Agent name, when known from the daemon context, `state.json`, or the commit identity.
+    agent: Option<AgentName>,
+    /// Display name for logs and errors when the agent is not a configured [`AgentName`].
+    agent_label: String,
+    /// Other tasks' directories and worktrees granted read-only in `full` mode.
+    teammate_places: Vec<TeammatePlaces>,
+    /// Repository main checkout outside its git directory (never granted readable or writable).
+    repo_checkout: Option<AbsolutePath>,
+}
+
+/// Applies the configured Landlock sandbox to `process` if the agent's effective mode is not [`SandboxMode::Off`].
+///
+/// When the effective mode is `Off`, `process` is left untouched and no sandbox files are written.
+///
+/// # Errors
+/// [`RunError`] if `state.json` cannot be read, `HOME` is missing, rules cannot be serialized or validated, the host
+/// lacks the required Landlock support ([`RunError::SandboxUnavailable`]), or files cannot be written.
+pub(super) async fn apply_sandbox(
+    parts: &EngineParts,
+    job: &RunJob,
+    account: Option<&BTreeMap<EnvName, String>>,
+    sandbox: Option<&SandboxRunContext>,
+    kernel_support: Option<KernelSupport>,
+    process: &mut ProcessSpec,
+) -> Result<(), RunError> {
+    let context = resolve_context(parts, job, sandbox).await?;
+    let mode = context.agent.as_ref().map_or_else(
+        || parts.config.sandbox().mode(),
+        |name| parts.config.sandbox_mode_of(name),
+    );
+    if mode == SandboxMode::Off {
+        return Ok(());
+    }
+
+    let task_places = build_task_places(parts, job, &context).await?;
+    let agent_config = AgentSandboxConfig {
+        cli: job.cli,
+        mode,
+        extra_writable: parts.config.sandbox().extra_writable().to_vec(),
+        extra_readable: parts.config.sandbox().extra_readable().to_vec(),
+        account_env: account.cloned().unwrap_or_default(),
+        signing_key: parts.config.git().signing_key.clone(),
+    };
+    let run_env = build_run_environment(parts, job, process).await?;
+
+    let Some(core_rules) = sandbox_rules(&task_places, &agent_config, &run_env) else {
+        return Ok(());
+    };
+    let rules_json = serde_json::to_string_pretty(&core_rules).map_err(|source| RunError::SandboxRulesSerialize {
+        task: job.task.clone(),
+        source,
+    })?;
+    let rules_path = parts.store.home().sandbox_rules_file(&job.task);
+    write_file(&rules_path, &rules_json).await?;
+
+    let runtime_rules = RuntimeRules::parse(&rules_json).map_err(|source| RunError::SandboxRulesInvalid {
+        task: job.task.clone(),
+        source,
+    })?;
+    let support = kernel_support.unwrap_or_else(probe_kernel);
+    let plan = match decide(&runtime_rules, support) {
+        Ok(plan) => plan,
+        Err(source) => {
+            tracing::error!(
+                event = LogEvent::SandboxUnavailable.as_str(),
+                task = %job.task,
+                run = %job.run,
+                agent = %context.agent_label,
+                mode = mode.as_str(),
+                error = %source,
+                "sandbox unavailable: refusing to start run"
+            );
+            return Err(RunError::SandboxUnavailable {
+                task: job.task.clone(),
+                agent: context.agent_label,
+                source,
+            });
+        }
+    };
+
+    let status_line = plan.status_line();
+    let status_path = parts.store.home().sandbox_status_file(&job.task);
+    write_file(&status_path, &format!("{status_line}\n")).await?;
+    tracing::info!(
+        event = LogEvent::SandboxApplied.as_str(),
+        task = %job.task,
+        run = %job.run,
+        agent = %context.agent_label,
+        mode = plan.mode().as_str(),
+        status = %status_line,
+        "sandbox applied"
+    );
+
+    wrap_process_spec(parts, &rules_path, process)
+}
+
+/// Resolves the agent name, teammate places, and repository checkout from explicit daemon context or `state.json`.
+async fn resolve_context(
+    parts: &EngineParts,
+    job: &RunJob,
+    sandbox: Option<&SandboxRunContext>,
+) -> Result<ResolvedContext, RunError> {
+    if let Some(ctx) = sandbox {
+        return Ok(ResolvedContext {
+            agent: Some(ctx.agent.clone()),
+            agent_label: ctx.agent.as_str().to_owned(),
+            teammate_places: ctx.teammate_places.clone(),
+            repo_checkout: ctx.repo_checkout.clone(),
+        });
+    }
+
+    let state = parts.store.load().await.map_err(|source| RunError::State { source })?;
+    if let Some(found) = state.find_task(&job.task) {
+        let name_str = found.member.agent().name();
+        let agent = match AgentName::from_str(name_str) {
+            Ok(parsed) => Some(parsed),
+            Err(error) => {
+                // A participant name from state that does not parse as an AgentName falls back to global sandbox mode.
+                tracing::debug!(%error, agent = name_str, "task participant is not an AgentName");
+                None
+            }
+        };
+        let teammate_places = collect_teammate_places(parts.store.home(), found.team, &job.task)?;
+        return Ok(ResolvedContext {
+            agent,
+            agent_label: name_str.to_owned(),
+            teammate_places,
+            repo_checkout: None,
+        });
+    }
+
+    let agent = match AgentName::from_str(job.identity.name()) {
+        Ok(parsed) => Some(parsed),
+        Err(error) => {
+            // Standalone runs without a state entry may use an arbitrary commit display name.
+            tracing::debug!(%error, identity = %job.identity.name(), "commit identity is not an AgentName");
+            None
+        }
+    };
+    Ok(ResolvedContext {
+        agent,
+        agent_label: job.identity.name().to_owned(),
+        teammate_places: Vec::new(),
+        repo_checkout: None,
+    })
+}
+
+/// Collects read-only [`TeammatePlaces`] for every other task of `team`.
+fn collect_teammate_places(home: &Home, team: &Team, self_task: &TaskId) -> Result<Vec<TeammatePlaces>, RunError> {
+    let mut places = Vec::new();
+    for member in team
+        .crew()
+        .roster()
+        .into_iter()
+        .map(|(_, member)| member)
+        .chain(team.reviewers().iter())
+    {
+        if member.task() == self_task {
+            continue;
+        }
+        places.push(TeammatePlaces {
+            task_dir: absolute(&home.task_dir(member.task()))?,
+            worktree: Some(absolute(&home.worktree_dir(team.repo(), member.task()))?),
+        });
+    }
+    Ok(places)
+}
+
+/// Builds [`TaskPlaces`] for `job`, querying Git for the common and worktree admin directories when present.
+async fn build_task_places(
+    parts: &EngineParts,
+    job: &RunJob,
+    context: &ResolvedContext,
+) -> Result<TaskPlaces, RunError> {
+    let git = lookup_git(&job.working_dir);
+    let git_common_dir = match git.common_dir().await {
+        Ok(path) => Some(absolute(&path)?),
+        Err(error) => {
+            // A non-code task (e.g. a working directory outside Git) has no git common directory to grant.
+            tracing::debug!(%error, dir = %job.working_dir.as_path().display(), "no git common dir for sandbox");
+            None
+        }
+    };
+    let git_worktree_dir = match git.git_dir().await {
+        Ok(path) => Some(absolute(&path)?),
+        Err(error) => {
+            // A non-code task has no git worktree admin directory to grant.
+            tracing::debug!(%error, dir = %job.working_dir.as_path().display(), "no git dir for sandbox");
+            None
+        }
+    };
+
+    let repo_checkout = match &context.repo_checkout {
+        Some(path) => Some(path.clone()),
+        None => infer_repo_checkout(git_common_dir.as_ref(), &job.working_dir)?,
+    };
+    let bus_dir = AgentBus::new(
+        parts.config.binaries().agentbus.clone(),
+        parts.store.home().absolute_root().clone(),
+    )
+    .bus_dir();
+
+    Ok(TaskPlaces {
+        worktree: Some(job.working_dir.clone()),
+        task_dir: absolute(&parts.store.home().task_dir(&job.task))?,
+        git_common_dir,
+        git_worktree_dir,
+        repo_checkout,
+        bus_dir: absolute(&bus_dir)?,
+        teammate_places: context.teammate_places.clone(),
+    })
+}
+
+/// Infers the repository's main checkout when `git_common_dir` is `<checkout>/.git` and differs from `worktree`.
+fn infer_repo_checkout(
+    git_common_dir: Option<&AbsolutePath>,
+    worktree: &AbsolutePath,
+) -> Result<Option<AbsolutePath>, RunError> {
+    let Some(common) = git_common_dir else {
+        return Ok(None);
+    };
+    if common.as_path().file_name().and_then(|name| name.to_str()) != Some(".git") {
+        return Ok(None);
+    }
+    let Some(parent) = common.as_path().parent() else {
+        return Ok(None);
+    };
+    if parent == worktree.as_path() {
+        return Ok(None);
+    }
+    absolute(parent).map(Some)
+}
+
+/// Builds [`RunEnvironment`] from the run's environment variables, host `HOME`/`TMPDIR`, `PATH`, and configured
+/// binaries.
+async fn build_run_environment(
+    parts: &EngineParts,
+    job: &RunJob,
+    process: &ProcessSpec,
+) -> Result<RunEnvironment, RunError> {
+    let home = resolve_env_path(process, "HOME", std::env::var_os("HOME").map(PathBuf::from))?
+        .ok_or_else(|| RunError::SandboxHomeMissing { task: job.task.clone() })?;
+    let temp_dir = resolve_env_path(process, "TMPDIR", Some(std::env::temp_dir()))?
+        .ok_or_else(|| RunError::SandboxHomeMissing { task: job.task.clone() })?;
+
+    let raw_path_dirs = agent_path_directories(parts.agent_binary_dir.as_path(), &parts.config.binaries().agent_path);
+    let mut path_dirs = Vec::with_capacity(raw_path_dirs.len());
+    for dir in &raw_path_dirs {
+        path_dirs.push(absolute(dir)?);
+    }
+
+    let resolved_binaries = resolve_configured_binaries(parts, process, &raw_path_dirs).await?;
+
+    Ok(RunEnvironment {
+        home,
+        agents_home: parts.store.home().absolute_root().clone(),
+        temp_dir,
+        path_dirs,
+        resolved_binaries,
+    })
+}
+
+/// Reads `key` from `process.env`, falling back to `fallback`, and validates it as an [`AbsolutePath`].
+fn resolve_env_path(
+    process: &ProcessSpec,
+    key: &'static str,
+    fallback: Option<PathBuf>,
+) -> Result<Option<AbsolutePath>, RunError> {
+    let key_name = env_name(key)?;
+    if let Some(value) = process.env.get(&key_name) {
+        return absolute(Path::new(value)).map(Some);
+    }
+    fallback.map(|path| absolute(&path)).transpose()
+}
+
+/// Resolves symlinks for every configured binary in `[binaries]`, the `agent` executable, and `process.program`.
+async fn resolve_configured_binaries(
+    parts: &EngineParts,
+    process: &ProcessSpec,
+    path_dirs: &[&Path],
+) -> Result<Vec<AbsolutePath>, RunError> {
+    let binaries = parts.config.binaries();
+    let mut candidates: Vec<&Path> = vec![
+        binaries.claude.as_path(),
+        binaries.codex.as_path(),
+        binaries.agy.as_path(),
+        binaries.opencode.as_path(),
+        binaries.agentbus.as_path(),
+        process.program.as_path(),
+    ];
+    if let Some(serena) = &binaries.serena {
+        candidates.push(serena.as_path());
+    }
+    let agent_bin = parts.agent_binary_dir.as_path().join(AGENT_PROGRAM);
+    candidates.push(agent_bin.as_path());
+
+    let inherited_path: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|raw| std::env::split_paths(&raw).collect())
+        .unwrap_or_default();
+
+    let mut resolved = Vec::new();
+    for candidate in candidates {
+        let located = locate_binary(candidate, path_dirs, &inherited_path);
+        let Some(found) = located else {
+            continue;
+        };
+        match tokio::fs::canonicalize(&found).await {
+            Ok(canonical) => resolved.push(absolute(&canonical)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                // An unreadable optional binary (e.g. an uninstalled CLI) is skipped; if it is the target CLI, exec
+                // reports the exact OS error.
+                tracing::debug!(%error, path = %found.display(), "cannot canonicalize binary for sandbox");
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+/// Locates `program` directly if absolute, or in `path_dirs` followed by `inherited_path` if bare.
+fn locate_binary(program: &Path, path_dirs: &[&Path], inherited_path: &[PathBuf]) -> Option<PathBuf> {
+    if program.is_absolute() {
+        return Some(program.to_path_buf());
+    }
+    for dir in path_dirs {
+        let joined = dir.join(program);
+        if joined.is_file() {
+            return Some(joined);
+        }
+    }
+    for dir in inherited_path {
+        let joined = dir.join(program);
+        if joined.is_file() {
+            return Some(joined);
+        }
+    }
+    None
+}
+
+/// Rewrites `process` to invoke `agent sandbox-exec --rules <rules_path> -- <program> <args...>` and removes
+/// `DBUS_SESSION_BUS_ADDRESS` from `process.env`.
+fn wrap_process_spec(parts: &EngineParts, rules_path: &Path, process: &mut ProcessSpec) -> Result<(), RunError> {
+    let agent_bin = parts.agent_binary_dir.as_path().join(AGENT_PROGRAM);
+    let wrapper = Program::from_str(utf8(&agent_bin)?).map_err(|source| RunError::SandboxProgram {
+        path: agent_bin,
+        source,
+    })?;
+    let original_program = std::mem::replace(&mut process.program, wrapper);
+    let original_args = std::mem::take(&mut process.args);
+
+    let mut wrapped_args = Vec::with_capacity(original_args.len().saturating_add(5));
+    wrapped_args.push(SANDBOX_EXEC_SUBCOMMAND.to_owned());
+    wrapped_args.push("--rules".to_owned());
+    wrapped_args.push(utf8(rules_path)?.to_owned());
+    wrapped_args.push("--".to_owned());
+    wrapped_args.push(utf8(original_program.as_path())?.to_owned());
+    wrapped_args.extend(original_args);
+    process.args = wrapped_args;
+
+    let dbus_key = env_name(STRIPPED_DBUS_ENV)?;
+    process.env.remove(&dbus_key);
+    Ok(())
+}

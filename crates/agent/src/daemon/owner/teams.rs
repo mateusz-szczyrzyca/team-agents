@@ -2054,6 +2054,7 @@ impl Owner {
             self.rearm_pool_notice(request, &worker_task, &start.run)
                 .await
                 .map_err(Box::new)?;
+            let sandbox = Some(self.sandbox_context_for_worker(worker_name, &requester_task, team.repo()));
             self.record_pool_run(
                 worker_task.clone(),
                 Served {
@@ -2073,7 +2074,7 @@ impl Owner {
 
             let run_span = tracing::error_span!("task", team = %team.id(), task = %worker_task);
             let account = self.account_of(worker_name);
-            self.spawn_job(worker_task.clone(), job, account, run_span);
+            self.spawn_job(worker_task.clone(), job, account, sandbox, run_span);
 
             if !recovery_enabled {
                 self.tell_bus(
