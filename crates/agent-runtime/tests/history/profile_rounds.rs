@@ -266,3 +266,123 @@ fn closure_without_event_tag_is_omitted() {
         ]
     );
 }
+
+#[test]
+fn earliest_eligible_owner_wins_for_each_role_and_coordinator_fallback() {
+    let (_dir, path, _db) = profile_history();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    for first in [Role::Member, Role::Worker, Role::Solo, Role::Coordinator] {
+        let later_roles: &[Role] = if first == Role::Coordinator {
+            &[Role::Coordinator]
+        } else {
+            &[Role::Member, Role::Worker, Role::Solo]
+        };
+        for later in later_roles {
+            raw.execute(
+                "UPDATE runs SET role = ?1 WHERE run = 'run-20261202-100030-aaaa'",
+                [first.to_string()],
+            )
+            .unwrap();
+            raw.execute(
+                "UPDATE runs SET role = ?1 WHERE run = 'run-20261202-100100-aaaa'",
+                [later.to_string()],
+            )
+            .unwrap();
+            let rounds = facts(&path);
+            let actual = rounds.first().unwrap();
+            assert_eq!(
+                (&actual.owner, actual.role, actual.cli, &actual.owner_runs),
+                (
+                    &"claude-1".parse().unwrap(),
+                    first,
+                    CliKind::Claude,
+                    &vec![RunSpan {
+                        started: stamp("2026-12-02T10:00:30Z"),
+                        ended: Some(stamp("2026-12-02T12:55:00Z")),
+                    }]
+                ),
+                "earlier {first}, later {later}",
+            );
+        }
+    }
+}
+
+#[test]
+fn handovers_at_opening_and_closure_are_included() {
+    for (at, owner_done_before) in [("2026-12-02T10:00:00Z", false), ("2026-12-02T13:00:00Z", true)] {
+        let (_dir, path, _db) = profile_history();
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute(
+            "UPDATE daemon_logs SET first_at = ?1, at = ?1 WHERE substr(at, 1, 19) = '2026-12-03T10:00:00'",
+            [at],
+        )
+        .unwrap();
+        let mut expected = round_a();
+        expected.handovers = vec![HandoverFact {
+            reason: HandoverReason::Known(Trouble::RoundOverdue),
+            owner_done_before,
+        }];
+        assert_eq!(facts(&path).first(), Some(&expected), "handover at {at}");
+    }
+}
+
+#[test]
+fn other_task_handovers_questions_controls_and_gates_are_excluded() {
+    let (_dir, path, _db) = profile_history();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch("
+        UPDATE runs SET agent = 'codex-1' WHERE run = 'run-20261202-100030-aaaa';
+        UPDATE daemon_logs SET first_at = '2026-12-02T10:10:00Z', at = '2026-12-02T10:10:00Z', task = 'task-20261202-090000-cccc'
+        WHERE substr(at, 1, 19) = '2026-12-03T10:00:00';
+        INSERT INTO history_records (kind, at, team, payload, cut)
+        SELECT kind, '2026-12-02T10:31:00Z', team, json_set(payload, '$.task', 'task-20261202-090000-cccc'), cut
+        FROM history_records WHERE kind = 'question_asked';
+        INSERT INTO history_record_rounds VALUES (last_insert_rowid(), 1, 'round-20261202-100000-aaaa');
+        INSERT INTO history_records (kind, at, team, payload, cut)
+        SELECT kind, '2026-12-02T10:36:00Z', team, json_set(payload, '$.target.task', 'task-20261202-090000-cccc', '$.tasks', json_array('task-20261202-090000-cccc')), cut
+        FROM history_records WHERE kind = 'controlled';
+        INSERT INTO history_record_rounds VALUES (last_insert_rowid(), 1, 'round-20261202-100000-aaaa');
+        INSERT INTO history_records (kind, at, team, payload, cut)
+        SELECT kind, '2026-12-02T10:38:00Z', team, json_set(payload, '$.task', 'task-20261202-090000-cccc'), cut
+        FROM history_records WHERE kind = 'gate' AND json_extract(payload, '$.record.result.outcome.kind') = 'failed';
+        INSERT INTO history_record_rounds VALUES (last_insert_rowid(), 1, 'round-20261202-100000-aaaa');
+    ").unwrap();
+    let rounds = facts(&path);
+    let actual = rounds.first().unwrap();
+    assert_eq!(
+        (
+            actual.gates_failed_before_pass,
+            actual.questions,
+            actual.controls,
+            &actual.handovers
+        ),
+        (1, 1, 1, &vec![]),
+    );
+}
+
+#[test]
+fn timed_out_gate_before_the_first_pass_counts_as_a_failure() {
+    let (_dir, path, _db) = profile_history();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute(
+        "UPDATE history_records SET payload = json_set(payload, '$.record.result.outcome', json_object('kind', 'timed_out')) WHERE kind = 'gate' AND json_extract(payload, '$.record.result.outcome.kind') = 'failed'",
+        [],
+    ).unwrap();
+    assert_eq!(facts(&path).first(), Some(&round_a()));
+}
+
+#[test]
+fn other_task_passed_gate_does_not_stop_owner_failure_count() {
+    let (_dir, path, _db) = profile_history();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "
+        INSERT INTO history_records (kind, at, team, payload, cut)
+        SELECT kind, '2026-12-02T10:39:00Z', team, json_set(payload, '$.task', 'task-20261202-090000-cccc'), cut
+        FROM history_records WHERE kind = 'gate' AND json_extract(payload, '$.record.result.outcome.kind') = 'passed';
+        INSERT INTO history_record_rounds VALUES (last_insert_rowid(), 1, 'round-20261202-100000-aaaa');
+    ",
+    )
+    .unwrap();
+    assert_eq!(facts(&path).first(), Some(&round_a()));
+}
