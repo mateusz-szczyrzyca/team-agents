@@ -648,8 +648,8 @@ async fn judge(environment: &Environment, message_file: &Path, run_dir: Option<&
     let Some((repository, task)) = worktree_in(&home, directory).await else {
         return Ok(Judgment::Allowed);
     };
-    let settings = Settings::load(&home).await?;
-    let Some(repo) = settings.config.repo(&repository) else {
+    let config = Settings::load_config(&home).await?;
+    let Some(repo) = config.repo(&repository) else {
         return Err(Unjudged::Repository { repository });
     };
     if repo.commit_guard != CommitGuard::Enabled {
@@ -671,10 +671,7 @@ async fn judge(environment: &Environment, message_file: &Path, run_dir: Option<&
     };
     let git = guard_git(directory)?;
     let step = step_refusal(directory, &message).await?;
-    let bus = AgentBus::new(
-        settings.config.binaries().agentbus.clone(),
-        home.absolute_root().clone(),
-    );
+    let bus = AgentBus::new(config.binaries().agentbus.clone(), home.absolute_root().clone());
     let worker_result = checked_worker_refusal(
         WorkerGuard {
             home: &home,
@@ -710,7 +707,7 @@ async fn judge(environment: &Environment, message_file: &Path, run_dir: Option<&
             None => Judgment::Allowed,
         });
     }
-    let texts = HarnessPrompts::load(&home.prompts_dir(), settings.config.language()).await?;
+    let texts = HarnessPrompts::load(&home.prompts_dir(), config.language()).await?;
     let mut told = Vec::new();
     if let Some(warning) = worker_warning {
         told.push(warning);
