@@ -382,3 +382,156 @@ fn probe_kernel_matches_host_os() {
     #[cfg(not(target_os = "linux"))]
     assert_eq!(support, KernelSupport::UnsupportedOs);
 }
+
+#[cfg(target_os = "linux")]
+fn linux_plan(mode: SandboxMode, ioctl_dev: bool, unix_paths: bool) -> SandboxPlan {
+    let readable = match mode {
+        SandboxMode::Writes => "null",
+        SandboxMode::Full => r#"["/usr"]"#,
+    };
+    let scopes = if unix_paths { r#"["unix_paths"]"# } else { "[]" };
+    let json = format!(r#"{{"version":1,"writable":["/tmp"],"readable":{readable},"scopes":{scopes}}}"#);
+    let rules = SandboxRules::parse(&json).expect("valid rules");
+    let support = KernelSupport::Landlock(LandlockCapabilities {
+        fs_write: true,
+        fs_read: true,
+        ioctl_dev,
+        scopes: SupportedScopes {
+            signals: true,
+            abstract_sockets: true,
+            unix_paths,
+        },
+    });
+    decide(&rules, support).expect("plan")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn entry_access_rights_table_without_unix_paths() {
+    use landlock::{ABI, AccessFs, BitFlags};
+    use linux::{EntryKind, InodeKind, entry_access};
+
+    let file_mask = AccessFs::from_file(ABI::V10);
+    let write_v3 = AccessFs::from_write(ABI::V3);
+    let write_v5 = write_v3 | AccessFs::IoctlDev;
+    let read_v3 = AccessFs::from_read(ABI::V3);
+
+    let writes_v5 = linux_plan(SandboxMode::Writes, true, false);
+    let writes_v3 = linux_plan(SandboxMode::Writes, false, false);
+    let full_no_unix = linux_plan(SandboxMode::Full, true, false);
+
+    let cases: &[(&str, &SandboxPlan, EntryKind, InodeKind, BitFlags<AccessFs>)] = &[
+        (
+            "writes/v5 writable dir",
+            &writes_v5,
+            EntryKind::Writable,
+            InodeKind::Directory,
+            write_v5,
+        ),
+        (
+            "writes/v5 writable file",
+            &writes_v5,
+            EntryKind::Writable,
+            InodeKind::File,
+            write_v5 & file_mask,
+        ),
+        (
+            "writes/v3 writable dir (no ioctl_dev)",
+            &writes_v3,
+            EntryKind::Writable,
+            InodeKind::Directory,
+            write_v3,
+        ),
+        (
+            "writes/v5 readable dir",
+            &writes_v5,
+            EntryKind::Readable,
+            InodeKind::Directory,
+            BitFlags::empty(),
+        ),
+        (
+            "writes/v5 readable file",
+            &writes_v5,
+            EntryKind::Readable,
+            InodeKind::File,
+            BitFlags::empty(),
+        ),
+        (
+            "full/no-unix writable dir",
+            &full_no_unix,
+            EntryKind::Writable,
+            InodeKind::Directory,
+            write_v5 | read_v3,
+        ),
+        (
+            "full/no-unix writable file",
+            &full_no_unix,
+            EntryKind::Writable,
+            InodeKind::File,
+            (write_v5 | read_v3) & file_mask,
+        ),
+        (
+            "full/no-unix readable dir",
+            &full_no_unix,
+            EntryKind::Readable,
+            InodeKind::Directory,
+            read_v3,
+        ),
+        (
+            "full/no-unix readable file",
+            &full_no_unix,
+            EntryKind::Readable,
+            InodeKind::File,
+            read_v3 & file_mask,
+        ),
+    ];
+
+    for &(name, plan, kind, target, expected) in cases {
+        assert_eq!(entry_access(plan, kind, target), expected, "case {name:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn entry_access_rights_table_with_unix_paths() {
+    use landlock::{ABI, AccessFs, BitFlags};
+    use linux::{EntryKind, InodeKind, entry_access};
+
+    let file_mask = AccessFs::from_file(ABI::V10);
+    let write_v5 = AccessFs::from_write(ABI::V3) | AccessFs::IoctlDev;
+    let read_v3 = AccessFs::from_read(ABI::V3);
+    let unix = AccessFs::ResolveUnix;
+
+    let full_unix = linux_plan(SandboxMode::Full, true, true);
+
+    let cases: &[(&str, EntryKind, InodeKind, BitFlags<AccessFs>)] = &[
+        (
+            "full/unix writable dir",
+            EntryKind::Writable,
+            InodeKind::Directory,
+            write_v5 | read_v3 | unix,
+        ),
+        (
+            "full/unix writable file",
+            EntryKind::Writable,
+            InodeKind::File,
+            (write_v5 | read_v3 | unix) & file_mask,
+        ),
+        (
+            "full/unix readable dir must NOT grant ResolveUnix",
+            EntryKind::Readable,
+            InodeKind::Directory,
+            read_v3,
+        ),
+        (
+            "full/unix readable file grants ResolveUnix",
+            EntryKind::Readable,
+            InodeKind::File,
+            (read_v3 | unix) & file_mask,
+        ),
+    ];
+
+    for &(name, kind, target, expected) in cases {
+        assert_eq!(entry_access(&full_unix, kind, target), expected, "case {name:?}");
+    }
+}

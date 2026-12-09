@@ -20,6 +20,33 @@ use super::{
 #[error(transparent)]
 pub struct LandlockError(#[from] pub(crate) landlock::RulesetError);
 
+/// Whether a path entry comes from `writable` or `readable` in `sandbox-rules.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EntryKind {
+    /// Entry from `writable`.
+    Writable,
+    /// Entry from `readable`.
+    Readable,
+}
+
+/// Whether the opened inode for a `PathBeneath` rule is a directory or a non-directory file (regular file, socket,
+/// device, etc.).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InodeKind {
+    /// Directory inode.
+    Directory,
+    /// Non-directory inode (regular file, UNIX socket, device node, etc.).
+    File,
+}
+
+/// Computes the exact Landlock filesystem rights granted to one `PathBeneath` entry.
+///
+/// `AccessFs::ResolveUnix` is granted only to `writable` entries and to non-directory `readable` entries (an
+/// explicitly listed socket file such as `agent.sock`), never to a `readable` directory (such as `/run`).
+pub(super) fn entry_access(_plan: &SandboxPlan, _kind: EntryKind, _target: InodeKind) -> BitFlags<AccessFs> {
+    BitFlags::empty()
+}
+
 /// Probes whether the running kernel supports every filesystem access right in `access`.
 fn supports_fs(access: BitFlags<AccessFs>) -> bool {
     Ruleset::default()

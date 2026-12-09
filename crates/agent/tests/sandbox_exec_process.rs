@@ -451,3 +451,81 @@ s.close()
         assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
     }
 }
+
+#[test]
+fn unix_paths_scope_refuses_socket_beneath_readable_directory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let writable = dir.path().join("writable");
+    let readable_dir = dir.path().join("readable_dir");
+    fs::create_dir_all(&writable).expect("mkdir writable");
+    fs::create_dir_all(&readable_dir).expect("mkdir readable_dir");
+
+    // Socket lives beneath a readable directory (like /run/user/<uid>/bus under /run) and is NOT listed as a file.
+    let dir_sock: PathBuf = readable_dir.join("bus.sock");
+    let _listener = UnixListener::bind(&dir_sock).expect("bind dir sock");
+
+    let mut read_list = system_readable_paths();
+    read_list.push(path_str(&readable_dir).expect("utf8"));
+    let rules = dir.path().join("sandbox-rules.json");
+    write_rules(
+        &rules,
+        &json!({
+            "version": 1,
+            "writable": [path_str(&writable).expect("utf8")],
+            "readable": read_list,
+            "scopes": ["unix_paths"]
+        }),
+    )
+    .expect("write rules");
+
+    let (fs_write, fs_read, _, has_unix_paths) = host_flags();
+    let script = if has_unix_paths {
+        r"
+import errno, socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+try:
+    s.connect(sys.argv[1])
+    sys.exit(10)
+except OSError as e:
+    sys.exit(0 if e.errno == errno.EACCES else 11)
+finally:
+    s.close()
+"
+    } else {
+        r"
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[1])
+s.close()
+"
+    };
+
+    let output = run_sandbox_exec(
+        &rules,
+        "/usr/bin/python3",
+        &["-c", script, &path_str(&dir_sock).expect("utf8")],
+        None,
+    )
+    .expect("run sandbox-exec");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    if fs_write && fs_read && has_unix_paths {
+        assert!(
+            output.status.success(),
+            "expected socket beneath readable directory to be refused with EACCES, stderr: {stderr}"
+        );
+        assert!(
+            stderr.lines().any(|l| l == "sandbox: full (files, unix_paths)"),
+            "stderr: {stderr}"
+        );
+    } else if fs_write && fs_read {
+        assert!(
+            output.status.success(),
+            "expected reduced protection without unix_paths to run, stderr: {stderr}"
+        );
+        assert!(stderr.lines().any(|l| l == "sandbox: full (files)"), "stderr: {stderr}");
+    } else {
+        assert_eq!(output.status.code(), Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)));
+        assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
+    }
+}
