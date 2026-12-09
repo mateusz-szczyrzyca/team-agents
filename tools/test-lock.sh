@@ -264,9 +264,11 @@ set -m
 "$@" < /dev/null 9>&- &
 child=$!
 set +m
+# the holder's fields, written whole: `pidns` names the PID namespace this holder runs in, so a caller
+# in another one — the host, for a gate in the daemon's container — never signals the group named here
 {
-  printf 'label=%s\ndir=%s\npid=%s\npgid=%s\nstart=%s\nstarted=%s\n' \
-    "$label" "$PWD" "$$" "$child" "$(date +%s)" "$(date -Is)"
+  printf 'label=%s\ndir=%s\npid=%s\npgid=%s\npidns=%s\nstart=%s\nstarted=%s\n' \
+    "$label" "$PWD" "$$" "$child" "$(pid_namespace)" "$(date +%s)" "$(date -Is)"
 } > "$LOCK_FILE"
 
 # stop — an interrupted test run stops its commands: nothing of it keeps the lock
