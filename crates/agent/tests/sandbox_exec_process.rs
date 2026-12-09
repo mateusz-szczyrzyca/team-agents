@@ -529,3 +529,91 @@ s.close()
         assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
     }
 }
+
+#[test]
+fn abstract_sockets_scope_blocks_connecting_outside_sandbox() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let writable = dir.path().join("writable");
+    fs::create_dir_all(&writable).expect("mkdir writable");
+
+    let sock_name = format!(
+        "team-agents-sandbox-abstract-{}-{}",
+        std::process::id(),
+        dir.path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("tempdir basename")
+    );
+    #[cfg(target_os = "linux")]
+    let _listener = {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::SocketAddr;
+        let addr = SocketAddr::from_abstract_name(&sock_name).expect("abstract addr");
+        UnixListener::bind_addr(&addr).expect("bind abstract socket")
+    };
+
+    let rules = dir.path().join("sandbox-rules.json");
+    write_rules(
+        &rules,
+        &json!({
+            "version": 1,
+            "writable": [path_str(&writable).expect("utf8")],
+            "readable": null,
+            "scopes": ["abstract_sockets"]
+        }),
+    )
+    .expect("write rules");
+
+    let (fs_write, has_abstract_sockets) = match probe_kernel() {
+        KernelSupport::Landlock(caps) => (caps.fs_write, caps.scopes.abstract_sockets),
+        KernelSupport::UnsupportedOs | KernelSupport::NoLandlock => (false, false),
+    };
+
+    let script = if has_abstract_sockets {
+        r#"
+import errno, socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+try:
+    s.connect("\0" + sys.argv[1])
+    sys.exit(10)
+except OSError as e:
+    sys.exit(0 if e.errno == errno.EPERM else 11)
+finally:
+    s.close()
+"#
+    } else {
+        r#"
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect("\0" + sys.argv[1])
+s.close()
+"#
+    };
+
+    let output =
+        run_sandbox_exec(&rules, "/usr/bin/python3", &["-c", script, &sock_name], None).expect("run sandbox-exec");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    if fs_write && has_abstract_sockets {
+        assert!(
+            output.status.success(),
+            "expected abstract_sockets scope to refuse connect with EPERM, stderr: {stderr}"
+        );
+        assert!(
+            stderr.lines().any(|l| l == "sandbox: writes (files, abstract_sockets)"),
+            "stderr: {stderr}"
+        );
+    } else if fs_write {
+        assert!(
+            output.status.success(),
+            "expected reduced protection without abstract_sockets to run, stderr: {stderr}"
+        );
+        assert!(
+            stderr.lines().any(|l| l == "sandbox: writes (files)"),
+            "stderr: {stderr}"
+        );
+    } else {
+        assert_eq!(output.status.code(), Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)));
+        assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
+    }
+}
