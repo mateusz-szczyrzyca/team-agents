@@ -186,7 +186,13 @@ fn full_mode_includes_system_path_binaries_git_common_signing_key_and_agents_hom
             "/proc",
             "/sys",
             "/dev",
-            "/run",
+            // `/run` itself is not granted: it encloses `/run/secrets` and `/run/user`, so its
+            // useful subdirectories are listed instead.
+            "/run/systemd",
+            "/run/resolvconf",
+            "/run/NetworkManager",
+            "/run/dbus",
+            "/run/lock",
             "/var",
             "/snap",
             // Git common dir as a whole is read-only in full mode.
