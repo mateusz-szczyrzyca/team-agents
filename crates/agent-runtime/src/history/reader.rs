@@ -32,6 +32,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, param
 mod profile;
 pub(super) mod query;
 mod reminders;
+mod run_facts;
 mod sequenced;
 mod stats;
 
@@ -966,10 +967,10 @@ impl Reader {
     /// [`ReadError`] when a selected row or the database cannot be read.
     pub fn run_facts_between(
         &self,
-        _from: Timestamp,
-        _to: Timestamp,
+        from: Timestamp,
+        to: Timestamp,
     ) -> Result<Vec<agent_core::model_profile::RunFact>, ReadError> {
-        Ok(Vec::new())
+        run_facts::read(self, from, to)
     }
 
     /// The checkpoints of `round`, oldest first.
