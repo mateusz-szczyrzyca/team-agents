@@ -416,42 +416,42 @@ fn entry_access_rights_table_without_unix_paths() {
     let write_v5 = write_v3 | AccessFs::IoctlDev;
     let read_v3 = AccessFs::from_read(ABI::V3);
 
-    let writes_v5 = linux_plan(SandboxMode::Writes, true, false);
-    let writes_v3 = linux_plan(SandboxMode::Writes, false, false);
+    let plan_writes_v5 = linux_plan(SandboxMode::Writes, true, false);
+    let plan_writes_v3 = linux_plan(SandboxMode::Writes, false, false);
     let full_no_unix = linux_plan(SandboxMode::Full, true, false);
 
     let cases: &[(&str, &SandboxPlan, EntryKind, InodeKind, BitFlags<AccessFs>)] = &[
         (
             "writes/v5 writable dir",
-            &writes_v5,
+            &plan_writes_v5,
             EntryKind::Writable,
             InodeKind::Directory,
             write_v5,
         ),
         (
             "writes/v5 writable file",
-            &writes_v5,
+            &plan_writes_v5,
             EntryKind::Writable,
             InodeKind::File,
             write_v5 & file_mask,
         ),
         (
             "writes/v3 writable dir (no ioctl_dev)",
-            &writes_v3,
+            &plan_writes_v3,
             EntryKind::Writable,
             InodeKind::Directory,
             write_v3,
         ),
         (
             "writes/v5 readable dir",
-            &writes_v5,
+            &plan_writes_v5,
             EntryKind::Readable,
             InodeKind::Directory,
             BitFlags::empty(),
         ),
         (
             "writes/v5 readable file",
-            &writes_v5,
+            &plan_writes_v5,
             EntryKind::Readable,
             InodeKind::File,
             BitFlags::empty(),
