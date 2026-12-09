@@ -573,3 +573,77 @@ fn a_command_of_exactly_50_characters_is_shown_whole_and_51_is_cut() {
         "{html}"
     );
 }
+
+/// A solo team whose member is in `status` with `idle` recorded.
+fn team_with_idle(status: TaskStatus, idle: Option<agent_core::state::IdleCause>) -> Team {
+    let mut member = Member::new(
+        TASK.parse().expect("task id"),
+        Participant::Normal("codex-1".parse().expect("agent name")),
+    );
+    member.transition(TaskStatus::Running).expect("first run");
+    if status != TaskStatus::Running {
+        member.transition(status).expect("member status");
+    }
+    member.set_idle(idle);
+    Team::new(
+        TEAM.parse().expect("team id"),
+        "example".parse().expect("repository"),
+        at("2026-11-30T12:00:00Z"),
+        MergeMode::NoMerge,
+        TaskListText::new(LIST.into()).expect("task list"),
+        Crew::solo(member).expect("solo crew"),
+    )
+}
+
+#[test]
+fn a_stopped_member_with_idle_cause_shows_its_why_span() {
+    use agent_core::state::{IdleCause, StopCause};
+
+    let team = team_with_idle(TaskStatus::Stopped, Some(IdleCause::Stopped(StopCause::OutsideRound)));
+    let html = render(&[facts(&team)], &[], Zone::Utc, None).into_string();
+    assert!(
+        html.contains(
+            "<span class=\"state\" data-state-word=\"stopped\">stopped</span> <span class=\"why\">(by the harness: outside an open round)</span>"
+        ),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_waiting_member_with_idle_cause_shows_its_why_span() {
+    use agent_core::state::IdleCause;
+
+    let team = team_with_idle(TaskStatus::Waiting, Some(IdleCause::Sleeping));
+    let html = render(&[facts(&team)], &[], Zone::Utc, None).into_string();
+    assert!(
+        html.contains(
+            "<span class=\"state\" data-state-word=\"waiting\">waiting</span> <span class=\"why\">(its run slept: for messages or a worker)</span>"
+        ),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_member_without_idle_cause_shows_no_why_span() {
+    let stopped = team_with_idle(TaskStatus::Stopped, None);
+    let html = render(&[facts(&stopped)], &[], Zone::Utc, None).into_string();
+    assert!(
+        html.contains("<span class=\"state\" data-state-word=\"stopped\">stopped</span></td>"),
+        "{html}"
+    );
+    assert!(!html.contains("class=\"why\""), "{html}");
+
+    let waiting = team_with_idle(TaskStatus::Waiting, None);
+    let html = render(&[facts(&waiting)], &[], Zone::Utc, None).into_string();
+    assert!(
+        html.contains("<span class=\"state\" data-state-word=\"waiting\">waiting</span></td>"),
+        "{html}"
+    );
+    assert!(!html.contains("class=\"why\""), "{html}");
+}
+
+#[test]
+fn app_css_styles_the_why_span_as_secondary_text() {
+    let css = include_str!("../../static/app.css");
+    assert!(css.contains(".why { color: var(--level-debug); }"), "{css}");
+}
