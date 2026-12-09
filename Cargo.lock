@@ -26,7 +26,7 @@ dependencies = [
 
 [[package]]
 name = "agent-core"
-version = "0.253.0"
+version = "0.254.0"
 dependencies = [
  "rand",
  "serde",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "agent-runtime"
-version = "0.198.0"
+version = "0.199.0"
 dependencies = [
  "agent-core",
  "landlock",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "agent-web"
-version = "0.143.0"
+version = "0.144.0"
 dependencies = [
  "agent-core",
  "agent-runtime",
