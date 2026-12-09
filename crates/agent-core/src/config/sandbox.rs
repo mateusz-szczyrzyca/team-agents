@@ -169,7 +169,7 @@ pub enum SandboxPathError {
         configured: SandboxPath,
         /// Why the resolved path was refused.
         #[source]
-        source: InvalidValue,
+        source: Box<InvalidValue>,
     },
 }
 
@@ -231,7 +231,7 @@ fn check_list(
         let resolved = configured.resolve(home).map_err(|source| SandboxPathError::Resolve {
             key,
             configured: configured.clone(),
-            source,
+            source: Box::new(source),
         })?;
         if !exists(resolved.as_path()) {
             return Err(SandboxPathError::Missing {
