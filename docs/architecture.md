@@ -168,6 +168,17 @@ engine relies on:
 - Recorded output of each CLI is in `crates/agent-runtime/tests/fixtures/cli/`; its README says which files were
   recorded and which were written by hand.
 
+### The sandbox rules file
+
+The `sandbox-rules.json` file in the task's directory is the contract the daemon will write to restrict a run. It is a JSON object with four required fields:
+
+- `version`: schema version (`1`).
+- `writable`: list of absolute paths (files or directories) that are writable (and readable) with everything below them.
+- `readable`: `null` to leave reading unrestricted (`writes` mode), or a list of absolute paths to restrict reading and executing to `readable` plus `writable` (`full` mode).
+- `scopes`: list of newer kernel protections to apply where the kernel supports them (`"signals"`, `"abstract_sockets"`, `"unix_paths"`; an empty list asks for none, and `"unix_paths"` is asked only in `full` mode).
+
+A file that does not parse, omits a required field, uses another `version`, contains a relative path, or names an unknown scope is refused before anything runs. A kernel or operating system without the Landlock level the rules require refuses with exit status `125` and never runs the program unrestricted (other refusals exit with status `1`), and the started program never receives `DBUS_SESSION_BUS_ADDRESS`. Any change to the format is the human's decision. The daemon does not start runs through it yet.
+
 ### The decisions (`agent-core`)
 
 | Module | What it decides |

@@ -29,6 +29,7 @@ pub mod prompts;
 pub mod questions_prompts;
 pub mod request_workspace;
 pub mod run;
+pub mod sandbox;
 pub mod settings;
 pub mod snapshot;
 pub mod store;

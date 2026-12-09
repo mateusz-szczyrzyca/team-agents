@@ -1,0 +1,582 @@
+//! Unit tests for `sandbox-rules.json` parsing, kernel probe, and Landlock decision table.
+
+use super::*;
+
+#[test]
+fn parse_valid_rules_table() {
+    struct Case {
+        name: &'static str,
+        json: &'static str,
+        mode: SandboxMode,
+        writable: &'static [&'static str],
+        readable: Option<&'static [&'static str]>,
+        scopes: &'static [SandboxScope],
+    }
+
+    let cases = [
+        Case {
+            name: "writes mode with scopes",
+            json: r#"{"version":1,"writable":["/tmp/work","/tmp/task"],"readable":null,"scopes":["signals","abstract_sockets"]}"#,
+            mode: SandboxMode::Writes,
+            writable: &["/tmp/work", "/tmp/task"],
+            readable: None,
+            scopes: &[SandboxScope::Signals, SandboxScope::AbstractSockets],
+        },
+        Case {
+            name: "full mode with all scopes and non-ascii path",
+            json: r#"{"version":1,"writable":["/tmp/zażółć"],"readable":["/usr","/bin"],"scopes":["unix_paths","signals","abstract_sockets"]}"#,
+            mode: SandboxMode::Full,
+            writable: &["/tmp/zażółć"],
+            readable: Some(&["/usr", "/bin"]),
+            scopes: &[
+                SandboxScope::Signals,
+                SandboxScope::AbstractSockets,
+                SandboxScope::UnixPaths,
+            ],
+        },
+        Case {
+            name: "writes mode with empty writable and empty scopes",
+            json: r#"{"version":1,"writable":[],"readable":null,"scopes":[]}"#,
+            mode: SandboxMode::Writes,
+            writable: &[],
+            readable: None,
+            scopes: &[],
+        },
+        Case {
+            name: "full mode with empty writable and empty readable",
+            json: r#"{"version":1,"writable":[],"readable":[],"scopes":[]}"#,
+            mode: SandboxMode::Full,
+            writable: &[],
+            readable: Some(&[]),
+            scopes: &[],
+        },
+        Case {
+            name: "duplicate scopes are deduplicated in canonical order",
+            json: r#"{"version":1,"writable":["/tmp"],"readable":["/usr"],"scopes":["unix_paths","signals","signals","unix_paths"]}"#,
+            mode: SandboxMode::Full,
+            writable: &["/tmp"],
+            readable: Some(&["/usr"]),
+            scopes: &[SandboxScope::Signals, SandboxScope::UnixPaths],
+        },
+    ];
+
+    for case in cases {
+        let rules = SandboxRules::parse(case.json).unwrap_or_else(|err| panic!("case {:?} failed: {err}", case.name));
+        assert_eq!(rules.mode(), case.mode, "case {:?}", case.name);
+        let got_writable: Vec<&str> = rules
+            .writable()
+            .iter()
+            .map(|p| p.as_path().to_str().expect("utf-8"))
+            .collect();
+        assert_eq!(got_writable, case.writable, "case {:?}", case.name);
+        let got_readable: Option<Vec<&str>> = rules
+            .readable()
+            .map(|list| list.iter().map(|p| p.as_path().to_str().expect("utf-8")).collect());
+        assert_eq!(got_readable.as_deref(), case.readable, "case {:?}", case.name);
+        assert_eq!(rules.scopes(), case.scopes, "case {:?}", case.name);
+    }
+
+    let max_path = format!("/{}", "a".repeat(4095));
+    assert_eq!(max_path.len(), 4096);
+    let max_json = format!(r#"{{"version":1,"writable":["{max_path}"],"readable":["{max_path}"],"scopes":[]}}"#);
+    let max_rules = SandboxRules::parse(&max_json).expect("4096-byte path is valid");
+    assert_eq!(max_rules.writable()[0].as_path().to_str(), Some(max_path.as_str()));
+    assert_eq!(
+        max_rules.readable().expect("full")[0].as_path().to_str(),
+        Some(max_path.as_str())
+    );
+}
+
+#[test]
+fn parse_invalid_rules_table() {
+    enum Expected {
+        Parse,
+        UnsupportedVersion(u32),
+        RelativePath(&'static str),
+        UnknownScope(&'static str),
+    }
+
+    let cases = [
+        ("not json", "{not json", Expected::Parse),
+        (
+            "unknown top-level field",
+            r#"{"version":1,"writable":[],"readable":null,"scopes":[],"extra":true}"#,
+            Expected::Parse,
+        ),
+        (
+            "missing version",
+            r#"{"writable":[],"readable":null,"scopes":[]}"#,
+            Expected::Parse,
+        ),
+        (
+            "missing readable",
+            r#"{"version":1,"writable":[],"scopes":[]}"#,
+            Expected::Parse,
+        ),
+        (
+            "version 0",
+            r#"{"version":0,"writable":[],"readable":null,"scopes":[]}"#,
+            Expected::UnsupportedVersion(0),
+        ),
+        (
+            "version 2",
+            r#"{"version":2,"writable":[],"readable":null,"scopes":[]}"#,
+            Expected::UnsupportedVersion(2),
+        ),
+        (
+            "relative writable path",
+            r#"{"version":1,"writable":["work/dir"],"readable":null,"scopes":[]}"#,
+            Expected::RelativePath("writable"),
+        ),
+        (
+            "empty writable path",
+            r#"{"version":1,"writable":[""],"readable":null,"scopes":[]}"#,
+            Expected::RelativePath("writable"),
+        ),
+        (
+            "relative readable path",
+            r#"{"version":1,"writable":["/tmp"],"readable":["./etc"],"scopes":[]}"#,
+            Expected::RelativePath("readable"),
+        ),
+        (
+            "empty readable path",
+            r#"{"version":1,"writable":["/tmp"],"readable":[""],"scopes":[]}"#,
+            Expected::RelativePath("readable"),
+        ),
+        (
+            "unknown scope",
+            r#"{"version":1,"writable":["/tmp"],"readable":null,"scopes":["network"]}"#,
+            Expected::UnknownScope("network"),
+        ),
+        (
+            "empty scope",
+            r#"{"version":1,"writable":["/tmp"],"readable":null,"scopes":[""]}"#,
+            Expected::UnknownScope(""),
+        ),
+    ];
+
+    for (name, json, expected) in cases {
+        let err = SandboxRules::parse(json).expect_err(&format!("case {name:?} should have been refused"));
+        match (expected, err) {
+            (Expected::Parse, RulesError::Parse { .. }) => {}
+            (Expected::UnsupportedVersion(want), RulesError::UnsupportedVersion { version }) => {
+                assert_eq!(version, want, "case {name:?}");
+            }
+            (Expected::RelativePath(want_field), RulesError::RelativePath { field, .. }) => {
+                assert_eq!(field, want_field, "case {name:?}");
+            }
+            (Expected::UnknownScope(want), RulesError::UnknownScope { scope }) => {
+                assert_eq!(scope, want, "case {name:?}");
+            }
+            (_, other) => panic!("case {name:?} produced unexpected error: {other:?}"),
+        }
+    }
+
+    assert_invalid_path_cases();
+}
+
+fn assert_invalid_path_cases() {
+    let overlong = format!("/{}", "a".repeat(4096));
+    assert_eq!(overlong.len(), 4097);
+    let overlong_writable = format!(r#"{{"version":1,"writable":["{overlong}"],"readable":null,"scopes":[]}}"#);
+    let overlong_readable = format!(r#"{{"version":1,"writable":["/tmp"],"readable":["{overlong}"],"scopes":[]}}"#);
+    let invalid_paths = [
+        (
+            "nul in writable",
+            r#"{"version":1,"writable":["/tmp/bad\u0000path"],"readable":null,"scopes":[]}"#,
+            "writable",
+        ),
+        (
+            "nul in readable",
+            r#"{"version":1,"writable":["/tmp"],"readable":["/usr/bad\u0000path"],"scopes":[]}"#,
+            "readable",
+        ),
+        ("4097-byte writable", overlong_writable.as_str(), "writable"),
+        ("4097-byte readable", overlong_readable.as_str(), "readable"),
+    ];
+    for (name, json, want_field) in invalid_paths {
+        let err = SandboxRules::parse(json).expect_err(&format!("case {name:?} should have been refused"));
+        assert!(
+            matches!(err, RulesError::InvalidPath { field, .. } if field == want_field),
+            "case {name:?}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn from_file_reports_missing_file_with_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("sandbox-rules.json");
+
+    let err = SandboxRules::from_file(&missing).expect_err("missing file must fail");
+
+    assert!(matches!(&err, RulesError::Read { path, .. } if *path == missing));
+}
+
+fn landlock_fs(fs_write: bool, fs_read: bool) -> KernelSupport {
+    KernelSupport::Landlock(LandlockCapabilities {
+        fs_write,
+        fs_read,
+        ioctl_dev: false,
+        scopes: SupportedScopes {
+            signals: false,
+            abstract_sockets: false,
+            unix_paths: false,
+        },
+    })
+}
+
+fn landlock_with_scopes(scopes: &[SandboxScope]) -> KernelSupport {
+    KernelSupport::Landlock(LandlockCapabilities {
+        fs_write: true,
+        fs_read: true,
+        ioctl_dev: true,
+        scopes: SupportedScopes {
+            signals: scopes.contains(&SandboxScope::Signals),
+            abstract_sockets: scopes.contains(&SandboxScope::AbstractSockets),
+            unix_paths: scopes.contains(&SandboxScope::UnixPaths),
+        },
+    })
+}
+
+#[test]
+fn decide_refusal_table_covers_os_and_missing_abi_levels() {
+    let writes = SandboxRules::parse(
+        r#"{"version":1,"writable":["/tmp"],"readable":null,"scopes":["signals","abstract_sockets","unix_paths"]}"#,
+    )
+    .expect("valid writes rules");
+    let full = SandboxRules::parse(
+        r#"{"version":1,"writable":["/tmp"],"readable":["/usr"],"scopes":["signals","abstract_sockets","unix_paths"]}"#,
+    )
+    .expect("valid full rules");
+
+    let pre_v3 = landlock_fs(false, true);
+    let write_only = landlock_fs(true, false);
+
+    let cases: &[(&str, &SandboxRules, KernelSupport, SandboxUnavailableError)] = &[
+        (
+            "non-linux writes",
+            &writes,
+            KernelSupport::UnsupportedOs,
+            SandboxUnavailableError::UnsupportedOs,
+        ),
+        (
+            "non-linux full",
+            &full,
+            KernelSupport::UnsupportedOs,
+            SandboxUnavailableError::UnsupportedOs,
+        ),
+        (
+            "no landlock writes",
+            &writes,
+            KernelSupport::NoLandlock,
+            SandboxUnavailableError::NoLandlock,
+        ),
+        (
+            "no landlock full",
+            &full,
+            KernelSupport::NoLandlock,
+            SandboxUnavailableError::NoLandlock,
+        ),
+        (
+            "pre-v3 missing write support in writes",
+            &writes,
+            pre_v3,
+            SandboxUnavailableError::MissingWriteSupport,
+        ),
+        (
+            "pre-v3 missing write support in full",
+            &full,
+            pre_v3,
+            SandboxUnavailableError::MissingWriteSupport,
+        ),
+        (
+            "write-only kernel refused for full",
+            &full,
+            write_only,
+            SandboxUnavailableError::MissingReadSupport,
+        ),
+    ];
+
+    for &(name, rules, support, expected) in cases {
+        let err = decide(rules, support).expect_err(&format!("case {name:?} must be refused"));
+        assert_eq!(err, expected, "case {name:?}");
+    }
+}
+
+fn rules(json: &str) -> SandboxRules {
+    SandboxRules::parse(json).expect("valid test rules")
+}
+
+#[test]
+fn decide_acceptance_table_covers_abi_and_scopes() {
+    let writes_all = rules(
+        r#"{"version":1,"writable":["/tmp"],"readable":null,"scopes":["signals","abstract_sockets","unix_paths"]}"#,
+    );
+    let full_all = rules(
+        r#"{"version":1,"writable":["/tmp"],"readable":["/usr"],"scopes":["signals","abstract_sockets","unix_paths"]}"#,
+    );
+    let full_none = rules(r#"{"version":1,"writable":["/tmp"],"readable":["/usr"],"scopes":[]}"#);
+
+    let write_only = landlock_fs(true, false);
+    let files_only = landlock_fs(true, true);
+    let signals_only = landlock_with_scopes(&[SandboxScope::Signals]);
+    let abstract_only = landlock_with_scopes(&[SandboxScope::AbstractSockets]);
+    let unix_paths_only = landlock_with_scopes(&[SandboxScope::UnixPaths]);
+    let abi_v8 = landlock_with_scopes(&[SandboxScope::Signals, SandboxScope::AbstractSockets]);
+    let abi_v9 = landlock_with_scopes(&[
+        SandboxScope::Signals,
+        SandboxScope::AbstractSockets,
+        SandboxScope::UnixPaths,
+    ]);
+
+    let cases: &[(&str, &SandboxRules, KernelSupport, &[SandboxScope], &str)] = &[
+        (
+            "write-only kernel accepts writes",
+            &writes_all,
+            write_only,
+            &[],
+            "sandbox: writes (files)",
+        ),
+        (
+            "files-only ABI in writes",
+            &writes_all,
+            files_only,
+            &[],
+            "sandbox: writes (files)",
+        ),
+        (
+            "files-only ABI in full",
+            &full_all,
+            files_only,
+            &[],
+            "sandbox: full (files)",
+        ),
+        (
+            "signals only in full",
+            &full_all,
+            signals_only,
+            &[SandboxScope::Signals],
+            "sandbox: full (files, signals)",
+        ),
+        (
+            "abstract sockets only in full",
+            &full_all,
+            abstract_only,
+            &[SandboxScope::AbstractSockets],
+            "sandbox: full (files, abstract_sockets)",
+        ),
+        (
+            "unix_paths only in full",
+            &full_all,
+            unix_paths_only,
+            &[SandboxScope::UnixPaths],
+            "sandbox: full (files, unix_paths)",
+        ),
+        (
+            "unix_paths not activated in writes mode even on v9",
+            &writes_all,
+            abi_v9,
+            &[SandboxScope::Signals, SandboxScope::AbstractSockets],
+            "sandbox: writes (files, signals, abstract_sockets)",
+        ),
+        (
+            "ABI v8 in full",
+            &full_all,
+            abi_v8,
+            &[SandboxScope::Signals, SandboxScope::AbstractSockets],
+            "sandbox: full (files, signals, abstract_sockets)",
+        ),
+        (
+            "ABI v9 in full",
+            &full_all,
+            abi_v9,
+            &[
+                SandboxScope::Signals,
+                SandboxScope::AbstractSockets,
+                SandboxScope::UnixPaths,
+            ],
+            "sandbox: full (files, signals, abstract_sockets, unix_paths)",
+        ),
+        (
+            "ABI v9 with empty requested scopes",
+            &full_none,
+            abi_v9,
+            &[],
+            "sandbox: full (files)",
+        ),
+    ];
+
+    for &(name, rules, support, expected_scopes, expected_line) in cases {
+        let plan = decide(rules, support).unwrap_or_else(|err| panic!("case {name:?} failed: {err}"));
+        assert_eq!(plan.mode(), rules.mode(), "case {name:?}");
+        assert_eq!(plan.active_scopes(), expected_scopes, "case {name:?}");
+        assert_eq!(plan.status_line(), expected_line, "case {name:?}");
+    }
+}
+
+#[test]
+fn probe_kernel_matches_host_os() {
+    let support = probe_kernel();
+    #[cfg(target_os = "linux")]
+    assert_ne!(
+        support,
+        KernelSupport::UnsupportedOs,
+        "Linux host must report NoLandlock or Landlock, never UnsupportedOs"
+    );
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(support, KernelSupport::UnsupportedOs);
+}
+
+#[cfg(target_os = "linux")]
+fn linux_plan(mode: SandboxMode, ioctl_dev: bool, unix_paths: bool) -> SandboxPlan {
+    let readable = match mode {
+        SandboxMode::Writes => "null",
+        SandboxMode::Full => r#"["/usr"]"#,
+    };
+    let scopes = if unix_paths { r#"["unix_paths"]"# } else { "[]" };
+    let json = format!(r#"{{"version":1,"writable":["/tmp"],"readable":{readable},"scopes":{scopes}}}"#);
+    let rules = SandboxRules::parse(&json).expect("valid rules");
+    let support = KernelSupport::Landlock(LandlockCapabilities {
+        fs_write: true,
+        fs_read: true,
+        ioctl_dev,
+        scopes: SupportedScopes {
+            signals: true,
+            abstract_sockets: true,
+            unix_paths,
+        },
+    });
+    decide(&rules, support).expect("plan")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn entry_access_rights_table_without_unix_paths() {
+    use landlock::{ABI, AccessFs, BitFlags};
+    use linux::{EntryKind, InodeKind, entry_access};
+
+    let file_mask = AccessFs::from_file(ABI::V10);
+    let write_v3 = AccessFs::from_write(ABI::V3);
+    let write_v5 = write_v3 | AccessFs::IoctlDev;
+    let read_v3 = AccessFs::from_read(ABI::V3);
+
+    let plan_writes_v5 = linux_plan(SandboxMode::Writes, true, false);
+    let plan_writes_v3 = linux_plan(SandboxMode::Writes, false, false);
+    let full_no_unix = linux_plan(SandboxMode::Full, true, false);
+
+    let cases: &[(&str, &SandboxPlan, EntryKind, InodeKind, BitFlags<AccessFs>)] = &[
+        (
+            "writes/v5 writable dir",
+            &plan_writes_v5,
+            EntryKind::Writable,
+            InodeKind::Directory,
+            write_v5,
+        ),
+        (
+            "writes/v5 writable file",
+            &plan_writes_v5,
+            EntryKind::Writable,
+            InodeKind::File,
+            write_v5 & file_mask,
+        ),
+        (
+            "writes/v3 writable dir (no ioctl_dev)",
+            &plan_writes_v3,
+            EntryKind::Writable,
+            InodeKind::Directory,
+            write_v3,
+        ),
+        (
+            "writes/v5 readable dir",
+            &plan_writes_v5,
+            EntryKind::Readable,
+            InodeKind::Directory,
+            BitFlags::empty(),
+        ),
+        (
+            "writes/v5 readable file",
+            &plan_writes_v5,
+            EntryKind::Readable,
+            InodeKind::File,
+            BitFlags::empty(),
+        ),
+        (
+            "full/no-unix writable dir",
+            &full_no_unix,
+            EntryKind::Writable,
+            InodeKind::Directory,
+            write_v5 | read_v3,
+        ),
+        (
+            "full/no-unix writable file",
+            &full_no_unix,
+            EntryKind::Writable,
+            InodeKind::File,
+            (write_v5 | read_v3) & file_mask,
+        ),
+        (
+            "full/no-unix readable dir",
+            &full_no_unix,
+            EntryKind::Readable,
+            InodeKind::Directory,
+            read_v3,
+        ),
+        (
+            "full/no-unix readable file",
+            &full_no_unix,
+            EntryKind::Readable,
+            InodeKind::File,
+            read_v3 & file_mask,
+        ),
+    ];
+
+    for &(name, plan, kind, target, expected) in cases {
+        assert_eq!(entry_access(plan, kind, target), expected, "case {name:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn entry_access_rights_table_with_unix_paths() {
+    use landlock::{ABI, AccessFs, BitFlags};
+    use linux::{EntryKind, InodeKind, entry_access};
+
+    let file_mask = AccessFs::from_file(ABI::V10);
+    let write_v5 = AccessFs::from_write(ABI::V3) | AccessFs::IoctlDev;
+    let read_v3 = AccessFs::from_read(ABI::V3);
+    let unix = AccessFs::ResolveUnix;
+
+    let full_unix = linux_plan(SandboxMode::Full, true, true);
+
+    let cases: &[(&str, EntryKind, InodeKind, BitFlags<AccessFs>)] = &[
+        (
+            "full/unix writable dir",
+            EntryKind::Writable,
+            InodeKind::Directory,
+            write_v5 | read_v3 | unix,
+        ),
+        (
+            "full/unix writable file",
+            EntryKind::Writable,
+            InodeKind::File,
+            (write_v5 | read_v3 | unix) & file_mask,
+        ),
+        (
+            "full/unix readable dir must NOT grant ResolveUnix",
+            EntryKind::Readable,
+            InodeKind::Directory,
+            read_v3,
+        ),
+        (
+            "full/unix readable file grants ResolveUnix",
+            EntryKind::Readable,
+            InodeKind::File,
+            (read_v3 | unix) & file_mask,
+        ),
+    ];
+
+    for &(name, kind, target, expected) in cases {
+        assert_eq!(entry_access(&full_unix, kind, target), expected, "case {name:?}");
+    }
+}
