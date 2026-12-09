@@ -104,7 +104,7 @@ impl Settings {
     /// sandbox where `secrets.toml` is unreadable.
     ///
     /// # Errors
-    /// [`SettingsError::MissingConfig`], [`SettingsError::Read`], [`SettingsError::NotUtf8`], [`SettingsError::TooLong`],
+    /// [`SettingsError::MissingConfig`], [`SettingsError::Read`], [`SettingsError::NotUtf8`], [`SettingsError::TooLarge`],
     /// or [`SettingsError::Config`].
     pub async fn load_config(home: &Home) -> Result<Config, SettingsError> {
         let config_path = home.config_file();
