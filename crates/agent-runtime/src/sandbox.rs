@@ -83,6 +83,15 @@ impl SandboxScope {
     }
 }
 
+/// Deserializes `readable` while requiring the key to be present (`null` for `writes` mode, or a path list for
+/// `full` mode); without `deserialize_with`, serde silently treats a missing `Option` field as `None`.
+fn deserialize_required_readable<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<Vec<String>>::deserialize(deserializer)
+}
+
 /// Raw JSON layout of `sandbox-rules.json` prior to domain validation.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -91,7 +100,8 @@ struct RawRules {
     version: u32,
     /// Raw writable path strings.
     writable: Vec<String>,
-    /// Raw readable path strings (`None` for `writes` mode, `Some` for `full` mode).
+    /// Raw readable path strings (`None` for `writes` mode, `Some` for `full` mode); key must be present.
+    #[serde(deserialize_with = "deserialize_required_readable")]
     readable: Option<Vec<String>>,
     /// Raw optional scope names.
     scopes: Vec<String>,
