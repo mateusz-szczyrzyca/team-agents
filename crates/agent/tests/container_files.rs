@@ -181,7 +181,7 @@ mod container_files {
 
         let curl_runs: Vec<&String> = instructions
             .iter()
-            .filter(|line| line.starts_with("RUN ") && line.contains("curl "))
+            .filter(|line| line.starts_with("RUN ") && (line.contains("curl -") || line.contains("curl http")))
             .collect();
         assert!(!curl_runs.is_empty(), "Containerfile must have curl download steps");
         for run in curl_runs {
