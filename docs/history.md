@@ -790,6 +790,15 @@ between opening and closure, including both boundaries; DONE must precede the ha
 Malformed payload JSON and handover fields omit only that fact without logging; unknown round endings
 produce `ReadError::Value`. All facts come from one snapshot without changing the schema or database.
 
+`run_facts_between(from, to)` returns `Vec<agent_core::model_profile::RunFact>` for runs started in the
+half-open interval that have an end, ordered by start time. Each fact includes agent, role, end kind,
+optional written tokens and last context, and counts of tool calls, outcomes, failed outcomes and commit
+cuts. Calls are `command`, `file_edit`, `bus_call` and `tool_call` steps; outcomes also count separate
+`result` steps. Commit cuts match the run's task and its inclusive start-to-end interval, even when the
+cut occurs after `to`. All tables are read in one snapshot without per-run queries. Histories without
+usage keep unknown usage; those without step outcomes or daemon logs return zero corresponding counts.
+Invalid selected values produce `ReadError::Value`; this API never migrates or writes the database.
+
 For the daemon's own log, `daemon_logs`, `daemon_logs_for_team`, `daemon_logs_for_round`, `daemon_logs_for_task` and
 `daemon_logs_for_run` return `Vec<LogEntry>` in write order (`id ASC`), validated against the rules of `daemon_logs` and
 `daemon_log_rounds`. Databases before migration `4` return an empty vector without modifying the file.

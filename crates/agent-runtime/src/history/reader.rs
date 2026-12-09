@@ -32,6 +32,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, param
 mod profile;
 pub(super) mod query;
 mod reminders;
+mod run_facts;
 mod sequenced;
 mod stats;
 
@@ -956,6 +957,20 @@ impl Reader {
         to: Timestamp,
     ) -> Result<Vec<agent_core::model_profile::RoundFacts>, ReadError> {
         profile::read(self, from, to)
+    }
+
+    /// Ended runs started in the half-open interval, ordered by start time.
+    ///
+    /// Usage stays absent when unreported. Commit cuts belong to a run only while it held its task.
+    ///
+    /// # Errors
+    /// [`ReadError`] when a selected row or the database cannot be read.
+    pub fn run_facts_between(
+        &self,
+        from: Timestamp,
+        to: Timestamp,
+    ) -> Result<Vec<agent_core::model_profile::RunFact>, ReadError> {
+        run_facts::read(self, from, to)
     }
 
     /// The checkpoints of `round`, oldest first.

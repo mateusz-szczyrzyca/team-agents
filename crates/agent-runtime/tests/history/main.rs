@@ -101,6 +101,10 @@ mod writer_plans;
 #[cfg(test)]
 mod run_exits;
 #[cfg(test)]
+mod run_facts;
+#[cfg(test)]
+mod run_facts_fixture;
+#[cfg(test)]
 mod run_usage;
 mod team_removal;
 
