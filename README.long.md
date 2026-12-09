@@ -293,6 +293,12 @@ the daemon — by hand (`agent daemon`, logs on stderr) or as a user service:
 the configuration once, at its start, and the prompts from the directory it was given: after a change of either, and
 after building a new version, restart it.
 
+The daemon can also run as a rootless Podman container under the user's systemd
+([`config/quadlet/team-agents-daemon.container`](config/quadlet/team-agents-daemon.container)). That container has its
+own `/tmp`, so it mounts the machine's test lock — `/tmp/.make.command.lck`, `/tmp/.make.command.lck.queue/` and
+`/tmp/.make.command.lck.progress` — from the host at the same paths, and creates them before Podman starts it. A gate
+inside the container and a gate on the host therefore wait for each other on one lock.
+
 ## Configuration
 
 `agents.toml` (the agents and investigators, their CLIs and models, tiers, limits, identity, notifications, the
@@ -2445,7 +2451,7 @@ asked; the command waits for its turn and then for the gate (at most 16 wait; th
 with everything it started, after `gate_timeout_minutes` (default 30, counted from the start of the gate, not from the
 wait) and is recorded as failed. The daemon runs the command with `TEST_LOCK_WAIT=1`, so a gate that finds the machine's
 test lock held by another test run waits in line for it instead of being refused; that wait is part of the gate's time. Only `tools/test-lock.sh` itself holds the lock, not the
-commands it runs, so a process a test leaves behind does not keep it once the gate is over; stopping or pausing the task stops its gate too. A holder of the test lock is taken for hung — its test run stopped and the lock taken over by the next in line — only when it is alive past `TEST_LOCK_STALE_MIN` minutes (default 10) *and* its process group has used no CPU for `TEST_LOCK_IDLE_SEC` seconds (default 60), or when it is past `TEST_LOCK_MAX_MIN` minutes (default 30), whatever it does; a gate that is slow under the load of other teams but works is left alone. The CPU is sampled by whoever asks for the lock, into `<lock file>.progress`, and the stop message says why: `no CPU for <n> s` or `past <m> min`. The result is recorded with the commit
+commands it runs, so a process a test leaves behind does not keep it once the gate is over; stopping or pausing the task stops its gate too. A holder of the test lock is taken for hung — its test run stopped and the lock taken over by the next in line — only when it is alive past `TEST_LOCK_STALE_MIN` minutes (default 10) *and* its process group has used no CPU for `TEST_LOCK_IDLE_SEC` seconds (default 60), or when it is past `TEST_LOCK_MAX_MIN` minutes (default 30), whatever it does; a gate that is slow under the load of other teams but works is left alone. The CPU is sampled by whoever asks for the lock, into `<lock file>.progress`, and the stop message says why: `no CPU for <n> s` or `past <m> min`. A holder that runs in another PID namespace — a gate inside the daemon's container — is never stopped from here: the caller names it and waits for the holder to end, because its process-group number means nothing on this side. A waiter is kept in line by an `flock` on its place file, not by a PID, so a waiter that runs in another PID namespace is not dropped either. The result is recorded with the commit
 (`HEAD`) and whether the tree was clean, in `tasks/<task>/gate.json` and the task's activity log, and the full output is
 in `tasks/<task>/gate-<n>.log`. The preceding record is kept in `tasks/<task>/gate-previous.json` to disclose a
 second-run pass; older task directories without that optional file remain readable. A tree is not clean when a file is changed or untracked, when a merge waits to be committed
