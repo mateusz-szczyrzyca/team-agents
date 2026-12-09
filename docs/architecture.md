@@ -169,16 +169,14 @@ engine relies on:
 
 ### The sandbox rules file
 
-The sandbox rules file (`sandbox-rules.json`) defines restrictions applied to agent processes before they start executing. This file contains four fields that specify the security constraints:
+The daemon writes `sandbox-rules.json` into the task's directory as the contract for restricting a run. It is a JSON object with four fields:
 
-- `landlock_rules`: Defines Landlock access-control rules for filesystem paths
-- `syscall_filters`: Specifies seccomp-bpf syscall filtering rules
-- `network_restrictions`: Configures network access limitations
-- `environment_restrictions`: Controls environment variable access
+- `version`: schema version (`1`).
+- `writable`: list of absolute paths (files or directories) that are writable (and readable) with everything below them.
+- `readable`: `null` to leave reading unrestricted (`writes` mode), or a list of absolute paths to restrict reading and executing to `readable` plus `writable` (`full` mode).
+- `scopes`: list of newer kernel protections to apply where the kernel supports them (`"signals"`, `"abstract_sockets"`, `"unix_paths"`; an empty list asks for none, and `"unix_paths"` is asked only in `full` mode).
 
-The program refuses to start if the rules file is malformed or contains invalid restrictions. On systems without sufficient Landlock support (version 2 or higher), the program will not run in an unrestricted mode. Additionally, the sandboxed program never receives the `DBUS_SESSION_BUS_ADDRESS` environment variable.
-
-Any changes to the format or structure of this file require explicit human approval. Currently, the daemon does not start runs through this sandbox mechanism yet.
+A file that does not parse, uses another `version`, contains a relative path, or names an unknown scope is refused before anything runs. A kernel or operating system without the Landlock level the rules require never runs the program unrestricted, and the started program never receives `DBUS_SESSION_BUS_ADDRESS`. Any change to the format is the human's decision. The daemon does not start runs through it yet.
 
 ### The decisions (`agent-core`)
 
