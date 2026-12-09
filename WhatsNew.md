@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-runtime 0.198.0 — 09.12.2026 — PR #718
+
+### Enhancements
+- [agent-runtime] Read closed-round model profile facts from history, including ownership, handovers, PR times, work, costs and problems.
+
 ## agent-web 0.143.0 — 09.12.2026 — PR #706
 
 ### Enhancements

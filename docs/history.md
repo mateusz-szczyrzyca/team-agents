@@ -780,6 +780,16 @@ For stories and `--json`, `team_records` and `round_records` return `Vec<Sequenc
 round together with the start of its team, in the order it was written, each `SequencedRecord` carrying its `sequence`, `at`,
 `team`, `rounds`, `record` and `cut`. A round no record is linked to has none.
 
+`round_facts_between(from, to)` returns `Vec<agent_core::model_profile::RoundFacts>` for closed rounds whose
+opening is in the half-open interval, ordered by opening time. Ownership is the first member, worker or solo
+run by start time, falling back to the first coordinator; rounds without an eligible run are omitted.
+Facts include all owner runs (unfinished runs have no end), cost only when every owner run reports it,
+first PR times, the first review at the lowest pass, fix passes, owner-task gates failed before the first
+pass, checks with issues, owner-task questions and controls. Handovers match the owner's task and agent
+between opening and closure, including both boundaries; DONE must precede the handover.
+Malformed payload JSON and handover fields omit only that fact without logging; unknown round endings
+produce `ReadError::Value`. All facts come from one snapshot without changing the schema or database.
+
 For the daemon's own log, `daemon_logs`, `daemon_logs_for_team`, `daemon_logs_for_round`, `daemon_logs_for_task` and
 `daemon_logs_for_run` return `Vec<LogEntry>` in write order (`id ASC`), validated against the rules of `daemon_logs` and
 `daemon_log_rounds`. Databases before migration `4` return an empty vector without modifying the file.
