@@ -166,8 +166,15 @@ impl Fixture {
         let Ok(entries) = std::fs::read_dir(self.home.notifications_dir()) else {
             return Vec::new();
         };
+        // A notification is written to a hidden temporary file and then given its name in one step: only the named
+        // ones are notifications, and a hidden one listed here may be gone before it is read (#726).
         let mut texts: Vec<String> = entries
-            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| !name.to_string_lossy().starts_with('.'))
+            })
+            .map(|path| std::fs::read_to_string(path).unwrap())
             .collect();
         texts.sort();
         texts
@@ -1496,4 +1503,17 @@ async fn a_restart_that_exhausts_the_retries_of_a_session_starts_the_task_in_a_n
     assert_ne!(member.runs()[3].session(), member.runs()[2].session());
     assert_eq!(member.renewals().map(agent_core::state::Renewals::used), Some(1));
     assert_eq!(f.notifications(), Vec::<String>::new());
+}
+
+/// A notification still in its hidden temporary file, before it gets its name, is not one the human was told: the
+/// tests that wait for a notification read the folder while the daemon writes to it (#726).
+#[test]
+fn a_notification_still_being_written_is_not_read() {
+    let f = Fixture::new(&solo_state(), 3, "done");
+    let dir = f.home.notifications_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notification-20261209-000000-1.md"), "task 1 failed").unwrap();
+    std::fs::write(dir.join(".notification-AbC123.tmp"), "task 1 failed, half").unwrap();
+
+    assert_eq!(f.notifications(), vec!["task 1 failed".to_owned()]);
 }
