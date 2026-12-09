@@ -629,4 +629,106 @@ claude = \"/usr/bin/true\"
         let rules: serde_json::Value = serde_json::from_str(&rules_text).expect("rules json");
         assert!(rules["readable"].is_array(), "expected full mode readable list");
     }
+
+    #[tokio::test]
+    async fn apply_sandbox_resolves_state_when_global_off_has_investigator_override_and_display_name() {
+        use agent_core::config::Program;
+        use agent_core::ids::{InvestigatorName, TeamId};
+        use agent_core::state::{Crew, Member, MergeMode, Participant, State, TaskListText, Team};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+
+        let (mut parts, mut job, _ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        let config_toml = "\
+[sandbox]
+mode = \"off\"
+[agents.claude-1]
+cli = \"claude\"
+[investigators.inv-claude]
+cli = \"claude\"
+sandbox = \"full\"
+[tiers]
+normal = [\"claude-1\"]
+[binaries]
+claude = \"/usr/bin/true\"
+";
+        parts.config = Arc::new(Config::from_toml_str(config_toml).expect("parse config"));
+        job.identity = CommitIdentity::new(
+            "inv-claude (team-agents)".to_owned(),
+            "inv-claude@example.com".to_owned(),
+            None,
+        );
+
+        let member = Member::new(
+            job.task.clone(),
+            Participant::Investigator(InvestigatorName::from_str("inv-claude").expect("investigator")),
+        );
+        let mut state = State::new();
+        state
+            .insert_team(Team::new(
+                TeamId::from_str("team-20261209-100000-a1b2").expect("team"),
+                "example".parse().expect("repo"),
+                "2026-12-09T10:00:00Z".parse().expect("ts"),
+                MergeMode::Autopilot,
+                TaskListText::new("Build.\n\n1. Feature\n[ ] 1.1 Work\n".to_owned()).expect("task list"),
+                Crew::solo(member).expect("solo"),
+            ))
+            .expect("insert team");
+        parts.store.save(&state).await.expect("save state");
+
+        let mut no_landlock_spec = crate::process::ProcessSpec {
+            program: Program::from_str("/usr/bin/true").expect("program"),
+            args: Vec::new(),
+            env: BTreeMap::from([(
+                agent_core::config::EnvName::from_str("HOME").expect("env"),
+                fake_home.display().to_string(),
+            )]),
+            working_dir: abs(&worktree),
+            stdout_file: home_root.join("stdout.log"),
+            stderr_file: home_root.join("stderr.log"),
+        };
+        let err = super::super::sandbox::apply_sandbox(
+            &parts,
+            &job,
+            None,
+            Some(KernelSupport::NoLandlock),
+            &mut no_landlock_spec,
+        )
+        .await
+        .expect_err("investigator full override must not silently run unrestricted when kernel lacks Landlock");
+        assert!(
+            matches!(
+                err,
+                RunError::SandboxUnavailable {
+                    source: SandboxUnavailableError::NoLandlock,
+                    ..
+                }
+            ),
+            "expected SandboxUnavailable::NoLandlock, got {err:?}"
+        );
+
+        let mut full_spec = crate::process::ProcessSpec {
+            program: Program::from_str("/usr/bin/true").expect("program"),
+            args: Vec::new(),
+            env: BTreeMap::from([(
+                agent_core::config::EnvName::from_str("HOME").expect("env"),
+                fake_home.display().to_string(),
+            )]),
+            working_dir: abs(&worktree),
+            stdout_file: home_root.join("stdout.log"),
+            stderr_file: home_root.join("stderr.log"),
+        };
+        super::super::sandbox::apply_sandbox(&parts, &job, None, Some(full_kernel()), &mut full_spec)
+            .await
+            .expect("full kernel applies investigator full sandbox");
+        assert!(full_spec.args.iter().any(|arg| arg == "sandbox-exec"));
+        let rules_text = std::fs::read_to_string(parts.store.home().sandbox_rules_file(&job.task)).expect("rules file");
+        let rules: serde_json::Value = serde_json::from_str(&rules_text).expect("rules json");
+        assert!(rules["readable"].is_array(), "expected full mode readable list");
+    }
 }
