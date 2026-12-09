@@ -347,8 +347,8 @@ fn build_readable(
     // `[git] signing_key` and its `.pub` are explicitly exempt from the `~/.ssh` protection.
     if let Some(key) = &agent.signing_key {
         out.push_trusted(key.as_path());
-        if let Some(pub_path) = signing_key_pub(key) {
-            out.push_trusted(pub_path.as_path());
+        if let Some(text) = key.as_path().to_str() {
+            out.push_trusted(&PathBuf::from(format!("{text}.pub")));
         }
     }
     for entry in AGENTS_HOME_READABLE_ENTRIES {
@@ -364,16 +364,6 @@ fn build_readable(
         }
     }
     out.into_vec()
-}
-
-/// Returns `<key>.pub` for a configured SSH signing key, or `None` if appending `.pub` exceeds `PATH_MAX`.
-fn signing_key_pub(key: &AbsolutePath) -> Option<AbsolutePath> {
-    let text = key.as_path().to_str()?;
-    match AbsolutePath::from_str(&format!("{text}.pub")) {
-        Ok(path) => Some(path),
-        // A path longer than PATH_MAX cannot exist on Linux.
-        Err(_) => None,
-    }
 }
 
 /// Reads an absolute path from `account_env` for `name`, returning `None` when absent or not an absolute path.
