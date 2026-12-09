@@ -245,3 +245,24 @@ fn done_must_precede_handover_and_unknown_reason_is_retained() {
         }])
     );
 }
+
+#[test]
+fn closure_without_event_tag_is_omitted() {
+    let (_dir, path, _db) = profile_history();
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection.execute(
+        "UPDATE history_records SET payload = json_remove(payload, '$.event') WHERE kind = 'round_closed' AND json_extract(payload, '$.round') = 'round-20261202-100000-aaaa'",
+        [],
+    ).unwrap();
+    assert_eq!(
+        facts(&path)
+            .into_iter()
+            .map(|fact| fact.round.to_string())
+            .collect::<Vec<_>>(),
+        vec![
+            "round-20261202-140000-bbbb",
+            "round-20261203-090000-eeee",
+            "round-20261203-120000-ffff"
+        ]
+    );
+}
