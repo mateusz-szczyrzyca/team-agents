@@ -257,15 +257,20 @@ impl Environment {
         Ok(Home::new(&root))
     }
 
-    /// Resolves the directory of the prompt files: `cli_override` (`--prompts-dir`, daemon only) when given, else
-    /// `AGENTS_PROMPTS_DIR` when set and non-empty, else `home.prompts_dir()`.
+    /// Resolves the directory of the prompt files: `cli_override` (`--prompts-dir`, daemon only; resolved against the
+    /// current directory when relative) when given, else `AGENTS_PROMPTS_DIR` when set and non-empty, else
+    /// `home.prompts_dir()`.
     ///
     /// # Errors
+    /// [`EnvironmentError::NoDirectory`] when `cli_override` is relative and the current directory cannot be found,
     /// [`EnvironmentError::PromptsDirNotText`] when `AGENTS_PROMPTS_DIR` is not UTF-8 text,
     /// [`EnvironmentError::PromptsDirNotAbsolute`] when `AGENTS_PROMPTS_DIR` is not an absolute path.
     pub(crate) fn prompts_dir(&self, home: &Home, cli_override: Option<&Path>) -> Result<PathBuf, EnvironmentError> {
         if let Some(dir) = cli_override {
-            return Ok(dir.to_path_buf());
+            if dir.is_absolute() {
+                return Ok(dir.to_path_buf());
+            }
+            return Ok(self.directory()?.join(dir));
         }
         let Some(value) = self.prompts_dir.as_ref().filter(|value| !value.is_empty()) else {
             return Ok(home.prompts_dir());

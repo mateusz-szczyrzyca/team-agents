@@ -512,7 +512,8 @@ pub struct RunEngine {
     shown_readings: Arc<Mutex<Vec<RunReadings>>>,
     /// Optional injected Landlock kernel support probe result; `None` probes the running host.
     kernel_support: Option<crate::sandbox::KernelSupport>,
-    /// Directory of the prompt files passed to every run in `AGENTS_PROMPTS_DIR`; `None` uses the home's default.
+    /// Directory of the prompt files passed to every run in `AGENTS_PROMPTS_DIR`; `None` leaves the variable unset in
+    /// the launch environment (so any value in the process environment is inherited).
     prompts_dir: Option<PathBuf>,
 }
 
