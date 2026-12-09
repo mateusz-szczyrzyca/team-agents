@@ -83,6 +83,7 @@ use crate::commands::remove::remove;
 use crate::commands::renew::renew;
 use crate::commands::resume::resume;
 use crate::commands::run::{RunError, RunInput, prepare, start};
+use crate::commands::sandbox_exec::{self, SandboxExecArgs, SandboxExecError};
 use crate::commands::say::{say, text as say_text};
 use crate::commands::status::requests::Source as RequestsSource;
 use crate::commands::status::{
@@ -158,6 +159,12 @@ const BOARD_DONE_CHECK: &str = "_board_done_check";
 const BOARD_DONE_CHECK_ABOUT: &str =
     "Asked by agentbus board_done: says whether a gate passed at the last commit of the task's worktree";
 
+/// The name of the hidden command that enforces a `sandbox-rules.json` file and `exec`s a program.
+const SANDBOX_EXEC: &str = "sandbox-exec";
+
+/// What `agent sandbox-exec` is for, as the help says; the command is hidden from the list of commands.
+const SANDBOX_EXEC_ABOUT: &str = "Applies a sandbox rules file and replaces this process with a program";
+
 /// What `agent log` is for, as the help says.
 const LOG_ABOUT: &str = "Reads history directly, with no daemon needed. With --reminders [--days N]: a table of the reminders of the last N days (7 by default), agent by agent. With only --round or --team and optional --prompts, --no-steps, --full, --json: tells the story. With no scope, both scopes, --show log, or any row filter: prints daemon log rows. Row filters are --task, --run, --agent, --level, --event, --since, --until, --grep, -n and -f. With --calls: prints the outside calls of the daemon (git, agentbus, GitHub), taking --task, --run, --since, --until, -n, -f, --utc and --json.";
 
@@ -221,6 +228,11 @@ fn command() -> clap::Command {
                 .about(BOARD_DONE_CHECK_ABOUT)
                 .hide(true),
         )
+        .subcommand(
+            SandboxExecArgs::augment_args(clap::Command::new(SANDBOX_EXEC))
+                .about(SANDBOX_EXEC_ABOUT)
+                .hide(true),
+        )
         .subcommand(LogArgs::augment_args(clap::Command::new(LOG)).about(LOG_ABOUT))
         .subcommand(CheckpointsArgs::augment_args(clap::Command::new(CHECKPOINTS)).about(CHECKPOINTS_ABOUT))
         .subcommand(DebugArgs::augment_args(clap::Command::new(DEBUG)).about(DEBUG_ABOUT));
@@ -257,6 +269,8 @@ enum Invocation {
     DelegationCheck(DelegationCheckArgs),
     /// `_board_done_check`.
     BoardDoneCheck(BoardDoneCheckArgs),
+    /// `sandbox-exec`.
+    SandboxExec(SandboxExecArgs),
 }
 
 /// Parses `args` (the program name first) as `agent` takes them, the commands that steer included.
@@ -293,6 +307,9 @@ where
     }
     if let Some((BOARD_DONE_CHECK, check)) = matches.subcommand() {
         return Ok(Invocation::BoardDoneCheck(BoardDoneCheckArgs::from_arg_matches(check)?));
+    }
+    if let Some((SANDBOX_EXEC, sandbox)) = matches.subcommand() {
+        return Ok(Invocation::SandboxExec(SandboxExecArgs::from_arg_matches(sandbox)?));
     }
     if let Some((DEBUG, debug)) = matches.subcommand() {
         return Ok(Invocation::Debug(DebugArgs::from_arg_matches(debug)?));
@@ -775,6 +792,9 @@ enum CommandError {
     /// `agent _board_done_check` could not answer.
     #[error(transparent)]
     BoardDoneCheck(#[from] BoardDoneCheckError),
+    /// `agent sandbox-exec` refused to run or could not `exec` the program.
+    #[error(transparent)]
+    SandboxExec(#[from] SandboxExecError),
 }
 
 /// Why `agent _delegation-check` could not answer.
@@ -848,6 +868,9 @@ where
             Ok(code) => code,
             Err(error) => finish(Err(error), err)?,
         },
+        // `sandbox-exec` runs on this single thread before any tokio runtime exists so Landlock restricts the whole
+        // process before `exec`.
+        Ok(Invocation::SandboxExec(args)) => finish(sandbox_exec::run(&args, err).map_err(CommandError::from), err)?,
         // `--version` and `--help` arrive here too, as "errors" meant for stdout.
         Err(answer) if !answer.use_stderr() => {
             write_text(out, &answer.render().to_string())?;
@@ -874,6 +897,7 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 CommandError::Log(error) => ExitCode::from(error.exit_code()),
                 CommandError::Checkpoints(error) => ExitCode::from(error.exit_code()),
                 CommandError::Debug(error) => ExitCode::from(error.exit_code()),
+                CommandError::SandboxExec(error) => ExitCode::from(error.exit_code()),
                 CommandError::GuardCommit(GuardCommitError::Refused) => {
                     ExitCode::from(agent_runtime::commit_guard::COMMIT_REFUSED_STATUS)
                 }
