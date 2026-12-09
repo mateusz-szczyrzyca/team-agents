@@ -217,19 +217,21 @@ mod sandbox_prepare_tests {
         std::fs::create_dir_all(&fake_home).expect("home");
 
         let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        let expected = super::super::prepare_unsandboxed(&parts, &job, None)
+            .await
+            .expect("unsandboxed launch")
+            .process;
         let launch = prepare(&parts, &job, None, Some(&ctx), Some(KernelSupport::NoLandlock))
             .await
             .expect("mode off succeeds even without Landlock");
 
-        let mut expected = launch.process.clone();
-        super::super::sandbox::apply_sandbox(&parts, &job, Some(&ctx), Some(KernelSupport::NoLandlock), &mut expected)
-            .await
-            .expect("mode off leaves process spec untouched");
         assert_eq!(launch.process.program.as_path(), Path::new("/usr/bin/true"));
         assert_eq!(launch.process.program, expected.program);
         assert_eq!(launch.process.args, expected.args);
         assert_eq!(launch.process.env, expected.env);
         assert_eq!(launch.process.working_dir, expected.working_dir);
+        assert_eq!(launch.process.stdout_file, expected.stdout_file);
+        assert_eq!(launch.process.stderr_file, expected.stderr_file);
         assert!(!launch.process.args.iter().any(|arg| arg == "sandbox-exec"));
         assert!(!parts.store.home().sandbox_rules_file(&job.task).exists());
         assert!(!parts.store.home().sandbox_status_file(&job.task).exists());
