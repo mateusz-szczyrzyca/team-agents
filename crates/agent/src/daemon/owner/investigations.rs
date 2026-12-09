@@ -490,7 +490,17 @@ impl Owner {
             } else {
                 TaskStatus::Stopped
             };
-            self.move_to(task, &located.team, closed, &mut events)?;
+            if closed == TaskStatus::Stopped {
+                self.move_idle(
+                    task,
+                    &located.team,
+                    closed,
+                    agent_core::state::IdleCause::Stopped(StopCause::Investigation),
+                    &mut events,
+                )?;
+            } else {
+                self.move_to(task, &located.team, closed, &mut events)?;
+            }
             let now = Timestamp::now(&self.parts.clock)?;
             self.commit(task, &located, now, events, None).await?;
         }
@@ -661,3 +671,6 @@ fn investigation_end_reason(end: &RunEnd, cause: Option<agent_core::state::StopC
         },
     }
 }
+
+#[cfg(test)]
+mod tests;

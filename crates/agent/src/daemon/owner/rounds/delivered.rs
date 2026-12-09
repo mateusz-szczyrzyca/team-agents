@@ -404,7 +404,13 @@ impl Owner {
     async fn release_member(&mut self, team_id: &TeamId, holder: &FailedHolder) -> Result<(), OwnerError> {
         let at = Timestamp::now(&self.parts.clock)?;
         let mut events = Vec::new();
-        self.move_to(&holder.task, team_id, TaskStatus::Stopped, &mut events)?;
+        self.move_idle(
+            &holder.task,
+            team_id,
+            TaskStatus::Stopped,
+            agent_core::state::IdleCause::WorkToLead,
+            &mut events,
+        )?;
         self.member_mut(&holder.task)?.1.release_to_lead(at);
         self.save().await?;
         for kind in events {

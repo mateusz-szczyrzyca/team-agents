@@ -291,7 +291,14 @@ impl Owner {
         let mut events = Vec::new();
         let mut halted = Vec::new();
         match decide(Steer::Stop, status) {
-            Step::Move(next) => self.move_task(task, team, Steer::Stop, next, &mut events)?,
+            Step::Move(next) => self.move_task(
+                task,
+                team,
+                Steer::Stop,
+                next,
+                Some(StopCause::OutsideRound),
+                &mut events,
+            )?,
             Step::Halt(halt) => {
                 self.stop_causes.insert(task.clone(), StopCause::OutsideRound);
                 self.halt(task, halt);

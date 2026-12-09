@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::checked::CheckedMut;
 use super::holding;
+use super::idle_cause::IdleCause;
 use super::plan::{PlanKeeping, PlanReason, RunningPlanCheck};
 use super::question::{AnswerBeforeQuestion, AnsweredVia, Question};
 use super::renewal;
@@ -85,6 +86,9 @@ pub struct Member {
     agent: Participant,
     /// Where the task is in its life.
     status: TaskStatus,
+    /// Why the task is stopped or waiting; absent otherwise and in older states.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    idle: Option<IdleCause>,
     /// Its runs, oldest first.
     runs: Vec<Run>,
     /// Completed run seconds under the current holder; absent in legacy states.
@@ -205,6 +209,9 @@ struct MemberWire {
     /// See [`Member`]; absent on states written before coordinator-notified-tip tracking.
     #[serde(default)]
     coordinator_notified_tip: Option<CommitId>,
+    /// See [`Member`]; absent on states written before idle-cause tracking.
+    #[serde(default)]
+    idle: Option<IdleCause>,
 }
 
 /// Serializes a member's [`PlanKeeping`] while storing its `judging` marker in `plan_judging` on the enclosing
@@ -259,6 +266,11 @@ impl CheckedMut<'_, Member> {
     /// See [`Member::set_coordinator_notified_tip`].
     pub fn set_coordinator_notified_tip(&mut self, tip: Option<CommitId>) {
         self.value.set_coordinator_notified_tip(tip);
+    }
+
+    /// See [`Member::set_idle`].
+    pub const fn set_idle(&mut self, cause: Option<IdleCause>) {
+        self.value.set_idle(cause);
     }
 
     /// See [`Member::coordinator_notified_tip`].
@@ -558,6 +570,7 @@ impl Member {
             task,
             agent,
             status: TaskStatus::Queued,
+            idle: None,
             runs: Vec::new(),
             lead_worked_secs: 0,
             questions: Vec::new(),
@@ -591,6 +604,7 @@ impl Member {
             task,
             agent,
             status: TaskStatus::Queued,
+            idle: None,
             runs: Vec::new(),
             lead_worked_secs: 0,
             questions: Vec::new(),
@@ -616,6 +630,7 @@ impl Member {
             task,
             agent,
             status: TaskStatus::Queued,
+            idle: None,
             runs: Vec::new(),
             lead_worked_secs: 0,
             questions: Vec::new(),
@@ -695,6 +710,17 @@ impl Member {
     /// Records the commit at which the coordinator was told of unpublished work; `None` forgets it.
     pub fn set_coordinator_notified_tip(&mut self, tip: Option<CommitId>) {
         self.coordinator_notified_tip = tip;
+    }
+
+    /// Why the task is stopped or waiting; `None` otherwise or when no cause was recorded.
+    #[must_use]
+    pub const fn idle(&self) -> Option<IdleCause> {
+        self.idle
+    }
+
+    /// Records why the task is stopped or waiting; `None` clears it.
+    pub const fn set_idle(&mut self, cause: Option<IdleCause>) {
+        self.idle = cause;
     }
 
     /// Whether the team is still owed notice of this task's busy hand-over.
@@ -900,6 +926,17 @@ impl Member {
         self.status = self.status.transition_to(next)?;
         // Every allowed transition ends the current queued wait; resuming starts a fresh interval.
         self.waiting_since = None;
+        match next {
+            TaskStatus::Stopped | TaskStatus::Waiting => {}
+            TaskStatus::Queued
+            | TaskStatus::Running
+            | TaskStatus::Questions
+            | TaskStatus::Paused
+            | TaskStatus::Failed
+            | TaskStatus::Done => {
+                self.idle = None;
+            }
+        }
         Ok(())
     }
 
@@ -1398,6 +1435,7 @@ mod tests {
                 role: None,
                 released_to_lead: None,
                 coordinator_notified_tip: None,
+                idle: None,
             };
             member.sync_plan_judging();
             check_member(&member)?;
@@ -2130,3 +2168,7 @@ mod shift_compatibility_tests;
 #[cfg(test)]
 #[path = "member/released_to_lead_tests.rs"]
 mod released_to_lead_tests;
+
+#[cfg(test)]
+#[path = "member/idle_tests.rs"]
+mod idle_tests;

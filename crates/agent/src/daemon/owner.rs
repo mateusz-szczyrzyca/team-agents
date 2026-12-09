@@ -1205,6 +1205,35 @@ impl Owner {
         }
     }
 
+    /// Handles tasks whose session retries were exhausted during startup recovery.
+    async fn recover_exhausted(&mut self, exhausted: &[TaskId], now: Timestamp) -> Result<(), OwnerError> {
+        for task in exhausted {
+            let located = self.locate(task)?;
+            // The retries of the session are used up: the ladder may still start the task in a new session, or another
+            // agent or the lead take it over.
+            let next = match self.restart_anew(task, &located)? {
+                Step::NewSession | Step::HandedOver => Some(TaskStatus::Queued),
+                Step::ToLead => Some(TaskStatus::Stopped),
+                Step::Waits => Some(TaskStatus::Paused),
+                Step::SameSession | Step::Failed => None,
+            };
+            if let Some(status) = next {
+                let mut events = Vec::new();
+                let cause = (status == TaskStatus::Stopped).then_some(agent_core::state::IdleCause::WorkToLead);
+                self.move_maybe_idle(task, &located.team, status, cause, &mut events)?;
+                self.commit(task, &located, now, events, None).await?;
+                if status == TaskStatus::Stopped {
+                    self.after_run(task, &located, &RunEnd::NoStatus { exit_code: None }, None)?;
+                }
+                continue;
+            }
+            self.commit(task, &located, now, Vec::new(), Some(Notice::NoStatus { exit: None }))
+                .await?;
+            self.after_run(task, &located, &RunEnd::NoStatus { exit_code: None }, None)?;
+        }
+        Ok(())
+    }
+
     /// Ends the runs a restart left going and finds the pauses to wake.
     async fn recover(&mut self) -> Result<(), OwnerError> {
         // A command check a dead daemon left running is ended before any run is looked at: nothing runs without its daemon.
@@ -1233,29 +1262,7 @@ impl Owner {
         self.checkpoint_daemon_started().await;
         self.load_plan_snapshots().await;
         self.load_human_pauses().await;
-        for task in &recovery.exhausted {
-            let located = self.locate(task)?;
-            // The retries of the session are used up: the ladder may still start the task in a new session, or another
-            // agent or the lead take it over.
-            let next = match self.restart_anew(task, &located)? {
-                Step::NewSession | Step::HandedOver => Some(TaskStatus::Queued),
-                Step::ToLead => Some(TaskStatus::Stopped),
-                Step::Waits => Some(TaskStatus::Paused),
-                Step::SameSession | Step::Failed => None,
-            };
-            if let Some(status) = next {
-                let mut events = Vec::new();
-                self.move_to(task, &located.team, status, &mut events)?;
-                self.commit(task, &located, now, events, None).await?;
-                if status == TaskStatus::Stopped {
-                    self.after_run(task, &located, &RunEnd::NoStatus { exit_code: None }, None)?;
-                }
-                continue;
-            }
-            self.commit(task, &located, now, Vec::new(), Some(Notice::NoStatus { exit: None }))
-                .await?;
-            self.after_run(task, &located, &RunEnd::NoStatus { exit_code: None }, None)?;
-        }
+        self.recover_exhausted(&recovery.exhausted, now).await?;
         self.forget_unknown_refusals().await?;
         let repaired = super::recovery::reconcile_findings(&mut self.parts.state);
         for repair in &repaired {
@@ -1660,7 +1667,13 @@ impl Owner {
             return Ok(false);
         };
         let mut events = Vec::new();
-        self.move_to(task, &team, TaskStatus::Stopped, &mut events)?;
+        self.move_idle(
+            task,
+            &team,
+            TaskStatus::Stopped,
+            agent_core::state::IdleCause::NoReview,
+            &mut events,
+        )?;
         self.save().await?;
         let now = Timestamp::now(&self.parts.clock)?;
         for kind in events {
@@ -2152,7 +2165,8 @@ impl Owner {
                     Step::SameSession | Step::Failed => {}
                 }
             }
-            self.move_to(task, &located.team, status, &mut events)?;
+            let cause = (status == TaskStatus::Stopped).then_some(agent_core::state::IdleCause::WorkToLead);
+            self.move_maybe_idle(task, &located.team, status, cause, &mut events)?;
             let notice = (status == TaskStatus::Failed).then_some(Notice::NoStatus { exit: None });
             self.commit(task, &located, now, events, notice).await?;
             // The lead is told of a failed task, and of a member's work that is its own now.
@@ -2161,14 +2175,15 @@ impl Owner {
             }
             return Ok(());
         };
-        let stop_cause = self
-            .stop_causes
-            .get(task)
-            .copied()
-            .filter(|cause| *cause != StopCause::Human);
+        let raw_stop_cause = self.stop_causes.get(task).copied();
+        let stop_cause = raw_stop_cause.filter(|cause| *cause != StopCause::Human);
         self.end_run(task, &located.team, now, RunEnd::Stopped, false, None, &mut events)?;
-        self.move_to(task, &located.team, halted_status(halt), &mut events)?;
-        self.note_human_pause(task, Some(halt), halted_status(halt), now);
+        let halted = halted_status(halt);
+        let cause = (halted == TaskStatus::Stopped).then_some(agent_core::state::IdleCause::Stopped(
+            raw_stop_cause.unwrap_or(StopCause::Human),
+        ));
+        self.move_maybe_idle(task, &located.team, halted, cause, &mut events)?;
+        self.note_human_pause(task, Some(halt), halted, now);
         self.hangs.remove(task);
         self.commit(task, &located, now, events, None).await?;
         if located.role == Role::Investigator {
@@ -2352,6 +2367,21 @@ impl Owner {
         self.finish(task, located, run, settled, held).await
     }
 
+    /// The timestamp recorded for the end of `task`'s finished run: the parked check's end time if one was saved,
+    /// otherwise now.
+    fn finish_timestamp(&self, task: &TaskId) -> Result<Timestamp, OwnerError> {
+        match self
+            .parts
+            .state
+            .find_task(task)
+            .and_then(|found| found.member.plan_running_check())
+            .and_then(|check| check.ended_at)
+        {
+            Some(at) => Ok(at),
+            None => Ok(Timestamp::now(&self.parts.clock)?),
+        }
+    }
+
     /// Ends a run of `task` that went to its end, with what its end and its plan decided: the status of the task, the
     /// commit of its state and the report of the end.
     async fn finish(
@@ -2362,16 +2392,7 @@ impl Owner {
         settled: Settled,
         held: plan::PlanHeld,
     ) -> Result<(), OwnerError> {
-        let now = match self
-            .parts
-            .state
-            .find_task(task)
-            .and_then(|found| found.member.plan_running_check())
-            .and_then(|check| check.ended_at)
-        {
-            Some(at) => at,
-            None => Timestamp::now(&self.parts.clock)?,
-        };
+        let now = self.finish_timestamp(task)?;
         let mut events = Vec::new();
         let settle_span = self.settle_span_of(task, &located.team);
         {
@@ -2403,6 +2424,15 @@ impl Owner {
             log_unusual_end(&end);
         }
         let stop_cause = self.stop_causes.get(task).copied();
+        let stop_kind = match settled {
+            Settled::Hung => FinishStopKind::Hung,
+            Settled::Status(_)
+            | Settled::Failed(_)
+            | Settled::Questions
+            | Settled::Paused(_)
+            | Settled::TurnLimit
+            | Settled::NoStatus { .. } => FinishStopKind::Other,
+        };
         self.end_run(
             task,
             &located.team,
@@ -2435,7 +2465,8 @@ impl Owner {
                 .await?
         };
         let status = halt.map_or(status, |halt| after_halt(halt, status));
-        self.move_to(task, &located.team, status, &mut events)?;
+        let cause = idle_cause_for_finish(status, halt, stop_cause, stop_kind, &run.classified.end, located.role);
+        self.move_maybe_idle(task, &located.team, status, cause, &mut events)?;
         self.note_human_pause(task, halt, status, now);
         if status == TaskStatus::Waiting {
             self.settle_finished_wake(task, &located.team).await?;
@@ -4274,6 +4305,32 @@ impl Owner {
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })
     }
 
+    /// Records `cause` on `task` (clearing any prior cause when `None`) and moves it to `status`.
+    pub(super) fn move_maybe_idle(
+        &mut self,
+        task: &TaskId,
+        team: &TeamId,
+        status: TaskStatus,
+        cause: Option<agent_core::state::IdleCause>,
+        events: &mut Vec<EventKind>,
+    ) -> Result<(), OwnerError> {
+        self.member_mut(task)?.1.set_idle(cause);
+        self.move_to(task, team, status, events)
+    }
+
+    /// Records `cause` on `task` and moves it to `status`, logging `cause` on `task_status_changed`.
+    pub(super) fn move_idle(
+        &mut self,
+        task: &TaskId,
+        team: &TeamId,
+        status: TaskStatus,
+        cause: agent_core::state::IdleCause,
+        events: &mut Vec<EventKind>,
+    ) -> Result<(), OwnerError> {
+        self.member_mut(task)?.1.set_idle(Some(cause));
+        self.move_to(task, team, status, events)
+    }
+
     /// Changes the status of `task`, and says so in `events`.
     fn move_to(
         &mut self,
@@ -4294,6 +4351,7 @@ impl Owner {
             task: task.clone(),
             source,
         })?;
+        let cause = member.idle();
         self.parts.state.sync_queued();
         // A task that goes on to anything but a pause is not held by the pause of its account any more: the human
         // stopped or resumed it, or its run goes on.
@@ -4303,12 +4361,22 @@ impl Owner {
         let span = tracing::error_span!("task", team = %team, rounds = %rounds, task = %task);
         {
             let _entered = span.enter();
-            tracing::info!(
-                event = LogEvent::TaskStatusChanged.as_str(),
-                from = %from.as_str(),
-                to = %status.as_str(),
-                "task status changed"
-            );
+            if let Some(cause) = cause {
+                tracing::info!(
+                    event = LogEvent::TaskStatusChanged.as_str(),
+                    from = %from.as_str(),
+                    to = %status.as_str(),
+                    cause = %cause.as_str(),
+                    "task status changed"
+                );
+            } else {
+                tracing::info!(
+                    event = LogEvent::TaskStatusChanged.as_str(),
+                    from = %from.as_str(),
+                    to = %status.as_str(),
+                    "task status changed"
+                );
+            }
         }
         events.push(EventKind::TaskStatus {
             team: team.clone(),
@@ -4719,3 +4787,58 @@ pub(super) async fn try_read_plan(
         briefing::PlanFileError::Parse { source, .. } => GatePlanFileError::Parse { source },
     })
 }
+
+/// Whether a finished run settled as a hang or another outcome, for takeover stop classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FinishStopKind {
+    /// The run hung (`Settled::Hung`), so a takeover stop is [`agent_core::state::IdleCause::HungToLead`].
+    Hung,
+    /// Any other settled outcome, so a takeover stop is [`agent_core::state::IdleCause::WorkToLead`].
+    Other,
+}
+
+/// Computes the [`agent_core::state::IdleCause`] for a finished run transitioning to `status`.
+fn idle_cause_for_finish(
+    status: TaskStatus,
+    halt: Option<Halt>,
+    stop_cause: Option<StopCause>,
+    stop_kind: FinishStopKind,
+    end: &RunEnd,
+    role: Role,
+) -> Option<agent_core::state::IdleCause> {
+    match status {
+        TaskStatus::Stopped => Some(if halt == Some(Halt::Stop) {
+            agent_core::state::IdleCause::Stopped(stop_cause.unwrap_or(StopCause::Human))
+        } else {
+            match stop_kind {
+                FinishStopKind::Hung => agent_core::state::IdleCause::HungToLead,
+                FinishStopKind::Other => agent_core::state::IdleCause::WorkToLead,
+            }
+        }),
+        TaskStatus::Waiting => {
+            if matches!(
+                end,
+                RunEnd::Reported {
+                    outcome: RunOutcome::Sleeping
+                }
+            ) {
+                Some(agent_core::state::IdleCause::Sleeping)
+            } else if role == Role::Solo {
+                Some(agent_core::state::IdleCause::ItemInFlight)
+            } else if role == Role::Reviewer {
+                Some(agent_core::state::IdleCause::NextReview)
+            } else {
+                None
+            }
+        }
+        TaskStatus::Queued
+        | TaskStatus::Running
+        | TaskStatus::Questions
+        | TaskStatus::Paused
+        | TaskStatus::Failed
+        | TaskStatus::Done => None,
+    }
+}
+
+#[cfg(test)]
+mod idle_tests;

@@ -464,6 +464,7 @@ impl Owner {
                     source,
                 }))
             })?;
+            gone_member.set_idle(Some(agent_core::state::IdleCause::NoReview));
             next.release_task_from_account(&gone.task);
         }
         self.parts.state = next;

@@ -2407,3 +2407,118 @@ async fn running_visibility_lists_questioning_tasks_without_an_open_round() {
         assert_eq!(text.lines().last(), Some(count.as_str()));
     }
 }
+
+#[test]
+fn member_summary_with_idle_prints_cause_in_parentheses_and_none_keeps_bare_status() {
+    use agent_core::state::{IdleCause, StopCause};
+
+    let mut teams = sample();
+    teams[0].members[0].status = TaskStatus::Stopped;
+    teams[0].members[0].idle = Some(IdleCause::Stopped(StopCause::OutsideRound));
+    teams[0].members[1].status = TaskStatus::Stopped;
+    teams[0].members[1].idle = None;
+
+    let text = render_active(&teams, &|_| None);
+    let first = text
+        .lines()
+        .find(|line| line.starts_with(&format!("  {}  ", task(1))))
+        .expect("first member line");
+    let second = text
+        .lines()
+        .find(|line| line.starts_with(&format!("  {}  ", task(2))))
+        .expect("second member line");
+
+    assert!(
+        first.ends_with("  stopped (by the harness: outside an open round)"),
+        "{first}"
+    );
+    assert!(second.ends_with("  stopped"), "{second}");
+}
+
+#[test]
+fn reviewer_activity_stopped_uses_idle_cause_when_set() {
+    use agent_core::state::{ActivityEnd, ActivityOutcome, ActivityRequest, IdleCause, StopCause};
+
+    let mut teams = sample();
+    teams[0].activities = vec![review_activity(
+        "inv-codex",
+        4,
+        20,
+        &ActivityRequest::FirstReview,
+        &ActivityOutcome::Finished {
+            at: at(30),
+            end: ActivityEnd::Stopped,
+        },
+    )];
+    let reviewer = teams[0]
+        .members
+        .iter_mut()
+        .find(|member| member.task == task(4))
+        .expect("reviewer member");
+    reviewer.status = TaskStatus::Stopped;
+    reviewer.idle = Some(IdleCause::Stopped(StopCause::OutsideRound));
+
+    let text = render_active(&teams, &|_| None);
+    let line = text
+        .lines()
+        .find(|line| line.starts_with(&format!("  {}  reviewer", task(4))))
+        .expect("reviewer line");
+    assert!(line.contains("reason: by the harness: outside an open round"), "{line}");
+    assert!(!line.contains("the human stopped it"), "{line}");
+}
+
+#[tokio::test]
+async fn targeted_status_shown_preserves_idle_cause() {
+    use agent_core::protocol::{Frame, Response};
+    use agent_core::state::{IdleCause, StopCause};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut team = sample().remove(0);
+    team.members[0].status = TaskStatus::Stopped;
+    team.members[0].idle = Some(IdleCause::Stopped(StopCause::OutsideRound));
+
+    let path = socket(&dir);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = tokio::io::BufReader::new(read);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap() != 0 {
+            let (request, format) = agent_core::protocol::Request::from_line_negotiated(&line).unwrap();
+            let reply = Reply::Teams {
+                teams: vec![team.clone()],
+            };
+            let response = Frame::Response(Response::ok(request.id, reply))
+                .to_line_for(format)
+                .unwrap();
+            write.write_all(response.as_bytes()).await.unwrap();
+            line.clear();
+        }
+    });
+
+    let mut connection = Connection::connect(&path).await.unwrap();
+    let mut out = Vec::new();
+    status_shown(
+        &mut connection,
+        Some(Target::Task(task(1))),
+        &no_activity(dir.path()),
+        Detail::Tasks,
+        &mut out,
+    )
+    .await
+    .unwrap();
+    drop(connection);
+    server.await.unwrap();
+
+    let text = String::from_utf8(out).unwrap();
+    let line = text
+        .lines()
+        .find(|line| line.starts_with(&format!("  {}  ", task(1))))
+        .expect("targeted member line");
+    assert!(
+        line.ends_with("  stopped (by the harness: outside an open round)"),
+        "{text}"
+    );
+}

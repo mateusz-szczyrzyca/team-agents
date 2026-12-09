@@ -187,7 +187,9 @@ mod renew_process {
         eventually("the task to run", || task_line(&home).contains("  running"));
         let stopped = run(&home, &["stop", TASK]);
         assert!(stopped.status.success(), "{stopped:?}");
-        eventually("the task to stop", || task_line(&home).ends_with("  stopped"));
+        eventually("the task to stop", || {
+            task_line(&home).ends_with("  stopped (by the human)")
+        });
         scenario(&home, "done");
 
         let renewed = run(&home, &["renew", TASK]);

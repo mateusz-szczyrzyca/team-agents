@@ -164,3 +164,13 @@ exec "{real_git}" "$@"
         failure.message
     );
 }
+
+#[test]
+fn waiting_member_sets_idle_for_an_item() {
+    use agent_core::state::IdleCause;
+    use agent_core::status::TaskStatus;
+
+    let member = waiting_member(crate::fixtures::task(9), crate::fixtures::normal("claude-9")).unwrap();
+    assert_eq!(member.status(), TaskStatus::Waiting);
+    assert_eq!(member.idle(), Some(IdleCause::ForAnItem));
+}

@@ -23,6 +23,7 @@ mod holding;
 mod holding_tests;
 #[cfg(test)]
 mod human_messages_tests;
+mod idle_cause;
 mod item;
 #[cfg(test)]
 mod item_parts_tests;
@@ -89,6 +90,7 @@ pub use findings::{
 };
 pub use gate::{GateOutcome, GateRecord, GateResult, GateTree};
 pub use holding::{Choice, HandOverError, Holding};
+pub use idle_cause::IdleCause;
 pub use item::{
     AdvanceError, AskReviewsError, BaseGateFixPass, Completion, ConflictInvestigation, FixPass, FixingWithoutFixPass,
     InvalidAdvance, InvalidReviews, ItemMut, ItemPhase, ItemProgress, MergeConflict, NotWorkedOn, PhaseKind,

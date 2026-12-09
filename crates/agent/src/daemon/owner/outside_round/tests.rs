@@ -1510,3 +1510,58 @@ async fn outside_round_records_its_stop_cause_in_run_ended() {
 
     assert_eq!(log.causes(), vec!["outside_round"]);
 }
+
+#[tokio::test]
+async fn outside_round_sets_member_idle_and_logs_cause_on_task_status_changed() {
+    use agent_core::state::{IdleCause, StopCause};
+
+    let daemon = Daemon::new(&pair_with_round(true), None);
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+    owner
+        .parts
+        .state
+        .close_round(&round(), at(10), RoundEnd::Abandoned)
+        .unwrap();
+
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.idle(), Some(IdleCause::Stopped(StopCause::OutsideRound)));
+
+    let stopped_row = events
+        .named("task_status_changed")
+        .into_iter()
+        .find(|row| row.get("to").map(String::as_str) == Some("stopped"))
+        .expect("task_status_changed row to stopped");
+    assert_eq!(stopped_row.get("cause").map(String::as_str), Some("outside_round"));
+}
+
+#[tokio::test]
+async fn queued_outside_round_sets_idle_outside_round_and_logs_cause() {
+    use agent_core::state::{IdleCause, StopCause};
+
+    let state = pair_with_round(false);
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.idle(), Some(IdleCause::Stopped(StopCause::OutsideRound)));
+
+    let stopped_row = events
+        .named("task_status_changed")
+        .into_iter()
+        .find(|row| row.get("to").map(String::as_str) == Some("stopped"))
+        .expect("task_status_changed row to stopped");
+    assert_eq!(stopped_row.get("cause").map(String::as_str), Some("outside_round"));
+}
