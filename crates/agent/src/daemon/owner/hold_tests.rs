@@ -361,3 +361,16 @@ async fn a_hold_first_met_at_startup_is_told_once_and_not_again_after_a_restart(
     assert_eq!(daemon.state().account_hold_until(&claude_main()), Some(at(3600)));
     daemon.stop().await.unwrap();
 }
+
+/// A notification still in its hidden temporary file, before it gets its name, is not one the human was told: the
+/// tests that wait for a notification read the folder while the daemon writes to it (#726).
+#[test]
+fn a_notification_still_being_written_is_not_read() {
+    let daemon = Daemon::new(&state_with_reading(0.6), None);
+    let dir = daemon.home.notifications_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notification-20261209-000000-1.md"), "claude-main is held").unwrap();
+    std::fs::write(dir.join(".notification-AbC123.tmp"), "claude-main is held, half").unwrap();
+
+    assert_eq!(daemon.notifications(), vec!["claude-main is held".to_owned()]);
+}

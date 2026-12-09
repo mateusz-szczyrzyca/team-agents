@@ -417,6 +417,7 @@ agent gate [task]                     runs the repository's gate for a task and 
 agent log [--round R | --team T]      the story of a round or a team from the history, or the daemon's log rows
           [--task|--run|--agent|--level|--event|--since|--until|--grep|-n|-f] [--json] [--utc]
 agent log --reminders [--days N]      how often each agent was reminded and how it followed
+agent log --models [--days N]         per agent and role: delivery, time per item, tokens and problems
 agent log --calls [--task|--run|--since|--until|-n|-f] [--json] [--utc]   the git, agentbus and GitHub calls of the daemon
 agent log --stats                     the size and the tables of the history
 agent debug --team T | --round R | --task K   a diagnostic bundle with a summary that names what is wrong
@@ -1388,6 +1389,8 @@ prints `no reminders in the last 7 days`, also for a history written before thes
 agent     model       commit  context  followed  median  cuts
 claude-1  sonnet-5-5  3       1        2         9 min   1
 ```
+
+`agent log --models [--days N]` prints the four tables of the Stats page’s "Models" section for the last `N` local calendar days (`7` by default): delivery, time per item, runs and tokens, and problems. Each table has one aligned line per agent and role, with `—` where there is no value. With no runs it prints `No runs in the last N days.`. `--json` prints one JSON object per row with the row’s fields in snake_case and `null` for missing values. It takes no round, team, task or row filter, and cannot be combined with `--reminders`.
 
 Use `--grep TEXT` for literal FTS5 search, `-f` to follow new rows across daemon restarts, and `--stats` for database
 size, table counts and the oldest timestamp. A scoped `--show` selects `tasks`, `agents`, `worktrees`, `runs`, `prompts`,

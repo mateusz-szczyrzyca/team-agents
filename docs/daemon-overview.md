@@ -592,7 +592,7 @@ reservations, the board, investigations, the notebook and delegation.
 |---|---|
 | `agent status --running` | One line per working task. Look for `questions`, `failed`, a `waiting` team with an open round, or output unchanged since the last check. |
 | `agent status --task <t>` / `--investigators` / `--json` | One task's history, the investigators' state, machine-readable output. |
-| `agent log --team <team>` / `--round <r>` / `-f` | The story of a team or a round from the log events. `--show`, `--reminders` and `--stats` give other views. |
+| `agent log --team <team>` / `--round <r>` / `-f` | The story of a team or a round from the log events. `--show`, `--reminders`, `--models` and `--stats` give other views. |
 | `agent checkpoints <task>` | Where a takeover or renewal would continue from. |
 | `agent debug --team <team>` | **Start here.** Writes a bundle (`SUMMARY.md`, state, logs, recent runs) to `debug/`. `--stale-minutes` (120) marks old activity. |
 | `journalctl --user -u agent-daemon` | The daemon's structured log (`ts`, `level`, `component`, `event`, fields; see `docs/log.md`). |
