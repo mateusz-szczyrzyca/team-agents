@@ -747,7 +747,10 @@ impl RunEngine {
         cancel: &CancellationToken,
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
-        let launch = launch::prepare(&self.parts, &job, account, sandbox, self.kernel_support).await?;
+        let mut launch = launch::prepare(&self.parts, &job, account, sandbox, self.kernel_support).await?;
+        if let Some(prompts_dir) = self.prompts_dir.as_deref() {
+            launch::set_prompts_dir(&mut launch, prompts_dir)?;
+        }
         let stdout = launch.process.stdout_file.clone();
         let stderr = launch.process.stderr_file.clone();
         let head_before = self.head_of_worktree(&job).await;
