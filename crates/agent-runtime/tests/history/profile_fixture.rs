@@ -39,6 +39,15 @@ pub(crate) fn profile_history() -> (tempfile::TempDir, PathBuf, HistoryDb) {
     team.team = TEAM.parse().unwrap();
     team.at = stamp("2026-11-30T09:00:00Z");
     db.write(&[Record::Team(Box::new(team))]).unwrap();
+    write_rounds(&mut db);
+    write_runs(&mut db);
+    write_milestones(&mut db);
+    write_handovers(&mut db);
+    (dir, path, db)
+}
+
+/// Writes opening and closing records.
+fn write_rounds(db: &mut HistoryDb) {
     for (round, opened, closed) in [
         (
             "round-20261202-100000-aaaa",
@@ -75,14 +84,13 @@ pub(crate) fn profile_history() -> (tempfile::TempDir, PathBuf, HistoryDb) {
         }))])
         .unwrap();
         if let Some((at, end)) = closed {
-            event(
-                &mut db,
-                round,
-                at,
-                json!({"event":"round_closed","round":round,"end":end}),
-            );
+            event(db, round, at, json!({"event":"round_closed","round":round,"end":end}));
         }
     }
+}
+
+/// Writes the linked owner and coordinator runs.
+fn write_runs(db: &mut HistoryDb) {
     for (round, run, start, end, role, outcome) in [
         (
             "round-20261202-100000-aaaa",
@@ -174,6 +182,10 @@ pub(crate) fn profile_history() -> (tempfile::TempDir, PathBuf, HistoryDb) {
             .unwrap();
         }
     }
+}
+
+/// Writes PR milestones and task problem records.
+fn write_milestones(db: &mut HistoryDb) {
     let a = "round-20261202-100000-aaaa";
     for (at, payload) in [
         ("2026-12-02T10:20:00Z", opened()),
@@ -204,14 +216,14 @@ pub(crate) fn profile_history() -> (tempfile::TempDir, PathBuf, HistoryDb) {
         ),
         ("2026-12-02T12:30:00Z", json!({"event":"pull_approved","pr":1})),
     ] {
-        event(&mut db, a, at, payload);
+        event(db, a, at, payload);
     }
     for (at, outcome) in [
         ("2026-12-02T10:40:00Z", json!({"kind":"failed","exit_code":1})),
         ("2026-12-02T10:45:00Z", json!({"kind":"passed"})),
     ] {
         event(
-            &mut db,
+            db,
             a,
             at,
             json!({"event":"gate","task":MEMBER,"started_at":at,"record":{
@@ -219,7 +231,11 @@ pub(crate) fn profile_history() -> (tempfile::TempDir, PathBuf, HistoryDb) {
             }}),
         );
     }
-    event(&mut db, "round-20261202-140000-bbbb", "2026-12-02T14:10:00Z", opened());
+    event(db, "round-20261202-140000-bbbb", "2026-12-02T14:10:00Z", opened());
+}
+
+/// Writes handovers inside and outside the round windows.
+fn write_handovers(db: &mut HistoryDb) {
     for (at, from, reason) in [
         ("2026-12-03T10:00:00Z", "codex-1", Some("round_overdue")),
         ("2026-12-03T10:30:00Z", "claude-2", Some("shift")),
@@ -249,7 +265,6 @@ pub(crate) fn profile_history() -> (tempfile::TempDir, PathBuf, HistoryDb) {
         }])
         .unwrap();
     }
-    (dir, path, db)
 }
 
 /// Writes one event linked only to the given round.
