@@ -437,3 +437,34 @@ fn usage_handles_maximum_tokens_without_integer_sum_overflow() {
     assert_eq!(rows[0].usage.tokens_written.average, Some(18_446_744_073_709_551_616.0));
     assert_eq!(rows[0].usage.tokens_written.reported, 2);
 }
+
+#[test]
+fn item_times_clamp_reversed_and_equal_intervals_to_zero() {
+    for end in [at(-1), at(0)] {
+        let mut facts = round("model-a");
+        facts.closed = end;
+        facts.draft_at = Some(end);
+        facts.ready_at = Some(end);
+        facts.review_asked_at = Some(at(0));
+        facts.approved_at = Some(end);
+        facts.owner_runs = vec![RunSpan {
+            started: at(0),
+            ended: Some(end),
+        }];
+
+        let rows = profile_rows(&[facts], &[run("model-a")]);
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].times,
+            ItemTimes {
+                to_draft: Some(0),
+                to_ready: Some(0),
+                review_to_approval: Some(0),
+                to_merge: Some(0),
+                work: Some(0),
+                runs_per_item: Some(1),
+            }
+        );
+    }
+}
