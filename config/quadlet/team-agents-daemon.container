@@ -8,7 +8,9 @@
 #
 # Host and container paths are identical (`%h/...:%h/...`) so that git worktrees and the absolute
 # paths stored in the state keep working, and `UserNS=keep-id` keeps the mounted files yours.
-# Change AGENTS_HOME to the home that holds agents.toml, secrets.toml, the state and the prompts.
+# Change AGENTS_HOME to the home that holds agents.toml, secrets.toml, the state and the prompts, in
+# the Environment= line below and in both Volume= lines that repeat the path, here and in
+# team-agents-web.container.
 
 [Unit]
 Description=team-agents daemon: the owner of the state and of every model run
@@ -19,12 +21,18 @@ PartOf=team-agents.target
 Image=localhost/team-agents:latest
 ContainerName=team-agents-daemon
 UserNS=keep-id
-# Change AGENTS_HOME to your own home directory.
+# Change AGENTS_HOME to your own home directory: here and in both Volume= lines below.
 Environment=AGENTS_HOME=%h/agents-rs
 Environment=HOME=%h
-# The crate registry is shared through the volume below so a rebuild does not download it again.
-Environment=CARGO_HOME=/var/cache/cargo
-Volume=team-agents-cargo.volume:/var/cache/cargo
+# A writable home for the runs (for example ~/.serena, ~/.cache, ~/.local/state) without mounting
+# the host home whole: only the state, the repositories and the login directories below come from
+# the host. `%h` is the mount point, `:U` chowns the volume to the user.
+Volume=team-agents-home.volume:%h:U
+# The crate registry and git caches, shared through a volume so a rebuild does not download them
+# again. It sits under HOME because the sandbox grants only HOME-relative build caches writable
+# (`~/.cargo` in crates/agent-core/src/sandbox.rs, BUILD_CACHE_DIRS).
+Environment=CARGO_HOME=%h/.cargo
+Volume=team-agents-cargo.volume:%h/.cargo
 # The state, the history and the bus.
 Volume=%h/agents-rs:%h/agents-rs:rw
 # Read-only: an agent must not be able to change the secrets.
@@ -42,8 +50,10 @@ Volume=%h/.local/share/opencode:%h/.local/share/opencode:rw
 # The daemon's git fetch/push token is a Mounted file, never an environment variable: every run
 # and gate inherits the daemon's environment, so a variable would reach every agent, also in the
 # `full` sandbox. The file is read by the credential helper of /etc/gitconfig in the image.
+# `uid=%U` (the user running the service) makes the file readable under `UserNS=keep-id`: Podman
+# mounts the secret owned by uid 0 otherwise.
 # Create the secret once: podman secret create team-agents-gh-token <file>
-Secret=team-agents-gh-token,type=mount,mode=0400
+Secret=team-agents-gh-token,type=mount,mode=0400,uid=%U
 LogDriver=journald
 # SIGTERM reaches the daemon, which ends its runs whole before the container is killed.
 StopTimeout=60
