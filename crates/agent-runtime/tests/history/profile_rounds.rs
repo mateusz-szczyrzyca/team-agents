@@ -6,7 +6,7 @@ use agent_core::model_profile::{HandoverFact, HandoverReason, RoundFacts, RunSpa
 use agent_core::state::RoundEnd;
 use agent_runtime::history::{ReadError, Reader};
 
-use super::{FROM, TO, profile_history, stamp};
+use super::profile_fixture::{FROM, TO, profile_history, stamp};
 
 /// Reads all fixture rounds.
 fn facts(path: &std::path::Path) -> Vec<RoundFacts> {
