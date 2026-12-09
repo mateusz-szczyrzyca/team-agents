@@ -1059,3 +1059,19 @@ fn in_team_worker_is_collected_once() {
     let summary = std::fs::read_to_string(result.summary_path).unwrap();
     assert!(!summary.contains("workers:\n"), "{summary}");
 }
+
+#[test]
+fn sandbox_status_line_appears_in_debug_summary_when_present() {
+    let (_dir, home, args) = fixture();
+    let task: TaskId = "task-20261117-120000-a1b2".parse().unwrap();
+    let status_file = home.sandbox_status_file(&task);
+    std::fs::create_dir_all(status_file.parent().unwrap()).unwrap();
+    std::fs::write(&status_file, "sandbox: full (files, signals, abstract_sockets)\n").unwrap();
+
+    let result = run_debug(&home, args);
+    let summary = std::fs::read_to_string(result.summary_path).unwrap();
+    assert!(
+        summary.contains("- sandbox: full (files, signals, abstract_sockets)\n"),
+        "{summary}"
+    );
+}
