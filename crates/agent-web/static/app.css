@@ -395,4 +395,3 @@ tr[data-role="investigator"] > td[data-label="Role"] { color: var(--role-investi
 .profile-bar { position: absolute; inset-block: 0; inset-inline-start: 0; background: var(--series-1); opacity: .25; pointer-events: none; }
 .profile-value { position: relative; }
 .profile-cover { color: var(--level-debug); white-space: nowrap; }
-
