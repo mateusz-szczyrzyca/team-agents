@@ -122,6 +122,8 @@ Supported agent CLIs:
 
 ## Quick start
 
+To run the daemon and dashboard in rootless Podman containers instead of installing toolchains and CLIs on the host, see [Installation with Podman](README.long.md#installation-with-podman).
+
 You need Linux, `git`, `bash` 5 or newer, `make`, Rust (through `rustup`), Go, and the agent CLIs you want to use,
 signed in as the agents' user. As that user, in a checkout of this repository:
 
