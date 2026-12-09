@@ -2,6 +2,7 @@
 
 mod calls;
 mod follow;
+pub(crate) mod models;
 pub(crate) mod reminders;
 pub(crate) mod rows;
 pub(crate) mod steps;
