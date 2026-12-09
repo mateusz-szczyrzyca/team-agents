@@ -56,8 +56,7 @@ pub(super) async fn apply_sandbox(
 ) -> Result<(), RunError> {
     clear_sandbox_files(parts.store.home(), &job.task).await?;
 
-    let initial_mode = initial_sandbox_mode(parts, job, sandbox);
-    if initial_mode == SandboxMode::Off {
+    if initial_sandbox_mode(parts, job, sandbox) == Some(SandboxMode::Off) {
         return Ok(());
     }
 
@@ -145,18 +144,33 @@ async fn clear_sandbox_files(home: &Home, task: &TaskId) -> Result<(), RunError>
     Ok(())
 }
 
-/// Determines the effective [`SandboxMode`] from explicit daemon context or commit identity without loading
-/// `state.json`.
-fn initial_sandbox_mode(parts: &EngineParts, job: &RunJob, sandbox: Option<&SandboxRunContext>) -> SandboxMode {
+/// Determines the effective [`SandboxMode`] without loading `state.json` when it is unambiguously known.
+///
+/// Returns `None` when `sandbox` is `None` and `job.identity.name()` is a commit display name rather than an
+/// [`AgentName`], unless global `[sandbox] mode` is `Off` and no configured agent or investigator has a non-`Off`
+/// sandbox override. Returning `None` forces [`resolve_context`] to load `state.json` so per-agent overrides are never
+/// silently bypassed.
+fn initial_sandbox_mode(parts: &EngineParts, job: &RunJob, sandbox: Option<&SandboxRunContext>) -> Option<SandboxMode> {
     if let Some(ctx) = sandbox {
-        return parts.config.sandbox_mode_of(&ctx.agent);
+        return Some(parts.config.sandbox_mode_of(&ctx.agent));
     }
     match AgentName::from_str(job.identity.name()) {
-        Ok(name) => parts.config.sandbox_mode_of(&name),
+        Ok(name) => Some(parts.config.sandbox_mode_of(&name)),
         Err(error) => {
             // Standalone runs without a state entry may use a non-AgentName commit display name.
             tracing::debug!(%error, identity = %job.identity.name(), "commit identity is not an AgentName");
-            parts.config.sandbox().mode()
+            let global = parts.config.sandbox().mode();
+            let any_override_active = parts
+                .config
+                .agents()
+                .values()
+                .any(|agent| agent.sandbox.is_some_and(|mode| mode != SandboxMode::Off))
+                || parts
+                    .config
+                    .investigators()
+                    .values()
+                    .any(|investigator| investigator.sandbox.is_some_and(|mode| mode != SandboxMode::Off));
+            (global == SandboxMode::Off && !any_override_active).then_some(SandboxMode::Off)
         }
     }
 }
