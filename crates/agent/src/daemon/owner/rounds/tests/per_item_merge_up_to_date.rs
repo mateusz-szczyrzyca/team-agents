@@ -1630,3 +1630,44 @@ async fn per_item_queue_passes_over_a_pull_request_that_waits_for_the_human() {
     drop(owner);
     crate::daemon::history::close(writer).await;
 }
+
+/// A review asked again after a commit of the holder keeps the head it asks about as the reviewed tip: an approval of
+/// that head then holds, and the item is not sent back to review for the same commit again (#709).
+#[tokio::test]
+async fn per_item_review_asked_again_keeps_its_head_as_the_reviewed_tip() {
+    let (rig, teams) = approved_pair(true, false).await;
+    let mut stepped = stepped(&rig).await;
+    stepped.owner.refresh_merge_queue();
+    let team = &teams[0];
+    let number = *stepped.owner.watch.merge_queue.values().next().unwrap();
+    let pr = stepped
+        .owner
+        .approved_pull_requests(team)
+        .into_iter()
+        .find(|(pr, _)| pr.number == number)
+        .unwrap()
+        .0;
+    let publisher = stepped.owner.pr_publisher(team, &pr).unwrap().unwrap();
+    let tree = rig.home.worktree_dir(&publisher.repo, &publisher.task);
+    std::fs::write(tree.join("holder.txt"), "holder after approval\n").unwrap();
+    super::rig::git(&tree, &["add", "holder.txt"]);
+    super::rig::git(&tree, &["commit", "-m", "Holder change after approval"]);
+    super::rig::git(&tree, &["push", "origin", &format!("HEAD:{}", pr.branch.as_str())]);
+    let head = super::rig::git(&tree, &["rev-parse", "HEAD"]);
+    merge_look(&mut stepped.owner, &teams).await.unwrap();
+
+    let mut look = Look::default();
+    stepped.owner.ask_for_reviews(team, &mut look).await.unwrap();
+
+    assert!(look.changed, "the reviews of the reopened pull request are asked for");
+    let reviewed = super::rig::git(
+        &tree,
+        &[
+            "rev-parse",
+            &format!("refs/team-agents/reviewed/{}", pr.branch.as_str()),
+        ],
+    );
+    assert_eq!(reviewed.trim(), head.trim());
+    drop(stepped.owner);
+    crate::daemon::history::close(stepped.writer).await;
+}
