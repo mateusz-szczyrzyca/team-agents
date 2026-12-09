@@ -782,7 +782,6 @@ fn every_kind_of_person_is_listed_in_the_order_of_its_task_and_carries_its_role(
     );
 }
 
-
 /// A solo team whose member is in `status` with `idle` recorded.
 fn team_with_idle(status: TaskStatus, idle: Option<agent_core::state::IdleCause>) -> Team {
     let mut member = Member::new(
