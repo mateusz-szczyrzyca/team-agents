@@ -116,6 +116,45 @@ gate = ["make", "gate"]
         assert_eq!(settings.config.sandbox().extra_readable().len(), 1);
     }
 
+    #[tokio::test]
+    async fn settings_load_expands_tilde_extra_path_against_process_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let rel = "definitely-missing-sandbox-tilde-path-719";
+        let text = format!("{BASE_CONFIG}\n[sandbox]\nextra_writable = [\"~/{rel}\"]\n");
+        std::fs::write(home.config_file(), text).unwrap();
+
+        let err = Settings::load(&home).await.unwrap_err();
+        match std::env::var("HOME")
+            .ok()
+            .and_then(|raw| AbsolutePath::from_str(&raw).ok())
+        {
+            Some(user_home) => {
+                let expected = user_home.as_path().join(rel);
+                assert!(
+                    matches!(
+                        &err,
+                        SettingsError::SandboxPath {
+                            path,
+                            source: SandboxPathError::Missing {
+                                key: SandboxPathKey::ExtraWritable,
+                                path: missing_path,
+                                ..
+                            }
+                        } if *path == home.config_file() && *missing_path == expected
+                    ),
+                    "unexpected error: {err:?}"
+                );
+            }
+            None => {
+                assert!(
+                    matches!(&err, SettingsError::SandboxHome { path } if *path == home.config_file()),
+                    "unexpected error when HOME is unset/invalid: {err:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn core_sandbox_rules_json_parses_with_runtime_parser() {
         let task = TaskPlaces {

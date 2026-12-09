@@ -101,7 +101,8 @@ impl Settings {
     ///
     /// # Errors
     /// [`SettingsError`]: a missing configuration, a file that cannot be read, is not UTF-8 or is too long, a
-    /// configuration or a secrets file that its parser refuses (a secrets file that others can read among them), and
+    /// configuration or a secrets file that its parser refuses (a secrets file that others can read among them),
+    /// missing or unresolvable `[sandbox]` extra paths (or unset/non-absolute `HOME` when expanding `~`), and
     /// secrets of accounts that do not fit the configuration's accounts.
     pub async fn load(home: &Home) -> Result<Self, SettingsError> {
         let config_path = home.config_file();
@@ -114,7 +115,9 @@ impl Settings {
             path: config_path.clone(),
             source,
         })?;
-        check_sandbox_extra_paths(&config, &config_path)?;
+        // Missing or non-UTF-8 `HOME` is reported as `SettingsError::SandboxHome` if any entry expands `~`.
+        let home_env = std::env::var("HOME").ok();
+        check_sandbox_extra_paths(&config, &config_path, home_env.as_deref()).await?;
         let secrets_path = home.secrets_file();
         let secrets = match read_text(&secrets_path, MAX_SECRETS_BYTES).await? {
             Some(file) => Secrets::parse(&file.text, file.mode).map_err(|source| SettingsError::Secrets {
@@ -135,16 +138,20 @@ impl Settings {
 }
 
 /// Verifies that every configured `[sandbox] extra_writable` and `[sandbox] extra_readable` path exists on disk.
-fn check_sandbox_extra_paths(config: &Config, config_path: &Path) -> Result<(), SettingsError> {
+async fn check_sandbox_extra_paths(
+    config: &Config,
+    config_path: &Path,
+    home_env: Option<&str>,
+) -> Result<(), SettingsError> {
     if config.sandbox().extra_writable().is_empty() && config.sandbox().extra_readable().is_empty() {
         return Ok(());
     }
-    let Ok(raw_home) = std::env::var("HOME") else {
+    let Some(raw_home) = home_env else {
         return Err(SettingsError::SandboxHome {
             path: config_path.to_path_buf(),
         });
     };
-    let Ok(user_home) = AbsolutePath::from_str(&raw_home) else {
+    let Ok(user_home) = AbsolutePath::from_str(raw_home) else {
         return Err(SettingsError::SandboxHome {
             path: config_path.to_path_buf(),
         });
@@ -174,3 +181,6 @@ async fn read_text(path: &Path, limit: usize) -> Result<Option<TextFile>, Settin
         },
     })
 }
+
+#[cfg(test)]
+mod tests;
