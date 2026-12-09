@@ -142,11 +142,16 @@ else
     record questions_write failed
 fi
 
-# 4. Run `agent gate` through agent.sock.
+# 4. Run `agent gate` through agent.sock, then verify `agent _board_done_check` answers cleanly (exit 0).
 if agent gate >/dev/null 2>&1; then
     record gate_ok ok
 else
     record gate_ok failed
+fi
+if out="$(agent _board_done_check "$task_id" 2>&1)"; then
+    record board_done_check_ok ok
+else
+    record board_done_check_ok "failed:$(printf '%s' "$out" | tr '\n' ' ')"
 fi
 
 # 5. Talk to agentbus serve over stdio JSON-RPC: send_message, board_add/claim/done (_board_done_check),
@@ -691,6 +696,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             "git_push",
             "questions_write",
             "gate_ok",
+            "board_done_check_ok",
             "bus_init",
             "bus_send",
             "bus_board_done",
