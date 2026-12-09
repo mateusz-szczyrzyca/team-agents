@@ -99,6 +99,11 @@ fn parse_invalid_rules_table() {
             Expected::Parse,
         ),
         (
+            "missing readable",
+            r#"{"version":1,"writable":[],"scopes":[]}"#,
+            Expected::Parse,
+        ),
+        (
             "version 0",
             r#"{"version":0,"writable":[],"readable":null,"scopes":[]}"#,
             Expected::UnsupportedVersion(0),
