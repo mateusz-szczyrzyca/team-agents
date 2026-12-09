@@ -328,4 +328,186 @@ mod sandbox_prepare_tests {
         );
         assert!(!parts.store.home().sandbox_status_file(&job.task).exists());
     }
+
+    #[tokio::test]
+    async fn prepare_clears_stale_sandbox_files_when_switching_to_off_or_unavailable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+
+        let (mut parts, job, ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"full\"\n").await;
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("full mode prepares");
+        assert!(parts.store.home().sandbox_status_file(&job.task).exists());
+        assert!(parts.store.home().sandbox_rules_file(&job.task).exists());
+
+        let full_config = Arc::clone(&parts.config);
+        parts.config = Arc::new(
+            Config::from_toml_str(
+                "[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n",
+            )
+            .expect("off config"),
+        );
+        let launch_off = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("off mode prepares");
+        assert_eq!(launch_off.process.program.as_path(), Path::new("/usr/bin/true"));
+        assert!(
+            !parts.store.home().sandbox_status_file(&job.task).exists(),
+            "switching to off must clear stale sandbox-status"
+        );
+        assert!(
+            !parts.store.home().sandbox_rules_file(&job.task).exists(),
+            "switching to off must clear stale sandbox-rules.json"
+        );
+
+        parts.config = full_config;
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("full mode prepares again");
+        let Err(err) = prepare(&parts, &job, None, Some(&ctx), Some(KernelSupport::NoLandlock)).await else {
+            panic!("NoLandlock must fail");
+        };
+        assert!(matches!(err, RunError::SandboxUnavailable { .. }), "{err:?}");
+        assert!(
+            !parts.store.home().sandbox_status_file(&job.task).exists(),
+            "SandboxUnavailable must clear stale sandbox-status"
+        );
+        assert!(
+            !parts.store.home().sandbox_rules_file(&job.task).exists(),
+            "SandboxUnavailable must clear stale sandbox-rules.json"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_in_off_mode_succeeds_before_resolving_context() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+
+        let (parts, job, _ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        std::fs::write(parts.store.home().state_file(), "{not valid json").expect("corrupt state.json");
+
+        let launch = prepare(&parts, &job, None, None, Some(KernelSupport::NoLandlock))
+            .await
+            .expect("off mode must not load state.json when resolving sandbox context");
+        assert_eq!(launch.process.program.as_path(), Path::new("/usr/bin/true"));
+    }
+
+    #[tokio::test]
+    async fn prepare_derives_cli_paths_from_effective_agent_env_with_account_precedence() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        let env_claude_dir = dir.path().join("env-claude-config");
+        let acct_claude_dir = dir.path().join("acct-claude-config");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        std::fs::create_dir_all(&env_claude_dir).expect("env dir");
+        std::fs::create_dir_all(&acct_claude_dir).expect("acct dir");
+
+        let (mut parts, job, ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        let secrets = Secrets::parse(
+            &format!(
+                "[agent_env]\nHOME = \"{}\"\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+                fake_home.display(),
+                env_claude_dir.display()
+            ),
+            0o600,
+        )
+        .expect("secrets");
+        parts.secrets = Arc::new(secrets);
+
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("writes mode prepares with agent_env CLAUDE_CONFIG_DIR");
+        let rules_text = std::fs::read_to_string(parts.store.home().sandbox_rules_file(&job.task)).expect("rules file");
+        let rules: serde_json::Value = serde_json::from_str(&rules_text).expect("rules json");
+        let writable: Vec<&str> = rules["writable"]
+            .as_array()
+            .expect("writable array")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        assert!(
+            writable.contains(&env_claude_dir.to_str().expect("utf8")),
+            "expected agent_env CLAUDE_CONFIG_DIR in writable: {writable:?}"
+        );
+
+        parts.config = Arc::new(
+            Config::from_toml_str(&format!(
+                "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n[accounts.alt.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+                acct_claude_dir.display()
+            ))
+            .expect("account config"),
+        );
+        let account_name: agent_core::config::AccountName = "alt".parse().expect("account");
+        prepare(&parts, &job, Some(&account_name), Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("account CLAUDE_CONFIG_DIR overrides agent_env");
+        let rules_text = std::fs::read_to_string(parts.store.home().sandbox_rules_file(&job.task)).expect("rules file");
+        let rules: serde_json::Value = serde_json::from_str(&rules_text).expect("rules json");
+        let writable: Vec<&str> = rules["writable"]
+            .as_array()
+            .expect("writable array")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        assert!(
+            writable.contains(&acct_claude_dir.to_str().expect("utf8")),
+            "expected account CLAUDE_CONFIG_DIR in writable: {writable:?}"
+        );
+        assert!(
+            !writable.contains(&env_claude_dir.to_str().expect("utf8")),
+            "account CLAUDE_CONFIG_DIR must override agent_env: {writable:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_creates_missing_cli_state_paths_without_granting_home() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("fresh-home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        assert!(!fake_home.join(".claude").exists());
+        assert!(!fake_home.join(".claude.json").exists());
+
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"full\"\n").await;
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("full mode prepares on fresh HOME");
+
+        assert!(
+            fake_home.join(".claude").is_dir(),
+            "~/.claude directory must be created"
+        );
+        assert!(
+            fake_home.join(".claude.json").is_file(),
+            "~/.claude.json file must be created"
+        );
+        let rules_text = std::fs::read_to_string(parts.store.home().sandbox_rules_file(&job.task)).expect("rules file");
+        let rules: serde_json::Value = serde_json::from_str(&rules_text).expect("rules json");
+        let writable: Vec<&str> = rules["writable"]
+            .as_array()
+            .expect("writable array")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        assert!(
+            !writable.contains(&fake_home.to_str().expect("utf8")),
+            "parent HOME must not be granted writable: {writable:?}"
+        );
+    }
 }

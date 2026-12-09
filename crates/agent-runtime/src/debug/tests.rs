@@ -1075,3 +1075,21 @@ fn sandbox_status_line_appears_in_debug_summary_when_present() {
         "{summary}"
     );
 }
+
+#[test]
+fn oversized_sandbox_status_is_reported_unreadable_without_aborting_debug() {
+    let (_dir, home, args) = fixture();
+    let task: TaskId = "task-20261117-120000-a1b2".parse().unwrap();
+    let status_file = home.sandbox_status_file(&task);
+    std::fs::create_dir_all(status_file.parent().unwrap()).unwrap();
+    let oversized = "x".repeat(5 * 1024 * 1024);
+    std::fs::write(&status_file, oversized).unwrap();
+
+    let result = run_debug(&home, args);
+    let summary = std::fs::read_to_string(result.summary_path).unwrap();
+    assert!(
+        summary.contains("sandbox status of task-20261117-120000-a1b2"),
+        "{summary}"
+    );
+    assert!(!summary.contains("- sandbox: xxxx"), "{summary}");
+}

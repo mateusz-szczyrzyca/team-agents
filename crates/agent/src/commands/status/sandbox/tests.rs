@@ -46,3 +46,21 @@ fn sandbox_line_reports_unreadable_status_file() {
     assert!(rendered.starts_with("sandbox: cannot be read ("), "{rendered:?}");
     assert!(rendered.ends_with(")\n"), "{rendered:?}");
 }
+
+#[test]
+fn sandbox_line_bounds_oversized_status_file() {
+    let (_dir, home) = temp_home();
+    let task = task_id();
+    let path = home.sandbox_status_file(&task);
+    fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    fs::write(&path, "a".repeat(8192)).expect("write");
+
+    let rendered = line(&home, &task);
+    assert!(rendered.starts_with("sandbox: cannot be read ("), "{rendered:?}");
+    assert!(rendered.ends_with(")\n"), "{rendered:?}");
+    assert!(
+        rendered.len() < 256,
+        "bounded message expected, got {} bytes",
+        rendered.len()
+    );
+}
