@@ -225,9 +225,10 @@ mod quadlet_files {
             "the ExecStartPre must create the progress file: {pre:?}"
         );
         // `TEST_LOCK_FILE` stays unset: the lock's default path is the mounted one.
+        let environment = values(DAEMON, "Container", "Environment");
         assert!(
-            !read(DAEMON).contains("TEST_LOCK_FILE"),
-            "TEST_LOCK_FILE must stay unset"
+            !environment.iter().any(|line| line.contains("TEST_LOCK_FILE")),
+            "TEST_LOCK_FILE must stay unset: {environment:?}"
         );
     }
 
