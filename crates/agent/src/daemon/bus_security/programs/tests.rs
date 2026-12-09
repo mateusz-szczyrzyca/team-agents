@@ -107,7 +107,7 @@ fn refuses_invalid_candidates_and_never_skips_an_unsafe_first_match() {
         match mode {
             "relative" => assert!(matches!(result, Err(ResolveError::Invalid { path }) if path == selected)),
             "directory" | "not-executable" => {
-                assert!(matches!(result, Err(ResolveError::Invalid { path }) if path == git))
+                assert!(matches!(result, Err(ResolveError::Invalid { path }) if path == git));
             }
             "missing" => assert!(
                 matches!(result, Err(ResolveError::Inspect { path, source }) if path == git && source.kind() == std::io::ErrorKind::NotFound)

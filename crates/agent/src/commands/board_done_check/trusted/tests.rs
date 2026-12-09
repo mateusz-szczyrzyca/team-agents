@@ -105,7 +105,7 @@ async fn trusted_board_inspection_failure_is_a_no_with_exit_three_and_zero_git_p
     let result = run(&fixture.reader, Some(&fixture.gate), &mut output).await.unwrap();
 
     assert_eq!(result, ExitCode::from(3));
-    assert!(!output.is_empty());
+    assert_ne!(output, Vec::<u8>::new());
     assert!(!fixture.counter.exists());
 }
 
@@ -140,7 +140,7 @@ async fn capability_adapter_accepts_only_the_existing_exact_query_and_worktree()
                 assert_eq!(fs::read(&fixture.counter).unwrap(), b"x");
                 continue;
             }
-            assert!(output.is_empty());
+            assert_eq!(output, Vec::<u8>::new());
             assert!(!fixture.counter.exists());
         }
     }
