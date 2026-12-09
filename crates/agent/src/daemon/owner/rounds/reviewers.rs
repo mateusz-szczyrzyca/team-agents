@@ -31,6 +31,21 @@ pub(super) fn pending_review(reviewer: &agent_core::ids::InvestigatorName, task:
     }
 }
 
+/// Keeps `head` as the reviewed tip of `branch` once its reviewers are asked. An approval holds only for commits after
+/// the head the reviewers saw: without this, a review asked again keeps the tip of the first publication and every
+/// approval of the new head is sent back (#709). A tip that cannot be kept sends the approval back to review once more,
+/// so the reviews asked stand and the failure is only logged.
+async fn keep_reviewed_tip(git: &Git, branch: &BranchName, head: &CommitId) {
+    if let Err(error) = git.record_reviewed(branch, head).await {
+        tracing::warn!(
+            event = LogEvent::GitCallFailed.as_str(),
+            branch = %branch,
+            reason = %error_chain(&error),
+            "what the reviewers were asked to look at cannot be kept"
+        );
+    }
+}
+
 impl Owner {
     /// Asks the required free investigators from outside the team for the reviews of each pull request that has none asked.
     pub(super) async fn ask_for_reviews(&mut self, team_id: &TeamId, look: &mut Look) -> Result<(), OwnerError> {
@@ -156,6 +171,7 @@ impl Owner {
             self.undo(&git, &prepared.made).await;
             return Err(error);
         }
+        keep_reviewed_tip(&git, &pr.branch, &head).await;
         for (id, ledger) in ledgers {
             let mut team = self.parts.state.team_mut(team_id).ok_or(PublishError::Lost)?;
             let mut item = team.item_mut(id).ok_or(PublishError::Lost)?;
