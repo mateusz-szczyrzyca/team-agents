@@ -385,7 +385,8 @@ impl LogEvent {
             | Self::DaemonPanicked
             | Self::DaemonTaskFailed
             | Self::TeamNotStarted
-            | Self::NotificationFailed => LogLevel::Error,
+            | Self::NotificationFailed
+            | Self::SandboxUnavailable => LogLevel::Error,
             Self::CliOutputUnreadable
             | Self::RunEndedWithoutStatus
             | Self::RunNoToolFailed
@@ -486,12 +487,9 @@ impl LogEvent {
             | Self::InvestigationRequeued
             | Self::InvestigationFailed
             | Self::TaskWaitForFreeAgent
-            | Self::ShiftNoFreeAgent => LogLevel::Info,
-            Self::DecisionTaken
-            | Self::OutsideCallCompleted
-            | Self::PeerGone
-            | Self::SandboxApplied
-            | Self::SandboxUnavailable => LogLevel::Debug,
+            | Self::ShiftNoFreeAgent
+            | Self::SandboxApplied => LogLevel::Info,
+            Self::DecisionTaken | Self::OutsideCallCompleted | Self::PeerGone => LogLevel::Debug,
         }
     }
 }
