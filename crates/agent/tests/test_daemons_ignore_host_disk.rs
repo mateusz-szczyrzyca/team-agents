@@ -6,21 +6,25 @@
 
 use std::path::{Path, PathBuf};
 
-/// The `.rs` files directly in `dir`, sorted so that a failure lists them in a stable order.
-fn sources(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
-        .collect();
+/// The `.rs` files directly in `dir`, sorted so that a failure lists them in a stable order; an unreadable
+/// directory or entry is an error, so that a test never passes on an empty list.
+fn sources(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "rs") {
+            files.push(path);
+        }
+    }
     files.sort();
-    files
+    Ok(files)
 }
 
 #[test]
 fn in_process_test_owners_take_the_fake_free_space_of_their_rig() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/daemon/owner/rounds/tests");
     let measuring: Vec<PathBuf> = sources(&dir)
+        .unwrap()
         .into_iter()
         .filter(|path| {
             std::fs::read_to_string(path)
@@ -38,6 +42,7 @@ fn in_process_test_owners_take_the_fake_free_space_of_their_rig() {
 fn process_tests_that_start_a_daemon_lower_its_disk_minimum() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let measuring: Vec<PathBuf> = sources(&dir)
+        .unwrap()
         .into_iter()
         .filter(|path| {
             let text = std::fs::read_to_string(path).unwrap();
