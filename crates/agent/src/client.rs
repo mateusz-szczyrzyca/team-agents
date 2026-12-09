@@ -214,18 +214,49 @@ impl Connection {
         self.converse(client, command, None).await
     }
 
-    /// Requests status replies carrying the daemon's crate versions, falling back to earlier supported formats.
+    /// Requests status replies carrying idle causes (protocol 13), falling back to earlier supported formats.
+    pub(crate) async fn request_status(&mut self, client: Client, command: Command) -> Result<Reply, ClientError> {
+        let (mut format, mut probe_reply) = self.negotiate_through_shares(&client).await?;
+        if format == ReplyFormat::Shares
+            && probe_reply.is_some()
+            && let Some(reply) = self.upgrade_to_idle_cause(&client).await?
+        {
+            format = ReplyFormat::IdleCause;
+            probe_reply = Some(reply);
+        }
+        self.finish_status_request(client, command, format, probe_reply).await
+    }
+
+    /// Requests status replies up to protocol 11; delegates to the shared production negotiation for legacy tests.
+    #[cfg(test)]
     pub(crate) async fn request_versions(&mut self, client: Client, command: Command) -> Result<Reply, ClientError> {
-        let (mut format, mut probe_reply) = self.negotiate_versions(&client).await?;
+        let (format, probe_reply) = self.negotiate_through_shares(&client).await?;
+        self.finish_status_request(client, command, format, probe_reply).await
+    }
+
+    /// Negotiates status formats through protocol 11 (`Shares`), falling back to earlier supported formats.
+    async fn negotiate_through_shares(&mut self, client: &Client) -> Result<(ReplyFormat, Option<Reply>), ClientError> {
+        let (mut format, mut probe_reply) = self.negotiate_versions(client).await?;
         // A daemon that answered the protocol-eight probe in this call may also speak protocol eleven: only a fresh
         // answer is upgraded, so a cached format is not probed again.
         if format == ReplyFormat::FailedReason
             && probe_reply.is_some()
-            && let Some(reply) = self.upgrade_to_shares(&client).await?
+            && let Some(reply) = self.upgrade_to_shares(client).await?
         {
             format = ReplyFormat::Shares;
             probe_reply = Some(reply);
         }
+        Ok((format, probe_reply))
+    }
+
+    /// Returns the cached probe reply for an untargeted status command, or sends `command` in `format`.
+    async fn finish_status_request(
+        &mut self,
+        client: Client,
+        command: Command,
+        format: ReplyFormat,
+        probe_reply: Option<Reply>,
+    ) -> Result<Reply, ClientError> {
         if matches!(
             &command,
             Command::Status(agent_core::protocol::StatusRequest { target: None })
@@ -308,6 +339,42 @@ impl Connection {
                     "daemon refused protocol eleven; keeping the protocol eight format");
                 *self = Self::connect(&self.socket).await?;
                 self.format = Some(ReplyFormat::FailedReason);
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Probes protocol thirteen with a status request. A daemon that refuses it keeps the protocol-eleven format: the
+    /// connection is reopened, as after any refused probe, and `None` is returned.
+    async fn upgrade_to_idle_cause(&mut self, client: &Client) -> Result<Option<Reply>, ClientError> {
+        let probe = Command::Status(agent_core::protocol::StatusRequest { target: None });
+        match self
+            .converse_format(client.clone(), probe, Some(REQUEST_TIMEOUT), ReplyFormat::IdleCause)
+            .await
+        {
+            Ok(reply) => {
+                self.format = Some(ReplyFormat::IdleCause);
+                Ok(Some(reply))
+            }
+            Err(error)
+                if matches!(
+                    &error,
+                    ClientError::Closed
+                        | ClientError::WrongAnswer {
+                            found: RequestId(0),
+                            ..
+                        }
+                        | ClientError::Refused(Failure {
+                            kind: agent_core::protocol::FailureKind::Invalid,
+                            ..
+                        })
+                ) =>
+            {
+                tracing::debug!(error = %agent_runtime::process::error_chain(&error),
+                    "daemon refused protocol thirteen; keeping the protocol eleven format");
+                *self = Self::connect(&self.socket).await?;
+                self.format = Some(ReplyFormat::Shares);
                 Ok(None)
             }
             Err(error) => Err(error),
@@ -456,7 +523,8 @@ impl Connection {
                 | ReplyFormat::FailedReason
                 | ReplyFormat::Swap
                 | ReplyFormat::Shares
-                | ReplyFormat::Resume => Frame::from_line_negotiated(&line)?,
+                | ReplyFormat::Resume
+                | ReplyFormat::IdleCause => Frame::from_line_negotiated(&line)?,
             };
             match frame {
                 Frame::Response(response) if response.id == id => return Ok(response),

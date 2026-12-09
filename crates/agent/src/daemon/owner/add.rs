@@ -388,6 +388,7 @@ fn waiting_member(task: TaskId, participant: Participant) -> Result<Member, Fail
         .transition(TaskStatus::Running)
         .and_then(|()| member.transition(TaskStatus::Waiting))
         .map_err(|error| failed(format!("cannot make {label} wait for an item: {error}")))?;
+    member.set_idle(Some(agent_core::state::IdleCause::ForAnItem));
     Ok(member)
 }
 

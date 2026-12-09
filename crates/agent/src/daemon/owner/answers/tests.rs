@@ -794,3 +794,132 @@ async fn an_unreadable_asked_copy_probe_warns_and_requires_the_self_answer_check
     assert!(warnings[0].fields().contains_key("error"));
     assert!(warnings[0].fields().contains_key("path"));
 }
+
+#[tokio::test]
+async fn settle_plan_answer_done_leaves_idle_none_for_non_solo_member() {
+    let mut state = super::super::fixture::pair_state();
+    {
+        let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.transition(TaskStatus::Questions).unwrap();
+    }
+
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(2)).unwrap();
+    let mut events = Vec::new();
+
+    owner.settle_plan_answer_done(&task(2), &located, &mut events).unwrap();
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Waiting);
+    assert_eq!(member.idle(), None);
+}
+
+#[tokio::test]
+async fn settle_plan_answer_done_sets_item_in_flight_for_solo_with_active_item() {
+    use agent_core::state::{Crew, IdleCause, ItemPhase, MergeMode, TaskListText, Team};
+
+    use crate::fixtures::{at, member, normal, repo, team_id};
+
+    let crew = Crew::solo(member(1, normal("claude-1"))).unwrap();
+    let list = "One item.\n\n1. Work\n[ ] 1.1 Fix\n    Do it.\n";
+    let mut state = State::new();
+    state
+        .insert_team(Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(list.to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    let item_id: agent_core::ids::ItemId = "1.1".parse().unwrap();
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.open_round("round-20261111-153001-q1w2".parse().unwrap(), Some(item_id), at(4))
+            .unwrap();
+        team.item_mut(item_id)
+            .unwrap()
+            .advance(ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: "agents/claude-1/item-1.1".parse().unwrap(),
+            })
+            .unwrap();
+    }
+    {
+        let (_, mut member) = state.find_task_mut(&task(1)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.transition(TaskStatus::Questions).unwrap();
+    }
+
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+    let mut events = Vec::new();
+
+    owner.settle_plan_answer_done(&task(1), &located, &mut events).unwrap();
+
+    let member = owner.parts.state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Waiting);
+    assert_eq!(member.idle(), Some(IdleCause::ItemInFlight));
+}
+
+#[tokio::test]
+async fn settle_plan_answer_done_logs_item_in_flight_cause_on_task_status_changed() {
+    use agent_core::state::{Crew, IdleCause, ItemPhase, MergeMode, TaskListText, Team};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    use super::super::fixture::LogEvents;
+    use crate::fixtures::{at, member, normal, repo, team_id};
+
+    let crew = Crew::solo(member(1, normal("claude-1"))).unwrap();
+    let list = "One item.\n\n1. Work\n[ ] 1.1 Fix\n    Do it.\n";
+    let mut state = State::new();
+    state
+        .insert_team(Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new(list.to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    let item_id: agent_core::ids::ItemId = "1.1".parse().unwrap();
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.open_round("round-20261111-153001-q1w2".parse().unwrap(), Some(item_id), at(4))
+            .unwrap();
+        team.item_mut(item_id)
+            .unwrap()
+            .advance(ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: "agents/claude-1/item-1.1".parse().unwrap(),
+            })
+            .unwrap();
+    }
+    {
+        let (_, mut member) = state.find_task_mut(&task(1)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.transition(TaskStatus::Questions).unwrap();
+    }
+
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+    let mut events = Vec::new();
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    owner.settle_plan_answer_done(&task(1), &located, &mut events).unwrap();
+
+    let member = owner.parts.state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Waiting);
+    assert_eq!(member.idle(), Some(IdleCause::ItemInFlight));
+    let rows = logs.named("task_status_changed");
+    let waiting = rows.last().expect("waiting task_status_changed row");
+    assert_eq!(waiting.get("to").map(String::as_str), Some("waiting"));
+    assert_eq!(waiting.get("cause").map(String::as_str), Some("item_in_flight"));
+}

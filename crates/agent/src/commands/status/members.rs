@@ -66,6 +66,14 @@ fn label(member: &MemberSummary, accounts: &Accounts) -> String {
     labelled(member.agent.name(), accounts.get(&member.agent.agent_name()))
 }
 
+/// Formats a member's status word, appending ` (<text>)` when an idle cause is set.
+fn status_with_idle(member: &MemberSummary) -> String {
+    match member.idle {
+        Some(cause) => format!("{} ({})", member.status, cause.text()),
+        None => member.status.to_string(),
+    }
+}
+
 /// The line of the task of `member` under its `team`: its ID, its role, its agent and what it does — for a reviewer
 /// what the record of the team says of its review —, then that it runs in a new session, why it failed when the reason
 /// is named, whom it was taken over from, what `activity` says of it while it runs, and the questions that wait for
@@ -112,10 +120,10 @@ pub(super) fn line(
     let status = match (wait, member.role) {
         (Some(AccountWait::Held(said)), _) => said,
         (_, Role::Reviewer) => {
-            reviewer::status(member, &team.activities, zone).unwrap_or_else(|| member.status.to_string())
+            reviewer::status(member, &team.activities, zone).unwrap_or_else(|| status_with_idle(member))
         }
         (_, Role::Solo | Role::Coordinator | Role::Member | Role::Worker | Role::Investigator) => {
-            member.status.to_string()
+            status_with_idle(member)
         }
     };
     // A queued task whose agent holds its limit of runs says which run it waits for, and in which team.
