@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::cli::{McpServerKind, RunMode, SessionId};
-use agent_core::config::{AbsolutePath, CliArgs, CommandLine, Config, InvalidValue, ModelName, PublicationMode};
+use agent_core::config::{
+    AbsolutePath, CliArgs, CommandLine, Config, InvalidValue, ModelName, PublicationMode, SandboxMode,
+};
 use agent_core::decide::outcome::{NO_STATUS_RETRIES, consecutive_no_status};
 use agent_core::history::RunWhy;
 use agent_core::ids::{BranchName, GenerateIdError, InvalidBranchName, InvalidName, RunId, TaskId};
@@ -946,6 +948,9 @@ fn mcp_servers(
                 .join(","),
         ]);
     }
+    if ctx.settings.config.sandbox_mode_of(&agent_name(member.agent())?) == SandboxMode::Full {
+        words.push("--skip-workspace-scan".to_owned());
+    }
     // `working` is UTF-8 (`text` above), so the plan file under it is too.
     words.extend(plan_flag::bus_words(
         role,
@@ -975,6 +980,8 @@ fn mcp_servers(
 
 mod plan_flag;
 
+#[cfg(test)]
+mod sandbox_tests;
 #[cfg(test)]
 mod tests;
 

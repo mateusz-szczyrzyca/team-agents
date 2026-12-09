@@ -1010,10 +1010,10 @@ async fn execute_delegation_check(
     out: &mut impl Write,
 ) -> Result<(), CommandError> {
     let home = environment.home()?;
-    let settings = Settings::load(&home)
+    let config = Settings::load_config(&home)
         .await
         .map_err(|source| DelegationCheckError::Settings { source })?;
-    delegation_check::answer(args, settings.config.plan().check_refuse(), out).map_err(DelegationCheckError::from)?;
+    delegation_check::answer(args, config.plan().check_refuse(), out).map_err(DelegationCheckError::from)?;
     Ok(())
 }
 

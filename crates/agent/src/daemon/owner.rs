@@ -115,6 +115,7 @@ use agent_core::protocol::{
     Client, Command, Event, EventKind, Failure, FailureKind, PlanStepSummary, Reply, RoundDetail, RoundTask, Target,
     TeamSummary, mark_runs_elsewhere,
 };
+use agent_core::sandbox::TeammatePlaces;
 use agent_core::state::{
     BeginRunError, CloseRoundError, CommitId, InvalidTimestamp, NewRun, Outage, Participant, PlanReason, Question,
     QuestionError, RunEnd, RunError, SessionId, State, StateOpenRoundError, StopCause, Team, Timestamp,
@@ -129,7 +130,9 @@ use agent_runtime::notify::Notification;
 use agent_runtime::prompts::PromptLoader;
 use agent_runtime::questions_prompts::QuestionsPrompts;
 use agent_runtime::run::serena::DueReminder;
-use agent_runtime::run::{FinishedRun, Progress, RunEngine, RunError as EngineError, RunJob, RunVerdict, WatchdogHold};
+use agent_runtime::run::{
+    FinishedRun, Progress, RunEngine, RunError as EngineError, RunJob, RunVerdict, SandboxRunContext, WatchdogHold,
+};
 use agent_runtime::settings::Settings;
 use agent_runtime::store::{StateStore, StoreError};
 use agent_runtime::team_prompts::TeamPrompts;
@@ -1900,8 +1903,103 @@ impl Owner {
             }
         }
         Box::pin(self.start_owned_team_request(task, &plan.run)).await?;
-        self.spawn_job(task.clone(), plan.job, account, run_span);
+        let sandbox = self.sandbox_context_for_task(task, &located);
+        self.spawn_job(task.clone(), plan.job, account, sandbox, run_span);
         Ok(())
+    }
+
+    /// Builds the [`SandboxRunContext`] for a team task: its agent, its repository checkout, and read-only places of
+    /// every other task in the same team.
+    fn sandbox_context_for_task(&self, task: &TaskId, located: &Located) -> Option<SandboxRunContext> {
+        let agent = match AgentName::from_str(&located.agent) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                // A participant name that is not a valid AgentName falls back to global sandbox mode in launch.
+                tracing::debug!(%error, agent = %located.agent, "task participant is not an AgentName");
+                return None;
+            }
+        };
+        let home = self.parts.store.home();
+        let teammate_places = match self.parts.state.team(&located.team) {
+            Some(team) => {
+                let mut places = Vec::new();
+                for member in team
+                    .crew()
+                    .roster()
+                    .into_iter()
+                    .map(|(_, member)| member)
+                    .chain(team.reviewers().iter())
+                {
+                    if member.task() == task {
+                        continue;
+                    }
+                    if let Some(place) = Self::teammate_place(home, team.repo(), member.task()) {
+                        places.push(place);
+                    }
+                }
+                places
+            }
+            None => Vec::new(),
+        };
+        Some(SandboxRunContext {
+            agent,
+            teammate_places,
+            repo_checkout: None,
+        })
+    }
+
+    /// Builds the [`SandboxRunContext`] for a pool worker run: the worker agent, its requester's task directory and
+    /// worktree as read-only places, and the team's repository checkout.
+    pub(super) fn sandbox_context_for_worker(
+        &self,
+        worker: &AgentName,
+        requester_task: &TaskId,
+        repo: &agent_core::config::RepoName,
+    ) -> SandboxRunContext {
+        let home = self.parts.store.home();
+        let mut teammate_places = Vec::new();
+        if let Some(place) = Self::teammate_place(home, repo, requester_task) {
+            teammate_places.push(place);
+        }
+        SandboxRunContext {
+            agent: worker.clone(),
+            teammate_places,
+            repo_checkout: None,
+        }
+    }
+
+    /// Converts a teammate's task directory and worktree into [`TeammatePlaces`], logging if a path is not valid UTF-8.
+    fn teammate_place(
+        home: &agent_runtime::store::Home,
+        repo: &agent_core::config::RepoName,
+        task: &TaskId,
+    ) -> Option<TeammatePlaces> {
+        let task_path = home.task_dir(task);
+        let Some(task_str) = task_path.to_str() else {
+            tracing::debug!(%task, "teammate task dir is not valid UTF-8");
+            return None;
+        };
+        let task_dir = match AbsolutePath::from_str(task_str) {
+            Ok(path) => path,
+            Err(error) => {
+                // Home paths are built from AbsolutePath; log and skip if an unexpected path occurs.
+                tracing::debug!(%error, %task, "teammate task dir is not a valid AbsolutePath");
+                return None;
+            }
+        };
+        let worktree_path = home.worktree_dir(repo, task);
+        let worktree = match worktree_path.to_str().map(AbsolutePath::from_str) {
+            Some(Ok(path)) => Some(path),
+            Some(Err(error)) => {
+                tracing::debug!(%error, %task, "teammate worktree is not a valid AbsolutePath");
+                None
+            }
+            None => {
+                tracing::debug!(%task, "teammate worktree is not valid UTF-8");
+                None
+            }
+        };
+        Some(TeammatePlaces { task_dir, worktree })
     }
 
     /// The account the agent `name` runs with, from the configuration: `None` for an agent without one. An agent that
@@ -1914,12 +2012,13 @@ impl Owner {
         }
     }
 
-    /// Spawns `job` for `task` with `run_span`, for an agent that runs with `account`.
+    /// Spawns `job` for `task` with `run_span`, for an agent that runs with `account` and optional `sandbox` context.
     pub(super) fn spawn_job(
         &mut self,
         task: TaskId,
         job: RunJob,
         account: Option<AccountName>,
+        sandbox: Option<SandboxRunContext>,
         run_span: tracing::Span,
     ) {
         self.request_runs.insert(task.clone(), job.run.clone());
@@ -1930,7 +2029,12 @@ impl Owner {
         self.holds.insert(task.clone(), hold.clone());
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let handle = self.runs.spawn(Scoped::new(
-            async move { engine.run_held_as(job, account.as_ref(), &cancel, &hold).await }.instrument(run_span),
+            async move {
+                engine
+                    .run_held_with_sandbox(job, account.as_ref(), sandbox.as_ref(), &cancel, &hold)
+                    .await
+            }
+            .instrument(run_span),
             dispatch,
         ));
         self.running.insert(handle.id(), task.clone());
@@ -4842,3 +4946,5 @@ fn idle_cause_for_finish(
 
 #[cfg(test)]
 mod idle_tests;
+#[cfg(test)]
+mod sandbox_tests;

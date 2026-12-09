@@ -624,4 +624,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 66,
         sql: include_str!("066-run-stop-causes.sql"),
     },
+    Migration {
+        version: 67,
+        sql: include_str!("067-sandbox-events.sql"),
+    },
 ];

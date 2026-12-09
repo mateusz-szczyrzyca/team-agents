@@ -170,6 +170,51 @@ Put the token into `secrets.toml` ([`docs/configuration.md`](docs/configuration.
 - The notification command (`notifications.command`) runs as the same user: give it a token that can only send
   notifications.
 
+### The sandbox of an agent (Landlock)
+
+On Linux, the daemon can restrict each agent CLI and every child process it starts with kernel **Landlock** (no root
+required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mode`, `extra_writable`,
+`extra_readable`) and override it per agent or investigator with `sandbox = "off" | "writes" | "full"`.
+
+- **Three modes.** `off` (default, no restriction), `writes` (writes only in the run's places, reads unchanged), and
+  `full` (writes as in `writes`, and reads/executes only in the run's readable places). Turn it on in steps: enable
+  `writes` for all agents first, then enable `full` for one agent at a time.
+- **Writable places (`writes` and `full`).** The task's worktree; the task's directory (`tasks/<task>/`); only
+  `objects/`, `refs/`, `logs/`, and `worktrees/<name>/` of the repository's git common directory (never `config`,
+  `hooks/`, `info/`, or its top level); the bus directory; the temporary directory; build tool caches (`~/.cargo`,
+  `~/.rustup`, `~/go`, `~/.cache`); the CLI's own session/login directories (following account environment overrides
+  such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, plus `~/.serena`); `/dev/null`, `/dev/tty`, and terminal devices; and
+  `[sandbox] extra_writable`.
+- **Readable places (`full` only, besides writable places).** System directories (`/usr`, `/bin`, `/sbin`, `/lib*`,
+  `/etc`, `/opt`, `/proc`, `/sys`, `/dev`, `/run`, `/var`, `/snap` where present); every directory of the run's `PATH`
+  and the resolved directories (and parents) of configured binaries (`[binaries]`); other task directories and
+  worktrees of the same team (or, for a pool worker, its requester's task directory and worktree); `[git] signing_key`
+  and its `.pub`; the exact files of `AGENTS_HOME` that in-run commands read (`agents.toml`, `agent.sock`, `prompts/`);
+  and `[sandbox] extra_readable`.
+- **Never readable (`full`).** `secrets.toml`, `~/.ssh` (other than `[git] signing_key` and its `.pub`), `~/.gnupg`,
+  `~/.config/gh`, the repository's own checkout outside its git directory, and other teams' task directories and
+  worktrees.
+- **Signals, sockets, and privileges.** Where the kernel supports the Landlock scopes, a sandboxed run cannot signal
+  processes outside it nor connect to external abstract UNIX sockets. `DBUS_SESSION_BUS_ADDRESS` is always removed from
+  the run's environment. When the kernel lacks pathname UNIX socket restrictions (`unix_paths`), the user's systemd
+  remains reachable through `/run/user/<uid>/bus`. Landlock sets `no_new_privs`, so `sudo` and other setuid programs do
+  not work inside a sandboxed run.
+- **Never a silent unrestricted fallback.** If the host OS is not Linux, or the kernel lacks the Landlock level needed
+  for `writes` (or for `full`), the run does not start: the task fails with a message naming what is missing and how to
+  set `sandbox = "off"` for that agent. A missing optional scope does not stop the run; `agent status <task>` and
+  `agent debug` show which protections hold (for example `sandbox: full (files, signals, abstract_sockets)`).
+- **Recognising and fixing a refused access.** A blocked read or write fails with `Permission denied` on a path outside
+  the allowed places. Add the needed path to `[sandbox] extra_writable` or `[sandbox] extra_readable` (an absolute path
+  or a path under `~`; the path must exist when the configuration is loaded).
+- **What is not sandboxed and known limits.** Gates and plan checks started directly by the daemon are not sandboxed.
+  Because the task's own directory (`tasks/<task>/`) is writable, records the daemon reads from it (`gate.json`,
+  `checks.json`) could still be modified by a sandboxed agent until a later isolation layer moves them. In `full` mode
+  the daemon starts `agentbus serve` with the opt-in `--skip-workspace-scan` flag so `delegate` skips scanning
+  `AGENTS_HOME/tasks/*/request-workspace-*.json` (which is intentionally unreadable in `full` mode) while keeping
+  bus-state admission checks and `--tasks-dir` for investigations; the unsandboxed daemon enforces the final
+  unsettled-worker dispatch check, so a plan-step request may queue rather than refuse immediately when a worker's
+  previous workspace is still unsettled. macOS is not supported yet (non-`off` modes fail to start there).
+
 ### Security testing
 
 Be careful with tasks such as "find vulnerabilities", "test the security of X" or penetration tests. An agent

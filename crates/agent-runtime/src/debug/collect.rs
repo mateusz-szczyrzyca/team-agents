@@ -205,6 +205,8 @@ pub(super) struct Collection {
     copied_bytes: usize,
     /// Executable used for git operations (defaults to `"git"`).
     pub(super) git_program: PathBuf,
+    /// Per-task sandbox status lines (`tasks/<task>/sandbox-status`), omitted for tasks without one.
+    pub(super) sandbox: std::collections::BTreeMap<TaskId, String>,
 }
 
 impl std::fmt::Debug for Collection {
@@ -324,6 +326,7 @@ impl Collection {
             copied_bytes: 0,
             cut: SecretsCut::new(&agent_core::config::Secrets::default(), []),
             git_program: PathBuf::from("git"),
+            sandbox: std::collections::BTreeMap::new(),
         })
     }
 
@@ -434,8 +437,34 @@ impl Collection {
         });
         self.tree(home.task_dir(id), PathBuf::from("tasks").join(id.as_str()), member)
             .await;
+        self.collect_sandbox_status(home, id).await;
         self.gate(home, id).await;
         Ok(())
+    }
+
+    /// Reads `tasks/<id>/sandbox-status` up to the diagnostic bound and records its trimmed line for the debug
+    /// summary, reporting unreadable or oversized files separately without aborting collection.
+    async fn collect_sandbox_status(&mut self, home: &Home, id: &TaskId) {
+        /// Upper bound in bytes on a single `sandbox-status` line read into the debug summary.
+        const MAX_SANDBOX_STATUS_BYTES: usize = 4096;
+
+        let path = home.sandbox_status_file(id);
+        match crate::text_file::read_text_file(&path, MAX_SANDBOX_STATUS_BYTES).await {
+            Ok(Some(file)) => {
+                let trimmed = file.text.trim();
+                if !trimmed.is_empty() {
+                    self.sandbox.insert(id.clone(), trimmed.to_owned());
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.assessment.unreadable.push(ReadFailure {
+                    section: agent_core::debug_summary::SummarySection::TaskDetails,
+                    part: format!("sandbox status of {id}"),
+                    reason: error_chain(&error),
+                });
+            }
+        }
     }
 
     async fn tree(&mut self, root: PathBuf, destination: PathBuf, member: &Member) {
