@@ -278,6 +278,50 @@ mod test_lock_namespace {
     }
 
     #[test]
+    fn a_holder_is_never_signalled_when_this_pid_namespace_cannot_be_read() {
+        // A `readlink` that fails stands in for an unreadable /proc/self/ns/pid. The holder's
+        // namespace is then unknown here, so a holder that says `pidns=0` must not be taken as ours.
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let lock = dir.path().join("test.lck");
+        let bin = dir.path().join("bin");
+        fs::create_dir(&bin).expect("create the bin directory");
+        let fake = bin.join("readlink");
+        fs::write(&fake, "#!/bin/sh\nexit 1\n").expect("write the fake readlink");
+        fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("make the fake readlink executable");
+        let _holder = FlockHolder::start(&lock);
+        let mut victim = Victim::start();
+        write_holder(
+            &lock,
+            &[
+                ("label", "stale-holder"),
+                ("dir", "/tmp/work"),
+                ("pid", "99999"),
+                ("pgid", &victim.pgid().to_string()),
+                ("pidns", "0"),
+                ("start", "1"),
+                ("started", "2026-01-01T00:00:00+00:00"),
+            ],
+        );
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").expect("PATH is set"));
+
+        let mut child = lock_script(&lock, &[("TEST_LOCK_MAX_MIN", "0")])
+            .env("PATH", path)
+            .args(["asker", "true"])
+            .spawn()
+            .expect("start the asking caller");
+        let deadline = Instant::now() + BOUND;
+        while child.try_wait().expect("poll the caller").is_none() {
+            assert!(Instant::now() < deadline, "the caller did not end within {BOUND:?}");
+            std::thread::sleep(POLL);
+        }
+        let output = child.wait_with_output().expect("collect the caller's output");
+
+        assert_eq!(output.status.code(), Some(BUSY), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(victim.alive(), "a holder of an unknown namespace was signalled");
+    }
+
+    #[test]
     fn a_hung_holder_in_this_pid_namespace_is_stopped() {
         let dir = tempfile::tempdir().expect("temporary directory");
         let lock = dir.path().join("test.lck");
