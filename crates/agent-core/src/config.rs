@@ -1794,8 +1794,15 @@ impl Config {
     /// the agent's own `sandbox` when set, otherwise the global `[sandbox] mode`.
     /// For a name not in `[agents]` or `[investigators]`, returns the global `[sandbox] mode`.
     #[must_use]
-    pub fn sandbox_mode_of(&self, _name: &AgentName) -> SandboxMode {
-        SandboxMode::Off
+    pub fn sandbox_mode_of(&self, name: &AgentName) -> SandboxMode {
+        if let Some(agent) = self.agent(name) {
+            return agent.sandbox.unwrap_or(self.sandbox.mode());
+        }
+        self.investigators()
+            .iter()
+            .find(|(investigator, _)| AgentName::from(*investigator) == *name)
+            .and_then(|(_, investigator)| investigator.sandbox)
+            .unwrap_or(self.sandbox.mode())
     }
 
     /// Checks that every extra path in `[sandbox]` resolves against `home` and exists according to `exists`.

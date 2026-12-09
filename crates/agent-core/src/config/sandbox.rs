@@ -6,7 +6,10 @@ use std::str::FromStr;
 
 use serde::Deserialize;
 
-use super::values::{AbsolutePath, InvalidValue};
+use super::values::{AbsolutePath, InvalidValue, ValueRule, check_text, refuse};
+
+/// Longest sandbox path, in bytes: Linux's `PATH_MAX`.
+const MAX_SANDBOX_PATH_LEN: usize = 4096;
 
 /// How a run is confined on Linux (Landlock).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -50,8 +53,13 @@ pub struct InvalidSandboxMode {
 impl FromStr for SandboxMode {
     type Err = InvalidSandboxMode;
 
-    fn from_str(_text: &str) -> Result<Self, Self::Err> {
-        Ok(Self::Off)
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "off" => Ok(Self::Off),
+            "writes" => Ok(Self::Writes),
+            "full" => Ok(Self::Full),
+            _ => Err(InvalidSandboxMode { value: text.to_owned() }),
+        }
     }
 }
 
@@ -81,7 +89,24 @@ impl SandboxPath {
     /// # Errors
     /// [`InvalidValue`] if the resolved path exceeds the length limit or fails absolute-path checks.
     pub fn resolve(&self, home: &AbsolutePath) -> Result<AbsolutePath, InvalidValue> {
-        Ok(home.clone())
+        if self.0 == "~" {
+            return Ok(home.clone());
+        }
+        if let Some(rest) = self.0.strip_prefix("~/") {
+            let base = home
+                .as_path()
+                .to_str()
+                .ok_or_else(|| refuse("sandbox path", &self.0, ValueRule::NotAbsolute))?;
+            let joined = if rest.is_empty() {
+                base.to_owned()
+            } else if base == "/" {
+                format!("/{rest}")
+            } else {
+                format!("{}/{rest}", base.trim_end_matches('/'))
+            };
+            return AbsolutePath::from_str(&joined);
+        }
+        AbsolutePath::from_str(&self.0)
     }
 }
 
@@ -95,7 +120,12 @@ impl FromStr for SandboxPath {
     type Err = InvalidValue;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        Ok(Self(text.to_owned()))
+        check_text("sandbox path", text, MAX_SANDBOX_PATH_LEN, |c| c != '\0')?;
+        if text.starts_with('/') || text == "~" || text.starts_with("~/") {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(refuse("sandbox path", text, ValueRule::NotAbsolute))
+        }
     }
 }
 
@@ -159,22 +189,19 @@ impl Sandbox {
     /// The default sandbox mode (`[sandbox] mode`).
     #[must_use]
     pub const fn mode(&self) -> SandboxMode {
-        let _ = self.mode;
-        SandboxMode::Full
+        self.mode
     }
 
     /// Additional writable paths configured under `[sandbox] extra_writable`.
     #[must_use]
     pub fn extra_writable(&self) -> &[SandboxPath] {
-        let _ = &self.extra_writable;
-        &[]
+        &self.extra_writable
     }
 
     /// Additional readable paths configured under `[sandbox] extra_readable`.
     #[must_use]
     pub fn extra_readable(&self) -> &[SandboxPath] {
-        let _ = &self.extra_readable;
-        &[]
+        &self.extra_readable
     }
 
     /// Checks that every configured extra path resolves and exists according to `exists`.
@@ -184,11 +211,37 @@ impl Sandbox {
     /// the first path for which `exists` returns `false`.
     pub fn check_extra_paths(
         &self,
-        _home: &AbsolutePath,
-        _exists: impl FnMut(&Path) -> bool,
+        home: &AbsolutePath,
+        mut exists: impl FnMut(&Path) -> bool,
     ) -> Result<(), SandboxPathError> {
+        check_list(SandboxPathKey::ExtraWritable, &self.extra_writable, home, &mut exists)?;
+        check_list(SandboxPathKey::ExtraReadable, &self.extra_readable, home, &mut exists)?;
         Ok(())
     }
+}
+
+/// Resolves and checks existence of each entry in one `[sandbox]` path list.
+fn check_list(
+    key: SandboxPathKey,
+    entries: &[SandboxPath],
+    home: &AbsolutePath,
+    exists: &mut impl FnMut(&Path) -> bool,
+) -> Result<(), SandboxPathError> {
+    for configured in entries {
+        let resolved = configured.resolve(home).map_err(|source| SandboxPathError::Resolve {
+            key,
+            configured: configured.clone(),
+            source,
+        })?;
+        if !exists(resolved.as_path()) {
+            return Err(SandboxPathError::Missing {
+                key,
+                path: resolved.as_path().to_path_buf(),
+                configured: configured.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
