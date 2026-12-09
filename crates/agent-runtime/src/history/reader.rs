@@ -29,6 +29,7 @@ use agent_core::state::{CommitId, MergeMode, PrNumber, RunEnd, SessionId, StopCa
 use agent_core::status::RunOutcome;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
 
+mod profile;
 pub(super) mod query;
 mod reminders;
 mod sequenced;
@@ -951,10 +952,10 @@ impl Reader {
     /// [`ReadError`] when the database cannot be read or a round end is unknown.
     pub fn round_facts_between(
         &self,
-        _from: Timestamp,
-        _to: Timestamp,
+        from: Timestamp,
+        to: Timestamp,
     ) -> Result<Vec<agent_core::model_profile::RoundFacts>, ReadError> {
-        Ok(Vec::new())
+        profile::read(self, from, to)
     }
 
     /// The checkpoints of `round`, oldest first.
