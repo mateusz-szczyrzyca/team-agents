@@ -1543,3 +1543,62 @@ async fn an_answer_to_a_silent_daemon_gives_up_after_the_deadline_the_server_was
         )
     );
 }
+
+/// The body of the rule of `css` whose selector contains `needle`, or `None` when no rule has it.
+fn rule_with<'a>(css: &'a str, needle: &str) -> Option<&'a str> {
+    css.split('}').find_map(|rule| {
+        let (selector, body) = rule.rsplit_once('{')?;
+        selector.contains(needle).then_some(body)
+    })
+}
+
+/// The value the custom property `name` is declared with in `section`, up to its `;`.
+fn declared<'a>(section: &'a str, name: &str) -> Option<&'a str> {
+    let start = section.find(&format!("{name}: "))? + name.len() + 2;
+    section.get(start..)?.split(';').next().map(str::trim)
+}
+
+#[tokio::test]
+async fn each_role_and_each_state_has_its_colour_in_both_schemes() {
+    let (status, _, css) = get("/static/app.css").await;
+    assert_eq!(status, StatusCode::OK);
+    let dark_at = css.find("@media (prefers-color-scheme: dark)").expect("a dark scheme");
+    let (light, dark) = css.split_at(dark_at);
+    let roles = [
+        ("coordinator", "#7e22ce", "#d8b4fe"),
+        ("member", "#0f766e", "#5eead4"),
+        ("worker", "#57534e", "#d6d3d1"),
+        ("reviewer", "#be185d", "#f9a8d4"),
+        ("investigator", "#4338ca", "#a5b4fc"),
+    ];
+    for (role, light_colour, dark_colour) in roles {
+        let property = format!("--role-{role}");
+        assert_eq!(declared(light, &property), Some(light_colour), "{role} in light");
+        assert_eq!(declared(dark, &property), Some(dark_colour), "{role} in dark");
+        for needle in [
+            format!(".team-tasks tr[data-role=\"{role}\"] > td:nth-child(2)"),
+            format!("tr[data-role=\"{role}\"] > td[data-label=\"Role\"]"),
+        ] {
+            let body = rule_with(&css, &needle).unwrap_or_default();
+            assert!(body.contains(&format!("var({property})")), "{needle}: {body}");
+            assert!(body.contains("font-weight: 600"), "{needle}: {body}");
+        }
+    }
+    let word_colours = [
+        ("waiting", "--state-waiting", "#c2410c", "#fb923c"),
+        ("questions", "--state-question", "#a16207", "#facc15"),
+        ("paused", "--state-paused", "#5d6b82", "#9aa7bd"),
+    ];
+    for (word, property, light_colour, dark_colour) in word_colours {
+        assert_eq!(declared(light, property), Some(light_colour), "{property} in light");
+        assert_eq!(declared(dark, property), Some(dark_colour), "{property} in dark");
+        let body = rule_with(&css, &format!("data-state-word=\"{word}\"")).unwrap_or_default();
+        assert!(body.contains(&format!("var({property})")), "{word}: {body}");
+    }
+    let asking = rule_with(&css, "data-state-word=\"asking\"").unwrap_or_default();
+    assert!(asking.contains("var(--state-question)"), "{asking}");
+    assert!(
+        !css.contains("--state-asking"),
+        "the asking colour is replaced by the question colour"
+    );
+}
