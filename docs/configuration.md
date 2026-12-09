@@ -84,6 +84,7 @@ branch names, file names and unit names. The two tables have the same keys:
 | `output` | tokens, a positive integer, at most `context` | none | the most tokens the model writes in one answer; only the `opencode` configuration reads it, next to `context` as `limit.output`, so that opencode keeps the model's real output limit instead of the fallback described under `context`. Without `context` it takes effect nowhere. `0` and a value above `context` are refused at load (`ConfigError::AgentOutputZero`, `ConfigError::AgentOutputAboveContext`), naming the agent and the keys. Other CLIs ignore it; no `agents.toml` written before the key has it |
 | `capabilities` | array of strings (no whitespace) | `[]` | declared capabilities matched against worker request `requires`, in `<namespace>:<value>` form (e.g. `["build:rust", "os:linux"]`); namespaces are `os`, `arch`, `build`, `test`, `hw`, `net`, and values contain lowercase ASCII letters, digits, `.`, `_`, or `-` |
 | `account` | name of an `[accounts.NAME]` | none | the account the agent runs with (see [`[accounts.NAME]`](#accountsname)); without it the agent behaves as before. An account that no `[accounts.*]` table defines, and a name that does not start with `<owner>-`, are refused at load, naming the agent and the account |
+| `sandbox` | `"off"`, `"writes"` or `"full"` | the value of `[sandbox] mode` | the sandbox of this agent's runs, winning over `[sandbox] mode` |
 
 An agent runs one task at a time: add `claude-2` for more parallel work. The investigators review every pull request
 and may coordinate a team. Every pull request gets `[review] min_first_full_reviews` reviews (default two) from investigators outside the team.
@@ -666,6 +667,14 @@ What happens when a branch cannot be published to GitHub (push failure, pull req
 | Key | Default | Meaning |
 |---|---|---|
 | `tries` | `3` | how many times publication is tried before the lead is told once, and after that you are asked in a questions file. `0` asks you at once |
+
+### `[sandbox]`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `mode` | `"off"`, `"writes"` or `"full"` | `"off"` | `writes`: the agent's CLI and every process it starts may write only in its task's places (the worktree, the task's directory, the writable subdirectories of the repository's git directory — `objects/`, `refs/`, `logs/`, and `worktrees/<name>/` only, never `config`, `hooks/`, `info/`, or its top level —, the bus's directory, the temporary directory, the build tools' caches, the CLI's own directories, `/dev/null` and the terminals, and `extra_writable`), everything else is refused by the kernel with `EACCES`; `full`: they also read only in those places, the system, the run's `PATH`, the binaries' directories, the same team's tasks (read-only), the files of `AGENTS_HOME` the agent's own commands need and `extra_readable` — never `secrets.toml`, `~/.ssh` or `~/.config/gh`; needs Linux Landlock, and without it the agent's task fails with a message instead of running unrestricted |
+| `extra_writable` | array of paths, absolute or starting with `~` | `[]` | more places a sandboxed run may write, each with everything below it; a path that does not exist is refused at load |
+| `extra_readable` | the same | `[]` | more places a run in `full` mode may read |
 
 ## `secrets.toml`
 
