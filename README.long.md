@@ -464,10 +464,10 @@ To migrate an existing host installation without losing `state.json`, `history.d
 - **Identical paths inside and outside:** keep every mount at the same path (`%h/...:%h/...`) with `UserNS=keep-id`
   and `HOME=%h`. Git worktree metadata, `state.json`, `snapshot-checkouts/`, `[accounts.*.env]`, and Claude Code
   session directories all store absolute paths that break if host and container paths differ.
-- **Gates and tests (`tools/test-lock.sh`):** run all agent builds and gates inside `team-agents-daemon`, where runs
-  share one PID namespace so `/tmp/.make.command.lck` works unchanged. Do **not** bind-mount `/tmp/.make.command.lck`
-  between host and container: host PIDs are invisible inside the container's PID namespace and cause false stale-lock
-  eviction. Run manual gates via `podman exec team-agents-daemon ...`.
+- **Gates and tests (`tools/test-lock.sh`):** gates run inside `team-agents-daemon` and gates on the host share one
+  machine-wide test lock through three mounted host paths (`/tmp/.make.command.lck`, `/tmp/.make.command.lck.queue/`,
+  and `/tmp/.make.command.lck.progress`), which the daemon unit creates with `ExecStartPre=`. The lock tells PID
+  namespaces apart, so a caller in another namespace waits and names the holder instead of signalling it.
 - **Per-run resource limits (Layer D):** `systemd-run --user --scope` is unavailable inside a rootless container without
   a D-Bus user session, so Layer D falls back to the container-level cgroup v2 limits (`MemoryMax=`, `CPUQuota=`,
   `TasksMax=` in `team-agents-daemon.container`), alongside the process-group watchdog. Landlock (Layer A) works out of
