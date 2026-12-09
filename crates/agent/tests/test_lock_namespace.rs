@@ -450,4 +450,32 @@ mod test_lock_namespace {
             fs::read_to_string(&lock)
         );
     }
+
+    /// The Makefile of the repository with one target added, in a temporary directory: the target prints the
+    /// `AGENTS_PROMPTS_DIR` its recipe sees. The repository's own files stay unchanged.
+    #[test]
+    fn make_does_not_pass_the_prompts_directory_to_the_tests() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let makefile = dir.path().join("Makefile");
+        let repo_makefile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Makefile");
+        let mut text = fs::read_to_string(&repo_makefile).expect("read the repository Makefile");
+        text.push_str("\nprobe-prompts:\n\t@printf '[%s]\\n' \"$$AGENTS_PROMPTS_DIR\"\n");
+        fs::write(&makefile, text).expect("write the probe Makefile");
+
+        let out = Command::new("make")
+            .arg("-s")
+            .arg("-f")
+            .arg(&makefile)
+            .arg("probe-prompts")
+            .env("AGENTS_PROMPTS_DIR", "/nonexistent/prompts")
+            .output()
+            .expect("run make");
+
+        assert!(out.status.success(), "make failed: {:?}", out);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "[]\n",
+            "the recipe must not see the prompts directory of the calling daemon or run"
+        );
+    }
 }
