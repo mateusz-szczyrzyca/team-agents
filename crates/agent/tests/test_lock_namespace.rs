@@ -474,6 +474,73 @@ mod test_lock_namespace {
         assert!(text.contains("pgid="), "the sample is written: {text:?}");
     }
 
+    /// A waiting caller of the lock, stopped when the test ends, also when the test fails.
+    struct Waiter(Child);
+
+    impl Drop for Waiter {
+        /// Stops the waiting caller if the test has not done it.
+        fn drop(&mut self) {
+            if self.0.try_wait().ok().flatten().is_none() {
+                // A failure here is reported, not panicked: a panic in a drop during a failing test aborts it.
+                if let Err(err) = self.0.kill() {
+                    eprintln!("the waiting caller was not stopped: {err}");
+                }
+                if let Err(err) = self.0.wait() {
+                    eprintln!("the waiting caller was not collected: {err}");
+                }
+            }
+        }
+    }
+
+    /// A waiter's place is locked from the moment another caller can see it: a caller that saw it unlocked
+    /// would drop it as the place of a dead waiter. The window between creating and locking it is too short to
+    /// show with a test, so this checks the state the window leads to, and that no temporary place is left.
+    /// Test-First: not possible — the race has no observable state of its own.
+    #[test]
+    fn a_waiter_place_is_locked_as_soon_as_it_is_visible() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let lock = dir.path().join("test.lck");
+        let queue = dir.path().join("test.lck.queue");
+        let _holder = ScriptHolder::start(&lock);
+        let mut waiter = Waiter(
+            lock_script(&lock, &[])
+                .args(["waiter", "true"])
+                .env("TEST_LOCK_WAIT", "1")
+                .spawn()
+                .expect("start the waiting caller"),
+        );
+
+        let deadline = Instant::now() + BOUND;
+        let place = loop {
+            let visible = fs::read_dir(&queue).ok().and_then(|entries| {
+                entries.filter_map(Result::ok).map(|entry| entry.path()).find(|path| {
+                    path.file_name()
+                        .is_some_and(|name| !name.to_string_lossy().starts_with('.'))
+                })
+            });
+            if let Some(path) = visible {
+                break path;
+            }
+            assert!(Instant::now() < deadline, "the waiter took no place within {BOUND:?}");
+            std::thread::sleep(POLL);
+        };
+
+        assert!(
+            flock_denied(&place),
+            "a visible place must already be locked: {}",
+            place.display()
+        );
+        let temporary: Vec<_> = fs::read_dir(&queue)
+            .expect("read the queue")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .filter(|name| name.to_string_lossy().starts_with('.'))
+            .collect();
+        assert!(temporary.is_empty(), "no temporary place is left: {temporary:?}");
+        waiter.0.kill().expect("stop the waiting caller");
+        waiter.0.wait().expect("collect the waiting caller");
+    }
+
     /// The Makefile of the repository with one target added, in a temporary directory: the target prints the
     /// `AGENTS_PROMPTS_DIR` its recipe sees. The repository's own files stay unchanged.
     #[test]
