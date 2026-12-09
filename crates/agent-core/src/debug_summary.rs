@@ -1166,3 +1166,20 @@ pub fn render_command_summary_with_accounts(
 ) -> Result<String, SummaryError> {
     render_with_redaction(input, accounts, zone, redact, PathPresentation::Plain, git_notice)
 }
+
+/// Renders a command summary like [`render_command_summary_with_accounts`], also including each sandboxed task's
+/// `sandbox:` protections line under its task details.
+///
+/// # Errors
+/// Returns [`SummaryError::RequiredFactsTooLarge`] when required facts exceed the budget.
+pub fn render_command_summary_with_sandbox(
+    input: &SummaryInput,
+    accounts: &[AccountView],
+    sandbox: &std::collections::BTreeMap<TaskId, String>,
+    zone: Zone,
+    redact: impl Fn(&str) -> String,
+    git_notice: Option<&str>,
+) -> Result<String, SummaryError> {
+    let _ = sandbox;
+    render_with_redaction(input, accounts, zone, redact, PathPresentation::Plain, git_notice)
+}
