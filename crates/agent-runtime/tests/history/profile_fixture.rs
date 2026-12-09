@@ -227,7 +227,13 @@ pub(crate) fn profile_history() -> (tempfile::TempDir, PathBuf, HistoryDb) {
         ("2026-12-03T12:30:00Z", "codex-1", Some("round_overdue")),
         ("2026-12-03T12:40:00Z", "codex-1", None),
     ] {
-        let mut fields = BTreeMap::from([("from".to_owned(), json!(from)), ("to".to_owned(), json!("claude-2"))]);
+        let mut fields = BTreeMap::from([
+            ("from".to_owned(), json!(from)),
+            (
+                "to".to_owned(),
+                json!(if from == "claude-2" { "codex-1" } else { "claude-2" }),
+            ),
+        ]);
         if let Some(reason) = reason {
             fields.insert("reason".to_owned(), json!(reason));
         }
