@@ -198,6 +198,40 @@ mod quadlet_files {
     }
 
     #[test]
+    fn the_daemon_mounts_the_test_lock_at_the_same_host_paths() {
+        // The container has its own `/tmp`: the lock's file, queue and progress sample come from the
+        // host at identical paths, so a gate inside the container and one on the host share one lock
+        // and wait for each other (`tools/test-lock.sh`).
+        let volumes = values(DAEMON, "Container", "Volume");
+        for path in [
+            "/tmp/.make.command.lck",
+            "/tmp/.make.command.lck.queue",
+            "/tmp/.make.command.lck.progress",
+        ] {
+            let mount = format!("{path}:{path}:rw");
+            assert!(volumes.contains(&mount), "missing {mount}: {volumes:?}");
+        }
+        // The host paths must exist before Podman binds them: a directory for the queue, plain files
+        // for the lock and the progress sample.
+        let pre = values(DAEMON, "Service", "ExecStartPre");
+        assert!(
+            pre.iter()
+                .any(|line| line.contains("mkdir") && line.contains("/tmp/.make.command.lck.queue")),
+            "the ExecStartPre must create the queue directory: {pre:?}"
+        );
+        assert!(
+            pre.iter()
+                .any(|line| line.contains("touch") && line.contains("/tmp/.make.command.lck.progress")),
+            "the ExecStartPre must create the progress file: {pre:?}"
+        );
+        // `TEST_LOCK_FILE` stays unset: the lock's default path is the mounted one.
+        assert!(
+            !read(DAEMON).contains("TEST_LOCK_FILE"),
+            "TEST_LOCK_FILE must stay unset"
+        );
+    }
+
+    #[test]
     fn the_daemon_gets_the_github_token_as_a_mounted_file_not_the_environment() {
         assert_eq!(
             one(DAEMON, "Container", "Secret"),
