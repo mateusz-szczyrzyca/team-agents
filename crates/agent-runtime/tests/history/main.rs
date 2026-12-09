@@ -84,6 +84,8 @@ mod plans;
 #[cfg(test)]
 mod plans_before;
 #[cfg(test)]
+mod profile_fixture;
+#[cfg(test)]
 mod prompts_between;
 #[cfg(test)]
 mod split_proposals;
