@@ -354,3 +354,22 @@ async fn restricted_reads_ignore_home_and_explicit_attribute_files() {
         );
     }
 }
+
+#[tokio::test]
+async fn untracked_files_remain_dirty_when_configuration_hides_them() {
+    for scope in ["local", "worktree", "include"] {
+        let fixture = Fixture::new();
+        fixture.config(scope, "status.showUntrackedFiles", "no");
+        fs::write(fixture.worktree.join("new-file"), b"untracked\n").unwrap();
+
+        let result = fixture.reader(Path::new("/usr/bin/git")).inspect().await.unwrap();
+
+        assert_eq!(
+            result,
+            Worktree::Out {
+                head: fixture.head.clone(),
+                tree: GateTree::NotClean
+            }
+        );
+    }
+}
