@@ -364,31 +364,45 @@ repository.
    the container or run environment (and Landlock's `full` sandbox denies `/run/secrets`). Delete the temporary token
    file once the Podman secret is created.
 
-6. **Sign in to the agent CLIs you use** (one-shot containers with `--network=host` and `:rw` mounts of the host login
-   directories — no host CLI install needed; forward the callback port with `ssh -L` when logging in over SSH):
+6. **Create the login directories and sign in to the agent CLIs you use.** `team-agents-daemon.container` bind-mounts
+   all five login directories below, so either create all five on the host before starting the daemon (even if you only
+   use a subset of the CLIs) or remove the unused `Volume=` lines from
+   `~/.config/containers/systemd/team-agents-daemon.container`:
+
+   ```sh
+   mkdir -p ~/.claude ~/.codex ~/.gemini ~/.config/opencode ~/.local/share/opencode
+   ```
+
+   Then sign in through one-shot containers (`--network=host`, `--userns=keep-id`, `:rw` mounts of the host login
+   directories — no host CLI install needed; forward the callback port with `ssh -L` when logging in over SSH). Mount
+   the daemon's `team-agents-home` volume at `"$HOME":U` in every login container (and `team-agents-local` at
+   `"$HOME/.local":U` before the nested OpenCode mount) so `$HOME` and `$HOME/.local` are writable by your user and
+   files written outside the login subdirectory (such as `~/.claude.json`, `~/.cache/opencode`, and
+   `~/.local/state/opencode`) persist in the same volumes the daemon reads:
 
    ```sh
    # Claude Code
-   mkdir -p ~/.claude
    podman run --rm -it --network=host --userns=keep-id -e HOME="$HOME" \
+     -v "team-agents-home:$HOME:U" \
      -v "$HOME/.claude:$HOME/.claude:rw" \
      --entrypoint claude localhost/team-agents:latest auth login
 
    # Codex CLI (--device-auth works headlessly without a local browser)
-   mkdir -p ~/.codex
    podman run --rm -it --network=host --userns=keep-id -e HOME="$HOME" \
+     -v "team-agents-home:$HOME:U" \
      -v "$HOME/.codex:$HOME/.codex:rw" \
      --entrypoint codex localhost/team-agents:latest login --device-auth
 
    # Antigravity (agy; or supply GEMINI_API_KEY in secrets.toml)
-   mkdir -p ~/.gemini
    podman run --rm -it --network=host --userns=keep-id -e HOME="$HOME" \
+     -v "team-agents-home:$HOME:U" \
      -v "$HOME/.gemini:$HOME/.gemini:rw" \
      --entrypoint agy localhost/team-agents:latest auth login
 
    # OpenCode (API providers read keys from secrets.toml; use this for OAuth)
-   mkdir -p ~/.config/opencode ~/.local/share/opencode
    podman run --rm -it --network=host --userns=keep-id -e HOME="$HOME" \
+     -v "team-agents-home:$HOME:U" \
+     -v "team-agents-local:$HOME/.local:U" \
      -v "$HOME/.config/opencode:$HOME/.config/opencode:rw" \
      -v "$HOME/.local/share/opencode:$HOME/.local/share/opencode:rw" \
      --entrypoint opencode localhost/team-agents:latest auth login
@@ -429,18 +443,23 @@ To migrate an existing host installation without losing `state.json`, `history.d
 2. Install the Quadlet units in `~/.config/containers/systemd/` and `team-agents.target` in `~/.config/systemd/user/`,
    configuring the **exact same host paths** (`AGENTS_HOME`, one `Volume=` per repository, login directories `:rw`,
    `secrets.toml` `:ro`).
-3. Back up `$AGENTS_HOME/agents.toml`, then update `[binaries]` to `/usr/local/bin/{claude,codex,agy,opencode,agentbus}`
-   and `agent_path` to `["/usr/local/cargo/bin", "/usr/local/go/bin", "/usr/local/bin", "/usr/bin", "/bin"]`.
-4. Stop the host services cleanly (`systemctl --user stop agent-web.service agent-daemon.service`) and confirm no
-   `agent` process still holds `daemon.lock` so `state.json` and SQLite WAL `history.db` are quiescent.
-5. Copy `state.json`, `history.db*`, `bus/`, `prompts/`, and `agents.toml` to a timestamped backup directory outside
-   `$AGENTS_HOME`:
+3. Create a timestamped backup directory outside `$AGENTS_HOME` and save the original host `agents.toml` **before**
+   editing it, then update `[binaries]` to `/usr/local/bin/{claude,codex,agy,opencode,agentbus}` and `agent_path` to
+   `["/usr/local/cargo/bin", "/usr/local/go/bin", "/usr/local/bin", "/usr/bin", "/bin"]`:
 
    ```sh
    backup=~/agents-backup-$(date +%Y%m%d-%H%M%S)
    mkdir -p -m 700 "$backup"
+   cp -a "$AGENTS_HOME/agents.toml" "$backup/agents.toml.host"
+   ```
+
+4. Stop the host services cleanly (`systemctl --user stop agent-web.service agent-daemon.service`) and confirm no
+   `agent` process still holds `daemon.lock` so `state.json` and SQLite WAL `history.db` are quiescent.
+5. Copy `state.json`, `history.db*`, `bus/`, and `prompts/` into `$backup`:
+
+   ```sh
    cp -a "$AGENTS_HOME/state.json" "$AGENTS_HOME"/history.db* "$AGENTS_HOME/bus" \
-     "$AGENTS_HOME/prompts" "$AGENTS_HOME/agents.toml" "$backup/"
+     "$AGENTS_HOME/prompts" "$backup/"
    ```
 
 6. Disable the old host units (`systemctl --user disable agent-web.service agent-daemon.service`), keeping the unit
@@ -456,7 +475,8 @@ To migrate an existing host installation without losing `state.json`, `history.d
    ```
 
 **Rollback:** stop and disable the containerized target (`systemctl --user disable --now team-agents.target`), restore
-`agents.toml` (and `state.json`/`history.db*` if needed) from `$backup`, and re-enable the host units
+the original host configuration (`cp -a "$backup/agents.toml.host" "$AGENTS_HOME/agents.toml"`) and `state.json` /
+`history.db*` from `$backup` if needed, and re-enable the host units
 (`systemctl --user enable --now agent-daemon.service agent-web.service`).
 
 #### Caveats
@@ -464,10 +484,12 @@ To migrate an existing host installation without losing `state.json`, `history.d
 - **Identical paths inside and outside:** keep every mount at the same path (`%h/...:%h/...`) with `UserNS=keep-id`
   and `HOME=%h`. Git worktree metadata, `state.json`, `snapshot-checkouts/`, `[accounts.*.env]`, and Claude Code
   session directories all store absolute paths that break if host and container paths differ.
-- **Gates and tests (`tools/test-lock.sh`):** gates run inside `team-agents-daemon` and gates on the host share one
-  machine-wide test lock through three mounted host paths (`/tmp/.make.command.lck`, `/tmp/.make.command.lck.queue/`,
-  and `/tmp/.make.command.lck.progress`), which the daemon unit creates with `ExecStartPre=`. The lock tells PID
-  namespaces apart, so a caller in another namespace waits and names the holder instead of signalling it.
+- **Gates and tests (`tools/test-lock.sh`):** agent builds and gates run inside `team-agents-daemon`, where runs share
+  one PID namespace and one `/tmp/.make.command.lck`. Today host and container gates do not wait for each other;
+  sharing the machine-wide test lock across host and container (mounting `/tmp/.make.command.lck`,
+  `/tmp/.make.command.lck.queue/`, and `/tmp/.make.command.lck.progress` with a PID-namespace-aware `tools/test-lock.sh`)
+  is planned in item 5. Until then, do not run gates on the host while `team-agents-daemon` is running; run manual gates
+  via `podman exec team-agents-daemon ...`.
 - **Per-run resource limits (Layer D):** `systemd-run --user --scope` is unavailable inside a rootless container without
   a D-Bus user session, so Layer D falls back to the container-level cgroup v2 limits (`MemoryMax=`, `CPUQuota=`,
   `TasksMax=` in `team-agents-daemon.container`), alongside the process-group watchdog. Landlock (Layer A) works out of
