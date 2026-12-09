@@ -204,6 +204,40 @@ mod prompts_dir_process {
             self.daemon = Some(daemon);
         }
 
+        /// Starts `agent daemon` in `cwd` with optional `--prompts-dir` and `AGENTS_PROMPTS_DIR` and waits for `agent.sock`.
+        fn start_daemon_in(&mut self, cwd: &Path, cli_prompts_dir: Option<&Path>, env_prompts_dir: Option<&Path>) {
+            let mut cmd = agent();
+            cmd.arg("daemon").current_dir(cwd);
+            if let Some(dir) = cli_prompts_dir {
+                cmd.arg("--prompts-dir").arg(dir);
+            }
+            cmd.env("AGENTS_HOME", &self.home);
+            match env_prompts_dir {
+                Some(dir) => {
+                    cmd.env("AGENTS_PROMPTS_DIR", dir);
+                }
+                None => {
+                    cmd.env_remove("AGENTS_PROMPTS_DIR");
+                }
+            }
+            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+            let mut daemon = cmd.spawn().unwrap();
+            let socket = self.home.join("agent.sock");
+            let deadline = Instant::now() + PATIENCE;
+            while !socket.exists() {
+                if let Some(status) = daemon.try_wait().unwrap() {
+                    let output = daemon.wait_with_output().unwrap();
+                    panic!(
+                        "daemon exited with {status} before socket appeared: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for daemon socket");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            self.daemon = Some(daemon);
+        }
+
         /// Stops the running daemon cleanly with SIGTERM.
         fn stop_daemon(&mut self) {
             if let Some(mut daemon) = self.daemon.take() {
@@ -374,6 +408,39 @@ mod prompts_dir_process {
         assert!(
             cp_err.contains("AGENTS_PROMPTS_DIR"),
             "checkpoints error must name AGENTS_PROMPTS_DIR, got: {cp_err}"
+        );
+    }
+
+    #[test]
+    fn daemon_relative_prompts_dir_flag_is_resolved_to_absolute_and_enforces_guard() {
+        let mut world = World::new();
+        let prompts = repo_prompts_dir();
+        let repo_root = prompts.parent().unwrap();
+        let ignored_env = world.home.join("nonexistent-env-prompts");
+        world.start_daemon_in(repo_root, Some(Path::new("prompts")), Some(&ignored_env));
+
+        let output = world.run_agent(&["run", "claude-1", "Do the work."], Some(&ignored_env));
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+
+        let committed = world.signals.join("committed");
+        eventually("the fake CLI commit to finish", || committed.exists());
+
+        assert_eq!(world.signal_text("seen-prompts-dir"), prompts.display().to_string());
+        assert_ne!(
+            world.signal_text("refused-status"),
+            "0",
+            "commit without Step trailer must be refused by guard-commit"
+        );
+        let refused_stderr = world.signal_text("refused-stderr");
+        assert!(
+            !refused_stderr.contains("was not judged"),
+            "guard-commit must not fail open on relative --prompts-dir: {refused_stderr}"
+        );
+        assert_eq!(
+            world.signal_text("accepted-status"),
+            "0",
+            "guarded commit with Step trailer must succeed: {}",
+            world.signal_text("accepted-stderr")
         );
     }
 }

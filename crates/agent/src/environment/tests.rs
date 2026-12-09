@@ -155,3 +155,25 @@ fn prompts_dir_refuses_non_utf8_agents_prompts_dir() {
     );
     assert!(error.to_string().contains("AGENTS_PROMPTS_DIR"), "{error}");
 }
+
+#[test]
+fn prompts_dir_resolves_relative_cli_override_against_current_directory() {
+    let environment = Environment::new(Some(OsString::from("/srv/agents-home")))
+        .in_directory(PathBuf::from("/srv/checkout"))
+        .with_prompts_dir("/srv/from-env");
+    let home = environment.home().unwrap();
+
+    let resolved = environment.prompts_dir(&home, Some(Path::new("prompts"))).unwrap();
+
+    assert_eq!(resolved, Path::new("/srv/checkout/prompts"));
+}
+
+#[test]
+fn prompts_dir_reports_no_directory_when_cli_override_is_relative_and_cwd_is_unavailable() {
+    let environment = Environment::new(Some(OsString::from("/srv/agents-home")));
+    let home = environment.home().unwrap();
+
+    let error = environment.prompts_dir(&home, Some(Path::new("prompts"))).unwrap_err();
+
+    assert!(matches!(error, EnvironmentError::NoDirectory(_)), "{error:?}");
+}
