@@ -1,0 +1,483 @@
+//! Table-driven unit tests for the pure [`sandbox_rules`] builder and its forbidden-path invariants.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::str::FromStr;
+
+use crate::config::{AbsolutePath, EnvName, SandboxMode, SandboxPath};
+use crate::kinds::CliKind;
+use crate::sandbox::{
+    AgentSandboxConfig, RunEnvironment, SANDBOX_RULES_VERSION, SandboxRules, SandboxScope, TaskPlaces, TeammatePlaces,
+    sandbox_rules,
+};
+
+fn abs(path: &str) -> AbsolutePath {
+    AbsolutePath::from_str(path).expect("valid absolute test path")
+}
+
+fn spath(path: &str) -> SandboxPath {
+    SandboxPath::from_str(path).expect("valid sandbox path")
+}
+
+fn env_key(name: &str) -> EnvName {
+    EnvName::from_str(name).expect("valid env name")
+}
+
+fn base_env() -> RunEnvironment {
+    RunEnvironment {
+        home: abs("/home/dev"),
+        agents_home: abs("/home/dev/agents-home"),
+        temp_dir: abs("/tmp"),
+        path_dirs: vec![abs("/usr/local/bin"), abs("/home/dev/.local/bin")],
+        resolved_binaries: vec![
+            abs("/home/dev/.local/share/claude/versions/2.1.0/claude"),
+            abs("/usr/bin/agentbus"),
+            abs("/bin/sh"),
+        ],
+    }
+}
+
+fn base_task() -> TaskPlaces {
+    TaskPlaces {
+        worktree: Some(abs("/home/dev/agents-home/worktrees/team-agents/task-a")),
+        task_dir: abs("/home/dev/agents-home/tasks/task-a"),
+        git_common_dir: Some(abs("/home/dev/repos/team-agents/.git")),
+        git_worktree_dir: Some(abs("/home/dev/repos/team-agents/.git/worktrees/task-a")),
+        repo_checkout: Some(abs("/home/dev/repos/team-agents")),
+        bus_dir: abs("/home/dev/agents-home/bus"),
+        teammate_places: Vec::new(),
+    }
+}
+
+fn base_agent(cli: CliKind, mode: SandboxMode) -> AgentSandboxConfig {
+    AgentSandboxConfig {
+        cli,
+        mode,
+        extra_writable: vec![spath("/opt/extra-w"), spath("~/extra-w")],
+        extra_readable: vec![spath("/srv/extra-r"), spath("~/extra-r")],
+        account_env: BTreeMap::new(),
+        signing_key: Some(abs("/home/dev/.ssh/signing")),
+    }
+}
+
+fn contains_path(list: &[AbsolutePath], target: &str) -> bool {
+    let target = Path::new(target);
+    list.iter().any(|p| p.as_path() == target)
+}
+
+fn assert_all_present(list: &[AbsolutePath], expected: &[&str], label: &str) {
+    for path in expected {
+        assert!(contains_path(list, path), "expected {path} in {label}, got: {list:?}");
+    }
+}
+
+fn assert_none_present(list: &[AbsolutePath], forbidden: &[&str], label: &str) {
+    for path in forbidden {
+        assert!(
+            !contains_path(list, path),
+            "did not expect {path} in {label}, got: {list:?}"
+        );
+    }
+}
+
+#[test]
+fn off_mode_returns_none() {
+    let rules = sandbox_rules(
+        &base_task(),
+        &base_agent(CliKind::Claude, SandboxMode::Off),
+        &base_env(),
+    );
+    assert_eq!(rules, None);
+}
+
+#[test]
+fn writes_mode_includes_all_writable_places_and_no_readable_list() {
+    let rules = sandbox_rules(
+        &base_task(),
+        &base_agent(CliKind::Claude, SandboxMode::Writes),
+        &base_env(),
+    )
+    .expect("writes mode yields rules");
+
+    assert_eq!(rules.version(), SANDBOX_RULES_VERSION);
+    assert_eq!(rules.readable(), None);
+    assert_eq!(rules.scopes(), &[SandboxScope::Signals, SandboxScope::AbstractSockets]);
+
+    assert_all_present(
+        rules.writable(),
+        &[
+            "/home/dev/agents-home/worktrees/team-agents/task-a",
+            "/home/dev/agents-home/tasks/task-a",
+            "/home/dev/repos/team-agents/.git/objects",
+            "/home/dev/repos/team-agents/.git/refs",
+            "/home/dev/repos/team-agents/.git/logs",
+            "/home/dev/repos/team-agents/.git/worktrees/task-a",
+            "/home/dev/agents-home/bus",
+            "/tmp",
+            "/home/dev/.cargo",
+            "/home/dev/.rustup",
+            "/home/dev/go",
+            "/home/dev/.cache",
+            "/home/dev/.claude",
+            "/home/dev/.claude.json",
+            "/home/dev/.serena",
+            "/dev/null",
+            "/dev/tty",
+            "/dev/pts",
+            "/dev/ptmx",
+            "/opt/extra-w",
+            "/home/dev/extra-w",
+        ],
+        "writes.writable",
+    );
+
+    // Git common dir top level, config, hooks, and info must never be writable.
+    assert_none_present(
+        rules.writable(),
+        &[
+            "/home/dev/repos/team-agents/.git",
+            "/home/dev/repos/team-agents/.git/config",
+            "/home/dev/repos/team-agents/.git/hooks",
+            "/home/dev/repos/team-agents/.git/info",
+        ],
+        "writes.writable",
+    );
+
+    // JSON contract check for writes mode.
+    let json: serde_json::Value = serde_json::to_value(&rules).expect("serialize rules");
+    assert_eq!(json["version"], 1);
+    assert!(json["readable"].is_null(), "writes readable must be JSON null");
+    assert_eq!(json["scopes"], serde_json::json!(["signals", "abstract_sockets"]));
+}
+
+#[test]
+fn full_mode_includes_system_path_binaries_git_common_signing_key_and_agents_home_files() {
+    let rules = sandbox_rules(
+        &base_task(),
+        &base_agent(CliKind::Claude, SandboxMode::Full),
+        &base_env(),
+    )
+    .expect("full mode yields rules");
+
+    assert_eq!(rules.version(), SANDBOX_RULES_VERSION);
+    assert_eq!(
+        rules.scopes(),
+        &[
+            SandboxScope::Signals,
+            SandboxScope::AbstractSockets,
+            SandboxScope::UnixPaths,
+        ]
+    );
+    let readable = rules.readable().expect("full mode has readable list");
+
+    assert_all_present(
+        readable,
+        &[
+            // System directories.
+            "/usr",
+            "/bin",
+            "/sbin",
+            "/lib",
+            "/lib32",
+            "/lib64",
+            "/libx32",
+            "/etc",
+            "/opt",
+            "/proc",
+            "/sys",
+            "/dev",
+            "/run",
+            "/var",
+            "/snap",
+            // Git common dir as a whole is read-only in full mode.
+            "/home/dev/repos/team-agents/.git",
+            // Run PATH directories.
+            "/usr/local/bin",
+            "/home/dev/.local/bin",
+            // Resolved binary directory AND its parent.
+            "/home/dev/.local/share/claude/versions/2.1.0",
+            "/home/dev/.local/share/claude/versions",
+            "/usr/bin",
+            // Signing key and its .pub (exempt from ~/.ssh protection).
+            "/home/dev/.ssh/signing",
+            "/home/dev/.ssh/signing.pub",
+            // Exact AGENTS_HOME files read by in-run commands.
+            "/home/dev/agents-home/agents.toml",
+            "/home/dev/agents-home/agent.sock",
+            "/home/dev/agents-home/prompts",
+            // extra_readable (absolute and ~).
+            "/srv/extra-r",
+            "/home/dev/extra-r",
+        ],
+        "full.readable",
+    );
+
+    // Parent of /bin/sh is /bin (allowed), grandparent is / (must NOT be added!).
+    assert_none_present(readable, &["/", "/home/dev/.ssh"], "full.readable");
+
+    let json: serde_json::Value = serde_json::to_value(&rules).expect("serialize rules");
+    assert_eq!(json["version"], 1);
+    assert!(json["readable"].is_array());
+    assert_eq!(
+        json["scopes"],
+        serde_json::json!(["signals", "abstract_sockets", "unix_paths"])
+    );
+}
+
+#[test]
+fn cli_directories_follow_cli_kind_and_account_env_overrides() {
+    let cases: &[(CliKind, &[(&str, &str)], &[&str], &[&str])] = &[
+        (
+            CliKind::Claude,
+            &[],
+            &["/home/dev/.claude", "/home/dev/.claude.json", "/home/dev/.serena"],
+            &["/home/dev/.codex", "/home/dev/.gemini", "/home/dev/.opencode"],
+        ),
+        (
+            CliKind::Claude,
+            &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude-comp")],
+            &["/home/dev/.claude-comp", "/home/dev/.serena"],
+            &["/home/dev/.claude"],
+        ),
+        (
+            CliKind::Codex,
+            &[],
+            &["/home/dev/.codex", "/home/dev/.serena"],
+            &["/home/dev/.claude", "/home/dev/.gemini"],
+        ),
+        (
+            CliKind::Codex,
+            &[("CODEX_HOME", "/home/dev/.codex-second")],
+            &["/home/dev/.codex-second", "/home/dev/.serena"],
+            &["/home/dev/.codex"],
+        ),
+        (
+            CliKind::Gemini,
+            &[],
+            &["/home/dev/.gemini", "/home/dev/.serena"],
+            &["/home/dev/.claude", "/home/dev/.codex"],
+        ),
+        (
+            CliKind::Gemini,
+            &[("GEMINI_CLI_HOME", "/home/dev/.gemini-alt")],
+            &["/home/dev/.gemini-alt", "/home/dev/.serena"],
+            &["/home/dev/.gemini"],
+        ),
+        (
+            CliKind::Opencode,
+            &[],
+            &[
+                "/home/dev/.config/opencode",
+                "/home/dev/.local/share/opencode",
+                "/home/dev/.local/state/opencode",
+                "/home/dev/.opencode",
+                "/home/dev/.serena",
+            ],
+            &["/home/dev/.claude", "/home/dev/.codex", "/home/dev/.config"],
+        ),
+        (
+            CliKind::Opencode,
+            &[
+                ("XDG_CONFIG_HOME", "/home/dev/.alt-cfg"),
+                ("XDG_DATA_HOME", "/home/dev/.alt-data"),
+                ("XDG_STATE_HOME", "/home/dev/.alt-state"),
+                ("OPENCODE_CONFIG_DIR", "/home/dev/.alt-oc"),
+            ],
+            &[
+                "/home/dev/.alt-cfg/opencode",
+                "/home/dev/.alt-data/opencode",
+                "/home/dev/.alt-state/opencode",
+                "/home/dev/.alt-oc",
+                "/home/dev/.opencode",
+            ],
+            &[
+                "/home/dev/.config/opencode",
+                "/home/dev/.local/share/opencode",
+                "/home/dev/.local/state/opencode",
+            ],
+        ),
+    ];
+
+    for (cli, env_pairs, expected, absent) in cases {
+        let mut agent = base_agent(*cli, SandboxMode::Writes);
+        agent.account_env = env_pairs.iter().map(|(k, v)| (env_key(k), (*v).to_owned())).collect();
+        let rules = sandbox_rules(&base_task(), &agent, &base_env()).expect("writes rules");
+        assert_all_present(rules.writable(), expected, &format!("{cli:?} writable"));
+        assert_none_present(rules.writable(), absent, &format!("{cli:?} absent"));
+    }
+}
+
+#[test]
+fn team_and_reviewer_and_worker_teammate_places_are_read_only_in_full_mode() {
+    let mate = TeammatePlaces {
+        task_dir: abs("/home/dev/agents-home/tasks/task-b"),
+        worktree: Some(abs("/home/dev/agents-home/worktrees/team-agents/task-b")),
+    };
+
+    // Solo task: no teammates.
+    let solo_rules = sandbox_rules(
+        &base_task(),
+        &base_agent(CliKind::Codex, SandboxMode::Full),
+        &base_env(),
+    )
+    .expect("solo rules");
+    let solo_read = solo_rules.readable().expect("full readable");
+    assert_none_present(
+        solo_read,
+        &[
+            "/home/dev/agents-home/tasks/task-b",
+            "/home/dev/agents-home/worktrees/team-agents/task-b",
+        ],
+        "solo readable",
+    );
+
+    // Reviewer (no own worktree) reading a team member's task dir and worktree.
+    let mut reviewer_task = base_task();
+    reviewer_task.worktree = None;
+    reviewer_task.git_common_dir = None;
+    reviewer_task.git_worktree_dir = None;
+    reviewer_task.teammate_places = vec![mate.clone()];
+
+    let reviewer_rules = sandbox_rules(
+        &reviewer_task,
+        &base_agent(CliKind::Gemini, SandboxMode::Full),
+        &base_env(),
+    )
+    .expect("reviewer rules");
+    let rev_read = reviewer_rules.readable().expect("full readable");
+    assert_all_present(
+        rev_read,
+        &[
+            "/home/dev/agents-home/tasks/task-b",
+            "/home/dev/agents-home/worktrees/team-agents/task-b",
+        ],
+        "reviewer readable",
+    );
+    assert_none_present(
+        reviewer_rules.writable(),
+        &[
+            "/home/dev/agents-home/tasks/task-b",
+            "/home/dev/agents-home/worktrees/team-agents/task-b",
+        ],
+        "reviewer writable",
+    );
+
+    // Pool worker with requester's places passed in teammate_places.
+    let mut worker_task = base_task();
+    worker_task.teammate_places = vec![mate];
+    let worker_rules = sandbox_rules(
+        &worker_task,
+        &base_agent(CliKind::Opencode, SandboxMode::Full),
+        &base_env(),
+    )
+    .expect("worker rules");
+    let worker_read = worker_rules.readable().expect("full readable");
+    assert_all_present(
+        worker_read,
+        &[
+            "/home/dev/agents-home/tasks/task-b",
+            "/home/dev/agents-home/worktrees/team-agents/task-b",
+        ],
+        "worker readable",
+    );
+    assert_none_present(
+        worker_rules.writable(),
+        &[
+            "/home/dev/agents-home/tasks/task-b",
+            "/home/dev/agents-home/worktrees/team-agents/task-b",
+        ],
+        "worker writable",
+    );
+}
+
+#[test]
+fn forbidden_paths_are_never_returned_even_when_supplied_as_extras_or_env() {
+    let forbidden_inputs: &[&str] = &[
+        "/home/dev/agents-home",
+        "/home/dev/agents-home/secrets.toml",
+        "/home/dev/agents-home/state.json",
+        "/home/dev/agents-home/history.db",
+        "/home/dev/agents-home/worktrees",
+        "/home/dev/agents-home/tasks/other-team-task",
+        "/home/dev/agents-home/worktrees/other-repo/other-team-task",
+        "/home/dev/.ssh",
+        "/home/dev/.ssh/id_ed25519",
+        "/home/dev/.gnupg",
+        "/home/dev/.gnupg/secring.gpg",
+        "/home/dev/.config/gh",
+        "/home/dev/.config/gh/hosts.yml",
+        "/home/dev/.config",
+        "/home/dev",
+        "/",
+        "/home/dev/repos/team-agents",
+        "/home/dev/repos/team-agents/src",
+        "/home/dev/ok/../.ssh",
+        "/home/dev/.config/opencode/..",
+    ];
+
+    let mut env = base_env();
+    for p in forbidden_inputs {
+        env.path_dirs.push(abs(p));
+        env.resolved_binaries.push(abs(p));
+    }
+
+    let mut agent = base_agent(CliKind::Claude, SandboxMode::Full);
+    agent.signing_key = None;
+    agent.extra_writable = forbidden_inputs.iter().map(|p| spath(p)).collect();
+    agent.extra_writable.push(spath("~"));
+    agent.extra_writable.push(spath("~/.ssh"));
+    agent.extra_writable.push(spath("~/.config"));
+    agent.extra_writable.push(spath("/home/dev/repos/team-agents/.git"));
+    agent
+        .extra_writable
+        .push(spath("/home/dev/repos/team-agents/.git/hooks"));
+    agent
+        .extra_writable
+        .push(spath("/home/dev/repos/team-agents/.git/config"));
+    agent
+        .extra_writable
+        .push(spath("/home/dev/repos/team-agents/.git/info"));
+    agent.extra_readable = forbidden_inputs.iter().map(|p| spath(p)).collect();
+    agent.extra_readable.push(spath("~"));
+    agent.extra_readable.push(spath("~/.config/gh"));
+    agent
+        .account_env
+        .insert(env_key("CLAUDE_CONFIG_DIR"), "/home/dev/.ssh".to_owned());
+
+    let rules: SandboxRules = sandbox_rules(&base_task(), &agent, &env).expect("full rules");
+    let readable = rules.readable().expect("full readable");
+
+    let must_not_appear_anywhere: &[&str] = &[
+        "/home/dev/agents-home",
+        "/home/dev/agents-home/secrets.toml",
+        "/home/dev/agents-home/state.json",
+        "/home/dev/agents-home/history.db",
+        "/home/dev/agents-home/worktrees",
+        "/home/dev/agents-home/tasks/other-team-task",
+        "/home/dev/agents-home/worktrees/other-repo/other-team-task",
+        "/home/dev/.ssh",
+        "/home/dev/.ssh/id_ed25519",
+        "/home/dev/.gnupg",
+        "/home/dev/.gnupg/secring.gpg",
+        "/home/dev/.config/gh",
+        "/home/dev/.config/gh/hosts.yml",
+        "/home/dev/.config",
+        "/home/dev",
+        "/",
+        "/home/dev/repos/team-agents",
+        "/home/dev/repos/team-agents/src",
+    ];
+
+    assert_none_present(rules.writable(), must_not_appear_anywhere, "writable");
+    assert_none_present(readable, must_not_appear_anywhere, "readable");
+    assert_none_present(
+        rules.writable(),
+        &[
+            "/home/dev/repos/team-agents/.git",
+            "/home/dev/repos/team-agents/.git/hooks",
+            "/home/dev/repos/team-agents/.git/config",
+            "/home/dev/repos/team-agents/.git/info",
+        ],
+        "writable git internals",
+    );
+}
