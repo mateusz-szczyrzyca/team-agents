@@ -733,7 +733,7 @@ claude = \"/usr/bin/true\"
     }
 
     #[tokio::test]
-    async fn prepare_sets_agents_prompts_dir_to_home_prompts_by_default() {
+    async fn prepare_leaves_agents_prompts_dir_unset_until_set_prompts_dir_applies_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let home_root = dir.path().join("agents-home");
         let worktree = dir.path().join("wt");
@@ -748,10 +748,7 @@ claude = \"/usr/bin/true\"
             .expect("prepare");
         let key = agent_core::config::EnvName::from_str(crate::store::PROMPTS_DIR_VARIABLE).expect("env name");
 
-        assert_eq!(
-            launch.process.env.get(&key).map(String::as_str),
-            Some(parts.store.home().prompts_dir().to_str().expect("utf8"))
-        );
+        assert_eq!(launch.process.env.get(&key).map(String::as_str), None);
     }
 
     #[tokio::test]
