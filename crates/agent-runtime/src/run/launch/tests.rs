@@ -221,7 +221,16 @@ mod sandbox_prepare_tests {
             .await
             .expect("mode off succeeds even without Landlock");
 
+        let mut expected = launch.process.clone();
+        super::super::sandbox::apply_sandbox(&parts, &job, Some(&ctx), Some(KernelSupport::NoLandlock), &mut expected)
+            .await
+            .expect("mode off leaves process spec untouched");
         assert_eq!(launch.process.program.as_path(), Path::new("/usr/bin/true"));
+        assert_eq!(launch.process.program, expected.program);
+        assert_eq!(launch.process.args, expected.args);
+        assert_eq!(launch.process.env, expected.env);
+        assert_eq!(launch.process.working_dir, expected.working_dir);
+        assert!(!launch.process.args.iter().any(|arg| arg == "sandbox-exec"));
         assert!(!parts.store.home().sandbox_rules_file(&job.task).exists());
         assert!(!parts.store.home().sandbox_status_file(&job.task).exists());
     }
@@ -394,12 +403,20 @@ mod sandbox_prepare_tests {
         std::fs::create_dir_all(&fake_home).expect("home");
 
         let (parts, job, _ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        let mut spec = prepare(&parts, &job, None, None, Some(KernelSupport::NoLandlock))
+            .await
+            .expect("baseline off launch")
+            .process;
+        let before_args = spec.args.clone();
+        let before_env = spec.env.clone();
         std::fs::write(parts.store.home().state_file(), "{not valid json").expect("corrupt state.json");
 
-        let launch = prepare(&parts, &job, None, None, Some(KernelSupport::NoLandlock))
+        super::super::sandbox::apply_sandbox(&parts, &job, None, Some(KernelSupport::NoLandlock), &mut spec)
             .await
-            .expect("off mode must not load state.json when resolving sandbox context");
-        assert_eq!(launch.process.program.as_path(), Path::new("/usr/bin/true"));
+            .expect("off mode must return before resolve_context loads state.json");
+        assert_eq!(spec.program.as_path(), Path::new("/usr/bin/true"));
+        assert_eq!(spec.args, before_args);
+        assert_eq!(spec.env, before_env);
     }
 
     #[tokio::test]
@@ -446,7 +463,7 @@ mod sandbox_prepare_tests {
 
         parts.config = Arc::new(
             Config::from_toml_str(&format!(
-                "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n[accounts.alt.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+                "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\naccount = \"alt\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n[accounts.alt]\nowner = \"claude\"\n[accounts.alt.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n",
                 acct_claude_dir.display()
             ))
             .expect("account config"),
