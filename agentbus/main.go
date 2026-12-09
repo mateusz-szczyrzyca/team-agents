@@ -477,24 +477,25 @@ func fmtMsg(m Message) string {
 
 // Server is one `agentbus serve` instance — the MCP server of a single agent run.
 type Server struct {
-	investigations investigationTools // investigation access granted by the daemon for this task role
-	taskDir        string             // the agent's task directory (--task-dir): a long-run mark there asks it to end its run
-	bus            *Bus               // shared state
-	me             string             // this agent's name
-	info           Presence           // presence template (task, repo, branch, worktree)
-	peers          []string           // configured agent names (shown as inactive when not running)
-	out            *json.Encoder      // JSON-RPC output (stdout)
-	role           Role               // regular agent or investigator
-	queueMax       int                // investigation queue limit (waiting requests)
-	tasksDir       string             // tasks directory (investigation records live under it)
-	team           string             // team ID when running in team mode, else ""
-	tier           Tier               // normal or worker (a cheap model: cannot coordinate or delegate)
-	agentCmd       string             // path to the `agent` script (to spawn helper dispatch)
-	home           string             // AGENTS_HOME (passed to spawned processes)
-	remote         string             // the node a remote team member works on ("" = a local agent); its tools run here
-	plan           string             // the path of the requester's plan file (--plan): only a run whose role keeps a plan has one
-	workers        []string           // configured pool workers (--workers): used for free worker checks when a team has no workers or for a solo requester
-	harness        bool               // the daemon's `agentbus delegate` subcommand speaks, not an agent's MCP session: its requests are marked ByHarness
+	investigations    investigationTools // investigation access granted by the daemon for this task role
+	taskDir           string             // the agent's task directory (--task-dir): a long-run mark there asks it to end its run
+	bus               *Bus               // shared state
+	me                string             // this agent's name
+	info              Presence           // presence template (task, repo, branch, worktree)
+	peers             []string           // configured agent names (shown as inactive when not running)
+	out               *json.Encoder      // JSON-RPC output (stdout)
+	role              Role               // regular agent or investigator
+	queueMax          int                // investigation queue limit (waiting requests)
+	tasksDir          string             // tasks directory (investigation records live under it)
+	team              string             // team ID when running in team mode, else ""
+	tier              Tier               // normal or worker (a cheap model: cannot coordinate or delegate)
+	agentCmd          string             // path to the `agent` script (to spawn helper dispatch)
+	home              string             // AGENTS_HOME (passed to spawned processes)
+	remote            string             // the node a remote team member works on ("" = a local agent); its tools run here
+	plan              string             // the path of the requester's plan file (--plan): only a run whose role keeps a plan has one
+	workers           []string           // configured pool workers (--workers): used for free worker checks when a team has no workers or for a solo requester
+	skipWorkspaceScan bool               // when true (--skip-workspace-scan), delegate skips scanning tasksDir for request-workspace-*.json (full Landlock sandbox)
+	harness           bool               // the daemon's `agentbus delegate` subcommand speaks, not an agent's MCP session: its requests are marked ByHarness
 }
 
 // touch (re)registers this agent's presence and updates LastSeen.
@@ -1295,6 +1296,7 @@ type serveFlags struct {
 	relay, member, source, workers                                 *string             // a remote member's relay to its lead, or configured workers
 	investigations                                                 *investigationTools // access to investigation MCP tools
 	queueMax, slots                                                *int                // the limits of the investigations
+	skipWorkspaceScan                                              *bool               // opt-in flag to skip scanning tasksDir in freePoolWorkersState (full sandbox)
 }
 
 // defineServeFlags defines the flags of serve on fs.
@@ -1320,11 +1322,12 @@ func defineServeFlags(fs *flag.FlagSet) serveFlags {
 		agentCmd:       fs.String("agent-cmd", "", "path to the agent script (worker requests)"),
 		plan: fs.String("plan", "", "path to the requester's plan file: a run whose role keeps a plan, whose "+
 			"delegate requests must name a step"),
-		home:    fs.String("home", agentsHome(), "AGENTS_HOME"),
-		relay:   fs.String("relay", "", "a remote team member: the lead's URL — every MCP message goes to the lead"),
-		member:  fs.String("member", "", "with --relay: the member's name in its team, <agent>@<node>"),
-		source:  fs.String("source", "", "with --relay: an optional local source IP (isolated installations, as node-request)"),
-		workers: fs.String("workers", "", "configured pool workers, comma-separated"),
+		home:              fs.String("home", agentsHome(), "AGENTS_HOME"),
+		relay:             fs.String("relay", "", "a remote team member: the lead's URL — every MCP message goes to the lead"),
+		member:            fs.String("member", "", "with --relay: the member's name in its team, <agent>@<node>"),
+		source:            fs.String("source", "", "with --relay: an optional local source IP (isolated installations, as node-request)"),
+		workers:           fs.String("workers", "", "configured pool workers, comma-separated"),
+		skipWorkspaceScan: fs.Bool("skip-workspace-scan", false, "skip scanning tasksDir for request-workspace-*.json during delegate (full Landlock sandbox)"),
 	}
 }
 
