@@ -173,3 +173,33 @@ fn refuses_parent_traversal_in_each_recorded_directory() {
         );
     }
 }
+
+#[test]
+fn refuses_gitdir_parent_steps_after_unverified_components() {
+    for component in ["evil_symlink", "missing", "directory"] {
+        for absolute_target in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let binding = identity(temp.path());
+            let worktree = temp.path().join("worktree");
+            if component == "evil_symlink" {
+                symlink(temp.path(), worktree.join(component)).unwrap();
+            } else if component == "directory" {
+                fs::create_dir(worktree.join(component)).unwrap();
+            }
+            let target = format!("{component}/../../common/worktrees/task");
+            let target = if absolute_target {
+                worktree.join(target)
+            } else {
+                target.into()
+            };
+            let pointer = worktree.join(".git");
+            fs::write(&pointer, format!("gitdir: {}\n", target.display())).unwrap();
+
+            let result = binding.validate();
+
+            assert!(
+                matches!(result, Err(BoundaryError::Refused { path, issue: BoundaryIssue::InvalidPointer }) if path == pointer)
+            );
+        }
+    }
+}
