@@ -475,6 +475,19 @@ takes a colour none of the others shown keeps. Under it, a card for each of the 
 holds its own pair of charts; hover over a day to see its average, the runs that hold the section and its longest. The
 role and CLI filters apply to the sections too: they decide which sections are shown, the cards' order and "Other".
 
+Below the charts, the section **Models** has four tables with one row per agent and role: Delivery, Time per item,
+Runs and tokens, and Problems (its own and its provider's). A round belongs to its first member, worker or solo run,
+or its first coordinator run when it has none of those. It is “delivered alone” when approved or merged without a
+handover. The score is delivered-alone items divided by delivered-alone items plus items taken through its fault,
+rounded down to a whole percent; the bar shows the same percentage. Times are median minutes over the rounds it
+delivered alone. Token and tool-call outcome columns show how many runs reported values, because not every CLI
+reports cost, context or outcomes; missing values are shown as —. Provider problems and handovers that are not its
+fault never lower the score. The page's filters apply: days select when rounds opened and runs started, and role
+and CLI use their recorded ownership or run values. This section rereads all its days at most once every 60 seconds,
+so a run ending or a round closing after its start day was cached still appears. Read-only clients can use
+`agent_runtime::history::Reader::run_fact_rows_between` for run identity, start time, historical CLI and profile facts;
+the existing `run_facts_between` interface and its behaviour remain available.
+
 Pages not built yet return 404 with the menu and `This page comes in a later item`.
 Every task state and team activity word is coloured the same on every page: running green, stopped and failed red,
 questions and asking orange, done blue, paused yellow, and queued and waiting in the text colour.
