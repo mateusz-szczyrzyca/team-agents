@@ -104,18 +104,29 @@ impl WorktreeGitIdentity {
             .strip_prefix(b"gitdir: ")
             .filter(|target| !target.is_empty() && !target.contains(&0) && !target.contains(&b'\n'))
             .ok_or_else(|| refused(&pointer, BoundaryIssue::InvalidPointer))?;
-        let target = self.worktree.as_path().join(std::ffi::OsStr::from_bytes(target));
-        let mut normalized = PathBuf::new();
+        let target = Path::new(std::ffi::OsStr::from_bytes(target));
+        let mut normalized = if target.is_absolute() {
+            PathBuf::new()
+        } else {
+            self.worktree.as_path().to_owned()
+        };
+        let mut leading_parents = !target.is_absolute();
         for component in target.components() {
             match component {
-                Component::RootDir | Component::Normal(_) => normalized.push(component),
+                Component::RootDir => normalized.push(component),
+                Component::Normal(_) => {
+                    leading_parents = false;
+                    normalized.push(component);
+                }
                 Component::CurDir => {}
-                Component::ParentDir => {
+                Component::ParentDir if leading_parents => {
                     if !normalized.pop() {
                         return Err(refused(&pointer, BoundaryIssue::WrongTarget));
                     }
                 }
-                Component::Prefix(_) => return Err(refused(&pointer, BoundaryIssue::InvalidPointer)),
+                Component::ParentDir | Component::Prefix(_) => {
+                    return Err(refused(&pointer, BoundaryIssue::InvalidPointer));
+                }
             }
         }
         if normalized != self.admin.as_path() {
