@@ -49,7 +49,6 @@ The workspace exists with its four crates; the other files of this list arrive w
 | `kinds` | `CliKind` (`claude`, `codex`, `gemini`, `opencode`), `Tier` (`normal`, `worker`, `investigator`), `Role` (`solo`, `coordinator`, `member`, `worker`, `reviewer`, `investigator`) |
 | `status` | `RunOutcome` (`DONE`, `QUESTIONS`, `FAILED`, `SLEEPING`, `EXCLUDED`), `ReviewVerdict` (`APPROVE`, `REQUEST_CHANGES`), `TaskStatus` and `ItemStatus` with their transition tables |
 | `notice_status` | `NoticeStatus` (`Questions`, `Decision`, `Failed`, `Hung`, `Paused`, `Approved`, `NotMerged`, `Closed`, `NotPublished`, `NoVerdict`, `Merged`, `Asleep`, `Done`) with its icon and label (`strum`) |
-| `model_profile` | the facts of closed rounds (`RoundFacts`: owner, end, handovers, PR times, gates, checks, questions, controls) and of runs (`RunFact`: end, usage, tool calls), the blame of a handover, the outcome of a round and `profile_rows`: per agent and role, its delivery, its times per item, its tokens and its own and its provider's problems. Pure: `Reader::round_facts_between` and `Reader::run_facts_between` give the facts; `/stats` and `agent log --models` show the rows |
 
 Each is made only through its check (`FromStr`, `TryFrom<String>`, serde), its documentation lists what it refuses,
 and its text form parses back to an equal value. Branch names follow Git's literal ref rules, with a
@@ -92,6 +91,7 @@ disk, and the daemon that reads and writes the file of a task is a later item.
 | `protocol` | `Request`, `Command`, `Response`, `Reply`, `Failure`, `Event`, `EventKind`, `Frame`, with the protocol version and `ProtocolError`. JSON lines over the daemon's socket. See [`state.md`](state.md) |
 | `review_findings` | `Severity` (`BLOCKER`, `MAJOR`, `MINOR`), `Finding`, `Answer` (`FINDING 3: RESOLVED`, `OPEN — why`), `parse_report`: a review report read into its findings and its answers for the open ones, or the line that is wrong. Pure: the harness sends the report back to its reviewer when it fails |
 | `questions` | `QuestionsFile`, `Entry`, `Verdict`: parsing and rendering of the questions file, the `ok` verdict, the `**ANSWERED**` marker. See [`state.md`](state.md) |
+| `model_profile` | the facts of closed rounds (`RoundFacts`: owner, end, handovers, PR times, gates, checks, questions, controls) and of runs (`RunFact`: end, usage, tool calls), the blame of a handover, the outcome of a round and `profile_rows`: per agent and role, its delivery, its times per item, its tokens and its own and its provider's problems. Pure: `Reader::round_facts_between` and `Reader::run_facts_between` give the facts; `/stats` and `agent log --models` show the rows |
 
 They take and give text too (`State::from_json`, `Request::from_line`, `QuestionsFile::parse`): the state store, the
 socket and the files are the runtime's. `serde_json` is a dependency of `agent-core` for that; it does no I/O.
