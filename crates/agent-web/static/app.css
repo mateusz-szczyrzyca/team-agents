@@ -275,6 +275,7 @@ code.command {
 .state[data-state-word="paused"] { color: var(--state-paused); }
 .state[data-state-word="queued"],
 .state[data-state-word="waiting"] { color: var(--text); }
+.why { color: var(--level-debug); }
 
 /* The five gauges at the top of the start page: one row of 160px gauges, two per row on a narrow screen. */
 #gauges { display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: 1rem; }
