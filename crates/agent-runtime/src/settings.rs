@@ -143,23 +143,47 @@ async fn check_sandbox_extra_paths(
     config_path: &Path,
     home_env: Option<&str>,
 ) -> Result<(), SettingsError> {
-    if config.sandbox().extra_writable().is_empty() && config.sandbox().extra_readable().is_empty() {
+    let extra_w = config.sandbox().extra_writable();
+    let extra_r = config.sandbox().extra_readable();
+    if extra_w.is_empty() && extra_r.is_empty() {
         return Ok(());
     }
-    let Some(raw_home) = home_env else {
-        return Err(SettingsError::SandboxHome {
-            path: config_path.to_path_buf(),
-        });
+    let needs_home = extra_w
+        .iter()
+        .chain(extra_r.iter())
+        .any(|entry| entry.as_str().starts_with('~'));
+    let user_home = if needs_home {
+        let Some(raw_home) = home_env else {
+            return Err(SettingsError::SandboxHome {
+                path: config_path.to_path_buf(),
+            });
+        };
+        let Ok(parsed) = AbsolutePath::from_str(raw_home) else {
+            return Err(SettingsError::SandboxHome {
+                path: config_path.to_path_buf(),
+            });
+        };
+        parsed
+    } else {
+        // Every entry is already absolute, so `resolve` never reads `user_home`.
+        let Ok(root) = AbsolutePath::from_str("/") else {
+            return Err(SettingsError::SandboxHome {
+                path: config_path.to_path_buf(),
+            });
+        };
+        root
     };
-    let Ok(user_home) = AbsolutePath::from_str(raw_home) else {
-        return Err(SettingsError::SandboxHome {
-            path: config_path.to_path_buf(),
-        });
-    };
-    config
-        .check_sandbox_paths(&user_home, Path::exists)
+    let config = config.clone();
+    let config_path_for_join = config_path.to_path_buf();
+    let config_path_for_err = config_path.to_path_buf();
+    tokio::task::spawn_blocking(move || config.check_sandbox_paths(&user_home, Path::exists))
+        .await
+        .map_err(|source| SettingsError::Read {
+            path: config_path_for_join,
+            source: std::io::Error::other(source),
+        })?
         .map_err(|source| SettingsError::SandboxPath {
-            path: config_path.to_path_buf(),
+            path: config_path_for_err,
             source,
         })
 }
