@@ -1,5 +1,5 @@
 //! The Quadlet units of the container installation: the settings the daemon container, the
-//! dashboard container, the cargo volume and `team-agents.target` must carry.
+//! dashboard container, the writable home and cargo volumes and `team-agents.target` must carry.
 //!
 //! The tests read the files only; no Podman and no container are needed, so they run in the gate.
 
@@ -13,6 +13,8 @@ mod quadlet_files {
     const WEB: &str = "config/quadlet/team-agents-web.container";
     /// The shared cargo cache volume unit.
     const VOLUME: &str = "config/quadlet/team-agents-cargo.volume";
+    /// The writable container home volume unit.
+    const HOME_VOLUME: &str = "config/quadlet/team-agents-home.volume";
     /// The target that groups the two container services.
     const TARGET: &str = "config/systemd/team-agents.target";
 
@@ -145,12 +147,30 @@ mod quadlet_files {
     }
 
     #[test]
+    fn the_daemon_mounts_a_writable_home_volume() {
+        // The host home is mounted per subdirectory only, so `$HOME` itself would stay root-owned
+        // and `$HOME/.serena` could not be created; a volume makes it writable and persistent.
+        assert_eq!(
+            volumes_from(DAEMON, "team-agents-home.volume"),
+            vec!["team-agents-home.volume:%h:U".to_owned()]
+        );
+    }
+
+    #[test]
+    fn the_home_volume_unit_declares_the_volume_of_the_target() {
+        assert_eq!(one(HOME_VOLUME, "Volume", "VolumeName"), "team-agents-home");
+        assert_eq!(one(HOME_VOLUME, "Install", "WantedBy"), "team-agents.target");
+    }
+
+    #[test]
     fn the_daemon_shares_the_cargo_cache_through_the_volume() {
+        // The cache sits under `$HOME` because the sandbox grants only HOME-relative build caches
+        // writable (`crates/agent-core/src/sandbox.rs`, BUILD_CACHE_DIRS).
         assert_eq!(
             volumes_from(DAEMON, "team-agents-cargo.volume"),
-            vec!["team-agents-cargo.volume:/var/cache/cargo".to_owned()]
+            vec!["team-agents-cargo.volume:%h/.cargo".to_owned()]
         );
-        assert!(values(DAEMON, "Container", "Environment").contains(&"CARGO_HOME=/var/cache/cargo".to_owned()));
+        assert!(values(DAEMON, "Container", "Environment").contains(&"CARGO_HOME=%h/.cargo".to_owned()));
     }
 
     #[test]
@@ -163,7 +183,7 @@ mod quadlet_files {
     fn the_daemon_gets_the_github_token_as_a_mounted_file_not_the_environment() {
         assert_eq!(
             one(DAEMON, "Container", "Secret"),
-            "team-agents-gh-token,type=mount,mode=0400"
+            "team-agents-gh-token,type=mount,mode=0400,uid=%U"
         );
         let text = read(DAEMON);
         assert!(
@@ -217,6 +237,10 @@ mod quadlet_files {
     fn the_dashboard_mounts_only_the_state_and_the_secrets() {
         let volumes = values(WEB, "Container", "Volume");
         assert_eq!(volumes.len(), 2, "{volumes:?}");
+        assert_eq!(
+            volumes_from(WEB, "%h/agents-rs"),
+            vec!["%h/agents-rs:%h/agents-rs:rw".to_owned()]
+        );
         assert!(
             volumes.contains(&"%h/agents-rs/secrets.toml:%h/agents-rs/secrets.toml:ro".to_owned()),
             "{volumes:?}"
