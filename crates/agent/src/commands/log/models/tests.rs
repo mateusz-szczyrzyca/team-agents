@@ -105,7 +105,8 @@ fn models_text_has_four_aligned_tables_ranked_rows_and_explanations() {
         .lines()
         .filter(|l| l.starts_with("model-"))
         .collect::<Vec<_>>()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
     {
         assert!(pair[0].starts_with("model-a"));
         assert!(pair[1].starts_with("model-b"));
