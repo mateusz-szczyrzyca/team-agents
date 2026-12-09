@@ -46,7 +46,7 @@ func TestDelegateWithSkipWorkspaceScanIgnoresUnreadableTasksDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := os.Chmod(unreadableTasks, 0o750); err != nil {
+		if err := os.Chmod(unreadableTasks, 0o600); err != nil {
 			t.Error(err)
 		}
 	})
