@@ -17,6 +17,9 @@ export PATH := $(HOME)/.local/bin:$(PATH)
 # The publication mode of the agent run that calls make (`AGENT_PUBLICATION=per-item` in a per-item team) must not reach
 # the tests: the guard in their fixtures would judge the fixtures' merges by it (#636). `agent gate` clears it too.
 unexport AGENT_PUBLICATION
+# The prompts directory of the calling daemon or run (`AGENTS_PROMPTS_DIR`, set in the daemon container) must not reach
+# the tests either: the guard in their fixtures would read the real prompts instead of the fixture's (finding F-218).
+unexport AGENTS_PROMPTS_DIR
 
 # Every target that runs tests holds the machine's test lock (tools/test-lock.sh): one test run at a time. A busy
 # lock refuses with "another tests are running now - please wait before you try again" (exit 75); GATE_WAIT=1 waits.
