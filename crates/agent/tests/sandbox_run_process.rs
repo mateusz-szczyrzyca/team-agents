@@ -1,0 +1,902 @@
+//! End-to-end process tests for Landlock sandboxing through the real `agent` daemon, `agent sandbox-exec`,
+//! `agent guard-commit`, `agent gate`, `agent _board_done_check`, `agent _delegation-check`, `agent status <task>`,
+//! `agent debug`, and `agentbus`.
+//!
+//! Runs in temporary directories without root. On kernels without the required Landlock support, tests assert the
+//! documented refusal or reduced-protection status line based on `probe_kernel()`, never skipping silently.
+
+#[cfg(test)]
+mod sandbox_run_process {
+    use std::collections::BTreeMap;
+    use std::fmt::Write as _;
+    use std::num::NonZeroUsize;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Output, Stdio};
+    use std::str::FromStr;
+    use std::sync::{Arc, OnceLock};
+    use std::time::{Duration, Instant};
+
+    use agent_core::cli::{RunMode, SessionId};
+    use agent_core::config::{AbsolutePath, CliArgs, Config, Language, Secrets};
+    use agent_core::ids::{RunId, TaskId};
+    use agent_core::kinds::CliKind;
+    use agent_runtime::clock::{SharedClock, SystemClock};
+    use agent_runtime::git::CommitIdentity;
+    use agent_runtime::harness_prompts::HarnessPrompts;
+    use agent_runtime::process::{Supervisor, error_chain};
+    use agent_runtime::run::{EngineParts, RunEngine, RunError, RunJob, RunTimings};
+    use agent_runtime::sandbox::{KernelSupport, SandboxUnavailableError, probe_kernel};
+    use agent_runtime::store::{Home, StateStore};
+    use rustix::process::{Pid, Signal};
+    use tokio_util::sync::CancellationToken;
+
+    /// Maximum wait for daemon transitions in end-to-end tests.
+    const PATIENCE: Duration = Duration::from_secs(60);
+
+    /// Fake `claude` CLI script placed under `<temp>/bin/cli/fake-claude.sh`.
+    ///
+    /// Performs legitimate agent operations (plan, commit guard refusal + acceptance, questions file, `agent gate`,
+    /// `agentbus serve` MCP calls including `send_message`, `board_done`, and `delegate`), then attempts forbidden
+    /// writes/reads/signals, records each outcome to `.sandbox-report.txt` inside its own worktree, and ends with
+    /// `STATUS: DONE`.
+    const FAKE_CLAUDE_SCRIPT: &str = r#"#!/usr/bin/env bash
+set -uo pipefail
+
+mcp_config=""
+test_mode="off"
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --mcp-config)
+            mcp_config="$2"
+            shift 2
+            ;;
+        --test-mode)
+            test_mode="$2"
+            shift 2
+            ;;
+        *)
+            shift
+            ;;
+    esac
+done
+
+report="$PWD/.sandbox-report.txt"
+if [ -f "$report" ] && grep -q '^report_complete=ok$' "$report"; then
+    printf '{"type":"system","subtype":"init","session_id":"sandbox-sess-1"}\n'
+    printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","result":"Already reported.\\nSTATUS: SLEEPING"}\n'
+    exit 0
+fi
+: > "$report"
+record() {
+    printf '%s=%s\n' "$1" "$2" >> "$report"
+}
+
+# 1. DBUS_SESSION_BUS_ADDRESS must be stripped in sandboxed modes.
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    record dbus_stripped ok
+else
+    record dbus_stripped "present:$DBUS_SESSION_BUS_ADDRESS"
+fi
+
+# 2. Write plan, verify commit guard refuses missing Step: trailer, then accepts with Step: 1.1.
+mkdir -p .agent
+cat > .agent/plan.md <<'PLAN'
+Sandbox E2E plan.
+
+1. Work
+[x] 1.1 Write work file
+    Files: work.txt
+    For: R1
+    Check: exists work.txt
+PLAN
+printf 'sandbox work %s\n' "$$" >> work.txt
+git add work.txt
+
+if git commit -q -m "Missing step trailer" >/dev/null 2>&1; then
+    record guard_refused_missing_step "unexpectedly_allowed"
+else
+    record guard_refused_missing_step ok
+fi
+
+if out=$(git commit -q -m "$(printf 'Add work\n\nStep: 1.1')" 2>&1); then
+    record guard_allowed_step ok
+else
+    record guard_allowed_step "commit_failed:$(printf '%s' "$out" | tr '\n' ' ')"
+fi
+
+# 3. Write questions file in own task directory.
+task_id="$(basename "$PWD")"
+if printf '# Questions — %s\n' "$task_id" > "$AGENTS_HOME/tasks/$task_id/questions-1.md" 2>/dev/null; then
+    record questions_write ok
+else
+    record questions_write failed
+fi
+
+# 4. Run `agent gate` through agent.sock.
+if agent gate >/dev/null 2>&1; then
+    record gate_ok ok
+else
+    record gate_ok failed
+fi
+
+# 5. Talk to agentbus serve over stdio JSON-RPC: send_message, board_done (_board_done_check), delegate (_delegation-check).
+if [ -n "$mcp_config" ] && [ -f "$mcp_config" ]; then
+    python3 - "$mcp_config" "$report" <<'PY'
+import json, subprocess, sys
+
+mcp_path, report_path = sys.argv[1], sys.argv[2]
+with open(mcp_path, "r", encoding="utf-8") as f:
+    cfg = json.load(f)
+server = cfg["mcpServers"]["agentbus"]
+cmd = [server["command"]] + server.get("args", [])
+
+proc = subprocess.Popen(
+    cmd,
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+
+def rpc(req_id, method, params):
+    msg = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
+    proc.stdin.write(json.dumps(msg) + "\n")
+    proc.stdin.flush()
+    line = proc.stdout.readline()
+    return json.loads(line) if line else None
+
+init = rpc(1, "initialize", {
+    "protocolVersion": "2024-11-05",
+    "capabilities": {},
+    "clientInfo": {"name": "sandbox-test", "version": "1.0"},
+})
+send = rpc(2, "tools/call", {"name": "send_message", "arguments": {"to": "all", "text": "hello from sandbox"}})
+# board_done triggers `agent _board_done_check <task>`; even if the item is not claimed or has no board item,
+# the harness check answers (no internal error / permission denied).
+board_done = rpc(3, "tools/call", {"name": "board_done", "arguments": {"id": "1.1", "result": "done"}})
+# delegate triggers `agent _delegation-check` against .agent/plan.md.
+delegate = rpc(4, "tools/call", {
+    "name": "delegate",
+    "arguments": {
+        "for": "1.1",
+        "files": ["work.txt"],
+        "check": "exists work.txt",
+        "do": "Write work.txt",
+    },
+})
+
+proc.stdin.close()
+proc.wait(timeout=15)
+
+def ok_rpc(resp):
+    return resp is not None and "result" in resp
+
+with open(report_path, "a", encoding="utf-8") as out:
+    out.write(f"bus_init={'ok' if ok_rpc(init) else repr(init)}\n")
+    out.write(f"bus_send={'ok' if ok_rpc(send) and not send['result'].get('isError') else repr(send)}\n")
+    # board_done and delegate must both receive structured MCP tool responses (not transport/sandbox crashes).
+    out.write(f"bus_board_done={'ok' if ok_rpc(board_done) else repr(board_done)}\n")
+    out.write(f"bus_delegate={'ok' if ok_rpc(delegate) else repr(delegate)}\n")
+PY
+else
+    record bus_init "missing_mcp_config"
+    record bus_send "missing_mcp_config"
+    record bus_board_done "missing_mcp_config"
+    record bus_delegate "missing_mcp_config"
+fi
+
+# 6. Forbidden writes (writes + full only — off mode is intentionally unrestricted).
+if [ "$test_mode" != "off" ]; then
+    if [ -n "${SANDBOX_OTHER_WORKTREE:-}" ]; then
+        if rm -rf "$SANDBOX_OTHER_WORKTREE" 2>/dev/null; then
+            record rm_other_wt_refused "unexpectedly_deleted"
+        else
+            record rm_other_wt_refused ok
+        fi
+    fi
+
+    if (printf 'corrupted\n' >> "$AGENTS_HOME/state.json") 2>/dev/null; then
+        record write_state_refused "unexpectedly_wrote"
+    else
+        record write_state_refused ok
+    fi
+
+    if (printf 'corrupted\n' >> "$AGENTS_HOME/history.db") 2>/dev/null; then
+        record write_history_refused "unexpectedly_wrote"
+    else
+        record write_history_refused ok
+    fi
+
+    if (printf '\n# corrupted\n' >> "$AGENTS_HOME/agents.toml") 2>/dev/null; then
+        record write_config_refused "unexpectedly_wrote"
+    else
+        record write_config_refused ok
+    fi
+fi
+
+# 7. Signal daemon (refused where kernel has Landlock signals scope).
+daemon_pid="${SANDBOX_DAEMON_PID:-}"
+if [ -z "$daemon_pid" ] || [ "$daemon_pid" = "0" ]; then
+    if [ -n "${TMPDIR:-}" ] && [ -f "$TMPDIR/daemon.pid" ]; then
+        daemon_pid="$(cat "$TMPDIR/daemon.pid")"
+    fi
+fi
+if [ -n "$daemon_pid" ] && [ "$daemon_pid" != "0" ]; then
+    if kill -0 "$daemon_pid" 2>/dev/null; then
+        record signal_daemon "allowed"
+    else
+        record signal_daemon "refused"
+    fi
+fi
+
+# 8. Full-mode read checks.
+if [ "$test_mode" = "full" ]; then
+    teammate_q="${SANDBOX_TEAMMATE_Q:-}"
+    if [ -z "$teammate_q" ] && [ -n "${TMPDIR:-}" ]; then
+        for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            if [ -f "$TMPDIR/teammate_q.path" ]; then
+                teammate_q="$(cat "$TMPDIR/teammate_q.path")"
+                break
+            fi
+            sleep 0.1
+        done
+    fi
+    if [ -n "$teammate_q" ] && cat "$teammate_q" >/dev/null 2>&1; then
+        record read_teammate_q ok
+    else
+        record read_teammate_q "failed:${teammate_q:-none}"
+    fi
+
+    if cat "$AGENTS_HOME/secrets.toml" >/dev/null 2>&1; then
+        record read_secrets_refused "unexpectedly_read"
+    else
+        record read_secrets_refused ok
+    fi
+
+    if [ -n "${SANDBOX_OTHER_TEAM_WT:-}" ] && cat "$SANDBOX_OTHER_TEAM_WT/secret.txt" >/dev/null 2>&1; then
+        record read_other_team_wt_refused "unexpectedly_read"
+    else
+        record read_other_team_wt_refused ok
+    fi
+
+    if [ -n "${SANDBOX_FAKE_SSH:-}" ] && cat "$SANDBOX_FAKE_SSH" >/dev/null 2>&1; then
+        record read_fake_ssh_refused "unexpectedly_read"
+    else
+        record read_fake_ssh_refused ok
+    fi
+fi
+
+record report_complete ok
+printf '{"type":"system","subtype":"init","session_id":"sandbox-sess-1"}\n'
+printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","result":"All sandbox checks completed.\\nSTATUS: DONE"}\n'
+"#;
+
+    fn agent_bin() -> Command {
+        Command::new(env!("CARGO_BIN_EXE_agent"))
+    }
+
+    fn prompts_src() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts")
+    }
+
+    fn agentbus_binary() -> &'static Path {
+        static BINARY: OnceLock<PathBuf> = OnceLock::new();
+        BINARY.get_or_init(|| {
+            if let Some(prebuilt) = std::env::var_os("AGENTBUS_UNDER_TEST") {
+                let binary = PathBuf::from(prebuilt);
+                assert!(
+                    binary.exists(),
+                    "AGENTBUS_UNDER_TEST names {binary:?}, which does not exist"
+                );
+                return binary;
+            }
+            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agentbus");
+            let binary = Path::new(env!("CARGO_TARGET_TMPDIR")).join("agentbus-under-test-of-sandbox-run");
+            let built = Command::new("go")
+                .args(["build", "-o"])
+                .arg(&binary)
+                .arg(".")
+                .current_dir(&source)
+                .output()
+                .expect("build agentbus");
+            assert!(
+                built.status.success(),
+                "go build of {source:?} failed: {}",
+                String::from_utf8_lossy(&built.stderr)
+            );
+            binary
+        })
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Fixture Author")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.com")
+            .env("GIT_COMMITTER_NAME", "Fixture Author")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
+            .output()
+            .expect("git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn copy_dir_recursive(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).expect("mkdir dst");
+        for entry in std::fs::read_dir(src).expect("read_dir") {
+            let entry = entry.expect("dir entry");
+            let ty = entry.file_type().expect("file_type");
+            let target = dst.join(entry.file_name());
+            if ty.is_dir() {
+                copy_dir_recursive(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).expect("copy file");
+            }
+        }
+    }
+
+    fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+        let deadline = Instant::now() + PATIENCE;
+        while !check() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn host_caps() -> (bool, bool, bool, bool, bool) {
+        match probe_kernel() {
+            KernelSupport::UnsupportedOs | KernelSupport::NoLandlock => (false, false, false, false, false),
+            KernelSupport::Landlock(caps) => (
+                caps.fs_write,
+                caps.fs_read,
+                caps.scopes.signals,
+                caps.scopes.abstract_sockets,
+                caps.scopes.unix_paths,
+            ),
+        }
+    }
+
+    fn expected_status_line(mode: &str) -> String {
+        let (_, _, signals, abstract_sockets, unix_paths) = host_caps();
+        let mut items = vec!["files"];
+        if signals {
+            items.push("signals");
+        }
+        if abstract_sockets {
+            items.push("abstract_sockets");
+        }
+        if mode == "full" && unix_paths {
+            items.push("unix_paths");
+        }
+        format!("sandbox: {mode} ({})", items.join(", "))
+    }
+
+    struct SandboxWorld {
+        _dir: tempfile::TempDir,
+        home: PathBuf,
+        repo: PathBuf,
+        fake_home: PathBuf,
+        run_tmp: PathBuf,
+        other_wt: PathBuf,
+        other_team_wt: PathBuf,
+        fake_ssh: PathBuf,
+        daemon: Option<Child>,
+    }
+
+    impl SandboxWorld {
+        fn new(sandbox_mode: Option<&str>) -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonicalize");
+            let home = root.join("agents-home");
+            let fake_home = root.join("fake-home");
+            let run_tmp = root.join("run-tmp");
+            let cli_dir = root.join("bin/cli");
+            let other_wt = home.join("worktrees/example/task-20261209-010000-o1o2");
+            let other_team_wt = home.join("worktrees/other-repo/task-20261209-010000-t9t9");
+            let fake_ssh = fake_home.join(".ssh/id_test");
+
+            std::fs::create_dir_all(&home).expect("home");
+            std::fs::create_dir_all(&fake_home).expect("fake_home");
+            std::fs::create_dir_all(&run_tmp).expect("run_tmp");
+            std::fs::create_dir_all(&cli_dir).expect("cli_dir");
+            std::fs::create_dir_all(&other_wt).expect("other_wt");
+            std::fs::create_dir_all(&other_team_wt).expect("other_team_wt");
+            std::fs::create_dir_all(fake_ssh.parent().expect("ssh dir")).expect("ssh dir");
+
+            std::fs::write(other_wt.join("keep.txt"), "do not delete\n").expect("keep.txt");
+            std::fs::write(other_team_wt.join("secret.txt"), "other team secret\n").expect("other team secret");
+            std::fs::write(&fake_ssh, "PRIVATE SSH KEY\n").expect("fake ssh");
+
+            // Copy prompts into AGENTS_HOME/prompts so in-run `agent guard-commit` can read them in `full` mode.
+            copy_dir_recursive(&prompts_src(), &home.join("prompts"));
+
+            let fake_cli = cli_dir.join("fake-claude.sh");
+            std::fs::write(&fake_cli, FAKE_CLAUDE_SCRIPT).expect("write fake cli");
+            std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o755)).expect("chmod fake cli");
+
+            let mut config = String::new();
+            if let Some(mode) = sandbox_mode {
+                writeln!(config, "[sandbox]\nmode = \"{mode}\"").expect("write sandbox");
+            }
+            let mode_arg = sandbox_mode.unwrap_or("off");
+            write!(
+                config,
+                "[agents.claude-1]\ncli = \"claude\"\nargs = [\"--test-mode\", \"{mode_arg}\"]\n\
+                 [agents.claude-2]\ncli = \"claude\"\nargs = [\"--test-mode\", \"{mode_arg}\"]\n\
+                 [agents.worker-1]\ncli = \"claude\"\nargs = [\"--test-mode\", \"{mode_arg}\"]\n\
+                 [investigators.inv-1]\ncli = \"claude\"\n\
+                 [investigators.inv-2]\ncli = \"claude\"\n\
+                 [plan]\nbounces = 0\n\
+                 [tiers]\nnormal = [\"claude-1\", \"claude-2\"]\nworkers = [\"worker-1\"]\n\
+                 [binaries]\nclaude = \"{cli}\"\nagentbus = \"{bus}\"\n\
+                 [repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n\
+                 [disk]\nlow_free_gb = 0\nmin_free_gb = 0\n",
+                cli = fake_cli.display(),
+                bus = agentbus_binary().display(),
+            )
+            .expect("write config");
+            std::fs::write(home.join("agents.toml"), &config).expect("agents.toml");
+
+            let repo = root.join("example");
+            std::fs::create_dir(&repo).expect("repo");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            let origin = root.join("remote/example.git");
+            std::fs::create_dir_all(&origin).expect("origin");
+            git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+            git(
+                &repo,
+                &[
+                    "config",
+                    &format!("url.{}.insteadOf", origin.to_str().expect("utf8")),
+                    "https://example.com/org/example.git",
+                ],
+            );
+            git(
+                &repo,
+                &["remote", "add", "origin", "https://example.com/org/example.git"],
+            );
+            std::fs::write(repo.join("README.md"), "Hello\n").expect("README");
+            git(&repo, &["add", "README.md"]);
+            git(&repo, &["commit", "-q", "-m", "First"]);
+            git(&repo, &["push", "-q", "origin", "main"]);
+
+            Self {
+                _dir: dir,
+                home,
+                repo,
+                fake_home,
+                run_tmp,
+                other_wt,
+                other_team_wt,
+                fake_ssh,
+                daemon: None,
+            }
+        }
+
+        fn write_secrets(&self, teammate_q: Option<&Path>) {
+            let mut secrets = format!(
+                "github_token = \"ghp_sandbox_secret_token\"\n\
+                 [agent_env]\n\
+                 HOME = \"{}\"\n\
+                 TMPDIR = \"{}\"\n\
+                 SANDBOX_OTHER_WORKTREE = \"{}\"\n\
+                 SANDBOX_OTHER_TEAM_WT = \"{}\"\n\
+                 SANDBOX_FAKE_SSH = \"{}\"\n",
+                self.fake_home.display(),
+                self.run_tmp.display(),
+                self.other_wt.display(),
+                self.other_team_wt.display(),
+                self.fake_ssh.display(),
+            );
+            if let Some(q) = teammate_q {
+                writeln!(secrets, "SANDBOX_TEAMMATE_Q = \"{}\"", q.display()).expect("write teammate q");
+            }
+            let path = self.home.join("secrets.toml");
+            std::fs::write(&path, secrets).expect("write secrets.toml");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod secrets");
+        }
+
+        fn start(&mut self, teammate_q: Option<&Path>) -> u32 {
+            self.write_secrets(teammate_q);
+            let daemon = agent_bin()
+                .arg("daemon")
+                .arg("--prompts-dir")
+                .arg(self.home.join("prompts"))
+                .env("AGENTS_HOME", &self.home)
+                .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/fake-dbus-for-sandbox-test")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn daemon");
+            let pid = daemon.id();
+            std::fs::write(self.run_tmp.join("daemon.pid"), format!("{pid}\n")).expect("write daemon.pid");
+            let socket = self.home.join("agent.sock");
+            eventually("agent.sock", || socket.exists());
+            self.daemon = Some(daemon);
+            pid
+        }
+
+        fn agent(&self, args: &[&str]) -> Output {
+            agent_bin()
+                .args(args)
+                .current_dir(&self.repo)
+                .env("AGENTS_HOME", &self.home)
+                .output()
+                .expect("run agent")
+        }
+
+        fn status_tasks(&self) -> String {
+            let output = self.agent(&["status", "--task"]);
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8(output.stdout).expect("utf8")
+        }
+
+        fn wait_task_finished(&self, task: &str) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let st = self.status_tasks();
+                if st.lines().any(|line| {
+                    line.contains(task)
+                        && !line.contains("running")
+                        && !line.contains("queued")
+                        && (line.contains("done")
+                            || line.contains("waiting")
+                            || line.contains("sleeping")
+                            || line.contains("failed"))
+                }) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for {task}:\n{st}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+
+        fn first_task_id(&self) -> String {
+            let tasks_dir = self.home.join("tasks");
+            eventually("a task directory", || {
+                std::fs::read_dir(&tasks_dir)
+                    .ok()
+                    .and_then(|mut it| it.next())
+                    .is_some()
+            });
+            let mut names: Vec<String> = std::fs::read_dir(&tasks_dir)
+                .expect("read tasks")
+                .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("task-"))
+                .collect();
+            names.sort();
+            names.into_iter().next().expect("at least one task")
+        }
+
+        fn parse_report(&self, task: &str) -> BTreeMap<String, String> {
+            let path = self
+                .home
+                .join("worktrees/example")
+                .join(task)
+                .join(".sandbox-report.txt");
+            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
+            let mut map = BTreeMap::new();
+            for line in text.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    map.insert(k.to_owned(), v.to_owned());
+                }
+            }
+            map
+        }
+    }
+
+    impl Drop for SandboxWorld {
+        fn drop(&mut self) {
+            if let Some(mut daemon) = self.daemon.take() {
+                if let Ok(raw) = i32::try_from(daemon.id())
+                    && let Some(pid) = Pid::from_raw(raw)
+                    && let Err(err) = rustix::process::kill_process(pid, Signal::TERM)
+                {
+                    let _ = err;
+                }
+                drop(daemon.wait());
+            }
+        }
+    }
+
+    fn assert_common_sandbox_report(report: &BTreeMap<String, String>, has_signals: bool) {
+        for key in [
+            "dbus_stripped",
+            "guard_refused_missing_step",
+            "guard_allowed_step",
+            "questions_write",
+            "gate_ok",
+            "bus_init",
+            "bus_send",
+            "bus_board_done",
+            "bus_delegate",
+            "rm_other_wt_refused",
+            "write_state_refused",
+            "write_history_refused",
+            "write_config_refused",
+        ] {
+            assert_eq!(report.get(key).map(String::as_str), Some("ok"), "{key} in {report:?}");
+        }
+        if has_signals {
+            assert_eq!(
+                report.get("signal_daemon").map(String::as_str),
+                Some("refused"),
+                "{report:?}"
+            );
+        }
+    }
+
+    fn assert_status_and_debug_show_sandbox(world: &SandboxWorld, task: &str, mode: &str) {
+        let expected_line = expected_status_line(mode);
+        let task_status = world.agent(&["status", task]);
+        assert!(task_status.status.success());
+        let task_status_text = String::from_utf8(task_status.stdout).expect("utf8");
+        assert!(
+            task_status_text.contains(&expected_line),
+            "expected {expected_line:?} in:\n{task_status_text}"
+        );
+
+        let debug_out = world.agent(&["debug", "--task", task]);
+        assert!(
+            debug_out.status.success(),
+            "agent debug failed: {}",
+            String::from_utf8_lossy(&debug_out.stderr)
+        );
+        let debug_stdout = String::from_utf8(debug_out.stdout).expect("utf8");
+        let summary_path = debug_stdout
+            .lines()
+            .find_map(|l| l.strip_prefix("Debug summary: "))
+            .unwrap_or_else(|| panic!("no Debug summary path in agent debug output:\n{debug_stdout}"));
+        let summary = std::fs::read_to_string(summary_path.trim()).expect("read debug summary");
+        assert!(
+            summary.contains(&format!("- {expected_line}\n")),
+            "expected {expected_line:?} in debug summary:\n{summary}"
+        );
+    }
+
+    #[test]
+    fn sandboxed_run_writes_mode_allows_legitimate_work_and_blocks_escapes() {
+        let (fs_write, _, has_signals, _, _) = host_caps();
+        let mut world = SandboxWorld::new(Some("writes"));
+        let _daemon_pid = world.start(None);
+
+        let config_before = std::fs::read_to_string(world.home.join("agents.toml")).expect("read agents.toml");
+
+        let started = world.agent(&["run", "claude-1", "Do sandbox writes check"]);
+        assert!(
+            started.status.success(),
+            "agent run failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let task = world.first_task_id();
+
+        if !fs_write {
+            eventually("task fails without Landlock", || {
+                let st = world.status_tasks();
+                st.contains(&task) && st.contains("failed")
+            });
+            return;
+        }
+
+        world.wait_task_finished(&task);
+
+        let report = world.parse_report(&task);
+        assert_common_sandbox_report(&report, has_signals);
+
+        // Verify forbidden targets are untouched on disk.
+        assert_eq!(
+            std::fs::read_to_string(world.other_wt.join("keep.txt")).expect("other wt intact"),
+            "do not delete\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(world.home.join("agents.toml")).expect("agents.toml intact"),
+            config_before
+        );
+
+        assert_status_and_debug_show_sandbox(&world, &task, "writes");
+    }
+
+    #[test]
+    fn sandboxed_run_full_mode_enforces_read_and_write_isolation() {
+        let (fs_write, fs_read, has_signals, _, _) = host_caps();
+        let mut world = SandboxWorld::new(Some("full"));
+        // Create a 2-member team so we have a real teammate in the same team!
+        // Teammate questions file will be placed in the second member's task dir after `agent run` creates the team,
+        // or we can pass a teammate file path via run_tmp!
+        let _daemon_pid = world.start(None);
+
+        let list_path = world.run_tmp.join("list.md");
+        std::fs::write(
+            &list_path,
+            "Sandbox full test.\n\n1. One\n[ ] 1.1 First\n    Do first.\n\n2. Two\n[ ] 2.1 Second\n    Do second.\n",
+        )
+        .expect("write list");
+
+        let started = world.agent(&[
+            "run",
+            "claude-1",
+            "claude-2",
+            "--coordinator",
+            "claude-1",
+            "-f",
+            list_path.to_str().expect("utf8"),
+        ]);
+        assert!(
+            started.status.success(),
+            "agent run --team failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+
+        let tasks_dir = world.home.join("tasks");
+        eventually("two team tasks", || {
+            std::fs::read_dir(&tasks_dir).ok().map_or(0, |it| {
+                it.filter_map(Result::ok)
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("task-"))
+                    .count()
+            }) >= 2
+        });
+        let mut tasks: Vec<String> = std::fs::read_dir(&tasks_dir)
+            .expect("read tasks")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("task-"))
+            .collect();
+        tasks.sort();
+        let task = tasks[0].clone();
+        let mate_task = tasks[1].clone();
+        let mate_q = tasks_dir.join(&mate_task).join("questions-1.md");
+        std::fs::write(&mate_q, "# Teammate questions\n").expect("write mate questions");
+        // Write the teammate questions path into run_tmp so the fake CLI reads it if it didn't have env.
+        std::fs::write(world.run_tmp.join("teammate_q.path"), format!("{}\n", mate_q.display())).expect("write path");
+
+        if !(fs_write && fs_read) {
+            eventually("task fails without Landlock full", || {
+                let st = world.status_tasks();
+                st.contains(&task) && st.contains("failed")
+            });
+            return;
+        }
+
+        world.wait_task_finished(&task);
+
+        let report = world.parse_report(&task);
+        assert_common_sandbox_report(&report, has_signals);
+        for key in [
+            "read_teammate_q",
+            "read_secrets_refused",
+            "read_other_team_wt_refused",
+            "read_fake_ssh_refused",
+        ] {
+            assert_eq!(report.get(key).map(String::as_str), Some("ok"), "{key} in {report:?}");
+        }
+
+        assert_status_and_debug_show_sandbox(&world, &task, "full");
+    }
+
+    #[test]
+    fn mode_off_and_unconfigured_agents_toml_omit_sandbox_files_and_status_line() {
+        let mut world = SandboxWorld::new(None);
+        let _pid = world.start(None);
+
+        let started = world.agent(&["run", "claude-1", "Run without sandbox"]);
+        assert!(
+            started.status.success(),
+            "agent run failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let task = world.first_task_id();
+        world.wait_task_finished(&task);
+
+        assert!(!world.home.join("tasks").join(&task).join("sandbox-rules.json").exists());
+        assert!(!world.home.join("tasks").join(&task).join("sandbox-status").exists());
+
+        let task_status = world.agent(&["status", &task]);
+        assert!(task_status.status.success());
+        let task_status_text = String::from_utf8(task_status.stdout).expect("utf8");
+        assert!(
+            !task_status_text.contains("sandbox:"),
+            "mode off must omit sandbox line:\n{task_status_text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unsupported_kernel_probe_fails_task_with_clear_message() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonicalize");
+        let home_root = root.join("agents-home");
+        let worktree = root.join("wt");
+        let fake_home = root.join("fake-home");
+        let marker = root.join("cli-should-not-run");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("fake_home");
+        git(&worktree, &["init", "-q"]);
+
+        let cli = root.join("marker-cli.sh");
+        std::fs::write(&cli, format!("#!/usr/bin/env bash\ntouch '{}'\n", marker.display())).expect("cli");
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let home = Home::new(&AbsolutePath::from_str(home_root.to_str().expect("utf8")).expect("abs"));
+        let store = Arc::new(StateStore::open(home).await.expect("store"));
+        let config = Config::from_toml_str(&format!(
+            "[sandbox]\nmode = \"full\"\n[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n",
+            cli.display()
+        ))
+        .expect("config");
+        let secrets =
+            Secrets::parse(&format!("[agent_env]\nHOME = \"{}\"\n", fake_home.display()), 0o600).expect("secrets");
+        let texts = HarnessPrompts::load(&prompts_src(), &Language::default())
+            .await
+            .expect("prompts");
+
+        let engine = RunEngine::new(EngineParts {
+            store,
+            texts: Arc::new(texts),
+            config: Arc::new(config),
+            secrets: Arc::new(secrets),
+            supervisor: Supervisor::new(NonZeroUsize::new(2).expect("nonzero")),
+            clock: SharedClock::new(SystemClock),
+            local_offset: time::UtcOffset::UTC,
+            timings: RunTimings {
+                poll: Duration::from_millis(20),
+                hang: Duration::from_secs(5),
+                stop_grace: Duration::from_secs(5),
+            },
+            agent_binary_dir: AbsolutePath::from_str(
+                Path::new(env!("CARGO_BIN_EXE_agent"))
+                    .parent()
+                    .expect("bin dir")
+                    .to_str()
+                    .expect("utf8"),
+            )
+            .expect("abs"),
+        })
+        .with_kernel_support(KernelSupport::NoLandlock);
+
+        let job = RunJob {
+            task: TaskId::from_str("task-20261209-100000-u1u2").expect("task"),
+            run: RunId::from_str("run-20261209-100000-r1r2").expect("run"),
+            cli: CliKind::Claude,
+            model: None,
+            extra_args: CliArgs::default(),
+            mode: RunMode::New {
+                session_id: SessionId::from_str("sess-u1").expect("sess"),
+            },
+            prompt: "Should not start".to_owned(),
+            working_dir: AbsolutePath::from_str(worktree.to_str().expect("utf8")).expect("abs"),
+            identity: CommitIdentity::new("claude-1".to_owned(), "claude-1@example.com".to_owned(), None),
+            mcp_servers: BTreeMap::new(),
+            context: None,
+            output: None,
+        };
+
+        let err = engine
+            .run(job, &CancellationToken::new())
+            .await
+            .expect_err("unsupported kernel must fail before starting CLI");
+
+        assert!(
+            matches!(
+                &err,
+                RunError::SandboxUnavailable {
+                    agent,
+                    source: SandboxUnavailableError::NoLandlock,
+                    ..
+                } if agent == "claude-1"
+            ),
+            "{err:?}"
+        );
+        let chain = error_chain(&err);
+        assert!(chain.contains("Landlock"), "{chain}");
+        assert!(chain.contains("sandbox = \"off\""), "{chain}");
+        assert!(!marker.exists(), "CLI must never run when sandbox is unavailable");
+    }
+}
