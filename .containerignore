@@ -1,0 +1,7 @@
+# Build and VCS artifacts excluded from the Podman image build context.
+target/
+build/
+.git/
+.agent/
+task-*.md
+node_modules/
