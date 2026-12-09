@@ -1,7 +1,10 @@
 //! Startup executable selection independent of the run's environment.
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+/// Maximum number of symbolic links permitted during executable selection.
+const MAX_SYMLINKS: u8 = 40;
 
 /// Absolute executables selected before exposing a run to its sandbox.
 #[cfg_attr(not(test), expect(dead_code, reason = "wired to the hosted bus in part 1.1d"))]
@@ -70,18 +73,15 @@ fn canonical(path: &Path) -> Result<PathBuf, ResolveError> {
     })
 }
 
-/// Checks both the selected name and its resolved target against writable roots.
+/// Checks the selected name, every traversal entry and the resolved target.
 fn executable(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, ResolveError> {
     if !path.is_absolute() {
         return Err(ResolveError::Invalid { path: path.to_owned() });
     }
+    refuse_writable(path, roots)?;
     let resolved = canonical(path)?;
-    if roots
-        .iter()
-        .any(|root| path.starts_with(root) || resolved.starts_with(root))
-    {
-        return Err(ResolveError::Writable { path: resolved });
-    }
+    refuse_writable(&resolved, roots)?;
+    inspect_traversal(path, roots)?;
     let metadata = resolved.metadata().map_err(|source| ResolveError::Inspect {
         path: resolved.clone(),
         source,
@@ -90,6 +90,63 @@ fn executable(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, ResolveError> {
         return Err(ResolveError::Invalid { path: resolved });
     }
     Ok(resolved)
+}
+
+/// Retains the actual writable entry in the diagnostic.
+fn refuse_writable(path: &Path, roots: &[PathBuf]) -> Result<(), ResolveError> {
+    if roots.iter().any(|root| path.starts_with(root)) {
+        return Err(ResolveError::Writable { path: path.to_owned() });
+    }
+    Ok(())
+}
+
+/// Resolves links before parent steps so no intermediate writable entry disappears.
+fn inspect_traversal(path: &Path, roots: &[PathBuf]) -> Result<(), ResolveError> {
+    let mut pending = path.to_owned();
+    let mut current = PathBuf::from("/");
+    let mut hops = 0;
+    loop {
+        let mut components = pending.components();
+        let Some(component) = components.next() else {
+            return Ok(());
+        };
+        let rest = components.as_path().to_owned();
+        match component {
+            Component::RootDir => current = PathBuf::from("/"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // Unix parent traversal at the root remains at the root.
+                if let Some(parent) = current.parent() {
+                    current = parent.to_owned();
+                }
+            }
+            Component::Normal(name) => {
+                current.push(name);
+                refuse_writable(&current, roots)?;
+                let metadata = current.symlink_metadata().map_err(|source| ResolveError::Inspect {
+                    path: current.clone(),
+                    source,
+                })?;
+                if metadata.file_type().is_symlink() {
+                    if hops == MAX_SYMLINKS {
+                        return Err(ResolveError::Invalid { path: current });
+                    }
+                    hops += 1;
+                    let target = current.read_link().map_err(|source| ResolveError::Inspect {
+                        path: current.clone(),
+                        source,
+                    })?;
+                    if !current.pop() {
+                        return Err(ResolveError::Invalid { path: current });
+                    }
+                    pending = target.join(rest);
+                    continue;
+                }
+            }
+            Component::Prefix(_) => return Err(ResolveError::Invalid { path: pending }),
+        }
+        pending = rest;
+    }
 }
 
 /// Only absent names permit searching the next fixed system directory.
