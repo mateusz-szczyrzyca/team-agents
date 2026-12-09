@@ -50,6 +50,13 @@ Volume=%h/.codex:%h/.codex:rw
 Volume=%h/.gemini:%h/.gemini:rw
 Volume=%h/.config/opencode:%h/.config/opencode:rw
 Volume=%h/.local/share/opencode:%h/.local/share/opencode:rw
+# The machine's test lock (`tools/test-lock.sh`). The container has its own `/tmp`, so the lock's
+# three paths come from the host at identical paths: a gate inside the container and one on the host
+# then share one lock and wait for each other. `TEST_LOCK_FILE` stays unset — the default path is the
+# mounted one — and older branches, which know only this path, keep working.
+Volume=/tmp/.make.command.lck:/tmp/.make.command.lck:rw
+Volume=/tmp/.make.command.lck.queue:/tmp/.make.command.lck.queue:rw
+Volume=/tmp/.make.command.lck.progress:/tmp/.make.command.lck.progress:rw
 # The daemon's git fetch/push token is a Mounted file, never an environment variable: every run
 # and gate inherits the daemon's environment, so a variable would reach every agent, also in the
 # `full` sandbox. The file is read by the credential helper of /etc/gitconfig in the image.
@@ -65,6 +72,10 @@ StopTimeout=60
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=70
+# The lock's three paths must exist on the host before Podman binds them: a directory for the
+# waiters' queue, plain files for the lock and the progress sample.
+ExecStartPre=mkdir -p /tmp/.make.command.lck.queue
+ExecStartPre=touch /tmp/.make.command.lck /tmp/.make.command.lck.progress
 # Container limits: off by default; uncomment and set them for your machine.
 #MemoryMax=8G
 #CPUQuota=200%
