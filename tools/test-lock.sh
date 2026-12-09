@@ -34,7 +34,7 @@ IDLE_SEC=${TEST_LOCK_IDLE_SEC:-60}                    # a holder past STALE_MIN 
 MAX_MIN=${TEST_LOCK_MAX_MIN:-30}                      # a holder older than this many minutes is taken for hung, busy or not
 WAIT=${TEST_LOCK_WAIT:-${GATE_WAIT:-}}                # non-empty: wait for the lock instead of refusing
 EXIT_BUSY=75                                          # EX_TEMPFAIL: try again later
-QUEUE=$LOCK_FILE.queue                                # the waiters' line: a file each, <start in ns>-<pid>
+QUEUE=$LOCK_FILE.queue                                # the waiters' line: a file each, <start in ns>-<pidns inode>-<pid>
 PROGRESS=$LOCK_FILE.progress                          # the last sample of the holder's CPU: pgid=, cpu=, at= (epoch seconds)
 MESSAGE="another tests are running now - please wait before you try again"
 
@@ -58,17 +58,22 @@ if [[ $label == gate && -z ${AGENT_GATE_RUN:-} ]] && command -v agent > /dev/nul
   fi
 fi
 
-# pid_namespace — the inode of this shell's PID namespace (`pid:[<inode>]`), the number that names it; "0" when
-# it cannot be read, so a holder that wrote it is still handled by a namespace comparison that never matches
+# pid_namespace — the inode of this shell's PID namespace (`pid:[<inode>]`), the number that names it; "unknown" when
+# it cannot be read, reported on stderr. "unknown" is never taken for a namespace: a holder or a caller that is
+# unknown is never signalled by another one (take_over)
 pid_namespace() {
   local ns
   ns=$(readlink /proc/self/ns/pid 2> /dev/null) || ns=""
   if [[ $ns == *'['*']' ]]; then
     ns=${ns##*[}
-    printf '%s' "${ns%]}"
-  else
-    printf '0'
+    ns=${ns%]}
+    if [[ $ns =~ ^[0-9]+$ ]]; then
+      printf '%s' "$ns"
+      return 0
+    fi
   fi
+  echo "test-lock: cannot read the PID namespace of this shell (/proc/self/ns/pid); it is taken as unknown" >&2
+  printf 'unknown'
 }
 
 # place_alive file — whether the waiter that took this place still runs. A place of the new format
@@ -77,7 +82,7 @@ pid_namespace() {
 # judged by its PID, as before.
 place_alive() {
   local place=$1 name=${1##*/} pid
-  if [[ $name =~ ^[0-9]+-[0-9]+-[0-9]+$ ]]; then
+  if [[ $name =~ ^[0-9]+-([0-9]+|unknown)-[0-9]+$ ]]; then
     if flock -n "$place" -c true 2> /dev/null; then
       return 1
     fi
@@ -165,15 +170,20 @@ idle_seconds() {
 # old format (no pidns) is signalled by the old rule. Hung: past TEST_LOCK_MAX_MIN, or past TEST_LOCK_STALE_MIN
 # with no CPU for TEST_LOCK_IDLE_SEC seconds.
 take_over() {
-  local pg start age why idle hns
+  local pg start age why idle hns own_ns
   start=$(holder_start)
   age=$(($(date +%s) - start))
   pg=$(holder_field pgid)
   hns=$(holder_field pidns)
-  if [[ -n $hns && $hns != "$(pid_namespace)" ]]; then
-    # its process group and CPU are invisible here, so only the hard ceiling applies
-    ((age >= MAX_MIN * 60)) || return 1
-    return 2
+  if [[ -n $hns ]]; then
+    # a holder that names a namespace is signalled only when both sides name the same one; an unknown namespace
+    # on either side (not readable, or written as "unknown") is never taken for ours. The holder's process group
+    # and CPU are invisible from another namespace, so only the hard ceiling applies there
+    own_ns=$(pid_namespace)
+    if [[ $hns == unknown || $own_ns == unknown || $hns != "$own_ns" ]]; then
+      ((age >= MAX_MIN * 60)) || return 1
+      return 2
+    fi
   fi
   if ((age >= MAX_MIN * 60)); then
     why="past ${MAX_MIN} min"
