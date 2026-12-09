@@ -16,8 +16,8 @@ use agent_runtime::{
 };
 use std::{error::Error, sync::Arc};
 
-#[tokio::test]
-async fn stats_reads_profiles_and_applies_role_and_cli_filters() -> Result<(), Box<dyn Error>> {
+/// Creates a closed round whose run usage arrives after its start day.
+fn fixture() -> Result<(tempfile::TempDir, Home), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("state.json"), include_str!("fixtures/state-teams.json"))?;
     let root: AbsolutePath = dir.path().to_str().ok_or("non UTF-8 temp path")?.parse()?;
@@ -97,6 +97,12 @@ async fn stats_reads_profiles_and_applies_role_and_cli_filters() -> Result<(), B
             event: serde_json::from_value(event)?,
         }))])?;
     }
+    Ok((dir, home))
+}
+
+#[tokio::test]
+async fn stats_reads_profiles_and_applies_role_and_cli_filters() -> Result<(), Box<dyn Error>> {
+    let (_dir, home) = fixture()?;
     let router = agent_web::server::router_for(home, Zone::Utc);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
