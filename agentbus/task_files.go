@@ -109,6 +109,20 @@ func openTaskFile(taskDir, name string, flags int) (file *os.File, serr *Storage
 	return file, nil
 }
 
+// readTaskDirectory enumerates an opened directory without following substituted ancestors.
+func readTaskDirectory(path string) (entries []os.DirEntry, serr *StorageError) {
+	dir, serr := openTaskDirectory(path, false)
+	if serr != nil {
+		return nil, serr
+	}
+	defer closeTaskFile(dir, &serr)
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, storageErr(err, "cannot list task directory %s", path)
+	}
+	return entries, nil
+}
+
 // readTaskFile reads a contained task file and includes failures of its close operation.
 func readTaskFile(taskDir, name string) (data []byte, serr *StorageError) {
 	file, serr := openTaskFile(taskDir, name, os.O_RDONLY)

@@ -1751,9 +1751,9 @@ func freePoolWorkersState(st *State, poolWorkers []string, tasksDir ...string) i
 	}
 	if len(tasksDir) > 0 && tasksDir[0] != "" {
 		// Task enumeration must report I/O errors: Glob silently skips unreadable directories.
-		entries, err := os.ReadDir(tasksDir[0])
-		if err != nil && !os.IsNotExist(err) {
-			logWarn(LogSideEffectFailed, "effect", "list_workspace_tasks", "error", err.Error())
+		entries, err := readTaskDirectory(tasksDir[0])
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			warnSideEffect("list_workspace_tasks", fromStorage(DelegateStorage, err))
 			return 0
 		}
 		// matches holds only request records in immediate task directories.
@@ -1765,9 +1765,9 @@ func freePoolWorkersState(st *State, poolWorkers []string, tasksDir ...string) i
 			// taskPath is the internal task directory being examined.
 			taskPath := filepath.Join(tasksDir[0], entry.Name())
 			// records enumerates its entries without suppressing filesystem errors.
-			records, err := os.ReadDir(taskPath)
+			records, err := readTaskDirectory(taskPath)
 			if err != nil {
-				logWarn(LogSideEffectFailed, "effect", "list_workspace_records", "path", taskPath, "error", err.Error())
+				warnSideEffect("list_workspace_records", fromStorage(DelegateStorage, err), "path", taskPath)
 				return 0
 			}
 			for _, record := range records {
@@ -1780,9 +1780,9 @@ func freePoolWorkersState(st *State, poolWorkers []string, tasksDir ...string) i
 			if strings.HasSuffix(m, ".damaged") {
 				continue
 			}
-			data, err := os.ReadFile(filepath.Clean(m)) //nolint:gosec // G304: reading internal workspace records in tasks directory
+			data, err := readTaskFile(filepath.Dir(m), filepath.Base(m))
 			if err != nil {
-				logWarn(LogSideEffectFailed, "effect", "read_workspace_record", "path", m, "error", err.Error())
+				warnSideEffect("read_workspace_record", fromStorage(DelegateStorage, err), "path", m)
 				for _, w := range poolWorkers {
 					unsettled[w] = true
 				}

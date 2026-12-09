@@ -382,9 +382,9 @@ func cmdNormalize(args []string) {
 		n.longRunSteps, n.longRunFlag = at, filepath.Join(filepath.Dir(*fullPath), "long-run")
 	}
 	if *fullPath != "" {
-		f, err := os.OpenFile(*fullPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		f, err := openTaskFile(filepath.Dir(*fullPath), filepath.Base(*fullPath), os.O_CREATE|os.O_APPEND|os.O_WRONLY)
 		if err != nil {
-			warnSideEffect("open full activity copy", storageErr(err, "cannot open %s", *fullPath))
+			warnSideEffect("open full activity copy", fromStorage(CmdNormalizeWriteTaskRecord, err))
 		} else {
 			defer func() {
 				if err := f.Close(); err != nil {
