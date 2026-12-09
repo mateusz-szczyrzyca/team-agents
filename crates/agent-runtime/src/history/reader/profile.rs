@@ -23,6 +23,7 @@ use crate::history::usage::has_table;
 const WINDOW: &str = concat!(time_key_sql!("r.at"), " >= ?1 AND ", time_key_sql!("r.at"), " < ?2");
 
 /// A linked run, including the task needed to attribute handovers and task events.
+#[derive(Debug)]
 struct OwnerRun {
     /// Model that ran it.
     agent: AgentName,
@@ -41,6 +42,7 @@ struct OwnerRun {
 }
 
 /// A round and its chronological runs and decoded events.
+#[derive(Debug)]
 struct Round {
     /// Opening time used for range membership.
     opened: Timestamp,
@@ -53,7 +55,7 @@ struct Round {
 }
 
 /// The shape of a handover log's fields; an absent reason is a replacement.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Handover {
     /// Holder before the handover.
     from: AgentName,
@@ -62,7 +64,7 @@ struct Handover {
 }
 
 /// Only the closure's end is open text, so an unknown end remains a read error.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Closure {
     /// Required event discriminant of the daemon payload.
     event: String,
