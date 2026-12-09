@@ -351,6 +351,11 @@ pub enum LogEvent {
     /// A run reported `STATUS: EXCLUDED` although the bus does not show its member as excluded, so it ended with no
     /// status. The fields are `task`, `run`, `role` and `bus_state`.
     ExcludedNotOnBus,
+    /// A sandboxed run started with Landlock protections active. Fields: `task`, `run`, `mode`, `protections`.
+    SandboxApplied,
+    /// A sandboxed run could not start because the kernel or system lacks the required Landlock level. Fields: `task`,
+    /// `mode`, `reason`.
+    SandboxUnavailable,
 }
 
 impl Keyword for LogEvent {
@@ -482,7 +487,11 @@ impl LogEvent {
             | Self::InvestigationFailed
             | Self::TaskWaitForFreeAgent
             | Self::ShiftNoFreeAgent => LogLevel::Info,
-            Self::DecisionTaken | Self::OutsideCallCompleted | Self::PeerGone => LogLevel::Debug,
+            Self::DecisionTaken
+            | Self::OutsideCallCompleted
+            | Self::PeerGone
+            | Self::SandboxApplied
+            | Self::SandboxUnavailable => LogLevel::Debug,
         }
     }
 }
