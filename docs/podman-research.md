@@ -290,10 +290,11 @@ Checked via `<cli> auth/login --help`, `docs/accounts.md`, `crates/agent-runtime
 Mount login directories `:rw` at `%h/...` and offer a one-shot `--network=host` login command for initial
 OAuth. Bake `credential.https://github.com.helper=!/usr/bin/gh auth git-credential` into `/etc/gitconfig`, and
 deliver `GH_TOKEN` to the daemon via Quadlet `Secret=team-agents-gh-token,type=env,target=GH_TOKEN` (or a
-`0600` `EnvironmentFile=`) so daemon `git fetch`/`push` works without `~/.config/gh`; keep `github_token` (and
-`GH_TOKEN` in `[agent_env]`, overriding with a narrower/empty token if model runs should not inherit the push
-token, and ensuring redaction) in `secrets.toml`. For SSH remotes, forward `$SSH_AUTH_SOCK` (and `:ro` mount
-`[git] signing_key` if signing commits); mounting `%h/.config/gh:ro` remains an alternative for host `gh` login.
+`0600` `EnvironmentFile=`) so daemon `git fetch`/`push` works without `~/.config/gh`; keep `github_token` and
+`GH_TOKEN` in `secrets.toml` `[agent_env]` (registers with `history/redact.rs`; use a valid narrower token if
+runs should not inherit the push token — `Secret::try_from` rejects empty values, so stripping `GH_TOKEN`
+needs child-env removal via `process.rs` `NOT_INHERITED`). For SSH remotes, forward `$SSH_AUTH_SOCK` (and
+`:ro` mount `[git] signing_key` for signing); mounting `%h/.config/gh:ro` remains an alternative for host `gh`.
 
 ## 5. Per-run limits (Layer D) and Landlock (Layer A)
 
