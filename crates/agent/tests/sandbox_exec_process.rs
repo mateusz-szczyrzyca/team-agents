@@ -226,17 +226,29 @@ fn full_mode_allows_readable_and_refuses_outside_read() {
     )
     .expect("write rules");
 
-    let script = r#"
-import errno, sys
+    let write_file = writable.join("note.txt");
+    let exec_file = writable.join("run.sh");
+
+    let script = r##"
+import errno, os, subprocess, sys
 with open(sys.argv[1], "r") as f:
     assert f.read() == "allowed"
+with open(sys.argv[3], "w") as f:
+    f.write("written")
+with open(sys.argv[3], "r") as f:
+    assert f.read() == "written"
+with open(sys.argv[4], "w") as f:
+    f.write("#!/bin/sh\necho executed-from-writable\n")
+os.chmod(sys.argv[4], 0o755)
+out = subprocess.check_output([sys.argv[4]], text=True)
+assert out.strip() == "executed-from-writable"
 try:
     with open(sys.argv[2], "r") as f:
         f.read()
     sys.exit(10)
 except OSError as e:
     sys.exit(0 if e.errno == errno.EACCES else 11)
-"#;
+"##;
 
     let output = run_sandbox_exec(
         &rules,
@@ -246,6 +258,8 @@ except OSError as e:
             script,
             &path_str(&ok_file).expect("utf8"),
             &path_str(&secret_file).expect("utf8"),
+            &path_str(&write_file).expect("utf8"),
+            &path_str(&exec_file).expect("utf8"),
         ],
         None,
     )
@@ -256,6 +270,7 @@ except OSError as e:
     if fs_write && fs_read {
         assert!(output.status.success(), "expected success, stderr: {stderr}");
         assert!(stderr.lines().any(|l| l == "sandbox: full (files)"), "stderr: {stderr}");
+        assert_eq!(fs::read_to_string(&write_file).expect("read written"), "written");
     } else {
         assert_eq!(output.status.code(), Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)));
         assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
