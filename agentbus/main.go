@@ -982,9 +982,13 @@ func (s *Server) longRunNote() string {
 	if s.taskDir == "" {
 		return ""
 	}
-	b, err := os.ReadFile(filepath.Join(s.taskDir, "long-run")) // #nosec G304 -- the task's own directory, given by the runner
+	b, err := readTaskFile(s.taskDir, "long-run")
 	if err != nil {
-		return "" // no mark (or none readable): the run goes on
+		if !errors.Is(err, os.ErrNotExist) {
+			// A missing advisory mark is normal; an unsafe or unreadable one is reported without exposing it.
+			warnSideEffect("read long-run mark", fromStorage(LongRunNoteStorage, err))
+		}
+		return ""
 	}
 	return fmt.Sprintf("\n\n[This run is long — %s steps. Finish the step you are on, note where you are (board_progress, "+
 		"set_status), and end this run: as a team member, with STATUS: SLEEPING. Your next run starts a fresh session "+

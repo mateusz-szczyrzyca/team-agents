@@ -64,8 +64,8 @@ func (n *normalizer) countStep() {
 	if n.longRunSteps <= 0 || n.steps != n.longRunSteps || n.longRunFlag == "" {
 		return
 	}
-	if err := os.WriteFile(n.longRunFlag, []byte(fmt.Sprintf("%d\n", n.steps)), 0o600); err != nil {
-		warnSideEffect("mark the run long", storageErr(err, "cannot write %s", n.longRunFlag))
+	if err := writeTaskFile(n.longRunFlag, fmt.Sprintf("%d\n", n.steps), os.O_TRUNC); err != nil {
+		warnSideEffect("mark the run long", fromStorage(CmdNormalizeWriteTaskRecord, err))
 		return
 	}
 	n.emit(ActInfo, fmt.Sprintf("long run: %d steps — the agent is asked to end it", n.steps))
