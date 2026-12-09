@@ -231,3 +231,126 @@ async fn restricted_reads_report_clean_dirty_and_nonexistent_merge_objects_witho
     fs::write(fixture.worktree.join(".git"), b"gitdir: /redirected\n").unwrap();
     assert!(matches!(reader.inspect().await, Err(ReadError::Boundary(_))));
 }
+
+#[tokio::test]
+async fn restricted_head_preserves_process_encoding_commit_and_output_failures() {
+    use super::ReadOperation;
+    use crate::process::{CaptureError, ExitReport};
+
+    let fixture = Fixture::new();
+    let missing = fixture.temp.path().join("missing-git");
+    assert!(matches!(
+        fixture.reader(&missing).head().await,
+        Err(ReadError::Capture { operation: ReadOperation::Head, source: CaptureError::Spawn { source } })
+            if source.kind() == std::io::ErrorKind::NotFound
+    ));
+    for (index, body) in [
+        "exit 7",
+        "printf '\\377'",
+        "printf 'not-a-commit\\n'",
+        "head -c 1048577 /dev/zero",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let program = fixture.temp.path().join(format!("failure-{index}"));
+        fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let result = fixture.reader(&program).head().await;
+        match index {
+            0 => assert!(matches!(
+                result,
+                Err(ReadError::Exit {
+                    operation: ReadOperation::Head,
+                    status: ExitReport::Exited { code: 7 }
+                })
+            )),
+            1 => assert!(matches!(result, Err(ReadError::Encoding(_)))),
+            2 => assert!(matches!(result, Err(ReadError::Commit(_)))),
+            3 => assert!(matches!(
+                result,
+                Err(ReadError::Truncated {
+                    operation: ReadOperation::Head
+                })
+            )),
+            _ => panic!("unknown case"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn inspection_refuses_failed_status_and_inconclusive_merge_responses() {
+    use super::ReadOperation;
+    use crate::process::ExitReport;
+
+    for (operation, branch) in [
+        (ReadOperation::Status, "status) exit 7;;"),
+        (
+            ReadOperation::Merge,
+            "status) exit 0;; MERGE_HEAD) printf warning >&2; exit 1;;",
+        ),
+        (
+            ReadOperation::Merge,
+            "status) exit 0;; MERGE_HEAD) printf unexpected; exit 1;;",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let program = fixture.temp.path().join("failed-inspection");
+        fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nfor arg do\n case \"$arg\" in\n{branch}\n esac\ndone\nprintf '{}\\n'\n",
+                fixture.head
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let result = fixture.reader(&program).inspect().await;
+
+        match operation {
+            ReadOperation::Status => assert!(matches!(
+                result,
+                Err(ReadError::Exit {
+                    operation: ReadOperation::Status,
+                    status: ExitReport::Exited { code: 7 }
+                })
+            )),
+            ReadOperation::Merge => assert!(matches!(
+                result,
+                Err(ReadError::Exit {
+                    operation: ReadOperation::Merge,
+                    status: ExitReport::Exited { code: 1 }
+                })
+            )),
+            ReadOperation::Head => panic!("not an inspection case"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn restricted_reads_ignore_home_and_explicit_attribute_files() {
+    for explicit in [false, true] {
+        let fixture = Fixture::new();
+        let helper = fixture.canary();
+        fixture.config("local", "filter.local.clean", helper.to_str().unwrap());
+        let attributes = fixture.temp.path().join(".config/git/attributes");
+        fs::create_dir_all(attributes.parent().unwrap()).unwrap();
+        fs::write(&attributes, b"payload filter=local\n").unwrap();
+        if explicit {
+            fixture.config("local", "core.attributesFile", attributes.to_str().unwrap());
+        }
+        fs::write(fixture.worktree.join("payload"), b"changed\n").unwrap();
+
+        let result = fixture.reader(Path::new("/usr/bin/git")).inspect().await;
+
+        assert!(!fixture.temp.path().join("executed").exists());
+        assert_eq!(
+            result.unwrap(),
+            Worktree::Out {
+                head: fixture.head,
+                tree: GateTree::NotClean
+            }
+        );
+    }
+}
