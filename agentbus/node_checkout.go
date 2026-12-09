@@ -29,9 +29,14 @@ var callNodeGit = runNodeGit
 
 // runNodeGit bounds Git execution and prevents an unattended credential prompt.
 func runNodeGit(root string, args ...string) ([]byte, *ProcessError) {
+	return runGitProgram("git", root, args...)
+}
+
+// runGitProgram executes the selected Git binary without resolving it through PATH again.
+func runGitProgram(program, root string, args ...string) ([]byte, *ProcessError) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed executable; arguments are validated by nodeCheckout
+	cmd := exec.CommandContext(ctx, program, args...) // #nosec G204 -- fixed git or an explicitly configured absolute executable; no shell is involved.
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	cmd.WaitDelay = time.Second

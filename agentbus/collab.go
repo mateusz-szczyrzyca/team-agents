@@ -145,18 +145,30 @@ var agentCmdFn = spawnAgentCmd
 // spawnAgentCmd runs `agent <args>` in the background, detached (like waking). A failure is a side effect:
 // the calling operation has already succeeded, so it is logged, not returned.
 func spawnAgentCmd(agentCmd, home string, args ...string) {
+	spawnAgentCmdWith("", agentCmd, home, args...)
+}
+
+// spawnAgentCmdWith uses an optional explicit launcher and retains the missing-command diagnostic.
+func spawnAgentCmdWith(setsid, agentCmd, home string, args ...string) {
 	if agentCmd == "" {
 		warnSideEffect("spawn agent", processErr("agent", nil, "no --agent-cmd configured"), "args", args)
 		return
 	}
-	spawnDetached(home, agentCmd, args...)
+	spawnDetachedWith(home, setsid, agentCmd, args...)
 }
 
 // spawnDetached starts `program args...` detached from this process (setsid -f when available), with
 // AGENTS_HOME set. Start and exit failures are logged as *ProcessError side effects.
 func spawnDetached(home, program string, args ...string) {
+	spawnDetachedWith(home, "", program, args...)
+}
+
+// spawnDetachedWith uses a supplied launcher directly, without fallback to a PATH lookup.
+func spawnDetachedWith(home, setsid, program string, args ...string) {
 	cmd := exec.Command(program, args...) //nolint:gosec // G204: the operator configures the local agent command; no shell is involved.
-	if _, err := exec.LookPath("setsid"); err == nil {
+	if setsid != "" {
+		cmd = exec.Command(setsid, append([]string{"-f", program}, args...)...) // #nosec G204 -- explicitly configured absolute launcher wraps the operator-selected command without a shell.
+	} else if _, err := exec.LookPath("setsid"); err == nil {
 		cmd = exec.Command("setsid", append([]string{"-f", program}, args...)...) //nolint:gosec // G204: fixed setsid wraps the same operator-configured command.
 	}
 	cmd.Env = append(os.Environ(), "AGENTS_HOME="+home)
@@ -421,7 +433,7 @@ func (b *Bus) wakeOne(t *Team, tier Tier, except string) {
 	if pick != nil {
 		pick.State = MemberWaking
 		pick.BoardSeen = t.BoardRev
-		wakeFn(t, pick.Task)
+		b.wakeMember(t, pick.Task)
 	}
 }
 
@@ -430,7 +442,7 @@ func (b *Bus) wakeDesignated(t *Team, name string) {
 	if m := t.Members[name]; m != nil && m.State == MemberSleeping {
 		m.State = MemberWaking
 		m.BoardSeen = t.BoardRev
-		wakeFn(t, m.Task)
+		b.wakeMember(t, m.Task)
 	}
 }
 
@@ -1032,7 +1044,13 @@ func (s *Server) delegateWith(request, context string, follows int64, named Dele
 	}
 	sha := "" // ordinary local requests preserve the existing no-Git path
 	if len(caps) > 0 {
-		out, perr := callNodeGit(s.info.Worktree, "rev-parse", "--verify", "HEAD^{commit}")
+		git := callNodeGit
+		if s.bus.programs.git != "" {
+			git = func(root string, args ...string) ([]byte, *ProcessError) {
+				return runGitProgram(s.bus.programs.git, root, args...)
+			}
+		}
+		out, perr := git(s.info.Worktree, "rev-parse", "--verify", "HEAD^{commit}")
 		if perr != nil {
 			return "", &DelegateError{Cause: DelegateSnapshotFailed, Message: perr.Error(), Err: perr}
 		}
@@ -1091,7 +1109,11 @@ func (s *Server) delegateWith(request, context string, follows int64, named Dele
 	if err != nil {
 		return "", err
 	}
-	agentCmdFn(s.agentCmd, s.home, "_dispatch-helpers")
+	if s.bus.programs.setsid == "" {
+		agentCmdFn(s.agentCmd, s.home, "_dispatch-helpers")
+	} else {
+		spawnAgentCmdWith(s.bus.programs.setsid, s.agentCmd, s.home, "_dispatch-helpers")
+	}
 	if len(caps) > 0 {
 		return fmt.Sprintf("Request H%d accepted with capabilities %s at commit %s. The local dispatcher or node daemon will route it; the result returns as a helper message.", id, strings.Join(caps, ","), sha), nil
 	}
@@ -1751,23 +1773,24 @@ func freePoolWorkersState(st *State, poolWorkers []string, tasksDir ...string) i
 	}
 	if len(tasksDir) > 0 && tasksDir[0] != "" {
 		// Task enumeration must report I/O errors: Glob silently skips unreadable directories.
-		entries, err := os.ReadDir(tasksDir[0])
-		if err != nil && !os.IsNotExist(err) {
-			logWarn(LogSideEffectFailed, "effect", "list_workspace_tasks", "error", err.Error())
+		entries, err := readTaskDirectory(tasksDir[0])
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			warnSideEffect("list_workspace_tasks", fromStorage(DelegateStorage, err))
 			return 0
 		}
 		// matches holds only request records in immediate task directories.
 		var matches []string
 		for _, entry := range entries {
-			if !entry.IsDir() {
+			// Symlink entries must reach the contained open so unsafe task paths fail closed.
+			if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
 				continue
 			}
 			// taskPath is the internal task directory being examined.
 			taskPath := filepath.Join(tasksDir[0], entry.Name())
 			// records enumerates its entries without suppressing filesystem errors.
-			records, err := os.ReadDir(taskPath)
+			records, err := readTaskDirectory(taskPath)
 			if err != nil {
-				logWarn(LogSideEffectFailed, "effect", "list_workspace_records", "path", taskPath, "error", err.Error())
+				warnSideEffect("list_workspace_records", fromStorage(DelegateStorage, err), "path", taskPath)
 				return 0
 			}
 			for _, record := range records {
@@ -1780,9 +1803,9 @@ func freePoolWorkersState(st *State, poolWorkers []string, tasksDir ...string) i
 			if strings.HasSuffix(m, ".damaged") {
 				continue
 			}
-			data, err := os.ReadFile(filepath.Clean(m)) //nolint:gosec // G304: reading internal workspace records in tasks directory
+			data, err := readTaskFile(filepath.Dir(m), filepath.Base(m))
 			if err != nil {
-				logWarn(LogSideEffectFailed, "effect", "read_workspace_record", "path", m, "error", err.Error())
+				warnSideEffect("read_workspace_record", fromStorage(DelegateStorage, err), "path", m)
 				for _, w := range poolWorkers {
 					unsettled[w] = true
 				}

@@ -151,7 +151,8 @@ type State struct {
 // Bus is a handle to the shared state directory (state.json, messages.jsonl, bus.lock,
 // notebooks/, checkpoints/).
 type Bus struct {
-	dir string // absolute path of the state directory (default ~/agents/bus)
+	dir      string        // absolute path of the state directory (default ~/agents/bus)
+	programs servePrograms // optional trusted executables for this server process only
 }
 
 // path returns the absolute path of a file in the state directory.
@@ -982,9 +983,13 @@ func (s *Server) longRunNote() string {
 	if s.taskDir == "" {
 		return ""
 	}
-	b, err := os.ReadFile(filepath.Join(s.taskDir, "long-run")) // #nosec G304 -- the task's own directory, given by the runner
+	b, err := readTaskFile(s.taskDir, "long-run")
 	if err != nil {
-		return "" // no mark (or none readable): the run goes on
+		if !errors.Is(err, os.ErrNotExist) {
+			// A missing advisory mark is normal; an unsafe or unreadable one is reported without exposing it.
+			warnSideEffect("read long-run mark", fromStorage(LongRunNoteStorage, err))
+		}
+		return ""
 	}
 	return fmt.Sprintf("\n\n[This run is long — %s steps. Finish the step you are on, note where you are (board_progress, "+
 		"set_status), and end this run: as a team member, with STATUS: SLEEPING. Your next run starts a fresh session "+
@@ -1291,6 +1296,7 @@ func (s *Server) handle(line []byte) {
 // serve: runs the MCP server on stdio for one agent run until stdin closes or a signal arrives.
 // serveFlags are the flags of serve, as defineServeFlags defined them on a flag set.
 type serveFlags struct {
+	programs                                                       serveProgramFlags   // optional absolute executable paths supplied by the daemon
 	dir, agent, task, taskDir, repo, branch, worktree, peers, role *string             // where the bus is, and who the run is
 	tasksDir, team, tier, agentCmd, plan, home                     *string             // its team, its tier and its harness
 	relay, member, source, workers                                 *string             // a remote member's relay to its lead, or configured workers
@@ -1304,6 +1310,7 @@ func defineServeFlags(fs *flag.FlagSet) serveFlags {
 	access := investigationsLegacy // old daemons retain investigation tools
 	fs.Var(&access, "investigations", "investigation tools: off | on (default on)")
 	return serveFlags{
+		programs:       defineServeProgramFlags(fs),
 		investigations: &access,
 		dir:            fs.String("dir", defaultDir(), "state directory"),
 		agent:          fs.String("agent", "", "this agent's name (required)"),
@@ -1336,12 +1343,15 @@ func (f serveFlags) server(r Role, tr Tier, out *json.Encoder) *Server {
 	s := &Server{
 		investigations: *f.investigations,
 		taskDir:        *f.taskDir,
-		bus:            &Bus{dir: *f.dir}, me: *f.agent, out: out,
+		bus:            &Bus{dir: *f.dir, programs: servePrograms{agent: *f.programs.agent, git: *f.programs.git, setsid: *f.programs.setsid, home: *f.home}}, me: *f.agent, out: out,
 		info:  Presence{Agent: *f.agent, Task: *f.task, Repo: *f.repo, Branch: *f.branch, Worktree: *f.worktree},
 		peers: strings.Split(*f.peers, ","),
 		role:  r, queueMax: *f.queueMax, tasksDir: *f.tasksDir, team: *f.team,
 		tier: tr, agentCmd: *f.agentCmd, home: *f.home, plan: *f.plan,
 		skipWorkspaceScan: *f.skipWorkspaceScan,
+	}
+	if s.bus.programs.agent != "" {
+		s.agentCmd = s.bus.programs.agent
 	}
 	if s.tasksDir == "" {
 		s.tasksDir = filepath.Join(filepath.Dir(*f.dir), "tasks")
@@ -1360,6 +1370,7 @@ func cmdServe(args []string) {
 	fs := newFlagSet("serve")
 	f := defineServeFlags(fs)
 	parseFlags(fs, args)
+	exitOn(f.programs.validate().asError())
 	if *f.relay != "" { // a remote member's MCP server: a relay to the lead, nothing local
 		setupLogging(*f.home, "serve-relay", "member", *f.member)
 		u, perr := url.Parse(*f.relay)
