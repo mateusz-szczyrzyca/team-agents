@@ -1,0 +1,12 @@
+# team-agents-local.volume — the writable `~/.local` parent of the daemon's runs.
+#
+# The unit mounts only subdirectories of `~/.local` from the host (the OpenCode data directory).
+# Podman creates the parent of such a nested bind mount owned by container root, so `~/.local`
+# would not be writable and a run could not create `~/.local/state/opencode`. This volume makes
+# `~/.local` the user's. It is referenced by the daemon unit as `team-agents-local.volume:%h/.local:U`.
+
+[Volume]
+VolumeName=team-agents-local
+
+[Install]
+WantedBy=team-agents.target

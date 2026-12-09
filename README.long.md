@@ -186,12 +186,16 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, plus `~/.serena`); `/dev/null`, `/dev/tty`, and terminal devices; and
   `[sandbox] extra_writable`.
 - **Readable places (`full` only, besides writable places).** System directories (`/usr`, `/bin`, `/sbin`, `/lib*`,
-  `/etc`, `/opt`, `/proc`, `/sys`, `/dev`, `/run`, `/var`, `/snap` where present); every directory of the run's `PATH`
+  `/etc`, `/opt`, `/proc`, `/sys`, `/dev`, `/var`, `/snap` where present) and the useful subdirectories of `/run`
+  (`/run/systemd`, `/run/resolvconf`, `/run/NetworkManager`, `/run/dbus`, `/run/lock`; `/run` as a whole and
+  `/run/secrets` are never granted, and `/run/user` is only left out of the default grants, not forbidden — an
+  explicit `[sandbox] extra_readable` adds it); every directory of the run's `PATH`
   and the resolved directories (and parents) of configured binaries (`[binaries]`); other task directories and
   worktrees of the same team (or, for a pool worker, its requester's task directory and worktree); `[git] signing_key`
   and its `.pub`; the exact files of `AGENTS_HOME` that in-run commands read (`agents.toml`, `agent.sock`, `prompts/`);
   and `[sandbox] extra_readable`.
-- **Never readable (`full`).** `secrets.toml`, `~/.ssh` (other than `[git] signing_key` and its `.pub`), `~/.gnupg`,
+- **Never readable (`full`).** `secrets.toml`, `/run/secrets` (the token the container installation mounts as a Podman
+  secret), `~/.ssh` (other than `[git] signing_key` and its `.pub`), `~/.gnupg`,
   `~/.config/gh`, the repository's own checkout outside its git directory, and other teams' task directories and
   worktrees.
 - **Signals, sockets, and privileges.** Where the kernel supports the Landlock scopes, a sandboxed run cannot signal
