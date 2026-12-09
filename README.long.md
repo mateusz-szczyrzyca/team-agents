@@ -1224,10 +1224,11 @@ secret-bearing structured identities cause counted omissions. Raw CLI output fil
 Git attribution may briefly hold a run at its boundaries: each snapshot has a `2`-second budget plus bounded process cleanup;
 timeouts are counted and the work continues.
 
-The pure `agent-core::model_profile` API groups supplied closed-round and ended-run facts by agent and role.
+The pure `agent_core::model_profile` API groups supplied closed-round and ended-run facts by agent and role.
 It calculates delivery scores, median times per delivered item, token averages and medians with reporting coverage,
-and problem counts. Provider limits and external handovers do not lower the score; a handover after the owner
-reported DONE is external. Missing usage remains unknown, including item cost when any owner run lacks a cost.
+and problem counts. Provider limits and external handovers do not lower the score; a `round_overdue` handover
+after the owner reported DONE is external. Other model failures remain its fault after an earlier DONE.
+Missing usage remains unknown, including item cost when any owner run lacks a cost.
 These calculations do not open or change history and add no configuration or database fields.
 
 Schema 66 adds `run_stop_causes` (`run`, `cause`): why the harness stopped a run. A run without a row

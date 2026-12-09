@@ -264,10 +264,10 @@ pub struct ProfileRow {
     pub provider: ProviderProblems,
 }
 
-/// Attributes a handover, exempting a task that had already reported DONE.
+/// Attributes a handover, exempting only `round_overdue` after the task reported DONE.
 #[must_use]
 pub fn blame(handover: &HandoverFact) -> HandoverBlame {
-    if handover.owner_done_before {
+    if handover.owner_done_before && handover.reason == HandoverReason::Known(Trouble::RoundOverdue) {
         return HandoverBlame::NotItsFault;
     }
     match &handover.reason {
@@ -537,6 +537,9 @@ fn percent(part: u64, total: u64) -> Option<u8> {
 }
 
 fn seconds(start: Timestamp, end: Timestamp) -> u64 {
+    if end <= start {
+        return 0;
+    }
     (end.as_utc() - start.as_utc()).unsigned_abs().as_secs()
 }
 
