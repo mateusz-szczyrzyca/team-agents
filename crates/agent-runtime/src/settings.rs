@@ -6,7 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use agent_core::config::{
-    AccountSecretsError, Config, ConfigError, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES, Secrets, SecretsError,
+    AccountSecretsError, Config, ConfigError, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES, SandboxPathError, Secrets,
+    SecretsError,
 };
 
 use crate::store::Home;
@@ -77,6 +78,20 @@ pub enum SettingsError {
         path: PathBuf,
         /// What does not fit; it names the account and the variable, never a value.
         source: AccountSecretsError,
+    },
+    /// A `[sandbox]` extra path in `agents.toml` cannot be resolved or does not exist.
+    #[error("{path:?} has an invalid [sandbox] path")]
+    SandboxPath {
+        /// The configuration file.
+        path: PathBuf,
+        /// Which `[sandbox]` key and path failed.
+        source: SandboxPathError,
+    },
+    /// `[sandbox]` lists extra paths, but `HOME` is unset or not an absolute path.
+    #[error("{path:?} has [sandbox] extra paths, but HOME is not set to an absolute path")]
+    SandboxHome {
+        /// The configuration file.
+        path: PathBuf,
     },
 }
 
