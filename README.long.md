@@ -408,6 +408,9 @@ repository.
      --entrypoint opencode localhost/team-agents:latest auth login
    ```
 
+   *(Note: these interactive CLI login commands were not run against real accounts during automated verification;
+   the container volume mounts and writable ownership were verified on temporary volumes.)*
+
 7. **Start and verify:**
 
    ```sh
@@ -436,7 +439,10 @@ together, keeping the binaries and baked `prompts/` in lockstep.
 
 #### Moving a running host installation to Podman
 
-To migrate an existing host installation without losing `state.json`, `history.db`, or open worktrees:
+To migrate an existing host installation without losing `state.json`, `history.db`, or open worktrees *(note: live
+host-service commands — `loginctl enable-linger`, `systemctl --user`, and migrating a running host installation — were
+not run against a live host during automated verification; the backup and rollback commands were verified on temporary
+data)*:
 
 1. Build `localhost/team-agents:latest` (`make container-build`), ensure `loginctl enable-linger "$USER"`, and create
    the `team-agents-gh-token` Podman secret (`podman secret create team-agents-gh-token ...`).
