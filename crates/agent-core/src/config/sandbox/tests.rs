@@ -27,8 +27,8 @@ normal = ["claude-1", "codex-1"]
 fn absent_sandbox_section_uses_defaults() {
     let config = Config::from_toml_str(base_agents()).expect("valid config without [sandbox]");
     assert_eq!(config.sandbox().mode(), SandboxMode::Off);
-    assert!(config.sandbox().extra_writable().is_empty());
-    assert!(config.sandbox().extra_readable().is_empty());
+    assert_eq!(config.sandbox().extra_writable(), []);
+    assert_eq!(config.sandbox().extra_readable(), []);
 
     let claude = AgentName::from_str("claude-1").expect("agent name");
     let inv = AgentName::from_str("inv-1").expect("investigator name");

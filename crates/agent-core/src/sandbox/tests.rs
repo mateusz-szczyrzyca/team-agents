@@ -226,7 +226,8 @@ fn full_mode_includes_system_path_binaries_git_common_signing_key_and_agents_hom
 
 #[test]
 fn cli_directories_follow_cli_kind_and_account_env_overrides() {
-    let cases: &[(CliKind, &[(&str, &str)], &[&str], &[&str])] = &[
+    type CliCase<'a> = (CliKind, &'a [(&'a str, &'a str)], &'a [&'a str], &'a [&'a str]);
+    let cases: &[CliCase<'_>] = &[
         (
             CliKind::Claude,
             &[],
