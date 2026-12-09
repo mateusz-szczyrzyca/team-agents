@@ -113,7 +113,7 @@ func TestTaskFileInvestigationRejectsSymlinkComponents(t *testing.T) {
 			if _, err := s.requestInvestigationKind("untrusted question", "context", false, "question", ""); err != nil {
 				t.Fatal(err)
 			}
-			got, err := os.ReadFile(victim)
+			got, err := os.ReadFile(victim) // #nosec G304 -- the target is created inside a test-owned temporary directory.
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -159,7 +159,7 @@ func TestTaskFileNormalizerDoesNotOverwriteSymlinkTarget(t *testing.T) {
 	taskFileLink(t, victim, mark)
 	n := normalizer{enc: json.NewEncoder(io.Discard), longRunSteps: 1, longRunFlag: mark}
 	n.countStep()
-	got, err := os.ReadFile(victim)
+	got, err := os.ReadFile(victim) // #nosec G304 -- the target is created inside a test-owned temporary directory.
 	if err != nil {
 		t.Fatal(err)
 	}
