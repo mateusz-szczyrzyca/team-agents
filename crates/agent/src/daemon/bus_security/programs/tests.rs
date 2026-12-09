@@ -144,3 +144,53 @@ fn refuses_an_unsafe_first_system_match_instead_of_searching_a_fallback() {
 
     assert!(matches!(result, Err(ResolveError::Invalid { path }) if path == first.join("git")));
 }
+
+#[test]
+fn refuses_writable_symlink_entries_through_aliases_parent_steps_and_hops() {
+    for variant in ["alias", "parent", "hop", "direct"] {
+        let temp = tempfile::tempdir().unwrap();
+        let writable = temp.path().join("writable");
+        let system = temp.path().join("system");
+        fs::create_dir(&writable).unwrap();
+        fs::create_dir(&system).unwrap();
+        let trusted = system.join("agent");
+        executable(&trusted);
+        executable(&system.join("git"));
+        executable(&system.join("setsid"));
+        let unsafe_link = writable.join("agent-link");
+        symlink(&trusted, &unsafe_link).unwrap();
+        let alias = temp.path().join("alias");
+        symlink(&writable, &alias).unwrap();
+        let candidate = match variant {
+            "alias" => alias.join("agent-link"),
+            "parent" => system.join("../writable/agent-link"),
+            "hop" => {
+                let hop = system.join("hop");
+                symlink(&alias.join("agent-link"), &hop).unwrap();
+                hop
+            }
+            "direct" => unsafe_link.clone(),
+            _ => panic!("unknown variant"),
+        };
+
+        let result = resolve_in(&candidate, std::slice::from_ref(&writable), &[&system]);
+
+        assert!(
+            matches!(result, Err(ResolveError::Writable { path }) if path.starts_with(&writable)),
+            "variant {variant}"
+        );
+    }
+}
+
+#[test]
+fn refuses_cyclic_executable_symlinks_with_a_bounded_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let first = temp.path().join("first");
+    let second = temp.path().join("second");
+    symlink(&second, &first).unwrap();
+    symlink(&first, &second).unwrap();
+
+    let result = resolve_in(&first, &[], &[]);
+
+    assert!(matches!(result, Err(ResolveError::Inspect { source, .. }) if source.raw_os_error() == Some(40)));
+}
