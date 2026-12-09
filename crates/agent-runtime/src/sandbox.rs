@@ -4,10 +4,12 @@
 //! kernel's Landlock capabilities, decides which protections hold (never silently falling back to unrestricted
 //! execution), and applies the Landlock ruleset to the calling thread before `exec`.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use agent_core::config::{AbsolutePath, InvalidValue};
+use serde::Deserialize;
 use thiserror::Error;
 
 #[cfg(target_os = "linux")]
@@ -69,6 +71,47 @@ impl SandboxScope {
             Self::UnixPaths => "unix_paths",
         }
     }
+
+    /// Parses one scope name from `sandbox-rules.json`.
+    fn parse(raw: &str) -> Result<Self, RulesError> {
+        match raw {
+            "signals" => Ok(Self::Signals),
+            "abstract_sockets" => Ok(Self::AbstractSockets),
+            "unix_paths" => Ok(Self::UnixPaths),
+            _ => Err(RulesError::UnknownScope { scope: raw.to_owned() }),
+        }
+    }
+}
+
+/// Raw JSON layout of `sandbox-rules.json` prior to domain validation.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRules {
+    /// Schema version (must equal [`RULES_VERSION`]).
+    version: u32,
+    /// Raw writable path strings.
+    writable: Vec<String>,
+    /// Raw readable path strings (`None` for `writes` mode, `Some` for `full` mode).
+    readable: Option<Vec<String>>,
+    /// Raw optional scope names.
+    scopes: Vec<String>,
+}
+
+/// Validates a list of raw path strings from `field` as [`AbsolutePath`]s.
+fn validate_paths(field: &'static str, raw_paths: Vec<String>) -> Result<Vec<AbsolutePath>, RulesError> {
+    let mut out = Vec::with_capacity(raw_paths.len());
+    for raw in raw_paths {
+        if !Path::new(&raw).is_absolute() {
+            return Err(RulesError::RelativePath { field, path: raw });
+        }
+        let path = AbsolutePath::try_from(raw.clone()).map_err(|source| RulesError::InvalidPath {
+            field,
+            path: raw,
+            source,
+        })?;
+        out.push(path);
+    }
+    Ok(out)
 }
 
 /// Validated rules parsed from `sandbox-rules.json`.
@@ -89,8 +132,25 @@ impl SandboxRules {
     /// # Errors
     /// [`RulesError`] when the JSON is malformed, uses an unsupported `version`, contains a relative or invalid path,
     /// or names an unknown scope.
-    pub fn parse(_json: &str) -> Result<Self, RulesError> {
-        Err(RulesError::UnsupportedVersion { version: 0 })
+    pub fn parse(json: &str) -> Result<Self, RulesError> {
+        let raw: RawRules = serde_json::from_str(json).map_err(|source| RulesError::Parse { source })?;
+        if raw.version != RULES_VERSION {
+            return Err(RulesError::UnsupportedVersion { version: raw.version });
+        }
+        let writable = validate_paths("writable", raw.writable)?;
+        let readable = raw
+            .readable
+            .map(|paths| validate_paths("readable", paths))
+            .transpose()?;
+        let mut scope_set = BTreeSet::new();
+        for scope in &raw.scopes {
+            scope_set.insert(SandboxScope::parse(scope)?);
+        }
+        Ok(Self {
+            writable,
+            readable,
+            scopes: scope_set.into_iter().collect(),
+        })
     }
 
     /// Reads, parses, and validates a `sandbox-rules.json` file from disk.
@@ -98,8 +158,11 @@ impl SandboxRules {
     /// # Errors
     /// [`RulesError::Read`] when the file cannot be read, or any validation variant of [`RulesError`].
     pub fn from_file(path: &Path) -> Result<Self, RulesError> {
-        let _ = path;
-        Err(RulesError::UnsupportedVersion { version: 0 })
+        let text = std::fs::read_to_string(path).map_err(|source| RulesError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        Self::parse(&text)
     }
 
     /// Whether these rules ask for `writes` or `full` mode.
@@ -257,8 +320,12 @@ impl SandboxPlan {
     /// Formats the one-line stderr status that the daemon reads (`sandbox: <writes|full> (<what holds>)`).
     #[must_use]
     pub fn status_line(&self) -> String {
-        let _ = self;
-        String::new()
+        let mut items = Vec::with_capacity(1 + self.active_scopes.len());
+        items.push("files");
+        for scope in &self.active_scopes {
+            items.push(scope.as_str());
+        }
+        format!("sandbox: {} ({})", self.mode.as_str(), items.join(", "))
     }
 }
 
@@ -302,12 +369,6 @@ pub enum SandboxApplyError {
         #[source]
         source: io::Error,
     },
-    /// A path could not be converted to a NUL-terminated OS path.
-    #[error("sandbox path {path:?} contains an interior NUL byte")]
-    InvalidPath {
-        /// Path that could not be converted.
-        path: PathBuf,
-    },
     /// Inspecting an opened sandbox path failed.
     #[error("cannot inspect sandbox path {path:?}")]
     StatPath {
@@ -336,8 +397,38 @@ pub enum SandboxApplyError {
 /// # Errors
 /// [`SandboxUnavailableError`] when the OS is not Linux, Landlock is unavailable, or the kernel lacks the filesystem
 /// write (or in `full` mode, read) level required by `rules`.
-pub fn decide(_rules: &SandboxRules, _support: KernelSupport) -> Result<SandboxPlan, SandboxUnavailableError> {
-    Err(SandboxUnavailableError::UnsupportedOs)
+pub fn decide(rules: &SandboxRules, support: KernelSupport) -> Result<SandboxPlan, SandboxUnavailableError> {
+    let caps = match support {
+        KernelSupport::UnsupportedOs => return Err(SandboxUnavailableError::UnsupportedOs),
+        KernelSupport::NoLandlock => return Err(SandboxUnavailableError::NoLandlock),
+        KernelSupport::Landlock(caps) => caps,
+    };
+
+    if !caps.fs_write {
+        return Err(SandboxUnavailableError::MissingWriteSupport);
+    }
+    let mode = rules.mode();
+    if mode == SandboxMode::Full && !caps.fs_read {
+        return Err(SandboxUnavailableError::MissingReadSupport);
+    }
+
+    let mut active_scopes = Vec::new();
+    for &scope in rules.scopes() {
+        let supported = match scope {
+            SandboxScope::Signals => caps.scopes.signals,
+            SandboxScope::AbstractSockets => caps.scopes.abstract_sockets,
+            SandboxScope::UnixPaths => mode == SandboxMode::Full && caps.scopes.unix_paths,
+        };
+        if supported {
+            active_scopes.push(scope);
+        }
+    }
+
+    Ok(SandboxPlan {
+        mode,
+        active_scopes,
+        ioctl_dev: caps.ioctl_dev,
+    })
 }
 
 /// Probes the running host's Landlock capabilities without restricting the current process.
