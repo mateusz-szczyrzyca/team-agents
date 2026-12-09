@@ -1,0 +1,360 @@
+//! `tools/test-lock.sh` across PID namespaces: a waiter is alive while its place file's flock is held,
+//! and a caller stops a hung holder only when it shares the holder's PID namespace.
+//!
+//! The other namespace is faked by writing the fields of a holder and a place; no container runs here.
+
+#[cfg(test)]
+mod test_lock_namespace {
+    use std::fs;
+    use std::os::unix::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    /// How long a test waits for a state before it fails: a bound for the polls, never a delay a test relies on.
+    const BOUND: Duration = Duration::from_secs(30);
+
+    /// The pause between two polls of a state.
+    const POLL: Duration = Duration::from_millis(20);
+
+    /// The exit status of a run that found the lock held (`EX_TEMPFAIL`).
+    const BUSY: i32 = 75;
+
+    /// The path of the lock script under test.
+    fn script() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/test-lock.sh")
+    }
+
+    /// This process's PID namespace inode, as `readlink /proc/self/ns/pid` reports it.
+    fn pid_namespace() -> String {
+        let link = fs::read_link("/proc/self/ns/pid").expect("read this PID namespace");
+        let text = link.to_string_lossy().into_owned();
+        match text.rsplit_once('[') {
+            Some((_, rest)) => rest.trim_end_matches(']').to_owned(),
+            None => String::from("0"),
+        }
+    }
+
+    /// `tools/test-lock.sh` on the lock file `lock` and the limits `limits`, with nothing of the lock of
+    /// the gate this test runs in.
+    fn lock_script(lock: &Path, limits: &[(&str, &str)]) -> Command {
+        let mut command = Command::new("bash");
+        command
+            .arg(script())
+            .env("TEST_LOCK_FILE", lock)
+            .env_remove("TEST_LOCK_HELD")
+            .env_remove("TEST_LOCK_WAIT")
+            .env_remove("GATE_WAIT")
+            .env_remove("AGENT_GATE_RUN")
+            .env_remove("TEST_LOCK_STALE_MIN")
+            .env_remove("TEST_LOCK_IDLE_SEC")
+            .env_remove("TEST_LOCK_MAX_MIN")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        for (name, value) in limits {
+            command.env(name, value);
+        }
+        command
+    }
+
+    /// What a caller of the lock that did not hold it printed and returned.
+    struct Answer {
+        /// Exit status of the caller, when it ended by itself.
+        status: Option<i32>,
+        /// Everything the caller wrote to stderr.
+        stderr: String,
+    }
+
+    /// Runs `tools/test-lock.sh` with `true` as its command and waits for it, at most [`BOUND`].
+    fn ask(lock: &Path, limits: &[(&str, &str)]) -> Answer {
+        let mut child = lock_script(lock, limits)
+            .args(["asker", "true"])
+            .spawn()
+            .expect("start the asking caller");
+        let deadline = Instant::now() + BOUND;
+        while child.try_wait().expect("poll the caller").is_none() {
+            if Instant::now() > deadline {
+                child.kill().expect("stop the caller that does not end");
+                panic!("the caller did not end within {BOUND:?}");
+            }
+            std::thread::sleep(POLL);
+        }
+        let output = child.wait_with_output().expect("collect the caller's output");
+        Answer {
+            status: output.status.code(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+
+    /// Writes a holder file with the given fields, in that order.
+    fn write_holder(lock: &Path, fields: &[(&str, &str)]) {
+        let mut text = String::new();
+        for (key, value) in fields {
+            text.push_str(&format!("{key}={value}\n"));
+        }
+        fs::write(lock, text).expect("write the holder file");
+    }
+
+    /// Whether a non-blocking flock of `path` is denied, i.e. another process holds it.
+    fn flock_denied(path: &Path) -> bool {
+        match Command::new("flock")
+            .arg("-n")
+            .arg(path)
+            .args(["-c", "true"])
+            .stderr(Stdio::null())
+            .status()
+        {
+            Ok(status) => !status.success(),
+            // `flock` failing to run at all is not "the lock is free": treat the place as held.
+            Err(_) => true,
+        }
+    }
+
+    /// A process that holds the lock file's flock in a process group of its own and sleeps until it is
+    /// stopped. Its process group is its PID, so a takeover that signals it also releases the lock.
+    struct FlockHolder {
+        /// The holder process.
+        child: Child,
+    }
+
+    impl FlockHolder {
+        /// Starts the holder and waits until it really holds the lock.
+        fn start(lock: &Path) -> FlockHolder {
+            let path = lock.to_str().expect("the lock path is UTF-8");
+            let mut child = Command::new("bash")
+                .args(["-c", "exec 9>>\"$1\"; flock 9 || exit 1; exec sleep 120", "_"])
+                .arg(path)
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("start the flock holder");
+            let deadline = Instant::now() + BOUND;
+            while Instant::now() < deadline {
+                if flock_denied(lock) {
+                    return FlockHolder { child };
+                }
+                std::thread::sleep(POLL);
+            }
+            panic!("the flock holder never took the lock");
+        }
+
+        /// The PID of the holder, which is also its process group.
+        fn pgid(&self) -> u32 {
+            self.child.id()
+        }
+
+        /// Whether the holder is still running.
+        fn alive(&mut self) -> bool {
+            self.child.try_wait().expect("poll the holder").is_none()
+        }
+
+        /// Waits until the holder was stopped and its process group is gone.
+        fn wait_gone(&mut self) {
+            let deadline = Instant::now() + BOUND;
+            while self.alive() || group_exists(self.pgid()) {
+                assert!(Instant::now() < deadline, "the hung holder is still there");
+                std::thread::sleep(POLL);
+            }
+        }
+    }
+
+    impl Drop for FlockHolder {
+        /// A test that fails leaves nothing behind.
+        fn drop(&mut self) {
+            if self.alive() {
+                let killed = Command::new("kill")
+                    .args(["-s", "KILL", "--", &format!("-{}", self.child.id())])
+                    .status();
+                if let Err(err) = killed {
+                    eprintln!("could not kill the holder group: {err}");
+                }
+                if let Err(err) = self.child.wait() {
+                    eprintln!("could not wait for the holder: {err}");
+                }
+            }
+        }
+    }
+
+    /// Whether any process of the group `pgid` is left.
+    fn group_exists(pgid: u32) -> bool {
+        Command::new("kill")
+            .args(["-s", "0", "--", &format!("-{pgid}")])
+            .stderr(Stdio::null())
+            .status()
+            .expect("run kill")
+            .success()
+    }
+
+    /// A PID that is not alive in this namespace: a process started and reaped here.
+    fn dead_pid() -> u32 {
+        let mut child = Command::new("true").spawn().expect("start a short process");
+        let pid = child.id();
+        child.wait().expect("reap the short process");
+        pid
+    }
+
+    /// A sleeping process group of its own, to watch whether a takeover signals it.
+    struct Victim {
+        /// The sleeping process.
+        child: Child,
+    }
+
+    impl Victim {
+        /// Starts a `sleep` in a process group of its own.
+        fn start() -> Victim {
+            let child = Command::new("sleep")
+                .arg("120")
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("start the victim");
+            Victim { child }
+        }
+
+        /// The process group of the victim.
+        fn pgid(&self) -> u32 {
+            self.child.id()
+        }
+
+        /// Whether the victim is still running.
+        fn alive(&mut self) -> bool {
+            self.child.try_wait().expect("poll the victim").is_none()
+        }
+    }
+
+    impl Drop for Victim {
+        /// A test that fails leaves nothing behind.
+        fn drop(&mut self) {
+            if self.alive() {
+                let killed = Command::new("kill")
+                    .args(["-s", "KILL", "--", &format!("-{}", self.child.id())])
+                    .status();
+                if let Err(err) = killed {
+                    eprintln!("could not kill the victim group: {err}");
+                }
+                if let Err(err) = self.child.wait() {
+                    eprintln!("could not wait for the victim: {err}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_holder_in_another_pid_namespace_is_reported_and_never_signalled() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let lock = dir.path().join("test.lck");
+        let _holder = FlockHolder::start(&lock);
+        let mut victim = Victim::start();
+        let foreign = "1234567890";
+        write_holder(
+            &lock,
+            &[
+                ("label", "container-gate"),
+                ("dir", "/tmp/work"),
+                ("pid", "99999"),
+                ("pgid", &victim.pgid().to_string()),
+                ("pidns", foreign),
+                ("start", "1"),
+                ("started", "2026-01-01T00:00:00+00:00"),
+            ],
+        );
+
+        let refused = ask(&lock, &[("TEST_LOCK_MAX_MIN", "0")]);
+
+        assert_eq!(refused.status, Some(BUSY), "{}", refused.stderr);
+        assert!(refused.stderr.contains(foreign), "{}", refused.stderr);
+        assert!(refused.stderr.contains("PID namespace"), "{}", refused.stderr);
+        assert!(victim.alive(), "the foreign holder's group was signalled");
+    }
+
+    #[test]
+    fn a_hung_holder_in_this_pid_namespace_is_stopped() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let lock = dir.path().join("test.lck");
+        let mut holder = FlockHolder::start(&lock);
+        write_holder(
+            &lock,
+            &[
+                ("label", "host-gate"),
+                ("dir", "/tmp/work"),
+                ("pid", &holder.pgid().to_string()),
+                ("pgid", &holder.pgid().to_string()),
+                ("pidns", &pid_namespace()),
+                ("start", "1"),
+                ("started", "2026-01-01T00:00:00+00:00"),
+            ],
+        );
+
+        let taken = ask(&lock, &[("TEST_LOCK_WAIT", "1"), ("TEST_LOCK_MAX_MIN", "0")]);
+
+        assert_eq!(taken.status, Some(0), "{}", taken.stderr);
+        assert!(taken.stderr.contains("taken for hung"), "{}", taken.stderr);
+        holder.wait_gone();
+    }
+
+    #[test]
+    fn a_hung_holder_without_a_pidns_is_stopped_by_the_old_rules() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let lock = dir.path().join("test.lck");
+        let mut holder = FlockHolder::start(&lock);
+        write_holder(
+            &lock,
+            &[
+                ("label", "old-gate"),
+                ("dir", "/tmp/work"),
+                ("pid", &holder.pgid().to_string()),
+                ("pgid", &holder.pgid().to_string()),
+                ("start", "1"),
+                ("started", "2026-01-01T00:00:00+00:00"),
+            ],
+        );
+
+        let taken = ask(&lock, &[("TEST_LOCK_WAIT", "1"), ("TEST_LOCK_MAX_MIN", "0")]);
+
+        assert_eq!(taken.status, Some(0), "{}", taken.stderr);
+        assert!(taken.stderr.contains("taken for hung"), "{}", taken.stderr);
+        holder.wait_gone();
+    }
+
+    #[test]
+    fn a_waiter_held_by_another_process_stays_in_line() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let lock = dir.path().join("test.lck");
+        let _holder = FlockHolder::start(&lock);
+        let queue = dir.path().join("test.lck.queue");
+        fs::create_dir(&queue).expect("create the queue");
+        let place = queue.join(format!("1000-{}-{}", pid_namespace(), dead_pid()));
+        fs::write(&place, "").expect("write the place");
+        let mut place_holder = Command::new("flock")
+            .arg(&place)
+            .args(["-c", "sleep 120"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("hold the place");
+        let deadline = Instant::now() + BOUND;
+        while !flock_denied(&place) {
+            assert!(Instant::now() < deadline, "the place was never held");
+            std::thread::sleep(POLL);
+        }
+
+        let refused = ask(&lock, &[]);
+
+        assert_eq!(refused.status, Some(BUSY), "{}", refused.stderr);
+        assert!(refused.stderr.contains("1 waiting in line"), "{}", refused.stderr);
+        assert!(place.exists(), "the place of a live waiter was removed");
+        let killed = Command::new("kill")
+            .args(["-s", "KILL", &place_holder.id().to_string()])
+            .status();
+        if let Err(err) = killed {
+            eprintln!("could not stop the place holder: {err}");
+        }
+        let _ = place_holder.wait();
+    }
+}
