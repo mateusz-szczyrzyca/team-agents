@@ -42,6 +42,7 @@ mod range;
 mod release;
 mod size;
 mod snapshot;
+pub mod trusted;
 
 pub use bring_over::{BringOver, BringOverFailure, Merged, Written};
 pub use changes::WorkChanges;
